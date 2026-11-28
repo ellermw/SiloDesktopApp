@@ -16,12 +16,13 @@ public enum DraftSaveOutcome
 }
 
 /// <summary>The answer to one autosaved write, with the text to show for a refusal or an unknown outcome.</summary>
-public readonly record struct DraftSaveResult(DraftSaveOutcome Outcome, string? Message = null)
+public readonly record struct DraftSaveResult(DraftSaveOutcome Outcome, string? Message = null, string? StoredJson = null)
 {
     public static DraftSaveResult Saved { get; } = new(DraftSaveOutcome.Saved);
     public static DraftSaveResult Retired { get; } = new(DraftSaveOutcome.Retired);
     public static DraftSaveResult Refused(string? message) => new(DraftSaveOutcome.Refused, message);
     public static DraftSaveResult Unknown(string? message) => new(DraftSaveOutcome.Unknown, message);
+    public override string ToString() => Outcome.ToString();
 }
 
 /// <summary>
@@ -39,6 +40,7 @@ public sealed class AutosavedDraft<T> where T : class
 {
     private readonly Func<T, T> _clone;
     private readonly Func<T, Task<DraftSaveResult>> _save;
+    private readonly Func<T, DraftSaveResult, T>? _savedValue;
     private T _confirmed;
     private Action<T>? _sending, _queued;
     private Task _inFlight = Task.CompletedTask;
@@ -47,9 +49,9 @@ public sealed class AutosavedDraft<T> where T : class
     /// <param name="initial">The value the editor opened with: the last acknowledged one.</param>
     /// <param name="clone">An independent copy; patches are applied to copies, never to a stored value.</param>
     /// <param name="save">Writes one complete value. Called for one value at a time.</param>
-    public AutosavedDraft(T initial, Func<T, T> clone, Func<T, Task<DraftSaveResult>> save)
+    public AutosavedDraft(T initial, Func<T, T> clone, Func<T, Task<DraftSaveResult>> save, Func<T, DraftSaveResult, T>? savedValue = null)
     {
-        _clone = clone; _save = save; _confirmed = clone(initial);
+        _clone = clone; _save = save; _confirmed = clone(initial); _savedValue = savedValue;
     }
 
     /// <summary>Raised after the view, the saving flag, the lock or the failure text changed.</summary>
@@ -129,7 +131,11 @@ public sealed class AutosavedDraft<T> where T : class
         {
             var next = _clone(_confirmed); patch(next); _sending = patch;
             DraftSaveResult result;
-            try { result = await _save(next); }
+            try
+            {
+                result = await _save(next);
+                if (result.Outcome == DraftSaveOutcome.Saved) next = _savedValue?.Invoke(next, result) ?? next;
+            }
             catch { result = DraftSaveResult.Unknown(null); }
             _sending = null;
             var queued = _queued; _queued = null;
@@ -238,5 +244,6 @@ public static class AdminSubtitleDraft
     }
 
     public static AutosavedDraft<SubtitleAppearance> Create(SubtitleAppearance initial, Func<string, Task<DraftSaveResult>> saveJson)
-        => new(initial, value => value.Clone(), value => saveJson(value.ToJson()));
+        => new(initial, value => value.Clone(), value => saveJson(value.ToJson()),
+            (value, result) => result.StoredJson is { } stored ? SubtitleAppearance.ParseStored(stored) : value);
 }
