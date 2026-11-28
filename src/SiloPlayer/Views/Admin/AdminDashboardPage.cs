@@ -128,7 +128,9 @@ public sealed partial class AdminDashboardPage : Page, IAdminGutterScrollPage
         _content.Children.Add(_saveBlocked);
         _root.Children.Add(_live);
         _content.Children.Add(_grid);
-        _scroll.Content = _content;
+        // Keep the shell's width and margin on the inner column so the wheel also hits the gutters.
+        _scroll.Content = new Border { Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), Child = _content };
+        SiloPlayer.Helpers.SmoothWheelScrolling.Attach(_scroll);
         _root.Children.Add(_scroll);
         _root.Children.Add(_sheet);
         Content = _root;
