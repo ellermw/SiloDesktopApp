@@ -170,7 +170,8 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
                 _historyProfileDraft = _historyProfile = ""; _historyDaysDraft = _historyDays = "30";
                 _downloadDevice = ""; _downloadProfile = ""; _downloadStatus = ""; _settingIdentity = null;
             }
-            if (account == null && request.Get("tab") is not ("invitations" or "invite-codes") && _listIdentity != request.Get("identity"))
+            var changedIdentity = account == null && request.Get("tab") is not ("invitations" or "invite-codes") && _listIdentity != request.Get("identity");
+            if (changedIdentity)
             {
                 _listIdentity = request.Get("identity");
                 _listOffset = 0; _displayPage = 0;
@@ -185,7 +186,7 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
                 _detailData.Fresh.Clear(); _detailData.ReviewedAt = null;
             }
             _notice.Text = _review == null ? "Loading Users…" : "";
-            _initialOffset = changedTab ? account == null && request.Get("tab") is not ("invitations" or "invite-codes") ? _listOffset : 0
+            _initialOffset = changedIdentity ? 0 : changedTab ? account == null && request.Get("tab") is not ("invitations" or "invite-codes") ? _listOffset : 0
                 : scroller.VerticalOffset;
             if (!force) { AlignVisibleQueries(); RenderAt(); }
             else if (!request.Equals(previous)) { _body.Children.Clear(); _body.Children.Add(_notice); }

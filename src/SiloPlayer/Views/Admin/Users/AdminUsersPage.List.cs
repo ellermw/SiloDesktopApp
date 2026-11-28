@@ -89,7 +89,7 @@ public sealed partial class AdminUsersPage
             if (!CanPublish(generation)) return;
             _lookupText = ""; _lookupRows = [];
             _search = value; _displayPage = 0; RefreshUsers();
-            if (!_loadErrors.ContainsKey("users") && !UsersPath().Contains('?')) QueueExactLookup();
+            if (!_loadErrors.ContainsKey("users") && !UsersPath().Contains('?') && (!_loadingLocation || IsFresh("users"))) QueueExactLookup();
         }, out var searchInput);
         KeepFilterFocus(searchInput, "users-search");
         var sort = Sorter();
@@ -115,7 +115,7 @@ public sealed partial class AdminUsersPage
             panel.Children.Add(Action("Clear exact-identity filter", () =>
             {
                 var request = new AdminRouteRequest(AdminRoute.Users, new Dictionary<string, string> { ["tab"] = "users" });
-                return AdminShellPage.TryReplace(this, request) ? LoadAsync(request) : Task.CompletedTask;
+                return AdminShellPage.TryReplace(this, request) ? LoadLocationAsync(request, force: _workspace.NeedsReloadReview) : Task.CompletedTask;
             }));
         _usersResults = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch, HorizontalAlignment = HorizontalAlignment.Stretch, IsTabStop = false };
         panel.Children.Add(_usersResults);
