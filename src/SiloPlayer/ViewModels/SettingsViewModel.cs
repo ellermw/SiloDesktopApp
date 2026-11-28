@@ -646,12 +646,8 @@ public partial class SettingsViewModel : ObservableObject
             {
                 try
                 {
-                    var accessibility = await _settingsApi.GetEffectiveSettingsAsync(
-                        ["ui_text_scale", "ui_text_weight", "ui_high_contrast"]);
-                    var scaleValue = accessibility.Settings.FirstOrDefault(x => x.Key == "ui_text_scale")?.EffectiveValue;
-                    TextScale = scaleValue is "large" or "x-large" ? scaleValue : "default";
-                    TextWeight = accessibility.Settings.FirstOrDefault(x => x.Key == "ui_text_weight")?.EffectiveValue == "strong" ? "strong" : "default";
-                    HighContrast = string.Equals(accessibility.Settings.FirstOrDefault(x => x.Key == "ui_high_contrast")?.EffectiveValue, "true", StringComparison.OrdinalIgnoreCase);
+                    var accessibility = await _settingsApi.GetEffectiveSettingsAsync(AppearancePreferenceValues.AccessibilityKeys);
+                    (TextScale, TextWeight, HighContrast) = AppearancePreferenceValues.Accessibility(accessibility);
                 }
                 catch
                 {
@@ -906,19 +902,108 @@ public partial class SettingsViewModel : ObservableObject
 
     public async Task SetAccessibilityAsync(string? textScale = null, string? textWeight = null, bool? highContrast = null)
     {
-        if (textScale != null) TextScale = textScale is "large" or "x-large" ? textScale : "default";
-        if (textWeight != null) TextWeight = textWeight == "strong" ? "strong" : "default";
-        if (highContrast.HasValue) HighContrast = highContrast.Value;
+        var owner = _settingsApi.CaptureIdentityContext();
+        List<SettingSaveReconciler.Change> changes = [];
+        // Register the whole batch before any write settles, so a re-read can't roll back a key still being saved.
+        if (textScale != null)
+        {
+            var value = AppearancePreferenceValues.TextScale(textScale);
+            changes.Add(_saves.Begin(owner, "ui_text_scale", value, TextScale));
+            TextScale = value;
+        }
+        if (textWeight != null)
+        {
+            var value = AppearancePreferenceValues.TextWeight(textWeight);
+            changes.Add(_saves.Begin(owner, "ui_text_weight", value, TextWeight));
+            TextWeight = value;
+        }
+        if (highContrast.HasValue)
+        {
+            changes.Add(_saves.Begin(owner, "ui_high_contrast", highContrast.Value ? "true" : "false", HighContrast ? "true" : "false"));
+            HighContrast = highContrast.Value;
+        }
 
         _accessibilityService.Apply(TextScale, TextWeight, HighContrast);
-        try
+        var reportedFailure = false;
+        void ReportFailure(Exception failure)
         {
-            if (textScale != null) await _settingsApi.PutSettingAsync("ui_text_scale", TextScale);
-            if (textWeight != null) await _settingsApi.PutSettingAsync("ui_text_weight", TextWeight);
-            if (highContrast.HasValue) await _settingsApi.PutSettingAsync("ui_high_contrast", HighContrast ? "true" : "false");
-            ShowStatus("Accessibility preference saved");
+            if (reportedFailure) return;
+            reportedFailure = true;
+            ShowError($"Failed to save accessibility preference: {failure.DisplayMessage()}");
         }
-        catch (Exception ex) { ShowError($"Failed to save accessibility preference: {ex.DisplayMessage()}"); }
+        await Task.WhenAll(changes.Select(change => SaveAppearanceAsync(owner, change, ReportFailure)));
+        if (!reportedFailure && _settingsApi.CaptureIdentityContext() == owner) ShowStatus("Accessibility preference saved");
+    }
+
+    // Official #5204: a refused save shows the last stored value at once if it is known. Otherwise wait for saves
+    // to settle and read what the server holds. Never repaint another server or profile, or use a read that failed.
+    private readonly SettingSaveReconciler _saves = new();
+
+    private async Task<bool> SaveAppearanceAsync(ApiIdentityContext owner, SettingSaveReconciler.Change change, Action<Exception> reportFailure)
+    {
+        Exception? failure = null;
+        try { await _settingsApi.PutSettingAsync(owner, change.Key, change.Value); }
+        catch (Exception ex) { failure = ex; }
+        var current = _settingsApi.CaptureIdentityContext();
+        var settled = failure == null ? _saves.Succeeded(change, current) : _saves.Failed(change, failure, current);
+        if (current == owner)
+        {
+            if (settled.Show is { } stored) ShowStoredAppearance(change.Key, stored);
+            if (failure != null) reportFailure(failure);
+        }
+        if (settled.Reread) await ReconcileAppearanceAsync(current);
+        return failure == null;
+    }
+
+    private void ShowStoredAppearance(string key, string stored)
+    {
+        switch (key)
+        {
+            case "ui_text_scale": TextScale = AppearancePreferenceValues.TextScale(stored); break;
+            case "ui_text_weight": TextWeight = AppearancePreferenceValues.TextWeight(stored); break;
+            case "ui_high_contrast": HighContrast = AppearancePreferenceValues.HighContrast(stored); break;
+            case "ui.date_format":
+            case "ui.time_format":
+                var local = _settingsService.Load();
+                if (key == "ui.date_format") { DateFormat = AppearancePreferenceValues.DateFormat(stored); local.UiDateFormat = DateFormat; }
+                else { TimeFormat = AppearancePreferenceValues.TimeFormat(stored); local.UiTimeFormat = TimeFormat; }
+                _settingsService.Save(local);
+                return;
+        }
+        _accessibilityService.Apply(TextScale, TextWeight, HighContrast);
+    }
+
+    /// <summary>Reads the five stored preferences once no save is pending and shows them; a failed read changes nothing and is owed again.</summary>
+    private async Task ReconcileAppearanceAsync(ApiIdentityContext owner)
+    {
+        while (true)
+        {
+            var request = _settingsApi.CaptureContext();
+            if (_settingsApi.CaptureIdentityContext() != owner) return;
+            if (_saves.BeginReread(owner) is not { } version) return;
+            try
+            {
+                var accessibility = _settingsApi.GetEffectiveSettingsAsync(request, AppearancePreferenceValues.AccessibilityKeys);
+                var date = _settingsApi.GetSettingAsync(request, "ui.date_format");
+                var time = _settingsApi.GetSettingAsync(request, "ui.time_format");
+                await Task.WhenAll(accessibility, date, time);
+                if (_settingsApi.CaptureIdentityContext() != owner) return;
+                // Retry stale answers, deferring again if a newer save is still pending.
+                if (!_settingsApi.IsCurrentContext(request) || _saves.SaveVersion != version) continue;
+                var (scale, weight, contrast) = AppearancePreferenceValues.Accessibility(accessibility.Result);
+                (TextScale, TextWeight, HighContrast) = (scale, weight, contrast);
+                _accessibilityService.Apply(TextScale, TextWeight, HighContrast);
+                ShowStoredAppearance("ui.date_format", date.Result.Value);
+                ShowStoredAppearance("ui.time_format", time.Result.Value);
+            }
+            catch (Exception)
+            {
+                if (_settingsApi.CaptureIdentityContext() != owner) return;
+                if (!_settingsApi.IsCurrentContext(request)) continue;
+                _saves.OweReread(owner);
+            }
+            return;
+        }
     }
 
     private static List<int> ParseLibraryIds(string? json)
@@ -1308,34 +1393,33 @@ public partial class SettingsViewModel : ObservableObject
 
     public async Task SetDateFormatAsync(string value)
     {
+        var previous = DateFormat;
         DateFormat = NormalizeDateFormat(value);
-        await SaveDateTimeFormatAsync("ui.date_format", DateFormat, date: true);
+        await SaveDateTimeFormatAsync("ui.date_format", DateFormat, previous, date: true);
     }
 
     public async Task SetTimeFormatAsync(string value)
     {
+        var previous = TimeFormat;
         TimeFormat = NormalizeTimeFormat(value);
-        await SaveDateTimeFormatAsync("ui.time_format", TimeFormat, date: false);
+        await SaveDateTimeFormatAsync("ui.time_format", TimeFormat, previous, date: false);
     }
 
-    private async Task SaveDateTimeFormatAsync(string key, string value, bool date)
+    private async Task SaveDateTimeFormatAsync(string key, string value, string previous, bool date)
     {
+        var owner = _settingsApi.CaptureIdentityContext();
         var local = _settingsService.Load();
         if (date) local.UiDateFormat = value; else local.UiTimeFormat = value;
         _settingsService.Save(local);
-        try
-        {
-            await _settingsApi.PutSettingAsync(key, value);
+        var change = _saves.Begin(owner, key, value, previous);
+        if (await SaveAppearanceAsync(owner, change, failure => ShowError($"Failed to save date and time preference: {failure.DisplayMessage()}"))
+            && _settingsApi.CaptureIdentityContext() == owner)
             ShowStatus("Date and time preference saved");
-        }
-        catch (Exception ex) { ErrorMessage = $"Failed to save date and time preference: {ex.DisplayMessage()}"; }
     }
 
-    private static string NormalizeDateFormat(string? value)
-        => value is "DD/MM/YYYY" or "MM/DD/YYYY" or "YYYY-MM-DD" ? value : "auto";
+    private static string NormalizeDateFormat(string? value) => AppearancePreferenceValues.DateFormat(value);
 
-    private static string NormalizeTimeFormat(string? value)
-        => value is "12h" or "24h" ? value : "auto";
+    private static string NormalizeTimeFormat(string? value) => AppearancePreferenceValues.TimeFormat(value);
 
     [RelayCommand]
     private Task ResetNextUpModeAsync() => WriteNextUpPreferenceAsync(reset: true);
@@ -1959,8 +2043,60 @@ public partial class SettingsViewModel : ObservableObject
     //   - Recent runs list populated from events + initial GET
 
     [ObservableProperty] private string _importSourceType = "emby";        // "emby" | "plex" | "jellyfin"
-    [ObservableProperty] private string _importEmbyMode = "connect";       // "connect" | "saved"
+    [ObservableProperty] private string _importEmbyMode = "connect";       // "connect" | "direct" (only when the server supports it) | "saved"
     [ObservableProperty] private string _importPlexMode = "oauth";         // "oauth" | "saved"
+
+    /// <summary>What an import run may rely on; null until read, or when the server has no capability endpoint.</summary>
+    [ObservableProperty] private HistoryImportCapability? _importCapability;
+
+    /// <summary>Find Servers needs a username and a password and waits while a request is out.</summary>
+    public bool CanEmbyConnectLogin => !EmbyConnectLoginPending && !string.IsNullOrWhiteSpace(EmbyConnectUsername) && !string.IsNullOrEmpty(EmbyConnectPassword);
+
+    partial void OnEmbyConnectUsernameChanged(string value) => OnPropertyChanged(nameof(CanEmbyConnectLogin));
+    partial void OnEmbyConnectPasswordChanged(string value) => OnPropertyChanged(nameof(CanEmbyConnectLogin));
+    partial void OnEmbyConnectLoginPendingChanged(bool value) => OnPropertyChanged(nameof(CanEmbyConnectLogin));
+
+    /// <summary>The server confirms direct Emby server URLs. The Server URL mode is shown only then.</summary>
+    public bool SupportsEmbyDirect => HistoryImportRules.SupportsEmbyDirect(ImportCapability);
+
+    /// <summary>The Emby mode in effect: Server URL falls back to Connect when the server does not support it (any more).</summary>
+    public string EffectiveImportEmbyMode => HistoryImportRules.EffectiveEmbyMode(ImportEmbyMode, SupportsEmbyDirect);
+
+    partial void OnImportCapabilityChanged(HistoryImportCapability? value)
+    {
+        OnPropertyChanged(nameof(SupportsEmbyDirect));
+        OnPropertyChanged(nameof(EffectiveImportEmbyMode));
+        OnPropertyChanged(nameof(CanStartImport));
+        OnPropertyChanged(nameof(ImportStartErrorShown));
+        OnPropertyChanged(nameof(EmbyServerUrlInvalid));
+    }
+
+    // ----- Start error, scoped to the form it came from (official: shown while that form is, cleared on a switch once settled) -----
+    [ObservableProperty] private string? _importStartError;
+    private string? _importStartErrorScope;
+
+    private string CurrentImportFormScope => HistoryImportRules.FormScope(ImportSourceType, EffectiveImportEmbyMode, ImportPlexMode);
+
+    /// <summary>The start error, while the form it belongs to is the one shown.</summary>
+    public string? ImportStartErrorShown => ImportStartError != null && _importStartErrorScope == CurrentImportFormScope ? ImportStartError : null;
+
+    /// <summary>The Server URL field is flagged when a start failed and the address is not an http(s) address the server would take.</summary>
+    public bool EmbyServerUrlInvalid => ImportStartErrorShown != null && ImportSourceType == "emby" && EffectiveImportEmbyMode == HistoryImportRules.EmbyDirect
+        && !HistoryImportRules.IsValidHttpServerUrl(EmbyServerUrl);
+
+    partial void OnImportStartErrorChanged(string? value) { OnPropertyChanged(nameof(ImportStartErrorShown)); OnPropertyChanged(nameof(EmbyServerUrlInvalid)); }
+
+    private void ClearSettledStartError(string oldScope, string newScope)
+    {
+        if (!IsImporting && _importStartErrorScope == oldScope && newScope != oldScope) ImportStartError = null;
+        OnPropertyChanged(nameof(ImportStartErrorShown));
+        OnPropertyChanged(nameof(EmbyServerUrlInvalid));
+    }
+
+    // ----- Emby Server URL state (direct sign-in) -----
+    [ObservableProperty] private string _embyServerUrl = "";
+    [ObservableProperty] private string _embyDirectUsername = "";
+    [ObservableProperty] private string _embyDirectPassword = "";
 
     /// <summary>Target profile the imported history will be attached to.</summary>
     [ObservableProperty] private string _importProfileId = "";
@@ -2139,10 +2275,11 @@ public partial class SettingsViewModel : ObservableObject
             if (string.IsNullOrEmpty(ImportProfileId)) return false;
             return ImportSourceType switch
             {
-                "emby" => ImportEmbyMode switch
+                "emby" => EffectiveImportEmbyMode switch
                 {
                     "connect" => !string.IsNullOrEmpty(EmbyConnectSessionId)
                                  && SelectedEmbyConnectServer != null,
+                    "direct"  => HistoryImportRules.CanStartEmbyDirect(EmbyServerUrl, EmbyDirectUsername),
                     "saved"   => SelectedEmbySavedSource != null
                                  && !string.IsNullOrWhiteSpace(EmbySavedUsername)
                                  && !string.IsNullOrWhiteSpace(EmbySavedPassword),
@@ -2164,9 +2301,24 @@ public partial class SettingsViewModel : ObservableObject
     }
 
     // Re-raise CanStartImport when any of its dependencies change.
-    partial void OnImportSourceTypeChanged(string value) => OnPropertyChanged(nameof(CanStartImport));
-    partial void OnImportEmbyModeChanged(string value) => OnPropertyChanged(nameof(CanStartImport));
-    partial void OnImportPlexModeChanged(string value) => OnPropertyChanged(nameof(CanStartImport));
+    partial void OnImportSourceTypeChanged(string oldValue, string newValue)
+    {
+        OnPropertyChanged(nameof(CanStartImport));
+        ClearSettledStartError(HistoryImportRules.FormScope(oldValue, EffectiveImportEmbyMode, ImportPlexMode), CurrentImportFormScope);
+    }
+    partial void OnImportEmbyModeChanged(string oldValue, string newValue)
+    {
+        OnPropertyChanged(nameof(EffectiveImportEmbyMode));
+        OnPropertyChanged(nameof(CanStartImport));
+        ClearSettledStartError(HistoryImportRules.FormScope(ImportSourceType, HistoryImportRules.EffectiveEmbyMode(oldValue, SupportsEmbyDirect), ImportPlexMode), CurrentImportFormScope);
+    }
+    partial void OnImportPlexModeChanged(string oldValue, string newValue)
+    {
+        OnPropertyChanged(nameof(CanStartImport));
+        ClearSettledStartError(HistoryImportRules.FormScope(ImportSourceType, EffectiveImportEmbyMode, oldValue), CurrentImportFormScope);
+    }
+    partial void OnEmbyServerUrlChanged(string value) { OnPropertyChanged(nameof(CanStartImport)); OnPropertyChanged(nameof(EmbyServerUrlInvalid)); }
+    partial void OnEmbyDirectUsernameChanged(string value) => OnPropertyChanged(nameof(CanStartImport));
     partial void OnImportProfileIdChanged(string value) => OnPropertyChanged(nameof(CanStartImport));
     partial void OnEmbyConnectSessionIdChanged(string? value) => OnPropertyChanged(nameof(CanStartImport));
     partial void OnSelectedEmbyConnectServerChanged(HistoryImportConnectServer? value) => OnPropertyChanged(nameof(CanStartImport));
@@ -2191,6 +2343,10 @@ public partial class SettingsViewModel : ObservableObject
         if (string.IsNullOrEmpty(target)) { ErrorMessage = "Select an acting profile before importing."; return; }
         IsImporting = true;
         ErrorMessage = null;
+        var submitScope = CurrentImportFormScope;
+        _importStartErrorScope = submitScope;
+        ImportStartError = null;
+        var submitted = (Direct: EmbyDirectPassword, Saved: EmbySavedPassword, Token: PlexSavedToken, Jellyfin: JellyfinPassword);
         try
         {
             var request = new CreateHistoryImportRunRequest
@@ -2201,12 +2357,20 @@ public partial class SettingsViewModel : ObservableObject
 
             switch (ImportSourceType)
             {
-                case "emby" when ImportEmbyMode == "connect":
+                case "emby" when EffectiveImportEmbyMode == "connect":
                     request.ConnectSessionId = EmbyConnectSessionId;
                     request.ServerId = SelectedEmbyConnectServer?.ServerId;
                     break;
 
-                case "emby" when ImportEmbyMode == "saved":
+                case "emby" when EffectiveImportEmbyMode == "direct":
+                    // Direct sign-in (official: emby_base_url, username and password; no Connect session and no saved source). Trim the address and
+                    // the name, keep the password exactly as typed (an Emby account may have none).
+                    request.EmbyBaseUrl = EmbyServerUrl.Trim();
+                    request.Username = EmbyDirectUsername.Trim();
+                    request.Password = EmbyDirectPassword;
+                    break;
+
+                case "emby" when EffectiveImportEmbyMode == "saved":
                     request.SourceId = SelectedEmbySavedSource?.Id;
                     request.Username = EmbySavedUsername;
                     request.Password = EmbySavedPassword;
@@ -2246,16 +2410,35 @@ public partial class SettingsViewModel : ObservableObject
             DisplayRun = run;
             ImportRuns.Insert(0, run);
 
+            // The run took the credentials: clear them, but not what was typed since (a failed start keeps them for correction).
+            if (EmbyDirectPassword == submitted.Direct) EmbyDirectPassword = "";
+            if (EmbySavedPassword == submitted.Saved) EmbySavedPassword = "";
+            if (PlexSavedToken == submitted.Token) PlexSavedToken = "";
+            if (JellyfinPassword == submitted.Jellyfin) JellyfinPassword = "";
             ShowStatus("Import started");
         }
         catch (Exception ex)
         {
-            if (_historyImportApi.IsCurrentContext(context)) ErrorMessage = $"Failed to start import: {ex.DisplayMessage()}";
+            if (_historyImportApi.IsCurrentContext(context))
+            {
+                var message = string.IsNullOrWhiteSpace(ex.DisplayMessage()) ? "Failed to start import" : ex.DisplayMessage();
+                // At the form it came from; a request that fails after the admin left that form is told in the page's status line instead.
+                if (submitScope == CurrentImportFormScope) ImportStartError = message;
+                else ErrorMessage = $"Failed to start import: {message}";
+            }
         }
         finally
         {
             IsImporting = false;
         }
+    }
+
+    private async Task ReadImportCapabilityAsync(ApiRequestContext context)
+    {
+        HistoryImportCapability? capability = null;
+        try { capability = await _historyImportApi.GetCapabilityAsync(); }
+        catch (Exception) { /* an older server, or a failed read: direct server URLs are not offered */ }
+        if (_historyImportApi.IsCurrentContext(context)) ImportCapability = capability;
     }
 
     /// <summary>Load saved sources + recent runs + available profiles. Called when
@@ -2273,6 +2456,8 @@ public partial class SettingsViewModel : ObservableObject
             SelectedEmbySavedSource = null; SelectedPlexSavedSource = null;
             EmbyConnectSessionId = null; EmbyConnectServers.Clear();
             PlexSessionId = null; PlexOAuthServers.Clear();
+            ImportCapability = null; ImportStartError = null;
+            EmbyServerUrl = ""; EmbyDirectUsername = ""; EmbyDirectPassword = "";
         }
         IsLoadingImportSources = true;
         try
@@ -2280,6 +2465,9 @@ public partial class SettingsViewModel : ObservableObject
             // Default target profile = currently-selected profile on AuthService
             if (string.IsNullOrEmpty(ImportProfileId) && !string.IsNullOrEmpty(_authService.SelectedProfileId))
                 ImportProfileId = _authService.SelectedProfileId;
+
+            // What the server supports (direct Emby server URLs). Read beside the saved sources; a failed read, or a server without it, means unsupported.
+            var capabilityRead = ReadImportCapabilityAsync(context);
 
             // Fetch saved sources (admin-configured).
             try
@@ -2302,6 +2490,9 @@ public partial class SettingsViewModel : ObservableObject
             {
                 if (_historyImportApi.IsCurrentContext(context)) ErrorMessage = $"Failed to load saved import sources: {ex.DisplayMessage()}";
             }
+
+            await capabilityRead;
+            if (!_historyImportApi.IsCurrentContext(context)) return;
 
             // Fetch the user's profiles for the import-target dropdown.
             try
