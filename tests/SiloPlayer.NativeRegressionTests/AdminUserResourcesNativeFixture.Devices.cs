@@ -275,5 +275,63 @@ internal static partial class AdminUserResourcesNativeFixture
             }
             c.Window.AppWindow.ResizeClient(new(1440, 900));
         });
+
+        await ScenarioAsync(c, "devices: a late fleet read preserves the next slider drag or keyboard write", async () =>
+        {
+            const string fleetPath = "/api/v2/admin/devices", syncKey = "player.audio_sync_ms", speedKey = "player.playback_speed";
+            const string fleetMarker = "Renamed Pocket Phone";
+            var valuesReadPath = ValuesPath.TrimEnd('/');
+            foreach (var drag in new[] { true, false })
+            {
+                s.Reset();
+                s.Values.Add(AdminUserResourcesFakeServer.Obj("""{"key":"player.playback_speed","scope":"profile_device","profile_id":"p7","device_id":"desktop","value":1.25}"""));
+                var input = drag ? "drag" : "keyboard step";
+                await c.OpenAsync(AdminRouteRequest.Device("7", "desktop").WithQuery("profile", "p7"), "Device detail (late fleet read during " + input + ")");
+                await Until(() => All(c.Frame).OfType<AdminDevicesPage>().Any() && Has(c.Devices, "DeviceSetting_" + speedKey), "initial detail shown");
+                Slider Speed() => Find<Slider>(c.Devices, "DeviceSetting_" + speedKey);
+                var initial = Speed();
+                var reads = s.Count("GET", valuesReadPath);
+                int FleetReads() => s.Calls.Count(call => call.Method == "GET" && call.Path == fleetPath);
+                var fleetReads = FleetReads();
+                var heldValues = s.HoldAnswer("GET", valuesReadPath);
+                TaskCompletionSource? heldFleet = null, heldWrite = null;
+                try
+                {
+                    Find<Slider>(c.Devices, "DeviceSetting_" + syncKey).Value -= 1;
+                    await Until(() => s.Count("GET", valuesReadPath) > reads, "the first write reached its values read");
+                    // Arm the fleet hold after the detail GET; the fake server matches path prefixes.
+                    s.Devices[1]!["device_name"] = fleetMarker;
+                    heldFleet = s.HoldAnswer("GET", fleetPath);
+                    heldValues.TrySetResult();
+                    await Until(() => FleetReads() > fleetReads && Speed().IsLoaded && Speed() != initial, "new detail rows shown while the fleet read is held");
+
+                    var speed = Speed(); var slider = (AdminSettingSlider)speed.Parent;
+                    if (drag) slider.BeginGesture();
+                    else
+                    {
+                        speed.Focus(FocusState.Keyboard);
+                        await Until(() => FocusManager.GetFocusedElement(c.Devices.XamlRoot) == speed, "the second slider takes keyboard focus");
+                        heldWrite = s.HoldAnswer("PUT", ValuesPath + speedKey);
+                    }
+                    speed.Value += speed.SmallChange;
+                    if (drag) Check(s.Count("PUT", ValuesPath + speedKey) == 0, "no write before the drag is released");
+                    else await Until(() => c.Devices.Session.Busy && s.Count("PUT", ValuesPath + speedKey) == 1, "the keyboard write is held");
+
+                    heldFleet.TrySetResult();
+                    await Until(() => HasText(c.Devices, fleetMarker), "the late fleet read updated the fleet list");
+                    Check(Speed() == speed, "the late fleet read did not replace the slider during a " + input);
+                    if (drag)
+                    {
+                        Check(slider.InGesture && Math.Abs(speed.Value - 1.3) < 1e-9, "the drag and its draft value survived");
+                        slider.EndGesture();
+                    }
+                    else heldWrite!.TrySetResult();
+                    await Until(() => Speed() != speed && Math.Abs(Speed().Value - 1.3) < 1e-9 && !c.Devices.Session.Busy, "the second write refreshed to the saved value");
+                    Check(s.Count("PUT", ValuesPath + speedKey) == 1, "the second slider wrote exactly once");
+                    if (!drag) await Until(() => FocusManager.GetFocusedElement(c.Devices.XamlRoot) == Speed(), "the second slider regained keyboard focus");
+                }
+                finally { heldValues.TrySetResult(); heldFleet?.TrySetResult(); heldWrite?.TrySetResult(); }
+            }
+        });
     }
 }

@@ -610,8 +610,16 @@ public sealed partial class AdminDevicesPage
         var fleet = await Session.ReadAsync("fleet", lease => _api.ListAllDevicesAsync(lease));
         if (!Session.IsCurrent(owner) || fleet == null) return;
         _fleet = fleet; _anomalies = AdminDevicePresentation.Anomalies(fleet, DateTimeOffset.UtcNow); RenderPulse(); RenderFilters(); RenderList();
-        if (_device.ValueKind == JsonValueKind.Object && _device.Text("user_id") == user && _device.Text("device_id") == device) { RenderDetailBody(); if (revision == _detailRevision) rendered?.Invoke(); }
+        // The fleet read leaves the detail interactive. Do not replace a live drag or consume the focus saved by a newer write.
+        if (revision == _detailRevision && !Session.Busy && _device.ValueKind == JsonValueKind.Object &&
+            _device.Text("user_id") == user && _device.Text("device_id") == device && !HasSliderGesture(_rowsHost))
+        {
+            RenderDetailBody(); rendered?.Invoke();
+        }
     }
+    private static bool HasSliderGesture(UIElement element) =>
+        element is AdminSettingSlider { InGesture: true } || element is Panel panel && panel.Children.Any(HasSliderGesture);
+
     private void RenderTabsAndRowsIfShown() { if (_device.ValueKind == JsonValueKind.Object && Tabs().Count > 0) RenderTabsAndRows(); }
 
     private async Task EditValueAsync(string profile, string key, DeviceSettingDefinition definition, string value)
