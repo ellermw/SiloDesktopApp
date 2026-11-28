@@ -15,6 +15,7 @@ using SiloPlayer.Helpers;
 using SiloPlayer.Services;
 using SiloPlayer.ViewModels;
 using SiloPlayer.Views;
+using Windows.Foundation;
 using Windows.Graphics.Imaging;
 using Windows.Storage;
 using Windows.Storage.Streams;
@@ -121,13 +122,18 @@ internal static class ScrollSmoothnessNativeFixture
             // Let the visible artwork arrive and decode before measuring, as a user would.
             await Until(() => wire.ArtworkReads >= 60, 15000);
             await Task.Delay(2500);
+            var hero = (SiloPlayer.Controls.HeroCarousel)page.FindName("HeroCarouselControl");
+            var sections = (StackPanel)page.FindName("SectionsPanel");
+            var heroBottom = hero.TransformToVisual(scroller).TransformPoint(new Point(0, hero.ActualHeight)).Y;
+            var sectionsTop = sections.TransformToVisual(scroller).TransformPoint(default).Y;
+            Check(hero.ActualHeight > 0 && sectionsTop > heroBottom, "Home has a gap between the hero and the first row");
+            CheckWheelHit(scroller, new Point(scroller.ViewportWidth / 2, (heroBottom + sectionsTop) / 2), "Home row gap");
             Program.Log($"INFO: scroll home artwork reads before measuring={wire.ArtworkReads} extent={scroller.ExtentHeight:0} viewport={scroller.ViewportHeight:0}");
             await MeasurePageAsync(scroller, "home", root);
             Program.Log($"INFO: scroll home artwork reads after measuring={wire.ArtworkReads}");
             if (Environment.GetEnvironmentVariable("SILO_SCROLL_VARIANTS") != "0")
             {
                 // Isolation: the hero as it is while the pointer rests on it (rail fill paused, no auto-advance).
-                var hero = (SiloPlayer.Controls.HeroCarousel)page.FindName("HeroCarouselControl");
                 var rail = (Microsoft.UI.Xaml.Media.Animation.Storyboard?)typeof(SiloPlayer.Controls.HeroCarousel)
                     .GetField("_progressStoryboard", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(hero);
                 Program.Log($"INFO: scroll home hero rail storyboard={(rail == null ? "none" : rail.GetCurrentState().ToString())}");
@@ -415,6 +421,26 @@ internal static class ScrollSmoothnessNativeFixture
     }
 
     // ---------------------------------------------------------------- helpers
+
+    internal static void CheckWheelHit(ScrollViewer scroller, Point point, string area)
+    {
+        // Use the topmost XAML hit and its bubble path. The off-screen fixture cannot inject
+        // a real mouse wheel event without sending input to the user's desktop.
+        var reachesContent = false;
+        if (scroller.XamlRoot?.Content is { } root && scroller.Content is UIElement content
+            && point.X > 0 && point.X < scroller.ViewportWidth && point.Y > 0 && point.Y < scroller.ViewportHeight)
+        {
+            var hostPoint = scroller.TransformToVisual(null).TransformPoint(point);
+            var hit = VisualTreeHelper.FindElementsInHostCoordinates(hostPoint, root, false).FirstOrDefault();
+            for (DependencyObject? element = hit; element != null && element is not ScrollViewer; element = VisualTreeHelper.GetParent(element))
+            {
+                if (!ReferenceEquals(element, content)) continue;
+                reachesContent = true;
+                break;
+            }
+        }
+        Check(reachesContent, $"{area} hit-tests on the wheel handler's route before any ScrollViewer");
+    }
 
     internal static async Task WaitLoadedAsync(FrameworkElement element)
     {
