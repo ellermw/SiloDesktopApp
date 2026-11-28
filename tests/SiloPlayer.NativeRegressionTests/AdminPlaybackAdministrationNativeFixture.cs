@@ -43,7 +43,7 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
         internal TaskCompletionSource? HoldTasks, HoldReprobe;
         internal string? AddedNode;
         internal string Tasks = """{"items":[{"key":"sync_markers","name":"Sync online markers","state":"idle","last_execution":{"task_key":"sync_markers","status":"failed","completed_at":"2026-11-01T10:00:00Z","error_message":"Synthetic provider unreachable"}},{"key":"detect_intro_markers","name":"Detect markers on this server","state":"idle","last_execution":{"task_key":"detect_intro_markers","status":"cancelled","completed_at":"2026-11-01T11:00:00Z"}},{"key":"contribute_markers","name":"Share detected markers","state":"idle","last_execution":{"task_key":"contribute_markers","status":"completed","completed_at":"2026-11-01T12:00:00Z","result_data":{"submitted":1200,"skipped":3,"invalid":0,"failed":2}}}]}""";
-        internal readonly Dictionary<string, string> Values = new() { ["playback.hw_accel"] = "auto", ["playback.transcode_enabled"] = "true", ["allow_4k_transcode"] = "true", ["markers.mode"] = "both", ["markers.online_storage"] = "stored", ["playback.preview_image_width"] = "300", ["playback.trickplay_interval_seconds"] = "10" };
+        internal readonly Dictionary<string, string> Values = new() { ["playback.hw_accel"] = "auto", ["playback.transcode_enabled"] = "true", ["allow_4k_transcode"] = "true", ["markers.mode"] = "both", ["markers.online_storage"] = "stored", ["playback.preview_image_width"] = "300", ["playback.trickplay_interval_seconds"] = "10", ["playback.paused_session_timeout_minutes"] = "15" };
         internal string Node = """{"id":"fixture-node","name":"Synthetic GPU","type":"transcode","url":"https://worker.invalid","enabled":true,"healthy":true,"group":"rack-a","active_jobs":2,"max_jobs":4,"egress_kbps":0,"max_bandwidth_kbps":0,"drain_requested":false,"drain_state":"none","key_issued":true,"config_etag":"\"node-1\"","capabilities":{"resolved":"qsv","render_devices":["/dev/dri/renderD128"],"transport_features":["trickplay_extract_v2"]},"network_access":{"synthetic-overlay":{"state":"connected","hostname":"synthetic-node"}}}""";
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -237,6 +237,7 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
             AdminShellPage.TryOpenHref("/admin/settings/playback"); await Until(() => inner.Content?.GetType().Name == "AdminPlaybackSettingsPage" && All(inner).OfType<ToggleSwitch>().Any(), "Playback Settings enters the registered page");
             var playback = (FrameworkElement)inner.Content;
             await Until(() => Shown(Find<FrameworkElement>(playback, "PlaybackRow_playback.preview_image_width")), "trickplay capability reveals preview settings");
+            await PausedPlaybackAsync(window, outer, playback, server);
             // Review finding 2: the last execution status of each marker task is rendered as the official badge and result line.
             await Until(() => All(playback).Any(c => c is FrameworkElement e && AutomationProperties.GetAutomationId(e) == "PlaybackTaskStatus_sync_markers"), "marker task status badges render");
             string BadgeText(string key) => All(Find<Border>(playback, "PlaybackTaskStatus_" + key)).OfType<TextBlock>().Single().Text;
@@ -265,9 +266,33 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
             heldPoll.SetResult(); await poll;
             await Task.Delay(300); Check(!Find<Button>(playback, "PlaybackTaskRun_sync_markers").IsEnabled, "the older idle poll answer does not flip the running task back to idle");
             server.RunMarksRunning = false;
+            var markerController = (AdminPlaybackSettingsController)Field(playback, "_controller")!;
+            var lazy = Find<ToggleSwitch>(playback, "Playback_markers.lazy_playback");
+            var lazyRow = Find<FrameworkElement>(playback, "PlaybackRow_markers.lazy_playback");
+            var storage = Find<ComboBox>(playback, "Playback_markers.online_storage");
+            var mode = Find<ComboBox>(playback, "Playback_markers.mode");
+            storage.SelectedItem = storage.Items.OfType<ComboBoxItem>().Single(i => (string)i.Tag == "on_demand");
+            await Until(() => Shown(lazyRow) && markerController.State.DirtyKeys.Contains("markers.online_storage"), "both sources with on-demand storage still show Find markers on playback");
+            Check(lazy.IsOn && !markerController.State.DirtyKeys.Contains("markers.lazy_playback"), "storage leaves the lazy setting alone");
+            lazy.IsOn = false;
+            await Until(() => markerController.State.DirtyKeys.Contains("markers.lazy_playback"), "explicit lazy edit staged");
+            mode.SelectedItem = mode.Items.OfType<ComboBoxItem>().Single(i => (string)i.Tag == "online");
+            await Until(() => All(lazyRow).OfType<TextBlock>().Any(t => t.Text == "Check online for missing or outdated markers when playback starts."), "kept lazy row describes online lookup");
+            Check(Shown(lazyRow) && All(lazyRow).OfType<Border>().Any(b => Shown(b) && AutomationProperties.GetName(b) == "Unsaved change"), "kept lazy row remains visibly changed");
+            foreach (var width in new[] { 1440, 720 })
+            {
+                window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(width, 1000));
+                await Until(() => outer.ActualWidth == width, "marker capture width");
+                mode.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = .2 });
+                await Task.Delay(300);
+                await Capture(outer, $"playback-marker-draft-{width}.png");
+            }
+            window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1440, 1000));
+            markerController.Discard();
+            await Until(() => markerController.State.DirtyKeys.Count == 0 && Shown(lazyRow), "marker draft discarded");
             Find<ToggleSwitch>(playback, "Playback_allow_4k_transcode").IsOn = false;
             await Until(() => !Shown(Find<FrameworkElement>(playback, "PlaybackRow_playback.prefer_lower_version_transcode")), "4K dependent row hides");
-            var mode = Find<ComboBox>(playback, "Playback_markers.mode"); mode.SelectedItem = mode.Items.OfType<ComboBoxItem>().Single(i => (string)i.Tag == "off");
+            mode.SelectedItem = mode.Items.OfType<ComboBoxItem>().Single(i => (string)i.Tag == "off");
             await Until(() => !Shown(Find<FrameworkElement>(playback, "PlaybackRow_markers.online_storage")), "marker mode updates dependent controls");
             await Capture(outer, "playback-settings.png");
             Find<TextBox>(playback, "Playback_playback.preview_image_width").Text = "320";
