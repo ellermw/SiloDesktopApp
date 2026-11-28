@@ -102,6 +102,9 @@ public sealed class AdminUserAccountEditTests
         Assert.Equal("standard", AdminUserAccountEdit.QualityPreset("720p"));
         Assert.Equal("4k", AdminUserAccountEdit.QualityPreset("2160p"));
         Assert.Equal("any", AdminUserAccountEdit.QualityPreset(null));
+        Assert.Equal("any", AdminUserAccountEdit.QualityOverrideTag(""));
+        Assert.Equal("standard", AdminUserAccountEdit.QualityOverrideTag("1080p"));
+        Assert.Equal("4k", AdminUserAccountEdit.QualityOverrideTag("2160p"));
     }
 
     [Theory]
@@ -109,18 +112,23 @@ public sealed class AdminUserAccountEditTests
     [InlineData("720p")]
     [InlineData("1440p")]
     [InlineData("4320p")]
+    [InlineData("4K")]
     [InlineData("any")]
     [InlineData("auto")]
     [InlineData("original")]
-    public void UnchangedPresetKeepsTheExactStoredQualityCeiling(string ceiling)
+    public void StoredQualityChoiceKeepsTheExactCeilingButPresetsReplaceIt(string ceiling)
     {
         var user = new JsonObject { ["max_playback_quality"] = ceiling };
         var preset = AdminUserAccountEdit.QualityPreset(ceiling);
-        var draft = AdminUserAccountEdit.QualityOverride(user["max_playback_quality"], preset);
+        var storedTag = AdminUserAccountEdit.QualityOverrideTag(ceiling);
+        Assert.Equal(AdminUserAccountEdit.StoredQualityTag, storedTag);
+        var draft = AdminUserAccountEdit.QualityOverride(user["max_playback_quality"], storedTag);
         var body = AdminUserAccountEdit.Diff(user, new JsonObject { ["max_playback_quality"] = draft?.DeepClone(), ["max_streams"] = 5 });
         Assert.Equal(["max_streams"], body.Select(pair => pair.Key));
         var otherPreset = preset == "4k" ? "standard" : "4k";
         Assert.Equal(AdminUserAccountEdit.QualityValue(otherPreset), AdminUserAccountEdit.QualityOverride(user["max_playback_quality"], otherPreset)?.GetValue<string>());
+        var presetBody = AdminUserAccountEdit.Diff(user, new JsonObject { ["max_playback_quality"] = AdminUserAccountEdit.QualityOverride(user["max_playback_quality"], preset) });
+        Assert.Equal(AdminUserAccountEdit.QualityValue(preset), presetBody["max_playback_quality"]?.GetValue<string>());
     }
 
     [Fact]

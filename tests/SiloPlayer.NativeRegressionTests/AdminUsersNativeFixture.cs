@@ -552,6 +552,17 @@ internal static class AdminUsersNativeFixture
             Check(server.QuotaBodies.TryDequeue(out var quotaBody) && quotaBody.Text("approval_mode") == "auto" && quotaBody.Text("limit_mode") == "custom" && quotaBody.Count("max_requests") == 5 && quotaBody.Count("window_days") == 14 && quotaBody.Count == 4,
                 "Request quota sends the four fields of the record under its own validator");
             Check(server.Writes == cardWrites + 5, "each card Save was exactly one synthetic mutation");
+            server.Target["max_playback_quality"] = "720p"; server.Version++;
+            playbackDialog = await OpenCardAsync("Edit Playback & streaming");
+            var quality = Control<ComboBox>(playbackDialog, "AccessQualityValue");
+            Check(quality.SelectedItem is ComboBoxItem { Content: "Custom (720p)" } && !playbackDialog.IsPrimaryButtonEnabled,
+                "the stored 720p ceiling is a separate choice and is not an unsaved change");
+            quality.SelectedItem = quality.Items.OfType<ComboBoxItem>().Single(item => item.Tag as string == "4k");
+            quality.SelectedItem = quality.Items.OfType<ComboBoxItem>().Single(item => item.Tag as string == "standard");
+            await SettledAsync(() => playbackDialog.IsPrimaryButtonEnabled);
+            await SaveCardAsync();
+            Check(server.AccountBodies.TryDequeue(out var qualityBody) && qualityBody.Count == 1 && qualityBody.Text("max_playback_quality") == "1080p",
+                "selecting 4K then 1080p replaces the stored 720p ceiling with 1080p");
             await InvokeAsync(FindButton(users, "Sign-in")); await SettledAsync(() => Ready(users) && shell.CurrentRequest.Get("tab") == "sign-in");
             var glassDialog = await OpenCardAsync("Configure break-glass");
             await CheckAccessFormAsync(window, glassDialog, "Break-glass", "access-breakglass", "Break-glass account");

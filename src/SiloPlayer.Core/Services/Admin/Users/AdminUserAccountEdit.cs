@@ -57,7 +57,7 @@ public static class AdminUserAccountEdit
     /// <summary>The playback ceiling a quality override sends: any is empty, standard 1080p, 4K 2160p.</summary>
     public static string QualityValue(string preset) => preset switch { "standard" => "1080p", "4k" => "2160p", _ => "" };
 
-    /// <summary>The preset a stored ceiling shows as: any, standard (up to 1080p) or 4k.</summary>
+    /// <summary>The preset category of a playback ceiling: any, standard (up to 1080p) or 4k.</summary>
     public static string QualityPreset(string? value) => (value ?? "").Trim().ToLowerInvariant() switch
     {
         "" or "any" or "original" or "auto" => "any",
@@ -66,9 +66,18 @@ public static class AdminUserAccountEdit
         _ => "any",
     };
 
-    /// <summary>A preset can represent multiple stored ceilings; keep the exact original ceiling until the selection changes.</summary>
-    public static JsonNode? QualityOverride(JsonNode? start, string preset) =>
-        start != null && QualityPreset(start.ToString()) == preset ? start : JsonValue.Create(QualityValue(preset));
+    public const string StoredQualityTag = "stored";
+
+    /// <summary>A non-preset ceiling has its own choice so it cannot be mistaken for a preset.</summary>
+    public static string QualityOverrideTag(string value)
+    {
+        var preset = QualityPreset(value);
+        return value == QualityValue(preset) ? preset : StoredQualityTag;
+    }
+
+    /// <summary>Keep the original ceiling only for the stored-value choice. Presets always send their own values.</summary>
+    public static JsonNode? QualityOverride(JsonNode? start, string tag) =>
+        tag == StoredQualityTag ? start : JsonValue.Create(QualityValue(tag));
 
     /// <summary>
     /// What a row that does not override resolves to for the group picked now (official <c>policyInheritHints</c> and <c>savedUserPolicyInheritHints</c>):

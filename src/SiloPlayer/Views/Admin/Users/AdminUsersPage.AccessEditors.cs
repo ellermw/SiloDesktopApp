@@ -170,8 +170,10 @@ internal static class AccessCards
                 ("any", T("web.admin.users.detail.access.value.anyQuality")), ("standard", "1080p"), ("4k", "4K"),
             };
             var startQuality = start["max_playback_quality"];
+            if (startQuality?.ToString() is { } storedQuality && AdminUserAccountEdit.QualityOverrideTag(storedQuality) == AdminUserAccountEdit.StoredQualityTag)
+                quality = [.. quality, (AdminUserAccountEdit.StoredQualityTag, $"{T("web.admin.users.detail.access.segment.custom")} ({storedQuality})")];
             var qualityRow = new ChoiceAccessRow(labels["max_playback_quality"], null, "AccessQuality", "max_playback_quality", quality, startQuality,
-                node => AdminUserAccountEdit.QualityPreset(node?.ToString()), tag => AdminUserAccountEdit.QualityOverride(startQuality, tag),
+                node => node == null ? null : AdminUserAccountEdit.QualityOverrideTag(node.ToString()), tag => AdminUserAccountEdit.QualityOverride(startQuality, tag),
                 hints.MaxPlaybackQualityKnown ? AdminUserAccountEdit.QualityPreset(hints.MaxPlaybackQuality) : null, editor.Touch, enabled);
             var streams = new NumberAccessRow(labels["max_streams"], null, "AccessStreams", "max_streams", 0, start["max_streams"], hints.MaxStreams,
                 value => value == 0 ? T("web.admin.users.detail.access.value.unlimited") : value.ToString(System.Globalization.CultureInfo.InvariantCulture),
