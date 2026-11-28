@@ -264,7 +264,7 @@ public sealed partial class AdminUsersApi(SiloApiClient client)
         {
             var current = await ReadAsync(lease, readback.Path, ct).ConfigureAwait(false);
             if (readback.Strong) AdminValidators.RequireStrong(current.ETag);
-            if ((readback.Strong && current.ETag != readback.ETag) || !JsonNode.DeepEquals(current.Body, readback.Body)) throw new AdminUsersReviewRequiredException();
+            if ((readback.Strong && current.ETag != readback.ETag) || !MatchesReadback(write, root, readback, current.Body!)) throw new AdminUsersReviewRequiredException();
         }
         lease.ThrowIfRetired();
         ct.ThrowIfCancellationRequested();

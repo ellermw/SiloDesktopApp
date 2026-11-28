@@ -44,7 +44,7 @@ public sealed partial class AdminUsersPage
     {
         var generation = _generation;
         RequireGeneration(generation);
-        if (_dialog != null || _workspace.NeedsReviewFor(_location.Segment(0), operation)) { _notice.Text = T("admin.native.users.refreshedNotice"); await LoadAsync(_location); return; }
+        if (FormBlocked(operation)) return;
         var review = await FreshReviewAsync(generation);
         await LoadChoicesAsync(generation, groups, libraries);
         RequireGeneration(generation);
@@ -90,7 +90,7 @@ public sealed partial class AdminUsersPage
     {
         var generation = _generation;
         RequireGeneration(generation);
-        if (_dialog != null || _workspace.NeedsReviewFor(_location.Segment(0), AdminUsersOperation.Quota)) { _notice.Text = T("admin.native.users.refreshedNotice"); await LoadAsync(_location); return; }
+        if (FormBlocked(AdminUsersOperation.Quota)) return;
         var review = await FreshReviewAsync(generation);
         await LoadChoicesAsync(generation, true, false);
         var path = "/api/v2/admin/request-users/" + AdminUsersApi.Segment(review.User.Text("id")) + "/limit";

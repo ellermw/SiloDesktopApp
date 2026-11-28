@@ -187,7 +187,7 @@ public sealed partial class AdminUsersPage
             if (user.Flag("password_login") && Feature("password_reset_email"))
                 reset.Add(Wire(MenuButton(T("admin.native.users.header.passwordEmail")), () => ResetPasswordAsync("email"),
                     !_workspace.NeedsReviewFor(id, AdminUsersOperation.ResetEmail)));
-            if (PasswordManage) reset.Add(Wire(MenuButton(T("web.admin.users.detail.header.setPassword")), () => SetPasswordAsync()));
+            if (PasswordManage) reset.Add(Wire(MenuButton(T("web.admin.users.detail.header.setPassword")), SetPasswordAsync));
             if (!user.Flag("password_login"))
             {
                 if (PasswordManage) actions.Children.Add(Wire(ActionButton(T("web.admin.users.detail.header.setPassword")), () => SetPasswordAsync(), user.Flag("enabled")));

@@ -44,7 +44,7 @@ public sealed partial class AdminUsersPage
         var account = user.Text("id");
         var username = user.Text("username");
         var email = user.Text("email");
-        var own = account == _review!.Viewer.Text("id");
+        var own = account == opened.Viewer.Text("id");
         var loginByPassword = user.Flag("password_login");
         var enabled = user.Flag("enabled");
         var canEmail = !own && loginByPassword && enabled && Feature("password_reset_email") && email.Length > 0;
@@ -93,7 +93,11 @@ public sealed partial class AdminUsersPage
         {
             var radio = new RadioButton { GroupName = group, MinWidth = 0, Padding = new(0), VerticalAlignment = VerticalAlignment.Top, Margin = new(0, 0, 0, 0) };
             AutomationProperties.SetAutomationId(radio, "PasswordResetOption_" + key); AutomationProperties.SetName(radio, title);
-            radio.Checked += (_, _) => { method = key; Sync(); };
+            radio.Checked += (_, _) =>
+            {
+                if (method != key) { method = key; Show(error, null); Show(warning, null); }
+                Sync();
+            };
             radios[key] = radio;
             var text = new StackPanel { Spacing = 2 };
             text.Children.Add(Medium(title, 14)); text.Children.Add(body);
@@ -155,9 +159,11 @@ public sealed partial class AdminUsersPage
                 var available = CanUse(key);
                 radio.IsEnabled = !busy && available;
                 if (radio.IsChecked != true && selected) radio.IsChecked = true;
-                cards[key].BorderBrush = selected ? Tint("AccentBrush", 0.5) : Tint("BorderBrush", 0.7);
-                cards[key].Background = selected ? Tint("AccentBrush", 0.06) : null;
-                cards[key].Opacity = available ? 1 : 0.6;
+                var card = cards[key];
+                ToolTipService.SetToolTip(card, _workspace.ReceiptReview(account, PasswordResetOperation(key)) != null ? verifyReset : null);
+                card.BorderBrush = selected ? Tint("AccentBrush", 0.5) : Tint("BorderBrush", 0.7);
+                card.Background = selected ? Tint("AccentBrush", 0.06) : null;
+                card.Opacity = available ? 1 : 0.6;
             }
             var passwordMode = method == "password" && !busy && CanUse(method);
             password.IsEnabled = passwordMode; mustChangeBox.IsEnabled = passwordMode;

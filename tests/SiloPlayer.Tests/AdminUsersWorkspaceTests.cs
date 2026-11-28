@@ -203,6 +203,48 @@ public sealed class AdminUsersWorkspaceTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task InviteCodeEditChecksTheSelectedCodeNotOtherRedemptions(bool selectedCodeChanged)
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        using var workspace = new AdminUsersWorkspace(authority);
+        var api = new AdminUsersApi(kit.Client);
+        const string path = "/api/v2/admin/invite-codes?limit=100";
+        var reviewedCodes = JsonNode.Parse("""{"items":[{"id":"c1","use_count":0},{"id":"c2","use_count":0}],"page":{"has_more":false}}""")!.AsObject();
+        var currentCodes = reviewedCodes.Copy();
+        currentCodes["items"]![selectedCodeChanged ? 0 : 1]!["use_count"] = 1;
+        var writes = 0;
+        kit.Http.Respond = (request, _) =>
+        {
+            var resource = request.RequestUri!.AbsolutePath;
+            if (request.Method != HttpMethod.Get)
+            {
+                Assert.Equal("/api/v2/admin/invite-codes/c1", resource);
+                writes++;
+                return Task.FromResult(AdminMonitorKit.Json("{}"));
+            }
+            return Task.FromResult(AdminMonitorKit.Json(resource switch
+            {
+                "/api/v2/admin/invite-codes" => currentCodes.ToJsonString(),
+                "/api/v2/admin/users/1" => """{"id":"1","role":"admin","is_owner":true,"enabled":true}""",
+                _ => """{"available":true,"allowed":true,"state":"available"}""",
+            }));
+        };
+        var generation = workspace.Activate();
+        var review = await workspace.ReadAsync(generation, (lease, token) => api.ReviewAsync(lease, "1", token));
+        var edit = new AdminUsersWrite(AdminUsersOperation.UpdateCode, new JsonObject { ["label"] = "Updated" }, "c1", Readbacks: [new(path, reviewedCodes)]);
+        if (selectedCodeChanged)
+            await Assert.ThrowsAsync<AdminUsersReviewRequiredException>(() => workspace.WriteAsync(generation, api, review, edit));
+        else
+            await workspace.WriteAsync(generation, api, review, edit);
+        Assert.Equal(selectedCodeChanged ? 0 : 1, writes);
+        Assert.Equal(selectedCodeChanged, workspace.NeedsReview);
+        Assert.False(workspace.OutcomeUnknown);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task PreSendReadFailureDoesNotBecomeAnUnknownWrite(bool cancelled)
     {
         using var kit = AdminMonitorKit.Create();

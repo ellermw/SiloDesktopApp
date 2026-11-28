@@ -222,7 +222,7 @@ public sealed class AdminUserAccountEditTests
         var grouped = AdminRequestTermsResolver.Inherited(User(), Json("""{"limit_mode":"custom","max_requests":3,"window_days":2,"approval_mode":"auto"}"""), settings)!;
         Assert.True(grouped.QuotaFromGroup && grouped.ApprovalFromGroup && grouped.AutoApprove);
         Assert.Equal((3L, 2L), (grouped.Max, grouped.Days));
-        var passes = AdminRequestTermsResolver.Inherited(User(), Json("""{"limit_mode":"inherit","approval_mode":"inherit","max_requests":null,"window_days":null}"""), settings)!;
+        var passes = AdminRequestTermsResolver.Inherited(User(), Json("""{"limit_mode":"inherit","max_requests":null,"window_days":null,"approval_mode":"inherit"}"""), settings)!;
         Assert.False(passes.QuotaFromGroup || passes.ApprovalFromGroup || passes.AutoApprove);
         Assert.Equal((10L, 7L), (passes.Max, passes.Days));
         Assert.Null(AdminRequestTermsResolver.Inherited(User(), null, settings));

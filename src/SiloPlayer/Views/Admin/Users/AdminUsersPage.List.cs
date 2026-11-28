@@ -36,9 +36,11 @@ public sealed partial class AdminUsersPage
                 break;
             default:
                 if (!AdminUsersRules.Available(_review?.Capabilities)) return;
-                await Task.WhenAll(RowsAsync("users", UsersPath(), generation, limit: _pageSize),
+                _lookupText = ""; _lookupRows = [];
+                var path = UsersPath();
+                await Task.WhenAll(RowsAsync("users", path, generation, limit: _pageSize),
                     Feature("access_groups") ? RowsAsync("groups", "/api/v2/admin/access-groups", generation) : Task.CompletedTask);
-                if (CanPublish(generation) && _lookup == null && !_loadErrors.ContainsKey("users") && !UsersPath().Contains('?')) QueueExactLookup();
+                if (CanPublish(generation) && _lookup == null && !_loadErrors.ContainsKey("users") && !path.Contains('?')) QueueExactLookup();
                 break;
         }
     }
@@ -111,6 +113,7 @@ public sealed partial class AdminUsersPage
             filters.Children.Add(sort);
         }
         panel.Children.Add(filters);
+        // The search box handles exact lookups. An already-filtered route can still be cleared for a full readback.
         if (UsersPath().Contains('?'))
             panel.Children.Add(Action("Clear exact-identity filter", () =>
             {
@@ -388,10 +391,9 @@ public sealed partial class AdminUsersPage
         var intro = Text(T("web.admin.settings.invitations.intro"), 14, true); intro.MaxWidth = 576;
         var invite = Wire(ActionButton(T("web.admin.settings.invitations.invite.button"), "mail-plus", "AccentButtonStyle", name: "Create invitation"), async () =>
         {
-            var initial = new JsonObject { ["delivery"] = "link", ["role"] = "user", ["create_profile"] = capability!.Flag("default_profile"), ["show_tour"] = true };
-            await EditAsync("Create invitation", "AdminInvitationCreateInputBody", initial, AdminUsersOperation.CreateInvitation, create: true,
-                locked: (_review!.Viewer.Flag("is_owner") ? Array.Empty<string>() : new[] { "role" })
-                    .Concat(capability.Flag("default_profile") && capability.Flag("profileless") ? [] : new[] { "create_profile" }).ToArray(), sensitiveResult: true);
+            var generation = _generation;
+            await CheckListCapabilityAsync(AdminUsersOperation.CreateInvitation, generation);
+            if (CanPublish(generation)) await CreateInvitationAsync();
         }, _rows.ContainsKey("invitations") && !_workspace.NeedsReloadReview);
         panel.Children.Add(_rows.ContainsKey("invitations") ? new SplitRow(intro, invite) { MinStart = 240, Gap = 16, RowGap = 16 } : intro);
         var items = Rows("invitations");
@@ -604,9 +606,12 @@ public sealed partial class AdminUsersPage
         var note = Text(T("admin.native.users.codes.note"), 14, true); note.MaxWidth = 576;
         if (capability!.Flag("client_selected_code") && _rows.ContainsKey("codes"))
         {
-            var create = Wire(ActionButton(T("web.admin.settings.inviteCodes.create.button"), "plus", "AccentButtonStyle", name: "Create invite code"), () => EditAsync("Create invite code", "AdminInviteCodeCreateInputBody",
-                new JsonObject { ["code"] = Guid.NewGuid().ToString("N")[..16].ToUpperInvariant(), ["label"] = "", ["max_uses"] = 10 }, AdminUsersOperation.CreateCode, create: true),
-                !_workspace.NeedsReloadReview);
+            var create = Wire(ActionButton(T("web.admin.settings.inviteCodes.create.button"), "plus", "AccentButtonStyle", name: "Create invite code"), async () =>
+            {
+                var generation = _generation;
+                await CheckListCapabilityAsync(AdminUsersOperation.CreateCode, generation);
+                if (CanPublish(generation)) await CreateCodeAsync();
+            }, !_workspace.NeedsReloadReview);
             panel.Children.Add(new SplitRow(note, create) { MinStart = 240, Gap = 16, RowGap = 16 });
         }
         else panel.Children.Add(note);
@@ -711,9 +716,19 @@ public sealed partial class AdminUsersPage
     private void AddCodeActions(UIElementCollection target, JsonObject item, double size, double iconSize)
     {
         var id = item.Text("id"); var code = item.Text("code");
-        target.Add(Wire(IconAction("pencil", T("admin.native.users.codes.edit"), size, iconSize), () => EditAsync("Edit invite code", "AdminInviteCodeUpdateInputBody", item, AdminUsersOperation.UpdateCode, id), !_workspace.NeedsReloadReview));
+        target.Add(Wire(IconAction("pencil", T("admin.native.users.codes.edit"), size, iconSize), async () =>
+        {
+            var generation = _generation;
+            await CheckListCapabilityAsync(AdminUsersOperation.UpdateCode, generation);
+            if (CanPublish(generation)) await EditCodeAsync(item);
+        }, !_workspace.NeedsReloadReview));
         target.Add(Wire(IconAction("circle-plus", T("web.admin.settings.inviteCodes.topUpLabel", ("code", code)), size, iconSize),
-            () => EditAsync("Add uses", "AdminInviteCodeTopUpInputBody", new JsonObject { ["additional_uses"] = 1 }, AdminUsersOperation.TopUpCode, id, create: true), !_workspace.NeedsReloadReview));
+            async () =>
+            {
+                var generation = _generation;
+                await CheckListCapabilityAsync(AdminUsersOperation.TopUpCode, generation);
+                if (CanPublish(generation)) await TopUpCodeAsync(item);
+            }, !_workspace.NeedsReloadReview));
         target.Add(Wire(IconAction("trash-2", T("web.admin.settings.inviteCodes.deleteLabel", ("code", code)), size, iconSize),
             () => ConfirmAsync("Delete invite code", "Existing accounts remain. This code can no longer be used.", new(AdminUsersOperation.DeleteCode, ResourceId: id)), !_workspace.NeedsReloadReview));
     }
@@ -736,9 +751,19 @@ public sealed partial class AdminUsersPage
                 (T("web.admin.settings.inviteCodes.table.status"), CodeStatus(item)),
                 (T("web.admin.settings.inviteCodes.table.created"), Text(AccountDate(item.Text("created_at")), 14))));
             var buttons = new LogsWrapPanel { Spacing = 8, RowSpacing = 8 };
-            buttons.Children.Add(Wire(ActionButton(T("admin.native.users.codes.edit"), "pencil", "OutlineButtonStyle", 40), () => EditAsync("Edit invite code", "AdminInviteCodeUpdateInputBody", item, AdminUsersOperation.UpdateCode, id), !_workspace.NeedsReloadReview));
+            buttons.Children.Add(Wire(ActionButton(T("admin.native.users.codes.edit"), "pencil", "OutlineButtonStyle", 40), async () =>
+            {
+                var generation = _generation;
+                await CheckListCapabilityAsync(AdminUsersOperation.UpdateCode, generation);
+                if (CanPublish(generation)) await EditCodeAsync(item);
+            }, !_workspace.NeedsReloadReview));
             buttons.Children.Add(Wire(ActionButton(T("web.admin.settings.inviteCodes.topUpForm.submit"), "circle-plus", "OutlineButtonStyle", 40),
-                () => EditAsync("Add uses", "AdminInviteCodeTopUpInputBody", new JsonObject { ["additional_uses"] = 1 }, AdminUsersOperation.TopUpCode, id, create: true), !_workspace.NeedsReloadReview));
+                async () =>
+                {
+                    var generation = _generation;
+                    await CheckListCapabilityAsync(AdminUsersOperation.TopUpCode, generation);
+                    if (CanPublish(generation)) await TopUpCodeAsync(item);
+                }, !_workspace.NeedsReloadReview));
             buttons.Children.Add(Wire(ActionButton(T("web.admin.settings.inviteCodes.delete.confirm"), "trash-2", "OutlineButtonStyle", 40, T("web.admin.settings.inviteCodes.deleteLabel", ("code", code))),
                 () => ConfirmAsync("Delete invite code", "Existing accounts remain. This code can no longer be used.", new(AdminUsersOperation.DeleteCode, ResourceId: id)), !_workspace.NeedsReloadReview));
             card.Children.Add(buttons);
