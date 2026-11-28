@@ -1,3 +1,9 @@
+# November 28 — Faster launcher verification requires a full installer
+
+Keep the in-app incremental update available: it replaces only versioned client files, not the root launcher or its copy of `SiloPlayer.Core.dll`. An existing installation gets the launcher speed-up by running this release’s full installer over the existing installation; taking only the in-app incremental update leaves the old launcher hashing the payload on every launch. Include this requirement in the published release notes.
+
+For startup QA, run the full installer before comparing launcher timings. The first confirmed launch verifies the full payload; later confirmed launches can reuse the verification receipt on an eligible installation if file metadata is unchanged. Pending and fallback launches still verify file contents. In `startup_timing.txt`, `launcher_to_app_ms=-` means no usable launcher timing was received: older launchers do not send it, but the missing value alone does not identify the launcher version.
+
 # November 26 — Uninstall removes everything; updates stop leaving files behind
 
 Owner report: after uninstalling, `C:\Program Files\Silo Desktop Player` stayed and a fresh install of an older stable refused it until the folder was deleted by hand. Owner decision: uninstall removes everything (install folder, downloaded updates, caches, logs, settings, sign-in), with no option to keep settings. Branch `t3/uninstall-and-update-cleanup` from Beta `969384d49`; versions unchanged.
