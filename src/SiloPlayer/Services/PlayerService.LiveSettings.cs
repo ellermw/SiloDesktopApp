@@ -148,12 +148,13 @@ public partial class PlayerService
                     _liveSettingsContract = contract;
                 }
                 var capability = contract.Capabilities;
-                var keys = new List<string>(BaseLiveSettingKeys);
-                if (capability.Revision >= 7) keys.Add(IntroSkipModeKey);
-                if (capability.Revision >= 9) keys.AddRange(SeekPreferences.Keys);
-                if (capability.Revision >= 23) keys.Add(BufferingQualityModeKey);
-                if (MarkerDetailsPreferences.Supports(capability)) keys.AddRange(MarkerDetailsPreferences.Keys);
-                return await api.GetContractEffectiveSettingsAsync(identity, keys, ct).ConfigureAwait(false);
+                var requestedKeys = new List<string>(BaseLiveSettingKeys);
+                if (capability.Revision >= 7) requestedKeys.Add(IntroSkipModeKey);
+                if (capability.Revision >= 9) requestedKeys.AddRange(SeekPreferences.Keys);
+                if (capability.Revision >= 23) requestedKeys.Add(BufferingQualityModeKey);
+                if (MarkerDetailsPreferences.Supports(capability)) requestedKeys.AddRange(MarkerDetailsPreferences.Keys);
+                return await PlaybackSettingsRefresh.ReadAvailableAsync(requestedKeys.ToArray(),
+                    keys => api.GetContractEffectiveSettingsAsync(identity, keys, ct), ct).ConfigureAwait(false);
             },
             DispatchPlaybackSettingsAsync,
             settings =>

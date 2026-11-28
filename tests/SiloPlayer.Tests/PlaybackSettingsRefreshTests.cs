@@ -1,3 +1,4 @@
+using System.Text.Json;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Services;
 
@@ -77,6 +78,41 @@ public class PlaybackSettingsRefreshTests
             _ => Task.FromException<ContractEffectiveSettingsResponse>(new HttpRequestException("fixture failure")),
             Publish, values => accepted = values.Revision);
         Assert.Equal(1, accepted);
+    }
+
+    [Fact]
+    public async Task ARejectedKeyDoesNotPreventOtherSettingsFromApplying()
+    {
+        const string autoplay = "playback.auto_play_next";
+        string[] keys = [autoplay, NextUpPromptTiming.SettingKey, SubtitlePreferences.AppearanceKey, SubtitlePreferences.OffsetKey];
+        ContractEffectiveSettingsResponse? applied = null;
+        var refresh = new PlaybackSettingsRefresh();
+
+        await refresh.RequestAsync("selected", Owner, default, () => true, ct =>
+            PlaybackSettingsRefresh.ReadAvailableAsync(keys, requested =>
+            {
+                if (requested.Contains(NextUpPromptTiming.SettingKey))
+                    throw new ApiException("unknown_key", "This server has no Next Up timing setting.", 422);
+                return Task.FromResult(new ContractEffectiveSettingsResponse
+                {
+                    Settings = requested.Select(key => new ContractEffectiveSettingEntry
+                    {
+                        Key = key,
+                        Value = key switch
+                        {
+                            autoplay => JsonSerializer.SerializeToElement(false),
+                            SubtitlePreferences.OffsetKey => JsonSerializer.SerializeToElement(900),
+                            _ => JsonSerializer.SerializeToElement(new { })
+                        }
+                    }).ToList()
+                });
+            }, ct), Publish, values => applied = values);
+
+        Assert.NotNull(applied);
+        Assert.Collection(applied!.Settings,
+            entry => { Assert.Equal(autoplay, entry.Key); Assert.False(entry.Value.GetBoolean()); },
+            entry => Assert.Equal(SubtitlePreferences.AppearanceKey, entry.Key),
+            entry => { Assert.Equal(SubtitlePreferences.OffsetKey, entry.Key); Assert.Equal(900, entry.Value.GetInt32()); });
     }
 
     [Fact]

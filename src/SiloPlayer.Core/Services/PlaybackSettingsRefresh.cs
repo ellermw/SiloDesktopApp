@@ -31,6 +31,26 @@ public sealed class PlaybackSettingsRefresh
         lock (_gate) _pending?.Cancel();
     }
 
+    public static async Task<ContractEffectiveSettingsResponse> ReadAvailableAsync(string[] keys,
+        Func<string[], Task<ContractEffectiveSettingsResponse>> read, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        try { return await read(keys).ConfigureAwait(false); }
+        catch (ApiException ex) when (ex.StatusCode == 422)
+        {
+            // A server can reject the whole batch when just one key is unknown.
+            if (keys.Length <= 1) return new();
+            var middle = keys.Length / 2;
+            var results = await Task.WhenAll(ReadAvailableAsync(keys[..middle], read, ct),
+                ReadAvailableAsync(keys[middle..], read, ct)).ConfigureAwait(false);
+            return new()
+            {
+                Settings = [.. results[0].Settings, .. results[1].Settings],
+                Revision = Math.Max(results[0].Revision, results[1].Revision)
+            };
+        }
+    }
+
     private async Task RefreshAsync(CancellationTokenSource pending, Func<bool> isCurrent,
         Func<CancellationToken, Task<ContractEffectiveSettingsResponse>> read,
         Func<Action, CancellationToken, Task> dispatch, Action<ContractEffectiveSettingsResponse> apply)
