@@ -643,12 +643,8 @@ public partial class SettingsViewModel : ObservableObject
             {
                 try
                 {
-                    var accessibility = await _settingsApi.GetEffectiveSettingsAsync(
-                        ["ui_text_scale", "ui_text_weight", "ui_high_contrast"]);
-                    var scaleValue = accessibility.Settings.FirstOrDefault(x => x.Key == "ui_text_scale")?.EffectiveValue;
-                    TextScale = scaleValue is "large" or "x-large" ? scaleValue : "default";
-                    TextWeight = accessibility.Settings.FirstOrDefault(x => x.Key == "ui_text_weight")?.EffectiveValue == "strong" ? "strong" : "default";
-                    HighContrast = string.Equals(accessibility.Settings.FirstOrDefault(x => x.Key == "ui_high_contrast")?.EffectiveValue, "true", StringComparison.OrdinalIgnoreCase);
+                    var accessibility = await _settingsApi.GetEffectiveSettingsAsync(AppearancePreferenceValues.AccessibilityKeys);
+                    (TextScale, TextWeight, HighContrast) = AppearancePreferenceValues.Accessibility(accessibility);
                 }
                 catch
                 {
@@ -848,19 +844,108 @@ public partial class SettingsViewModel : ObservableObject
 
     public async Task SetAccessibilityAsync(string? textScale = null, string? textWeight = null, bool? highContrast = null)
     {
-        if (textScale != null) TextScale = textScale is "large" or "x-large" ? textScale : "default";
-        if (textWeight != null) TextWeight = textWeight == "strong" ? "strong" : "default";
-        if (highContrast.HasValue) HighContrast = highContrast.Value;
+        var owner = _settingsApi.CaptureIdentityContext();
+        List<SettingSaveReconciler.Change> changes = [];
+        // Register the whole batch before any write settles, so a re-read can't roll back a key still being saved.
+        if (textScale != null)
+        {
+            var value = AppearancePreferenceValues.TextScale(textScale);
+            changes.Add(_saves.Begin(owner, "ui_text_scale", value, TextScale));
+            TextScale = value;
+        }
+        if (textWeight != null)
+        {
+            var value = AppearancePreferenceValues.TextWeight(textWeight);
+            changes.Add(_saves.Begin(owner, "ui_text_weight", value, TextWeight));
+            TextWeight = value;
+        }
+        if (highContrast.HasValue)
+        {
+            changes.Add(_saves.Begin(owner, "ui_high_contrast", highContrast.Value ? "true" : "false", HighContrast ? "true" : "false"));
+            HighContrast = highContrast.Value;
+        }
 
         _accessibilityService.Apply(TextScale, TextWeight, HighContrast);
-        try
+        var reportedFailure = false;
+        void ReportFailure(Exception failure)
         {
-            if (textScale != null) await _settingsApi.PutSettingAsync("ui_text_scale", TextScale);
-            if (textWeight != null) await _settingsApi.PutSettingAsync("ui_text_weight", TextWeight);
-            if (highContrast.HasValue) await _settingsApi.PutSettingAsync("ui_high_contrast", HighContrast ? "true" : "false");
-            ShowStatus("Accessibility preference saved");
+            if (reportedFailure) return;
+            reportedFailure = true;
+            ShowError($"Failed to save accessibility preference: {failure.DisplayMessage()}");
         }
-        catch (Exception ex) { ShowError($"Failed to save accessibility preference: {ex.DisplayMessage()}"); }
+        await Task.WhenAll(changes.Select(change => SaveAppearanceAsync(owner, change, ReportFailure)));
+        if (!reportedFailure && _settingsApi.CaptureIdentityContext() == owner) ShowStatus("Accessibility preference saved");
+    }
+
+    // Official #5204: a refused save shows the last stored value at once if it is known. Otherwise wait for saves
+    // to settle and read what the server holds. Never repaint another server or profile, or use a read that failed.
+    private readonly SettingSaveReconciler _saves = new();
+
+    private async Task<bool> SaveAppearanceAsync(ApiIdentityContext owner, SettingSaveReconciler.Change change, Action<Exception> reportFailure)
+    {
+        Exception? failure = null;
+        try { await _settingsApi.PutSettingAsync(owner, change.Key, change.Value); }
+        catch (Exception ex) { failure = ex; }
+        var current = _settingsApi.CaptureIdentityContext();
+        var settled = failure == null ? _saves.Succeeded(change, current) : _saves.Failed(change, failure, current);
+        if (current == owner)
+        {
+            if (settled.Show is { } stored) ShowStoredAppearance(change.Key, stored);
+            if (failure != null) reportFailure(failure);
+        }
+        if (settled.Reread) await ReconcileAppearanceAsync(current);
+        return failure == null;
+    }
+
+    private void ShowStoredAppearance(string key, string stored)
+    {
+        switch (key)
+        {
+            case "ui_text_scale": TextScale = AppearancePreferenceValues.TextScale(stored); break;
+            case "ui_text_weight": TextWeight = AppearancePreferenceValues.TextWeight(stored); break;
+            case "ui_high_contrast": HighContrast = AppearancePreferenceValues.HighContrast(stored); break;
+            case "ui.date_format":
+            case "ui.time_format":
+                var local = _settingsService.Load();
+                if (key == "ui.date_format") { DateFormat = AppearancePreferenceValues.DateFormat(stored); local.UiDateFormat = DateFormat; }
+                else { TimeFormat = AppearancePreferenceValues.TimeFormat(stored); local.UiTimeFormat = TimeFormat; }
+                _settingsService.Save(local);
+                return;
+        }
+        _accessibilityService.Apply(TextScale, TextWeight, HighContrast);
+    }
+
+    /// <summary>Reads the five stored preferences once no save is pending and shows them; a failed read changes nothing and is owed again.</summary>
+    private async Task ReconcileAppearanceAsync(ApiIdentityContext owner)
+    {
+        while (true)
+        {
+            var request = _settingsApi.CaptureContext();
+            if (_settingsApi.CaptureIdentityContext() != owner) return;
+            if (_saves.BeginReread(owner) is not { } version) return;
+            try
+            {
+                var accessibility = _settingsApi.GetEffectiveSettingsAsync(request, AppearancePreferenceValues.AccessibilityKeys);
+                var date = _settingsApi.GetSettingAsync(request, "ui.date_format");
+                var time = _settingsApi.GetSettingAsync(request, "ui.time_format");
+                await Task.WhenAll(accessibility, date, time);
+                if (_settingsApi.CaptureIdentityContext() != owner) return;
+                // Retry stale answers, deferring again if a newer save is still pending.
+                if (!_settingsApi.IsCurrentContext(request) || _saves.SaveVersion != version) continue;
+                var (scale, weight, contrast) = AppearancePreferenceValues.Accessibility(accessibility.Result);
+                (TextScale, TextWeight, HighContrast) = (scale, weight, contrast);
+                _accessibilityService.Apply(TextScale, TextWeight, HighContrast);
+                ShowStoredAppearance("ui.date_format", date.Result.Value);
+                ShowStoredAppearance("ui.time_format", time.Result.Value);
+            }
+            catch (Exception)
+            {
+                if (_settingsApi.CaptureIdentityContext() != owner) return;
+                if (!_settingsApi.IsCurrentContext(request)) continue;
+                _saves.OweReread(owner);
+            }
+            return;
+        }
     }
 
     private static List<int> ParseLibraryIds(string? json)
@@ -1253,34 +1338,33 @@ public partial class SettingsViewModel : ObservableObject
 
     public async Task SetDateFormatAsync(string value)
     {
+        var previous = DateFormat;
         DateFormat = NormalizeDateFormat(value);
-        await SaveDateTimeFormatAsync("ui.date_format", DateFormat, date: true);
+        await SaveDateTimeFormatAsync("ui.date_format", DateFormat, previous, date: true);
     }
 
     public async Task SetTimeFormatAsync(string value)
     {
+        var previous = TimeFormat;
         TimeFormat = NormalizeTimeFormat(value);
-        await SaveDateTimeFormatAsync("ui.time_format", TimeFormat, date: false);
+        await SaveDateTimeFormatAsync("ui.time_format", TimeFormat, previous, date: false);
     }
 
-    private async Task SaveDateTimeFormatAsync(string key, string value, bool date)
+    private async Task SaveDateTimeFormatAsync(string key, string value, string previous, bool date)
     {
+        var owner = _settingsApi.CaptureIdentityContext();
         var local = _settingsService.Load();
         if (date) local.UiDateFormat = value; else local.UiTimeFormat = value;
         _settingsService.Save(local);
-        try
-        {
-            await _settingsApi.PutSettingAsync(key, value);
+        var change = _saves.Begin(owner, key, value, previous);
+        if (await SaveAppearanceAsync(owner, change, failure => ShowError($"Failed to save date and time preference: {failure.DisplayMessage()}"))
+            && _settingsApi.CaptureIdentityContext() == owner)
             ShowStatus("Date and time preference saved");
-        }
-        catch (Exception ex) { ErrorMessage = $"Failed to save date and time preference: {ex.DisplayMessage()}"; }
     }
 
-    private static string NormalizeDateFormat(string? value)
-        => value is "DD/MM/YYYY" or "MM/DD/YYYY" or "YYYY-MM-DD" ? value : "auto";
+    private static string NormalizeDateFormat(string? value) => AppearancePreferenceValues.DateFormat(value);
 
-    private static string NormalizeTimeFormat(string? value)
-        => value is "12h" or "24h" ? value : "auto";
+    private static string NormalizeTimeFormat(string? value) => AppearancePreferenceValues.TimeFormat(value);
 
     [RelayCommand]
     private Task ResetNextUpModeAsync() => WriteNextUpPreferenceAsync(reset: true);
