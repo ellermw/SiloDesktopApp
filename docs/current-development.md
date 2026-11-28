@@ -1,3 +1,9 @@
+# November 26 — Catalog import sources and completed restore jobs
+
+On Beta `c26719144`, ported Silo Server #5206 and #5185 from WebUI `c59798116`. Both catalog job lists use the export job ID for the source label when the server supplies it. Restore retains a confirmed terminal job for the current authority, so a stale jobs list leaves the chooser open with the completed report available.
+
+The x64 publish, 168 focused unit tests, 57 Maintenance native checks and 88 Backups native checks passed. Opened both catalog job lists and the reopened restore chooser at 1440 and 800 pixels. Verification used synthetic responses.
+
 # November 26 — Direct connection diagnostics and OAuth start budget
 
 On Beta `c26719144`, ported Silo Server #5273 and #5277 from WebUI `c59798116`. Direct Connections names the supplied engine state, explains replica and tuning outcomes, and formats host values and bounds. Security reads and saves the OAuth start budget with the existing config validator when the server reports it.
