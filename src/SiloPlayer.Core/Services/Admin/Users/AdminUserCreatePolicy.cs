@@ -148,21 +148,21 @@ public static class AdminUserCreatePolicy
 
     public const long LowStreamBitrateKbps = 1000;
 
-    private static readonly Regex MbpsText = new(@"^\s*(\d+([.,]\d{0,3})?|[.,]\d{1,3})\s*$", RegexOptions.CultureInvariant);
+    private static readonly Regex MbpsText = new(@"^\s*([0-9]+([.,][0-9]{0,3})?|[.,][0-9]{1,3})\s*$", RegexOptions.CultureInvariant);
 
     /// <summary>A typed custom cap in Mbps as kbps: a positive number the API can store exactly (three decimals at most), else null. 0 means unlimited and has its own choice.</summary>
     public static long? ParseStreamBitrateMbps(string text)
     {
-        if (!MbpsText.IsMatch(text)) return null;
-        var mbps = double.Parse(text.Trim().Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture);
-        var kbps = (long)Math.Round(mbps * 1000, MidpointRounding.AwayFromZero);
-        return kbps > 0 ? kbps : null;
+        if (!MbpsText.IsMatch(text) ||
+            !decimal.TryParse(text.Trim().Replace(',', '.'), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var mbps) ||
+            mbps <= 0 || mbps > long.MaxValue / 1000m) return null;
+        return (long)(mbps * 1000m);
     }
 
     public static bool IsLowStreamBitrate(long kbps) => kbps > 0 && kbps < LowStreamBitrateKbps;
 
     /// <summary>kbps as an exact Mbps number text: 8000 is "8", 1500 is "1.5", 250 is "0.25".</summary>
-    public static string StreamBitrateMbpsText(long kbps) => (kbps / 1000d).ToString("0.###", CultureInfo.InvariantCulture);
+    public static string StreamBitrateMbpsText(long kbps) => (kbps / 1000m).ToString("0.###", CultureInfo.InvariantCulture);
 
     // ── Email ───────────────────────────────────────────────────────────────────────────────────
 

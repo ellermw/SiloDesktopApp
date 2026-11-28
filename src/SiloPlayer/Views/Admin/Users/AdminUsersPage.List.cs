@@ -50,7 +50,8 @@ public sealed partial class AdminUsersPage
         var available = AdminUsersRules.Available(_review?.Capabilities);
         var actions = new LogsWrapPanel { Spacing = 8, RowSpacing = 8 };
         actions.Children.Add(Wire(ActionButton(T("web.admin.users.list.accessGroupsLink"), "settings-2"), () => { AdminShellPage.Open(new(AdminRoute.AccessGroups)); return Task.CompletedTask; }));
-        actions.Children.Add(Wire(ActionButton(T("web.admin.users.list.addUser"), "plus", "AccentButtonStyle"), CreateUserAsync, available));
+        actions.Children.Add(Wire(ActionButton(T("web.admin.users.list.addUser"), "plus", "AccentButtonStyle"), CreateUserAsync, available && !_workspace.NeedsReview));
+        if (_workspace.NeedsReview) actions.Children.Add(Action(T("admin.native.users.reload"), () => LoadAsync(_location)));
         _body.Children.Add(LogsNativeUi.Header(T("web.admin.users.list.title"), T("web.admin.users.list.subtitle"), actions));
         AddLoadFailures();
         if (!available) _body.Children.Add(Text(T("web.admin.users.list.unavailable"), 14));

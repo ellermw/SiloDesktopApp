@@ -15,7 +15,13 @@ public sealed partial class AdminUsersPage
             if (!_rows.ContainsKey("groups")) await RowsAsync("groups", "/api/v2/admin/access-groups", generation);
             RequireGeneration(generation);
             if (!_rows.ContainsKey("groups")) throw new InvalidOperationException(T("admin.native.users.choicesFailed"));
-            while (_rows["groups"] is { Complete: false } state && state.Items.Count < AdminUsersApi.MaxRows && state.Seen.Count < 9) { await MoreAsync("groups"); RequireGeneration(generation); }
+            while (_rows["groups"] is { Complete: false } state && state.Items.Count < AdminUsersApi.MaxRows && state.Seen.Count < 9)
+            {
+                var seen = state.Seen.Count;
+                await MoreAsync("groups");
+                RequireGeneration(generation);
+                if (_rows["groups"].Seen.Count <= seen) throw new InvalidOperationException(T("admin.native.users.choicesFailed"));
+            }
         }
         if (libraries)
         {
@@ -163,19 +169,15 @@ internal static class AccessCards
             {
                 ("any", T("web.admin.users.detail.access.value.anyQuality")), ("standard", "1080p"), ("4k", "4K"),
             };
-            var qualityRow = new ChoiceAccessRow(labels["max_playback_quality"], null, "AccessQuality", "max_playback_quality", quality, start["max_playback_quality"],
-                node => AdminUserAccountEdit.QualityPreset(node?.ToString()), tag => JsonValue.Create(AdminUserAccountEdit.QualityValue(tag)),
+            var startQuality = start["max_playback_quality"];
+            var qualityRow = new ChoiceAccessRow(labels["max_playback_quality"], null, "AccessQuality", "max_playback_quality", quality, startQuality,
+                node => AdminUserAccountEdit.QualityPreset(node?.ToString()), tag => AdminUserAccountEdit.QualityOverride(startQuality, tag),
                 hints.MaxPlaybackQualityKnown ? AdminUserAccountEdit.QualityPreset(hints.MaxPlaybackQuality) : null, editor.Touch, enabled);
             var streams = new NumberAccessRow(labels["max_streams"], null, "AccessStreams", "max_streams", 0, start["max_streams"], hints.MaxStreams,
                 value => value == 0 ? T("web.admin.users.detail.access.value.unlimited") : value.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 T("web.admin.users.detail.access.playback.streamsHint"), T("web.admin.users.detail.access.playback.streamsInvalid"), editor.Touch, enabled);
-            var effective = editor.Current["effective_policy"] as JsonObject;
-            // A custom row shows what applies now, which also covers an overridden count under an inherited switch.
-            AdminUserVideoTranscoding? video = start["transcode_allowed"] == null && start["max_transcodes"] == null ? null
-                : AdminUserVideoTranscoding.FromEffective(start["transcode_allowed"] is JsonValue allowed && allowed.TryGetValue<bool>(out var flag) ? flag : effective.Flag("transcode_allowed"),
-                    start["max_transcodes"] is JsonValue count && UserJson.TryInteger(count, out var max) ? max : effective.Count("max_transcodes"));
             var inheritedVideo = hints.TranscodeAllowed != null && hints.MaxTranscodes != null ? AdminUserVideoTranscoding.FromEffective(hints.TranscodeAllowed.Value, hints.MaxTranscodes.Value) : null;
-            var videoRow = new VideoAccessRow(labels["transcode_allowed"], "AccessVideo", video, inheritedVideo, editor.Touch, enabled);
+            var videoRow = new VideoAccessRow(labels["transcode_allowed"], "AccessVideo", start, inheritedVideo, editor.Touch, enabled);
             var audio = Allowed(editor, labels["audio_transcode_allowed"], null, "AccessAudio", "audio_transcode_allowed", start, hints.AudioTranscodeAllowed, enabled);
             var remote = new BitrateAccessRow(labels["max_remote_stream_bitrate_kbps"], T("web.admin.users.detail.access.playback.remoteDescription"), "AccessRemote", "max_remote_stream_bitrate_kbps",
                 start["max_remote_stream_bitrate_kbps"], hints.MaxRemoteStreamBitrateKbps, editor.Touch, enabled);

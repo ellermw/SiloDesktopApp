@@ -165,7 +165,8 @@ public sealed partial class AdminUsersPage
             await dialog.ShowAsync();
             if (!_workspace.IsCurrent(generation)) return;
             handedOff = true;
-            if (result != null) { RequireGeneration(generation); await LoadAsync(_location); }
+            // Read the list again after an unconfirmed create without replaying the write.
+            if (result != null || blocked) { RequireGeneration(generation); await LoadAsync(_location); }
         }
         finally
         {

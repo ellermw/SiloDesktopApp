@@ -148,6 +148,7 @@ public sealed class AdminUserCreatePolicyTests
     [InlineData("0.25", 250)]
     [InlineData("12,5", 12500)]
     [InlineData(".5", 500)]
+    [InlineData("8.", 8000)]
     [InlineData(" 20 ", 20000)]
     [InlineData("0", null)]
     [InlineData("0.", null)]
@@ -155,6 +156,11 @@ public sealed class AdminUserCreatePolicyTests
     [InlineData("1.2345", null)]
     [InlineData("abc", null)]
     [InlineData("-3", null)]
+    [InlineData("١.٥", null)]
+    [InlineData("１２.５", null)]
+    [InlineData("1000000000000000000000000", null)]
+    [InlineData("10000000000000000000000000000000000000000", null)]
+    [InlineData("9223372036854775.808", null)]
     public void ACustomBitrateIsAPositiveNumberOfMbpsWithThreeDecimalsAtMost(string text, int? expected) =>
         Assert.Equal((long?)expected, AdminUserCreatePolicy.ParseStreamBitrateMbps(text));
 
@@ -164,6 +170,7 @@ public sealed class AdminUserCreatePolicyTests
         Assert.Equal("8", AdminUserCreatePolicy.StreamBitrateMbpsText(8000));
         Assert.Equal("1.5", AdminUserCreatePolicy.StreamBitrateMbpsText(1500));
         Assert.Equal("0.25", AdminUserCreatePolicy.StreamBitrateMbpsText(250));
+        Assert.Equal(long.MaxValue, AdminUserCreatePolicy.ParseStreamBitrateMbps(AdminUserCreatePolicy.StreamBitrateMbpsText(long.MaxValue)));
         Assert.True(AdminUserCreatePolicy.IsLowStreamBitrate(500));
         Assert.False(AdminUserCreatePolicy.IsLowStreamBitrate(1000));
         Assert.False(AdminUserCreatePolicy.IsLowStreamBitrate(0));

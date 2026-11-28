@@ -11,6 +11,15 @@ public sealed record AdminUserVideoTranscoding(string Mode, long Max = 0)
     public static AdminUserVideoTranscoding FromEffective(bool allowed, long max) =>
         !allowed ? new(Off) : max == 0 ? new(Unlimited) : new(Limit, max);
 
+    /// <summary>A Custom row shows the resolved mode, even if only one of its fields is overridden.</summary>
+    public static AdminUserVideoTranscoding? FromOverrides(JsonObject user)
+    {
+        if (user["transcode_allowed"] == null && user["max_transcodes"] == null) return null;
+        var effective = user["effective_policy"] as JsonObject;
+        return FromEffective(user["transcode_allowed"] is JsonValue allowed && allowed.TryGetValue<bool>(out var flag) ? flag : effective.Flag("transcode_allowed"),
+            user["max_transcodes"] is JsonValue count && UserJson.TryInteger(count, out var max) ? max : effective.Count("max_transcodes"));
+    }
+
     /// <summary>Off sends false and no count, unlimited true and 0, a limit true and the count; Default sends neither (null, null).</summary>
     public static (bool? Allowed, long? Max) ToFields(AdminUserVideoTranscoding? value) => value == null ? (null, null) : value.Mode switch
     {
@@ -21,6 +30,14 @@ public sealed record AdminUserVideoTranscoding(string Mode, long Max = 0)
 
     public static bool Same(AdminUserVideoTranscoding? a, AdminUserVideoTranscoding? b) =>
         a == null || b == null ? a == b : a.Mode == b.Mode && (a.Mode != Limit || a.Max == b.Max);
+
+    /// <summary>Keep the original overrides unless the editor's mode or count changed.</summary>
+    public static (JsonNode? Allowed, JsonNode? Max) DraftFields(JsonObject start, AdminUserVideoTranscoding? draft)
+    {
+        if (Same(FromOverrides(start), draft)) return (start["transcode_allowed"], start["max_transcodes"]);
+        var (allowed, max) = ToFields(draft);
+        return (allowed is { } flag ? JsonValue.Create(flag) : null, max is { } count ? JsonValue.Create(count) : null);
+    }
 }
 
 /// <summary>
@@ -48,6 +65,10 @@ public static class AdminUserAccountEdit
         "4k" or "uhd" or "2160p" or "4320p" => "4k",
         _ => "any",
     };
+
+    /// <summary>A preset can represent multiple stored ceilings; keep the exact original ceiling until the selection changes.</summary>
+    public static JsonNode? QualityOverride(JsonNode? start, string preset) =>
+        start != null && QualityPreset(start.ToString()) == preset ? start : JsonValue.Create(QualityValue(preset));
 
     /// <summary>
     /// What a row that does not override resolves to for the group picked now (official <c>policyInheritHints</c> and <c>savedUserPolicyInheritHints</c>):
