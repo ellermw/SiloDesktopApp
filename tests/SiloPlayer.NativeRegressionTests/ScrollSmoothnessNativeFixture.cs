@@ -224,7 +224,9 @@ internal static class ScrollSmoothnessNativeFixture
                 Program.Log("INFO: scroll card cost " + await ScrollCardCost.MeasureAsync(root, vm.Sections[2].Items, "poster"));
                 Program.Log("INFO: scroll card cost " + await ScrollCardCost.MeasureAsync(root, vm.Sections[4].Items, "landscape"));
             }
+            await CatalogRefreshDeadlinesAsync(vm, wire);
             await AwayWhileBuildingAsync(window, root);
+            await CollapseWhileBuildingAsync(window, root);
         }
         finally
         {
@@ -242,6 +244,35 @@ internal static class ScrollSmoothnessNativeFixture
             vm.SetActive(false); WeakReferenceMessenger.Default.UnregisterAll(vm);
             field.SetValue(null, previous);
         }
+    }
+
+    private static async Task CatalogRefreshDeadlinesAsync(HomeViewModel vm, HomeWire wire)
+    {
+        const string item = "catalog:library.item_added", burst = "catalog:library.changed";
+        // Let any refresh left by the live scrolling measurement finish first.
+        await Task.Delay(HomeRealtimeRefreshGate.DefaultCatalogWindow + TimeSpan.FromMilliseconds(500));
+        var before = wire.FeaturedReads;
+        for (var i = 0; i < 40 && wire.FeaturedReads - before < 2; i++)
+        {
+            vm.QueueRealtimeRefresh(item);
+            await Task.Delay(100);
+        }
+        Check(wire.FeaturedReads - before >= 2, "Home refreshes repeatedly while catalog events arrive faster than the debounce");
+
+        // Prime both cooldowns, then put a deferred scan notification ahead of an item change.
+        before = wire.FeaturedReads;
+        vm.QueueRealtimeRefresh(burst);
+        await Until(() => wire.FeaturedReads > before, 3000);
+        Check(wire.FeaturedReads > before, "Home refreshes for the first scan notification");
+        before = wire.FeaturedReads;
+        vm.QueueRealtimeRefresh(item);
+        await Until(() => wire.FeaturedReads > before, 4000);
+        Check(wire.FeaturedReads > before, "Home refreshes for the catalog item before testing interleaving");
+        before = wire.FeaturedReads;
+        vm.QueueRealtimeRefresh(burst);
+        vm.QueueRealtimeRefresh(item);
+        await Until(() => wire.FeaturedReads > before, 4000);
+        Check(wire.FeaturedReads > before, "a pending scan cooldown does not hold back a catalog item refresh");
     }
 
     /// <summary>
@@ -275,6 +306,43 @@ internal static class ScrollSmoothnessNativeFixture
         await Task.Delay(200);
     }
 
+    private static async Task CollapseWhileBuildingAsync(Window window, Grid root)
+    {
+        const BindingFlags StaticPrivate = BindingFlags.NonPublic | BindingFlags.Static;
+        var layout = typeof(SiloPlayer.App).Assembly.GetType("SiloPlayer.Controls.SectionRowLayout");
+        if (layout == null) return;
+        var waiting = (System.Collections.IList)layout.GetField("s_waiting", StaticPrivate)!.GetValue(null)!;
+        var host = new Grid { Background = root.Background, Children = { new HomePage() } };
+        window.Content = host;
+        try
+        {
+            List<SiloPlayer.Controls.SectionRow> rows = [];
+            SiloPlayer.Controls.SectionRow? first = null;
+            await Until(() =>
+            {
+                if (waiting.Count < 2 || (rows = ScrollArtworkCensus.Rows(host)).Count != HomeWire.RowCount) return false;
+                var turn = waiting[0]!;
+                var repeater = turn.GetType().GetProperty("Owner")!.GetValue(turn);
+                first = rows.FirstOrDefault(row => ReferenceEquals(row.FindName("CardsRepeater"), repeater));
+                if (first == null) return false;
+                first.Visibility = Visibility.Collapsed;
+                return true;
+            }, 10000, 10);
+            Check(first != null, "collapsed the first waiting Home row while other rows were queued");
+            if (first == null) return;
+
+            bool OtherRowsBuilt() => ScrollArtworkCensus.RealizedCards(rows.Where(row => row != first)).All(cards => cards >= 16);
+            await Until(() => waiting.Count == 0 && OtherRowsBuilt(), 15000, 50);
+            Check(first.Visibility == Visibility.Collapsed && waiting.Count == 0 && OtherRowsBuilt(),
+                "a collapsed waiting row leaves the queue and other rows finish building");
+        }
+        finally
+        {
+            window.Content = root;
+            await Task.Delay(200);
+        }
+    }
+
     private sealed class Services(IServiceProvider fallback, Dictionary<Type, object> overrides) : IServiceProvider
     { public object? GetService(Type type) => overrides.TryGetValue(type, out var value) ? value : fallback.GetService(type); }
 
@@ -284,11 +352,12 @@ internal static class ScrollSmoothnessNativeFixture
         internal const int RowCount = 13, CardsPerRow = 24;
         private static readonly string[] RowTypes = ["continue_watching", "recently_added", "trending_on_server", "recommended_for_you"];
         private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Task<byte[]>> _art = new();
-        private int _artworkReads, _sectionReads;
+        private int _artworkReads, _sectionReads, _featuredReads;
         private long _artworkBytes;
         public int Generation;
         public int ArtworkReads => Volatile.Read(ref _artworkReads);
         public int SectionReads => Volatile.Read(ref _sectionReads);
+        public int FeaturedReads => Volatile.Read(ref _featuredReads);
 
         public long ArtworkBytesServed => Interlocked.Read(ref _artworkBytes);
 
@@ -338,6 +407,7 @@ internal static class ScrollSmoothnessNativeFixture
                 var type = hero ? "recently_added" : RowTypes[row % RowTypes.Length];
                 var count = hero ? 8 : CardsPerRow;
                 Interlocked.Increment(ref _sectionReads);
+                if (hero) Interlocked.Increment(ref _featuredReads);
                 // Live churn as a scanning server produces it: Recently Added rows gain a title at the
                 // front (the oldest leaves), Trending rows see one title's metadata change.
                 var generation = Volatile.Read(ref Generation);

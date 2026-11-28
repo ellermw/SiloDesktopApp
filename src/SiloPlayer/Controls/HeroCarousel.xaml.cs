@@ -155,7 +155,7 @@ public sealed partial class HeroCarousel : UserControl
         SubscribePlayer();
         RefreshPrimaryAction();
         _ = ConfigureHeroTranslationAsync();
-        StartAutoAdvance();
+        ResumeCarouselCycleIfAllowed();
         UpdateThemeGradientColors();
         UpdateHeightFromWindow();
 
@@ -284,6 +284,7 @@ public sealed partial class HeroCarousel : UserControl
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
         StopAutoAdvance();
+        PauseProgressRail();
         if (_spoilerPreferences != null) _spoilerPreferences.Changed -= HeroSpoilersChanged;
         CancelHeroTranslation();
         UnsubscribePlayer();
@@ -1050,7 +1051,7 @@ public sealed partial class HeroCarousel : UserControl
         SetProgressRail(0);
         if (_progressRail is not { } rail) return;
 
-        if (!_animationsEnabled || _items == null || _items.Count <= 1 || IsAutoAdvancePaused)
+        if (!IsLoaded || !_animationsEnabled || _items == null || _items.Count <= 1 || IsAutoAdvancePaused)
             return;
 
         var compositor = rail.Compositor;
@@ -1185,7 +1186,7 @@ public sealed partial class HeroCarousel : UserControl
 
     private void ResumeCarouselCycleIfAllowed()
     {
-        if (IsAutoAdvancePaused)
+        if (!IsLoaded || IsAutoAdvancePaused)
             return;
 
         StartAutoAdvance();

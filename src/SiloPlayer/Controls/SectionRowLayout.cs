@@ -112,7 +112,7 @@ public sealed class SectionRowLayout : VirtualizingLayout
 
     protected override void UninitializeForContextCore(VirtualizingLayoutContext context)
     {
-        if (context.LayoutState is Row row) s_waiting.Remove(row);
+        if (context.LayoutState is Row row && s_waiting.Remove(row)) KickNext();
         context.LayoutState = null;
     }
 
@@ -128,6 +128,7 @@ public sealed class SectionRowLayout : VirtualizingLayout
         {
             row.MaxHeight = 0;
             row.LastCenter = new(double.NaN, double.NaN);
+            if (s_waiting.Remove(row)) KickNext();
             return new Size(0, 0);
         }
 
@@ -178,6 +179,7 @@ public sealed class SectionRowLayout : VirtualizingLayout
                 Math.Clamp((int)Math.Ceiling((visible.Start + visible.Width) / row.Pitch) - 1, 0, count - 1));
         else if (inView) (visibleLow, visibleHigh) = (low, high);
         HashSet<int>? alreadyRealized = null;
+        bool? canBuildAhead = null;
         var pending = false;
         for (var index = low; index <= high; index++)
         {
@@ -187,7 +189,11 @@ public sealed class SectionRowLayout : VirtualizingLayout
                 Realize(context, row, index, availableSize);
                 continue;
             }
-            if (!MayBuildAhead(row)) { pending = true; continue; }
+            if (!(canBuildAhead ??= MayBuildAhead(row)) || s_budgetSpentMs >= FrameBudgetMs)
+            {
+                pending = true;
+                continue;
+            }
             var started = Stopwatch.GetTimestamp();
             Realize(context, row, index, availableSize);
             s_budgetSpentMs += Stopwatch.GetElapsedTime(started).TotalMilliseconds;
@@ -283,7 +289,7 @@ public sealed class SectionRowLayout : VirtualizingLayout
         if (Turn() is { } turn && !ReferenceEquals(turn, row)) return false;
         // The budget belongs to the frame: it is refilled when the next frame starts (OnFrame).
         WatchFrames();
-        return s_budgetSpentMs < FrameBudgetMs;
+        return true;
     }
 
     // Rendering is raised at the start of each frame, before its layout pass. Watched only while rows wait.
@@ -298,7 +304,12 @@ public sealed class SectionRowLayout : VirtualizingLayout
     private static void OnFrame(object? sender, object e)
     {
         s_budgetSpentMs = 0;
-        if (s_waiting.Count > 0) return;
+        if (s_waiting.Count > 0)
+        {
+            // A row can collapse after a kick invalidates it, so it may never measure again.
+            KickNext();
+            return;
+        }
         CompositionTarget.Rendering -= OnFrame;
         s_watchingFrames = false;
     }
@@ -306,6 +317,7 @@ public sealed class SectionRowLayout : VirtualizingLayout
     private static void Wait(Row row)
     {
         if (!s_waiting.Contains(row)) s_waiting.Add(row);
+        WatchFrames();
         KickNext();
     }
 
@@ -313,9 +325,7 @@ public sealed class SectionRowLayout : VirtualizingLayout
     /// ordinary UI work), or once the page has been still long enough.</summary>
     private static void KickNext(double delayMs = 0)
     {
-        if (s_kickQueued) return;
-        Prune();
-        if (s_waiting.Count == 0) return;
+        if (s_kickQueued || s_waiting.Count == 0) return;
         var dispatcher = DispatcherQueue.GetForCurrentThread();
         if (dispatcher == null) return;
         s_kickQueued = true;
@@ -340,23 +350,34 @@ public sealed class SectionRowLayout : VirtualizingLayout
         s_kickQueued = false;
         Kicks++;
         Prune();
-        Turn()?.Remeasure();
+        if (s_waiting.Count > 0) s_waiting[0].Remeasure();
     }
 
-    /// <summary>The waiting row that builds now: the first one whose repeater has loaded.</summary>
-    private static Row? Turn() => s_waiting.FirstOrDefault(row => row.Owner is { IsLoaded: true });
+    /// <summary>The waiting row that builds now: the first one whose repeater can be measured.</summary>
+    private static Row? Turn() => s_waiting.FirstOrDefault(row => row.Owner is { IsLoaded: true } owner && IsVisibleInTree(owner));
 
-    // A row whose repeater is not in the live tree (still entering it, its page cached away by navigation,
-    // or discarded) gives up its place, so nothing waits on it and nothing static keeps it. Its repeater's
-    // Loaded measures it again, and a row with cards still to build then asks again.
+    private static bool IsVisibleInTree(ItemsRepeater owner)
+    {
+        for (DependencyObject? element = owner; element != null; element = VisualTreeHelper.GetParent(element))
+            if (element is UIElement { Visibility: Visibility.Collapsed }) return false;
+        return true;
+    }
+
+    // Collapsed rows give up their turn until shown and measured again. Detached rows also give up
+    // their place; their repeater's Loaded handler makes sure they measure again when reattached.
     private static void Prune()
     {
-        for (var i = s_waiting.Count - 1; i >= 0; i--)
+        while (s_waiting.Count > 0)
         {
-            var row = s_waiting[i];
-            if (row.Owner is { IsLoaded: true }) continue;
-            s_waiting.RemoveAt(i);
-            row.AwaitLoad();
+            var row = s_waiting[0];
+            if (row.Owner is { IsLoaded: true } owner)
+            {
+                if (IsVisibleInTree(owner)) return;
+                // Leave the repeater needing a measure when its ancestor is shown again.
+                owner.InvalidateMeasure();
+            }
+            else row.AwaitLoad();
+            s_waiting.RemoveAt(0);
         }
     }
 }

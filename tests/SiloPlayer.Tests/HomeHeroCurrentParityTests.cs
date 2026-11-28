@@ -41,7 +41,13 @@ public sealed class HomeHeroCurrentParityTests
         // touches the viewer's own Pause.
         Assert.Contains("private bool IsAutoAdvancePaused => _isPaused || _isPointerOver || _isKeyboardFocusWithin || _isOffScreen;", code);
         Assert.Contains("_isOffScreen = !onScreen;", code);
-        Assert.Contains("if (_isOffScreen)\n        {\n            StopAutoAdvance();\n            PauseProgressRail();\n        }", code.ReplaceLineEndings("\n"));
+        var normalized = code.ReplaceLineEndings("\n");
+        Assert.Contains("if (_isOffScreen)\n        {\n            StopAutoAdvance();\n            PauseProgressRail();\n        }", normalized);
+        // Cached Home also stops and resumes the compositor rail alongside the timer.
+        var onLoaded = normalized.Split("private void OnLoaded(", 2)[1].Split("\n    private ", 2)[0];
+        var onUnloaded = normalized.Split("private void OnUnloaded(", 2)[1].Split("\n    private ", 2)[0];
+        Assert.Contains("ResumeCarouselCycleIfAllowed();", onLoaded);
+        Assert.Contains("StopAutoAdvance();\n        PauseProgressRail();", onUnloaded);
         Assert.DoesNotContain("SetCarouselPaused(true);", code);
         Assert.DoesNotContain("SetCarouselPaused(false);", code);
         Assert.Contains("UpdateThemeGradientColors", code);
