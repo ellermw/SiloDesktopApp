@@ -35,7 +35,7 @@ public sealed partial class AdminUsersPage
     private static string RefusalText(Exception error, string fallback) =>
         error is ApiException { Message: { Length: > 0 } message } && !message.StartsWith("HTTP ", StringComparison.OrdinalIgnoreCase) && !message.Contains("Exception", StringComparison.Ordinal) ? message : fallback;
 
-    private ContentDialog NewFormDialog(string title, FrameworkElement content, string primary, string close)
+    private ContentDialog NewFormDialog(string title, FrameworkElement content, string primary, string close, double maxWidth = 672)
     {
         var maxHeight = Math.Max(320, (XamlRoot?.Size.Height ?? 800) - 240);
         var dialog = new ContentDialog
@@ -43,7 +43,7 @@ public sealed partial class AdminUsersPage
             XamlRoot = XamlRoot, Title = title, Content = new ScrollViewer { Content = content, MaxHeight = maxHeight, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Padding = new(0, 0, 12, 0) },
             PrimaryButtonText = primary, CloseButtonText = close, DefaultButton = ContentDialogButton.Primary,
         };
-        dialog.Resources["ContentDialogMaxWidth"] = 672.0;
+        dialog.Resources["ContentDialogMaxWidth"] = maxWidth;
         dialog.Resources["ContentDialogMinWidth"] = 320.0;
         return dialog;
     }
@@ -96,15 +96,15 @@ public sealed partial class AdminUsersPage
         var blocked = false;
         bool NeedsReview() => _workspace.NeedsReviewFor(null, operation);
         string ReviewMessage() => _workspace.OutcomeUnknownFor(null, operation) ? UnconfirmedWriteText(true) : reloadBeforeRetry;
-        void SyncSave() => dialog.IsPrimaryButtonEnabled = !busy && !blocked && !form.SaveBlocked;
+        void SyncSave() => dialog.IsPrimaryButtonEnabled = ReferenceEquals(_dialog, dialog) && !busy && !blocked && !form.SaveBlocked;
         form.Changed += SyncSave;
         SyncSave();
-        dialog.Closing += (_, args) => { if (busy) args.Cancel = true; };
+        dialog.Closing += (_, args) => { if (busy && ReferenceEquals(_dialog, dialog)) args.Cancel = true; };
         AdminUsersDocument? result = null;
         dialog.PrimaryButtonClick += async (_, args) =>
         {
             args.Cancel = true;
-            if (busy || blocked) return;
+            if (busy || blocked || !ReferenceEquals(_dialog, dialog)) return;
             Show(error, null); form.ShowPasswordError(null);
             if (!form.HasUsername) { Show(error, AppStrings.Get("error.required", fallback: "Fill in the username.")); form.FocusUsername(); return; }
             if (!form.EmailIsValid) { Show(error, AppStrings.Get("web.auth.invalidEmail", fallback: "Enter a valid email address.")); form.FocusEmail(); return; }
@@ -127,7 +127,7 @@ public sealed partial class AdminUsersPage
             {
                 if (!_workspace.IsCurrent(generation)) return;
                 result = await _workspace.WriteAsync(generation, _api, review, new(operation, body));
-                if (dialogCompleted || !_workspace.IsCurrent(generation)) { await result.DiscardViewAsAsync(); result = null; return; }
+                if (dialogCompleted || !ReferenceEquals(_dialog, dialog) || !_workspace.IsCurrent(generation)) { await result.DiscardViewAsAsync(); result = null; return; }
                 busy = false;
                 dialog.Hide();
             }
@@ -163,7 +163,7 @@ public sealed partial class AdminUsersPage
             {
                 content.IsHitTestVisible = true;
                 busy = false;
-                if (!dialogCompleted) { dialog.PrimaryButtonText = AppStrings.Get("common.save", fallback: "Save"); SyncSave(); }
+                if (!dialogCompleted && ReferenceEquals(_dialog, dialog)) { dialog.PrimaryButtonText = AppStrings.Get("common.save", fallback: "Save"); SyncSave(); }
                 deferral.Complete();
             }
         };
@@ -171,7 +171,7 @@ public sealed partial class AdminUsersPage
         try
         {
             await dialog.ShowAsync();
-            if (!_workspace.IsCurrent(generation)) return;
+            if (!ReferenceEquals(_dialog, dialog) || !_workspace.IsCurrent(generation)) return;
             handedOff = true;
             if (result != null) { RequireGeneration(generation); await LoadAsync(_location); }
         }
