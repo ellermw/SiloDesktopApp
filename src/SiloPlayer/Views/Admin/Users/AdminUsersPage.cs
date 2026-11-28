@@ -118,7 +118,7 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
     {
         RetirePageActions();
         _listData = new(); _detailData = new(); _data = new(); _rows = _data.Rows; _detailAccount = null; _dataEpoch = null;
-        _listIdentity = null; _listOffset = 0; _pendingRender = 0; _displayPage = 0;
+        _listIdentity = null; _listOffset = 0; _pendingRender = 0; _displayPage = 0; _search = "";
         _filters.Clear(); _usersResults = null; _settingIdentity = null;
         _loadErrors.Clear(); _review = null; _body.Children.Clear(); _body.Children.Add(_notice);
     }
@@ -131,9 +131,10 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
     private void CancelPageActions()
     {
         _lookup?.Cancel(); _lookup = null; _lookupText = ""; _lookupRows = [];
-        // Detach first so an in-flight save cannot veto a forced close after access is refused.
+        // Detach first so a busy dialog can distinguish page retirement from a user dismissal.
         var dialog = _dialog;
-        _dialog = null; _dialogDirty = false; dialog?.Hide();
+        _dialog = null; _dialogDirty = false;
+        dialog?.Hide();
         _previewRead?.Cancel(); _previewRead?.Dispose(); _previewRead = null;
         _preview?.Dispose(); _preview = null;
     }
@@ -618,6 +619,8 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
     private static StackPanel Panel(double spacing = 10) => new() { Spacing = spacing };
     private bool AwaitingRead(string key) => _loadingLocation && !_loadErrors.ContainsKey(key) && !_data.Scopes.ContainsKey(key);
     private Border Failure(string key, string message, Button? retry) => AwaitingRead(key)
+        ? AdminUsersUi.Empty("Loading Users…") : AdminUsersUi.Failure(message, retry);
+    private Border Failure(string message, Button? retry) => _loadingLocation
         ? AdminUsersUi.Empty("Loading Users…") : AdminUsersUi.Failure(message, retry);
     private static LogsWrapPanel Inline() => new() { Spacing = 8, RowSpacing = 8 };
     private static Border Card(string title, Panel body)

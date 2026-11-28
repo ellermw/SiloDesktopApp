@@ -307,11 +307,11 @@ public sealed partial class AdminUsersPage
             footer = Wire(ActionButton(T("web.admin.users.detail.preferences.home.reset"), "rotate-cw", "OutlineButtonStyle", 32, T("admin.native.users.prefs.resetHome")), async () =>
             {
                 var generation = _generation;
-                var path = AdminUsersApi.UserPath(_review!.User.Text("id")) + "/profiles/" + AdminUsersApi.Segment(identity.ProfileId!) + "/sections?scope=home";
-                var baseline = await ReadResourceAsync(path, generation);
+                var resetPath = AdminUsersApi.UserPath(_review!.User.Text("id")) + "/profiles/" + AdminUsersApi.Segment(identity.ProfileId!) + "/sections?scope=home";
+                var baseline = await ReadResourceAsync(resetPath, generation);
                 if (!JsonNode.DeepEquals(baseline.Body, Baselines("home-overrides").Single().Body)) throw new AdminUsersReviewRequiredException();
                 await ConfirmAsync("Reset Home Sections", "Only this profile home-page override set is removed. Other profiles and library-page layouts are untouched.",
-                    new(AdminUsersOperation.ResetSections, ResourceId: identity.ProfileId, Readbacks: [new(path, baseline.Body!)]), expectedGeneration: generation);
+                    new(AdminUsersOperation.ResetSections, ResourceId: identity.ProfileId, Readbacks: [new(resetPath, baseline.Body!)]), expectedGeneration: generation);
             });
         return DetailCard(title, T("web.admin.users.detail.preferences.home.description", ("profile", profile)), null, rows.Count > 0 ? RowStack(rows) : Empty(T("admin.native.users.noRecords")), footer, "UsersPreferencesHome");
     }

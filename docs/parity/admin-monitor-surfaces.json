@@ -514,6 +514,7 @@
     "src/SiloPlayer.Core/Api/SiloApiClient.AdminUsers.cs",
     "src/SiloPlayer.Core/Services/Admin/Users/AdminUserAvatarImages.cs",
     "src/SiloPlayer.Core/Services/Admin/Users/AdminUserAvatars.cs",
+    "src/SiloPlayer.Core/Services/Admin/Users/AdminUserCreatePolicy.cs",
     "src/SiloPlayer.Core/Services/Admin/Users/AdminUserHomeSections.cs",
     "src/SiloPlayer.Core/Services/Admin/Users/AdminUserPreferences.cs",
     "src/SiloPlayer.Core/Services/Admin/Users/AdminUserRequestTerms.cs",
@@ -525,12 +526,16 @@
     "src/SiloPlayer.Core/Models/Admin/admin-users.en.json",
     "src/SiloPlayer.Core/Services/Admin/Users/AdminUsersWorkspace.cs",
     "src/SiloPlayer/Views/Admin/Users/AdminUsersAvatarPicker.cs",
+    "src/SiloPlayer/Views/Admin/Users/AdminUsersCreateForm.cs",
     "src/SiloPlayer/Views/Admin/Users/AdminUsersForm.cs",
     "src/SiloPlayer/Views/Admin/Users/AdminUsersPage.Choices.cs",
+    "src/SiloPlayer/Views/Admin/Users/AdminUsersPage.CreateDialog.cs",
     "src/SiloPlayer/Views/Admin/Users/AdminUsersPage.Detail.cs",
     "src/SiloPlayer/Views/Admin/Users/AdminUsersPage.Downloads.cs",
     "src/SiloPlayer/Views/Admin/Users/AdminUsersPage.Editors.cs",
     "src/SiloPlayer/Views/Admin/Users/AdminUsersPage.List.cs",
+    "src/SiloPlayer/Views/Admin/Users/AdminUsersPage.Lookup.cs",
+    "src/SiloPlayer/Views/Admin/Users/AdminUsersPage.PasswordReset.cs",
     "src/SiloPlayer/Views/Admin/Users/AdminUsersPage.Preferences.cs",
     "src/SiloPlayer/Views/Admin/Users/AdminUsersPage.SignIn.cs",
     "src/SiloPlayer/Views/Admin/Users/AdminUsersPage.ViewAs.cs",
@@ -566,6 +571,8 @@
     "src/SiloPlayer/Views/Admin/AdminAccessGroupsPage.Editor.cs",
     "src/SiloPlayer/Views/Admin/AdminAccessGroupsPage.Members.cs",
     "src/SiloPlayer/Views/Admin/AdminDevicesPage.Detail.cs",
+    "src/SiloPlayer/Views/Admin/AdminDevicesPage.Look.cs",
+    "src/SiloPlayer/Views/Admin/AdminSettingSlider.cs",
     "src/SiloPlayer/Views/Admin/AdminHistoryImportPage.Mappings.cs"
   ]
 }

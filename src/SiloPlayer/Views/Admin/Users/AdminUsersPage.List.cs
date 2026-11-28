@@ -38,7 +38,7 @@ public sealed partial class AdminUsersPage
                 if (!AdminUsersRules.Available(_review?.Capabilities)) return;
                 await Task.WhenAll(RowsAsync("users", UsersPath(), generation, limit: _pageSize),
                     Feature("access_groups") ? RowsAsync("groups", "/api/v2/admin/access-groups", generation) : Task.CompletedTask);
-                if (CanPublish(generation) && _lookup == null && string.IsNullOrWhiteSpace(_listIdentity) && !_loadErrors.ContainsKey("users")) QueueExactLookup();
+                if (CanPublish(generation) && _lookup == null && !_loadErrors.ContainsKey("users") && !UsersPath().Contains('?')) QueueExactLookup();
                 break;
         }
     }
@@ -83,10 +83,13 @@ public sealed partial class AdminUsersPage
             new[] { ("", T("web.admin.users.list.groupFilterAll")) }.Concat(Rows("groups").Select(group => (group.Text("id"), group.Text("name")))).Append(("none", T("web.admin.users.list.noGroup"))),
             _groupFilter, value => { _groupFilter = value; _displayPage = 0; RefreshUsers(); }, _phone ? double.NaN : 224);
         KeepFilterFocus(groups, "users-group");
+        var generation = _generation;
         var search = SearchBox(T("web.admin.users.list.searchPlaceholder"), T("web.admin.users.list.clearSearch"), _search, value =>
         {
+            if (!CanPublish(generation)) return;
+            _lookupText = ""; _lookupRows = [];
             _search = value; _displayPage = 0; RefreshUsers();
-            if (string.IsNullOrWhiteSpace(_listIdentity) && !_loadErrors.ContainsKey("users") && (!_loadingLocation || IsFresh("users"))) QueueExactLookup();
+            if (!_loadErrors.ContainsKey("users") && !UsersPath().Contains('?') && (!_loadingLocation || IsFresh("users"))) QueueExactLookup();
         }, out var searchInput);
         KeepFilterFocus(searchInput, "users-search");
         var sort = Sorter();
@@ -112,7 +115,7 @@ public sealed partial class AdminUsersPage
             panel.Children.Add(Action("Clear exact-identity filter", () =>
             {
                 var request = new AdminRouteRequest(AdminRoute.Users, new Dictionary<string, string> { ["tab"] = "users" });
-                return AdminShellPage.TryReplace(this, request) ? LoadLocationAsync(request, force: false) : Task.CompletedTask;
+                return AdminShellPage.TryReplace(this, request) ? LoadLocationAsync(request, force: _workspace.NeedsReloadReview) : Task.CompletedTask;
             }));
         _usersResults = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch, HorizontalAlignment = HorizontalAlignment.Stretch, IsTabStop = false };
         panel.Children.Add(_usersResults);
