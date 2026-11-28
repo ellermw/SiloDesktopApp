@@ -7,6 +7,33 @@ namespace SiloPlayer.Core.Api;
 
 public sealed partial class AdminUsersApi
 {
+    private static bool MatchesReadback(AdminUsersWrite write, string root, AdminUsersReadback reviewed, JsonObject current)
+    {
+        const string codes = "/api/v2/admin/invite-codes";
+        if ((write.Operation is AdminUsersOperation.UpdateCode or AdminUsersOperation.TopUpCode) &&
+            (reviewed.Path == codes || reviewed.Path.StartsWith(codes + "?", StringComparison.Ordinal)))
+        {
+            // The list is the read endpoint, but unrelated redemptions are not changes to this code.
+            var before = reviewed.Body.Items().SingleOrDefault(row => row.Text("id") == write.ResourceId);
+            if (before != null) return JsonNode.DeepEquals(before, current.Items().SingleOrDefault(row => row.Text("id") == write.ResourceId));
+        }
+        if (write.Operation == AdminUsersOperation.UpdateProfile && reviewed.Path == root + "/profiles/" + Segment(write.ResourceId!))
+            return JsonNode.DeepEquals(WithoutLastSeen(reviewed.Body), WithoutLastSeen(current));
+        if (write.Operation == AdminUsersOperation.CreateProfile && reviewed.Path == root + "/profiles")
+        {
+            // Playback activity is not a profile configuration change.
+            var before = reviewed.Body.Copy(); var after = current.Copy();
+            foreach (var row in before.Items().Concat(after.Items()).OfType<JsonObject>()) row.Remove("last_seen_at");
+            return JsonNode.DeepEquals(before, after);
+        }
+        return JsonNode.DeepEquals(reviewed.Body, current);
+
+        static JsonObject WithoutLastSeen(JsonObject body)
+        {
+            var copy = body.Copy(); copy.Remove("last_seen_at"); return copy;
+        }
+    }
+
     private static void RequireCompleteChain(string path, IReadOnlyList<AdminUsersReadback> pages)
     {
         if (pages.Count is < 1 or > 10) throw new InvalidDataException("A complete bounded readback chain is required.");

@@ -50,6 +50,7 @@ internal static class AdminUsersNativeFixture
         internal int AvatarReads;
         internal bool FailNextFixturePage;
         internal int FixturePageCalls;
+        internal string? SecondProfileRating;
         internal TaskCompletionSource? HoldWatchSummary;
         private const string Capabilities = """{"available":true,"allowed":true,"state":"available","guarded_configuration":true,"access_groups":true,"default_profile":true,"profile_limits":true,"profile_management":true,"profile_sections":true,"profile_avatars":true,"account_devices":true,"account_downloads":true,"login_sessions":true,"password_reset_link":true,"password_reset_email":true,"ownership_transfer":true,"exact_identity_filter":true,"policy_defaults":true,"request_usage":true,"watch_summary":true,"admin_identities":true,"break_glass":true,"admin_management":true,"email_delivery":true,"profileless":true,"client_selected_code":true,"manifest_revision":30,"scopes":["account","profile","profile_device","profile_client","profile_library","profile_series"],"client_families":["tv","mobile","tablet","desktop","web"]}""";
         private const string Profiles = """{"items":[{"id":"p2","name":"Primary","is_primary":true,"is_child":false,"has_pin":true,"avatar":null},{"id":"p3","name":"Second","is_primary":false,"is_child":false,"has_pin":false,"avatar":null}]}""";
@@ -256,7 +257,12 @@ internal static class AdminUsersNativeFixture
                 return Json("""{"minimum_length":12,"maximum_bytes":72,"require_uppercase":true,"require_special":true}""");
             if (path.EndsWith("/profiles", StringComparison.Ordinal)) return Json(Profiles);
             if (path.EndsWith("/profiles/p2", StringComparison.Ordinal)) return Json("""{"id":"p2","name":"Primary","is_primary":true,"is_child":false,"has_pin":true,"avatar":null,"allowed_library_ids":[],"library_restrictions_enabled":false,"requests_allowed":true,"max_advisory_age":null,"require_advisory_age":false}""");
-            if (path.EndsWith("/profiles/p3", StringComparison.Ordinal)) return Json("""{"id":"p3","name":"Second","is_primary":false,"is_child":false,"has_pin":false,"avatar":null}""");
+            if (path.EndsWith("/profiles/p3", StringComparison.Ordinal))
+            {
+                var profile = JsonNode.Parse("""{"id":"p3","name":"Second","is_primary":false,"is_child":false,"has_pin":false,"avatar":null}""")!.AsObject();
+                if (SecondProfileRating is { } rating) profile["max_content_rating"] = rating;
+                return Json(profile.ToJsonString());
+            }
             if (path.EndsWith("/sections/settings", StringComparison.Ordinal)) return Json("""{"items":[{"id":"home1","title":"Continue watching","position":0,"hidden":false}]}""");
             if (path.EndsWith("/settings/values", StringComparison.Ordinal)) return Json("""{"items":[{"key":"synthetic.setting","scope":"profile","profile_id":"p2","value":0,"revision":"r1"}],"page":{"has_more":false}}""");
             if (path == "/api/v2/settings/contract") return Json("""{"definitions":[{"key":"synthetic.setting","label":"Synthetic setting","category":"display","introduced_in":1,"persistence":"remote","allowed_scopes":["account","profile","profile_device","profile_client","profile_library","profile_series"],"value_schema":{"type":"integer","nullable":true,"minimum":0},"default_value":7,"resolution_order":["profile_device","profile","account","default"]}]}""");
@@ -391,6 +397,16 @@ internal static class AdminUsersNativeFixture
             CreateControl<ToggleSwitch>("CreateUserMetadataCuration").IsOn = true;
             CreateControl<ToggleSwitch>("CreateUser_maxStreamsOverride").IsOn = true;
             CreateControl<TextBox>("CreateUser_maxStreams").Text = "2";
+            var transcodesOverride = CreateControl<ToggleSwitch>("CreateUser_maxTranscodesOverride");
+            transcodesOverride.IsOn = true;
+            CreateControl<TextBox>("CreateUser_maxTranscodes").Text = "3";
+            var bitrateOverride = CreateControl<ToggleSwitch>("CreateUser_maxRemoteBitrateOverride");
+            bitrateOverride.IsOn = true;
+            var bitrate = CreateControl<ComboBox>("CreateUser_maxRemoteBitrate");
+            bitrate.SelectedIndex = bitrate.Items.Count - 1; // Custom
+            CreateControl<TextBox>("CreateUser_maxRemoteBitrateCustom").Text = "12.5";
+            await Task.Yield();
+            transcodesOverride.IsOn = bitrateOverride.IsOn = false;
             CreateControl<ToggleSwitch>("CreateUserRequireChange").IsOn = true;
             await SettledAsync(() => createUserDialog.IsPrimaryButtonEnabled);
             await InvokeAsync(DialogButton(window, "PrimaryButton"));
@@ -403,6 +419,7 @@ internal static class AdminUsersNativeFixture
             Check(created["permissions"]!.AsArray().Select(node => node!.GetValue<string>()).Order().SequenceEqual(["marker_edit", "metadata_curation"]), "the create request carries the permission switches (Marker Editing starts on)");
             Check(created["max_streams"]?.GetValue<long>() == 2 && !created.ContainsKey("max_transcodes") && !created.ContainsKey("download_allowed") && !created.ContainsKey("library_ids") && !created.ContainsKey("max_playback_quality"),
                 "only the overridden limit is sent; everything that inherits is left out");
+            Check(!created.ContainsKey("max_remote_stream_bitrate_kbps"), "turning a custom bitrate override off leaves it inherited without blocking Save");
             await InvokeAsync(FindButton(users, "Add User"));
             await SettledAsync(() => Field(users, "_dialog") is ContentDialog);
             createUserDialog = (ContentDialog)Field(users, "_dialog")!;
@@ -636,9 +653,22 @@ internal static class AdminUsersNativeFixture
             await InvokeAsync(FindButtons(users, "Edit profile").Last());
             await SettledAsync(() => Field(users, "_dialog") is ContentDialog);
             var sparseProfileDialog = (ContentDialog)Field(users, "_dialog")!;
-            Descendants((DependencyObject)sparseProfileDialog.Content).OfType<TextBox>().Single(box => box.Text == "Second").Text = "Second Renamed";
+            Control<TextBox>(sparseProfileDialog, "ProfileName").Text = "Second Renamed";
+            server.SecondProfileRating = "PG";
+            await InvokeAsync(DialogButton(window, "PrimaryButton"));
+            var conflict = AdminUsersText.T("web.admin.users.detail.access.card.conflict");
+            await SettledAsync(() => workspace.NeedsReview && !sparseProfileDialog.IsPrimaryButtonEnabled && Texts(sparseProfileDialog).Contains(conflict));
+            Check(!workspace.OutcomeUnknown && server.ProfileUpdates.IsEmpty, "a changed profile requires review before any write, not an unknown-outcome warning");
+            var reloadProfile = FindButton((DependencyObject)sparseProfileDialog.Content, AdminUsersText.T("web.admin.users.detail.access.card.reloadAndReview"));
+            await SettledAsync(() => reloadProfile is { ActualHeight: > 0 });
+            await InvokeAsync(reloadProfile);
+            await SettledAsync(() => sparseProfileDialog.IsPrimaryButtonEnabled && !workspace.NeedsReview);
+            Check(Control<TextBox>(sparseProfileDialog, "ProfileName").Text == "Second Renamed" &&
+                Control<ComboBox>(sparseProfileDialog, "ProfileRating").SelectedItem is ComboBoxItem { Tag: "PG" } && server.ProfileUpdates.IsEmpty,
+                "Reload and review preserves the name draft, shows the fresh rating, and does not send the write");
             await InvokeAsync(DialogButton(window, "PrimaryButton"));
             await SettledAsync(() => Ready(users) && Field(users, "_dialog") == null);
+            server.SecondProfileRating = null;
             Check(server.ProfileUpdates.TryDequeue(out var profilePatch) && profilePatch.Count == 1 && profilePatch.Text("name") == "Second Renamed",
                 "renaming sparse p3 submits only name, preserving absent library and playback policy fields");
             var pinDialog = await OpenCardAsync("Set PIN");
@@ -966,6 +996,15 @@ internal static class AdminUsersNativeFixture
         Check(seen.Count == 9 && seen.Contains("9") && server.FixturePageCalls == 11, "retry sends and adopts the same ninth continuation exactly once");
         await CallAsync(page, "MoreAsync", "retry-pages");
         Check(server.FixturePageCalls == 11, "accepted-page bound still blocks a tenth continuation");
+
+        await CallAsync(page, "RowsAsync", "groups", "/api/v2/admin/fixture-pages", generation, false, 100, "editor-fixture");
+        var callsBeforeEditor = server.FixturePageCalls;
+        server.FailNextFixturePage = true;
+        await InvokeAsync(FindButton(page, "Edit limit"));
+        var notice = (TextBlock)Field(page, "_notice")!;
+        await SettledAsync(() => !(bool)Field(page, "_actionBusy")! && notice.Text == AdminUsersText.T("admin.native.users.choicesFailed"));
+        Check(server.FixturePageCalls == callsBeforeEditor + 1 && Field(page, "_dialog") == null,
+            "a failed group continuation stops the editor after one attempt and releases the action gate");
     }
     private sealed class PreviewServer : HttpMessageHandler
     {

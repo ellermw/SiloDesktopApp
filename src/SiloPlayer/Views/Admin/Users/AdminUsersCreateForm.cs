@@ -423,6 +423,7 @@ internal sealed class AdminUsersCreateForm
         _hintRefreshers.Add(Update);
         input.TextChanged += (_, _) =>
         {
+            if (toggle?.IsOn != true) return;
             var parsed = AdminUserCreatePolicy.ParseLimit(input.Text, min);
             if (parsed == null) _invalidDrafts[key] = input.Text; else _invalidDrafts.Remove(key);
             if (parsed != null) set(parsed);
@@ -446,12 +447,13 @@ internal sealed class AdminUsersCreateForm
     {
         var id = "CreateUser_" + key;
         var control = new AdminUsersBitrateControl(label, id, get());
+        ToggleSwitch toggle = null!;
         control.Changed += () =>
         {
+            if (toggle?.IsOn != true) return;
             if (control.IsValid) { _invalidDrafts.Remove(key); set(control.Value); }
             else _invalidDrafts[key] = control.DraftText;
         };
-        ToggleSwitch toggle = null!;
         var field = OverrideField(label, id, get() != null, on =>
         {
             if (!on) { set(null); _invalidDrafts.Remove(key); control.Reset(); return; }

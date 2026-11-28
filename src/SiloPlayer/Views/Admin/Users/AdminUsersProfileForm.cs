@@ -45,10 +45,15 @@ internal sealed class AdminUsersProfileForm : IDisposable
         AppStrings.Get(key, args.Length == 0 ? null : args.ToDictionary(pair => pair.Name, pair => pair.Value), fallback);
 
     internal AdminUsersProfileForm(JsonObject? saved, bool isPrimary, IReadOnlyList<JsonObject> libraries, AdminProfileSupport support,
-        Func<string, CancellationToken, Task<byte[]>>? loadAvatar, CancellationToken owner)
+        Func<string, CancellationToken, Task<byte[]>>? loadAvatar, CancellationToken owner, AdminUsersProfileForm? previous = null)
     {
         _saved = saved; _isPrimary = isPrimary; _libraries = libraries.OrderBy(row => row.Count("sort_order")).ToArray(); _support = support;
         _draft = AdminProfileDraft.From(saved);
+        if (previous != null)
+        {
+            _draft = previous._draft.Rebase(AdminProfileDraft.From(previous._saved), _draft);
+            _ratingTouched = previous._ratingTouched; _librariesTouched = previous._librariesTouched; _requestsTouched = previous._requestsTouched;
+        }
         if (support.Avatars && loadAvatar != null) { _avatars = new AdminUsersAvatarPicker(_draft.Avatar.Length > 0 ? _draft.Avatar : null, loadAvatar, owner); _avatars.Changed += AvatarChanged; }
         _pinToggle = ActionButton("", style: "GhostButtonStyle", height: 28);
         var root = new StackPanel { Spacing = 20 };
@@ -84,6 +89,7 @@ internal sealed class AdminUsersProfileForm : IDisposable
 
         _name.Text = _draft.Name; AutomationProperties.SetAutomationId(_name, "ProfileName"); AutomationProperties.SetName(_name, S("web.profiles.editor.name", "Name"));
         _name.TextChanged += (_, _) => { _draft = _draft with { Name = _name.Text }; Say(_nameProblem, null); Refresh(); Changed?.Invoke(); };
+        _pin.Password = _draft.Pin;
         _pin.PlaceholderText = S("web.profiles.editor.pinPlaceholder", "4 digits"); AutomationProperties.SetAutomationId(_pin, "ProfilePin"); AutomationProperties.SetName(_pin, S("web.profiles.editor.pinOptional", "PIN (optional)"));
         _pin.PasswordChanged += (_, _) =>
         {
@@ -97,7 +103,7 @@ internal sealed class AdminUsersProfileForm : IDisposable
         nameField.Children.Add(Text(S("web.profiles.editor.name", "Name"), 14)); nameField.Children.Add(_name); nameField.Children.Add(_nameProblem);
         var pinField = new StackPanel { Spacing = 6 };
         pinField.Children.Add(_pinLabel); pinField.Children.Add(_pin);
-        if (_saved?.Flag("has_pin") == true)
+        if (_saved?.Flag("has_pin") == true || _draft.ClearPin)
         {
             _pinToggle.Click += (_, _) =>
             {

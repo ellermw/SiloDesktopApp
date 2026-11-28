@@ -66,10 +66,11 @@ public sealed partial class AdminUsersPage
         RequireGeneration(generation);
         if (!_workspace.IsCurrent(generation) || XamlRoot == null) return null;
         var error = AlertText();
-        var conflict = new StackPanel { Spacing = 8, Visibility = Visibility.Collapsed };
+        var conflict = new StackPanel { Spacing = 8 };
         var conflictText = Text(T("web.admin.users.detail.access.card.conflict"), 13);
         var reloadButton = ActionButton(T("web.admin.users.detail.access.card.reloadAndReview"), height: 28);
-        conflict.Children.Add(conflictText); conflict.Children.Add(reloadButton);
+        conflict.Children.Add(conflictText);
+        if (spec.Reload != null) conflict.Children.Add(reloadButton);
         var conflictBox = new Border
         {
             Child = conflict, Padding = new(12, 8, 12, 8), CornerRadius = new(8), BorderThickness = new(1), Visibility = Visibility.Collapsed,
@@ -93,7 +94,6 @@ public sealed partial class AdminUsersPage
         var busy = false;
         var dialogCompleted = false;
         var blocked = false;
-        var unknown = false;
         var needsReload = false;
         var resultShown = false;
         void SyncSave()
@@ -109,14 +109,15 @@ public sealed partial class AdminUsersPage
         AdminUsersDocument? result = null;
         reloadButton.Click += async (_, _) =>
         {
-            if (busy || spec.Reload == null) return;
+            if (busy || !blocked || _workspace.OutcomeUnknown || spec.Reload == null) return;
             busy = true; reloadButton.IsEnabled = false;
             try
             {
                 var fresh = await spec.Reload();
                 if (dialogCompleted || !_workspace.IsCurrent(generation)) return;
+                spec.Rebase?.Invoke(fresh);
                 _workspace.AcceptReviewedReadback(generation);
-                spec.Review = fresh; spec.Rebase?.Invoke(fresh);
+                spec.Review = fresh;
                 blocked = false; conflictBox.Visibility = Visibility.Collapsed; Show(error, null);
             }
             catch (OperationCanceledException) { if (!_workspace.IsCurrent(generation)) dialog.Hide(); else Show(error, T("web.admin.users.detail.access.card.reloadFailed")); }
@@ -154,16 +155,19 @@ public sealed partial class AdminUsersPage
             catch (OperationCanceledException)
             {
                 if (!_workspace.IsCurrent(generation)) { busy = false; dialog.Hide(); }
-                else Unconfirmed(_workspace.OutcomeUnknown, "The request didn't finish. Check your connection and try again.");
+                else HandleReviewOrFailure("The request didn't finish. Check your connection and try again.");
             }
-            catch (AdminUsersReviewRequiredException) { Unconfirmed(_workspace.OutcomeUnknown); }
+            catch (AdminUsersReviewRequiredException)
+            {
+                if (_workspace.IsCurrent(generation)) HandleReviewOrFailure();
+            }
             catch (Exception exception)
             {
                 if (_workspace.IsCurrent(generation))
                 {
-                    if (exception is ApiException refused && spec.PlaceFieldError != null && !dialogCompleted && await spec.PlaceFieldError(refused)) blocked = _workspace.NeedsReview;
-                    else if (_workspace.OutcomeUnknown || _workspace.NeedsReview) Unconfirmed(_workspace.OutcomeUnknown);
-                    else Show(error, RefusalText(exception, spec.FailureText));
+                    if (_workspace.OutcomeUnknown || _workspace.NeedsReview) HandleReviewOrFailure();
+                    else if (exception is not ApiException refused || spec.PlaceFieldError == null || dialogCompleted || !await spec.PlaceFieldError(refused))
+                        Show(error, RefusalText(exception, spec.FailureText));
                 }
             }
             finally
@@ -175,15 +179,15 @@ public sealed partial class AdminUsersPage
             }
 
             // An outcome nobody can confirm blocks Save for good; an account another admin changed first keeps the edits and waits for "Reload and review".
-            void Unconfirmed(bool outcomeUnknown, string? plain = null)
+            void HandleReviewOrFailure(string? plain = null)
             {
-                if (outcomeUnknown || _workspace.OutcomeUnknown || spec.Reload == null)
+                if (_workspace.OutcomeUnknown)
                 {
-                    blocked = true; unknown = true; needsReload = true;
+                    blocked = true; needsReload = true;
                     Show(error, spec.UnconfirmedText ?? UnconfirmedWriteText(spec.Created));
                 }
                 else if (_workspace.NeedsReview) { blocked = true; needsReload = true; conflictBox.Visibility = Visibility.Visible; }
-                else Show(error, plain ?? T("web.admin.users.detail.access.card.saveFailed"));
+                else Show(error, plain ?? spec.FailureText);
             }
         };
         var handedOff = false;
@@ -194,7 +198,7 @@ public sealed partial class AdminUsersPage
             if (!_workspace.IsCurrent(generation)) return null;
             handedOff = true;
             // A window closed after a conflict or an unknown outcome reads the page again, which lifts the block on the next change.
-            if (result == null && (needsReload || unknown)) { RequireGeneration(generation); await LoadAsync(_location); }
+            if (result == null && needsReload) { RequireGeneration(generation); await LoadAsync(_location); }
             return result;
         }
         finally

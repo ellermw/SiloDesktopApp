@@ -183,7 +183,7 @@ internal sealed class AdminUsersCodeForm
     private readonly TextBlock _codeProblem = Problem(), _usesProblem = Problem();
     private readonly bool _showCode;
     private readonly string _usesLabel;
-    private readonly JsonObject? _saved;
+    private JsonObject? _saved;
     private readonly bool _topUp;
 
     internal FrameworkElement Content { get; }
@@ -216,6 +216,16 @@ internal sealed class AdminUsersCodeForm
         Content = stack;
     }
 
+    internal void Rebase(JsonObject fresh)
+    {
+        if (!_topUp && _saved != null)
+        {
+            if (_label.Text.Trim() == _saved.Text("label")) _label.Text = fresh.Text("label");
+            if (AdminUserFormBodies.PositiveUses(_uses.Text) == _saved.Count("max_uses")) _uses.Text = fresh.Count("max_uses").ToString();
+        }
+        _saved = fresh;
+    }
+
     internal bool HasChange => _topUp || _saved == null || AdminUserFormBodies.PositiveUses(_uses.Text) is not { } uses || AdminUserFormBodies.CodeUpdate(_saved, _label.Text, uses).Count > 0;
 
     internal bool Validate()
@@ -240,12 +250,14 @@ internal sealed class AdminUsersCodeForm
 internal sealed class AdminUsersIdentityForm
 {
     internal sealed record Provider(string Id, string Name, bool Enabled, bool Network);
-    private readonly IReadOnlyList<Provider> _providers;
+    private IReadOnlyList<Provider> _providers = [];
     private readonly ComboBox _provider = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
+    private readonly FrameworkElement _providerField;
+    private readonly TextBlock _noProviders = Text(T("web.admin.common.adminUserSignIn.link.noProviders"), 14, true);
     private readonly TextBox _subject = new() { FontFamily = AdminMonitorUi.Mono, FontSize = 12, MaxLength = 1024, IsSpellCheckEnabled = false };
     private readonly TextBox _username = new() { MaxLength = 255 }, _email = new() { MaxLength = 320 }, _name = new() { MaxLength = 255 };
     private readonly TextBlock _problem = Problem(), _description = Text("", 14, true);
-    private readonly JsonObject _user;
+    private JsonObject _user;
 
     internal FrameworkElement Content { get; }
     internal event Action? Changed;
@@ -253,20 +265,16 @@ internal sealed class AdminUsersIdentityForm
 
     internal AdminUsersIdentityForm(JsonObject user, IReadOnlyList<Provider> providers)
     {
-        _user = user; _providers = providers;
+        _user = user;
         var stack = new StackPanel { Spacing = 16 };
         stack.Children.Add(_description);
         stack.Children.Add(_problem);
-        if (providers.Count == 0) stack.Children.Add(Text(T("web.admin.common.adminUserSignIn.link.noProviders"), 14, true));
-        else
-        {
-            foreach (var provider in providers)
-                _provider.Items.Add(new ComboBoxItem { Content = provider.Enabled ? provider.Name : T("web.admin.common.adminUserSignIn.link.providerOff", ("provider", provider.Name)), Tag = provider.Id });
-            _provider.SelectedIndex = Math.Max(0, providers.ToList().FindIndex(provider => provider.Enabled));
-            AutomationProperties.SetAutomationId(_provider, "IdentityProvider"); AutomationProperties.SetName(_provider, T("web.admin.common.adminUserSignIn.link.provider"));
-            _provider.SelectionChanged += (_, _) => { Describe(); Changed?.Invoke(); };
-            stack.Children.Add(Field(T("web.admin.common.adminUserSignIn.link.provider"), _provider));
-        }
+        stack.Children.Add(_noProviders);
+        AutomationProperties.SetAutomationId(_provider, "IdentityProvider"); AutomationProperties.SetName(_provider, T("web.admin.common.adminUserSignIn.link.provider"));
+        _providerField = Field(T("web.admin.common.adminUserSignIn.link.provider"), _provider);
+        stack.Children.Add(_providerField);
+        SetProviders(providers, providers.FirstOrDefault(provider => provider.Enabled)?.Id ?? providers.FirstOrDefault()?.Id);
+        _provider.SelectionChanged += (_, _) => { Describe(); Changed?.Invoke(); };
         _subject.PlaceholderText = T("web.admin.common.adminUserSignIn.link.subjectPlaceholder");
         AutomationProperties.SetAutomationId(_subject, "IdentitySubject"); AutomationProperties.SetName(_subject, T("web.admin.common.adminUserSignIn.link.subject"));
         _subject.TextChanged += (_, _) => { Say(_problem, null); Changed?.Invoke(); };
@@ -291,6 +299,26 @@ internal sealed class AdminUsersIdentityForm
         foreach (var box in new[] { _username, _email, _name }) box.TextChanged += (_, _) => Changed?.Invoke();
         Content = stack;
         Describe();
+    }
+
+    internal void Rebase(JsonObject user, IReadOnlyList<Provider> providers)
+    {
+        _user = user;
+        SetProviders(providers, SelectedProvider?.Id);
+        Say(_problem, null);
+        Describe();
+    }
+
+    private void SetProviders(IReadOnlyList<Provider> providers, string? selected)
+    {
+        _providers = providers;
+        _provider.Items.Clear();
+        foreach (var provider in providers)
+            _provider.Items.Add(new ComboBoxItem { Content = provider.Enabled ? provider.Name : T("web.admin.common.adminUserSignIn.link.providerOff", ("provider", provider.Name)), Tag = provider.Id });
+        // Never substitute a different provider for the retained subject.
+        _provider.SelectedItem = _provider.Items.OfType<ComboBoxItem>().FirstOrDefault(item => (string)item.Tag == selected);
+        _providerField.Visibility = HasProviders ? Visibility.Visible : Visibility.Collapsed;
+        _noProviders.Visibility = HasProviders ? Visibility.Collapsed : Visibility.Visible;
     }
 
     internal string ProviderName => SelectedProvider?.Name ?? "";
