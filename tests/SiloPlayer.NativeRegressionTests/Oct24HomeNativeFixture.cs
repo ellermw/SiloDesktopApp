@@ -201,6 +201,8 @@ internal static class Oct24HomeNativeFixture
             var freshRepeater = (ItemsRepeater)((SectionRow)panel.Children[0]).FindName("CardsRepeater");
             await WaitUntil(() => freshRepeater.TryGetElement(0) is PosterCard fresh && ((Image)fresh.FindName("PosterImage")).Source is Microsoft.UI.Xaml.Media.Imaging.BitmapImage { PixelWidth: > 0 });
             Require(!ReferenceEquals(artwork, ((Image)((PosterCard)freshRepeater.TryGetElement(0)!).FindName("PosterImage")).Source), "Decoded artwork crossed profile ownership.");
+            await VerifyRowShrinksAsync(frame, (SectionRow)panel.Children[0], freshRepeater);
+            await VerifyItemRefreshPreemptsBurstAsync(vm, wire);
             await VerifyArtworkWorkingSetAsync(parent, wire, client, spoilers);
             Program.Log("PASS: Home unchanged/play-return row, source/card/art identity and scroll; metadata/title patches; repeated navigation; queued inactive callbacks; initial failure/Retry, empty layout, section failure/Retry; delayed retired layout, event and artwork ownership.");
         }
@@ -212,6 +214,44 @@ internal static class Oct24HomeNativeFixture
         }
     }
     private static void Require(bool value, string error) { if (!value) throw new InvalidOperationException(error); }
+
+    private static async Task VerifyRowShrinksAsync(Frame frame, SectionRow row, ItemsRepeater repeater)
+    {
+        var frameWidth = frame.Width;
+        var rowHeight = row.ActualHeight;
+        var cardWidth = ((PosterCard)repeater.TryGetElement(0)!).ActualWidth;
+        try
+        {
+            frame.Width = 580;
+            await WaitUntil(() => row.ActualHeight < rowHeight - 1 &&
+                repeater.TryGetElement(0) is PosterCard card && card.ActualWidth < cardWidth - 1,
+                "Home row did not shrink with its poster cards at the narrower viewport.");
+        }
+        finally { frame.Width = frameWidth; }
+        Program.Log("PASS: Home row height follows narrower poster cards.");
+    }
+
+    private static async Task VerifyItemRefreshPreemptsBurstAsync(HomeViewModel vm, Wire wire)
+    {
+        const string burst = "catalog:library.changed";
+        var gate = (HomeRealtimeRefreshGate)typeof(HomeViewModel)
+            .GetField("_realtimeRefreshGate", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(vm)!;
+        foreach (var item in new[] { "catalog:library.item_added", "catalog:library.changed:content_changed" })
+        {
+            // Seed both cooldowns: the burst is due in 25 s and the item in about 1 s.
+            var now = DateTimeOffset.UtcNow;
+            gate.MarkRefreshed(burst, now.AddSeconds(-5));
+            gate.MarkRefreshed(item, now.AddSeconds(-1));
+            wire.ChangeOneTitle = !wire.ChangeOneTitle;
+            var expectedTitle = wire.ChangeOneTitle ? "Updated title" : "Movie 0";
+            vm.QueueRealtimeRefresh(burst);
+            vm.QueueRealtimeRefresh(item);
+            vm.QueueRealtimeRefresh(burst);
+            await WaitUntil(() => vm.Sections[0].Items.FirstOrDefault()?.Title == expectedTitle,
+                $"Home did not apply {item} ahead of the pending scan cooldown.");
+        }
+        Program.Log("PASS: deferred Home item changes refresh ahead of a pending scan burst.");
+    }
 
     private static async Task VerifyContinueWatchingReturnAsync(Frame frame, NavigationService navigation, HomeViewModel vm, Wire wire)
     {

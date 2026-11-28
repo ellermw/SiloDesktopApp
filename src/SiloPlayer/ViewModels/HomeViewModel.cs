@@ -248,7 +248,9 @@ public partial class HomeViewModel : ObservableObject,
     // _loadedContext with reconnect catch-ups taken out (HomeApi.CaptureContextAndOwner).
     private ApiRequestContext? _loadedOwner;
     private ApiIdentityContext? _loadedIdentityContext;
+    private readonly object _realtimeRefreshSync = new();
     private CancellationTokenSource? _realtimeRefreshCts;
+    private DateTimeOffset _realtimeRefreshDeadline;
     private bool _realtimeRefreshInProgress;
     private bool _realtimeRefreshRequested;
     private bool _isActive;
@@ -283,13 +285,14 @@ public partial class HomeViewModel : ObservableObject,
     /// </summary>
     public void SetActive(bool active)
     {
-        _isActive = active;
-        if (!active)
+        CancellationTokenSource? pending = null;
+        lock (_realtimeRefreshSync)
         {
-            var pending = Interlocked.Exchange(ref _realtimeRefreshCts, null);
-            pending?.Cancel();
-            pending?.Dispose();
+            _isActive = active;
+            if (!active) pending = Interlocked.Exchange(ref _realtimeRefreshCts, null);
         }
+        pending?.Cancel();
+        pending?.Dispose();
     }
 
     /// <summary>
@@ -300,26 +303,29 @@ public partial class HomeViewModel : ObservableObject,
     public void QueueRealtimeRefresh(string reason, ApiRequestContext? context = null)
     {
         InvalidateCache();
-        if (!_isActive) return;
-
-        var delay = _realtimeRefreshGate.GetDelay(reason, DateTimeOffset.UtcNow);
-        var existing = Volatile.Read(ref _realtimeRefreshCts);
-        if ((HomeRealtimeRefreshGate.IsCatalogBurst(reason) || HomeRealtimeRefreshGate.IsCatalogItemChange(reason))
-            && delay > RealtimeRefreshDebounce
-            && existing is { IsCancellationRequested: false })
+        lock (_realtimeRefreshSync)
         {
-            // Keep the already-scheduled refresh. Repeated scan notifications
-            // share one absolute deadline (the burst cooldown, or the end of
-            // the catalog window) instead of perpetually cancelling and
-            // pushing that refresh farther into the future.
-            return;
-        }
+            if (!_isActive) return;
 
-        var cts = new CancellationTokenSource();
-        var previous = Interlocked.Exchange(ref _realtimeRefreshCts, cts);
-        previous?.Cancel();
-        previous?.Dispose();
-        _ = QueueRealtimeRefreshAsync(reason, delay, cts, context);
+            var now = DateTimeOffset.UtcNow;
+            var delay = _realtimeRefreshGate.GetDelay(reason, now);
+            var deadline = now + delay;
+            var existing = Volatile.Read(ref _realtimeRefreshCts);
+            // Coalesce deferred catalog requests only if the pending refresh
+            // is due no later. A scan cooldown must not hold up an item change.
+            if ((HomeRealtimeRefreshGate.IsCatalogBurst(reason) || HomeRealtimeRefreshGate.IsCatalogItemChange(reason))
+                && delay > RealtimeRefreshDebounce
+                && existing is { IsCancellationRequested: false }
+                && _realtimeRefreshDeadline <= deadline)
+                return;
+
+            var cts = new CancellationTokenSource();
+            _realtimeRefreshDeadline = deadline;
+            var previous = Interlocked.Exchange(ref _realtimeRefreshCts, cts);
+            previous?.Cancel();
+            previous?.Dispose();
+            _ = QueueRealtimeRefreshAsync(reason, delay, cts, context);
+        }
     }
 
     private async Task QueueRealtimeRefreshAsync(

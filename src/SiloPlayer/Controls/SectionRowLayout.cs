@@ -88,7 +88,6 @@ public sealed class SectionRowLayout : VirtualizingLayout
         // The indexes realized by the previous measure (kept, so measuring allocates nothing).
         public readonly HashSet<int> Previous = new();
         public double Pitch;
-        public double MaxHeight;
         public Point LastCenter = new(double.NaN, double.NaN);
         public bool AwaitingLoad;
         // Held weakly: the repeater holds this state.
@@ -148,7 +147,6 @@ public sealed class SectionRowLayout : VirtualizingLayout
         var count = context.ItemCount;
         if (count == 0)
         {
-            row.MaxHeight = 0;
             row.LastCenter = new(double.NaN, double.NaN);
             return new Size(0, 0);
         }
@@ -159,7 +157,8 @@ public sealed class SectionRowLayout : VirtualizingLayout
         // The anchor (StackLayout's: the card at the window's start) also gives the row's card width.
         var anchorStart = inView ? window.X : row.VisibleWindow()?.Start ?? 0;
         var anchor = row.Pitch > 0 ? Math.Clamp((int)Math.Floor(anchorStart / row.Pitch), 0, count - 1) : 0;
-        var anchorElement = Realize(context, row, anchor, availableSize);
+        double maxHeight = 0;
+        var anchorElement = Realize(context, row, anchor, availableSize, ref maxHeight);
         row.Attach(anchorElement);
         var spacing = row.Owner is { } repeater ? SpacingOf(repeater) : 0;
         var cardWidth = anchorElement.DesiredSize.Width;
@@ -205,23 +204,23 @@ public sealed class SectionRowLayout : VirtualizingLayout
             if (index == anchor) continue;
             if (index >= visibleLow && index <= visibleHigh || row.Previous.Contains(index))
             {
-                Realize(context, row, index, availableSize);
+                Realize(context, row, index, availableSize, ref maxHeight);
                 continue;
             }
             if (!MayBuildAhead(row)) { pending = true; continue; }
             var started = Stopwatch.GetTimestamp();
-            Realize(context, row, index, availableSize);
+            Realize(context, row, index, availableSize, ref maxHeight);
             s_budgetSpentMs += Stopwatch.GetElapsedTime(started).TotalMilliseconds;
             BuiltAhead++;
         }
         // Keep a card the repeater was asked to bring into view (focus, BringIntoView).
         var recommended = context.RecommendedAnchorIndex;
         if (recommended >= 0 && recommended < count && (recommended < low || recommended > high) && recommended != anchor)
-            Realize(context, row, recommended, availableSize);
+            Realize(context, row, recommended, availableSize, ref maxHeight);
 
         if (pending) Wait(row);
         else if (s_waiting.Remove(row)) KickNext();
-        return new Size(Math.Max(0, count * row.Pitch - spacing), row.MaxHeight);
+        return new Size(Math.Max(0, count * row.Pitch - spacing), maxHeight);
     }
 
     protected override Size ArrangeOverride(VirtualizingLayoutContext context, Size finalSize)
@@ -242,7 +241,6 @@ public sealed class SectionRowLayout : VirtualizingLayout
         switch (args.Action)
         {
             case NotifyCollectionChangedAction.Reset:
-                row.MaxHeight = 0;
                 Recycle(context, row, _ => true);
                 row.Realized.Clear();
                 break;
@@ -283,11 +281,11 @@ public sealed class SectionRowLayout : VirtualizingLayout
         }
     }
 
-    private static UIElement Realize(VirtualizingLayoutContext context, Row row, int index, Size availableSize)
+    private static UIElement Realize(VirtualizingLayoutContext context, Row row, int index, Size availableSize, ref double maxHeight)
     {
         var element = context.GetOrCreateElementAt(index);
         element.Measure(availableSize);
-        row.MaxHeight = Math.Max(row.MaxHeight, element.DesiredSize.Height);
+        maxHeight = Math.Max(maxHeight, element.DesiredSize.Height);
         row.Realized.Add((index, element));
         return element;
     }
