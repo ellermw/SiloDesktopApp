@@ -51,6 +51,7 @@ public sealed partial class AdminUsersPage
         var busy = false;
         var blocked = false;
         var wrote = false;
+        const string reloadBeforeRetry = "Close this window and reload the account before trying again.";
 
         var error = AlertText();
         var status = Text("", 14); status.Visibility = Visibility.Collapsed; status.TextWrapping = TextWrapping.Wrap;
@@ -202,18 +203,34 @@ public sealed partial class AdminUsersPage
             catch (OperationCanceledException)
             {
                 if (!_workspace.IsCurrent(generation)) { busy = false; dialog.Hide(); }
-                else { blocked = _workspace.NeedsReview; Show(error, blocked ? UnconfirmedWriteText(false) : "The request didn't finish. Check your connection and try again."); }
+                else
+                {
+                    blocked = _workspace.NeedsReview;
+                    Show(error, _workspace.OutcomeUnknown ? UnconfirmedWriteText(false) : blocked ? reloadBeforeRetry : "The request didn't finish. Check your connection and try again.");
+                }
             }
-            catch (AdminUsersReviewRequiredException) { blocked = true; Show(error, UnconfirmedWriteText(false)); }
-            catch (ApiException exception) when (exception.StatusCode == 412) { Show(error, T("web.admin.users.page.accountChanged")); }
-            catch (ApiException exception) when (method == "password" && NewPassword.FieldProblem(exception, "body.password") is { } problem) { Show(error, problem); }
+            catch (AdminUsersReviewRequiredException)
+            {
+                blocked = true;
+                Show(error, _workspace.OutcomeUnknown ? UnconfirmedWriteText(false) : reloadBeforeRetry);
+            }
+            catch (ApiException exception) when (exception.StatusCode == 412)
+            {
+                blocked = _workspace.NeedsReview;
+                Show(error, blocked ? "The account changed, so the request was refused. " + reloadBeforeRetry : T("web.admin.users.page.accountChanged"));
+            }
+            catch (ApiException exception) when (method == "password" && NewPassword.FieldProblem(exception, "body.password") is { } problem)
+            {
+                blocked = _workspace.NeedsReview;
+                Show(error, blocked ? reloadBeforeRetry : problem);
+            }
             catch (ArgumentException exception) { Show(error, exception.Message); }
             catch (Exception exception)
             {
                 if (_workspace.IsCurrent(generation))
                 {
                     blocked = _workspace.NeedsReview || _workspace.OutcomeUnknown;
-                    Show(error, blocked ? UnconfirmedWriteText(false) : RefusalText(exception, Words(method == "password" ? "web.admin.users.passwordResetDialog.setFailed" : "web.admin.users.passwordResetDialog.issueFailed",
+                    Show(error, _workspace.OutcomeUnknown ? UnconfirmedWriteText(false) : blocked ? reloadBeforeRetry : RefusalText(exception, Words(method == "password" ? "web.admin.users.passwordResetDialog.setFailed" : "web.admin.users.passwordResetDialog.issueFailed",
                         method == "password" ? "Could not set the password." : "Could not create a reset link.")));
                 }
             }

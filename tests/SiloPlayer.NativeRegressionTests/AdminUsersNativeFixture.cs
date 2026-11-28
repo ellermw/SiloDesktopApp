@@ -44,6 +44,7 @@ internal static class AdminUsersNativeFixture
         internal int Version = 1;
         internal int Writes;
         internal bool LoseNextWriteResponse;
+        internal bool RejectNextAccountWrite;
         internal int AvatarReads;
         internal bool FailNextFixturePage;
         internal int FixturePageCalls;
@@ -182,6 +183,12 @@ internal static class AdminUsersNativeFixture
                 if (request.Method == HttpMethod.Put && path == "/api/v2/admin/users/2")
                 {
                     Check(request.Headers.IfMatch.Single().ToString() == "\"account-" + Version + "\"", "account mutation carries its reviewed strong validator");
+                    if (RejectNextAccountWrite)
+                    {
+                        RejectNextAccountWrite = false;
+                        Version++;
+                        return new(HttpStatusCode.PreconditionFailed);
+                    }
                     var patch = JsonNode.Parse(await request.Content!.ReadAsStringAsync(token))!.AsObject();
                     if (patch.ContainsKey("password"))
                     {
@@ -329,6 +336,17 @@ internal static class AdminUsersNativeFixture
             CreateControl<ToggleSwitch>("CreateUser_maxStreamsOverride").IsOn = true;
             CreateControl<TextBox>("CreateUser_maxStreams").Text = "2";
             CreateControl<ToggleSwitch>("CreateUserRequireChange").IsOn = true;
+            var transcodesOverride = CreateControl<ToggleSwitch>("CreateUser_maxTranscodesOverride");
+            transcodesOverride.IsOn = true;
+            CreateControl<TextBox>("CreateUser_maxTranscodes").Text = "3";
+            var bitrateOverride = CreateControl<ToggleSwitch>("CreateUser_maxRemoteBitrateOverride");
+            bitrateOverride.IsOn = true;
+            var bitrateChoice = CreateControl<ComboBox>("CreateUser_maxRemoteBitrate");
+            bitrateChoice.SelectedItem = bitrateChoice.Items.OfType<ComboBoxItem>().Single(item => item.Tag is "custom");
+            CreateControl<TextBox>("CreateUser_maxRemoteBitrateCustom").Text = "12.5";
+            await Task.Delay(50);
+            transcodesOverride.IsOn = false;
+            bitrateOverride.IsOn = false;
             await SettledAsync(() => createUserDialog.IsPrimaryButtonEnabled);
             await InvokeAsync(DialogButton(window, "PrimaryButton"));
             await SettledAsync(() => Field(users, "_dialog") == null && Ready(users));
@@ -340,6 +358,8 @@ internal static class AdminUsersNativeFixture
             Check(created["permissions"]!.AsArray().Select(node => node!.GetValue<string>()).Order().SequenceEqual(["marker_edit", "metadata_curation"]), "the create request carries the permission switches (Marker Editing starts on)");
             Check(created["max_streams"]?.GetValue<long>() == 2 && !created.ContainsKey("max_transcodes") && !created.ContainsKey("download_allowed") && !created.ContainsKey("library_ids") && !created.ContainsKey("max_playback_quality"),
                 "only the overridden limit is sent; everything that inherits is left out");
+            Check(!created.ContainsKey("max_transcodes") && !created.ContainsKey("max_remote_stream_bitrate_kbps"),
+                "turning off numeric and custom bitrate overrides restores inheritance on the first Save");
             await InvokeAsync(FindButton(users, "Add User"));
             await SettledAsync(() => Field(users, "_dialog") is ContentDialog);
             createUserDialog = (ContentDialog)Field(users, "_dialog")!;
@@ -492,6 +512,23 @@ internal static class AdminUsersNativeFixture
                 await SettledAsync(() => Ready(users) && Field(users, "_dialog") == null);
                 Check(server.ResetBodies.TryDequeue(out var resetBody) && JsonNode.Parse(resetBody)!["delivery"]!.GetValue<string>() == method, "the " + method + " reset is sent with that delivery and nothing else changes");
             }
+            var writesBeforeRefusal = server.Writes;
+            await InvokeAsync(FindButton(users, "Set password"));
+            await SettledAsync(() => Field(users, "_dialog") is ContentDialog);
+            var refusedReset = (ContentDialog)Field(users, "_dialog")!;
+            Descendants((DependencyObject)refusedReset.Content).OfType<PasswordBox>().Single().Password = "Synthetic-Fixture-Password-1!";
+            await SettledAsync(() => refusedReset.IsPrimaryButtonEnabled);
+            server.RejectNextAccountWrite = true;
+            await InvokeAsync(DialogButton(window, "PrimaryButton"));
+            await SettledAsync(() => Descendants((DependencyObject)refusedReset.Content).OfType<TextBlock>()
+                .Any(text => text.Text.Contains("request was refused", StringComparison.Ordinal) && text.Text.Contains("reload the account", StringComparison.Ordinal)));
+            Check(!refusedReset.IsPrimaryButtonEnabled && workspace.NeedsReview && !workspace.OutcomeUnknown &&
+                server.Writes == writesBeforeRefusal + 1 && server.PasswordRequirements.IsEmpty,
+                "a refused password reset stays blocked, prompts for reload, and does not change the password");
+            await CloseDialogAsync(users, "Refused password reset");
+            await InvokeAsync(FindButton(users, AdminUsersText.T("admin.native.users.reloadName")));
+            await SettledAsync(() => Ready(users) && !workspace.NeedsReview);
+            Check(server.Writes == writesBeforeRefusal + 1, "reloading after a refused password reset does not replay it");
             await InvokeAsync(FindButton(users, "Profiles"));
             await SettledAsync(() => Ready(users) && shell.CurrentRequest.Get("tab") == "profiles");
             await InvokeAsync(FindButtons(users, "Edit profile").Last());

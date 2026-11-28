@@ -480,7 +480,6 @@ internal sealed class AdminUsersCreateForm
         var help = Text("", 12, true);
         var body = new StackPanel { Spacing = 4 };
         body.Children.Add(input); body.Children.Add(help);
-        ToggleSwitch toggle = null!;
         void Update()
         {
             var draftValue = AdminUserCreatePolicy.ParseLimit(input.Text, min);
@@ -488,13 +487,6 @@ internal sealed class AdminUsersCreateForm
             help.Visibility = help.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         }
         _hintRefreshers.Add(Update);
-        input.TextChanged += (_, _) =>
-        {
-            var parsed = AdminUserCreatePolicy.ParseLimit(input.Text, min);
-            if (parsed == null) _invalidDrafts[key] = input.Text; else _invalidDrafts.Remove(key);
-            if (parsed != null) set(parsed);
-            Update();
-        };
         var field = OverrideField(label, id, get() != null, on =>
         {
             if (!on) { input.Text = ""; set(null); _invalidDrafts.Remove(key); return; }
@@ -503,9 +495,18 @@ internal sealed class AdminUsersCreateForm
             input.Text = seeded?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "";
             set(seeded);
             if (seeded == null) _invalidDrafts[key] = ""; else _invalidDrafts.Remove(key);
-        }, hints => effective(hints) is { } value ? value == 0 ? S("web.profiles.userPolicy.unlimited", "Unlimited") : value.ToString(System.Globalization.CultureInfo.InvariantCulture) : null, body, out _, out toggle);
-        var overrideToggle = toggle;
-        _revealInvalid[key] = () => { ShowTab("limits"); overrideToggle.IsOn = true; input.Focus(FocusState.Programmatic); };
+            Update();
+        }, hints => effective(hints) is { } value ? value == 0 ? S("web.profiles.userPolicy.unlimited", "Unlimited") : value.ToString(System.Globalization.CultureInfo.InvariantCulture) : null, body, out _, out var toggle);
+        input.TextChanged += (_, _) =>
+        {
+            // Clearing the hidden box can raise TextChanged after the toggle callback returns.
+            if (!toggle.IsOn) return;
+            var parsed = AdminUserCreatePolicy.ParseLimit(input.Text, min);
+            if (parsed == null) _invalidDrafts[key] = input.Text; else _invalidDrafts.Remove(key);
+            if (parsed != null) set(parsed);
+            Update();
+        };
+        _revealInvalid[key] = () => { ShowTab("limits"); input.Focus(FocusState.Programmatic); };
         return field;
     }
 
@@ -520,6 +521,7 @@ internal sealed class AdminUsersCreateForm
             choice.Items.Add(new ComboBoxItem { Content = FormatBitrate(kbps), Tag = kbps.ToString(System.Globalization.CultureInfo.InvariantCulture) });
         choice.Items.Add(new ComboBoxItem { Content = S("web.player.bitrateLimit.custom", "Custom"), Tag = Custom });
         var custom = new TextBox { PlaceholderText = S("web.player.bitrateLimit.customPlaceholder", "e.g. 12.5"), MinWidth = 100, Visibility = Visibility.Collapsed };
+        AutomationProperties.SetAutomationId(custom, id + "Custom");
         AutomationProperties.SetName(custom, S("web.player.bitrateLimit.customAria", $"{label}, custom Mbps", ("label", label)));
         var unit = Text(S("web.player.bitrateLimit.unit", "Mbps"), 14, true); unit.VerticalAlignment = VerticalAlignment.Center; unit.Visibility = Visibility.Collapsed;
         var warning = Text("", 12, true); warning.Visibility = Visibility.Collapsed;
@@ -566,20 +568,21 @@ internal sealed class AdminUsersCreateForm
             if (parsed == null) _invalidDrafts[key] = custom.Text; else { _invalidDrafts.Remove(key); set(parsed); }
             ShowWarning(parsed);
         }
-        custom.TextChanged += (_, _) => { if (!syncing) CommitCustom(); };
         var initial = get();
         SetChoice(initial);
         if (initial != null && (choice.SelectedItem as ComboBoxItem)?.Tag as string == Custom) custom.Text = AdminUserCreatePolicy.StreamBitrateMbpsText(initial.Value);
-        ToggleSwitch toggle = null!;
         var field = OverrideField(label, id, initial != null, on =>
         {
             if (!on) { set(null); _invalidDrafts.Remove(key); SetChoice(null); custom.Text = ""; ShowWarning(null); return; }
             var seeded = effective(Hints());
             set(seeded); SetChoice(seeded);
             if (seeded == null) _invalidDrafts[key] = ""; else _invalidDrafts.Remove(key);
-        }, hints => effective(hints) is { } value ? FormatBitrate(value) : null, body, out _, out toggle);
-        var overrideToggle = toggle;
-        _revealInvalid[key] = () => { ShowTab("limits"); overrideToggle.IsOn = true; (custom.Visibility == Visibility.Visible ? (Control)custom : choice).Focus(FocusState.Programmatic); };
+        }, hints => effective(hints) is { } value ? FormatBitrate(value) : null, body, out _, out var toggle);
+        custom.TextChanged += (_, _) =>
+        {
+            if (!syncing && toggle.IsOn && choice.SelectedItem is ComboBoxItem { Tag: Custom }) CommitCustom();
+        };
+        _revealInvalid[key] = () => { ShowTab("limits"); (custom.Visibility == Visibility.Visible ? (Control)custom : choice).Focus(FocusState.Programmatic); };
         return field;
     }
 
