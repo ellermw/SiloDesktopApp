@@ -50,13 +50,14 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
     private bool _phone;
     /// <summary>Table cells are tighter (<c>px-2</c>) while the page is narrower than 1200 px.</summary>
     private bool _tight;
+    /// <summary>From 1280 px (official #5191, Tailwind <c>xl</c>) the Users list is a table; below it the compact rows, with the admin sidebar open.</summary>
+    private bool _wideTable;
     private readonly Dictionary<string, string> _loadErrors = new(StringComparer.Ordinal);
     private bool _dialogDirty;
     private ContentDialog? _dialog;
     private int _pageSize = 25;
     private int _displayPage;
     private string _search = "";
-    private string _exactDraft = "";
     private readonly Dictionary<string, Control> _filters = new();
     private string _groupFilter = "";
     private string _sort = "username";
@@ -117,7 +118,7 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
     {
         RetirePageActions();
         _listData = new(); _detailData = new(); _data = new(); _rows = _data.Rows; _detailAccount = null; _dataEpoch = null;
-        _listIdentity = null; _exactDraft = ""; _listOffset = 0; _pendingRender = 0; _displayPage = 0;
+        _listIdentity = null; _listOffset = 0; _pendingRender = 0; _displayPage = 0; _search = "";
         _filters.Clear(); _usersResults = null; _settingIdentity = null;
         _loadErrors.Clear(); _review = null; _body.Children.Clear(); _body.Children.Add(_notice);
     }
@@ -129,7 +130,11 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
     }
     private void CancelPageActions()
     {
-        _dialog?.Hide(); _dialog = null; _dialogDirty = false;
+        _lookup?.Cancel(); _lookup = null; _lookupText = ""; _lookupRows = [];
+        // Detach first so a busy dialog can distinguish page retirement from a user dismissal.
+        var dialog = _dialog;
+        _dialog = null; _dialogDirty = false;
+        dialog?.Hide();
         _previewRead?.Cancel(); _previewRead?.Dispose(); _previewRead = null;
         _preview?.Dispose(); _preview = null;
     }
@@ -168,7 +173,7 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
             if (account == null && request.Get("tab") is not ("invitations" or "invite-codes") && _listIdentity != request.Get("identity"))
             {
                 _listIdentity = request.Get("identity");
-                _exactDraft = _listIdentity ?? ""; _listOffset = 0; _displayPage = 0;
+                _listOffset = 0; _displayPage = 0;
             }
             _data = account == null ? _listData : _detailData;
             _rows = _data.Rows; _review = _data.Review;
@@ -518,9 +523,9 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
     {
         var width = XamlRoot?.Size.Width ?? ActualWidth;
         if (width <= 0) return false;
-        var wide = width >= 1024; var phone = width < 640; var tight = width < 1200;
-        if (wide == _wide && phone == _phone && tight == _tight) return false;
-        _wide = wide; _phone = phone; _tight = tight;
+        var wide = width >= 1024; var phone = width < 640; var tight = width < 1200; var wideTable = width >= 1280;
+        if (wide == _wide && phone == _phone && tight == _tight && wideTable == _wideTable) return false;
+        _wide = wide; _phone = phone; _tight = tight; _wideTable = wideTable;
         return true;
     }
     private void ApplyWidth()
@@ -613,6 +618,8 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
     private static StackPanel Panel(double spacing = 10) => new() { Spacing = spacing };
     private bool AwaitingRead(string key) => _loadingLocation && !_loadErrors.ContainsKey(key) && !_data.Scopes.ContainsKey(key);
     private Border Failure(string key, string message, Button? retry) => AwaitingRead(key)
+        ? AdminUsersUi.Empty("Loading Users…") : AdminUsersUi.Failure(message, retry);
+    private Border Failure(string message, Button? retry) => _loadingLocation
         ? AdminUsersUi.Empty("Loading Users…") : AdminUsersUi.Failure(message, retry);
     private static LogsWrapPanel Inline() => new() { Spacing = 8, RowSpacing = 8 };
     private static Border Card(string title, Panel body)

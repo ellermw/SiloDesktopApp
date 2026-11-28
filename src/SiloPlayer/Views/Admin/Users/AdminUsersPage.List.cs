@@ -38,6 +38,7 @@ public sealed partial class AdminUsersPage
                 if (!AdminUsersRules.Available(_review?.Capabilities)) return;
                 await Task.WhenAll(RowsAsync("users", UsersPath(), generation, limit: _pageSize),
                     Feature("access_groups") ? RowsAsync("groups", "/api/v2/admin/access-groups", generation) : Task.CompletedTask);
+                if (CanPublish(generation) && _lookup == null && !_loadErrors.ContainsKey("users") && !UsersPath().Contains('?')) QueueExactLookup();
                 break;
         }
     }
@@ -82,11 +83,18 @@ public sealed partial class AdminUsersPage
             new[] { ("", T("web.admin.users.list.groupFilterAll")) }.Concat(Rows("groups").Select(group => (group.Text("id"), group.Text("name")))).Append(("none", T("web.admin.users.list.noGroup"))),
             _groupFilter, value => { _groupFilter = value; _displayPage = 0; RefreshUsers(); }, _phone ? double.NaN : 224);
         KeepFilterFocus(groups, "users-group");
-        var search = SearchBox(T("web.admin.users.list.searchPlaceholder"), T("web.admin.users.list.clearSearch"), _search, value => { _search = value; _displayPage = 0; RefreshUsers(); }, out var searchInput);
+        var generation = _generation;
+        var search = SearchBox(T("web.admin.users.list.searchPlaceholder"), T("web.admin.users.list.clearSearch"), _search, value =>
+        {
+            if (!CanPublish(generation)) return;
+            _lookupText = ""; _lookupRows = [];
+            _search = value; _displayPage = 0; RefreshUsers();
+            if (!_loadErrors.ContainsKey("users") && !UsersPath().Contains('?')) QueueExactLookup();
+        }, out var searchInput);
         KeepFilterFocus(searchInput, "users-search");
         var sort = Sorter();
         var filters = new Grid { ColumnSpacing = 8, RowSpacing = 8 };
-        if (_wide)
+        if (_wideTable)
         {
             filters.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); filters.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
             filters.Children.Add(search); Grid.SetColumn(groups, 1); filters.Children.Add(groups);
@@ -103,27 +111,12 @@ public sealed partial class AdminUsersPage
             filters.Children.Add(sort);
         }
         panel.Children.Add(filters);
-        if (Feature("exact_identity_filter"))
-        {
-            var exactRow = new LogsWrapPanel { Spacing = 8, RowSpacing = 8 };
-            var exact = new TextBox
+        if (UsersPath().Contains('?'))
+            panel.Children.Add(Action("Clear exact-identity filter", () =>
             {
-                Text = _exactDraft, MaxLength = 320, Width = _phone ? 260 : 340, Height = 36, MinHeight = 36, FontSize = 14, Padding = new(12, 4, 12, 4),
-                CornerRadius = new(AdminLibrariesUi.RadiusMd), Background = Brush("AppBackgroundBrush"), BorderBrush = Brush("InputBorderBrush"),
-                PlaceholderText = T("admin.native.users.exact.label"),
-            };
-            AutomationProperties.SetName(exact, T("admin.native.users.exact.label"));
-            KeepFilterFocus(exact, "users-exact");
-            exact.TextChanged += (_, _) => _exactDraft = exact.Text;
-            exactRow.Children.Add(exact);
-            exactRow.Children.Add(Action("Apply exact identity", () =>
-            {
-                _displayPage = 0;
-                var request = new AdminRouteRequest(AdminRoute.Users, new Dictionary<string, string> { ["tab"] = "users", ["identity"] = exact.Text.Trim() });
-                return AdminShellPage.TryReplace(this, request) ? LoadLocationAsync(request, force: false) : Task.CompletedTask;
+                var request = new AdminRouteRequest(AdminRoute.Users, new Dictionary<string, string> { ["tab"] = "users" });
+                return AdminShellPage.TryReplace(this, request) ? LoadAsync(request) : Task.CompletedTask;
             }));
-            panel.Children.Add(exactRow);
-        }
         _usersResults = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch, HorizontalAlignment = HorizontalAlignment.Stretch, IsTabStop = false };
         panel.Children.Add(_usersResults);
         RefreshUsers();
@@ -165,9 +158,9 @@ public sealed partial class AdminUsersPage
         Render();
     }
 
-    private List<JsonObject> FilteredUsers()
+    private List<JsonObject> FilteredUsers(bool withLookup = true)
     {
-        var users = Rows("users").Where(user =>
+        var users = (withLookup ? Rows("users").Concat(ExactExtras()) : Rows("users")).Where(user =>
         {
             if (_search.Length > 0 && !(user.Text("username").Contains(_search, StringComparison.CurrentCultureIgnoreCase) || user.Text("email").Contains(_search, StringComparison.CurrentCultureIgnoreCase)
                 || (user.Text("role") != "admin" && user.Text("access_group_id").Length > 0 && GroupName(user).Contains(_search, StringComparison.CurrentCultureIgnoreCase)))) return false;
@@ -199,7 +192,7 @@ public sealed partial class AdminUsersPage
         _displayPage = Math.Clamp(_displayPage, 0, Math.Max(0, (list.Count - 1) / _pageSize));
         var shown = list.Skip(_displayPage * _pageSize).Take(_pageSize).ToArray();
         var stack = new StackPanel();
-        stack.Children.Add(_wide ? UsersTable(shown) : UsersCompact(shown));
+        stack.Children.Add(_wideTable ? UsersTable(shown) : UsersCompact(shown));
         if (shown.Length == 0 && !_loadErrors.ContainsKey("users"))
             stack.Children.Add(Empty(AwaitingRead("users") ? "Loading Users…" : _rows.ContainsKey("users") ? T("web.admin.users.list.noMatches") : T("admin.native.users.noSnapshot")));
         if (list.Count > _pageSize) stack.Children.Add(Pager(list.Count));
@@ -242,7 +235,7 @@ public sealed partial class AdminUsersPage
     private TextBlock GroupCell(JsonObject user)
     {
         var none = user.Text("role") == "admin" ? T("web.admin.users.list.adminGroupNone") : user.Text("access_group_id").Length == 0 ? T("web.admin.users.list.noGroup") : null;
-        var text = none != null ? Truncated(none, 14, true) : Truncated(GroupName(user), 14);
+        var text = none != null ? Wrapped(none, 14, true) : Wrapped(GroupName(user), 14);
         return text;
     }
 
@@ -251,7 +244,7 @@ public sealed partial class AdminUsersPage
         var grid = new Grid();
         (GridLength Width, double Min)[] columns =
         [
-            (new(1.0, GridUnitType.Star), 76 + 2 * CellPad), (new(1.2, GridUnitType.Star), 76 + 2 * CellPad), (GridLength.Auto, 0), (GridLength.Auto, 0), (GridLength.Auto, 0), (new(1.8, GridUnitType.Star), 80 + 2 * CellPad), (new(0.9, GridUnitType.Star), 90 + 2 * CellPad), (GridLength.Auto, 0),
+            (new(1.0, GridUnitType.Star), 76 + 2 * CellPad), (new(1.2, GridUnitType.Star), 76 + 2 * CellPad), (GridLength.Auto, 0), (new(0.9, GridUnitType.Star), 96 + 2 * CellPad), (GridLength.Auto, 0), (new(1.8, GridUnitType.Star), 80 + 2 * CellPad), (new(0.9, GridUnitType.Star), 90 + 2 * CellPad), (GridLength.Auto, 0),
         ];
         foreach (var (width, min) in columns) grid.ColumnDefinitions.Add(new() { Width = width, MinWidth = min });
         var row = 0;
@@ -300,7 +293,7 @@ public sealed partial class AdminUsersPage
         foreach (var user in users)
         {
             NewRow(); Band(false);
-            var name = Truncated(user.Text("username"), 14, medium: true);
+            var name = Wrapped(user.Text("username"), 14, medium: true);
             var link = AdminMonitorUi.LinkButton(name, user.Text("username"), AdminMonitorUi.Foreground);
             AutomationProperties.SetAutomationId(link, "UsersOpen_" + user.Text("id"));
             AutomationProperties.SetName(link, user.Text("username"));
@@ -308,7 +301,7 @@ public sealed partial class AdminUsersPage
             var id = user.Text("id");
             Wire(link, () => { Navigate(id, "overview"); return Task.CompletedTask; });
             Place(link, 0);
-            Place(Truncated(user.Text("email"), 14), 1);
+            Place(Wrapped(user.Text("email"), 14, email: true), 1);
             Place(RoleBadge(user), 2);
             var groupCell = GroupCell(user);
             if (user.Text("role") != "admin" && user.Text("access_group_id").Length > 0)
@@ -348,16 +341,16 @@ public sealed partial class AdminUsersPage
             var body = new StackPanel { Spacing = 2 };
             var top = new Grid { ColumnSpacing = 6, MinHeight = 24 };
             top.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); top.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); top.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-            top.Children.Add(Truncated(username, 14, medium: true));
+            top.Children.Add(Wrapped(username, 14, medium: true));
             var role = RoleBadge(user); Grid.SetColumn(role, 1); top.Children.Add(role);
             var status = StatusBadge(user); Grid.SetColumn(status, 2); top.Children.Add(status);
             body.Children.Add(top);
-            if (user.Text("email").Length > 0) body.Children.Add(Truncated(user.Text("email"), 14, true));
-            var meta = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+            if (user.Text("email").Length > 0) body.Children.Add(Wrapped(user.Text("email"), 14, true, email: true));
+            var meta = new LogsWrapPanel { Spacing = 4, RowSpacing = 2 };
             if (user.Text("role") != "admin")
             {
                 var groupText = user.Text("access_group_id").Length == 0 ? T("web.admin.users.list.noGroup") : GroupName(user);
-                var groupLine = Truncated(groupText, 12, true); groupLine.MaxWidth = 220;
+                var groupLine = Wrapped(groupText, 12, true);
                 meta.Children.Add(groupLine); meta.Children.Add(Text("·", 12, true));
             }
             var lastActive = Text(Relative(user.Text("last_active_at"), T("web.admin.users.list.lastActiveNever")), 12, true); lastActive.TextWrapping = TextWrapping.NoWrap;
