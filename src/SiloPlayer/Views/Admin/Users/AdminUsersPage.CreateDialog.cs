@@ -73,9 +73,9 @@ public sealed partial class AdminUsersPage
         if (!_rows.ContainsKey("library-choices")) throw new InvalidOperationException("Library choices failed to load. Reload before creating a user.");
         var policy = await ReadPasswordPolicyAsync(generation);
         RequireGeneration(generation);
-        if (!_workspace.IsCurrent(generation) || XamlRoot == null) return;
+        if (_dialog != null || !_workspace.IsCurrent(generation) || XamlRoot == null) return;
 
-        var form = new AdminUsersCreateForm(new(_review!.Viewer.Flag("is_owner"), Feature("default_profile"), groupsSupported, Feature("profile_limits"),
+        var form = new AdminUsersCreateForm(new(review.Viewer.Flag("is_owner"), Feature("default_profile"), groupsSupported, Feature("profile_limits"),
             groupsSupported ? Rows("groups") : [], Rows("library-choices"), policy));
         var error = AlertText();
         // Wide enough to use the room a window has (the dialog is as wide as its content), at most the official sm:max-w-2xl.

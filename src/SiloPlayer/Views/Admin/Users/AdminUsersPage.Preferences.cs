@@ -307,7 +307,7 @@ public sealed partial class AdminUsersPage
             footer = Wire(ActionButton(T("web.admin.users.detail.preferences.home.reset"), "rotate-cw", "OutlineButtonStyle", 32, T("admin.native.users.prefs.resetHome")), async () =>
             {
                 var generation = _generation;
-                var resetPath = AdminUsersApi.UserPath(_review!.User.Text("id")) + "/profiles/" + AdminUsersApi.Segment(identity.ProfileId!) + "/sections?scope=home";
+                var resetPath = path + "?scope=home";
                 var baseline = await ReadResourceAsync(resetPath, generation);
                 if (!JsonNode.DeepEquals(baseline.Body, Baselines("home-overrides").Single().Body)) throw new AdminUsersReviewRequiredException();
                 await ConfirmAsync("Reset Home Sections", "Only this profile home-page override set is removed. Other profiles and library-page layouts are untouched.",

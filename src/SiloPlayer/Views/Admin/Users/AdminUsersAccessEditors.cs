@@ -94,13 +94,12 @@ internal abstract class AdminUsersCardEditor
 
     protected static TextBlock Problem()
     {
-        var block = Text("", 12); block.Foreground = AdminMonitorUi.Solid(AdminMonitorUi.Destructive); block.Visibility = Visibility.Collapsed;
+        var block = AdminUsersFormKit.Problem();
         block.HorizontalAlignment = HorizontalAlignment.Right; block.TextAlignment = TextAlignment.Right;
-        AutomationProperties.SetLiveSetting(block, AutomationLiveSetting.Assertive);
         return block;
     }
 
-    protected static void Say(TextBlock block, string? message) { block.Text = message ?? ""; block.Visibility = string.IsNullOrEmpty(message) ? Visibility.Collapsed : Visibility.Visible; }
+    protected static void Say(TextBlock block, string? message) => AdminUsersFormKit.Say(block, message);
 
     protected JsonObject RowsBody(IEnumerable<AccessRow> rows)
     {

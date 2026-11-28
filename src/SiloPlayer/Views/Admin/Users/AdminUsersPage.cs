@@ -174,6 +174,7 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
             if (changedIdentity)
             {
                 _listIdentity = request.Get("identity");
+                EvictRead(_listData, "users");
                 _listOffset = 0; _displayPage = 0;
             }
             _data = account == null ? _listData : _detailData;

@@ -42,6 +42,7 @@ internal static class AdminUsersNativeFixture
         internal readonly ConcurrentQueue<JsonObject> ProfileUpdates = new();
         internal readonly ConcurrentQueue<JsonObject> AccountBodies = new();
         internal readonly ConcurrentQueue<JsonObject> QuotaBodies = new();
+        internal readonly ConcurrentQueue<JsonObject> CodeBodies = new(), InvitationBodies = new(), ProfileCreates = new(), IdentityBodies = new();
         internal readonly JsonObject Target = JsonNode.Parse("""{"id":"2","username":"Target","email":"target@example.test","role":"user","is_owner":false,"enabled":true,"password_login":true,"password_change_required":false,"break_glass":false,"access_group_id":null,"max_profiles":null,"effective_policy":{"max_profiles":3,"max_streams":0,"max_transcodes":0,"transcode_allowed":true,"permissions":[],"library_ids":null},"created_at":"2026-11-16T00:00:00Z"}""")!.AsObject();
         internal int Version = 1;
         internal int Writes;
@@ -51,6 +52,7 @@ internal static class AdminUsersNativeFixture
         internal int AvatarReads;
         internal bool FailNextFixturePage;
         internal int FixturePageCalls;
+        internal string? SecondProfileRating;
         internal TaskCompletionSource? HoldWatchSummary;
         internal TaskCompletionSource? HoldGroups;
         internal bool TallUsers;
@@ -61,6 +63,8 @@ internal static class AdminUsersNativeFixture
         internal bool UsersCapabilityUnavailable;
         internal string? SecondCode;
         internal bool LoseCodeWrite;
+        internal bool RejectCodeWrite;
+        internal bool LoseResetResponse;
         internal string? AppliedCode;
         internal int CodeWrites;
         internal const string FixtureCode = "FIXTURE-CODE";
@@ -74,6 +78,7 @@ internal static class AdminUsersNativeFixture
         internal readonly ConcurrentQueue<string> IdentityQueries = new();
         internal bool FailUsers;
         private static string Ago(TimeSpan span) => DateTimeOffset.UtcNow.Subtract(span).ToString("O");
+        private readonly string ProfileSeenA = Ago(TimeSpan.FromHours(2)), ProfileSeenB = Ago(TimeSpan.FromDays(3));
         private static HttpResponseMessage Items(string items) => Json("{\"items\":[" + items + "],\"page\":{\"has_more\":false}}");
         private JsonObject RichTarget()
         {
@@ -124,8 +129,8 @@ internal static class AdminUsersNativeFixture
             if (!path.StartsWith("/api/v2/admin/users/2/", StringComparison.Ordinal) && path != "/api/v2/admin/sessions" && path != "/api/v2/admin/playback-history" && !path.EndsWith("/usage", StringComparison.Ordinal)
                 && path != "/api/v2/settings/contract" && !path.EndsWith("/plugins/installations", StringComparison.Ordinal)) return null;
             if (path.EndsWith("/profiles", StringComparison.Ordinal))
-                return Items("{\"id\":\"p2\",\"name\":\"Primary\",\"is_primary\":true,\"is_child\":false,\"has_pin\":true,\"avatar\":null,\"last_seen_at\":\"" + Ago(TimeSpan.FromHours(2)) + "\"}," +
-                    "{\"id\":\"p3\",\"name\":\"Kids\",\"is_primary\":false,\"is_child\":true,\"has_pin\":false,\"avatar\":null,\"last_seen_at\":\"" + Ago(TimeSpan.FromDays(3)) + "\"}," +
+                return Items("{\"id\":\"p2\",\"name\":\"Primary\",\"is_primary\":true,\"is_child\":false,\"has_pin\":true,\"avatar\":null,\"last_seen_at\":\"" + ProfileSeenA + "\"}," +
+                    "{\"id\":\"p3\",\"name\":\"Kids\",\"is_primary\":false,\"is_child\":true,\"has_pin\":false,\"avatar\":null,\"last_seen_at\":\"" + ProfileSeenB + "\"}," +
                     "{\"id\":\"p4\",\"name\":\"Guest room TV\",\"is_primary\":false,\"is_child\":false,\"has_pin\":true,\"avatar\":null}");
             if (path == "/api/v2/admin/sessions")
                 return Items("{\"session_id\":\"s1\",\"profile_id\":\"p2\",\"profile_name\":\"Primary\",\"media_title\":\"Severance\",\"series_title\":\"Severance\",\"season_number\":2,\"episode_number\":4,\"client_label\":\"Silo for Windows\",\"client_ip\":\"192.168.1.20\",\"position_seconds\":1500,\"file_duration\":3300,\"play_method\":\"direct\",\"effective_play_method\":\"direct\"}");
@@ -187,7 +192,7 @@ internal static class AdminUsersNativeFixture
             {
                 var resetBody = await request.Content!.ReadAsStringAsync(token);
                 ResetBodies.Enqueue(resetBody);
-                if (LoseNextResetResponse)
+                if (LoseNextResetResponse || LoseResetResponse)
                 {
                     LoseNextResetResponse = false;
                     throw new HttpRequestException("Synthetic password reset response lost.");
@@ -200,6 +205,30 @@ internal static class AdminUsersNativeFixture
             {
                 CreatedBodies.Enqueue(await request.Content!.ReadAsStringAsync(token));
                 return new(HttpStatusCode.Created) { Content = new StringContent("""{"id":"9","username":"fixture-new-user"}""", Encoding.UTF8, "application/json") };
+            }
+            if (request.Method == HttpMethod.Post && path == "/api/v2/admin/invite-codes" && !LoseCodeWrite)
+            {
+                if (RejectCodeWrite) return new(HttpStatusCode.BadRequest)
+                {
+                    Content = new StringContent("""{"code":"invalid_code","detail":"The server rejected this invite code."}""", Encoding.UTF8, "application/json")
+                };
+                CodeBodies.Enqueue(JsonNode.Parse(await request.Content!.ReadAsStringAsync(token))!.AsObject());
+                return new(HttpStatusCode.Created) { Content = new StringContent("""{"id":"c9","code":"FIXTURE1"}""", Encoding.UTF8, "application/json") };
+            }
+            if (request.Method == HttpMethod.Post && path == "/api/v2/admin/invitations")
+            {
+                InvitationBodies.Enqueue(JsonNode.Parse(await request.Content!.ReadAsStringAsync(token))!.AsObject());
+                return new(HttpStatusCode.Created) { Content = new StringContent("""{"invitation":{"id":"inv9","email":"fixture-invite@example.test"},"delivery_status":"sent","claim_url":"https://silo.example.test/invite/fixture-token-0123456789"}""", Encoding.UTF8, "application/json") };
+            }
+            if (request.Method == HttpMethod.Post && path == "/api/v2/admin/users/2/profiles")
+            {
+                ProfileCreates.Enqueue(JsonNode.Parse(await request.Content!.ReadAsStringAsync(token))!.AsObject());
+                return new(HttpStatusCode.Created) { Content = new StringContent("""{"id":"p9","name":"Fixture Profile"}""", Encoding.UTF8, "application/json") };
+            }
+            if (request.Method == HttpMethod.Post && path == "/api/v2/admin/users/2/identities")
+            {
+                IdentityBodies.Enqueue(JsonNode.Parse(await request.Content!.ReadAsStringAsync(token))!.AsObject());
+                return new(HttpStatusCode.Created) { Content = new StringContent("""{"id":"external9"}""", Encoding.UTF8, "application/json") };
             }
             if (request.Method == HttpMethod.Post && path == "/api/v2/admin/users/2/impersonate")
                 throw new HttpRequestException("Synthetic View as response lost.");
@@ -236,6 +265,12 @@ internal static class AdminUsersNativeFixture
                         LoseNextWriteResponse = false;
                         throw new HttpRequestException("Synthetic response lost after applying account update.");
                     }
+                    return new(HttpStatusCode.NoContent);
+                }
+                if (request.Method == HttpMethod.Put && path == "/api/v2/admin/request-users/2/limit")
+                {
+                    Check(request.Headers.IfMatch.Single().ToString() == "\"quota-1\"", "the request limit carries its own reviewed validator");
+                    QuotaBodies.Enqueue(JsonNode.Parse(await request.Content!.ReadAsStringAsync(token))!.AsObject());
                     return new(HttpStatusCode.NoContent);
                 }
                 if (request.Method == HttpMethod.Put && path == "/api/v2/admin/request-users/2/limit")
@@ -294,7 +329,12 @@ internal static class AdminUsersNativeFixture
                 return Json("""{"minimum_length":12,"maximum_bytes":72,"require_uppercase":true,"require_special":true}""");
             if (path.EndsWith("/profiles", StringComparison.Ordinal)) return Json(Profiles);
             if (path.EndsWith("/profiles/p2", StringComparison.Ordinal)) return Json("""{"id":"p2","name":"Primary","is_primary":true,"is_child":false,"has_pin":true,"avatar":null,"allowed_library_ids":[],"library_restrictions_enabled":false,"requests_allowed":true,"max_advisory_age":null,"require_advisory_age":false}""");
-            if (path.EndsWith("/profiles/p3", StringComparison.Ordinal)) return Json("""{"id":"p3","name":"Second","is_primary":false,"is_child":false,"has_pin":false,"avatar":null}""");
+            if (path.EndsWith("/profiles/p3", StringComparison.Ordinal))
+            {
+                var profile = JsonNode.Parse("""{"id":"p3","name":"Second","is_primary":false,"is_child":false,"has_pin":false,"avatar":null}""")!.AsObject();
+                if (SecondProfileRating is { } rating) profile["max_content_rating"] = rating;
+                return Json(profile.ToJsonString());
+            }
             if (path.EndsWith("/sections/settings", StringComparison.Ordinal)) return Json("""{"items":[{"id":"home1","title":"Continue watching","position":0,"hidden":false}]}""");
             if (path.EndsWith("/settings/values", StringComparison.Ordinal)) return Json("""{"items":[{"key":"synthetic.setting","scope":"profile","profile_id":"p2","value":0,"revision":"r1"}],"page":{"has_more":false}}""");
             if (path == "/api/v2/settings/contract") return Json("""{"definitions":[{"key":"synthetic.setting","label":"Synthetic setting","category":"display","introduced_in":1,"persistence":"remote","allowed_scopes":["account","profile","profile_device","profile_client","profile_library","profile_series"],"value_schema":{"type":"integer","nullable":true,"minimum":0},"default_value":7,"resolution_order":["profile_device","profile","account","default"]}]}""");
@@ -357,14 +397,44 @@ internal static class AdminUsersNativeFixture
                 await InvokeAsync(FindButton(users, tab.Item1));
                 await SettledAsync(() => Ready(users) && shell.CurrentRequest.Get("tab") == tab.Item2);
                 Check(ReferenceEquals(inner.Content, users), tab.Item1 + " replaces route state without remounting");
-                if (tab.Item2 != "users")
+                if (tab.Item2 == "invitations")
                 {
-                    await InvokeAsync(FindButton(users, tab.Item2 == "invitations" ? "Create invitation" : "Create invite code"));
-                    await CloseDialogAsync(users, tab.Item1 + " creation");
+                    await InvokeAsync(FindButton(users, "Create invitation"));
+                    await SettledAsync(() => Field(users, "_dialog") is ContentDialog);
+                    var inviteDialog = (ContentDialog)Field(users, "_dialog")!;
+                    ExpectedPrimary = "Send invite";
+                    await CheckAccessFormAsync(window, inviteDialog, "Invite someone", "invite-create", "How should they get it?", "Create link", "Send email", "Role", "Access group", "Library Access", "Create their first profile");
+                    Descendants((DependencyObject)inviteDialog.Content).OfType<TextBox>().First(box => AutomationProperties.GetAutomationId(box) == "InvitationEmail").Text = "fixture-invite@example.test";
+                    await InvokeAsync(DialogButton(window, "PrimaryButton"));
+                    await SettledAsync(() => Texts(inviteDialog).Any(text => text.StartsWith("Email sent to ", StringComparison.Ordinal)) && inviteDialog.PrimaryButtonText == "Done");
+                    Check(Texts(inviteDialog).Any(text => text.StartsWith("https://silo.example.test/invite/")) && !Texts(inviteDialog).Any(text => text.Contains("Private result")), "the invitation window says what happened and shows the link");
+                    Check(server.InvitationBodies.TryDequeue(out var invitationBody) && invitationBody.Text("delivery") == "email" && invitationBody.Text("email") == "fixture-invite@example.test" && invitationBody.Text("role") == "user" && invitationBody.Flag("create_profile") && invitationBody.Flag("show_tour")
+                        && !invitationBody.ContainsKey("access_group_id") && !invitationBody.ContainsKey("library_ids") && !invitationBody.ContainsKey("note"), "the invitation sends the delivery, the address, the role and the two switches, and inherits the rest");
+                    await CapturePasswordDialogAsync(window, inviteDialog, "invite-created");
+                    await InvokeAsync(DialogButton(window, "PrimaryButton"));
+                    await SettledAsync(() => Ready(users) && Field(users, "_dialog") == null);
+                }
+                else if (tab.Item2 == "invite-codes")
+                {
+                    await InvokeAsync(FindButton(users, "Create invite code"));
+                    await SettledAsync(() => Field(users, "_dialog") is ContentDialog);
+                    var codeDialog = (ContentDialog)Field(users, "_dialog")!;
+                    ExpectedPrimary = "Create";
+                    await CheckAccessFormAsync(window, codeDialog, "Create Invite Code", "code-create", "Code", "Label", "Max uses");
+                    await InvokeAsync(DialogButton(window, "PrimaryButton"));
+                    await SettledAsync(() => Texts(codeDialog).Contains("Fill in this field."));
+                    Check(server.CodeBodies.IsEmpty, "an empty code is refused at its field before anything is sent");
+                    Descendants((DependencyObject)codeDialog.Content).OfType<TextBox>().First(box => AutomationProperties.GetAutomationId(box) == "InviteCode").Text = "FIXTURE1";
+                    Descendants((DependencyObject)codeDialog.Content).OfType<TextBox>().First(box => AutomationProperties.GetAutomationId(box) == "InviteUses").Text = "0";
+                    await InvokeAsync(DialogButton(window, "PrimaryButton"));
+                    await SettledAsync(() => Texts(codeDialog).Contains("Max uses must be a positive number"));
+                    Descendants((DependencyObject)codeDialog.Content).OfType<TextBox>().First(box => AutomationProperties.GetAutomationId(box) == "InviteUses").Text = "5";
+                    await InvokeAsync(DialogButton(window, "PrimaryButton"));
+                    await SettledAsync(() => Ready(users) && Field(users, "_dialog") == null);
+                    Check(server.CodeBodies.TryDequeue(out var codeBody) && codeBody.Text("code") == "FIXTURE1" && codeBody.Text("label") == "" && codeBody.Count("max_uses") == 5 && codeBody.Count == 3, "Create invite code sends the code, the label and the number of uses");
                 }
             }
             await InviteCodeReadChecksAsync(window, users, shell, server);
-            await DelayedListDraftCheckAsync(users, shell, server);
             await InvokeAsync(FindButton(users, "Add User"));
             await SettledAsync(() => Field(users, "_dialog") is ContentDialog);
             var createUserDialog = (ContentDialog)Field(users, "_dialog")!;
@@ -429,6 +499,7 @@ internal static class AdminUsersNativeFixture
             await SettledAsync(() => Field(users, "_dialog") is ContentDialog);
             createUserDialog = (ContentDialog)Field(users, "_dialog")!;
             await CloseDialogAsync(users, "Create user");
+            await DelayedListDraftCheckAsync(users, shell, server);
             await CreateSaveRefusalChecksAsync(window, users, server);
             int ReadCount(string path) => server.Requests.Count(request => request.Split('?')[0] == "GET " + path);
             // The Create User save refreshed the list after the delayed-groups check switched off the tall fixture.
@@ -485,16 +556,27 @@ internal static class AdminUsersNativeFixture
             await InvokeAsync(FindButton(users, "Profiles")); await SettledAsync(() => Ready(users) && shell.CurrentRequest.Get("tab") == "profiles");
             foreach (var action in new[] { "Add profile", "Edit profile", "Change PIN", "Remove PIN", "Delete profile" })
             { await InvokeAsync(FindButton(users, action)); await CloseDialogAsync(users, action); }
+            await Task.Delay(600);
+            var readsBefore = server.AvatarReads;
             await InvokeAsync(FindButton(users, "Add profile"));
             await SettledAsync(() => Field(users, "_dialog") is ContentDialog);
             var avatarDialog = (ContentDialog)Field(users, "_dialog")!;
-            await InvokeAsync(FindButton(avatarDialog, "Load graphical previews"));
-            await SettledAsync(() => Descendants(avatarDialog).OfType<TextBlock>().Any(text => text.Text.StartsWith("Graphical previews loaded.", StringComparison.Ordinal)));
+            ExpectedPrimary = "Save profile";
+            try { await SettledAsync(() => server.AvatarReads - readsBefore >= 26); } catch (TimeoutException) { Check(false, "the avatar previews load as the picker is shown (read " + (server.AvatarReads - readsBefore) + " of 26)"); }
+            await CheckAccessFormAsync(window, avatarDialog, "New profile", "profile-new", "Profile", "Access", "Name", "PIN (optional)", "Kids profile", "Maximum content rating", "Maximum playback quality", "Restrict libraries", "Preset avatars");
+            await Task.Delay(500);
             var avatarGrid = Descendants(avatarDialog).OfType<GridView>().Single();
             avatarGrid.SelectedItem = avatarGrid.Items[1];
-            Check(Descendants(avatarDialog).OfType<Image>().Any(image => image.Width == 96 && image.Source != null), "avatar selection has a live graphical preview");
-            Check(server.AvatarReads == 26, "one visible avatar batch loads only eighteen current-style and eight legacy presets");
-            await CloseDialogAsync(users, "Avatar preview");
+            await Task.Delay(200);
+            Check(Descendants(avatarDialog).OfType<Grid>().Where(grid => grid.Width == 92).SelectMany(grid => Descendants(grid).OfType<Image>()).Any(image => image.Source != null), "avatar selection has a live graphical preview");
+            Check(server.AvatarReads - readsBefore == 26, "one visible avatar batch loads only eighteen current-style and eight legacy presets (read " + (server.AvatarReads - readsBefore) + ")");
+            // A real add: a name only; everything the form owns is sent, nothing else.
+            Descendants((DependencyObject)avatarDialog.Content).OfType<TextBox>().First(box => AutomationProperties.GetAutomationId(box) == "ProfileName").Text = "Fixture Profile";
+            await InvokeAsync(DialogButton(window, "PrimaryButton"));
+            await SettledAsync(() => Ready(users) && Field(users, "_dialog") == null);
+            Check(server.ProfileCreates.TryDequeue(out var profileCreate) && profileCreate.Text("name") == "Fixture Profile" && !profileCreate.ContainsKey("pin") && !profileCreate.ContainsKey("max_content_rating") && profileCreate.Count("max_profiles") == 0
+                && !profileCreate.Flag("library_restrictions_enabled") && profileCreate["allowed_library_ids"] is JsonArray { Count: 0 }, "Add profile sends the name, the kids and library settings, and what was chosen");
+            Check(profileCreate.ContainsKey("avatar") && profileCreate.Text("avatar").StartsWith("preset:", StringComparison.Ordinal), "Add profile sends the preset that was picked");
             await InvokeAsync(FindButton(users, "Sign-in")); await SettledAsync(() => Ready(users) && shell.CurrentRequest.Get("tab") == "sign-in");
             foreach (var action in new[] { "Configure break-glass", "Link external identity", "Unlink Synthetic provider", "Sign out all login sessions", "Sign out this login session" })
             { await InvokeAsync(FindButton(users, action)); await CloseDialogAsync(users, action); }
@@ -657,6 +739,15 @@ internal static class AdminUsersNativeFixture
             Control<ToggleSwitch>(glassDialog, "BreakGlassSwitch").IsOn = true;
             await SaveCardAsync();
             Check(server.AccountBodies.TryDequeue(out var glassBody) && glassBody.Count == 1 && glassBody.Flag("break_glass"), "Break-glass sends only the switch");
+            var identityDialog = await OpenCardAsync("Link external identity");
+            ExpectedPrimary = "Connect";
+            await CheckAccessFormAsync(window, identityDialog, "Connect a sign-in identity", "identity-link", "Provider", "Subject", "Username", "Email", "Name");
+            await InvokeAsync(DialogButton(window, "PrimaryButton"));
+            await SettledAsync(() => Texts(identityDialog).Contains("Enter the provider's subject for this person."));
+            Check(server.IdentityBodies.IsEmpty, "an empty subject is refused before anything is sent");
+            Control<TextBox>(identityDialog, "IdentitySubject").Text = "  issuer|user-2  ";
+            await SaveCardAsync();
+            Check(server.IdentityBodies.TryDequeue(out var identityBody) && identityBody.Count == 2 && identityBody.Text("installation_id") == "provider1" && identityBody.Text("external_subject") == "issuer|user-2", "Link identity sends the provider and the exact subject only");
             await InvokeAsync(FindButton(users, "Access & limits"));
             await SettledAsync(() => Ready(users) && shell.CurrentRequest.Get("tab") == "access");
             await ResetSaveRefusalChecksAsync(window, users, server);
@@ -683,11 +774,34 @@ internal static class AdminUsersNativeFixture
             await InvokeAsync(FindButtons(users, "Edit profile").Last());
             await SettledAsync(() => Field(users, "_dialog") is ContentDialog);
             var sparseProfileDialog = (ContentDialog)Field(users, "_dialog")!;
-            Descendants((DependencyObject)sparseProfileDialog.Content).OfType<TextBox>().Single(box => box.Text == "Second").Text = "Second Renamed";
+            Control<TextBox>(sparseProfileDialog, "ProfileName").Text = "Second Renamed";
+            server.SecondProfileRating = "PG";
+            await InvokeAsync(DialogButton(window, "PrimaryButton"));
+            var conflict = AdminUsersText.T("web.admin.users.detail.access.card.conflict");
+            await SettledAsync(() => workspace.NeedsReview && !sparseProfileDialog.IsPrimaryButtonEnabled && Texts(sparseProfileDialog).Contains(conflict));
+            Check(!workspace.OutcomeUnknown && server.ProfileUpdates.IsEmpty, "a changed profile requires review before any write, not an unknown-outcome warning");
+            var reloadProfile = FindButton((DependencyObject)sparseProfileDialog.Content, AdminUsersText.T("web.admin.users.detail.access.card.reloadAndReview"));
+            await SettledAsync(() => reloadProfile is { ActualHeight: > 0 });
+            await InvokeAsync(reloadProfile);
+            await SettledAsync(() => sparseProfileDialog.IsPrimaryButtonEnabled && !workspace.NeedsReview);
+            Check(Control<TextBox>(sparseProfileDialog, "ProfileName").Text == "Second Renamed" &&
+                Control<ComboBox>(sparseProfileDialog, "ProfileRating").SelectedItem is ComboBoxItem { Tag: "PG" } && server.ProfileUpdates.IsEmpty,
+                "Reload and review preserves the name draft, shows the fresh rating, and does not send the write");
             await InvokeAsync(DialogButton(window, "PrimaryButton"));
             await SettledAsync(() => Ready(users) && Field(users, "_dialog") == null);
+            server.SecondProfileRating = null;
             Check(server.ProfileUpdates.TryDequeue(out var profilePatch) && profilePatch.Count == 1 && profilePatch.Text("name") == "Second Renamed",
                 "renaming sparse p3 submits only name, preserving absent library and playback policy fields");
+            var pinDialog = await OpenCardAsync("Set PIN");
+            ExpectedPrimary = "Save PIN";
+            await CheckAccessFormAsync(window, pinDialog, "Set PIN", "profile-pin", "New PIN");
+            Control<PasswordBox>(pinDialog, "ProfileNewPin").Password = "12";
+            await InvokeAsync(DialogButton(window, "PrimaryButton"));
+            await SettledAsync(() => Texts(pinDialog).Contains("PIN must be exactly 4 digits."));
+            Check(server.ProfileUpdates.IsEmpty, "a short PIN is refused at its field before anything is sent");
+            Control<PasswordBox>(pinDialog, "ProfileNewPin").Password = "1234";
+            await SaveCardAsync();
+            Check(server.ProfileUpdates.TryDequeue(out var pinPatch) && pinPatch.Count == 1 && pinPatch.Text("pin") == "1234", "Set PIN sends only the PIN");
             await InvokeAsync(FindButton(users, "Access & limits"));
             await SettledAsync(() => Ready(users) && shell.CurrentRequest.Get("tab") == "access");
             await ContinuationRetryChecksAsync(users, server);
@@ -711,6 +825,13 @@ internal static class AdminUsersNativeFixture
             await AccountReviewRefusalChecksAsync(users, shell, server);
             await FormSaveRefusalChecksAsync(window, users, shell, server);
             await ScopedReceiptDialogChecksAsync(window, users, shell, server);
+            await ScopedReceiptFormChecksAsync(window, users, shell, server);
+            // Restore the action before retaining it for the authority-retirement check below.
+            var reopenedWorkspace = (AdminUsersWorkspace)Field(users, "_workspace")!;
+            foreach (var operation in new[] { AdminUsersOperation.ViewAs, AdminUsersOperation.ResetLink })
+                if (reopenedWorkspace.ReceiptReview("2", operation) is { } receipt)
+                    reopenedWorkspace.AcceptVerifiedOutcome(reopenedWorkspace.Generation, receipt);
+            await CallAsync(users, "LoadAsync", shell.CurrentRequest);
             var retained = FindButton(users, "View as user");
             auth.SetCurrentUser(new UserInfo { Id = "1", Username = "Owner", Role = "user" });
             await SettledAsync(() => Field(users, "_review") == null);
@@ -733,6 +854,11 @@ internal static class AdminUsersNativeFixture
         window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32((int)Math.Round(width * scale), (int)Math.Round(height * scale)));
     }
 
+    /// <summary>
+    /// Every input in a dialog (a text box, password box or drop-down that is shown) lies inside the dialog's content area with its whole border, at 1440 and 560 px,
+    /// on each tab: a form wider than the area it scrolls in would cut off the right edge of its fields.
+    /// </summary>
+    private static string ExpectedPrimary = "Save";
     private static string[] Texts(ContentDialog dialog) => Descendants((DependencyObject)dialog.Content).OfType<TextBlock>().Select(text => text.Text).ToArray();
 
     /// <summary>A rebuilt Users form: official labels, Save and Cancel, no developer wording, every input whole inside the window at 1440 and 560, and captures of both.</summary>
@@ -740,14 +866,13 @@ internal static class AdminUsersNativeFixture
     {
         var texts = Texts(dialog);
         foreach (var expected in labels) Check(texts.Contains(expected), label + " shows the official label \"" + expected + "\" (found: " + string.Join(" / ", texts.Take(40)) + ")");
-        Check(dialog.PrimaryButtonText == "Save" && dialog.CloseButtonText == "Cancel" && string.IsNullOrEmpty(dialog.SecondaryButtonText), label + " ends in Save and Cancel, not Apply and Read back");
+        Check(dialog.PrimaryButtonText == ExpectedPrimary && dialog.CloseButtonText == "Cancel" && string.IsNullOrEmpty(dialog.SecondaryButtonText), label + " ends in " + ExpectedPrimary + " and Cancel, not Apply and Read back"); ExpectedPrimary = "Save";
         Check(!texts.Any(text => text.Contains("Set an explicit value") || text.Contains("Read back") || text.Contains("Apply") || text.Contains("Inherit (null")), label + " shows no raw wording");
         Check(!Descendants((DependencyObject)dialog.Content).OfType<ComboBox>().SelectMany(box => box.Items.OfType<ComboBoxItem>()).Any(item => item.Content is "true" or "false"), label + " has no drop-down holding the words true and false");
         await CheckDialogFieldsInsideAsync(window, dialog, label);
         await CapturePasswordDialogAsync(window, dialog, capture);
     }
 
-    /// <summary>Checks every visible input stays inside the dialog's content area at 1440 and 560 px, on each applicable tab.</summary>
     private static async Task CheckDialogFieldsInsideAsync(Window window, ContentDialog dialog, string label, params string[] tabs)
     {
         var scroller = (ScrollViewer)dialog.Content;
@@ -796,6 +921,13 @@ internal static class AdminUsersNativeFixture
                 Resize(window, width, 900);
                 await SettledAsync(() => Math.Abs((window.Content.XamlRoot?.Size.Width ?? 0) - width) < 2);
                 await CaptureAsync(dialog, $"{name}-{width}.png");
+                if (dialog.Content is ScrollViewer { ScrollableHeight: > 8 } scroller)
+                {
+                    var top = scroller.VerticalOffset;
+                    scroller.ChangeView(null, scroller.ScrollableHeight, null, true); await Task.Delay(400);
+                    await CaptureAsync(dialog, $"{name}-lower-{width}.png");
+                    scroller.ChangeView(null, top, null, true); await Task.Delay(200);
+                }
             }
         }
         finally { window.AppWindow.Resize(original); }
@@ -908,6 +1040,49 @@ internal static class AdminUsersNativeFixture
                 shown.Hide();
                 await SettledAsync(() => Field(users, "_dialog") == null && !(bool)Field(users, "_actionBusy")!);
             }
+            // The Access card forms over the rich account (a group, overrides, libraries), captured wide and narrow.
+            await Show("2", "access");
+            foreach (var (button, capture) in new[] { ("Edit Sign-in & role", "rich-access-signin"), ("Edit Library access", "rich-access-library"), ("Edit Playback & streaming", "rich-access-playback"),
+                ("Edit Downloads", "rich-access-downloads"), ("Edit Requests", "rich-access-requests"), ("Edit limit", "rich-access-quota") })
+            {
+                Resize(window, 1440, 900);
+                await SettledAsync(() => Math.Abs((window.Content.XamlRoot?.Size.Width ?? 0) - 1440) < 2);
+                await Task.Delay(600);
+                await InvokeAsync(FindButton(users, button));
+                await SettledAsync(() => Field(users, "_dialog") is ContentDialog);
+                var shown = (ContentDialog)Field(users, "_dialog")!;
+                await Task.Delay(400);
+                await CapturePasswordDialogAsync(window, shown, capture);
+                shown.Hide();
+                await SettledAsync(() => Field(users, "_dialog") == null && !(bool)Field(users, "_actionBusy")!);
+            }
+            // The profile, invitation, invite-code and identity forms over the rich data, captured wide and narrow.
+            async Task Capture(string button, string capture, Func<ContentDialog, Task>? prepare = null)
+            {
+                Resize(window, 1440, 900);
+                await SettledAsync(() => Math.Abs((window.Content.XamlRoot?.Size.Width ?? 0) - 1440) < 2);
+                await Task.Delay(600);
+                await InvokeAsync(FindButton(users, button));
+                await SettledAsync(() => Field(users, "_dialog") is ContentDialog);
+                var shown = (ContentDialog)Field(users, "_dialog")!;
+                await Task.Delay(900);
+                if (prepare != null) await prepare(shown);
+                await CapturePasswordDialogAsync(window, shown, capture);
+                shown.Hide();
+                await SettledAsync(() => Field(users, "_dialog") == null && !(bool)Field(users, "_actionBusy")!);
+            }
+            await Show("2", "profiles");
+            await Capture("Add profile", "rich-profile-new");
+            await Capture("Edit profile", "rich-profile-edit");
+            await Capture("Change PIN", "rich-profile-pin");
+            await Show("2", "sign-in");
+            await Capture("Link external identity", "rich-identity");
+            await Show(null, "invitations");
+            await Capture("Create invitation", "rich-invitation");
+            await Show(null, "invite-codes");
+            await Capture("Create invite code", "rich-code-create");
+            await Capture("Edit", "rich-code-edit");
+            await Capture("Top up invite code BETA2026", "rich-code-topup");
             server.LongSessionLabel = true;
             foreach (var width in new[] { 1440, 560 })
             {
@@ -1102,6 +1277,7 @@ internal static class AdminUsersNativeFixture
         Check(!hadFocus || replacement.FocusState == FocusState.Keyboard && replacement.SelectionStart == 2 && replacement.SelectionLength == 4,
             "groups completion preserves the search field's keyboard focus and selection");
         replacement.Text = "";
+        await SettledAsync(() => FindButton(page, "Target") != null);
     }
 
     private static async Task InviteCodeReadChecksAsync(Window window, AdminUsersPage page, AdminShellPage shell, Server server)
@@ -1174,9 +1350,14 @@ internal static class AdminUsersNativeFixture
             await Refresh();
             await InvokeAsync(FindButton(page, "Create invite code"));
             await SettledAsync(() => Field(page, "_dialog") is ContentDialog);
+            var codeDialog = (ContentDialog)Field(page, "_dialog")!;
+            Descendants((DependencyObject)codeDialog.Content).OfType<TextBox>().Single(box => AutomationProperties.GetAutomationId(box) == "InviteCode").Text = "FIXTURE2";
             await InvokeAsync(DialogButton(window, "PrimaryButton"));
-            await SettledAsync(() => workspace.OutcomeUnknown);
+            await SettledAsync(() => workspace.OutcomeUnknown && !codeDialog.IsPrimaryButtonEnabled && codeDialog.PrimaryButtonText == "Create");
+            // An automatic readback on close is incomplete, so it cannot clear the pending review.
+            server.SecondCode = "FIXTURE-PENDING-PAGE-TWO";
             await CloseDialogAsync(page, "Invite-code reconciliation");
+            await SettledAsync(() => Ready(page));
             Check(FindButton(page, reload) is { IsEnabled: true }, "the affected list offers explicit reconciliation without a prior load error");
             await InvokeAsync(FindButton(page, "Invitations"));
             await SettledAsync(() => Ready(page) && shell.CurrentRequest.Get("tab") == "invitations");
@@ -1191,6 +1372,7 @@ internal static class AdminUsersNativeFixture
             Check(workspace.OutcomeUnknown && FindButton(page, "Create invite code") is { IsEnabled: false } && FindButton(page, reload) != null,
                 "a failed reconciliation keeps list mutations blocked and leaves a retry available");
             server.ReadFaultPath = null;
+            server.SecondCode = null;
             await InvokeAsync(FindButton(page, reload));
             await SettledAsync(() => Ready(page) && !workspace.NeedsReview);
             Check(server.CodeWrites == 1 && HasText(server.AppliedCode!) && FindButton(page, "Create invite code") is { IsEnabled: true },
@@ -1329,6 +1511,65 @@ internal static class AdminUsersNativeFixture
         await CallAsync(page, "LoadAsync", shell.CurrentRequest);
     }
 
+    private static async Task ScopedReceiptFormChecksAsync(Window window, AdminUsersPage page, AdminShellPage shell, Server server)
+    {
+        var workspace = (AdminUsersWorkspace)Field(page, "_workspace")!;
+        await InvokeAsync(FindButton(page, "View as user"));
+        await SettledAsync(() => Field(page, "_dialog") is ContentDialog);
+        var viewAsDialog = (ContentDialog)Field(page, "_dialog")!;
+        await InvokeAsync(DialogButton(window, "PrimaryButton"));
+        await SettledAsync(() => workspace.ReceiptReview("2", AdminUsersOperation.ViewAs) != null &&
+            Texts(viewAsDialog).Any(text => text.Contains("verify it separately", StringComparison.Ordinal)));
+        await CloseDialogAsync(page, "Lost View-as receipt");
+        Check(FindButton(page, "View as user") is { IsEnabled: false } && FindButton(page, "I verified the outcome separately…") != null,
+            "a lost View-as receipt blocks only the affected action and offers separate verification");
+
+        await InvokeAsync(FindButton(page, "Users"));
+        await SettledAsync(() => Ready(page) && shell.CurrentRequest.Segment(0) == null);
+        await InvokeAsync(FindButton(page, "Invite Codes"));
+        await SettledAsync(() => Ready(page) && shell.CurrentRequest.Get("tab") == "invite-codes");
+        await InvokeAsync(FindButton(page, "Create invite code"));
+        await SettledAsync(() => Field(page, "_dialog") is ContentDialog);
+        var codeDialog = (ContentDialog)Field(page, "_dialog")!;
+        Descendants((DependencyObject)codeDialog.Content).OfType<TextBox>().Single(box => AutomationProperties.GetAutomationId(box) == "InviteCode").Text = "FIXTURE3";
+        server.RejectCodeWrite = true;
+        try
+        {
+            await InvokeAsync(DialogButton(window, "PrimaryButton"));
+            await SettledAsync(() => Texts(codeDialog).Contains("The server rejected this invite code.") && codeDialog.IsPrimaryButtonEnabled);
+            Check(workspace.ReceiptReview("2", AdminUsersOperation.ViewAs) != null && !workspace.NeedsReloadReview,
+                "the unrelated invite-code form shows the refusal and stays editable without clearing the lost receipt");
+        }
+        finally { server.RejectCodeWrite = false; }
+        await CloseDialogAsync(page, "Invite-code refusal with a pending View-as receipt");
+
+        await InvokeAsync(FindButton(page, "Users"));
+        await SettledAsync(() => Ready(page) && shell.CurrentRequest.Get("tab") == "users");
+        await InvokeAsync(FindButton(page, server.Target.Text("username")));
+        await SettledAsync(() => Ready(page) && shell.CurrentRequest.Segment(0) == "2");
+        await InvokeAsync(FindButton(page, "Password reset link"));
+        await SettledAsync(() => Field(page, "_dialog") is ContentDialog);
+        var resetDialog = (ContentDialog)Field(page, "_dialog")!;
+        RadioButton Option(string method) => Descendants((DependencyObject)resetDialog.Content).OfType<RadioButton>()
+            .Single(radio => AutomationProperties.GetAutomationId(radio) == "PasswordResetOption_" + method);
+        server.LoseResetResponse = true;
+        try
+        {
+            await InvokeAsync(DialogButton(window, "PrimaryButton"));
+            await SettledAsync(() => workspace.ReceiptReview("2", AdminUsersOperation.ResetLink) != null && Option("password").IsEnabled);
+            Check(!Option("email").IsEnabled && !Option("link").IsEnabled && !resetDialog.IsPrimaryButtonEnabled,
+                "a lost reset receipt blocks link and email for the same account without blocking Set password");
+            Option("password").IsChecked = true;
+            Descendants((DependencyObject)resetDialog.Content).OfType<PasswordBox>().Single().Password = "Synthetic-Fixture-Password-1!";
+            Check(resetDialog.IsPrimaryButtonEnabled, "a valid temporary password is still submittable with a reset receipt pending");
+        }
+        finally { server.LoseResetResponse = false; }
+        await CloseDialogAsync(page, "Lost reset-link receipt");
+        Check(FindButton(page, "Password reset link") is { IsEnabled: false }, "the account menu keeps reset links blocked after the dialog closes");
+        await InvokeAsync(FindButton(page, "Set password"));
+        await CloseDialogAsync(page, "Set password with a pending reset receipt");
+    }
+
     private static async Task ContinuationRetryChecksAsync(AdminUsersPage page, Server server)
     {
         var generation = (long)Field(page, "_generation")!;
@@ -1345,6 +1586,15 @@ internal static class AdminUsersNativeFixture
         Check(seen.Count == 9 && seen.Contains("9") && server.FixturePageCalls == 11, "retry sends and adopts the same ninth continuation exactly once");
         await CallAsync(page, "MoreAsync", "retry-pages");
         Check(server.FixturePageCalls == 11, "accepted-page bound still blocks a tenth continuation");
+
+        await CallAsync(page, "RowsAsync", "groups", "/api/v2/admin/fixture-pages", generation, false, 100, "editor-fixture");
+        var callsBeforeEditor = server.FixturePageCalls;
+        server.FailNextFixturePage = true;
+        await InvokeAsync(FindButton(page, "Edit limit"));
+        var notice = (TextBlock)Field(page, "_notice")!;
+        await SettledAsync(() => !(bool)Field(page, "_actionBusy")! && notice.Text == AdminUsersText.T("admin.native.users.choicesFailed"));
+        Check(server.FixturePageCalls == callsBeforeEditor + 1 && Field(page, "_dialog") == null,
+            "a failed group continuation stops the editor after one attempt and releases the action gate");
     }
     private sealed class PreviewServer : HttpMessageHandler
     {
