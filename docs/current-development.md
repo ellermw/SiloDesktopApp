@@ -1,3 +1,9 @@
+# November 26 — Direct connection diagnostics and OAuth start budget
+
+On Beta `c26719144`, ported Silo Server #5273 and #5277 from WebUI `c59798116`. Direct Connections names the supplied engine state, explains replica and tuning outcomes, and formats host values and bounds. Security reads and saves the OAuth start budget with the existing config validator when the server reports it.
+
+The x64 publish, 189 focused unit tests, 825 Network Access native checks and 381 Security native checks passed. Opened engine, tuning and OAuth budget captures at 1440 and 720 pixels. Verification used synthetic responses.
+
 # November 26 — Marker and AI settings keep visible drafts
 
 On Beta `c26719144`, ported Silo Server #5202 and #5299 from WebUI `c59798116`. Marker visibility and help follow the selected source and storage. Source and storage edits leave Find markers on playback unchanged. AI keeps an edited service tier in Advanced and restores the saved API-key provider when switching to the ChatGPT plan.
