@@ -15,9 +15,12 @@ namespace SiloPlayer.Views.Admin;
 public sealed partial class AdminUsersPage
 {
     /// <summary>The words an admin sees when a write may or may not have happened and must not be sent again.</summary>
-    private static string UnconfirmedWriteText(bool created) => created
-        ? "We couldn't confirm that the account was created. Close this window and check the Users list before trying again."
-        : "We couldn't confirm that this change was saved. Close this window and check the account before trying again.";
+    private static string UnconfirmedWriteText(bool created, bool inDialog = true)
+    {
+        var message = created ? "We couldn't confirm that the account was created." : "We couldn't confirm that this change was saved.";
+        if (!inDialog) return message + (created ? " Check the Users list before trying again." : " Check the page before trying again.");
+        return message + (created ? " Close this window and check the Users list before trying again." : " Close this window and check the account before trying again.");
+    }
 
     private static TextBlock AlertText()
     {
@@ -56,7 +59,7 @@ public sealed partial class AdminUsersPage
     {
         var generation = _generation;
         RequireGeneration(generation);
-        if (_dialog != null || _workspace.NeedsReview) { _notice.Text = "Close the active editor and reload/review before another change."; return; }
+        if (FormBlocked) { await ReloadForReviewAsync(); return; }
         var review = await FreshReviewAsync(generation);
         var groupsSupported = Feature("access_groups");
         if (groupsSupported)
@@ -166,6 +169,7 @@ public sealed partial class AdminUsersPage
             if (!_workspace.IsCurrent(generation)) return;
             handedOff = true;
             if (result != null) { RequireGeneration(generation); await LoadAsync(_location); }
+            else if (blocked || _workspace.NeedsReview) { RequireGeneration(generation); await ReloadForReviewAsync(created: true); }
         }
         finally
         {

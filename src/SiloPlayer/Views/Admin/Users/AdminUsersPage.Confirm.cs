@@ -29,7 +29,7 @@ public sealed partial class AdminUsersPage
     {
         var generation = expectedGeneration ?? _generation;
         RequireGeneration(generation);
-        if (_dialog != null || _workspace.NeedsReview) { _notice.Text = T("admin.native.users.refreshedNotice"); await LoadAsync(_location); return null; }
+        if (FormBlocked) { await ReloadForReviewAsync(); return null; }
         var review = await FreshReviewAsync(generation);
         write = await GuardedAsync(write, generation);
         if (text.SecondaryWrite != null) text = text with { SecondaryWrite = await GuardedAsync(text.SecondaryWrite, generation) };
@@ -65,15 +65,15 @@ public sealed partial class AdminUsersPage
         var result = await FormDialogAsync(spec, generation);
         if (result == null) return null;
         // The ViewAs caller owns adoption or revocation, including stale receipts.
-        if (write.Operation == AdminUsersOperation.ViewAs) return result;
+        if (result.Operation == AdminUsersOperation.ViewAs) return result.Document;
         RequireGeneration(generation);
-        if (write.Operation == AdminUsersOperation.DeleteAccount)
+        if (result.Operation == AdminUsersOperation.DeleteAccount)
         {
             _listData.Rows.Remove("users");
             Navigate(null, "users", force: true);
         }
         else await LoadAsync(_location);
-        return result;
+        return result.Document;
     }
 
     /// <summary>Reads what the write must find unchanged: an invitation or code row as it was drawn.</summary>
@@ -99,10 +99,11 @@ public sealed partial class AdminUsersPage
     {
         var generation = expectedGeneration ?? _generation;
         RequireGeneration(generation);
-        if (_dialog != null || _workspace.NeedsReview) { _notice.Text = T("admin.native.users.refreshedNotice"); await LoadAsync(_location); return; }
+        if (FormBlocked) { await ReloadForReviewAsync(); return; }
         var review = await FreshReviewAsync(generation);
         write = await GuardedAsync(write, generation);
         RequireGeneration(generation);
+        string? notice = null;
         try
         {
             var result = await _workspace.WriteAsync(generation, _api, review, write);
@@ -110,14 +111,14 @@ public sealed partial class AdminUsersPage
         }
         catch (OperationCanceledException) when (_workspace.IsCurrent(generation))
         {
-            _notice.Text = _workspace.OutcomeUnknown || _workspace.NeedsReview ? UnconfirmedWriteText(false) : T("admin.native.users.requestUnfinished");
+            notice = _workspace.OutcomeUnknown || _workspace.NeedsReview ? ReviewNotice() : T("admin.native.users.requestUnfinished");
         }
         catch (Exception exception) when (_workspace.IsCurrent(generation))
         {
-            _notice.Text = _workspace.OutcomeUnknown || _workspace.NeedsReview ? UnconfirmedWriteText(false) : RefusalText(exception, failure);
+            notice = _workspace.OutcomeUnknown || _workspace.NeedsReview ? ReviewNotice() : RefusalText(exception, failure);
         }
         RequireGeneration(generation);
-        await LoadAsync(_location);
+        await LoadAsync(_location, notice);
     }
 
     private string AccountName => _review!.User.Text("username");

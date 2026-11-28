@@ -355,7 +355,7 @@ public sealed partial class AdminUsersPage
     {
         var generation = _generation;
         RequireGeneration(generation);
-        if (FormBlocked()) { await LoadAsync(_location); return; }
+        if (FormBlocked) { await ReloadForReviewAsync(); return; }
         var baselines = await SettingReadbacksAsync(generation);
         var review = await FreshReviewAsync(generation);
         RequireGeneration(generation);

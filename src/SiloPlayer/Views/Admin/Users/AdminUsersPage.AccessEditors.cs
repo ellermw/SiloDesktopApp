@@ -15,7 +15,12 @@ public sealed partial class AdminUsersPage
             if (!_rows.ContainsKey("groups")) await RowsAsync("groups", "/api/v2/admin/access-groups", generation);
             RequireGeneration(generation);
             if (!_rows.ContainsKey("groups")) throw new InvalidOperationException(T("admin.native.users.choicesFailed"));
-            while (_rows["groups"] is { Complete: false } state && state.Items.Count < AdminUsersApi.MaxRows && state.Seen.Count < 9) { await MoreAsync("groups"); RequireGeneration(generation); }
+            while (_rows["groups"] is { Complete: false } state && state.Items.Count < AdminUsersApi.MaxRows && state.Seen.Count < 9)
+            {
+                await MoreAsync("groups");
+                RequireGeneration(generation);
+                if (_rows["groups"].Next == state.Next) throw new InvalidOperationException(T("admin.native.users.choicesFailed"));
+            }
         }
         if (libraries)
         {
@@ -38,7 +43,7 @@ public sealed partial class AdminUsersPage
     {
         var generation = _generation;
         RequireGeneration(generation);
-        if (_dialog != null || _workspace.NeedsReview) { _notice.Text = T("admin.native.users.refreshedNotice"); await LoadAsync(_location); return; }
+        if (FormBlocked) { await ReloadForReviewAsync(); return; }
         var review = await FreshReviewAsync(generation);
         await LoadChoicesAsync(generation, groups, libraries);
         RequireGeneration(generation);
@@ -84,7 +89,7 @@ public sealed partial class AdminUsersPage
     {
         var generation = _generation;
         RequireGeneration(generation);
-        if (_dialog != null || _workspace.NeedsReview) { _notice.Text = T("admin.native.users.refreshedNotice"); await LoadAsync(_location); return; }
+        if (FormBlocked) { await ReloadForReviewAsync(); return; }
         var review = await FreshReviewAsync(generation);
         await LoadChoicesAsync(generation, true, false);
         var path = "/api/v2/admin/request-users/" + AdminUsersApi.Segment(review.User.Text("id")) + "/limit";

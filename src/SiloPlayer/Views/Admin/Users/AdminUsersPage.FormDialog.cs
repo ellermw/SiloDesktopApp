@@ -13,6 +13,13 @@ namespace SiloPlayer.Views.Admin;
 
 public sealed partial class AdminUsersPage
 {
+    private bool FormBlocked => _dialog != null || _workspace.NeedsReview;
+
+    private string ReviewNotice(bool created = false) => _workspace.OutcomeUnknown
+        ? UnconfirmedWriteText(created, inDialog: false) : T("admin.native.users.refreshedNotice");
+
+    private Task ReloadForReviewAsync(bool created = false) => LoadAsync(_location, ReviewNotice(created));
+
     /// <summary>What one Users form or confirmation dialog needs from the page: its content, how to build the write, and what to say when the server answers otherwise.</summary>
     private sealed class FormDialogSpec
     {
@@ -59,12 +66,14 @@ public sealed partial class AdminUsersPage
         internal Func<AdminUsersDocument, FrameworkElement?>? ShowResult { get; init; }
     }
 
+    private sealed record FormDialogResult(AdminUsersDocument Document, AdminUsersOperation Operation);
+
     /// <summary>
     /// The official form dialog: a title, the form, Cancel and Save (Save is red for a destructive action and reads "Saving…" while it runs). A refused write can be
     /// corrected and sent again; one whose outcome is unknown cannot be sent a second time from this window, and one the account changed under (another admin) keeps
-    /// the admin's edits and offers "Reload and review" before it can be saved. Returns the server's answer, or null when nothing was saved.
+    /// the admin's edits and offers "Reload and review" before it can be saved. Returns the server's answer and the operation sent, or null when nothing was saved.
     /// </summary>
-    private async Task<AdminUsersDocument?> FormDialogAsync(FormDialogSpec spec, long generation)
+    private async Task<FormDialogResult?> FormDialogAsync(FormDialogSpec spec, long generation)
     {
         RequireGeneration(generation);
         if (!_workspace.IsCurrent(generation) || XamlRoot == null) return null;
@@ -110,7 +119,7 @@ public sealed partial class AdminUsersPage
         spec.OnChanged?.Invoke(SyncSave);
         SyncSave();
         dialog.Closing += (_, args) => { if (busy) args.Cancel = true; };
-        AdminUsersDocument? result = null;
+        FormDialogResult? result = null;
         reloadButton.Click += async (_, _) =>
         {
             if (busy || spec.Reload == null) return;
@@ -150,10 +159,11 @@ public sealed partial class AdminUsersPage
             try
             {
                 if (!_workspace.IsCurrent(generation)) return;
-                result = await _workspace.WriteAsync(generation, _api, spec.Review, write);
-                if (dialogCompleted || !_workspace.IsCurrent(generation)) { await result.DiscardViewAsAsync(); result = null; return; }
+                var document = await _workspace.WriteAsync(generation, _api, spec.Review, write);
+                if (dialogCompleted || !_workspace.IsCurrent(generation)) { await document.DiscardViewAsAsync(); return; }
+                result = new(document, write.Operation);
                 busy = false;
-                if (spec.ShowResult?.Invoke(result) is { } view)
+                if (spec.ShowResult?.Invoke(document) is { } view)
                 {
                     content.Children.Clear(); content.Children.Add(view);
                     resultShown = true; dialog.PrimaryButtonText = AppStrings.Get("common.done", fallback: "Done"); dialog.CloseButtonText = ""; dialog.IsPrimaryButtonEnabled = true;
@@ -212,7 +222,7 @@ public sealed partial class AdminUsersPage
             dialogCompleted = true;
             if (root != null) root.Changed -= Resized;
             if (ReferenceEquals(_dialog, dialog)) { _dialog = null; _dialogDirty = false; }
-            if (!handedOff && result != null) await result.DiscardViewAsAsync();
+            if (!handedOff && result != null) await result.Document.DiscardViewAsAsync();
         }
     }
 }

@@ -30,7 +30,7 @@ public sealed partial class AdminUsersPage
     {
         var generation = _generation;
         RequireGeneration(generation);
-        if (_dialog != null || _workspace.NeedsReview) { _notice.Text = "Close the active editor and reload/review before another change."; return; }
+        if (FormBlocked) { await ReloadForReviewAsync(); return; }
         var opened = await FreshReviewAsync(generation);
         var user = opened.User;
         var username = user.Text("username");
@@ -223,7 +223,8 @@ public sealed partial class AdminUsersPage
         {
             await dialog.ShowAsync();
             if (!_workspace.IsCurrent(generation)) return;
-            if (wrote) { RequireGeneration(generation); await LoadAsync(_location); }
+            if (blocked || _workspace.NeedsReview) { RequireGeneration(generation); await ReloadForReviewAsync(); }
+            else if (wrote) { RequireGeneration(generation); await LoadAsync(_location); }
         }
         finally { if (ReferenceEquals(_dialog, dialog)) { _dialog = null; _dialogDirty = false; } }
     }

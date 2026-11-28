@@ -119,9 +119,9 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
         _previewRead?.Cancel(); _previewRead?.Dispose(); _previewRead = null;
         _preview?.Dispose(); _preview = null;
     }
-    private Task LoadAsync(AdminRouteRequest request) => LoadLocationAsync(request, force: true);
+    private Task LoadAsync(AdminRouteRequest request, string? notice = null) => LoadLocationAsync(request, force: true, notice: notice);
 
-    private async Task LoadLocationAsync(AdminRouteRequest request, bool force)
+    private async Task LoadLocationAsync(AdminRouteRequest request, bool force, string? notice = null)
     {
         if (!_activePage) return;
         if (_workspaceDisposed) { _workspace = CreateWorkspace(); _workspaceDisposed = false; }
@@ -161,7 +161,7 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
                 _listData.Fresh.Clear(); _listData.ReviewedAt = null;
                 _detailData.Fresh.Clear(); _detailData.ReviewedAt = null;
             }
-            _notice.Text = _review == null ? "Loading Users…" : "";
+            _notice.Text = notice ?? (_review == null ? "Loading Users…" : "");
             var offset = changedTab ? account == null && request.Get("tab") is not ("invitations" or "invite-codes") ? _listOffset : 0
                 : scroller.VerticalOffset;
             RenderAt(offset);
@@ -171,13 +171,13 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
                 if (!_workspace.IsCurrent(generation)) return;
                 _data.Review = _review = review;
                 _data.ReviewedAt = Environment.TickCount64;
-                _notice.Text = "";
+                _notice.Text = notice ?? "";
                 QueueReadRender(generation);
             }
             if (account == null) await ReadListAsync(generation);
             else await ReadDetailAsync(generation);
             if (!_workspace.IsCurrent(generation)) return;
-            _notice.Text = ""; _loading = false; _pendingRender = 0;
+            _notice.Text = notice ?? ""; _loading = false; _pendingRender = 0;
             RenderAt();
         }
         catch (Exception error)
@@ -187,7 +187,8 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
                 _loading = false;
                 _pendingRender = 0;
                 if (!activated) Clear();
-                ShowError(error is OperationCanceledException ? new TimeoutException("Users could not be loaded. Reload to try again.", error) : error, allowInactiveWorkspace: !activated);
+                ShowError(error is OperationCanceledException ? new TimeoutException("Users could not be loaded. Reload to try again.", error) : error,
+                    allowInactiveWorkspace: !activated, priorNotice: notice);
             }
         }
     }
@@ -314,16 +315,18 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
         AdminShellPage.TryReplace(this, request);
         _ = LoadLocationAsync(request, force);
     }
-    private void ShowError(Exception error, bool allowInactiveWorkspace = false)
+    private void ShowError(Exception error, bool allowInactiveWorkspace = false, string? priorNotice = null)
     {
         if (error is OperationCanceledException || !allowInactiveWorkspace && !_workspace.IsCurrent(_generation)) return;
-        _notice.Text = error switch
+        var message = error switch
         {
             AdminUsersReviewRequiredException or TimeoutException => error.Message,
+            _ when priorNotice != null => AdminUsersUi.T("web.admin.users.list.loadFailed"),
             ApiException => RefusalText(error, AdminUsersUi.T("admin.native.users.serverRefused")),
             ArgumentException or InvalidOperationException or InvalidDataException => error.Message,
             _ => UnconfirmedWriteText(false)
         };
+        _notice.Text = priorNotice == null ? message : priorNotice + "\n" + message;
         if (!_body.Children.Contains(_notice)) _body.Children.Insert(0, _notice);
         if (_review == null || !_body.Children.OfType<Button>().Any())
             _body.Children.Add(Action("Reload Users", () => LoadAsync(_location), recovery: allowInactiveWorkspace));
