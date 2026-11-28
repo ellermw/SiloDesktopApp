@@ -566,6 +566,8 @@
     "src/SiloPlayer/Views/Admin/AdminAccessGroupsPage.Editor.cs",
     "src/SiloPlayer/Views/Admin/AdminAccessGroupsPage.Members.cs",
     "src/SiloPlayer/Views/Admin/AdminDevicesPage.Detail.cs",
+    "src/SiloPlayer/Views/Admin/AdminDevicesPage.Look.cs",
+    "src/SiloPlayer/Views/Admin/AdminSettingSlider.cs",
     "src/SiloPlayer/Views/Admin/AdminHistoryImportPage.Mappings.cs"
   ]
 }
