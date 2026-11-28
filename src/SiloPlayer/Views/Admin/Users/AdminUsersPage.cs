@@ -131,7 +131,9 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
     private void CancelPageActions()
     {
         _lookup?.Cancel(); _lookup = null; _lookupText = ""; _lookupRows = [];
-        _dialog?.Hide(); _dialog = null; _dialogDirty = false;
+        // Detach first so an in-flight save cannot veto a forced close after access is refused.
+        var dialog = _dialog;
+        _dialog = null; _dialogDirty = false; dialog?.Hide();
         _previewRead?.Cancel(); _previewRead?.Dispose(); _previewRead = null;
         _preview?.Dispose(); _preview = null;
     }

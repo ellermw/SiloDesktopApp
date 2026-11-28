@@ -56,8 +56,10 @@ public sealed partial class AdminUsersPage
     {
         var generation = _generation;
         RequireGeneration(generation);
-        if (_dialog != null || _workspace.NeedsReview) { _notice.Text = "Close the active editor and reload/review before another change."; return; }
+        if (_dialog != null || _workspace.NeedsReloadReview) { _notice.Text = "Close the active editor and reload/review before another change."; return; }
         var review = await FreshReviewAsync(generation);
+        const AdminUsersOperation operation = AdminUsersOperation.CreateUser;
+        bool NeedsReview() => _workspace.NeedsReviewFor(null, operation) || _workspace.OutcomeUnknownFor(null, operation);
         var groupsSupported = Feature("access_groups");
         if (groupsSupported)
         {
@@ -94,7 +96,7 @@ public sealed partial class AdminUsersPage
         void SyncSave() => dialog.IsPrimaryButtonEnabled = !busy && !blocked && !form.SaveBlocked;
         form.Changed += SyncSave;
         SyncSave();
-        dialog.Closing += (_, args) => { if (busy) args.Cancel = true; };
+        dialog.Closing += (_, args) => { if (busy && ReferenceEquals(_dialog, dialog)) args.Cancel = true; };
         AdminUsersDocument? result = null;
         dialog.PrimaryButtonClick += async (_, args) =>
         {
@@ -121,7 +123,7 @@ public sealed partial class AdminUsersPage
             try
             {
                 if (!_workspace.IsCurrent(generation)) return;
-                result = await _workspace.WriteAsync(generation, _api, review, new(AdminUsersOperation.CreateUser, body));
+                result = await _workspace.WriteAsync(generation, _api, review, new(operation, body));
                 if (dialogCompleted || !_workspace.IsCurrent(generation)) { await result.DiscardViewAsAsync(); result = null; return; }
                 busy = false;
                 dialog.Hide();
@@ -129,13 +131,13 @@ public sealed partial class AdminUsersPage
             catch (OperationCanceledException)
             {
                 if (!_workspace.IsCurrent(generation)) { busy = false; dialog.Hide(); }
-                else { blocked = _workspace.NeedsReview; Show(error, blocked ? UnconfirmedWriteText(true) : "The request didn't finish. Check your connection and try again."); }
+                else { blocked = NeedsReview(); Show(error, blocked ? UnconfirmedWriteText(true) : "The request didn't finish. Check your connection and try again."); }
             }
             catch (AdminUsersReviewRequiredException) { blocked = true; Show(error, UnconfirmedWriteText(true)); }
-            catch (ApiException exception) when (NewPassword.FieldProblem(exception, "body.password") is { } fieldProblem)
+            catch (ApiException exception) when (AdminUsersApi.RefusedReadPath(exception) == null && NewPassword.FieldProblem(exception, "body.password") is { } fieldProblem)
             {
                 // A policy that changed since the form opened: the server's rule goes at the field, unless the admin has already changed the password it refused.
-                blocked = _workspace.NeedsReview;
+                blocked = NeedsReview();
                 if (!dialogCompleted && _workspace.IsCurrent(generation))
                 {
                     if (submittedPassword == form.PasswordValue) form.ShowPasswordError(fieldProblem);
@@ -145,9 +147,10 @@ public sealed partial class AdminUsersPage
             }
             catch (Exception exception)
             {
+                if (HandlePreflightRefusal(generation, exception)) return;
                 if (_workspace.IsCurrent(generation))
                 {
-                    blocked = _workspace.NeedsReview || _workspace.OutcomeUnknown;
+                    blocked = NeedsReview();
                     Show(error, blocked ? UnconfirmedWriteText(true) : RefusalText(exception, T("web.admin.users.list.create.saveFailed")));
                 }
             }
@@ -155,7 +158,7 @@ public sealed partial class AdminUsersPage
             {
                 content.IsHitTestVisible = true;
                 busy = false;
-                if (!dialogCompleted) { dialog.PrimaryButtonText = AppStrings.Get("common.save", fallback: "Save"); SyncSave(); }
+                if (!dialogCompleted && ReferenceEquals(_dialog, dialog)) { dialog.PrimaryButtonText = AppStrings.Get("common.save", fallback: "Save"); SyncSave(); }
                 deferral.Complete();
             }
         };

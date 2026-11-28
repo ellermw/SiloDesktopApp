@@ -96,7 +96,7 @@ public sealed partial class AdminUsersPage
         }
         spec.OnChanged?.Invoke(SyncSave);
         SyncSave();
-        dialog.Closing += (_, args) => { if (busy) args.Cancel = true; };
+        dialog.Closing += (_, args) => { if (busy && ReferenceEquals(_dialog, dialog)) args.Cancel = true; };
         AdminUsersDocument? result = null;
         reloadButton.Click += async (_, _) =>
         {
@@ -112,7 +112,7 @@ public sealed partial class AdminUsersPage
             }
             catch (OperationCanceledException) { if (!_workspace.IsCurrent(generation)) dialog.Hide(); else Show(error, T("web.admin.users.detail.access.card.reloadFailed")); }
             catch (Exception) { if (_workspace.IsCurrent(generation)) Show(error, T("web.admin.users.detail.access.card.reloadFailed")); }
-            finally { busy = false; reloadButton.IsEnabled = true; if (!dialogCompleted) SyncSave(); }
+            finally { busy = false; if (ReferenceEquals(_dialog, dialog)) { reloadButton.IsEnabled = true; SyncSave(); } }
         };
         dialog.PrimaryButtonClick += async (_, args) =>
         {
@@ -123,6 +123,10 @@ public sealed partial class AdminUsersPage
             try { write = spec.Build(spec.Review); }
             catch (ArgumentException exception) { Show(error, exception.Message); return; }
             if (write == null) return;
+            var account = spec.Review.User.Text("id");
+            var operation = write.Operation;
+            bool NeedsReview() => _workspace.NeedsReviewFor(account, operation);
+            bool OutcomeUnknown() => _workspace.OutcomeUnknownFor(account, operation);
             var deferral = args.GetDeferral();
             busy = true; SyncSave();
             dialog.PrimaryButtonText = spec.Saving;
@@ -138,15 +142,16 @@ public sealed partial class AdminUsersPage
             catch (OperationCanceledException)
             {
                 if (!_workspace.IsCurrent(generation)) { busy = false; dialog.Hide(); }
-                else Unconfirmed(_workspace.OutcomeUnknown, "The request didn't finish. Check your connection and try again.");
+                else Unconfirmed("The request didn't finish. Check your connection and try again.");
             }
-            catch (AdminUsersReviewRequiredException) { Unconfirmed(_workspace.OutcomeUnknown); }
+            catch (AdminUsersReviewRequiredException) { Unconfirmed(); }
             catch (Exception exception)
             {
+                if (HandlePreflightRefusal(generation, exception)) return;
                 if (_workspace.IsCurrent(generation))
                 {
-                    if (exception is ApiException refused && spec.PlaceFieldError != null && !dialogCompleted && await spec.PlaceFieldError(refused)) blocked = _workspace.NeedsReview;
-                    else if (_workspace.OutcomeUnknown || _workspace.NeedsReview) Unconfirmed(_workspace.OutcomeUnknown);
+                    if (exception is ApiException refused && AdminUsersApi.RefusedReadPath(refused) == null && spec.PlaceFieldError != null && !dialogCompleted && await spec.PlaceFieldError(refused)) blocked = NeedsReview();
+                    else if (OutcomeUnknown() || NeedsReview()) Unconfirmed();
                     else Show(error, RefusalText(exception, spec.FailureText));
                 }
             }
@@ -154,19 +159,19 @@ public sealed partial class AdminUsersPage
             {
                 spec.Body.IsHitTestVisible = true;
                 busy = false;
-                if (!dialogCompleted) { dialog.PrimaryButtonText = spec.Primary; SyncSave(); }
+                if (!dialogCompleted && ReferenceEquals(_dialog, dialog)) { dialog.PrimaryButtonText = spec.Primary; SyncSave(); }
                 deferral.Complete();
             }
 
             // An outcome nobody can confirm blocks Save for good; an account another admin changed first keeps the edits and waits for "Reload and review".
-            void Unconfirmed(bool outcomeUnknown, string? plain = null)
+            void Unconfirmed(string? plain = null)
             {
-                if (outcomeUnknown || _workspace.OutcomeUnknown || spec.Reload == null)
+                if (OutcomeUnknown() || spec.Reload == null)
                 {
                     blocked = true; unknown = true; needsReload = true;
                     Show(error, spec.Created ? UnconfirmedWriteText(true) : UnconfirmedWriteText(false));
                 }
-                else if (_workspace.NeedsReview) { blocked = true; needsReload = true; conflictBox.Visibility = Visibility.Visible; }
+                else if (NeedsReview()) { blocked = true; needsReload = true; conflictBox.Visibility = Visibility.Visible; }
                 else Show(error, plain ?? T("web.admin.users.detail.access.card.saveFailed"));
             }
         };
