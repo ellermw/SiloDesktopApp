@@ -602,7 +602,6 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
         return async () =>
         {
             if (!enabled || !Current() || _loading || _actionBusy && !nested) return;
-            var hadPendingReview = _workspace.NeedsReview;
             if (!nested) _actionBusy = true; enable?.Invoke(false);
             try { await run(); }
             catch (OperationCanceledException error)
@@ -610,17 +609,7 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
                 if (Current()) ShowError(new TimeoutException("The request timed out or was cancelled. Read back/review before making another change.", error));
             }
             catch (Exception error) { if (Current()) ShowError(error, allowInactiveWorkspace: recovery); }
-            finally
-            {
-                if (Current())
-                {
-                    if (!nested) _actionBusy = false;
-                    enable?.Invoke(enabled);
-                    // The dedicated forms do not use the generic editor's reconciliation repaint.
-                    if (!nested && !hadPendingReview && _workspace.NeedsReview && _dialog == null && _preview == null)
-                        RenderAt();
-                }
-            }
+            finally { if (Current()) { if (!nested) _actionBusy = false; enable?.Invoke(enabled); } }
         };
     }
     private static StackPanel Panel(double spacing = 10) => new() { Spacing = spacing };
