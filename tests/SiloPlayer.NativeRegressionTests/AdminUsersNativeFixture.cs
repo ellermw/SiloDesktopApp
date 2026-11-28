@@ -54,6 +54,7 @@ internal static class AdminUsersNativeFixture
         internal bool TallUsers;
         internal bool ShowSecondUser;
         internal string? ReadFaultPath;
+        internal int ReadFaultSkip;
         internal HttpStatusCode ReadFaultStatus = HttpStatusCode.Forbidden;
         internal string? SecondCode;
         internal bool LoseCodeWrite;
@@ -238,7 +239,11 @@ internal static class AdminUsersNativeFixture
                 throw new InvalidOperationException("Unexpected synthetic U1 mutation route.");
             }
             if (path == ReadFaultPath)
-                return new(ReadFaultStatus) { Content = new StringContent("{}", Encoding.UTF8, "application/json") };
+            {
+                if (ReadFaultSkip == 0)
+                    return new(ReadFaultStatus) { Content = new StringContent("{}", Encoding.UTF8, "application/json") };
+                ReadFaultSkip--;
+            }
             if (Rich && RichReply(request, path) is { } rich) return rich;
             if (path == "/api/v2/admin/fixture-pages")
             {
@@ -569,6 +574,7 @@ internal static class AdminUsersNativeFixture
                 await SettledAsync(() => Ready(users) && Field(users, "_dialog") == null);
                 Check(server.ResetBodies.TryDequeue(out var resetBody) && JsonNode.Parse(resetBody)!["delivery"]!.GetValue<string>() == method, "the " + method + " reset is sent with that delivery and nothing else changes");
             }
+            await ResetSaveRefusalChecksAsync(window, users, server);
             var writesBeforeRefusal = server.Writes;
             await InvokeAsync(FindButton(users, "Set password"));
             await SettledAsync(() => Field(users, "_dialog") is ContentDialog);
@@ -863,6 +869,40 @@ internal static class AdminUsersNativeFixture
             finally { server.ReadFaultPath = null; }
             await InvokeAsync(FindButton(page, "Reload Users"));
             await SettledAsync(() => Ready(page));
+        }
+    }
+
+    private static async Task ResetSaveRefusalChecksAsync(Window window, AdminUsersPage page, Server server)
+    {
+        const string path = "/api/v2/admin/users/2";
+        // Refuse either the dialog's fresh account read or the write's own preflight read.
+        foreach (var skip in new[] { 0, 1 })
+        {
+            await InvokeAsync(FindButton(page, "Set password"));
+            await SettledAsync(() => Field(page, "_dialog") is ContentDialog);
+            var dialog = (ContentDialog)Field(page, "_dialog")!;
+            Descendants((DependencyObject)dialog.Content).OfType<PasswordBox>().Single().Password = "Synthetic-Fixture-Password-1!";
+            await SettledAsync(() => dialog.IsPrimaryButtonEnabled);
+            var closed = false;
+            dialog.Closed += (_, _) => closed = true;
+            var reads = server.Requests.Count(request => request == "GET " + path);
+            var writes = server.Writes;
+            server.ReadFaultStatus = HttpStatusCode.Forbidden;
+            server.ReadFaultSkip = skip;
+            server.ReadFaultPath = path;
+            try
+            {
+                await InvokeAsync(DialogButton(window, "PrimaryButton"));
+                await SettledAsync(() => closed && Field(page, "_dialog") == null);
+                Check(!dialog.IsPrimaryButtonEnabled && Field(page, "_review") == null && FindButton(page, "Set password") == null &&
+                    ((System.Collections.IDictionary)Field(page, "_rows")!).Count == 0,
+                    "Reset password closes, disables submission and clears cached Users data after a refused read, skip=" + skip);
+                Check(server.Requests.Count(request => request == "GET " + path) == reads + skip + 1 && server.Writes == writes,
+                    "Reset password does not send a mutation or retry after a refused read, skip=" + skip);
+            }
+            finally { server.ReadFaultPath = null; server.ReadFaultSkip = 0; }
+            await InvokeAsync(FindButton(page, "Reload Users"));
+            await SettledAsync(() => Ready(page) && !(bool)Field(page, "_actionBusy")!);
         }
     }
 

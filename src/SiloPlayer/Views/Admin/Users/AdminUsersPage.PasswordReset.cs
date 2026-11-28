@@ -146,6 +146,7 @@ public sealed partial class AdminUsersPage
         };
         void Sync()
         {
+            if (!ReferenceEquals(_dialog, dialog)) return;
             foreach (var (key, radio) in radios)
             {
                 var selected = key == method;
@@ -169,12 +170,12 @@ public sealed partial class AdminUsersPage
         radios[method].IsChecked = true;
         Sync();
 
-        dialog.Closing += (_, args) => { if (busy) args.Cancel = true; };
+        dialog.Closing += (_, args) => { if (busy && ReferenceEquals(_dialog, dialog)) args.Cancel = true; };
         dialog.PrimaryButtonClick += async (_, args) =>
         {
             if (done) return;
             args.Cancel = true;
-            if (busy || !CanUse(method)) { Sync(); return; }
+            if (busy || !ReferenceEquals(_dialog, dialog) || !CanUse(method)) { Sync(); return; }
             Show(error, null); Show(warning, null);
             var deferral = args.GetDeferral();
             busy = true; Sync();
@@ -185,6 +186,7 @@ public sealed partial class AdminUsersPage
                 if (!_workspace.IsCurrent(generation)) return;
                 // Read the account fresh so the write carries its current validator.
                 var fresh = await FreshReviewAsync(generation);
+                if (!ReferenceEquals(_dialog, dialog)) return;
                 JsonObject body;
                 AdminUsersWrite write;
                 if (method == "password")
@@ -231,18 +233,19 @@ public sealed partial class AdminUsersPage
                 else Show(error, _workspace.NeedsReviewFor(account, operation) ? ReviewMessage(operation) : "The request didn't finish. Check your connection and try again.");
             }
             catch (AdminUsersReviewRequiredException) { Show(error, ReviewMessage(operation)); }
-            catch (ApiException exception) when (exception.StatusCode == 412)
+            catch (ApiException exception) when (exception.StatusCode == 412 && AdminUsersApi.RefusedReadPath(exception) == null)
             {
                 Show(error, _workspace.NeedsReviewFor(account, operation) ? "The account changed, so the request was refused. " + reloadBeforeRetry : T("web.admin.users.page.accountChanged"));
             }
-            catch (ApiException exception) when (method == "password" && NewPassword.FieldProblem(exception, "body.password") is { } problem)
+            catch (ApiException exception) when (method == "password" && AdminUsersApi.RefusedReadPath(exception) == null && NewPassword.FieldProblem(exception, "body.password") is { } problem)
             {
                 Show(error, _workspace.NeedsReviewFor(account, operation) ? ReviewMessage(operation) : problem);
             }
-            catch (ArgumentException exception) { Show(error, exception.Message); }
+            catch (ArgumentException exception) when (AdminUsersApi.RefusedReadPath(exception) == null) { Show(error, exception.Message); }
             catch (Exception exception)
             {
-                if (_workspace.IsCurrent(generation))
+                // FreshReviewAsync may already have retired the dialog. Handle refusals from the write's own preflight too.
+                if (ReferenceEquals(_dialog, dialog) && _workspace.IsCurrent(generation) && !HandlePreflightRefusal(generation, exception))
                 {
                     Show(error, _workspace.NeedsReviewFor(account, operation) ? ReviewMessage(operation) : RefusalText(exception, Words(method == "password" ? "web.admin.users.passwordResetDialog.setFailed" : "web.admin.users.passwordResetDialog.issueFailed",
                         method == "password" ? "Could not set the password." : "Could not create a reset link.")));
@@ -253,7 +256,7 @@ public sealed partial class AdminUsersPage
         try
         {
             await dialog.ShowAsync();
-            if (!_workspace.IsCurrent(generation)) return;
+            if (!ReferenceEquals(_dialog, dialog) || !_workspace.IsCurrent(generation)) return;
             if (wrote) { RequireGeneration(generation); await LoadAsync(_location); }
         }
         finally
