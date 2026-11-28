@@ -14,6 +14,30 @@ On Beta `79188932a`, Admin Users reads independent sections concurrently and sho
 
 Synthetic checks in `nov26-adminload`: `users-red` failed the delayed-read regression on Beta as expected. `users-green` passed 161 unit tests and `users-native` published x64 and passed 335 native checks, including partial rendering and no redundant reads on tab switches or return. Real-server verification remains open.
 
+# November 26 — Device detail follows the WebUI override list
+
+Compared the device detail at WebUI `c59798116` (`deviceOverrides.tsx`, `SettingSlider.tsx`, `AdminDevices.tsx`). An overridden row is marked by a 6 px dot, not a pill; a row without an override keeps its small uppercase source label. Numeric settings are sliders with their value beside them: the manifest's range and step (step 1 when it has none), a page key or Shift with an arrow moves ten steps, and one write is sent when the thumb is released or a key is pressed, never one per pixel. The profile bar and tabs stay above the list, which scrolls on its own and keeps its place and its keyboard focus when the page re-reads after a write. Header, read-out, tabs, profile bar, row type sizes, loading and empty states follow the official sizes and colours; each profile's colour comes from the official id hash.
+
+The WebUI panel is as tall as its grid row, so its own scroll region only shows once the page is bounded; the desktop bounds the list to the window. The x64 publish, 224 focused unit tests and 726 native checks passed (`final`); the 726 include the three-width override-badge check. Opened the device detail captures at 1440, 1024 (list scrolled to the sliders) and 800 pixels. Not verified: real pointer drag and key presses on the slider (the native host sends no global input), Shift with an arrow, and a real server. Verification used synthetic responses.
+
+# November 26 — Device overrides follow confirmed writes
+
+On Beta `c26719144`, ported Silo Server #5201 and #5296 from WebUI `c59798116`. The subtitle editor adopts the stored response, including server normalization, and reopens on the inherited appearance after reset. Each confirmed reset updates the current device list immediately. Either intro-skip reset removes both rows, and an older values read cannot restore them.
+
+The x64 publish, 170 focused unit tests and 657 native checks passed. The capture-only follow-up also passed all 657 checks. Opened the stored and inherited subtitle dialog and the filtered override list at 1440 and 800 pixels. Verification used synthetic responses.
+
+The layout follow-up keeps the raw setting key beneath the title, as WebUI does. Override and warning pills wrap when the heading runs out of room, and the Status description can use a second line. The warning treatment and Reset icon follow the official row. Native number boxes and the detail pane's scroll behavior remain different from the WebUI slider and pinned profile bar.
+
+The new badge-width check reproduced the 1440-pixel clipping on the prior layout in `dev2-red`. The final x64 publish, 684 native checks and 66 focused unit tests passed. Opened the final override captures at 1440, 1024 and 800 pixels and checked the all-settings rows. Verification used synthetic responses.
+
+# November 26 — History Import: Emby Server URL (official #5382)
+
+Compared Beta `c26719144` with Silo WebUI `c59798116`. History Import has a third Emby mode, Server URL, between Emby Connect and Saved Server. It shows only when `GET /api/v2/history-imports/capability` says `state: available` and `emby_custom_server: true` (a missing member, a failed read or an older server means no), and the page falls back to Connect when support goes away. Fields: Emby Server URL (placeholder `https://emby.example.com`), Emby Username, Emby Password (placeholder "Leave blank if the account has none") and the help line. Start needs a profile, an address and a username. The run sends `emby_base_url`, the trimmed address and name and the password as typed, and no Connect session or saved source. A refused start shows its reason in a panel at the form, clears when the mode changes, and flags the address when it is not an http or https address; a failure that arrives after leaving the form goes to the page's status line. The submitted password or token is cleared after a started run (Emby direct and saved, Plex saved, Jellyfin), unless something else was typed since. Find Servers waits for a username and a password.
+
+Follow-up: the username and password fields sat side by side at different heights in every Emby mode and in Jellyfin: the Settings page restyled the label of the first column of any two-column row (taller line, tighter gap) and not the second, and stacked pairs lost 12 px to the unused column gap. Pairs are now tagged and styled alike, with a native check that paired fields share top, height, label height and fill at 1440 and stacked fields share their edges at 560.
+
+Focused unit runs passed 53 and 761 tests; native `history-import-emby-url` passed 27 checks and `history-import-auth` 25 (`emby-final`). Opened the form, error and fallback captures at 1440 and 560 px. The three new English strings ("Server URL", "Emby Server URL", the help line) ship with English fallbacks; the generated locale snapshots were not refreshed. Verification used synthetic server responses.
+
 # November 26 — Settings show the stored value after a failed save (official #5204)
 
 Compared Beta `c26719144` with Silo WebUI `c59798116`. Text size, text weight, high contrast, date format and time format: a save the server refused (a 4xx other than 408) shows the last stored value again at once. A save whose outcome is unknown (5xx, timeout, dropped connection) leaves the value shown until every save has settled, then reads what the server holds and shows that, even when it equals the old value. It never repaints another server's or profile's settings, and a failed read changes nothing. No new text, no setting key, no screen change.
