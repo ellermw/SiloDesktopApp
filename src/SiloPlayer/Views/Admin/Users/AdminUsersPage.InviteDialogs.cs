@@ -14,13 +14,6 @@ namespace SiloPlayer.Views.Admin;
 
 public sealed partial class AdminUsersPage
 {
-    private bool FormBlocked()
-    {
-        if (_dialog == null && !_workspace.NeedsReview) return false;
-        _notice.Text = T("admin.native.users.refreshedNotice");
-        return true;
-    }
-
     /// <summary>
     /// Invite someone (official <c>CreateInvitationForm</c>). After it is sent the same window shows what happened and the link, which is readable only now; Done closes it.
     /// An invitation whose outcome cannot be confirmed is not sent a second time from this window.
@@ -29,7 +22,7 @@ public sealed partial class AdminUsersPage
     {
         var generation = _generation;
         RequireGeneration(generation);
-        if (FormBlocked()) { await LoadAsync(_location); return; }
+        if (FormBlocked(AdminUsersOperation.CreateInvitation)) return;
         var capability = Document("invitations-capabilities");
         var review = await FreshReviewAsync(generation);
         await LoadChoicesAsync(generation, true, true);
@@ -100,8 +93,10 @@ public sealed partial class AdminUsersPage
     {
         var generation = _generation;
         RequireGeneration(generation);
-        if (FormBlocked()) { await LoadAsync(_location); return; }
+        var operation = topUp ? AdminUsersOperation.TopUpCode : item == null ? AdminUsersOperation.CreateCode : AdminUsersOperation.UpdateCode;
+        if (FormBlocked(operation)) return;
         var review = await FreshReviewAsync(generation);
+        await CheckListCapabilityAsync(operation, generation);
         var codeId = item?.Text("id");
         IReadOnlyList<AdminUsersReadback>? readbacks = null;
         async Task<JsonObject?> ReadCodeAsync()
@@ -118,7 +113,6 @@ public sealed partial class AdminUsersPage
         var description = topUp ? Text(TopUpDescription(item!), 14, true) : null;
         if (description != null) body.Children.Add(description);
         body.Children.Add(form.Content);
-        var operation = topUp ? AdminUsersOperation.TopUpCode : item == null ? AdminUsersOperation.CreateCode : AdminUsersOperation.UpdateCode;
         var spec = new FormDialogSpec
         {
             Title = T(topUp ? "web.admin.settings.inviteCodes.topUp.title" : item == null ? "web.admin.settings.inviteCodes.create.title" : "admin.native.users.codes.editTitle"),
@@ -154,7 +148,7 @@ public sealed partial class AdminUsersPage
     {
         var generation = _generation;
         RequireGeneration(generation);
-        if (FormBlocked()) { await LoadAsync(_location); return; }
+        if (FormBlocked(AdminUsersOperation.LinkIdentity)) return;
         var review = await FreshReviewAsync(generation);
         var baselines = Baselines("providers");
         var providerPages = Math.Max(1, baselines.Count);

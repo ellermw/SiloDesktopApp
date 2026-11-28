@@ -24,7 +24,8 @@ public sealed partial class AdminUsersPage
     {
         var generation = _generation;
         RequireGeneration(generation);
-        if (_dialog != null || _workspace.NeedsReview) { _notice.Text = T("admin.native.users.refreshedNotice"); await LoadAsync(_location); return; }
+        var operation = id == null ? AdminUsersOperation.CreateProfile : AdminUsersOperation.UpdateProfile;
+        if (FormBlocked(operation)) return;
         var review = await FreshReviewAsync(generation);
         await LoadChoicesAsync(generation, false, true);
         var path = AdminUsersApi.UserPath(review.User.Text("id")) + "/profiles" + (id == null ? "" : "/" + AdminUsersApi.Segment(id));
@@ -70,7 +71,7 @@ public sealed partial class AdminUsersPage
                 FailureText = T("admin.native.users.profileSaveFailed"),
                 CanSave = () => id == null || form.Body().Count > 0,
                 OnChanged = callback => { changed = callback; form.Changed += callback; },
-                Build = _ => !form.Validate() ? null : new AdminUsersWrite(id == null ? AdminUsersOperation.CreateProfile : AdminUsersOperation.UpdateProfile, form.Body(), id, Readbacks: [readback]),
+                Build = _ => !form.Validate() ? null : new AdminUsersWrite(operation, form.Body(), id, Readbacks: [readback]),
                 Reload = async () =>
                 {
                     var fresh = await FreshReviewAsync(generation);
@@ -103,7 +104,7 @@ public sealed partial class AdminUsersPage
     {
         var generation = _generation;
         RequireGeneration(generation);
-        if (_dialog != null || _workspace.NeedsReview) { _notice.Text = T("admin.native.users.refreshedNotice"); await LoadAsync(_location); return; }
+        if (FormBlocked(AdminUsersOperation.UpdateProfile)) return;
         var review = await FreshReviewAsync(generation);
         var id = row.Text("id");
         var path = AdminUsersApi.UserPath(review.User.Text("id")) + "/profiles/" + AdminUsersApi.Segment(id);

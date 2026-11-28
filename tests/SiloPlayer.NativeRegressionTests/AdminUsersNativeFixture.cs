@@ -58,6 +58,8 @@ internal static class AdminUsersNativeFixture
         internal HttpStatusCode ReadFaultStatus = HttpStatusCode.Forbidden;
         internal string? SecondCode;
         internal bool LoseCodeWrite;
+        internal bool RejectCodeWrite;
+        internal bool LoseResetResponse;
         internal string? AppliedCode;
         internal int CodeWrites;
         internal const string FixtureCode = "FIXTURE-CODE";
@@ -180,10 +182,13 @@ internal static class AdminUsersNativeFixture
                 AvatarReads++;
                 return new(HttpStatusCode.OK) { Content = new StringContent("<svg xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"128\" height=\"128\"/></svg>", Encoding.UTF8, "image/svg+xml") };
             }
+            if (request.Method == HttpMethod.Post && path == "/api/v2/admin/users/2/impersonate")
+                throw new HttpRequestException("Synthetic View-as response lost.");
             if (request.Method == HttpMethod.Post && path == "/api/v2/admin/users/2/password-reset")
             {
                 var resetBody = await request.Content!.ReadAsStringAsync(token);
                 ResetBodies.Enqueue(resetBody);
+                if (LoseResetResponse) throw new HttpRequestException("Synthetic reset-link response lost.");
                 var link = JsonNode.Parse(resetBody)!["delivery"]!.GetValue<string>() == "link";
                 return new(HttpStatusCode.OK) { Content = new StringContent(link ? """{"delivery":"link","reset_url":"https://silo.example.test/reset-password?token=fixture-token-0123456789abcdef","expires_at":"2026-11-27T10:00:00Z"}"""
                     : """{"delivery":"email","delivery_status":"sent","expires_at":"2026-11-27T10:00:00Z"}""", Encoding.UTF8, "application/json") };
@@ -195,6 +200,10 @@ internal static class AdminUsersNativeFixture
             }
             if (request.Method == HttpMethod.Post && path == "/api/v2/admin/invite-codes" && !LoseCodeWrite)
             {
+                if (RejectCodeWrite) return new(HttpStatusCode.BadRequest)
+                {
+                    Content = new StringContent("""{"code":"invalid_code","detail":"The server rejected this invite code."}""", Encoding.UTF8, "application/json")
+                };
                 CodeBodies.Enqueue(JsonNode.Parse(await request.Content!.ReadAsStringAsync(token))!.AsObject());
                 return new(HttpStatusCode.Created) { Content = new StringContent("""{"id":"c9","code":"FIXTURE1"}""", Encoding.UTF8, "application/json") };
             }
@@ -745,6 +754,7 @@ internal static class AdminUsersNativeFixture
             users = (AdminUsersPage)inner.Content;
             Check(!ReferenceEquals(workspace, Field(users, "_workspace")), "reopened Users owns a fresh authority workspace");
             await AccountReviewRefusalChecksAsync(users, shell, server);
+            await ScopedReceiptFormChecksAsync(window, users, shell, server);
             var retained = FindButton(users, "View as user");
             auth.SetCurrentUser(new UserInfo { Id = "1", Username = "Owner", Role = "user" });
             await SettledAsync(() => Field(users, "_review") == null);
@@ -1198,6 +1208,65 @@ internal static class AdminUsersNativeFixture
         await InvokeAsync(FindButton(page, "Reload Users"));
         await SettledAsync(() => Ready(page));
         Check(FindButton(page, "View as user") != null, "Reload reads the corrected account after rejecting malformed data");
+    }
+
+    private static async Task ScopedReceiptFormChecksAsync(Window window, AdminUsersPage page, AdminShellPage shell, Server server)
+    {
+        var workspace = (AdminUsersWorkspace)Field(page, "_workspace")!;
+        await InvokeAsync(FindButton(page, "View as user"));
+        await SettledAsync(() => Field(page, "_dialog") is ContentDialog);
+        var viewAsDialog = (ContentDialog)Field(page, "_dialog")!;
+        await InvokeAsync(DialogButton(window, "PrimaryButton"));
+        await SettledAsync(() => workspace.ReceiptReview("2", AdminUsersOperation.ViewAs) != null &&
+            Texts(viewAsDialog).Any(text => text.Contains("verify it separately", StringComparison.Ordinal)));
+        await CloseDialogAsync(page, "Lost View-as receipt");
+        Check(FindButton(page, "View as user") is { IsEnabled: false } && FindButton(page, "I verified the outcome separately…") != null,
+            "a lost View-as receipt blocks only the affected action and offers separate verification");
+
+        await InvokeAsync(FindButton(page, "Users"));
+        await SettledAsync(() => Ready(page) && shell.CurrentRequest.Segment(0) == null);
+        await InvokeAsync(FindButton(page, "Invite Codes"));
+        await SettledAsync(() => Ready(page) && shell.CurrentRequest.Get("tab") == "invite-codes");
+        await InvokeAsync(FindButton(page, "Create invite code"));
+        await SettledAsync(() => Field(page, "_dialog") is ContentDialog);
+        var codeDialog = (ContentDialog)Field(page, "_dialog")!;
+        Descendants((DependencyObject)codeDialog.Content).OfType<TextBox>().Single(box => AutomationProperties.GetAutomationId(box) == "InviteCode").Text = "FIXTURE3";
+        server.RejectCodeWrite = true;
+        try
+        {
+            await InvokeAsync(DialogButton(window, "PrimaryButton"));
+            await SettledAsync(() => Texts(codeDialog).Contains("The server rejected this invite code.") && codeDialog.IsPrimaryButtonEnabled);
+            Check(workspace.ReceiptReview("2", AdminUsersOperation.ViewAs) != null && !workspace.NeedsReloadReview,
+                "the unrelated invite-code form shows the refusal and stays editable without clearing the lost receipt");
+        }
+        finally { server.RejectCodeWrite = false; }
+        await CloseDialogAsync(page, "Invite-code refusal with a pending View-as receipt");
+
+        await InvokeAsync(FindButton(page, "Users"));
+        await SettledAsync(() => Ready(page) && shell.CurrentRequest.Get("tab") == "users");
+        await InvokeAsync(FindButton(page, server.Target.Text("username")));
+        await SettledAsync(() => Ready(page) && shell.CurrentRequest.Segment(0) == "2");
+        await InvokeAsync(FindButton(page, "Password reset link"));
+        await SettledAsync(() => Field(page, "_dialog") is ContentDialog);
+        var resetDialog = (ContentDialog)Field(page, "_dialog")!;
+        RadioButton Option(string method) => Descendants((DependencyObject)resetDialog.Content).OfType<RadioButton>()
+            .Single(radio => AutomationProperties.GetAutomationId(radio) == "PasswordResetOption_" + method);
+        server.LoseResetResponse = true;
+        try
+        {
+            await InvokeAsync(DialogButton(window, "PrimaryButton"));
+            await SettledAsync(() => workspace.ReceiptReview("2", AdminUsersOperation.ResetLink) != null && Option("password").IsEnabled);
+            Check(!Option("email").IsEnabled && !Option("link").IsEnabled && !resetDialog.IsPrimaryButtonEnabled,
+                "a lost reset receipt blocks link and email for the same account without blocking Set password");
+            Option("password").IsChecked = true;
+            Descendants((DependencyObject)resetDialog.Content).OfType<PasswordBox>().Single().Password = "Synthetic-Fixture-Password-1!";
+            Check(resetDialog.IsPrimaryButtonEnabled, "a valid temporary password is still submittable with a reset receipt pending");
+        }
+        finally { server.LoseResetResponse = false; }
+        await CloseDialogAsync(page, "Lost reset-link receipt");
+        Check(FindButton(page, "Password reset link") is { IsEnabled: false }, "the account menu keeps reset links blocked after the dialog closes");
+        await InvokeAsync(FindButton(page, "Set password"));
+        await CloseDialogAsync(page, "Set password with a pending reset receipt");
     }
 
     private static async Task ContinuationRetryChecksAsync(AdminUsersPage page, Server server)

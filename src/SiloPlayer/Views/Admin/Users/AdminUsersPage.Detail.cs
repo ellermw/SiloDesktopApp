@@ -182,18 +182,12 @@ public sealed partial class AdminUsersPage
         {
             var reset = new List<Button>();
             if (user.Flag("password_login") && Feature("password_reset_link"))
-                reset.Add(Wire(MenuButton(T("admin.native.users.header.passwordLink")), () => ResetFromHeaderAsync("link"),
+                reset.Add(Wire(MenuButton(T("admin.native.users.header.passwordLink")), () => ResetPasswordAsync("link"),
                     !_workspace.NeedsReviewFor(id, AdminUsersOperation.ResetLink)));
             if (user.Flag("password_login") && Feature("password_reset_email"))
-                reset.Add(Wire(MenuButton(T("admin.native.users.header.passwordEmail")), () => ResetFromHeaderAsync("email"),
+                reset.Add(Wire(MenuButton(T("admin.native.users.header.passwordEmail")), () => ResetPasswordAsync("email"),
                     !_workspace.NeedsReviewFor(id, AdminUsersOperation.ResetEmail)));
-            async Task ResetFromHeaderAsync(string preferred)
-            {
-                var generation = _generation;
-                await ResetPasswordAsync(preferred);
-                if (CanPublish(generation) && _workspace.NeedsReviewFor(id, AdminUsersOperation.ResetLink)) RenderAt();
-            }
-            if (PasswordManage) reset.Add(Wire(MenuButton(T("web.admin.users.detail.header.setPassword")), () => ResetFromHeaderAsync("password")));
+            if (PasswordManage) reset.Add(Wire(MenuButton(T("web.admin.users.detail.header.setPassword")), SetPasswordAsync));
             if (!user.Flag("password_login"))
             {
                 if (PasswordManage) actions.Children.Add(Wire(ActionButton(T("web.admin.users.detail.header.setPassword")), () => SetPasswordAsync(), user.Flag("enabled")));

@@ -13,6 +13,19 @@ namespace SiloPlayer.Views.Admin;
 
 public sealed partial class AdminUsersPage
 {
+    private const string VerifyReceiptNotice = "The outcome is unknown. Verify it separately before choosing this action again.";
+
+    private bool FormBlocked(AdminUsersOperation operation)
+    {
+        if (_dialog != null) return true;
+        var account = _location.Segment(0);
+        if (!_workspace.NeedsReviewFor(account, operation)) return false;
+        RenderAt();
+        _notice.Text = _workspace.ReceiptReview(account, operation) != null
+            ? VerifyReceiptNotice : "Review the pending change before choosing this action again.";
+        return true;
+    }
+
     /// <summary>What one Users form or confirmation dialog needs from the page: its content, how to build the write, and what to say when the server answers otherwise.</summary>
     private sealed class FormDialogSpec
     {
@@ -107,9 +120,12 @@ public sealed partial class AdminUsersPage
         SyncSave();
         dialog.Closing += (_, args) => { if (busy) args.Cancel = true; };
         AdminUsersDocument? result = null;
+        var account = spec.Review.User.Text("id");
+        AdminUsersOperation? submittedOperation = null;
         reloadButton.Click += async (_, _) =>
         {
-            if (busy || !blocked || _workspace.OutcomeUnknown || spec.Reload == null) return;
+            if (busy || !blocked || spec.Reload == null || submittedOperation is not { } operation ||
+                _workspace.OutcomeUnknownFor(account, operation)) return;
             busy = true; reloadButton.IsEnabled = false;
             try
             {
@@ -134,6 +150,10 @@ public sealed partial class AdminUsersPage
             try { write = spec.Build(spec.Review); }
             catch (ArgumentException exception) { Show(error, exception.Message); return; }
             if (write == null) return;
+            var operation = write.Operation;
+            submittedOperation = operation;
+            bool OutcomeUnknown() => _workspace.OutcomeUnknownFor(account, operation);
+            bool NeedsReview() => _workspace.NeedsReviewFor(account, operation);
             var deferral = args.GetDeferral();
             busy = true; SyncSave();
             dialog.PrimaryButtonText = spec.SavingLabel?.Invoke() ?? spec.Saving;
@@ -165,7 +185,7 @@ public sealed partial class AdminUsersPage
             {
                 if (_workspace.IsCurrent(generation))
                 {
-                    if (_workspace.OutcomeUnknown || _workspace.NeedsReview) HandleReviewOrFailure();
+                    if (NeedsReview()) HandleReviewOrFailure();
                     else if (exception is not ApiException refused || spec.PlaceFieldError == null || dialogCompleted || !await spec.PlaceFieldError(refused))
                         Show(error, RefusalText(exception, spec.FailureText));
                 }
@@ -181,12 +201,12 @@ public sealed partial class AdminUsersPage
             // An outcome nobody can confirm blocks Save for good; an account another admin changed first keeps the edits and waits for "Reload and review".
             void HandleReviewOrFailure(string? plain = null)
             {
-                if (_workspace.OutcomeUnknown)
+                if (OutcomeUnknown())
                 {
                     blocked = true; needsReload = true;
                     Show(error, spec.UnconfirmedText ?? UnconfirmedWriteText(spec.Created));
                 }
-                else if (_workspace.NeedsReview) { blocked = true; needsReload = true; conflictBox.Visibility = Visibility.Visible; }
+                else if (NeedsReview()) { blocked = true; needsReload = true; conflictBox.Visibility = Visibility.Visible; }
                 else Show(error, plain ?? spec.FailureText);
             }
         };
@@ -197,8 +217,7 @@ public sealed partial class AdminUsersPage
             await dialog.ShowAsync();
             if (!_workspace.IsCurrent(generation)) return null;
             handedOff = true;
-            // A window closed after a conflict or an unknown outcome reads the page again, which lifts the block on the next change.
-            if (result == null && needsReload) { RequireGeneration(generation); await LoadAsync(_location); }
+            if (result == null && needsReload && _workspace.NeedsReloadReview) { RequireGeneration(generation); await LoadAsync(_location); }
             return result;
         }
         finally

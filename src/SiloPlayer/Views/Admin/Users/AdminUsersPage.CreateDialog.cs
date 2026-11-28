@@ -56,7 +56,7 @@ public sealed partial class AdminUsersPage
     {
         var generation = _generation;
         RequireGeneration(generation);
-        if (_dialog != null || _workspace.NeedsReview) { _notice.Text = "Close the active editor and reload/review before another change."; return; }
+        if (FormBlocked(AdminUsersOperation.CreateUser)) return;
         var review = await FreshReviewAsync(generation);
         var groupsSupported = Feature("access_groups");
         if (groupsSupported)
@@ -129,13 +129,13 @@ public sealed partial class AdminUsersPage
             catch (OperationCanceledException)
             {
                 if (!_workspace.IsCurrent(generation)) { busy = false; dialog.Hide(); }
-                else { blocked = _workspace.NeedsReview; Show(error, blocked ? UnconfirmedWriteText(true) : "The request didn't finish. Check your connection and try again."); }
+                else { blocked = _workspace.NeedsReloadReview; Show(error, blocked ? UnconfirmedWriteText(true) : "The request didn't finish. Check your connection and try again."); }
             }
             catch (AdminUsersReviewRequiredException) { blocked = true; Show(error, UnconfirmedWriteText(true)); }
             catch (ApiException exception) when (NewPassword.FieldProblem(exception, "body.password") is { } fieldProblem)
             {
                 // A policy that changed since the form opened: the server's rule goes at the field, unless the admin has already changed the password it refused.
-                blocked = _workspace.NeedsReview;
+                blocked = _workspace.NeedsReloadReview;
                 if (!dialogCompleted && _workspace.IsCurrent(generation))
                 {
                     if (submittedPassword == form.PasswordValue) form.ShowPasswordError(fieldProblem);
@@ -147,7 +147,7 @@ public sealed partial class AdminUsersPage
             {
                 if (_workspace.IsCurrent(generation))
                 {
-                    blocked = _workspace.NeedsReview || _workspace.OutcomeUnknown;
+                    blocked = _workspace.NeedsReloadReview;
                     Show(error, blocked ? UnconfirmedWriteText(true) : RefusalText(exception, T("web.admin.users.list.create.saveFailed")));
                 }
             }
