@@ -40,7 +40,7 @@ public sealed partial class AdminDashboardPage : Page, IAdminGutterScrollPage
     private readonly IDashboardLayoutCache _cache;
     private readonly TimeProvider _time;
     private readonly Grid _root = new();
-    private readonly ScrollViewer _scroll = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollMode = ScrollMode.Disabled };
+    private readonly ScrollViewer _scroll = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollMode = ScrollMode.Disabled, HorizontalContentAlignment = HorizontalAlignment.Stretch };
     private readonly StackPanel _content = new();
     private readonly ContentControl _header = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, IsTabStop = false };
     private StackPanel _headerGroup = null!;
@@ -120,7 +120,8 @@ public sealed partial class AdminDashboardPage : Page, IAdminGutterScrollPage
         _content.Children.Add(_saveBlocked);
         _root.Children.Add(_live);
         _content.Children.Add(_grid);
-        _scroll.Content = _content;
+        // Keep the shell's max-width and margins on _content, but catch wheel input in the gutters too.
+        _scroll.Content = new Grid { Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), Children = { _content } };
         SiloPlayer.Helpers.SmoothWheelScrolling.Attach(_scroll);
         _root.Children.Add(_scroll);
         _root.Children.Add(_sheet);

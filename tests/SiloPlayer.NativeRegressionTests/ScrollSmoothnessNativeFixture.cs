@@ -62,6 +62,23 @@ internal static class ScrollSmoothnessNativeFixture
         if (!condition) Failures.Add(label);
     }
 
+    // Check the wheel's visual route by hit-testing the off-screen XAML tree, without moving the real cursor.
+    internal static void CheckWheelRoute(ScrollViewer scroller, Windows.Foundation.Point viewportPoint, string area)
+    {
+        if (scroller.XamlRoot?.Content is UIElement root && scroller.Content is UIElement wheelSurface)
+        {
+            var hostPoint = scroller.TransformToVisual(null).TransformPoint(viewportPoint);
+            var hit = VisualTreeHelper.FindElementsInHostCoordinates(hostPoint, root).FirstOrDefault();
+            for (DependencyObject? element = hit; element != null && element != scroller; element = VisualTreeHelper.GetParent(element))
+            {
+                if (element != wheelSurface) continue;
+                Check(true, $"{area} wheel route reaches the follower before the ScrollViewer");
+                return;
+            }
+        }
+        Check(false, $"{area} wheel route reaches the follower before the ScrollViewer");
+    }
+
     // ---------------------------------------------------------------- plain baseline
 
     private static async Task PlainAsync(Window window)
@@ -122,6 +139,7 @@ internal static class ScrollSmoothnessNativeFixture
             await Until(() => wire.ArtworkReads >= 60, 15000);
             await Task.Delay(2500);
             Program.Log($"INFO: scroll home artwork reads before measuring={wire.ArtworkReads} extent={scroller.ExtentHeight:0} viewport={scroller.ViewportHeight:0}");
+            CheckWheelRoute(scroller, new Windows.Foundation.Point(scroller.ViewportWidth / 2, 4), "Home top padding");
             await MeasurePageAsync(scroller, "home", root);
             Program.Log($"INFO: scroll home artwork reads after measuring={wire.ArtworkReads}");
             if (Environment.GetEnvironmentVariable("SILO_SCROLL_VARIANTS") != "0")

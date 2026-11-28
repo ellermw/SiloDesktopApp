@@ -63,6 +63,7 @@ internal static partial class AdminDashboardNativeFixture
                 await Task.Delay(2000);
                 Program.Log($"INFO: scroll dashboard all widgets={page.PlacedWidgets().Count} scrollable={scroller.ScrollableHeight:0}");
             }
+            ScrollSmoothnessNativeFixture.CheckWheelRoute(scroller, new Windows.Foundation.Point(20, scroller.ViewportHeight / 2), "dashboard gutter");
             await ScrollSmoothnessNativeFixture.MeasurePageAsync(scroller, "dashboard", frame);
             // Live: the page's clock runs (so its own polls fire), a library scan reports progress each
             // second, and the recent-errors read changes every five seconds, as on a scanning server.
