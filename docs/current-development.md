@@ -1,3 +1,9 @@
+# November 26 — Settings show the stored value after a failed save (official #5204)
+
+Compared Beta `c26719144` with Silo WebUI `c59798116`. Text size, text weight, high contrast, date format and time format: a save the server refused (a 4xx other than 408) shows the last stored value again at once. A save whose outcome is unknown (5xx, timeout, dropped connection) leaves the value shown until every save has settled, then reads what the server holds and shows that, even when it equals the old value. It never repaints another server's or profile's settings, and a failed read changes nothing. No new text, no setting key, no screen change.
+
+Focused unit run `save-unit-1` passed 29 tests (the port of the official `useShowThenSave` cases and the older-server defaults). Native `shared-appearance` passed with the new refused, unknown-outcome, failed-read and profile-change checks. Verification used synthetic server responses.
+
 # November 26 — Admin tables fit their space (official #5191, #5228, #5122)
 
 Compared Beta `c26719144` with Silo WebUI `c59798116`. Libraries: Ambiguous Roots, Troubleshooting and Stale External IDs show their table from 1280 px and cards below it (they used 1024); the other sections keep 1024, and touch sizing stays below 1024. Matcher queue: a long path with no break wraps in the width it has and the status badges stay at the top of the entry. Scheduled task run history: the table scrolls sideways inside its own panel at narrow widths, and the Error text wraps at every width.
