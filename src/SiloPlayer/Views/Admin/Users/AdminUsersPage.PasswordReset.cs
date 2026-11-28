@@ -19,6 +19,13 @@ public sealed partial class AdminUsersPage
 {
     private Task SetPasswordAsync() => ResetPasswordAsync("password");
 
+    private static AdminUsersOperation PasswordResetOperation(string method) => method switch
+    {
+        "email" => AdminUsersOperation.ResetEmail,
+        "link" => AdminUsersOperation.ResetLink,
+        _ => AdminUsersOperation.UpdateAccount,
+    };
+
     private static string Words(string key, string fallback, params (string Name, object? Value)[] args) =>
         AppStrings.Get(key, args.Length == 0 ? null : args.ToDictionary(pair => pair.Name, pair => pair.Value), fallback);
 
@@ -28,15 +35,10 @@ public sealed partial class AdminUsersPage
     /// </summary>
     private async Task ResetPasswordAsync(string preferred)
     {
-        static AdminUsersOperation OperationFor(string choice) => choice switch
-        {
-            "email" => AdminUsersOperation.ResetEmail,
-            "link" => AdminUsersOperation.ResetLink,
-            _ => AdminUsersOperation.UpdateAccount,
-        };
         var generation = _generation;
         RequireGeneration(generation);
-        if (FormBlocked(OperationFor(preferred))) return;
+        if (_dialog != null) { _notice.Text = "Close the active editor before resetting a password."; return; }
+        if (_workspace.NeedsReloadReview) { _notice.Text = "Review the pending change before resetting a password."; return; }
         var opened = await FreshReviewAsync(generation);
         var user = opened.User;
         var account = user.Text("id");
@@ -47,17 +49,29 @@ public sealed partial class AdminUsersPage
         var enabled = user.Flag("enabled");
         var canEmail = !own && loginByPassword && enabled && Feature("password_reset_email") && email.Length > 0;
         var canLink = !own && loginByPassword && enabled && Feature("password_reset_link");
-        var method = preferred == "email" && canEmail ? "email" : preferred == "link" && canLink ? "link" : preferred == "password" || !canEmail && !canLink ? "password" : canEmail ? "email" : "link";
-        if (method != preferred && FormBlocked(OperationFor(method))) return;
         var policy = await ReadPasswordPolicyAsync(generation);
         RequireGeneration(generation);
         if (!_workspace.IsCurrent(generation) || XamlRoot == null) return;
 
+        bool NeedsReview(AdminUsersOperation operation) => _workspace.NeedsReviewFor(account, operation);
+        bool CanUse(string choice) => !NeedsReview(PasswordResetOperation(choice)) && (choice switch
+        {
+            "email" => canEmail,
+            "link" => canLink,
+            _ => true,
+        });
+        var method = CanUse(preferred) ? preferred : CanUse("email") ? "email" : CanUse("link") ? "link" : "password";
         var mustChange = true;
         ContentDialog dialog = null!;
         var done = false;
         var busy = false;
         var wrote = false;
+        const string reloadBeforeRetry = "Close this window and reload the account before trying again.";
+        const string verifyReset = "Verify the previous password reset separately before requesting another reset link for this account.";
+        bool HasResetReceipt() => _workspace.ReceiptReview(account, AdminUsersOperation.ResetLink) != null;
+        string ReviewMessage(AdminUsersOperation operation) => _workspace.ReceiptReview(account, operation) != null
+            ? "We couldn't confirm the password reset. " + verifyReset
+            : _workspace.OutcomeUnknownFor(account, operation) ? UnconfirmedWriteText(false) : reloadBeforeRetry;
 
         var error = AlertText();
         var status = Text("", 14); status.Visibility = Visibility.Collapsed; status.TextWrapping = TextWrapping.Wrap;
@@ -75,7 +89,6 @@ public sealed partial class AdminUsersPage
         var group = "reset-" + Guid.NewGuid().ToString("N");
         var radios = new Dictionary<string, RadioButton>(StringComparer.Ordinal);
         var cards = new Dictionary<string, Border>(StringComparer.Ordinal);
-        bool CanChoose(string key) => key switch { "email" => canEmail, "link" => canLink, _ => true };
         Border Card(string key, string title, FrameworkElement body)
         {
             var radio = new RadioButton { GroupName = group, MinWidth = 0, Padding = new(0), VerticalAlignment = VerticalAlignment.Top, Margin = new(0, 0, 0, 0) };
@@ -98,11 +111,13 @@ public sealed partial class AdminUsersPage
         }
         FrameworkElement Hint(string text) { var block = Text(text, 12, true); return block; }
 
-        string EmailHint() => canEmail ? Words("web.admin.users.passwordResetDialog.emailHint", $"Sent to {email}. Works once and expires in 24 hours.", ("email", email))
+        string EmailHint() => HasResetReceipt() ? verifyReset
+            : canEmail ? Words("web.admin.users.passwordResetDialog.emailHint", $"Sent to {email}. Works once and expires in 24 hours.", ("email", email))
             : !enabled ? Words("web.admin.users.passwordResetDialog.emailHintDisabled", "Enable the account to send it a reset link.")
             : email.Length == 0 ? Words("web.admin.users.passwordResetDialog.emailHintNoAddress", "This account has no email address, so share a link instead.")
             : Words("web.admin.users.passwordResetDialog.emailHintNoMail", "Set up email in Settings to send reset links.");
-        string LinkHint() => canLink ? Words("web.admin.users.passwordResetDialog.linkHint", "Copy it and send it yourself.")
+        string LinkHint() => HasResetReceipt() ? verifyReset
+            : canLink ? Words("web.admin.users.passwordResetDialog.linkHint", "Copy it and send it yourself.")
             : !enabled ? Words("web.admin.users.passwordResetDialog.linkHintDisabled", "Enable the account to create a reset link.")
             : Words("web.admin.users.passwordResetDialog.linkHintNoUrl", "Set the Silo public URL to create reset links.");
 
@@ -137,26 +152,25 @@ public sealed partial class AdminUsersPage
         };
         void Sync()
         {
+            if (!ReferenceEquals(_dialog, dialog)) return;
             foreach (var (key, radio) in radios)
             {
                 var selected = key == method;
-                if (selected && radio.IsChecked != true) radio.IsChecked = true;
-                var receiptPending = _workspace.ReceiptReview(account, OperationFor(key)) != null;
-                var available = CanChoose(key) && !receiptPending;
-                radio.IsEnabled = available && !busy;
+                var available = CanUse(key);
+                radio.IsEnabled = !busy && available;
+                if (radio.IsChecked != true && selected) radio.IsChecked = true;
                 var card = cards[key];
-                ToolTipService.SetToolTip(card, receiptPending ? VerifyReceiptNotice : null);
-                card.Opacity = available ? 1 : 0.6;
+                ToolTipService.SetToolTip(card, _workspace.ReceiptReview(account, PasswordResetOperation(key)) != null ? verifyReset : null);
                 card.BorderBrush = selected ? Tint("AccentBrush", 0.5) : Tint("BorderBrush", 0.7);
                 card.Background = selected ? Tint("AccentBrush", 0.06) : null;
+                card.Opacity = available ? 1 : 0.6;
             }
-            var passwordMode = method == "password" && !busy;
+            var passwordMode = method == "password" && !busy && CanUse(method);
             password.IsEnabled = passwordMode; mustChangeBox.IsEnabled = passwordMode;
             passwordBody.Opacity = method == "password" ? 1 : 0.5;
             dialog.PrimaryButtonText = PrimaryLabel();
             dialog.CloseButtonText = done ? "" : AppStrings.Get("common.cancel", fallback: "Cancel");
-            dialog.IsPrimaryButtonEnabled = done || !busy && CanChoose(method) && !_workspace.NeedsReviewFor(account, OperationFor(method)) &&
-                (method != "password" || NewPassword.Problem(password.Password, policy) is null);
+            dialog.IsPrimaryButtonEnabled = done || !busy && CanUse(method) && (method != "password" || NewPassword.Problem(password.Password, policy) is null);
             options.Visibility = done ? Visibility.Collapsed : Visibility.Visible;
             if (done) description.Visibility = Visibility.Collapsed;
         }
@@ -164,19 +178,14 @@ public sealed partial class AdminUsersPage
         radios[method].IsChecked = true;
         Sync();
 
-        dialog.Closing += (_, args) => { if (busy) args.Cancel = true; };
+        dialog.Closing += (_, args) => { if (busy && ReferenceEquals(_dialog, dialog)) args.Cancel = true; };
         dialog.PrimaryButtonClick += async (_, args) =>
         {
             if (done) return;
             args.Cancel = true;
-            if (busy) return;
-            var operation = OperationFor(method);
-            bool NeedsReview() => _workspace.NeedsReviewFor(account, operation);
-            string ReviewProblem() => _workspace.ReceiptReview(account, operation) != null
-                ? VerifyReceiptNotice
-                : _workspace.OutcomeUnknownFor(account, operation) ? UnconfirmedWriteText(false) : T("web.admin.users.page.accountChanged");
-            if (!CanChoose(method)) return;
-            if (NeedsReview()) { Show(error, ReviewProblem()); Sync(); return; }
+            if (busy || !ReferenceEquals(_dialog, dialog) || !CanUse(method)) { Sync(); return; }
+            var operation = PasswordResetOperation(method);
+            var settingPassword = operation == AdminUsersOperation.UpdateAccount;
             Show(error, null); Show(warning, null);
             var deferral = args.GetDeferral();
             busy = true; Sync();
@@ -186,9 +195,10 @@ public sealed partial class AdminUsersPage
                 if (!_workspace.IsCurrent(generation)) return;
                 // Read the account fresh so the write carries its current validator.
                 var fresh = await FreshReviewAsync(generation);
+                if (!ReferenceEquals(_dialog, dialog)) return;
                 JsonObject body;
                 AdminUsersWrite write;
-                if (operation == AdminUsersOperation.UpdateAccount)
+                if (settingPassword)
                 {
                     body = new JsonObject { ["password"] = submitted };
                     if (mustChange) body["require_password_change"] = true;
@@ -198,9 +208,9 @@ public sealed partial class AdminUsersPage
                 else write = new(operation);
                 var result = await _workspace.WriteAsync(generation, _api, fresh, write);
                 wrote = true;
-                if (!_workspace.IsCurrent(generation)) { await result.DiscardViewAsAsync(); return; }
+                if (!ReferenceEquals(_dialog, dialog) || !_workspace.IsCurrent(generation)) { await result.DiscardViewAsAsync(); return; }
                 var expires = result.Body is { } reply && reply.Text("expires_at").Length > 0 ? FullDateTime(reply.Text("expires_at")) : "";
-                if (operation == AdminUsersOperation.UpdateAccount)
+                if (settingPassword)
                 {
                     password.Password = "";
                     done = true;
@@ -229,18 +239,24 @@ public sealed partial class AdminUsersPage
             catch (OperationCanceledException)
             {
                 if (!_workspace.IsCurrent(generation)) { busy = false; dialog.Hide(); }
-                else Show(error, NeedsReview() ? ReviewProblem() : "The request didn't finish. Check your connection and try again.");
+                else Show(error, NeedsReview(operation) ? ReviewMessage(operation) : "The request didn't finish. Check your connection and try again.");
             }
-            catch (AdminUsersReviewRequiredException) { Show(error, ReviewProblem()); }
-            catch (ApiException exception) when (exception.StatusCode == 412) { Show(error, T("web.admin.users.page.accountChanged")); }
-            catch (ApiException exception) when (operation == AdminUsersOperation.UpdateAccount && NewPassword.FieldProblem(exception, "body.password") is { } problem) { Show(error, problem); }
-            catch (ArgumentException exception) { Show(error, exception.Message); }
+            catch (AdminUsersReviewRequiredException) { Show(error, ReviewMessage(operation)); }
+            catch (ApiException exception) when (exception.StatusCode == 412 && AdminUsersApi.RefusedReadPath(exception) == null)
+            {
+                Show(error, NeedsReview(operation) ? "The account changed, so the request was refused. " + reloadBeforeRetry : T("web.admin.users.page.accountChanged"));
+            }
+            catch (ApiException exception) when (settingPassword && AdminUsersApi.RefusedReadPath(exception) == null && NewPassword.FieldProblem(exception, "body.password") is { } problem)
+            {
+                Show(error, NeedsReview(operation) ? ReviewMessage(operation) : problem);
+            }
+            catch (ArgumentException exception) when (AdminUsersApi.RefusedReadPath(exception) == null) { Show(error, exception.Message); }
             catch (Exception exception)
             {
-                if (_workspace.IsCurrent(generation))
+                // FreshReviewAsync may already have retired the dialog. Handle refusals from the write's own preflight too.
+                if (ReferenceEquals(_dialog, dialog) && _workspace.IsCurrent(generation) && !HandlePreflightRefusal(generation, exception))
                 {
-                    var settingPassword = operation == AdminUsersOperation.UpdateAccount;
-                    Show(error, NeedsReview() ? ReviewProblem() : RefusalText(exception, Words(settingPassword ? "web.admin.users.passwordResetDialog.setFailed" : "web.admin.users.passwordResetDialog.issueFailed",
+                    Show(error, NeedsReview(operation) ? ReviewMessage(operation) : RefusalText(exception, Words(settingPassword ? "web.admin.users.passwordResetDialog.setFailed" : "web.admin.users.passwordResetDialog.issueFailed",
                         settingPassword ? "Could not set the password." : "Could not create a reset link.")));
                 }
             }
@@ -249,11 +265,17 @@ public sealed partial class AdminUsersPage
         try
         {
             await dialog.ShowAsync();
-            if (!_workspace.IsCurrent(generation)) return;
+            if (!ReferenceEquals(_dialog, dialog) || !_workspace.IsCurrent(generation)) return;
             if (wrote) { RequireGeneration(generation); await LoadAsync(_location); }
-            else if (CanPublish(generation) && _workspace.NeedsReviewFor(account, AdminUsersOperation.ResetLink)) RenderAt();
         }
-        finally { if (ReferenceEquals(_dialog, dialog)) { _dialog = null; _dialogDirty = false; } }
+        finally
+        {
+            if (ReferenceEquals(_dialog, dialog))
+            {
+                _dialog = null; _dialogDirty = false;
+                if (CanPublish(generation) && (_workspace.NeedsReloadReview || HasResetReceipt())) RenderAt();
+            }
+        }
     }
 
     /// <summary>The capital-letter and special-character rules of the policy, as the official hint sentences.</summary>

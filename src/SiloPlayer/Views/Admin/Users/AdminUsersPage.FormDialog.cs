@@ -77,7 +77,7 @@ public sealed partial class AdminUsersPage
     private async Task<AdminUsersDocument?> FormDialogAsync(FormDialogSpec spec, long generation)
     {
         RequireGeneration(generation);
-        if (!_workspace.IsCurrent(generation) || XamlRoot == null) return null;
+        if (_dialog != null || !_workspace.IsCurrent(generation) || XamlRoot == null) return null;
         var error = AlertText();
         var conflict = new StackPanel { Spacing = 8 };
         var conflictText = Text(T("web.admin.users.detail.access.card.conflict"), 13);
@@ -109,47 +109,54 @@ public sealed partial class AdminUsersPage
         var blocked = false;
         var needsReload = false;
         var resultShown = false;
+        bool IsActive() => !dialogCompleted && ReferenceEquals(_dialog, dialog) && _workspace.IsCurrent(generation);
         void SyncSave()
         {
+            if (!IsActive() || resultShown) return;
             dialog.IsPrimaryButtonEnabled = !busy && !blocked && (spec.CanSave?.Invoke() ?? true);
-            if (!busy && !resultShown && spec.PrimaryLabel != null) dialog.PrimaryButtonText = spec.PrimaryLabel();
+            if (!busy) dialog.PrimaryButtonText = spec.PrimaryLabel?.Invoke() ?? spec.Primary;
             var note = spec.Footnote?.Invoke() ?? "";
             footnote.Text = note; footnote.Visibility = note.Length == 0 || blocked ? Visibility.Collapsed : Visibility.Visible;
         }
         spec.OnChanged?.Invoke(SyncSave);
         SyncSave();
-        dialog.Closing += (_, args) => { if (busy) args.Cancel = true; };
+        dialog.Closing += (_, args) => { if (busy && ReferenceEquals(_dialog, dialog)) args.Cancel = true; };
         AdminUsersDocument? result = null;
-        var account = spec.Review.User.Text("id");
         AdminUsersOperation? submittedOperation = null;
         reloadButton.Click += async (_, _) =>
         {
-            if (busy || !blocked || spec.Reload == null || submittedOperation is not { } operation ||
+            var account = spec.Review.User.Text("id");
+            if (!IsActive() || busy || !blocked || spec.Reload == null || submittedOperation is not { } operation ||
                 _workspace.OutcomeUnknownFor(account, operation)) return;
             busy = true; reloadButton.IsEnabled = false;
             try
             {
                 var fresh = await spec.Reload();
-                if (dialogCompleted || !_workspace.IsCurrent(generation)) return;
+                if (!IsActive() || _workspace.OutcomeUnknownFor(account, operation)) return;
                 spec.Rebase?.Invoke(fresh);
                 _workspace.AcceptReviewedReadback(generation);
                 spec.Review = fresh;
-                blocked = false; conflictBox.Visibility = Visibility.Collapsed; Show(error, null);
+                blocked = false; needsReload = false; conflictBox.Visibility = Visibility.Collapsed; Show(error, null);
             }
-            catch (OperationCanceledException) { if (!_workspace.IsCurrent(generation)) dialog.Hide(); else Show(error, T("web.admin.users.detail.access.card.reloadFailed")); }
-            catch (Exception) { if (_workspace.IsCurrent(generation)) Show(error, T("web.admin.users.detail.access.card.reloadFailed")); }
-            finally { busy = false; reloadButton.IsEnabled = true; if (!dialogCompleted) SyncSave(); }
+            catch (OperationCanceledException)
+            {
+                if (!_workspace.IsCurrent(generation)) { busy = false; dialog.Hide(); }
+                else if (IsActive()) Show(error, T("web.admin.users.detail.access.card.reloadFailed"));
+            }
+            catch (Exception) { if (IsActive()) Show(error, T("web.admin.users.detail.access.card.reloadFailed")); }
+            finally { busy = false; if (IsActive()) { reloadButton.IsEnabled = true; SyncSave(); } }
         };
         dialog.PrimaryButtonClick += async (_, args) =>
         {
             if (resultShown) return;
             args.Cancel = true;
-            if (busy || blocked) return;
+            if (!IsActive() || busy || blocked) return;
             Show(error, null);
             AdminUsersWrite? write;
             try { write = spec.Build(spec.Review); }
             catch (ArgumentException exception) { Show(error, exception.Message); return; }
             if (write == null) return;
+            var account = spec.Review.User.Text("id");
             var operation = write.Operation;
             submittedOperation = operation;
             bool OutcomeUnknown() => _workspace.OutcomeUnknownFor(account, operation);
@@ -160,9 +167,10 @@ public sealed partial class AdminUsersPage
             spec.Body.IsHitTestVisible = false;
             try
             {
-                if (!_workspace.IsCurrent(generation)) return;
+                if (!IsActive()) return;
                 result = await _workspace.WriteAsync(generation, _api, spec.Review, write);
-                if (dialogCompleted || !_workspace.IsCurrent(generation)) { await result.DiscardViewAsAsync(); result = null; return; }
+                if (!IsActive()) { await result.DiscardViewAsAsync(); result = null; return; }
+                blocked = true;
                 busy = false;
                 if (spec.ShowResult?.Invoke(result) is { } view)
                 {
@@ -175,26 +183,29 @@ public sealed partial class AdminUsersPage
             catch (OperationCanceledException)
             {
                 if (!_workspace.IsCurrent(generation)) { busy = false; dialog.Hide(); }
-                else HandleReviewOrFailure("The request didn't finish. Check your connection and try again.");
+                else if (IsActive()) HandleReviewOrFailure("The request didn't finish. Check your connection and try again.");
             }
             catch (AdminUsersReviewRequiredException)
             {
-                if (_workspace.IsCurrent(generation)) HandleReviewOrFailure();
+                if (IsActive()) HandleReviewOrFailure();
             }
             catch (Exception exception)
             {
-                if (_workspace.IsCurrent(generation))
+                if (HandlePreflightRefusal(generation, exception)) return;
+                if (IsActive())
                 {
-                    if (NeedsReview()) HandleReviewOrFailure();
-                    else if (exception is not ApiException refused || spec.PlaceFieldError == null || dialogCompleted || !await spec.PlaceFieldError(refused))
-                        Show(error, RefusalText(exception, spec.FailureText));
+                    if (OutcomeUnknown() || NeedsReview()) HandleReviewOrFailure();
+                    else if (exception is not ApiException refused || AdminUsersApi.RefusedReadPath(refused) != null || spec.PlaceFieldError == null || !await spec.PlaceFieldError(refused))
+                    {
+                        if (IsActive()) Show(error, RefusalText(exception, spec.FailureText));
+                    }
                 }
             }
             finally
             {
                 spec.Body.IsHitTestVisible = true;
                 busy = false;
-                if (!dialogCompleted && !resultShown) { dialog.PrimaryButtonText = spec.PrimaryLabel?.Invoke() ?? spec.Primary; SyncSave(); }
+                SyncSave();
                 deferral.Complete();
             }
 
@@ -206,7 +217,11 @@ public sealed partial class AdminUsersPage
                     blocked = true; needsReload = true;
                     Show(error, spec.UnconfirmedText ?? UnconfirmedWriteText(spec.Created));
                 }
-                else if (NeedsReview()) { blocked = true; needsReload = true; conflictBox.Visibility = Visibility.Visible; }
+                else if (NeedsReview())
+                {
+                    blocked = true; needsReload = true; conflictBox.Visibility = Visibility.Visible;
+                    if (spec.Reload == null) Show(error, "Close this window and reload Users before trying again.");
+                }
                 else Show(error, plain ?? spec.FailureText);
             }
         };
@@ -215,7 +230,7 @@ public sealed partial class AdminUsersPage
         {
             spec.Opened?.Invoke();
             await dialog.ShowAsync();
-            if (!_workspace.IsCurrent(generation)) return null;
+            if (!IsActive()) return null;
             handedOff = true;
             if (result == null && needsReload && _workspace.NeedsReloadReview) { RequireGeneration(generation); await LoadAsync(_location); }
             return result;

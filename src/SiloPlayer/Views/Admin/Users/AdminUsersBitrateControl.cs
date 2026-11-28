@@ -67,7 +67,7 @@ internal sealed class AdminUsersBitrateControl
             _custom.Text = _value is > 0 and var current ? AdminUserCreatePolicy.StreamBitrateMbpsText(current) : "";
             CommitCustom();
         };
-        _custom.TextChanged += (_, _) => { if (!_syncing && _custom.Visibility == Visibility.Visible) CommitCustom(); };
+        _custom.TextChanged += (_, _) => { if (!_syncing && _choice.SelectedItem is ComboBoxItem { Tag: Custom }) CommitCustom(); };
         Set(initial);
     }
 
