@@ -93,6 +93,31 @@ public sealed class SettingSaveReconcilerTests
         Assert.Equal(0, run.Rereads);
     }
 
+    [Theory]
+    [InlineData(429, true)]
+    [InlineData(429, false)]
+    [InlineData(422, true)]
+    public void ANewerRefusalDoesNotResolveAnEarlierUnknownOutcome(int status, bool olderSettlesFirst)
+    {
+        var uncertain = new ApiException("code", "bad gateway", 502);
+        var refused = new ApiException("code", "refused", status);
+        var run = new Run().Pick("large").Pick("x-large");
+        if (olderSettlesFirst)
+        {
+            run.Settle(0, uncertain);
+            Assert.Equal(0, run.Rereads);
+            run.Settle(1, refused);
+            Assert.Equal("x-large", run.Shown); // The earlier uncertain write makes the stored value unknown.
+        }
+        else
+        {
+            run.Settle(1, refused);
+            Assert.Equal(0, run.Rereads);
+            run.Settle(0, uncertain);
+        }
+        Assert.Equal(1, run.Rereads);
+    }
+
     [Fact]
     public void ARereadWaitsForAnEarlierSaveThatANewerOneReplacedToSettleLast()
     {

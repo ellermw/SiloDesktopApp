@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -51,6 +52,34 @@ internal static class SettingSaveReconcileNativeFixture
         await vm.SetAccessibilityAsync(highContrast: true);
         Check(store.Reads >= 1 && !vm.HighContrast && !settings.Load().UiHighContrast, "an unknown outcome that was not stored shows the old value after the re-read");
 
+        // A completed save still invalidates a follow-up read that sampled the server before the save.
+        var dateReadStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseDateRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        store.DateReadStarted = dateReadStarted;
+        store.DateReadGate = releaseDateRead;
+        store.Reads = 0;
+        var uncertainSave = vm.SetAccessibilityAsync(textScale: "large");
+        await dateReadStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        store.Mode = Put.Ok;
+        await vm.SetDateFormatAsync("YYYY-MM-DD");
+        store.DateReadGate = null;
+        releaseDateRead.SetResult();
+        await uncertainSave;
+        Check(store.Reads >= 6 && vm.TextScale == "default" && settings.Load().UiTextScale == "default"
+            && vm.DateFormat == "YYYY-MM-DD" && settings.Load().UiDateFormat == "YYYY-MM-DD",
+            "a stale re-read is retried without undoing a save that finished while it was in flight");
+
+        // A refused first key doesn't prevent the rest of the accessibility batch from being stored.
+        store.RefusedKey = "ui.text_scale";
+        vm.ErrorMessage = null;
+        await vm.SetAccessibilityAsync(textScale: "large", textWeight: "default", highContrast: true);
+        var local = settings.Load();
+        Check(vm.TextScale == "default" && local.UiTextScale == "default" && !string.IsNullOrEmpty(vm.ErrorMessage)
+            && vm.TextWeight == "default" && local.UiTextWeight == "default" && store.Values["ui.text_weight"] == "default"
+            && vm.HighContrast && local.UiHighContrast && store.Values["ui.high_contrast"] == "true",
+            "a refused accessibility key is restored while the other keys are saved");
+        store.RefusedKey = null;
+
         // The re-read failed too: nothing is repainted from it.
         store.Mode = Put.UnknownNotApplied; store.ReadFails = true;
         await vm.SetAccessibilityAsync(textScale: "x-large");
@@ -59,15 +88,29 @@ internal static class SettingSaveReconcileNativeFixture
 
         // Another profile owns the page when a refusal comes back: its settings are left alone and nothing is read.
         store.Mode = Put.Refuse; store.Reads = 0; store.Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        store.PutStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         vm.TextScale = "default";
         var save = vm.SetAccessibilityAsync(textScale: "large");
-        await Task.Delay(100);
+        await store.PutStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
         client.SetProfile("profile-b");
+        store.Values["ui.text_scale"] = "x-large";
         vm.TextScale = "x-large";
         store.Gate.SetResult();
         await save;
         store.Gate = null;
         Check(vm.TextScale == "x-large" && store.Reads == 0, "a refusal that returns after a profile change does not repaint the other profile");
+
+        // A transport context refresh is not a change of account or profile.
+        store.PutStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        store.Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        vm.ErrorMessage = null;
+        var refusedSave = vm.SetAccessibilityAsync(textScale: "large");
+        await store.PutStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Check(client.TryInvalidateAccessContext(client.CaptureContext(), out _, transportCatchUp: true), "transport context refreshed");
+        store.Gate.SetResult();
+        await refusedSave;
+        Check(vm.TextScale == "x-large" && settings.Load().UiTextScale == "x-large" && !string.IsNullOrEmpty(vm.ErrorMessage),
+            "a refusal still restores the stored value and shows an error after a same-profile transport refresh");
         Program.Log("Settings save reconcile: refused, unknown outcome stored or not, failed re-read and profile change passed.");
     }
 
@@ -79,11 +122,15 @@ internal static class SettingSaveReconcileNativeFixture
 
     private sealed class Store : HttpMessageHandler
     {
-        public readonly Dictionary<string, string> Values = new(StringComparer.Ordinal);
+        public readonly ConcurrentDictionary<string, string> Values = new(StringComparer.Ordinal);
         public Put Mode;
+        public string? RefusedKey;
         public int Reads;
         public bool ReadFails;
         public TaskCompletionSource? Gate;
+        public TaskCompletionSource? PutStarted;
+        public TaskCompletionSource? DateReadGate;
+        public TaskCompletionSource? DateReadStarted;
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -93,10 +140,12 @@ internal static class SettingSaveReconcileNativeFixture
             {
                 var key = Uri.UnescapeDataString(path["/api/v2/settings/values/".Length..]);
                 var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct)).RootElement.GetProperty("value");
+                PutStarted?.TrySetResult();
                 if (Gate != null) await Gate.Task;
                 var text = body.ValueKind == JsonValueKind.String ? body.GetString()! : body.GetRawText();
-                if (Mode is Put.Ok or Put.UnknownApplied) Values[key] = text;
-                return Mode switch
+                var mode = key == RefusedKey ? Put.Refuse : Mode;
+                if (mode is Put.Ok or Put.UnknownApplied) Values[key] = text;
+                return mode switch
                 {
                     Put.Ok => Json(new { key, value = body }),
                     Put.Refuse => Json(new { title = "Unprocessable", status = 422, detail = "That value is not allowed." }, HttpStatusCode.UnprocessableEntity),
@@ -105,16 +154,22 @@ internal static class SettingSaveReconcileNativeFixture
             }
             if (request.Method == HttpMethod.Get && path == "/api/v2/settings/values/effective")
             {
-                Reads++;
+                Interlocked.Increment(ref Reads);
                 if (ReadFails) return Json(new { title = "Unavailable", status = 500 }, HttpStatusCode.InternalServerError);
                 return Json(new { items = Values.Where(pair => pair.Key.StartsWith("ui.text_", StringComparison.Ordinal) || pair.Key == "ui.high_contrast").Select(pair => Entry(pair.Key, pair.Value)).ToArray(), revision = 1 });
             }
             if (request.Method == HttpMethod.Get && path.StartsWith("/api/v2/settings/values/", StringComparison.Ordinal))
             {
-                Reads++;
+                Interlocked.Increment(ref Reads);
                 var key = Uri.UnescapeDataString(path["/api/v2/settings/values/".Length..]);
                 if (ReadFails) return Json(new { title = "Unavailable", status = 500 }, HttpStatusCode.InternalServerError);
-                return Json(Entry(key, Values.GetValueOrDefault(key, key == "ui.high_contrast" ? "false" : "auto")));
+                var entry = Entry(key, Values.GetValueOrDefault(key, key == "ui.high_contrast" ? "false" : "auto"));
+                if (key == "ui.date_format" && DateReadGate is { } gate)
+                {
+                    DateReadStarted?.TrySetResult();
+                    await gate.Task.WaitAsync(ct);
+                }
+                return Json(entry);
             }
             return Json(new { });
         }
