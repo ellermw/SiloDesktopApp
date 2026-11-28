@@ -1,3 +1,9 @@
+# November 28 — Faster launcher verification requires a full installer
+
+Keep the in-app incremental update available: it replaces only versioned client files, not the root launcher or its copy of `SiloPlayer.Core.dll`. An existing installation gets the launcher speed-up by running this release’s full installer over the existing installation; taking only the in-app incremental update leaves the old launcher hashing the payload on every launch. Include this requirement in the published release notes.
+
+For startup QA, run the full installer before comparing launcher timings. The first confirmed launch verifies the full payload; later confirmed launches can reuse the verification receipt on an eligible installation if file metadata is unchanged. Pending and fallback launches still verify file contents. In `startup_timing.txt`, `launcher_to_app_ms=-` means no usable launcher timing was received: older launchers do not send it, but the missing value alone does not identify the launcher version.
+
 # November 27 — Playback settings update during playback
 
 On Beta `b42d63438`, compared setting invalidation and player behavior with Silo WebUI `c59798116`. Settings saves and `user_settings.changed` now share a debounced, cancellable effective-settings read for the file in playback. The read uses the captured account, profile and device. Skip markers, auto-play, Next Up timing, marker labels, seek intervals, subtitle appearance and timing, speed and buffering policy adopt the result. Quality and default track selection still resolve for a new start.
