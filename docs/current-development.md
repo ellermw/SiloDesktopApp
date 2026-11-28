@@ -1,3 +1,9 @@
+# November 26 — Admin tables fit their space (official #5191, #5228, #5122)
+
+Compared Beta `c26719144` with Silo WebUI `c59798116`. Libraries: Ambiguous Roots, Troubleshooting and Stale External IDs show their table from 1280 px and cards below it (they used 1024); the other sections keep 1024, and touch sizing stays below 1024. Matcher queue: a long path with no break wraps in the width it has and the status badges stay at the top of the entry. Scheduled task run history: the table scrolls sideways inside its own panel at narrow widths, and the Error text wraps at every width.
+
+The x64 publish passed; `admin-configure-scheduled-tasks` passed 210 checks. `admin-libraries` passed 995 and stops at "the editor opened on Folders holds keyboard focus", which is after the new checks and also stops unchanged Beta there (907 passed). Opened the captures at 1440, 1100 and 560 px. Verification used synthetic server responses.
+
 # November 26 — Device overrides follow confirmed writes
 
 On Beta `c26719144`, ported Silo Server #5201 and #5296 from WebUI `c59798116`. The subtitle editor adopts the stored response, including server normalization, and reopens on the inherited appearance after reset. Each confirmed reset updates the current device list immediately. Either intro-skip reset removes both rows, and an older values read cannot restore them.
