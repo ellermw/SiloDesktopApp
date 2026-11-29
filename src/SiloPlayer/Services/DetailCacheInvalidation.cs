@@ -112,6 +112,7 @@ public static class DetailCacheInvalidation
 /// </summary>
 public sealed class UserStateRevision
 {
+    private const int MaxTrackedItems = 4096;
     private readonly object _gate = new();
     private readonly Dictionary<string, long> _changed = new(StringComparer.Ordinal);
     private long _value;
@@ -132,7 +133,12 @@ public sealed class UserStateRevision
                 _changed[id] = _value;
                 scoped = true;
             }
-            if (!scoped) _everything = _value;
+            if (!scoped || _changed.Count > MaxTrackedItems)
+            {
+                // A global revision supersedes every recorded item revision.
+                _everything = _value;
+                _changed.Clear();
+            }
         }
     }
 

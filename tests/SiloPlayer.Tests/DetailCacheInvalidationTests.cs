@@ -16,6 +16,21 @@ namespace SiloPlayer.Tests;
 public sealed class DetailCacheInvalidationTests
 {
     [Fact]
+    public void OlderStampsStayStaleWhenItemRevisionsAreCompacted()
+    {
+        var revision = new UserStateRevision();
+        for (var i = 0; i < 10_000; i++) revision.Advance($"movie:{i}");
+
+        var changed = (Dictionary<string, long>)typeof(UserStateRevision)
+            .GetField("_changed", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .GetValue(revision)!;
+        Assert.InRange(changed.Count, 0, 4096);
+        for (var i = 0; i < 10_000; i++)
+            Assert.False(revision.IsCurrent(i, $"movie:{i}", null));
+        Assert.True(revision.IsCurrent(revision.Current, "movie:0", null));
+    }
+
+    [Fact]
     public async Task MarkerMetadataChangeRetiresPrefetchedWatchSnapshot()
     {
         var (freshness, messenger, _) = CreateFreshness();
