@@ -262,6 +262,7 @@ public partial class HomeViewModel : ObservableObject,
         public ApiRequestContext? Context { get; } = context;
         public DateTimeOffset Due { get; } = due;
         public bool FixedDeadline { get; set; } = fixedDeadline;
+        public RefreshRows Rows { get; set; }
         public string? BurstReason;
         public string? ItemReason;
     }
@@ -269,7 +270,11 @@ public partial class HomeViewModel : ObservableObject,
     private readonly object _realtimeRefreshSync = new();
     private PendingRealtimeRefresh? _pendingRealtimeRefresh;
     private bool _realtimeRefreshInProgress;
-    private bool _realtimeRefreshRequested;
+    [Flags]
+    private enum RefreshRows { None = 0, Progress = 1, Favorites = 2, Watchlist = 4, Ratings = 8, All = 15 }
+    private RefreshRows _realtimeRefreshRequested;
+    private bool _realtimeVisible = true;
+    private bool _realtimeDirty;
     private bool _isActive;
     private static readonly TimeSpan CacheDuration = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan RealtimeRefreshDebounce = TimeSpan.FromMilliseconds(350);
@@ -310,25 +315,63 @@ public partial class HomeViewModel : ObservableObject,
             {
                 pending = _pendingRealtimeRefresh?.Cancellation;
                 _pendingRealtimeRefresh = null;
+                _realtimeDirty = false;
+                _realtimeRefreshRequested = RefreshRows.None;
             }
         }
         pending?.Cancel();
         pending?.Dispose();
     }
 
-    /// <summary>
-    /// Mirrors the WebUI home refresh signal: coalesce bursts from progress,
-    /// watched-state, and catalog scan events, then re-fetch every mounted Home
-    /// section without navigating away or tearing down the page.
-    /// </summary>
-    public void QueueRealtimeRefresh(string reason, ApiRequestContext? context = null)
+    public void SetRealtimeVisibility(bool visible)
+    {
+        CancellationTokenSource? pending = null;
+        bool refresh;
+        lock (_realtimeRefreshSync)
+        {
+            if (_realtimeVisible == visible) return;
+            _realtimeVisible = visible;
+            refresh = visible && _realtimeDirty && _isActive;
+            if (visible) _realtimeDirty = false;
+            else if (_pendingRealtimeRefresh is { } queued)
+            {
+                _realtimeDirty = true;
+                pending = queued.Cancellation;
+                _pendingRealtimeRefresh = null;
+            }
+        }
+        pending?.Cancel();
+        pending?.Dispose();
+        if (refresh) QueueRealtimeRefresh("home_visible");
+    }
+
+    public void QueueUserStateRefresh(string eventName, string? change) =>
+        QueueRealtimeRefresh($"user_state:{eventName}", null, change switch
+        {
+            "progress" or "watched" => RefreshRows.Progress,
+            "favorite" => RefreshRows.Favorites,
+            "watchlist" => RefreshRows.Watchlist,
+            "rating" => RefreshRows.Ratings,
+            _ => RefreshRows.All,
+        });
+
+    public void QueueRealtimeRefresh(string reason, ApiRequestContext? context = null) =>
+        QueueRealtimeRefresh(reason, context, RefreshRows.All);
+
+    private void QueueRealtimeRefresh(string reason, ApiRequestContext? context, RefreshRows rows)
     {
         InvalidateCache();
         CancellationTokenSource? previous;
         lock (_realtimeRefreshSync)
         {
             if (!_isActive) return;
+            if (!_realtimeVisible)
+            {
+                _realtimeDirty = true;
+                return;
+            }
 
+            context ??= _homeApi.CaptureContext();
             var now = DateTimeOffset.UtcNow;
             var delay = _realtimeRefreshGate.GetDelay(reason, now);
             var due = now + delay;
@@ -344,6 +387,7 @@ public partial class HomeViewModel : ObservableObject,
                 if ((fixedDeadline || existing.FixedDeadline) && existing.Due <= due
                     && (!existing.Context.HasValue || existing.Context == context))
                 {
+                    existing.Rows |= rows;
                     existing.FixedDeadline = true;
                     existing.BurstReason ??= burstReason;
                     existing.ItemReason ??= itemReason;
@@ -353,6 +397,7 @@ public partial class HomeViewModel : ObservableObject,
                 if (existing.Context == context)
                 {
                     // The earlier timer serves both catalog windows; account for both when it fires.
+                    rows |= existing.Rows;
                     fixedDeadline |= existing.FixedDeadline;
                     burstReason ??= existing.BurstReason;
                     itemReason ??= existing.ItemReason;
@@ -362,6 +407,7 @@ public partial class HomeViewModel : ObservableObject,
             var cts = new CancellationTokenSource();
             _pendingRealtimeRefresh = new PendingRealtimeRefresh(cts, context, due, fixedDeadline)
             {
+                Rows = rows,
                 BurstReason = burstReason,
                 ItemReason = itemReason,
             };
@@ -383,17 +429,19 @@ public partial class HomeViewModel : ObservableObject,
             await RunOnUiThreadAsync(() =>
             {
                 if (context.HasValue && (!_homeApi.IsCurrentContext(context.Value) || _loadedContext != context)) return;
+                RefreshRows rows;
                 lock (_realtimeRefreshSync)
                 {
                     if (_pendingRealtimeRefresh is not { } pending || !ReferenceEquals(pending.Cancellation, owner) || !_isActive)
                         return;
                     _pendingRealtimeRefresh = null;
+                    rows = pending.Rows;
                     owner.Dispose();
                     var now = DateTimeOffset.UtcNow;
                     if (pending.BurstReason is { } burstReason) _realtimeRefreshGate.MarkRefreshed(burstReason, now);
                     if (pending.ItemReason is { } itemReason) _realtimeRefreshGate.MarkRefreshed(itemReason, now);
                 }
-                _ = RefreshMountedSectionsAsync(reason);
+                _ = RefreshMountedSectionsAsync(reason, rows);
             }).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (owner.IsCancellationRequested)
@@ -413,17 +461,27 @@ public partial class HomeViewModel : ObservableObject,
         }
     }
 
-    private async Task RefreshMountedSectionsAsync(string reason)
+    private async Task RefreshMountedSectionsAsync(string reason, RefreshRows rows)
     {
-        _realtimeRefreshRequested = true;
+        _realtimeRefreshRequested |= rows;
         if (_realtimeRefreshInProgress) return;
 
         _realtimeRefreshInProgress = true;
         try
         {
-            while (_realtimeRefreshRequested && _isActive)
+            while (_realtimeRefreshRequested != RefreshRows.None && _isActive)
             {
-                _realtimeRefreshRequested = false;
+                lock (_realtimeRefreshSync)
+                {
+                    if (!_realtimeVisible)
+                    {
+                        _realtimeDirty = true;
+                        _realtimeRefreshRequested = RefreshRows.None;
+                        return;
+                    }
+                }
+                var refreshRows = _realtimeRefreshRequested;
+                _realtimeRefreshRequested = RefreshRows.None;
 
                 // Preserve the mounted visual tree and patch every row from the
                 // authoritative section endpoints. If the first layout has not
@@ -435,13 +493,15 @@ public partial class HomeViewModel : ObservableObject,
                     continue;
                 }
 
+                if (FeaturedSections.Concat(Sections).Any(section => !section.LoadCompleted))
+                    refreshRows = RefreshRows.All;
                 _sectionLoadCts?.Cancel();
                 _sectionLoadCts?.Dispose();
                 _sectionLoadCts = new CancellationTokenSource();
                 var generation = ++_sectionLoadGeneration;
                 LocalLog.AppendLine("home_refresh.txt", $"realtime | reason={reason} | generation={generation}");
-                await FetchSectionItemsInBatchesAsync(generation, _sectionLoadCts.Token, waitForStillSurface: true);
-                _lastLoadedAt = DateTime.UtcNow;
+                await FetchSectionItemsInBatchesAsync(generation, _sectionLoadCts.Token, waitForStillSurface: true, refreshRows: refreshRows);
+                if (refreshRows == RefreshRows.All) _lastLoadedAt = DateTime.UtcNow;
             }
         }
         catch (Exception ex)
@@ -656,14 +716,25 @@ public partial class HomeViewModel : ObservableObject,
             await Task.Delay(StillSurfacePoll, ct).ConfigureAwait(false);
     }
 
+    private static RefreshRows RowsAffectedBy(string type) => type switch
+    {
+        "continue_watching" or "next_up" or "next_in_series" or "history" or "watch_history" or "profile_activity_feed" => RefreshRows.Progress,
+        "favorites" or "forgotten_favorites" => RefreshRows.Favorites,
+        "watchlist" => RefreshRows.Watchlist,
+        "ratings" or "my_ratings" => RefreshRows.Ratings,
+        _ => RefreshRows.None,
+    };
+
     private static UiStallLog.Operation MeasureResponseApplication() =>
         UiStallLog.Shared.Measure("page-load-apply", new(nameof(Views.HomePage)));
 
-    private async Task FetchSectionItemsInBatchesAsync(int generation, CancellationToken ct, bool waitForStillSurface = false)
+    private async Task FetchSectionItemsInBatchesAsync(int generation, CancellationToken ct, bool waitForStillSurface = false,
+        RefreshRows refreshRows = RefreshRows.All)
     {
         _ = LoadRecipeTypesAsync(generation, ct);
         // Gather all placeholder sections in display order (featured first).
-        var targets = FeaturedSections.Concat(Sections).ToList();
+        var targets = FeaturedSections.Concat(Sections).Where(section =>
+            refreshRows == RefreshRows.All || (refreshRows & RowsAffectedBy(section.SectionType)) != 0).ToList();
         if (targets.Count == 0) return;
         if (_loadedContext is not { } owner) return;
         var language = _homeApi.LanguageGeneration;

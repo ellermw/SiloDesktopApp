@@ -58,6 +58,7 @@ public sealed partial class HomePage : Page
             {
                 AttachViewModelEvents();
                 AttachRealtimeEvents();
+                App.MainWindowInstance?.SyncHomeRealtimeActivity();
                 ViewModel.SetActive(true);
                 _isRefreshingLayout = true;
                 load = ViewModel.LoadCommand.ExecuteAsync(null);
@@ -124,7 +125,8 @@ public sealed partial class HomePage : Page
         if (!string.Equals(channel, "user_state", StringComparison.OrdinalIgnoreCase))
             return;
 
-        if (data.TryGetProperty("profile_id", out var profileElement)
+        if (data.ValueKind == JsonValueKind.Object
+            && data.TryGetProperty("profile_id", out var profileElement)
             && profileElement.ValueKind == JsonValueKind.String
             && !string.IsNullOrWhiteSpace(profileElement.GetString())
             && !string.IsNullOrWhiteSpace(_authService.SelectedProfileId)
@@ -133,7 +135,9 @@ public sealed partial class HomePage : Page
             return;
         }
 
-        ViewModel.QueueRealtimeRefresh($"user_state:{eventName}");
+        var change = data.ValueKind == JsonValueKind.Object && data.TryGetProperty("change", out var value)
+            && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+        ViewModel.QueueUserStateRefresh(eventName, change);
     }
 
     private void HomePage_SizeChanged(object sender, SizeChangedEventArgs e)

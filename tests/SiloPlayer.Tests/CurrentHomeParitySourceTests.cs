@@ -256,13 +256,13 @@ public sealed class CurrentHomeParitySourceTests
         var viewModel = ReadRepoFile("src", "SiloPlayer", "ViewModels", "HomeViewModel.cs");
         Assert.Contains("_eventChannel.Subscribe(\"catalog\", \"user_state\")", page);
         Assert.Contains("HomeRealtimeRefreshGate.ClassifyCatalogEvent(eventName, data)", page);
-        Assert.Contains("ViewModel.QueueRealtimeRefresh($\"user_state:{eventName}\")", page);
+        Assert.Contains("ViewModel.QueueUserStateRefresh(eventName, change)", page);
         Assert.Contains("profile_id", page);
         Assert.Contains("public void QueueRealtimeRefresh(string reason, ApiRequestContext? context = null)", viewModel);
         Assert.Contains("QueueRealtimeRefreshAsync(reason, delay, cts, context)", viewModel);
         Assert.Contains("if (context.HasValue && (!_homeApi.IsCurrentContext(context.Value) || _loadedContext != context)) return", viewModel);
         // A realtime refresh applies each refreshed row once the page has stopped scrolling.
-        Assert.Contains("await FetchSectionItemsInBatchesAsync(generation, _sectionLoadCts.Token, waitForStillSurface: true)", viewModel);
+        Assert.Contains("await FetchSectionItemsInBatchesAsync(generation, _sectionLoadCts.Token, waitForStillSurface: true, refreshRows: refreshRows)", viewModel);
         Assert.Contains("if (waitForStillSurface) await WaitForStillSurfaceAsync(ct).ConfigureAwait(false);", viewModel);
         // Batch refresh and retry share the read-result helper, which must
         // preserve whole-read projection ownership for expanded rows.

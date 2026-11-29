@@ -522,6 +522,19 @@ public sealed partial class MainWindow : Window
             ? new Microsoft.UI.Xaml.Media.SolidColorBrush(brush.Color) { Opacity = opacity }
             : (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources[resource];
 
+    private bool IsShellWindowVisible => AppWindow.IsVisible &&
+        AppWindow.Presenter is not Microsoft.UI.Windowing.OverlappedPresenter
+            { State: Microsoft.UI.Windowing.OverlappedPresenterState.Minimized };
+
+    private bool IsHomeVisible => IsShellWindowVisible &&
+        _playerService.State is not (PlayerState.Expanded or PlayerState.Fullscreen);
+
+    internal void SyncHomeRealtimeActivity()
+    {
+        if (ContentFrame.Content is HomePage home)
+            home.ViewModel.SetRealtimeVisibility(IsHomeVisible);
+    }
+
     private void OnAppWindowChanged(Microsoft.UI.Windowing.AppWindow sender, Microsoft.UI.Windowing.AppWindowChangedEventArgs args)
     {
         if (args.DidPresenterChange || args.DidSizeChange || args.DidPositionChange)
@@ -533,6 +546,8 @@ public sealed partial class MainWindow : Window
                 _playerService.HandleWindowMinimized(p.State == Microsoft.UI.Windowing.OverlappedPresenterState.Minimized);
             }
         }
+        SyncHomeRealtimeActivity();
+        ApplyPendingHomeCatchUp();
     }
 
     private async void OnWindowClosing(Microsoft.UI.Windowing.AppWindow sender, Microsoft.UI.Windowing.AppWindowClosingEventArgs args)
@@ -1797,10 +1812,9 @@ public sealed partial class MainWindow : Window
                 // playback. Rebuilding Home for each one recreated every row
                 // and card when the player closed, and full GCs then had to
                 // walk both the new and the retired page.
-                if (_playerService.State is PlayerState.Expanded or PlayerState.Fullscreen)
+                if (!IsHomeVisible)
                 {
-                    // Adopt the same-owner context now so realtime refreshes
-                    // behind the player patch rows instead of resetting Home.
+                    // Adopt the same-owner context while Home is covered.
                     home.ViewModel.AdoptReconnectContext(context);
                     _pendingHomeCatchUp = context;
                     return;
@@ -1840,7 +1854,7 @@ public sealed partial class MainWindow : Window
     private void ApplyPendingHomeCatchUp()
     {
         if (_pendingHomeCatchUp is not { } context || !CanExposeAuthenticatedNavigation || !NavView.IsPaneVisible ||
-            _playerService.State is PlayerState.Expanded or PlayerState.Fullscreen) return;
+            !IsHomeVisible) return;
         _pendingHomeCatchUp = null;
         // A pending access change already remounts the route.
         if (_pendingAccessRefresh) return;
@@ -3172,6 +3186,7 @@ public sealed partial class MainWindow : Window
         // Every path above settles Now Listening's visibility; the covered shell
         // is inert exactly while it is shown (open, collapse, stop, PiP, video).
         SyncNowListeningFocusScope(state, nowListeningOpener);
+        SyncHomeRealtimeActivity();
         UpdateAdminChrome();
         ApplyPendingAccessRefresh();
     }
