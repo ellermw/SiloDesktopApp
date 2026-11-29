@@ -540,6 +540,7 @@ internal static class Oct24HomeNativeFixture
                 value = new { sections = new[] { new { id = "progress", title = "Continue Watching", section_type = "continue_watching", item_limit = 20 } } };
             else if (ContinueWatching && path.Contains("/home/sections/progress/"))
             {
+                Interlocked.Increment(ref SectionReads);
                 if (ProgressRefresh != null) await ProgressRefresh.Task.WaitAsync(ct);
                 var order = Enumerable.Range(0, 20);
                 if (PromoteMovie) order = order.Prepend(4).Distinct();
