@@ -132,7 +132,7 @@ public sealed class SectionRowLayout : VirtualizingLayout
 
     protected override void UninitializeForContextCore(VirtualizingLayoutContext context)
     {
-        if (context.LayoutState is Row row) s_waiting.Remove(row);
+        if (context.LayoutState is Row row) StopWaiting(row);
         context.LayoutState = null;
     }
 
@@ -145,11 +145,13 @@ public sealed class SectionRowLayout : VirtualizingLayout
         row.Previous.Clear();
         foreach (var (index, _) in row.Realized) row.Previous.Add(index);
         row.Realized.Clear();
+        // Use the current desired heights, which can shrink after a responsive card resize.
+        row.MaxHeight = 0;
         var count = context.ItemCount;
         if (count == 0)
         {
-            row.MaxHeight = 0;
             row.LastCenter = new(double.NaN, double.NaN);
+            StopWaiting(row);
             return new Size(0, 0);
         }
 
@@ -220,7 +222,7 @@ public sealed class SectionRowLayout : VirtualizingLayout
             Realize(context, row, recommended, availableSize);
 
         if (pending) Wait(row);
-        else if (s_waiting.Remove(row)) KickNext();
+        else StopWaiting(row);
         return new Size(Math.Max(0, count * row.Pitch - spacing), row.MaxHeight);
     }
 
@@ -242,7 +244,6 @@ public sealed class SectionRowLayout : VirtualizingLayout
         switch (args.Action)
         {
             case NotifyCollectionChangedAction.Reset:
-                row.MaxHeight = 0;
                 Recycle(context, row, _ => true);
                 row.Realized.Clear();
                 break;
@@ -264,6 +265,8 @@ public sealed class SectionRowLayout : VirtualizingLayout
                 Recycle(context, row, index => index >= low && index < high);
                 break;
         }
+        // An emptied row can be collapsed before its next measure.
+        if (context.ItemCount == 0) StopWaiting(row);
         // The row's own repeater measures again. A row that has not measured a card yet does not know its
         // repeater: then every row using the layout does, as with a shared StackLayout.
         if (row.Owner != null) row.Remeasure();
@@ -308,7 +311,7 @@ public sealed class SectionRowLayout : VirtualizingLayout
     private static bool MayBuildAhead(Row row)
     {
         if (Stopwatch.GetElapsedTime(s_lastMotion).TotalMilliseconds < QuietAfterMotionMs) return false;
-        if (Turn() is { } turn && !ReferenceEquals(turn, row)) return false;
+        if (s_waiting.Count > 0 && !ReferenceEquals(s_waiting[0], row)) return false;
         // The budget belongs to the frame: it is refilled when the next frame starts (OnFrame).
         WatchFrames();
         return s_budgetSpentMs < FrameBudgetMs;
@@ -326,7 +329,16 @@ public sealed class SectionRowLayout : VirtualizingLayout
     private static void OnFrame(object? sender, object e)
     {
         s_budgetSpentMs = 0;
-        if (s_waiting.Count > 0) return;
+        if (s_waiting.Count > 0)
+        {
+            // A row can collapse after a kick invalidates it, so it never gets to measure and yield.
+            var first = s_waiting[0];
+            if (Turn() is { } turn)
+            {
+                if (!ReferenceEquals(first, turn)) KickNext();
+                return;
+            }
+        }
         CompositionTarget.Rendering -= OnFrame;
         s_watchingFrames = false;
     }
@@ -337,13 +349,16 @@ public sealed class SectionRowLayout : VirtualizingLayout
         KickNext();
     }
 
+    private static void StopWaiting(Row row)
+    {
+        if (s_waiting.Remove(row)) KickNext();
+    }
+
     /// <summary>Re-measures the first waiting row on a later idle frame (low priority, after input and
     /// ordinary UI work), or once the page has been still long enough.</summary>
     private static void KickNext(double delayMs = 0)
     {
-        if (s_kickQueued) return;
-        Prune();
-        if (s_waiting.Count == 0) return;
+        if (s_kickQueued || Turn() is null) return;
         var dispatcher = DispatcherQueue.GetForCurrentThread();
         if (dispatcher == null) return;
         s_kickQueued = true;
@@ -367,24 +382,32 @@ public sealed class SectionRowLayout : VirtualizingLayout
     {
         s_kickQueued = false;
         Kicks++;
-        Prune();
-        Turn()?.Remeasure();
+        if (Turn() is not { } row) return;
+        WatchFrames();
+        row.Remeasure();
     }
 
-    /// <summary>The waiting row that builds now: the first one whose repeater has loaded.</summary>
-    private static Row? Turn() => s_waiting.FirstOrDefault(row => row.Owner is { IsLoaded: true });
-
-    // A row whose repeater is not in the live tree (still entering it, its page cached away by navigation,
-    // or discarded) gives up its place, so nothing waits on it and nothing static keeps it. Its repeater's
-    // Loaded measures it again, and a row with cards still to build then asks again.
-    private static void Prune()
+    // Only rows that can measure get a turn. Collapsed rows rejoin when shown and measured;
+    // detached rows remeasure on Loaded. Off-screen but uncollapsed rows can still build ahead.
+    private static Row? Turn()
     {
-        for (var i = s_waiting.Count - 1; i >= 0; i--)
+        while (s_waiting.Count > 0)
         {
-            var row = s_waiting[i];
-            if (row.Owner is { IsLoaded: true }) continue;
-            s_waiting.RemoveAt(i);
-            row.AwaitLoad();
+            var row = s_waiting[0];
+            if (row.Owner is { IsLoaded: true } owner)
+            {
+                if (IsVisibleInTree(owner)) return row;
+            }
+            else row.AwaitLoad();
+            s_waiting.RemoveAt(0);
         }
+        return null;
+    }
+
+    private static bool IsVisibleInTree(UIElement owner)
+    {
+        for (DependencyObject? node = owner; node != null; node = VisualTreeHelper.GetParent(node))
+            if (node is UIElement { Visibility: Visibility.Collapsed }) return false;
+        return true;
     }
 }

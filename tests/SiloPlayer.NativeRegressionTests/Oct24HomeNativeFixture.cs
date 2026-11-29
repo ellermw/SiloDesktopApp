@@ -201,6 +201,7 @@ internal static class Oct24HomeNativeFixture
             var freshRepeater = (ItemsRepeater)((SectionRow)panel.Children[0]).FindName("CardsRepeater");
             await WaitUntil(() => freshRepeater.TryGetElement(0) is PosterCard fresh && ((Image)fresh.FindName("PosterImage")).Source is Microsoft.UI.Xaml.Media.Imaging.BitmapImage { PixelWidth: > 0 });
             Require(!ReferenceEquals(artwork, ((Image)((PosterCard)freshRepeater.TryGetElement(0)!).FindName("PosterImage")).Source), "Decoded artwork crossed profile ownership.");
+            await VerifyCatalogRefreshDeadlineAsync(vm, wire);
             await VerifyArtworkWorkingSetAsync(parent, wire, client, spoilers);
             Program.Log("PASS: Home unchanged/play-return row, source/card/art identity and scroll; metadata/title patches; repeated navigation; queued inactive callbacks; initial failure/Retry, empty layout, section failure/Retry; delayed retired layout, event and artwork ownership.");
         }
@@ -301,6 +302,28 @@ internal static class Oct24HomeNativeFixture
             }
         }
     }
+    private static async Task VerifyCatalogRefreshDeadlineAsync(HomeViewModel vm, Wire wire)
+    {
+        const string burst = "catalog:metadata.updated";
+        const string item = "catalog:library.changed:content_changed";
+        var reads = Volatile.Read(ref wire.SectionReads);
+        vm.QueueRealtimeRefresh(burst);
+        await WaitUntil(() => Volatile.Read(ref wire.SectionReads) >= reads + 8, "The first catalog burst did not refresh Home.");
+        reads = Volatile.Read(ref wire.SectionReads);
+        vm.QueueRealtimeRefresh(item);
+        await WaitUntil(() => Volatile.Read(ref wire.SectionReads) >= reads + 8, "The first catalog item change did not refresh Home.");
+
+        // The burst is now deferred by 30 s, but the item window ends after 2 s.
+        // A fresh server title must arrive within the item window's deadline, not the burst's.
+        Require(vm.Sections[0].Items[0].Title == "Updated title", "The catalog fixture must start with the old title.");
+        wire.ChangeOneTitle = false;
+        vm.QueueRealtimeRefresh(burst);
+        vm.QueueRealtimeRefresh(item);
+        await WaitUntil(() => vm.Sections[0].Items[0].Title == "Movie 0",
+            "The pending scan burst delayed an in-window catalog item change.");
+        Program.Log("PASS: a pending scan burst does not delay Home catalog item changes past their window.");
+    }
+
     private static async Task VerifyArtworkWorkingSetAsync(StackPanel parent, Wire wire, SiloApiClient client, EpisodeSpoilerPreferences spoilers)
     {
         var poster = new PosterCard(); poster.SetCatalogGridLayout(120); parent.Children.Insert(0, poster); await Task.Delay(50);
