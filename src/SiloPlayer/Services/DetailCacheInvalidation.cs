@@ -20,12 +20,13 @@ public static class DetailCacheInvalidation
     {
         ArgumentNullException.ThrowIfNull(cache);
         messenger ??= WeakReferenceMessenger.Default;
-        // A watched or progress change on an episode also changes its season
-        // and series next-up state, so drop every entry; the cache is small.
-        messenger.Register<ItemDetailPrefetchCache, MediaSurfaceChanged>(cache, static (owner, _) => owner.Clear());
+        messenger.Register<ItemDetailPrefetchCache, MediaSurfaceChanged>(cache, static (owner, message) =>
+            owner.InvalidateUserState([message.ContentId], string.IsNullOrWhiteSpace(message.SeriesId) ? [] : [message.SeriesId]));
         messenger.Register<ItemDetailPrefetchCache, MediaStateInvalidated>(cache, static (owner, message) =>
         {
-            if (!message.RefreshDetails) owner.Clear();
+            if (message.RefreshDetails) return;
+            if (message.CatchUp) owner.Clear();
+            else owner.InvalidateUserState(message.ContentIds, message.SeriesIds);
         });
         messenger.Register<ItemDetailPrefetchCache, PlaybackProgressUpdated>(cache,
             (owner, message) => owner.TrackProgressSave(message.Persisted, message.ContentId, message.SeriesId,

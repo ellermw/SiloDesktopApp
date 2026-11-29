@@ -154,7 +154,9 @@ public sealed class DetailCacheInvalidationTests
         var messenger = new WeakReferenceMessenger();
         DetailCacheInvalidation.Attach(cache, messenger);
 
-        await cache.GetAsync("movie-1", CancellationToken.None);
+        await cache.PrefetchAsync("movie-1");
+        messenger.Send(new MediaStateInvalidated(default, new HashSet<string> { "movie-2" },
+            new HashSet<string>(), RefreshDetails: false));
         await cache.GetAsync("movie-1", CancellationToken.None);
 
         Assert.Single(fetches);

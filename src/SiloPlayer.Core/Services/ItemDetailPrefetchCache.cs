@@ -86,7 +86,7 @@ public sealed class ItemDetailPrefetchCache
             if (isCurrent?.Invoke() == false) return;
             EnsureProgressContext();
             ++_progressSaveRevision;
-            ClearLocked(ref cancel);
+            InvalidateUserStateLocked([contentId], string.IsNullOrWhiteSpace(seriesId) ? [] : [seriesId], ref cancel);
             // The empty key is reserved for writes whose entire scope is unknown.
             foreach (var id in new[] { contentId, seriesId }.OfType<string>().Where(id => id.Length > 0)
                 .DefaultIfEmpty(string.Empty).Distinct(StringComparer.Ordinal))
@@ -99,7 +99,7 @@ public sealed class ItemDetailPrefetchCache
         CancelAll(cancel);
         // Register outside the gate: an already settled write can invoke its
         // continuation inline, including cancellation callbacks.
-        CompleteProgressSave(persisted, isCurrent, settled);
+        CompleteProgressSave(persisted, contentId, seriesId, isCurrent, settled);
     }
 
     private static bool ProgressScopeMatches(string id, string? contentId, string? seriesId) =>
@@ -165,13 +165,15 @@ public sealed class ItemDetailPrefetchCache
         }
     }
 
-    private void CompleteProgressSave(Task persisted, Func<bool>? isCurrent, TaskCompletionSource settled) => _ = persisted.ContinueWith(save =>
+    private void CompleteProgressSave(Task persisted, string? contentId, string? seriesId,
+        Func<bool>? isCurrent, TaskCompletionSource settled) => _ = persisted.ContinueWith(save =>
     {
         // The write owner reports errors; readers wait for settlement only.
         _ = save.Exception;
         List<CancellationTokenSource>? cancel = null;
         lock (_sync)
-            if (isCurrent?.Invoke() != false) ClearLocked(ref cancel);
+            if (isCurrent?.Invoke() != false)
+                InvalidateUserStateLocked([contentId], string.IsNullOrWhiteSpace(seriesId) ? [] : [seriesId], ref cancel);
         CancelAll(cancel);
         settled.TrySetResult();
     }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
@@ -358,6 +360,58 @@ public sealed class ItemDetailPrefetchCache
 
     private bool RemovedSince(string contentId, long observed)
         => _clearedAt > observed || (_invalidatedAt.TryGetValue(contentId, out var at) && at > observed);
+
+    /// <summary>Retires a scoped mutation, including cached members of its named series.</summary>
+    public void InvalidateUserState(IEnumerable<string?> contentIds, IReadOnlyCollection<string> seriesIds)
+    {
+        List<CancellationTokenSource>? cancel = null;
+        lock (_sync) InvalidateUserStateLocked(contentIds, seriesIds, ref cancel);
+        CancelAll(cancel);
+    }
+
+    private void InvalidateUserStateLocked(IEnumerable<string?> contentIds, IReadOnlyCollection<string> seriesIds,
+        ref List<CancellationTokenSource>? cancel)
+    {
+        var ids = contentIds.Where(id => !string.IsNullOrWhiteSpace(id)).Select(id => id!).ToHashSet(StringComparer.Ordinal);
+        if (ids.Count == 0 || (seriesIds.Count == 0 && ids.Any(id => !IsStandalone(id))))
+        {
+            ClearLocked(ref cancel);
+            return;
+        }
+
+        EnsureCurrentContext(ref cancel);
+        ids.UnionWith(seriesIds);
+        foreach (var entry in _entries.Values.Where(entry => ids.Contains(entry.Key.ContentId) ||
+                     (seriesIds.Count > 0 && IsInChangedSeries(entry, seriesIds))).ToArray())
+        {
+            ids.Add(entry.Key.ContentId);
+            RemoveEntryLocked(entry, ref cancel);
+        }
+        foreach (var id in ids)
+            _invalidatedAt[id] = ++_sequence;
+    }
+
+    private static bool IsInChangedSeries(Entry entry, IReadOnlyCollection<string> seriesIds)
+    {
+        var id = entry.Key.ContentId;
+        if (IsStandalone(id)) return false;
+        if (seriesIds.Any(parent => SharesSeriesAnchor(id, parent))) return true;
+        if (!entry.Task.IsCompletedSuccessfully) return true;
+        var detail = entry.Task.Result;
+        return detail.SeriesId is { } parent ? seriesIds.Contains(parent) : detail.Type is "season" or "episode";
+    }
+
+    private static bool IsStandalone(string id) =>
+        id.StartsWith("movie-", StringComparison.Ordinal) || id.StartsWith("movie:", StringComparison.Ordinal) ||
+        id.StartsWith("audiobook-", StringComparison.Ordinal) || id.StartsWith("audiobook:", StringComparison.Ordinal) ||
+        id.StartsWith("ebook-", StringComparison.Ordinal) || id.StartsWith("ebook:", StringComparison.Ordinal);
+
+    private static bool SharesSeriesAnchor(string id, string series) =>
+        series.StartsWith("series-", StringComparison.Ordinal) &&
+        ((id.StartsWith("season-", StringComparison.Ordinal) && id.AsSpan(7).StartsWith(series.AsSpan(7), StringComparison.Ordinal)
+            && id.Length > series.Length && id[series.Length] == '-') ||
+         (id.StartsWith("episode-", StringComparison.Ordinal) && id.AsSpan(8).StartsWith(series.AsSpan(7), StringComparison.Ordinal)
+            && id.Length > series.Length + 1 && id[series.Length + 1] == '-'));
 
     /// <summary>Removes every library scope of the item.</summary>
     public void Invalidate(string? contentId)
