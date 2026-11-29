@@ -593,6 +593,7 @@ local state = {
     -- "Ends 2:38 AM" (#3993): the host supplies the profile clock and the
     -- label template; "{time}" is replaced with the live clock text.
     end_time_clock = "12h",
+    end_time_pad_hour = true,
     end_time_template = "Ends {time}",
     -- Owned, host-composed BGRA backdrop shown under the first-frame spinner.
     loading_backdrop = nil,
@@ -834,7 +835,7 @@ local function end_time_label(position)
     if type(finish) ~= "table" then return nil end
     local text
     if state.end_time_clock == "24h" then
-        text = string.format("%02d:%02d", finish.hour, finish.min)
+        text = string.format(state.end_time_pad_hour and "%02d:%02d" or "%d:%02d", finish.hour, finish.min)
     else
         local hour = finish.hour % 12
         if hour == 0 then hour = 12 end
@@ -6903,8 +6904,9 @@ local function observe_properties()
         request_tick()
     end)
 
-    mp.register_script_message("osc-set-end-time-format", function(clock, template)
+    mp.register_script_message("osc-set-end-time-format", function(clock, template, pad_hour)
         state.end_time_clock = clock == "24h" and "24h" or "12h"
+        state.end_time_pad_hour = pad_hour ~= "false"
         if template and template:find("{time}", 1, true) then state.end_time_template = template end
         request_tick()
     end)

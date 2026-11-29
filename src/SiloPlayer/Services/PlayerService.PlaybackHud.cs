@@ -91,12 +91,13 @@ public partial class PlayerService
     private void PublishPlaybackHudPreferences(SiloPlayer.Player.MpvPlayer mpv)
     {
         // The explicit profile clock wins; "auto" follows the display culture.
-        string clock;
-        try { clock = PlaybackEndTime.ResolveClock(_settingsService.Load().UiTimeFormat, AppStrings.FormatCulture); }
-        catch { clock = PlaybackEndTime.ResolveClock(null, AppStrings.FormatCulture); }
+        string? preference;
+        try { preference = _settingsService.Load().UiTimeFormat; }
+        catch { preference = null; }
+        var clock = PlaybackEndTime.ResolveClock(preference, AppStrings.FormatCulture, out var padHour);
         PublishOscLocalization(mpv);
         PublishCreditsAutoPlay(mpv);
-        mpv.SendScriptMessage("osc-set-end-time-format", clock, EndTimeLabelTemplate());
+        mpv.SendScriptMessage("osc-set-end-time-format", clock, EndTimeLabelTemplate(), padHour ? "true" : "false");
         mpv.SendScriptMessage("osc-set-hud-wait-labels",
             HudText("web.player.connection.reconnecting", "Reconnecting…"), HudText("web.player.room.catchingUp", "Catching up to the party"));
         mpv.SendScriptMessage("osc-set-autoplay-gate", IsStillWatchingGated ? "true" : "false");

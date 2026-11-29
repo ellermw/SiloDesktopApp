@@ -68,6 +68,14 @@ internal static class PlaybackHudNov12NativeFixture
                     still=state.next_ep_still_shown ~= nil, still_rect=state.next_ep_still_rect or {}, segments=state.seek_segments or {},
                     focus=state.controller_focus_name or '', alpha=state.current_alpha, width=state.osd_width, height=state.osd_height}))
             end)
+            local wall_date = os.date
+            mp.register_script_message('osc-hud-nov12-finish-at-0457', function()
+                os.date = function(format, time)
+                    if format == '*t' then return {hour=4, min=57} end
+                    return wall_date(format, time)
+                end
+                request_tick()
+            end)
             -- A plain 4K preference that plays the source (no menu entry lit) at 1.5x.
             mp.register_script_message('osc-hud-nov12-settings', function(mode)
                 if mode == 'clear' then
@@ -158,6 +166,19 @@ internal static class PlaybackHudNov12NativeFixture
         owner.AppWindow.MoveAndResize(new RectInt32(-20000, -20000, 1920, 1080));
         video.SynchronizePosition();
         await LoadClip();
+        PublishTitle();
+        player.SendScriptMessage("osc-mouse-move", "640", "360");
+        player.SendScriptMessage("osc-show");
+        player.SendScriptMessage("osc-hud-nov12-finish-at-0457");
+        foreach (var (padding, expected) in new[] { ("false", "4:57"), ("true", "04:57") })
+        {
+            player.SendScriptMessage("osc-set-end-time-format", "24h", "Ends {time}", padding);
+            await Task.Delay(250);
+            Require((await Query()).GetProperty("text").GetString()!.Contains($"Ends {expected}", StringComparison.Ordinal),
+                $"The visible finish clock should read {expected} with hour-padding flag {padding}.");
+            await Capture($"hud-clock-{expected.Replace(":", "")}.png");
+            Program.Log($"PASS: native OSC clock rendered Ends {expected}.");
+        }
         PublishTitle();
         player.SendScriptMessage("osc-hud-nov12-settings", "set");
         player.SendScriptMessage("osc-mouse-move", "640", "360");

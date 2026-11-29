@@ -163,6 +163,25 @@ public sealed partial class MpvOscRuntimeTests
         Assert.Equal(expected, result);
     }
 
+    [Fact]
+    public void EndTimeHonorsAutomaticHourPaddingAndKeepsExplicitClockFormats()
+    {
+        var result = CaptureStats(1920, 1080, 1920, 1080, false, setup: """
+            local s = osc_test_state
+            s.osc_disabled, s.current_alpha, s.target_alpha = false, 1, 1
+            s.duration, s.time_pos = 3600, 600
+            now = os.time({year=2026, month=11, day=29, hour=4, min=7, sec=0})
+            local function label(clock, padded)
+                handlers['osc-set-end-time-format'](clock, 'Ends {time}', padded)
+                osc_test_render_hud()
+                return s.osc_overlay.data:gsub('{[^}]*}', ''):match('Ends ([^\n]+)')
+            end
+            mp.set_property('user-data/end-time-padding',
+                table.concat({label('24h', 'false'), label('24h', 'true'), label('12h', 'false'), label('24h')}, '|'))
+            """, rawAss: true, resultProperty: "user-data/end-time-padding", beforeScript: AutoplayHudProbe);
+        Assert.Equal("4:57|04:57|4:57 AM|04:57", result);
+    }
+
     [Theory]
     [InlineData(1280, 720)]
     [InlineData(1920, 1080)]
