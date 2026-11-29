@@ -328,25 +328,26 @@ public sealed class HlsProxy : IDisposable
         CancellationToken ct)
     {
         var buffer = ArrayPool<byte>.Shared.Rent(CopyBufferSize);
+        using var idleCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         try
         {
             while (true)
             {
                 int read;
-                using (var idleCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                idleCts.CancelAfter(UpstreamIdleTimeout);
+                try
                 {
-                    idleCts.CancelAfter(UpstreamIdleTimeout);
-                    try
-                    {
-                        read = await input.ReadAsync(
-                            buffer.AsMemory(0, CopyBufferSize),
-                            idleCts.Token).ConfigureAwait(false);
-                    }
-                    catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-                    {
-                        throw new TimeoutException(
-                            $"No HLS media data arrived for {UpstreamIdleTimeout.TotalSeconds:0} seconds.");
-                    }
+                    read = await input.ReadAsync(
+                        buffer.AsMemory(0, CopyBufferSize),
+                        idleCts.Token).ConfigureAwait(false);
+                    // A downstream write is not time spent waiting for upstream.
+                    idleCts.CancelAfter(Timeout.InfiniteTimeSpan);
+                    idleCts.Token.ThrowIfCancellationRequested();
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    throw new TimeoutException(
+                        $"No HLS media data arrived for {UpstreamIdleTimeout.TotalSeconds:0} seconds.");
                 }
 
                 if (read == 0)
