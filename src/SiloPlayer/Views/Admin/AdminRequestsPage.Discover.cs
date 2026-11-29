@@ -126,6 +126,9 @@ public sealed partial class AdminRequestsPage
             var link = listForm.Text("url", type == "mdblist" ? "MDBList link" : S("web.admin.requests.rowDialog.tmdbListLink"), "AdminDiscoverListUrl", maximum: 2048, required: true);
             if (type == "mdblist")
             {
+                // Official DiscoverRowDialog uses the server-scope MDBList browser: a private list works through the server's key.
+                var privateHelp = U.Text(SiloPlayer.Helpers.CollectionText.Get("web.collections.templateGallery.pasteLinkPrivateServer", "Private lists work too if the server's MDBList API key belongs to the account that owns them."), 13, true);
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(privateHelp, "AdminDiscoverListUrlHelp"); listForm.Panel.Children.Add(privateHelp);
                 if (J.Flag(_capabilities, "discover_list_order")) listForm.Choice("order", "Order", "AdminDiscoverListOrder", [("", "List order"), ("newest_added", "Newest added"), ("newest_released", "Newest released")]);
                 var picks = Stack(); var search = Input("", "AdminDiscoverListSearch", "Search MDBList"); search.MaxLength = 200;
                 var sourcesRevision = 0;
