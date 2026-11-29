@@ -55,7 +55,7 @@ internal static class AdminSettingsUi
     {
         // Use a local template: app-wide Ghost/Accent styles intentionally use pill chrome elsewhere.
         // The radius is bound in every state, including hover and pressed.
-        var secondaryColor = AdminMonitorUi.ColorOf("SecondaryBrush", Color.FromArgb(255, 28, 28, 32));
+        var secondaryColor = AdminMonitorUi.ColorOf("SecondaryBackgroundBrush", Color.FromArgb(255, 28, 28, 32));
         var hover = primary ? "#B899FF" : secondary ? $"#CC{secondaryColor.R:X2}{secondaryColor.G:X2}{secondaryColor.B:X2}" : "{ThemeResource MutedBrush}";
         var template = (ControlTemplate)XamlReader.Load($$"""
             <ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" TargetType="Button">
@@ -77,7 +77,7 @@ internal static class AdminSettingsUi
             Content = label, Template = template, MinWidth = 0, MinHeight = 32, Height = 32,
             Padding = new(12, 0, 12, 0), CornerRadius = new(pill ? 16 : 10), FontSize = 14,
             FontWeight = FontWeights.Medium, UseSystemFocusVisuals = true,
-            Background = primary ? Accent : secondary ? Brush("SecondaryBrush") : new SolidColorBrush(Colors.Transparent),
+            Background = primary ? Accent : secondary ? Brush("SecondaryBackgroundBrush") : new SolidColorBrush(Colors.Transparent),
             Foreground = primary ? new SolidColorBrush(Color.FromArgb(255, 21, 21, 26)) : Brush("PrimaryTextBrush"),
             BorderBrush = primary ? Accent : Brush("BorderBrush"), BorderThickness = new(primary || secondary ? 0 : 1),
             FocusVisualPrimaryBrush = AdminMonitorUi.Solid(AdminMonitorUi.ColorOf("FocusVisualPrimaryBrush", Colors.White), .5),

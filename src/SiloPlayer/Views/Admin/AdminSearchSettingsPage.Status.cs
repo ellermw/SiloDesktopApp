@@ -315,7 +315,7 @@ public sealed partial class AdminSearchSettingsPage
         {
             Child = label, CornerRadius = new(6), Padding = new(8, 2, 8, 2), BorderThickness = new(1),
             BorderBrush = filled ? new SolidColorBrush(Colors.Transparent) : AdminMonitorUi.Solid(AdminMonitorUi.Border, .9),
-            Background = filled ? U.Brush("SecondaryBrush") : new SolidColorBrush(Colors.Transparent), VerticalAlignment = VerticalAlignment.Center,
+            Background = filled ? U.Brush("SecondaryBackgroundBrush") : new SolidColorBrush(Colors.Transparent), VerticalAlignment = VerticalAlignment.Center,
         };
     }
 
