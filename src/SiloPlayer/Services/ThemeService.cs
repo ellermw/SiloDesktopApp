@@ -167,6 +167,7 @@ public class ThemeService
         UpdateBrush(res, "AccentBackgroundBrush", colors.Accent);
         UpdateBrush(res, "SidebarAccentBrush", colors.SidebarAccent);
         UpdateBrush(res, "SidebarBorderBrush", colors.SidebarBorder);
+        UpdateBrush(res, "SidebarSectionDividerBrush", "#2E2E35");
 
         // Text
         UpdateBrush(res, "PrimaryTextBrush", colors.Foreground);
@@ -401,6 +402,7 @@ public class ThemeService
         SetToken(res, "AccentHover", highlight);
         SetToken(res, "AccentPressed", highlight);
         SetBrushColor(res, "SliderTrackFill", grayText);
+        SetBrushColor(res, "SidebarSectionDividerBrush", windowText);
         // Page backdrops read the background tokens; refresh them with the system ones.
         Helpers.PageBackdrop.RefreshAll();
         PaletteChanged?.Invoke();
