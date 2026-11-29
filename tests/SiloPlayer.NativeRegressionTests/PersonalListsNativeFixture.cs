@@ -148,8 +148,10 @@ internal static class PersonalListsNativeFixture
                     Program.Log($"Notification viewport={inbox.ActualWidth}, content={content.ActualWidth}, header={((Grid)inbox.FindName("HeaderGrid")).ActualWidth}.");
                     if (Math.Abs(content.ActualWidth - Math.Min(width, 1024)) > 1) throw new InvalidOperationException("Notifications content shrinks instead of filling the centered current WebUI 1024px container.");
                     var gutter = width >= 640 ? 24d : 16d;
-                    if (Math.Abs(content.Padding.Left - gutter) > .01 || Math.Abs(content.Padding.Right - gutter) > .01 || Math.Abs(((FrameworkElement)inbox.FindName("InboxHeader")).ActualWidth - (content.ActualWidth - 2 * gutter)) > 1)
-                        throw new InvalidOperationException($"Notifications column lost the WebUI 16px/24px side gutters: {content.Padding.Left}/{content.Padding.Right}.");
+                    // The gutters pad the list inside its scroller, so its scrollbar sits in the right gutter.
+                    var gutters = ((ListView)inbox.FindName("NotificationsList")).Padding;
+                    if (Math.Abs(gutters.Left - gutter) > .01 || Math.Abs(gutters.Right - gutter) > .01 || Math.Abs(((FrameworkElement)inbox.FindName("InboxHeader")).ActualWidth - (content.ActualWidth - 2 * gutter)) > 1)
+                        throw new InvalidOperationException($"Notifications column lost the WebUI 16px/24px side gutters: {gutters.Left}/{gutters.Right}.");
                     inboxViewport.Background = inbox.Background;
                     // Capture settled item entrance transitions rather than their faded,
                     // translated intermediate frames.

@@ -333,8 +333,9 @@ public sealed partial class NotificationsPage : Page
         // 16px side gutters, widening to 24px from the 640px breakpoint.
         var viewport = WebUiViewport.Width(this, width);
         var gutter = viewport >= 640 ? 24 : 16;
-        PageContent.Padding = new Thickness(gutter, 0, gutter, 0);
-        NotificationsList.Padding = new Thickness(0, viewport >= 1024 ? 64 : 48, 0, 100);
+        // The gutters pad the list inside its scroller, so the scrollbar sits in the right gutter, not over the cards.
+        PageContent.Padding = new Thickness(0);
+        NotificationsList.Padding = new Thickness(gutter, viewport >= 1024 ? 64 : 48, gutter, 100);
         PageContent.Width = Math.Min(width, 1024);
         InboxHeader.Width = Math.Max(0, PageContent.Width - 2 * gutter);
         var narrowToolbar = InboxHeader.Width < 640;

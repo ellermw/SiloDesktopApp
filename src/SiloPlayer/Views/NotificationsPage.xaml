@@ -6,8 +6,8 @@
     Background="{StaticResource AppBackgroundBrush}"
     SizeChanged="Page_SizeChanged" loc:Localized.Direction="True">
 
-    <Grid x:Name="PageContent" MaxWidth="1024" HorizontalAlignment="Center" Padding="16,0">
-        <ListView x:Name="NotificationsList" SelectionMode="None" VerticalAlignment="Top" Padding="0,64,0,100">
+    <Grid x:Name="PageContent" MaxWidth="1024" HorizontalAlignment="Center">
+        <ListView x:Name="NotificationsList" SelectionMode="None" VerticalAlignment="Top" Padding="16,64,16,100">
             <ListView.Header>
                 <StackPanel x:Name="InboxHeader" Spacing="16" Margin="0,0,0,16">
         <Grid x:Name="HeaderGrid" ColumnSpacing="8" RowSpacing="12" Margin="0,0,0,8">
