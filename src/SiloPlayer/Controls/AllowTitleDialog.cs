@@ -29,7 +29,7 @@ public sealed class AllowTitleDialog : ContentDialog
         var content = new StackPanel { Spacing = 12, MinWidth = 280, MaxWidth = 440 };
         content.Children.Add(new TextBlock { Text = "Allow these profiles to watch this title above their content limits. Changes save immediately. Library access still applies.", TextWrapping = TextWrapping.Wrap });
         content.Children.Add(_rows); content.Children.Add(_error); content.Children.Add(_retry);
-        Content = new ScrollViewer { Content = content, MaxHeight = 520, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        Content = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = content, MaxHeight = 520, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
         Opened += async (_, _) => { _open = true; await RefreshAsync(); };
         Closed += (_, _) => _open = false;
         _retry.Click += async (_, _) => await RefreshAsync();

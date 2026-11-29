@@ -302,11 +302,11 @@ public sealed class ServerActivityButton : UserControl
                     ServerActivityPresentation.FormatBadgeCount(preparations.ActiveCount), preparations.ActiveCount > 0,
                     PreparationsContent(preparations, OpenHref, _canOpenHref), HrefAction(PreparationsHref), last: true));
         }
-        _popover.Children.Add(new ScrollViewer
+        _popover.Children.Add(SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer
         {
             MaxHeight = 400, Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-        });
+        }));
     }
 
     private void OpenActivity()
