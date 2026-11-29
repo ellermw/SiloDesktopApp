@@ -681,11 +681,11 @@ internal static class AdminUsersUi
     /// </summary>
     internal static ScrollViewer FitTable(Grid grid, double floor = 0)
     {
-        var scroller = new ScrollViewer
+        var scroller = SiloPlayer.Helpers.ScrollbarGutter.ReserveBottom(new ScrollViewer
         {
             Content = grid, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
             HorizontalScrollMode = ScrollMode.Enabled, VerticalScrollMode = ScrollMode.Disabled,
-        };
+        });
         var columns = grid.ColumnDefinitions;
         var weights = columns.Select(column => column.Width.IsStar ? column.Width.Value : 0).ToArray();
         void Fit()

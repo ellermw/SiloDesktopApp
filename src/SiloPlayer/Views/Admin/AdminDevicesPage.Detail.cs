@@ -319,7 +319,7 @@ public sealed partial class AdminDevicesPage
             button.Unchecked += (_, _) => { if (_profile == tab.Id) button.IsChecked = true; };
             strip.Children.Add(button);
         }
-        _tabsHost.Children.Add(new ScrollViewer { Content = strip, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, HorizontalScrollMode = ScrollMode.Auto });
+        _tabsHost.Children.Add(SiloPlayer.Helpers.ScrollbarGutter.ReserveBottom(new ScrollViewer { Content = strip, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, HorizontalScrollMode = ScrollMode.Auto }));
 
         var overrides = active.Overrides.GroupBy(x => x.Text("key")).ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
         var forceAll = DeviceOverrides.Count == 0; var showAll = forceAll || _showAll;

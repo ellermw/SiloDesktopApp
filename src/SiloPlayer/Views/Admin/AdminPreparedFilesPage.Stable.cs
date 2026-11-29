@@ -163,8 +163,8 @@ public sealed partial class AdminPreparedFilesPage
             }
             _frame.Children.Add(header);
             _frame.Children.Add(Body);
-            Children.Add(new ScrollViewer { Content = _frame, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollMode = ScrollMode.Enabled,
-                VerticalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled });
+            Children.Add(SiloPlayer.Helpers.ScrollbarGutter.ReserveBottom(new ScrollViewer { Content = _frame, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollMode = ScrollMode.Enabled,
+                VerticalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled }));
         }
 
         public StackPanel Body { get; } = new();

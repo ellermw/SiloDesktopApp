@@ -385,7 +385,7 @@ public sealed partial class AdminHomeSectionsPage
         if (_narrow)
         {
             _editorFields.Padding = new(28, 0, 28, 0);
-            _editorFields.Children.Add(new ScrollViewer { Content = railChips, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollMode = ScrollMode.Disabled });
+            _editorFields.Children.Add(SiloPlayer.Helpers.ScrollbarGutter.ReserveBottom(new ScrollViewer { Content = railChips, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollMode = ScrollMode.Disabled }));
             _editorFields.Children.Add(pane);
             if (rows.Count > 0) _editorFields.Children.Add(U.Text(T("web.home.addRow.picker.onPageNote", new { page = PageLabel }), 12, true));
         }
@@ -756,7 +756,7 @@ public sealed partial class AdminHomeSectionsPage
                 finally { if (entered) _posterSlots.Release(); }
             };
         }
-        panel.Children.Add(new ScrollViewer { Content = rail, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled });
+        panel.Children.Add(SiloPlayer.Helpers.ScrollbarGutter.ReserveBottom(new ScrollViewer { Content = rail, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled }));
         return panel;
     }
 }

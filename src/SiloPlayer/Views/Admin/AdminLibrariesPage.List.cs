@@ -167,11 +167,11 @@ public sealed partial class AdminLibrariesPage
         }
         // A horizontal scroller measures its content at unlimited width, so the table's width is set from the scroller's viewport here: the table is as wide as its
         // card (and wider only when its columns need it), and the warning sentence under a row wraps at that width instead of making the table as wide as itself.
-        var scroller = new ScrollViewer
+        var scroller = SiloPlayer.Helpers.ScrollbarGutter.ReserveBottom(new ScrollViewer
         {
             Content = grid, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
             HorizontalScrollMode = ScrollMode.Enabled, VerticalScrollMode = ScrollMode.Disabled,
-        };
+        });
         grid.Width = TableMinWidth(grid);
         foreach (var full in fullRows) full.Width = grid.Width;
         scroller.SizeChanged += (_, args) => FitTableWidth(grid, fullRows, args.NewSize.Width);

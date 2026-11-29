@@ -72,7 +72,7 @@ public sealed partial class AdminRequestsPage
             { _view = target; ReplaceLocation("view", target); await RefreshQueueAsync(); }, view == _view);
             _viewButtons.Add(view, tab); tabs.Children.Add(tab);
         }
-        _content.Children.Add(new ScrollViewer { Content = tabs, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled });
+        _content.Children.Add(SiloPlayer.Helpers.ScrollbarGutter.ReserveBottom(new ScrollViewer { Content = tabs, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled }));
         var search = Input(_search, "AdminRequestQueueSearch", S("web.admin.requests.queue.searchPlaceholder")); search.MaxLength = 200;
         var media = Select("AdminRequestQueueMedia", [("", S("web.admin.requests.queue.media.all")), ("movie", S("web.admin.requests.queue.media.movies")), ("series", S("web.admin.requests.queue.media.series"))], _media);
         // These two are event handlers, not Button actions: a read that fails or is superseded under a write review rethrows and must end here.
@@ -178,7 +178,7 @@ public sealed partial class AdminRequestsPage
             controls.Children.Add(Button(S("web.admin.requests.reasonDialog.bulkDecline.confirm", Count(_selected.Count)), "AdminRequestBulkDecline", () => BulkAsync("decline")));
             controls.Children.Add(Button(S("web.admin.requests.bulk.clear"), "AdminRequestBulkClear", () => { _selected.Clear(); RenderQueue(); return Task.CompletedTask; }));
         }
-        _bulkBar.Children.Add(new ScrollViewer { Content = controls, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled });
+        _bulkBar.Children.Add(SiloPlayer.Helpers.ScrollbarGutter.ReserveBottom(new ScrollViewer { Content = controls, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled }));
     }
     private FrameworkElement QueueRow(JsonObject request)
     {
@@ -213,7 +213,7 @@ public sealed partial class AdminRequestsPage
             actions.Children.Add(Button(label, "AdminRequest" + char.ToUpperInvariant(action[0]) + action[1..] + "-" + id, () => ActAsync(request, captured), action == "approve"));
         }
         actions.Children.Add(Button("Details", "AdminRequestDetails-" + id, () => DetailsAsync(request)));
-        var actionHost = new ScrollViewer { Content = actions, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        var actionHost = SiloPlayer.Helpers.ScrollbarGutter.ReserveBottom(new ScrollViewer { Content = actions, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled });
         var grid = new Grid { ColumnSpacing = 24, RowSpacing = 12 };
         grid.Children.Add(panel); grid.Children.Add(stateInfo); grid.Children.Add(targetInfo); grid.Children.Add(actionHost);
         bool? wasWide = null;
