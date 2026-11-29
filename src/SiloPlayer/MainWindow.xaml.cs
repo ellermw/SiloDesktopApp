@@ -3163,10 +3163,10 @@ public sealed partial class MainWindow : Window
                 PlayerOverlayControl.Deactivate();
                 PlayerOverlayControl.Visibility = Visibility.Collapsed;
                 if (!IsAdminShellActive) NavView.IsPaneVisible = CanExposeAuthenticatedNavigation;
-                NavView.Margin = new Thickness(0, 0, 0, _playerService.IsAudiobook ? Controls.MiniPlayerBar.AudiobookHeightForWidth(MiniPlayerBarControl.ActualWidth) : 132);
-                ApplyResponsiveShellLayout();
                 MiniPlayerBarControl.Visibility = Visibility.Visible;
                 MiniPlayerBarControl.Activate();
+                NavView.Margin = new Thickness(0, 0, 0, _playerService.IsAudiobook ? MiniPlayerBarControl.Height : 132);
+                ApplyResponsiveShellLayout();
                 break;
         }
         // Every path above settles Now Listening's visibility; the covered shell
