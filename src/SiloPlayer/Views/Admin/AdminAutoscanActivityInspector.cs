@@ -138,6 +138,7 @@ public sealed class AutoscanInspector
                 IsTabStop = true, Padding = new(12, 8, 12, 8), CornerRadius = new(6), BorderThickness = new(1), BorderBrush = Solid(Destructive, 0.30), Background = Solid(Destructive, 0.10)
             };
             AutomationProperties.SetAutomationId(scroll, "AutoscanInspectorError"); AutomationProperties.SetName(scroll, A.T("pollStatus.error"));
+            SiloPlayer.Helpers.ScrollbarGutter.Reserve(scroll); // 16px while the error scrolls; the 12px inset otherwise
             _header.Children.Add(scroll);
         }
         _header.Children.Add(MetricStrip(_event, pills: true));
