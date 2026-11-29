@@ -163,7 +163,7 @@ public sealed class PlayerServiceSourceTests
     {
         var source = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "SiloPlayer", "Services", "PlayerService.SiloCast.cs"));
         var capture = source[..source.IndexOf("public async Task ApplySiloCastControlAsync", StringComparison.Ordinal)];
-        Assert.Contains(".Where(t => HasSubtitleSelectionRoute(t, routes))", capture);
+        Assert.Contains(".Where(track => HasSubtitleSelectionRoute(track, routes))", capture);
         Assert.Contains("!HasSubtitleSelectionRoute(subtitleTrack)", source);
     }
 
