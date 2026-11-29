@@ -33,6 +33,7 @@ public sealed class AdminDirectConnectionsControllerTests
         internal readonly DashboardManualTime Time = new();
         internal readonly AdminDirectConnectionsController Controller;
         internal string Enabled = "true", Port = "true", Stun = "stun.fixture.invalid:3478";
+        internal string? Effective;
         internal string Sensitive = """{"configured":[],"managed_by_env":[],"managed_by_env_vars":{}}""";
         internal HttpStatusCode SettingsStatus = HttpStatusCode.OK;
         internal Func<HttpRequestMessage, Task<HttpResponseMessage>>? Status, Put;
@@ -57,7 +58,7 @@ public sealed class AdminDirectConnectionsControllerTests
                     lock (Puts) Puts.Add(body + " | If-Match " + request.Headers.IfMatch);
                     return Put != null ? await Put(request) : Saved(body);
                 }
-                var response = path.EndsWith("effective") ? AdminMonitorKit.Json($$"""
+                var response = path.EndsWith("effective") ? AdminMonitorKit.Json(Effective ?? $$"""
                         {"direct_connections.enabled":"{{Enabled}}","direct_connections.port_mapping":"{{Port}}","direct_connections.stun_servers":"{{Stun}}","branding.server_name":"Other page"}
                         """, SettingsStatus)
                     : path.EndsWith("sensitive-status") ? AdminMonitorKit.Json(Sensitive)
@@ -115,6 +116,25 @@ public sealed class AdminDirectConnectionsControllerTests
         await Task.Delay(50);
         Assert.Equal(0, h.Count(StatusRead));
         Assert.Equal(0, h.Count(StatusRefresh));
+        Assert.Equal(0, h.Count(PeersRead));
+    }
+
+    [Fact]
+    public async Task EffectiveSettingsWithoutTheEnableKeyHideTheSectionAndPreventWrites()
+    {
+        using var h = await OpenedAsync(configure: h => h.Effective = """{"branding.server_name":"Older server"}""");
+        Assert.True(h.Controller.State.Loaded);
+        Assert.False(h.Controller.State.SectionVisible);
+        Assert.False(h.Controller.State.DiagnosticsVisible);
+        Assert.False(h.Controller.State.PeersVisible);
+        Assert.False(h.Controller.IsPolling);
+        Assert.False(h.Controller.SetEnabled(true));
+        Assert.False(h.Controller.SetPortMapping(true));
+        Assert.Empty(h.Controller.State.DirtyKeys);
+        Assert.False(h.Controller.State.CanSave);
+        await h.Controller.SaveAsync();
+        Assert.Equal(0, h.Writes);
+        Assert.Equal(0, h.Count(StatusRead));
         Assert.Equal(0, h.Count(PeersRead));
     }
 
@@ -213,6 +233,41 @@ public sealed class AdminDirectConnectionsControllerTests
         h.Controller.SetActive(true);
         await Until(() => h.Count(StatusRead) == 3 && h.Count(PeersRead) == 3, "activation read");
         Assert.Equal(0, h.Count(StatusRefresh));
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.NotFound)]
+    [InlineData(HttpStatusCode.MethodNotAllowed)]
+    public async Task UnsupportedPeersStayHiddenAndOnlyStatusKeepsPollingUntilReopen(HttpStatusCode status)
+    {
+        using var h = await OpenedAsync(configure: h => h.Peers = () => status == HttpStatusCode.NotFound
+            ? new HttpResponseMessage(status)
+            : Problem(status, "method_not_allowed", "This route is not available."));
+        await Until(() => h.Count(PeersRead) == 1 && !h.Controller.State.PeersVisible && h.Controller.State.Status != null,
+            "unsupported peers with working status");
+        Assert.True(h.Controller.State.DiagnosticsVisible);
+        Assert.False(h.Controller.State.PeersLoading);
+        Assert.Null(h.Controller.State.Peers);
+        Assert.Null(h.Controller.State.PeersFailure);
+        Assert.Null(h.Controller.State.PeersErrorDetail);
+
+        // If queried again by a poll or on activation, peers would now succeed; only a new owner should try.
+        h.Peers = null;
+        h.Status = _ => Task.FromResult(AdminMonitorKit.Json(StatusJson("capped")));
+        h.Time.Advance(TimeSpan.FromSeconds(15));
+        await Until(() => h.Controller.State.Status?.Hosts.Single().Features.Single().State == "capped", "status still polls");
+        h.Controller.SetActive(false);
+        h.Time.Advance(TimeSpan.FromSeconds(15));
+        h.Status = _ => Task.FromResult(AdminMonitorKit.Json(StatusJson("off")));
+        h.Controller.SetActive(true);
+        await Until(() => h.Controller.State.Status?.Hosts.Single().Features.Single().State == "off", "status refreshes on activation");
+        Assert.False(h.Controller.State.PeersVisible);
+        Assert.Equal(1, h.Count(PeersRead));
+
+        await h.Controller.OpenAsync();
+        await Until(() => h.Controller.State.Peers is not null, "new owner reads peers");
+        Assert.True(h.Controller.State.PeersVisible);
+        Assert.Equal(2, h.Count(PeersRead));
     }
 
     [Fact]

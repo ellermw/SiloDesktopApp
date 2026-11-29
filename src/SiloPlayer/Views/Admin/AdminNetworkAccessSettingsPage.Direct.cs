@@ -19,9 +19,8 @@ namespace SiloPlayer.Views.Admin;
 
 /// <summary>
 /// The Direct connections section of Network access (official <c>DirectConnectionsSection.tsx</c>): the enable switch, the
-/// readiness diagnostics with Run check, and the advanced Port mapping and STUN servers settings. It exists only while the saved
-/// switch is on or a key is staged; the page-wide save bar and leave guard cover its three settings. Every server string is shown
-/// as plain text, left to right.
+/// readiness diagnostics with Run check, connected devices when supported, and the advanced Port mapping and STUN servers
+/// settings. The page-wide save bar and leave guard cover its three settings. Every server string is shown as plain text, left to right.
 /// </summary>
 internal sealed class NetworkAccessDirectSection : StackPanel
 {
@@ -140,7 +139,7 @@ internal sealed class NetworkAccessDirectSection : StackPanel
             var wide = args.NewSize.Width >= PeersTableWidth;
             if (wide == _peersWide) return;
             _peersWide = wide;
-            if (_last.DiagnosticsVisible && _last.Peers is { Count: > 0 }) RenderPeers(_last);
+            if (_last.PeersVisible && _last.Peers is { Count: > 0 }) RenderPeers(_last);
         };
         _group.Fields.Children.Add(_peers);
 
@@ -205,14 +204,14 @@ internal sealed class NetworkAccessDirectSection : StackPanel
             _preferencesRead = true;
             try { _persistedOpen = _preferences()?.Read("network.direct") ?? false; } catch { _persistedOpen = false; }
         }
-        var loadFailed = current && state.LoadFailure != null;
+        var visible = current && state.SectionVisible;
+        var loadFailed = visible && state.LoadFailure != null;
         _loadAlert.Visibility = loadFailed ? Visibility.Visible : Visibility.Collapsed;
         if (loadFailed)
             U.UpdateLiveText(_loadText, state.Loaded
                 ? SettingsMessage(state.LoadFailure) ?? T.T("configure.native.direct.settingsFailed")
                 : T.T(DirectKey + "loadError"));
         _loadReload.IsEnabled = !state.Loading;
-        var visible = current && state.SectionVisible;
         _group.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
         if (!visible) { SaveMessage = null; ClearHosts(); _peersBody.Content = null; return; }
 
@@ -249,8 +248,9 @@ internal sealed class NetworkAccessDirectSection : StackPanel
         }
         finally { _syncing = false; }
         RenderDiagnostics(state);
-        _diagnostics.Visibility = _peers.Visibility = state.DiagnosticsVisible ? Visibility.Visible : Visibility.Collapsed;
-        if (previous.DiagnosticsVisible != state.DiagnosticsVisible || previous.PeersLoading != state.PeersLoading ||
+        _diagnostics.Visibility = state.DiagnosticsVisible ? Visibility.Visible : Visibility.Collapsed;
+        _peers.Visibility = state.PeersVisible ? Visibility.Visible : Visibility.Collapsed;
+        if (previous.PeersVisible != state.PeersVisible || previous.PeersLoading != state.PeersLoading ||
             previous.PeersFailure != state.PeersFailure || previous.PeersErrorDetail != state.PeersErrorDetail ||
             !ReferenceEquals(previous.Peers, state.Peers))
             RenderPeers(state);
@@ -259,7 +259,7 @@ internal sealed class NetworkAccessDirectSection : StackPanel
 
     private void RenderPeers(AdminDirectConnectionsState state)
     {
-        if (!state.DiagnosticsVisible) { _peersBody.Content = null; return; }
+        if (!state.PeersVisible) { _peersBody.Content = null; return; }
         if (state.PeersLoading)
         {
             var skeleton = U.Skeleton(48);

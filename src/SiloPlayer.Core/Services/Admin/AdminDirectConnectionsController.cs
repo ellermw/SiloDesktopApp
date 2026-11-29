@@ -31,9 +31,10 @@ public sealed record AdminDirectConnectionsState
     public LoggingRestartKeys RestartKeys { get; init; } = new();
     /// <summary>The STUN draft checked against the server's rules; only a draft the admin edited is checked.</summary>
     public AdminStunCheck Stun { get; init; } = AdminStunCheck.Valid;
-    /// <summary>The settings group stays visible while the page owns this section, including before settings have loaded.</summary>
+    /// <summary>The settings group is visible unless the server's loaded settings lack the Enable key.</summary>
     public bool SectionVisible { get; init; }
     public bool DiagnosticsVisible { get; init; }
+    public bool PeersVisible { get; init; }
     public bool PeersLoading { get; init; }
     public IReadOnlyList<AdminDirectConnectionPeer>? Peers { get; init; }
     public AdminFailureKind? PeersFailure { get; init; }
@@ -61,8 +62,8 @@ public sealed record AdminDirectConnectionsState
 /// <item>The three settings are one batched form read and written through the shared settings API; an untouched form sends
 /// nothing, a draft starts from the raw saved values, a key the environment sets is never sent, and the STUN list is checked
 /// with the server's rules before Save.</item>
-/// <item>Status and peer reads follow the saved enabled setting. They poll
-/// every 15 s only while <see cref="SetActive"/> is true and playback is not loading; a failed poll keeps the data and keeps polling.</item>
+/// <item>Status and peer reads follow the saved enabled setting. They poll every 15 s only while <see cref="SetActive"/>
+/// is true and playback is not loading. A missing peers endpoint stops peer reads for the current page owner.</item>
 /// <item>Request order decides: a poll that started before a Run check result was published is dropped; a check result always
 /// replaces the status; a result is applied only for the owner, section and request that asked.</item>
 /// <item>Run check sends one refresh with no replay. A refusal shows the server's detail; a timeout or transport failure is an
@@ -93,6 +94,7 @@ public sealed class AdminDirectConnectionsController : IDisposable
     private AdminFailureKind? _peersFailure;
     private string? _peersErrorDetail;
     private DateTimeOffset _peersReadAt = DateTimeOffset.MinValue;
+    private bool _peersUnsupported, _hasEnabledSetting;
     private long _statusSeq, _checkSeq, _publications, _revision;
     private bool _statusRunning, _checking, _active, _disposed;
     private AdminDirectConnectionsCheckOutcome _checkOutcome;
@@ -177,8 +179,11 @@ public sealed class AdminDirectConnectionsController : IDisposable
             var snapshot = await effective.ConfigureAwait(false);
             Update(owner, () =>
             {
-                if (reload && _form != null) _form.Reload(snapshot.Values, snapshot.ETag, preserveDraft);
+                // The form fills in missing keys with empty strings, so check support on the snapshot itself.
+                var hasEnabledSetting = snapshot.Values.ContainsKey(R.Enabled);
+                if (reload && _form != null) _form.Reload(snapshot.Values, snapshot.ETag, preserveDraft && hasEnabledSetting);
                 else _form = new(R.Keys, R.Secrets, snapshot.Values, snapshot.ETag);
+                _hasEnabledSetting = hasEnabledSetting;
                 _environment = AdminEnvManagedSettings.Resolve(status, _environment).Restrict(R.Keys);
                 _form.ApplyEnvironment(_environment);
                 _restartKeys = restartKeys;
@@ -194,7 +199,7 @@ public sealed class AdminDirectConnectionsController : IDisposable
 
     // ── Editing and saving ───────────────────────────────────────────────────────
 
-    private bool CanEdit(string key) => _form != null && !_loading && !_saving && _state.Loaded && !_environment.IsManaged(key) && !AccessBlocked(_loadFailure);
+    private bool CanEdit(string key) => _form != null && _state.SectionVisible && !_loading && !_saving && _state.Loaded && !_environment.IsManaged(key) && !AccessBlocked(_loadFailure);
 
     private static bool AccessBlocked(AdminFailureKind? failure) => failure is AdminFailureKind.Unauthorized or AdminFailureKind.Forbidden
         or AdminFailureKind.ProfileVerificationRequired or AdminFailureKind.DemoRestricted or AdminFailureKind.CapabilityUnavailable;
@@ -439,6 +444,7 @@ public sealed class AdminDirectConnectionsController : IDisposable
 
     private void StartPeersReadLocked(MonitorAuthorityLease owner)
     {
+        if (_peersUnsupported) return;
         var read = CancellationTokenSource.CreateLinkedTokenSource(owner.Token);
         _peersRead = read;
         _ = Task.Run(async () =>
@@ -453,9 +459,10 @@ public sealed class AdminDirectConnectionsController : IDisposable
                 if (!ReferenceEquals(_peersRead, read)) return;
                 _peersRead = null;
                 if (_disposed || !_lifetime.IsCurrent(owner) || !_state.DiagnosticsVisible) return;
+                _peersUnsupported = failure is ApiException { StatusCode: 404 or 405 };
                 _peers = result;
-                _peersFailure = failure == null ? null : ClassifyRead(failure, owner);
-                _peersErrorDetail = (failure as ApiException)?.ProblemDetail;
+                _peersFailure = failure == null || _peersUnsupported ? null : ClassifyRead(failure, owner);
+                _peersErrorDetail = _peersUnsupported ? null : (failure as ApiException)?.ProblemDetail;
                 _peersReadAt = _time.GetUtcNow();
                 Derive();
             }
@@ -511,8 +518,9 @@ public sealed class AdminDirectConnectionsController : IDisposable
                 Stun = stunEdited ? R.CheckStunServers(values[R.StunServers]) : AdminStunCheck.Valid,
             };
         }
-        var visible = _owner is { IsCurrent: true };
+        var visible = _owner is { IsCurrent: true } && (!state.Loaded || _hasEnabledSetting);
         var enabled = visible && R.DiagnosticsVisible(state.PersistedValues.GetValueOrDefault(R.Enabled));
+        var peersVisible = enabled && !_peersUnsupported;
         SyncDiagnosticsLocked(enabled);
         var settingsDirty = state.DirtyKeys.Any(key => !_environment.IsManaged(key));
         state = state with
@@ -520,12 +528,11 @@ public sealed class AdminDirectConnectionsController : IDisposable
             Loading = _loading, LoadFailure = _loadFailure, Conflict = _conflict, OutcomeUnknown = _outcomeUnknown,
             SaveFailure = _saveFailure, SaveDetail = _saveDetail, Saving = _saving,
             EnvManaged = _environment, RestartKeys = _restartKeys, SectionVisible = visible, DiagnosticsVisible = enabled,
-            CanSave = settingsDirty && state.Stun.IsValid && !_conflict && !_outcomeUnknown && !AccessBlocked(_loadFailure) && state.Loaded && !_loading && !_saving &&
-                _owner is { IsCurrent: true },
+            CanSave = visible && settingsDirty && state.Stun.IsValid && !_conflict && !_outcomeUnknown && !AccessBlocked(_loadFailure) && state.Loaded && !_loading && !_saving,
             StatusLoading = enabled && _status == null && _statusFailure == null,
             Status = _status, StatusFailure = _statusFailure, StatusLimit = _statusLimit,
             Checking = _checking, CheckOutcome = _checkOutcome, CheckFailure = _checkFailure, CheckDetail = _checkDetail,
-            PeersLoading = enabled && _peers == null && _peersFailure == null,
+            PeersVisible = peersVisible, PeersLoading = peersVisible && _peers == null && _peersFailure == null,
             Peers = _peers, PeersFailure = _peersFailure, PeersErrorDetail = _peersErrorDetail,
             Polling = _poll != null, Revision = ++_revision,
         };
@@ -567,6 +574,7 @@ public sealed class AdminDirectConnectionsController : IDisposable
         _poll?.Dispose(); _poll = null;
         ClearStatusLocked();
         ClearPeersLocked();
+        _peersUnsupported = false; _hasEnabledSetting = false;
         _form?.Discard(); _form = null; _owner = null;
         _loading = false; _loadFailure = null; _conflict = false; _outcomeUnknown = false; _saving = false; _saveFailure = null; _saveDetail = null;
         _environment = AdminEnvManagedSettings.None; _restartKeys = new();
