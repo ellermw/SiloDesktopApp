@@ -116,7 +116,9 @@ public sealed partial class CollectionEditorPage
         _syncedBody.Children.Add(SyncedDivider(Field("web.collections.syncedList.syncHeading", "Sync", _newSchedule)));
         _syncedError.Foreground = CurrentBrush("ErrorBrush"); _syncedBody.Children.Add(_syncedError);
         _syncedImports = new(App.Services.GetRequiredService<CollectionsApi>(), App.Services.GetRequiredService<CatalogApi>(), requestClient: client);
-        RenderSyncedSource(); UpdateCurrentEditor(); var ownLists = LoadOwnListsAsync(); await LoadSyncedPicksAsync(); await ownLists;
+        RenderSyncedSource(); UpdateCurrentEditor();
+        _ = LoadOwnListsAsync();
+        await LoadSyncedPicksAsync();
     }
     private void RefreshSyncedLibraries()
     {

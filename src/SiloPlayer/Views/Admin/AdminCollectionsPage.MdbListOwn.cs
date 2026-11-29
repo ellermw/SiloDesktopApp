@@ -26,6 +26,10 @@ public sealed partial class AdminCollectionsPage
     private IReadOnlyList<MDBListAccountList>? _serverOwnLists;
     private string? _serverOwnListsError;
     private StackPanel? _mdbListPicker;
+    private Action? _refreshMdbListPicker;
+
+    private IReadOnlyList<MDBListAccountList>? ServerOwnLists => ReferenceEquals(_ownListsOwner, Controller.Owner) ? _serverOwnLists : null;
+    private bool OffersServerOwnLists => MDBListAccountLists.OffersOwnLists(Controller.Capabilities?.MdblistAccountLists == true, ServerOwnLists);
 
     private void RenderMdbListPicker(JsonObject draft, JsonObject config)
     {
@@ -45,10 +49,28 @@ public sealed partial class AdminCollectionsPage
     {
         var host = _mdbListPicker; if (host == null) return;
         host.Children.Clear();
-        var enabled = Controller.Capabilities?.MdblistAccountLists == true;
-        var offered = MDBListAccountLists.OffersOwnLists(enabled, ReferenceEquals(_ownListsOwner, Controller.Owner) ? _serverOwnLists : null);
+        var offered = OffersServerOwnLists;
         var showing = MDBListAccountLists.Showing(offered, _mdbListView);
-        if (offered) host.Children.Add(MdbListViewSwitch(showing, draft, config));
+        TextBlock? ownCount = null;
+        var viewSwitch = offered ? MdbListViewSwitch(showing, draft, config, out ownCount) : null;
+        if (viewSwitch != null) host.Children.Add(viewSwitch);
+        Action? refreshRows = null;
+        _refreshMdbListPicker = () =>
+        {
+            // Replace the active view only if an empty account forces a switch from Your lists to Browse.
+            if (!OffersServerOwnLists)
+            {
+                if (showing == MDBListPickerView.Own) FillMdbListPicker(draft, config);
+                else if (viewSwitch != null) host.Children.Remove(viewSwitch);
+                return;
+            }
+            if (ownCount != null && ServerOwnLists is { } lists)
+            {
+                ownCount.Text = CollectionText.Number(lists.Count);
+                ownCount.Visibility = Visibility.Visible;
+            }
+            refreshRows?.Invoke();
+        };
         if (showing == MDBListPickerView.Browse) { RenderMdbListSearch(draft, config, host); return; }
         var filter = new TextBox { Text = _ownListsFilter, MaxLength = 256, HorizontalAlignment = HorizontalAlignment.Stretch,
             PlaceholderText = CollectionText.Get("web.collections.templateGallery.searchOwnLists", "Search your lists") };
@@ -71,7 +93,7 @@ public sealed partial class AdminCollectionsPage
             heading.Inlines.Add(new Run { Text = CollectionText.Get("web.collections.copy.yourMdblistListsServerHelp", "From the account that owns the server's MDBList API key, private ones too"), Foreground = AdminMonitorUi.Solid(AdminMonitorUi.Muted) });
             rows.Children.Add(heading);
             var query = filter.Text.Trim();
-            var lists = ReferenceEquals(_ownListsOwner, Controller.Owner) ? _serverOwnLists : null;
+            var lists = ServerOwnLists;
             var shown = MDBListAccountLists.Filter(lists ?? [], query);
             var picked = config["url"]?.ToString();
             foreach (var list in shown)
@@ -104,13 +126,15 @@ public sealed partial class AdminCollectionsPage
                 rows.Children.Add(Line(CollectionText.Get("web.collections.templateGallery.noOwnMatches", $"None of your lists match “{query}”.", ("query", query))));
         }
         filter.TextChanged += (_, _) => { _ownListsFilter = filter.Text; Fill(); };
+        refreshRows = Fill;
         Fill();
         host.Children.Add(filter); host.Children.Add(frame);
     }
 
     /// <summary>Your lists (lock and count) or Browse MDBList.</summary>
-    private Border MdbListViewSwitch(MDBListPickerView showing, JsonObject draft, JsonObject config)
+    private Border MdbListViewSwitch(MDBListPickerView showing, JsonObject draft, JsonObject config, out TextBlock? ownCount)
     {
+        ownCount = null;
         var tabs = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
         foreach (var view in new[] { MDBListPickerView.Own, MDBListPickerView.Browse })
         {
@@ -123,8 +147,13 @@ public sealed partial class AdminCollectionsPage
                 var own = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
                 var icon = WebUiIcon.Create("lock", 14, foreground); icon.VerticalAlignment = VerticalAlignment.Center; own.Children.Add(icon);
                 own.Children.Add(new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center });
-                var lists = ReferenceEquals(_ownListsOwner, Controller.Owner) ? _serverOwnLists : null;
-                if (lists != null) own.Children.Add(new TextBlock { Text = CollectionText.Number(lists.Count), Foreground = AdminMonitorUi.Solid(AdminMonitorUi.Muted), VerticalAlignment = VerticalAlignment.Center });
+                var lists = ServerOwnLists;
+                ownCount = new TextBlock
+                {
+                    Text = lists == null ? "" : CollectionText.Number(lists.Count), Visibility = lists == null ? Visibility.Collapsed : Visibility.Visible,
+                    Foreground = AdminMonitorUi.Solid(AdminMonitorUi.Muted), VerticalAlignment = VerticalAlignment.Center,
+                };
+                own.Children.Add(ownCount);
                 content = own;
             }
             var button = new Button
@@ -159,8 +188,8 @@ public sealed partial class AdminCollectionsPage
             if (!ReferenceEquals(_ownListsOwner, owner) || !Current(owner)) return;
             _serverOwnListsError = AdminCollectionsController.Message(error);
         }
-        // Only the picker is redrawn, so a field being typed in keeps its focus.
-        if (Controller.Draft is { } draft && ReferenceEquals(draft, _mdbListDraft) && _mdbListPicker != null && _contents.Children.Contains(_mdbListPicker) && draft["source_config"] is JsonObject config) FillMdbListPicker(draft, config);
+        if (Controller.Draft is { } draft && ReferenceEquals(draft, _mdbListDraft) && _mdbListPicker != null && _contents.Children.Contains(_mdbListPicker))
+            _refreshMdbListPicker?.Invoke();
     }
 
     private static void AutomationIdOf(DependencyObject control, string id) => Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(control, id);

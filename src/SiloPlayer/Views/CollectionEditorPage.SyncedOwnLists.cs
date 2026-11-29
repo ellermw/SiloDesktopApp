@@ -98,13 +98,13 @@ public sealed partial class CollectionEditorPage
         try
         {
             var response = await App.Services.GetRequiredService<CollectionsApi>().GetMyMDBListListsAsync();
-            if (generation != _ownListsGeneration || !_editorActive || !client.IsCurrentContext(context)) return;
+            if (generation != _ownListsGeneration || !_editorActive || !_newSynced || !client.IsCurrentContext(context)) return;
             _ownLists = response.Items;
         }
         catch (OperationCanceledException) { return; }
         catch (Exception error)
         {
-            if (generation != _ownListsGeneration || !_editorActive || !client.IsCurrentContext(context)) return;
+            if (generation != _ownListsGeneration || !_editorActive || !_newSynced || !client.IsCurrentContext(context)) return;
             _ownLists = null; _ownListsError = CollectionText.Problem(error);
         }
         finally { if (generation == _ownListsGeneration) _ownListsLoading = false; }
