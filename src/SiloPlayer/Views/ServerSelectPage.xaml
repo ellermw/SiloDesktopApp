@@ -44,7 +44,8 @@
                 x:Name="ServerList"
                 ItemsSource="{x:Bind ViewModel.Servers, Mode=OneWay}"
                 SelectionMode="None"
-                MaxHeight="300">
+                MaxHeight="300"
+                Padding="0,0,16,0">
                 <ListView.ItemTemplate>
                     <DataTemplate>
                         <Grid Padding="12,8" ColumnSpacing="12">
@@ -56,9 +57,11 @@
                             <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
                                 <TextBlock
                                     Text="{Binding Name}"
+                                    TextTrimming="CharacterEllipsis"
                                     Style="{StaticResource BodyTextStyle}" />
                                 <TextBlock
                                     Text="{Binding Url}"
+                                    TextTrimming="CharacterEllipsis"
                                     Style="{StaticResource CaptionTextStyle}" />
                             </StackPanel>
                             <Button
