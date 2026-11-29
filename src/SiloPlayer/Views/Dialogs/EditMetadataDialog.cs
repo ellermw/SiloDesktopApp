@@ -398,12 +398,6 @@ public sealed partial class EditMetadataDialog : ContentDialog
         input.ValueChanged += (_, _) => { if (_updatingForm) return; CaptureVisibleValue(key, double.IsNaN(input.Value) ? null : input.Value); RefreshLocks(); };
         group.Children.Add(input); panel.Children.Add(group);
     }
-    private void Choice(StackPanel panel, string key, string label, string[] options)
-    {
-        var input = new ComboBox { Header = label, ItemsSource = options, SelectedItem = _state.Fields[key], HorizontalAlignment = HorizontalAlignment.Stretch };
-        _choiceInputs[key] = input;
-        input.SelectionChanged += (_, _) => { if (!_updatingForm) CaptureVisibleValue(key, input.SelectedItem as string ?? ""); }; _fieldGroups[key] = input; panel.Children.Add(input);
-    }
     private async void Save(ContentDialog sender, ContentDialogButtonClickEventArgs args)
     {
         args.Cancel = true; if (WritePending || !CurrentOwner) return;

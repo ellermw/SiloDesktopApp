@@ -969,8 +969,8 @@ public partial class ItemDetailViewModel : ObservableObject,
         var generation = Volatile.Read(ref _watchedWriteGeneration);
         var context = _catalogApi.CaptureContext();
         var libraryId = LibraryId;
-        var localRevision = Volatile.Read(ref _localStateGeneration);
-        var remoteRevision = Volatile.Read(ref _remotePlaybackStateGeneration);
+        long localRevision;
+        long remoteRevision;
         bool Current() => _stateRefreshActive && !cancellationToken.IsCancellationRequested
             && ReferenceEquals(Item, item) && LibraryId == libraryId && _catalogApi.IsCurrentContext(context)
             && generation == Volatile.Read(ref _watchedWriteGeneration)

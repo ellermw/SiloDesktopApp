@@ -19,7 +19,6 @@ public partial class App : Application
     private UiStallMonitor? _uiStallMonitor;
     private Mutex? _singleInstanceMutex;
     private CancellationTokenSource? _activationPipeCts;
-    private Task? _activationPipeTask;
     private AppInstanceNames _instanceNames = AppInstanceNames.Create(null);
 
     public static IServiceProvider Services =>
@@ -154,7 +153,7 @@ public partial class App : Application
     private void StartActivationPipeListener()
     {
         _activationPipeCts = new CancellationTokenSource();
-        _activationPipeTask = ListenForActivationsAsync(_activationPipeCts.Token);
+        _ = ListenForActivationsAsync(_activationPipeCts.Token);
     }
 
     private async Task ListenForActivationsAsync(CancellationToken ct)

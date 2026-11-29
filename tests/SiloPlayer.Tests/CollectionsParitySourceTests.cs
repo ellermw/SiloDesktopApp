@@ -179,7 +179,7 @@ public sealed class CollectionsParitySourceTests
         Assert.Contains("SmartCollectionWizardPage", documentTitle);
         Assert.Contains("New collection", collectionsXaml);
         Assert.DoesNotContain("Smart Wizard", collectionsXaml);
-        Assert.Contains("Navigate<SmartCollectionWizardPage>", collectionsPage);
+        Assert.Contains("Navigate<CollectionEditorPage>(new CollectionEditorNavigationArgs(\"smart\"))", collectionsPage);
         Assert.DoesNotContain("IsAdmin", File.ReadAllText(wizardViewModel));
         Assert.Contains("MediaScope", File.ReadAllText(wizardViewModel));
         Assert.Contains("\"episode\"", File.ReadAllText(wizardViewModel));

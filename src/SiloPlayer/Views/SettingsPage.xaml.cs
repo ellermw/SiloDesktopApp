@@ -351,10 +351,8 @@ public sealed partial class SettingsPage : Page
             SettingsContentPanel.Width = DevicesPanel.Visibility == Visibility.Visible ? frameWidth : Math.Min(1120, frameWidth);
         }
         NormalizeSettingsPageHeaders();
-        ReflowSettingsGroupPadding(SettingsContentPanel, ActualWidth < 640);
+        ReflowSettingsSections();
     }
-
-    private void ReflowSettingsGroupPadding(DependencyObject parent, bool narrow) => ReflowSettingsSections();
 
 
     private static void SetSettingsNavigationGroupLayout(StackPanel group, bool isCompact)
@@ -1107,7 +1105,7 @@ _webhookPlexAuthCts?.Cancel();
             {
                 if ((entry.Tag is "Profiles" or "Account" or "Sessions") && !_canManageProfiles || entry.Tag == "Requests" && !_requestsAvailable) continue;
                 if (entry.Tag == "WebhookSync" && !WebhookAvailable) continue;
-                var card = BuildSettingsOverviewCard(entry.Tag, entry.Label, entry.Description, entry.Glyph);
+                var card = BuildSettingsOverviewCard(entry.Tag, entry.Label, entry.Description);
                 cards.Children.Add(card);
                 _settingsOverviewCards.Add(new SettingsOverviewCard(
                     card,
@@ -1164,7 +1162,7 @@ _webhookPlexAuthCts?.Cancel();
         }
     }
 
-    private Button BuildSettingsOverviewCard(string tag, string label, string description, string glyph)
+    private Button BuildSettingsOverviewCard(string tag, string label, string description)
     {
         var text = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
         text.Children.Add(new TextBlock { Text = label, FontSize = 15, FontWeight = FontWeights.SemiBold });
@@ -2279,7 +2277,6 @@ _webhookPlexAuthCts?.Cancel();
             Apply();
         };
         accentButton.Flyout = BuildCardOverlayAccentFlyout(
-            definition.Id,
             () => selectedAccent,
             value =>
             {
@@ -2326,7 +2323,6 @@ _webhookPlexAuthCts?.Cancel();
     }
 
     private Flyout BuildCardOverlayAccentFlyout(
-        string overlayId,
         Func<string?> current,
         Action<string?> selected)
     {
@@ -3522,11 +3518,6 @@ _webhookPlexAuthCts?.Cancel();
         "collection_posters" => SiloPlayer.Core.Services.HomeRowText.T("web.home.rows.kinds.collectionPosters"),
         _ => type.Replace('_', ' '),
     };
-
-    private void HomeSectionsSave_Click(object sender, RoutedEventArgs e)
-    {
-        _ = ViewModel.SaveHomeSectionsCommand.ExecuteAsync(null);
-    }
 
     private async void HomeSectionsAdd_Click(object sender, RoutedEventArgs e)
     {
@@ -6165,7 +6156,7 @@ _webhookPlexAuthCts?.Cancel();
 
     private void WebhookCopyUrl_Click(object sender, RoutedEventArgs e)
     {
-        if (CaptureWebhookOwner() is not { } owner) return;
+        if (CaptureWebhookOwner() is not { }) return;
         var package = new DataPackage();
         package.SetText(WebhookUrlBox.Text ?? "");
         Clipboard.SetContent(package);

@@ -751,15 +751,6 @@ public sealed partial class RequestsPage : Page
         finally { if (ReferenceEquals(_libraryCheckOwner, owner)) _libraryChecks.Remove(contentId); }
     }
 
-    private static TextBlock TitleText(string text) => new()
-    {
-        Text = text,
-        FontSize = 14,
-        FontWeight = FontWeights.SemiBold,
-        Foreground = Brush("PrimaryTextBrush"),
-        TextTrimming = TextTrimming.CharacterEllipsis,
-    };
-
     private static Brush Brush(string key) => (Brush)Application.Current.Resources[key];
 
     private static string SelectedTag(ComboBox comboBox, string fallback)

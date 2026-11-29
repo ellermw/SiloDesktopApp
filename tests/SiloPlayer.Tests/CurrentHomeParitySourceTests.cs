@@ -85,7 +85,8 @@ public sealed class CurrentHomeParitySourceTests
         Assert.DoesNotContain("BrowseableSectionTypes", code);
         Assert.Contains("OnRetry", code);
         Assert.Contains("Scope: \"home\"", home);
-        Assert.Contains("ConfigureSectionNavigation(row, updated)", home);
+        var reused = home[home.IndexOf("if (!ReferenceEquals(row.Section, section)) row.Section = section;", StringComparison.Ordinal)..];
+        Assert.Contains("ConfigureSectionNavigation(row, section)", reused[..reused.IndexOf('}')]);
         Assert.Contains("ConfigureSectionNavigation(row, section)", home);
         Assert.DoesNotContain("row.OnViewAll = null", home);
         Assert.Contains("ApplySectionRowWidth(row, ActualWidth)", home);
