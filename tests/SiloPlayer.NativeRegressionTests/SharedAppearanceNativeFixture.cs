@@ -5,6 +5,7 @@ using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using SiloPlayer.Core.Api;
@@ -35,6 +36,7 @@ internal static class SharedAppearanceNativeFixture
         theme.ApplySavedTheme();
         ColorIs("AppBackgroundBrush", "#FF141417");
         ColorIs("AccentBrush", "#FFE8E8EC");
+        await CaptureSharedChromeAsync(parent);
         var originalBrush = Application.Current.Resources["AccentBrush"];
         handler.Vars = new() { ["primary"] = "#4f46e5", ["ring"] = "#123", ["sidebar-primary"] = "#abcdef", ["foreground"] = "var(--primary)", ["background"] = "#182030" };
         await theme.SyncFromServerAsync();
@@ -206,6 +208,73 @@ internal static class SharedAppearanceNativeFixture
         var color = ((SolidColorBrush)Application.Current.Resources[name]).Color;
         var actual = $"#{color.A:X2}{color.R:X2}{color.G:X2}{color.B:X2}";
         if (actual != expected) throw new InvalidOperationException($"{name}: expected {expected}, got {actual}.");
+    }
+
+    private static async Task CaptureSharedChromeAsync(StackPanel parent)
+    {
+        ColorIs("SecondaryBackgroundBrush", "#FF232328");
+        ColorIs("SuccessBrush", "#FF57CB60");
+        ColorIs("WarningBrush", "#FFEAB532");
+        ColorIs("InfoBrush", "#FF4BA3F7");
+        ColorIs("SidebarSectionDividerBrush", "#FF2E2E35");
+        ColorIs("WebUiPrimaryHoverBrush", "#FFD3D3D7");
+        ColorIs("TextControlBorderBrushPointerOver", "#FF6A6A74");
+        ColorIs("ComboBoxBorderBrushPointerOver", "#FF6A6A74");
+        ColorIs("TextControlBackground", "#FF141417");
+        ColorIs("ComboBoxBackground", "#FF141417");
+        ColorIs("TextControlPlaceholderForeground", "#FFA4A4AE");
+        ColorIs("ComboBoxPlaceHolderForeground", "#FFA4A4AE");
+        ColorIs("ScrollBarThumbBackground", "#26E8E8EC");
+        ColorIs("ToggleSwitchStrokeOff", "#4DA4A4AE");
+        var resources = Application.Current.Resources;
+        var primary = new Button { Content = "Primary hover", Style = (Style)resources["AccentButtonStyle"] };
+        var outline = new Button { Content = "Outline", Style = (Style)resources["OutlineButtonStyle"] };
+        var secondary = new Button { Content = "Secondary", Style = (Style)resources["SecondaryButtonStyle"] };
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, Children = { primary, outline, secondary } };
+        var field = new TextBox { PlaceholderText = "Text field" };
+        var select = new ComboBox { PlaceholderText = "Select field", Width = 192, Items = { "Choice" } };
+        var toggle = new ToggleSwitch { Header = "Unchecked" };
+        var divider = new Border { Width = 20, Height = 1, HorizontalAlignment = HorizontalAlignment.Left,
+            Background = (Brush)resources["SidebarSectionDividerBrush"] };
+        var statuses = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
+        foreach (var label in new[] { "Success", "Warning", "Info" })
+            statuses.Children.Add(new TextBlock { Text = label, Foreground = (Brush)resources[label + "Brush"] });
+        var scroll = new ScrollBar { Orientation = Orientation.Horizontal, Width = 320, Maximum = 100, ViewportSize = 40, Value = 20 };
+        var chrome = new StackPanel { Padding = new Thickness(16), Spacing = 10, Width = 440,
+            Background = (Brush)resources["SurfaceBrush"], Children = { buttons, field, select, toggle, divider, statuses, scroll } };
+        var tooltip = new ToolTip { Content = "Tooltip preview" };
+        ToolTipService.SetToolTip(outline, tooltip);
+        var flyout = new Flyout { Content = new TextBlock { Text = "Flyout preview", Margin = new Thickness(12) } };
+        parent.Children.Add(chrome);
+        try
+        {
+            chrome.UpdateLayout();
+            await Task.Delay(100);
+            VisualStateManager.GoToState(primary, "PointerOver", false);
+            VisualStateManager.GoToState(field, "PointerOver", false);
+            VisualStateManager.GoToState(select, "PointerOver", false);
+            VisualStateManager.GoToState(scroll, "MouseIndicator", false);
+            VisualStateManager.GoToState(scroll, "ExpandedWithoutAnimation", false);
+            await CaptureAsync(chrome, "shared-chrome-cinema-dark.png");
+
+            tooltip.IsOpen = true;
+            await Task.Delay(200);
+            await CaptureAsync(tooltip, "shared-tooltip.png");
+            tooltip.IsOpen = false;
+
+            flyout.ShowAt(outline);
+            await Task.Delay(200);
+            var presenter = VisualTreeHelper.GetOpenPopupsForXamlRoot(chrome.XamlRoot)
+                .Select(popup => popup.Child).OfType<FlyoutPresenter>().Single();
+            await CaptureAsync(presenter, "shared-flyout.png");
+            Program.Log("PASS: Cinema Dark shared chrome, tooltip and flyout captured.");
+        }
+        finally
+        {
+            tooltip.IsOpen = false;
+            flyout.Hide();
+            parent.Children.Remove(chrome);
+        }
     }
 
     private static void Invoke(object target, string name, params object[] args)
