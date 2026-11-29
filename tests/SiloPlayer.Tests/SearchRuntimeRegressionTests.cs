@@ -99,8 +99,8 @@ public sealed class SearchRuntimeRegressionTests
         Assert.DoesNotContain("EnsureSearchFiltersLoadedAsync", debounce);
         Assert.DoesNotContain("EnsureSearchFiltersLoadedAsync", enter);
         Assert.Contains("await EnsureSearchFiltersLoadedAsync();", openFilters);
-        Assert.Contains("ViewModel.LoadFiltersAsync(query, mediaType)", page);
-        Assert.Contains("q: normalizedQuery", viewModel);
+        Assert.Contains("ViewModel.LoadFiltersAsync(mediaType)", page);
+        Assert.DoesNotContain("q: normalizedQuery", viewModel);
         Assert.Contains("type: normalizedType", viewModel);
         // Official #4450: a text search ranks by relevance until the viewer picks another sort.
         Assert.Contains("private string _sortField = SearchResultsPresentation.RelevanceSort", viewModel);

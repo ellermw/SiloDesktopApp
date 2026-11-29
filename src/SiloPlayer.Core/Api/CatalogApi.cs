@@ -156,7 +156,6 @@ public partial class CatalogApi(SiloApiClient client)
         string? source = null,
         string? scope = null,
         string? sectionId = null,
-        string? q = null,
         string? type = null,
         string? collectionId = null,
         string? personId = null,

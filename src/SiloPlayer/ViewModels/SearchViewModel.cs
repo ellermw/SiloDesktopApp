@@ -230,9 +230,8 @@ public partial class SearchViewModel : ObservableObject
     public CatalogFiltersResponse? AvailableFilters { get; private set; }
     public QueryDefinition AdvancedQuery { get; } = new();
 
-    public async Task LoadFiltersAsync(string? query = null, string? mediaType = null)
+    public async Task LoadFiltersAsync(string? mediaType = null)
     {
-        var normalizedQuery = query?.Trim() ?? "";
         var normalizedType = mediaType?.Trim() ?? "";
         var filtersKey = normalizedType;
         var context = _catalogApi.CaptureContext();
@@ -254,7 +253,6 @@ public partial class SearchViewModel : ObservableObject
         {
             var filters = await _catalogApi.GetFiltersAsync(
                 source: "query",
-                q: normalizedQuery,
                 type: normalizedType,
                 ct: owner.Token);
             if (!ReferenceEquals(_filtersCts, owner) || owner.IsCancellationRequested
@@ -268,7 +266,7 @@ public partial class SearchViewModel : ObservableObject
             OnPropertyChanged(nameof(AvailableFilters));
             LocalLog.AppendLine(
                 "search_timing.txt",
-                $"filters_complete | elapsed_ms={timer.ElapsedMilliseconds} | query_length={normalizedQuery.Length} | type={normalizedType}");
+                $"filters_complete | elapsed_ms={timer.ElapsedMilliseconds} | type={normalizedType}");
         }
         catch (OperationCanceledException)
         {

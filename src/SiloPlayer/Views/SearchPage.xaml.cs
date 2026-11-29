@@ -1043,22 +1043,22 @@ public sealed partial class SearchPage : Page
             return _searchFiltersTask;
 
         _searchFiltersTaskKey = key;
-        _searchFiltersTask = LoadSearchFiltersCoreAsync(key, query, mediaType);
+        _searchFiltersTask = LoadSearchFiltersCoreAsync(key, mediaType);
         return _searchFiltersTask;
     }
 
     private void RefreshOpenSearchFilters()
     {
-        // The current WebUI requests query facets only while the filter sheet
+        // The current WebUI requests scoped facets only while the filter sheet
         // is actually open. A normal keystroke search must not start a second,
         // potentially expensive catalog aggregation beside the visible query.
         if (ResultFiltersSheet.IsOpen)
             _ = EnsureSearchFiltersLoadedAsync();
     }
 
-    private async Task LoadSearchFiltersCoreAsync(string key, string query, string? mediaType)
+    private async Task LoadSearchFiltersCoreAsync(string key, string? mediaType)
     {
-        await ViewModel.LoadFiltersAsync(query, mediaType);
+        await ViewModel.LoadFiltersAsync(mediaType);
         if (!_isNavigated ||
             !string.Equals(_searchFiltersTaskKey, key, StringComparison.Ordinal) ||
             !string.Equals(ViewModel.MediaType, mediaType, StringComparison.Ordinal))

@@ -7,13 +7,13 @@ namespace SiloPlayer.Tests;
 public sealed class CatalogScopeCachingTests
 {
     [Fact]
-    public async Task TextRefinementReusesMetadataForTheSameScope()
+    public async Task SearchMetadataRequestUsesSourceAndTypeOnly()
     {
         using var wire = new Wire(); var api = new CatalogApi(wire.Client);
-        var first = await api.GetFiltersAsync(source: "query", type: "movie", q: "Crime");
-        var second = await api.GetFiltersAsync(source: "query", type: "movie", q: "Drama");
+        var first = await api.GetFiltersAsync(source: "query", type: "movie");
+        var second = await api.GetFiltersAsync(source: "query", type: "movie");
         Assert.Same(first, second); Assert.Single(wire.Paths);
-        Assert.DoesNotContain("q=", wire.Paths[0]);
+        Assert.Equal("/api/v2/catalog/filters?source=query&type=movie", wire.Paths[0]);
     }
     [Fact]
     public async Task TypeCollectionAndProfileHaveIndependentMetadata()
