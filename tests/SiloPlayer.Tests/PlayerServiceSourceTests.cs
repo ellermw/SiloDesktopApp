@@ -3,6 +3,18 @@ namespace SiloPlayer.Tests;
 public sealed class PlayerServiceSourceTests
 {
     [Fact]
+    public void NextUpChecksTheTimeWindowBeforeLookingUpTheFilePart()
+    {
+        var source = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "SiloPlayer",
+            "Services", "PlayerService.NextUpPrompt.cs"));
+        var window = source.IndexOf("if (!NextUpPromptTiming.IsInWindow(", StringComparison.Ordinal);
+        var part = source.IndexOf("PlaybackPartSequence.PartOf(", StringComparison.Ordinal);
+        Assert.True(window >= 0 && part > window);
+        Assert.Contains("return false;", source[window..part]);
+        Assert.Contains("!NextUpPromptTiming.HoldsForLaterPart(", source[part..]);
+    }
+
+    [Fact]
     public void PlaybackRequestDoesNotReadItsDisposableTokenSourceAfterPublication()
     {
         // CancelPendingPlayRequest may dispose the published source while
