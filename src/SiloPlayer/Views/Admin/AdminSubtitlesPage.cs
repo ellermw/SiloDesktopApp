@@ -24,7 +24,7 @@ namespace SiloPlayer.Views.Admin;
 /// (no entrance or slide transition); the editor is an immediately shown
 /// side panel, the delete confirmation a modal dialog.
 /// </summary>
-public sealed partial class AdminSubtitlesPage : Page, IAdminNavigationGuard, IAdminPageSuspension
+public sealed partial class AdminSubtitlesPage : Page, IAdminNavigationGuard, IAdminPageSuspension, IAdminGutterScrollPage
 {
     private const double StatsFourColumns = 1280;
     private const double StatsTwoColumns = 640;
@@ -35,6 +35,7 @@ public sealed partial class AdminSubtitlesPage : Page, IAdminNavigationGuard, IA
     private readonly Grid _root = new();
     private readonly ScrollViewer _scroll;
     private readonly StackPanel _body = Stack(24);
+    FrameworkElement IAdminGutterScrollPage.ScrollContent => _body;
     private readonly StackPanel _skeleton = Stack(24);
     private readonly StackPanel _content = Stack(24);
     private readonly Grid _stats = new() { ColumnSpacing = 16, RowSpacing = 16 };
@@ -151,7 +152,7 @@ public sealed partial class AdminSubtitlesPage : Page, IAdminNavigationGuard, IA
         _body.Children.Add(_content);
         _body.Padding = new(0, 0, 0, 24);
 
-        _scroll = new ScrollViewer { Content = _body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        _scroll = new ScrollViewer { Content = _body, HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
         _root.Children.Add(_scroll);
         _sheet = new LogsDetailSheet(_scroll, 448);
         _sheet.Closed += OnSheetClosed;
