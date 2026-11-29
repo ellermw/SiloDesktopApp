@@ -13,10 +13,11 @@ using static SiloPlayer.Views.Admin.AdminUserResourceUi;
 namespace SiloPlayer.Views.Admin;
 
 /// <summary>Official source/token dialogs, user discovery, mapping and durable import runs at 217ff25.</summary>
-public sealed partial class AdminHistoryImportPage : Page, IAdminPageSuspension
+public sealed partial class AdminHistoryImportPage : Page, IAdminPageSuspension, IAdminGutterScrollPage
 {
     private readonly AdminUserResourcesApi _api;
     private readonly AdminUserResourceHost _host;
+    FrameworkElement IAdminGutterScrollPage.ScrollContent => _host.Body;
     private AdminRouteRequest _route = new(AdminRoute.HistoryImport);
     private IReadOnlyList<JsonElement> _sources = [], _mappings = [], _accounts = [];
     private readonly List<JsonElement> _runs = [];
