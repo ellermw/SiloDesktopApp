@@ -111,7 +111,7 @@ public sealed partial class CollectionsPage : Page
 
     private async void Page_Loaded(object sender, RoutedEventArgs e)
     {
-        await ViewModel.LoadCollectionsCommand.ExecuteAsync(null);
+        await ViewModel.LoadCollectionsOnVisitAsync();
         BuildCollectionCards();
         if (_openTemplatesOnLoad)
         {

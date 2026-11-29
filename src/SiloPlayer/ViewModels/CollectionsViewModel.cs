@@ -23,6 +23,9 @@ public partial class CollectionsViewModel : ObservableObject
     private long _loadGeneration;
     private ApiRequestContext? _loadContext;
     private ApiRequestContext? _displayContext;
+    private DateTimeOffset _serverLoadedAt;
+    private long _serverLoadedLanguage;
+    private static readonly TimeSpan ServerCollectionsFreshness = TimeSpan.FromSeconds(60);
     private Task<CollectionsApi.PersonalOrderSnapshot>? _dragSnapshot;
     [ObservableProperty] private bool _isCollectionMutationPending;
     private readonly AuthApi? _authApi;
@@ -185,12 +188,25 @@ public partial class CollectionsViewModel : ObservableObject
     private string? _lastImportMessage;
 
     [RelayCommand(AllowConcurrentExecutions = true)]
-    private async Task LoadCollectionsAsync()
+    private Task LoadCollectionsAsync() => LoadCollectionsCoreAsync(personalOnly: false);
+
+    public Task LoadCollectionsOnVisitAsync()
+    {
+        // An editor on another route can change personal cards while the
+        // server wall remains fresh. Only that personal read is due on Back.
+        var personalOnly = HasCurrentServerCollections && ServerLoaded && ServerCollectionsErrorMessage == null
+            && _serverLoadedLanguage == _catalogApi.LocalizedReadGeneration
+            && DateTimeOffset.UtcNow - _serverLoadedAt < ServerCollectionsFreshness;
+        return LoadCollectionsCoreAsync(personalOnly);
+    }
+
+    private async Task LoadCollectionsCoreAsync(bool personalOnly)
     {
         var context = _requestClient?.CaptureContext();
         if (_loadInProgress && _loadContext == context) return;
-        var generation = ++_loadGeneration;
-        RetireServerCollectionLoads();
+        personalOnly &= _displayContext == context;
+        var generation = personalOnly ? _loadGeneration : ++_loadGeneration;
+        if (!personalOnly) RetireServerCollectionLoads();
         bool Current() => generation == _loadGeneration && (context == null || _requestClient!.IsCurrentContext(context.Value));
         if (_displayContext != context)
         {
@@ -207,11 +223,15 @@ public partial class CollectionsViewModel : ObservableObject
         // only for the first visit; hiding populated collections on every
         // navigation makes the route look as though it was torn down.
         IsLoading = !PersonalLoaded;
-        IsLoadingServerCollections = !ServerLoaded;
-        IsRefreshingServerCollections = true;
         ErrorMessage = null;
-        ServerCollectionsErrorMessage = null;
-        var referenceTask = LoadViewerReferencesAsync();
+        if (!personalOnly)
+        {
+            IsLoadingServerCollections = !ServerLoaded;
+            IsRefreshingServerCollections = true;
+            ServerCollectionsErrorMessage = null;
+        }
+        var language = _catalogApi.LocalizedReadGeneration;
+        var referenceTask = personalOnly ? Task.CompletedTask : LoadViewerReferencesAsync();
         // Both reads start together and settle independently: the server's cards do not wait for the
         // profile's own, and neither one's failure hides the other.
         async Task PersonalAsync()
@@ -256,7 +276,12 @@ public partial class CollectionsViewModel : ObservableObject
                     foreach (var library in ServerLibraries.Where(l => l.TotalCount <= l.Collections.Count))
                     { _serverRest.Remove(library.LibraryId); _requestedServerLibraries.Remove(library.LibraryId); _serverCollectionErrors.Remove(library.LibraryId); }
                     foreach (var libraryId in requested) { if (!Current()) break; await ReadServerLibraryAsync(libraryId); }
-                    if (Current()) ServerCollectionsChanged();
+                    if (Current())
+                    {
+                        _serverLoadedAt = DateTimeOffset.UtcNow;
+                        _serverLoadedLanguage = language;
+                        ServerCollectionsChanged();
+                    }
                 }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -273,17 +298,16 @@ public partial class CollectionsViewModel : ObservableObject
             }
         }
 
-        try { await Task.WhenAll(PersonalAsync(), ServerAsync()); }
+        try { await Task.WhenAll(PersonalAsync(), personalOnly ? Task.CompletedTask : ServerAsync(), referenceTask); }
         finally
         {
             if (generation == _loadGeneration)
             {
-                IsLoadingServerCollections = false;
+                if (!personalOnly) IsLoadingServerCollections = false;
                 IsLoading = false;
                 _loadInProgress = false;
             }
         }
-        await referenceTask;
     }
 
     private async Task LoadViewerReferencesAsync()
@@ -293,6 +317,7 @@ public partial class CollectionsViewModel : ObservableObject
         async Task ProfilesAsync()
         {
             // Without a profiles client no read is pending, so the page never waits for names it cannot get.
+            if (ProfilesLoaded) return;
             if (_authApi == null) { ProfilesLoaded = true; return; }
             IsLoadingProfiles = !ProfilesLoaded;
             try { var response = await _authApi.GetProfilesAsync(); if (!Current()) return; Profiles.Clear(); foreach (var profile in response.Profiles) Profiles.Add(profile); ProfilesLoaded = true; }
@@ -301,6 +326,7 @@ public partial class CollectionsViewModel : ObservableObject
         }
         async Task CapabilitiesAsync()
         {
+            if (Capabilities != null) return;
             try { var response = await _collectionsApi.GetCollectionCapabilitiesAsync(); if (!Current()) return; Capabilities = response; OnPropertyChanged(nameof(Capabilities)); }
             catch { if (Current()) { Capabilities = null; OnPropertyChanged(nameof(Capabilities)); } }
         }
@@ -313,7 +339,7 @@ public partial class CollectionsViewModel : ObservableObject
         try
         {
             await _collectionsApi.CreateCollectionGroupAsync(name.Trim(), Slugify(name));
-            await LoadCollectionsAsync();
+            await LoadCollectionsCoreAsync(personalOnly: true);
             return true;
         }
         catch (Exception ex)
@@ -329,7 +355,7 @@ public partial class CollectionsViewModel : ObservableObject
         try
         {
             await _collectionsApi.UpdateCollectionGroupAsync(group.Id, name.Trim());
-            await LoadCollectionsAsync();
+            await LoadCollectionsCoreAsync(personalOnly: true);
             return true;
         }
         catch (Exception ex)
@@ -344,7 +370,7 @@ public partial class CollectionsViewModel : ObservableObject
         try
         {
             await _collectionsApi.DeleteCollectionGroupAsync(group.Id);
-            await LoadCollectionsAsync();
+            await LoadCollectionsCoreAsync(personalOnly: true);
             return true;
         }
         catch (Exception ex)
@@ -359,7 +385,7 @@ public partial class CollectionsViewModel : ObservableObject
         try
         {
             await _collectionsApi.MoveCollectionToGroupAsync(collection.Id, groupId);
-            await LoadCollectionsAsync();
+            await LoadCollectionsCoreAsync(personalOnly: true);
             return true;
         }
         catch (Exception ex)
@@ -383,7 +409,7 @@ public partial class CollectionsViewModel : ObservableObject
         try
         {
             await _collectionsApi.ReorderCollectionsAsync(scope.Select(item => item.Id).ToList(), collection.GroupId);
-            await LoadCollectionsAsync();
+            await LoadCollectionsCoreAsync(personalOnly: true);
             return true;
         }
         catch (Exception ex)
@@ -412,7 +438,7 @@ public partial class CollectionsViewModel : ObservableObject
         {
             var snapshot = _dragSnapshot == null ? await _collectionsApi.PreparePersonalOrderAsync(Collections.Where(item => PersonalCollectionOwnership.IsOwn(item, _requestClient.ProfileId)).Select(item => item.Id).ToArray()) : await _dragSnapshot;
             await _collectionsApi.ReorderPersonalCollectionsAsync(snapshot, scope.Select(item => item.Id).ToList());
-            await LoadCollectionsAsync();
+            await LoadCollectionsCoreAsync(personalOnly: true);
             return true;
         }
         catch (Exception ex)
@@ -459,7 +485,7 @@ public partial class CollectionsViewModel : ObservableObject
         try
         {
             await _collectionsApi.ReorderCollectionGroupsAsync(ordered.Select(item => item.Id).ToList());
-            await LoadCollectionsAsync();
+            await LoadCollectionsCoreAsync(personalOnly: true);
             return true;
         }
         catch (Exception ex)
