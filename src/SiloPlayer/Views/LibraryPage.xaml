@@ -535,7 +535,7 @@
                     <TextBlock
                         x:Name="CollectionsTitle"
                         Text="Collections"
-                        FontSize="48"
+                        FontSize="48" TextWrapping="Wrap"
                         FontWeight="ExtraBold" CharacterSpacing="-50"
                         LineHeight="45.6" LineStackingStrategy="BlockLineHeight"
                         Foreground="{StaticResource PrimaryTextBrush}"  loc:Localized.Text="web.library.collections.title"/>
