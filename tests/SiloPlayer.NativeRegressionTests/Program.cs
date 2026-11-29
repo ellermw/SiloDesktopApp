@@ -503,6 +503,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await OscHudStatesNativeFixture.VerifyPipelineSnapshotsAsync(_window);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "mpv-teardown-window")
+            {
+                await OscHudStatesNativeFixture.VerifyDeferredTeardownAsync(_window);
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "osc-hud-states")
             {
                 var reviewCase = Environment.GetEnvironmentVariable("SILO_HUD_REVIEW_CASE");

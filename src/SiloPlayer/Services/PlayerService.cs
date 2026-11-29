@@ -5433,11 +5433,33 @@ public partial class PlayerService : IDisposable
     private void ResetFailedMpvInitialization()
     {
         try { UnwireMpvEvents(); } catch { }
-        try { _mpv?.Dispose(); } catch { }
+        var player = _mpv;
+        var video = _videoWindow;
         _mpv = null;
         RetireNativeMenus();
-        try { _videoWindow?.Dispose(); } catch { }
         _videoWindow = null;
+        video?.SetMpv(null);
+        video?.Hide();
+        if (player == null)
+        {
+            video?.Dispose();
+            return;
+        }
+        _ = DisposeRetiredMpvAsync(player, video, Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread());
+    }
+
+    private static async Task DisposeRetiredMpvAsync(MpvPlayer player, MpvVideoWindow? video,
+        Microsoft.UI.Dispatching.DispatcherQueue? dispatcher)
+    {
+        try
+        {
+            await Task.Run(player.Dispose).ConfigureAwait(false);
+            // Dispose can hand exceptional slow cleanup to another thread.
+            // Keep the HWND valid until libmpv has stopped drawing into it.
+            await player.NativeCleanupCompletion.ConfigureAwait(false);
+            if (video != null) dispatcher?.TryEnqueue(video.Dispose);
+        }
+        catch (Exception ex) { LogToFile("state_trace.txt", $"Retired player cleanup failed: {ex.Message}"); }
     }
 
     private void UnwireMpvEvents()

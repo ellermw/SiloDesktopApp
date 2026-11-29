@@ -95,6 +95,47 @@ internal static class OscHudStatesNativeFixture
     [DllImport("user32.dll")]
     private static extern IntPtr SendMessageW(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
 
+    [DllImport("user32.dll")]
+    private static extern bool IsWindow(IntPtr hwnd);
+
+    internal static async Task VerifyDeferredTeardownAsync(Window owner)
+    {
+        using var video = new MpvVideoWindow();
+        using var player = new MpvPlayer();
+        video.Create(WinRT.Interop.WindowNative.GetWindowHandle(owner));
+        player.InitializeWithWindow(video.Hwnd);
+        video.SetMpv(player);
+        var hwnd = video.Hwnd;
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        player.PlaybackRestarted += () =>
+        {
+            ready.TrySetResult();
+            release.Wait(TimeSpan.FromSeconds(10));
+        };
+        var clip = Path.Combine(Program.ResultDirectory, "deferred-teardown.y4m");
+        GenerateClip(clip, 48, 300);
+        Command(player, "loadfile", clip);
+        await ready.Task.WaitAsync(TimeSpan.FromSeconds(8));
+        var service = SiloPlayer.App.Services.GetRequiredService<PlayerService>();
+        const BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
+        typeof(PlayerService).GetField("_mpv", instance)!.SetValue(service, player);
+        typeof(PlayerService).GetField("_videoWindow", instance)!.SetValue(service, video);
+        try
+        {
+            var elapsed = Stopwatch.StartNew();
+            typeof(PlayerService).GetMethod("ResetFailedMpvInitialization", instance)!.Invoke(service, null);
+            Require(elapsed.Elapsed < TimeSpan.FromMilliseconds(500), $"Retiring mpv blocked the dispatcher for {elapsed.ElapsedMilliseconds} ms.");
+            Require(IsWindow(hwnd) && !player.NativeCleanupCompletion.IsCompleted,
+                "The video HWND was destroyed while its native event thread was still active.");
+            Program.Log($"PASS: mpv reset returned in {elapsed.ElapsedMilliseconds} ms with the old HWND intact during native cleanup.");
+        }
+        finally { release.Set(); }
+        await Until(() => !IsWindow(hwnd));
+        Require(player.NativeCleanupCompletion.IsCompletedSuccessfully, "The video HWND was destroyed before native cleanup completed.");
+        Program.Log("PASS: retired video HWND is destroyed on the dispatcher after native cleanup.");
+    }
+
     internal static async Task VerifyPipelineSnapshotsAsync(Window owner)
     {
         using var video = new MpvVideoWindow();

@@ -1303,6 +1303,8 @@ public sealed partial class MpvPlayer : IDisposable
     // handle only after in-flight calls have returned.
     private const int NativeTeardownFlag = 1 << 30;
     private int _nativeLeases;
+    private readonly TaskCompletionSource _nativeCleanupCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public Task NativeCleanupCompletion => _nativeCleanupCompletion.Task;
 
     private readonly struct NativeLease(MpvPlayer? owner) : IDisposable
     {
@@ -1465,5 +1467,6 @@ public sealed partial class MpvPlayer : IDisposable
             _apiTypePin.Free();
 
         _frameUpdateEvent.Dispose();
+        _nativeCleanupCompletion.TrySetResult();
     }
 }
