@@ -393,6 +393,7 @@ public partial class PlaybackManager : IDisposable
 
         return new PlaybackStartResponse
         {
+            ProtocolPlan = plan,
             ProtocolVersion = 3,
             PlaybackAttemptId = playbackAttemptId,
             PlanId = plan.PlanId,

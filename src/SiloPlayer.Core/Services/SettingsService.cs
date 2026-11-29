@@ -20,6 +20,9 @@ public class SettingsService
     private readonly string _filePath;
     private readonly object _lock = new();
     private AppSettings? _cached;
+    private bool _savedBolderText;
+
+    public event Action? TextWeightChanged;
 
     public SettingsService(string appDataDir)
     {
@@ -43,6 +46,7 @@ public class SettingsService
             {
                 var json = File.ReadAllText(_filePath);
                 _cached = JsonSerializer.Deserialize<AppSettings>(json, JsonOptions) ?? new AppSettings();
+                _savedBolderText = _cached.UiTextWeight == "strong";
             }
             catch (JsonException)
             {
@@ -57,12 +61,17 @@ public class SettingsService
 
     public void Save(AppSettings settings)
     {
+        bool weightChanged;
         lock (_lock)
         {
             _cached = settings;
             var json = JsonSerializer.Serialize(settings, JsonOptions);
             WriteAtomically(json);
+            var bolderText = settings.UiTextWeight == "strong";
+            weightChanged = _savedBolderText != bolderText;
+            _savedBolderText = bolderText;
         }
+        if (weightChanged) TextWeightChanged?.Invoke();
     }
 
     // Write a complete sibling file, then rename over the original, so a crash

@@ -5,6 +5,93 @@ namespace SiloPlayer.Tests;
 
 public sealed class PlaybackTransportPlannerTests
 {
+    [Fact]
+    public void SubtitleReplanKeepsOriginalStreamAcrossQueryTokenAndPlanRotation()
+    {
+        var playing = OriginalStream();
+        var answered = OriginalStream();
+        answered.PlanId = "new-plan";
+        answered.PlanAttemptKey = "new-attempt";
+        answered.Stream.Url = "/stream/session?st=new";
+        answered.Stream.HeaderRefreshUrl = "/stream/session/headers?st=new";
+        answered.Stream.ParallelRangeUrl = "/stream/session/range?st=new";
+        answered.Subtitle.Mode = "sidecar";
+        answered.SelectedTracks.Subtitle = new() { Id = "subtitle", Index = 2 };
+        answered.Timeline.SourceStartSeconds = 23;
+        answered.Timeline.PlayerStartSeconds = 23;
+
+        Assert.True(PlaybackTransportPlanner.KeepsOriginalStream(playing, answered));
+    }
+
+    [Theory]
+    [InlineData("session")]
+    [InlineData("file")]
+    [InlineData("delivery")]
+    [InlineData("burn-in")]
+    [InlineData("previous-burn-in")]
+    [InlineData("authority")]
+    [InlineData("path")]
+    [InlineData("protocol")]
+    [InlineData("container")]
+    [InlineData("mime")]
+    [InlineData("header")]
+    [InlineData("header-refresh")]
+    [InlineData("header-refresh-path")]
+    [InlineData("range-path")]
+    [InlineData("audio-id")]
+    [InlineData("audio-index")]
+    [InlineData("recipe")]
+    [InlineData("origin")]
+    [InlineData("offset")]
+    [InlineData("seekability")]
+    public void SubtitleReplanReloadsWhenOriginalStreamChanges(string change)
+    {
+        var playing = OriginalStream();
+        var answered = OriginalStream();
+        switch (change)
+        {
+            case "session": answered.SessionId = "other-session"; break;
+            case "file": answered.EffectiveMediaFileId++; break;
+            case "delivery": answered.Delivery = "server_remux_progressive"; break;
+            case "burn-in": answered.Subtitle.Mode = "burn_in"; break;
+            case "previous-burn-in": playing.Subtitle.Mode = "burn_in"; break;
+            case "authority": answered.Stream.Url = "https://proxy.example/stream/session?st=old"; break;
+            case "path": answered.Stream.Url = "/stream/direct/other?st=old"; break;
+            case "protocol": answered.Stream.Protocol = "hls"; break;
+            case "container": answered.Stream.Container = "mpegts"; break;
+            case "mime": answered.Stream.MimeType = "video/mp2t"; break;
+            case "header": answered.Stream.Headers["X-Media"] = "changed"; break;
+            case "header-refresh": answered.Stream.HeaderRefresh = null; break;
+            case "header-refresh-path": answered.Stream.HeaderRefreshUrl = "/other/headers"; break;
+            case "range-path": answered.Stream.ParallelRangeUrl = "/other/range"; break;
+            case "audio-id": answered.SelectedTracks.Audio!.Id = "other-audio"; break;
+            case "audio-index": answered.SelectedTracks.Audio!.Index++; break;
+            case "recipe": answered.EffectiveRecipe.AudioLayout = "5.1"; break;
+            case "origin": answered.Timeline.StreamOriginSeconds = 1; break;
+            case "offset": answered.Timeline.TimelineOffsetSeconds = 1; break;
+            case "seekability": answered.Timeline.CanSeekAnywhere = false; break;
+            default: throw new ArgumentOutOfRangeException(nameof(change));
+        }
+
+        Assert.False(PlaybackTransportPlanner.KeepsOriginalStream(playing, answered));
+    }
+
+    private static PlaybackPlanV3 OriginalStream() => new()
+    {
+        SessionId = "session",
+        EffectiveMediaFileId = 42,
+        Delivery = "original_http",
+        Stream = new()
+        {
+            Url = "/stream/session?st=old", Protocol = "http", Container = "mp4", MimeType = "video/mp4",
+            HeaderRefresh = "session", HeaderRefreshUrl = "/stream/session/headers?st=old",
+            ParallelRangeUrl = "/stream/session/range?st=old", Headers = { ["X-Media"] = "fixture" },
+        },
+        SelectedTracks = new() { Audio = new() { Id = "audio", Index = 0 } },
+        EffectiveRecipe = new() { AudioCodec = "aac", AudioLayout = "stereo", VideoCodec = "h264" },
+        Timeline = new() { CanSeekAnywhere = true },
+    };
+
     [Theory]
     [InlineData("/stream/session-1?st=recipe", "progressive")]
     [InlineData("https://proxy.example/stream/direct/signed-token", "progressive")]

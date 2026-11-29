@@ -49,7 +49,7 @@ public partial class PlayerService
         }
     }
 
-    private bool SubtitleReadyRefreshIsBusy => _switchingContent || IsLoading ||
+    private bool SubtitleReadyRefreshIsBusy => _switchingContent || IsLoading || _prematureEofRecoveryActive ||
         Volatile.Read(ref _pendingPlanInvalidations) > 0 || _playbackTerminalState != null;
 
     private void ResumePendingSubtitleReadyRefreshes()
@@ -197,7 +197,9 @@ public partial class PlayerService
     }
 
     private static bool SubtitleInventoryRequiresTransportReload(PlaybackStartResponse previous, PlaybackStartResponse next)
-        => previous.StreamUrl != next.StreamUrl || previous.Delivery != next.Delivery ||
+        => previous.ProtocolVersion >= 3 && previous.Delivery == "original_http"
+            ? !PlaybackTransportPlanner.KeepsOriginalStream(previous, next)
+            : previous.StreamUrl != next.StreamUrl || previous.Delivery != next.Delivery ||
             PlaybackTransportPlanner.Plan(previous).TransportKind != PlaybackTransportPlanner.Plan(next).TransportKind ||
             previous.IsSubtitleBurnedIn != next.IsSubtitleBurnedIn ||
             previous.IsSubtitleBurnedIn &&
@@ -485,7 +487,7 @@ public partial class PlayerService
                 lock (_subtitleTrackStateLock)
                 lock (manager.SubtitleInventorySyncRoot)
                 {
-                    if (!Current() || !SameTransport())
+                    if (!Current() || !SameTransport() || SubtitleReadyRefreshIsBusy)
                     {
                         RetryIfSuperseded();
                         return;

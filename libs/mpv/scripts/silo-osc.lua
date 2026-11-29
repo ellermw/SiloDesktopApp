@@ -593,7 +593,9 @@ local state = {
     -- "Ends 2:38 AM" (#3993): the host supplies the profile clock and the
     -- label template; "{time}" is replaced with the live clock text.
     end_time_clock = "12h",
+    end_time_pad_hour = true,
     end_time_template = "Ends {time}",
+    strong_text = false,
     -- Owned, host-composed BGRA backdrop shown under the first-frame spinner.
     loading_backdrop = nil,
     loading_backdrop_shown = nil,
@@ -834,7 +836,7 @@ local function end_time_label(position)
     if type(finish) ~= "table" then return nil end
     local text
     if state.end_time_clock == "24h" then
-        text = string.format("%02d:%02d", finish.hour, finish.min)
+        text = string.format(state.end_time_pad_hour and "%02d:%02d" or "%d:%02d", finish.hour, finish.min)
     else
         local hour = finish.hour % 12
         if hour == 0 then hour = 12 end
@@ -1010,13 +1012,25 @@ end
 -- libass sizes fonts by Windows ascent plus descent. CSS sizes them by em.
 state.hud_font_scale = mp.get_property_native("osd-font") == "Plus Jakarta Sans" and 1.652 or 1
 
--- Draw text with ASS tags
-local function draw_text(ass, x, y, text, font_size, color, alpha, master_alpha, alignment, font_name, bold)
+-- WebUI Bolder roles. The bundled font selects Regular for 520, synthetic
+-- medium for 600, and the same Bold face at 700, 750 and 800. Give the last
+-- two a small fill-colored stroke so their emphasis remains visible.
+local bolder_weight = { secondary = 600, label = 700, emphasis = 750, badge = 800 }
+
+local function draw_text(ass, x, y, text, font_size, color, alpha, master_alpha, alignment, font_name, bold, weight)
     local a = blend_alpha(alpha, master_alpha)
     local an = alignment or 5  -- default center
     local fn = font_name or ""
     local b_tag = ""
-    if bold then b_tag = "\\b1" end
+    if state.strong_text and weight then
+        b_tag = "\\b" .. weight
+        if weight > 700 then
+            local border = font_size * (weight == bolder_weight.badge and 0.03 or 0.018)
+            b_tag = b_tag .. string.format("\\bord%.2f\\3a&H%s&", border, a) .. ass_bord_color(color)
+        end
+    elseif bold then
+        b_tag = "\\b1"
+    end
     local fn_tag = ""
     if fn ~= "" then fn_tag = "\\fn" .. fn end
     ass:new_event()
@@ -1096,7 +1110,7 @@ end
 
 local function draw_skip_arrow_icon(ass, cx, cy, size, color, alpha, master_alpha, direction, label)
     state.draw_transport_path(ass, cx, cy, size * 5 / 6, config.skip_paths[direction], color, alpha, master_alpha)
-    draw_text(ass, cx, cy + size * .02, label, math.floor(size * .27 + .5), color, alpha, master_alpha, 5, nil, true)
+    draw_text(ass, cx, cy + size * .02, label, math.floor(size * .27 + .5), color, alpha, master_alpha, 5, nil, true, bolder_weight.badge)
 end
 
 local function draw_skip_back_icon(ass, cx, cy, size, color, label, master_alpha)
@@ -2274,7 +2288,7 @@ local function render_osc()
         draw_exit_icon(ass, be.x + math.floor(24 * sc), be.cy,
             math.floor(22 * sc), config.text_color, "00", ma)
         draw_text(ass, be.x + math.floor(42 * sc), be.cy, ass_escape_text(T("web.player.exit")),
-            math.floor(14 * sc), config.text_color, "00", ma, 4, nil, true)
+            math.floor(14 * sc), config.text_color, "00", ma, 4, nil, true, bolder_weight.label)
     end
 
     -- 1b. .hud-scrim-bottom: max(17rem, 46%) tall, eased from clear at its
@@ -2449,7 +2463,7 @@ local function render_osc()
                 -- desktop chapter-preview placeholder text.
                 draw_text(ass, tooltip_x, tooltip_top + image_h / 2,
                     "CHAPTER", math.floor(10 * sc), config.text_color, "D6", ma,
-                    5, nil, true)
+                    5, nil, true, bolder_weight.badge)
             end
         else
             remove_chapter_thumbnail_overlay()
@@ -2462,19 +2476,19 @@ local function render_osc()
                 math.max(2, math.floor(3 * sc)), hover_marker.color, "00", ma)
             draw_text(ass, text_left + math.floor(11 * sc), cursor_y,
                 ass_escape_text(T("web.markers.kind." .. tostring(hover_marker.key))), math.floor(11 * sc),
-                config.text_color, "00", ma, 4, nil, true)
+                config.text_color, "00", ma, 4, nil, true, bolder_weight.label)
             draw_text(ass, tooltip_x + tooltip_w / 2 - math.floor(10 * sc), cursor_y,
                 format_time(hover_marker.start) .. "-" .. format_time(hover_marker.finish),
-                math.floor(10 * sc), config.text_color, "73", ma, 6, "Consolas", false)
+                math.floor(10 * sc), config.text_color, "73", ma, 6, "Consolas", false, bolder_weight.label)
             cursor_y = cursor_y + math.floor(16 * sc)
         end
 
         draw_text(ass, text_left, cursor_y, format_time(hover_time),
-            math.floor(12 * sc), config.text_color, "00", ma, 4, "Consolas", true)
+            math.floor(12 * sc), config.text_color, "00", ma, 4, "Consolas", true, bolder_weight.label)
         if hover_chapter then
             draw_text(ass, text_left, cursor_y + math.floor(16 * sc),
                 ass_escape_text(hover_chapter.title or TF("web.audiobooks.chapter.fallbackTitle", { number = tostring(hover_chapter.index or "") })),
-                math.floor(11 * sc), config.text_color, "73", ma, 4, nil, false)
+                math.floor(11 * sc), config.text_color, "73", ma, 4, nil, false, bolder_weight.secondary)
         end
 
         -- Small downward caret centered over the seek rail.
@@ -2506,7 +2520,7 @@ local function render_osc()
             6,
             config.bar_bg_color, "90", ma)
         draw_text(ass, tooltip_x, tooltip_y, tooltip_text,
-            14, config.accent_color, "00", ma, 5)
+            14, config.accent_color, "00", ma, 5, nil, false, bolder_weight.label)
 
         -- Scrubbing shows the preview above the time, as hovering does
         -- (official SeekBar previews the drag position).
@@ -2560,10 +2574,10 @@ local function render_osc()
             local line_y = first_line_y + (index - 1) * line_gap
             if kind == "title" then
                 draw_text(ass, md.x, line_y, ass_escape_text(truncate_display_text(state.content_title, md.max_w, title_font_size)),
-                    title_font_size, config.text_color, "00", ma, 4, nil, true)
+                    title_font_size, config.text_color, "00", ma, 4, nil, true, bolder_weight.emphasis)
             elseif kind == "meta" then
                 draw_text(ass, md.x, line_y, ass_escape_text(truncate_display_text(meta_text, md.max_w, meta_font_size)),
-                    meta_font_size, config.dim_text_color, "00", ma, 4, nil, false)
+                    meta_font_size, config.dim_text_color, "00", ma, 4, nil, false, bolder_weight.secondary)
             else
                 -- Elapsed always; "/ length" once the length is known; then
                 -- the finish time, all one grey line in the interface font.
@@ -2571,18 +2585,18 @@ local function render_osc()
                 if state.duration > 0 then times = times .. " / " .. format_time(state.duration) end
                 if ends then times = times .. "  \xc2\xb7  " .. ends end
                 draw_text(ass, md.x, line_y, ass_escape_text(truncate_display_text(times, md.max_w, time_font_size)),
-                    time_font_size, config.dim_text_color, "00", ma, 4, nil, false)
+                    time_font_size, config.dim_text_color, "00", ma, 4, nil, false, bolder_weight.label)
             end
         end
     end
     -- .hud-time beside a compact bar: 0.8125rem, 600, paper.
     if L.time_elapsed and L.time_remaining then
         draw_text(ass, L.time_elapsed.x + L.time_elapsed.w, seek_draw_y, format_time(display_time_pos()),
-            time_font_size, config.text_color, "00", ma, 6, nil, true)
+            time_font_size, config.text_color, "00", ma, 6, nil, true, bolder_weight.label)
         if state.duration > 0 then
             draw_text(ass, L.time_remaining.x, seek_draw_y,
                 "-" .. format_time(math.max(0, state.duration - display_time_pos())),
-                time_font_size, config.text_color, "00", ma, 4, nil, true)
+                time_font_size, config.text_color, "00", ma, 4, nil, true, bolder_weight.label)
         end
     end
 
@@ -2704,7 +2718,7 @@ local function render_osc()
         local text_x = rect.x + math.floor(38 * sc)
         local room = rect.x + rect.w - text_x - math.floor(8 * sc)
         draw_text(ass, text_x, rect.cy, ass_escape_text(truncate_display_text(rect.label, room, math.floor(13 * sc))),
-            math.floor(13 * sc), config.text_color, alpha or "00", ma, 4, nil, true)
+            math.floor(13 * sc), config.text_color, alpha or "00", ma, 4, nil, true, bolder_weight.label)
     end
 
     local bcc = L.btn_cc
@@ -2742,7 +2756,7 @@ local function render_osc()
     local badge_x = bq.x + math.floor(38 * sc)
     if bq.label then
         draw_text(ass, bq.x + math.floor(38 * sc), bq.cy, ass_escape_text(bq.label), math.floor(13 * sc),
-            config.text_color, "00", ma, 4, nil, true)
+            config.text_color, "00", ma, 4, nil, true, bolder_weight.label)
         badge_x = bq.x + bq.w - math.floor(14 * sc) - (bq.badge_w or 0)
     end
     if bq.badge then
@@ -2751,7 +2765,7 @@ local function render_osc()
         draw_rounded_rect(ass, badge_x, bq.cy - badge_h / 2, badge_x + bq.badge_w, bq.cy + badge_h / 2,
             badge_h / 2, config.accent_color, "00", ma)
         draw_text(ass, badge_x + bq.badge_w / 2, bq.cy, ass_escape_text(bq.badge), math.floor(11 * sc),
-            config.accent_foreground or "171414", "00", ma, 5, nil, true)
+            config.accent_foreground or "171414", "00", ma, 5, nil, true, bolder_weight.badge)
     end
 
     end
@@ -2774,7 +2788,7 @@ local function render_osc()
     if fill then
         draw_utility_state("btn_fill", fill, mp.get_property_number("panscan", 0) > 0)
         draw_text(ass, fill.cx, fill.cy, ass_escape_text(truncate_display_text(T("settingsManifest.player.video_gravity.option.fit"), fill.w, math.floor(11 * sc))),
-            math.floor(11 * sc), config.text_color, "20", ma, 5)
+            math.floor(11 * sc), config.text_color, "20", ma, 5, nil, false, bolder_weight.label)
     end
     local more = L.btn_more
     if more then
@@ -2843,20 +2857,20 @@ local function render_osc()
             or "8A8A8A"
         draw_text(ass, panel_x + math.floor(12 * sc), panel_y + math.floor(17 * sc),
             ass_escape_text(truncate_display_text(i18n.upper("web.player.watchTogether.title"), math.floor(86 * sc), math.floor(10 * sc))),
-            math.floor(10 * sc), config.text_color, "66", ma, 4, nil, true)
+            math.floor(10 * sc), config.text_color, "66", ma, 4, nil, true, bolder_weight.badge)
         draw_circle(ass, panel_x + math.floor(105 * sc), panel_y + math.floor(17 * sc),
             math.max(2, math.floor(3 * sc)), dot_color, "00", ma)
         draw_text(ass, panel_x + math.floor(113 * sc), panel_y + math.floor(17 * sc),
             ass_escape_text(truncate_display_text(connection_label, panel_w - math.floor(125 * sc), math.floor(10 * sc))),
-            math.floor(10 * sc), config.text_color, "66", ma, 4, nil, false)
+            math.floor(10 * sc), config.text_color, "66", ma, 4, nil, false, bolder_weight.secondary)
 
         draw_text(ass, panel_x + math.floor(12 * sc), panel_y + math.floor(43 * sc),
             ass_escape_text(party.code or T("web.player.watchTogether.codePending")), math.floor(18 * sc),
-            config.text_color, "00", ma, 4, "Consolas", true)
+            config.text_color, "00", ma, 4, "Consolas", true, bolder_weight.label)
         local viewers = tonumber(party.member_count) or 0
         draw_text(ass, panel_x + math.floor(92 * sc), panel_y + math.floor(43 * sc),
             ass_escape_text(truncate_display_text(TN("web.player.watchTogether.viewerCount", viewers), panel_w - math.floor(100 * sc), math.floor(11 * sc))),
-            math.floor(11 * sc), config.text_color, "80", ma, 4, nil, false)
+            math.floor(11 * sc), config.text_color, "80", ma, 4, nil, false, bolder_weight.secondary)
 
         local policy_label = T(party.is_host
             and (party.guest_control_policy == "guest_play_pause"
@@ -2873,7 +2887,7 @@ local function render_osc()
         end
         draw_text(ass, panel_x + math.floor(12 * sc), panel_y + math.floor(64 * sc),
             ass_escape_text(truncate_display_text(policy_label, panel_w - math.floor(24 * sc), math.floor(11 * sc))),
-            math.floor(11 * sc), config.text_color, "80", ma, 4, nil, false)
+            math.floor(11 * sc), config.text_color, "80", ma, 4, nil, false, bolder_weight.secondary)
 
         if party.is_host and not native_party then
             draw_rect(ass, panel_x + math.floor(12 * sc), panel_y + math.floor(82 * sc),
@@ -2888,7 +2902,7 @@ local function render_osc()
                 draw_text(ass, x + width / 2, y + h / 2,
                     ass_escape_text(truncate_display_text(label, width - math.floor(6 * sc), math.floor(11 * sc))),
                     math.floor(11 * sc), danger and "D8D8FF" or config.text_color,
-                    danger and "10" or "28", ma, 5, nil, true)
+                    danger and "10" or "28", ma, 5, nil, true, bolder_weight.label)
                 table.insert(state.watch_party_actions,
                     { x = x, y = y, w = width, h = h, action = action })
             end
@@ -2908,7 +2922,7 @@ local function render_osc()
             local width = panel_w - math.floor(24 * sc)
             draw_rounded_rect(ass, x, y, x + width, y + math.floor(26 * sc), math.floor(6 * sc), config.text_color, "DE", ma)
             draw_text(ass, x + width / 2, y + math.floor(13 * sc), ass_escape_text(truncate_display_text(T("web.player.room.lowerQuality"), width, math.floor(11 * sc))),
-                math.floor(11 * sc), config.text_color, "00", ma, 5, nil, true)
+                math.floor(11 * sc), config.text_color, "00", ma, 5, nil, true, bolder_weight.label)
             table.insert(state.watch_party_actions, { x = x, y = y, w = width, h = math.floor(26 * sc), action = "lower-quality" })
         end
 
@@ -3002,7 +3016,7 @@ local function render_osc()
                 draw_rect(ass, x, rect.y, x+width, rect.y+row_h, config.text_color, "DC", ma)
             end
             draw_text(ass, x+16*sc, rect.y+row_h/2, ass_escape_text(truncate_display_text(entry.label, width - 32 * sc, math.floor(13*sc))),
-                math.floor(13*sc), config.text_color, enabled and "00" or "A0", ma, 4)
+                math.floor(13*sc), config.text_color, enabled and "00" or "A0", ma, 4, nil, false, bolder_weight.label)
         end
     end
 
@@ -3356,7 +3370,7 @@ local function render_stats()
 
     -- Header: "Playback Info"
     draw_text(ass, box_x + padding, cy + line_h / 2, ass_escape_text(T("web.player.info.title")),
-        fs + 1, config.text_color, "00", 1.0, 4, nil, true)
+        fs + 1, config.text_color, "00", 1.0, 4, nil, true, bolder_weight.emphasis)
     -- Close X button (top-right)
     draw_text(ass, box_x + box_w - padding - 10, cy + line_h / 2, "✕",
         fs, config.dim_text_color, "00", 1.0, 6)
@@ -3389,7 +3403,7 @@ local function render_stats()
             -- Section header (uppercase, small, dim)
             if row_is_visible(cy + header_h / 2, header_h) then
                 draw_text(ass, column.left, cy + header_h / 2, sec.header,
-                    fs_small, config.dim_text_color, "40", 1.0, 4, nil, true)
+                    fs_small, config.dim_text_color, "40", 1.0, 4, nil, true, bolder_weight.badge)
             end
             cy = cy + header_h
 
@@ -3857,7 +3871,7 @@ local function render_subtitle_menu()
             fs, config.text_color, "00", 1.0, 4)
     end
     draw_text(ass, menu_x + padding + math.floor(24 * sc), cy + item_h / 2, "Off",
-        fs, off_color, "00", 1.0, 4)
+        fs, off_color, "00", 1.0, 4, nil, false, off_active and bolder_weight.label)
     table.insert(state.subtitle_menu_items, {
         x = menu_x, y = cy, w = menu_w, h = item_h, action = "off"
     })
@@ -3895,7 +3909,7 @@ local function render_subtitle_menu()
             and detail_lower ~= ("." .. codec_lower)
         if has_detail then text_y = text_y - math.floor(7 * sc) end
         draw_text(ass, menu_x + padding + math.floor(24 * sc), text_y, ass_escape_text(display),
-            fs, text_color, "00", 1.0, 4)
+            fs, text_color, "00", 1.0, 4, nil, false, is_active and bolder_weight.label)
 
         -- Raw source ids select catalog badges; "AI GENERATED" is native-only.
         local source_labels = {
@@ -3909,14 +3923,14 @@ local function render_subtitle_menu()
         local codec_badge = string.upper(track.codec or "")
         local badge = codec_badge ~= "" and (codec_badge .. "  " .. source_badge) or source_badge
         draw_text(ass, menu_x + menu_w - padding, text_y, ass_escape_text(badge),
-            fs_small, config.dim_text_color, "40", 1.0, 6)
+            fs_small, config.dim_text_color, "40", 1.0, 6, nil, false, bolder_weight.label)
 
         if has_detail then
             local max_detail = 42
             detail = ass_escape_text(truncate_chars(detail, max_detail))
             draw_text(ass, menu_x + padding + math.floor(24 * sc),
                 cy + track_item_h / 2 + math.floor(9 * sc), detail,
-                fs_small, config.dim_text_color, "58", 1.0, 4)
+                fs_small, config.dim_text_color, "58", 1.0, 4, nil, false, bolder_weight.secondary)
         end
 
         table.insert(state.subtitle_menu_items, {
@@ -3962,7 +3976,7 @@ local function render_subtitle_menu()
     -- "SAVING" is native-only: the catalog has no saving-state word for this rail.
     draw_text(ass, menu_x + padding, cy + item_h / 2, not state.subtitle_preferences_loaded and ass_escape_text(i18n.upper("common.loading"))
         or state.subtitle_preferences_pending and "SAVING" or ass_escape_text(i18n.upper("web.subtitles.menu.delay")),
-        fs_small, config.dim_text_color, "58", 1.0, 4, nil, true)
+        fs_small, config.dim_text_color, "58", 1.0, 4, nil, true, bolder_weight.badge)
     local minus_x = menu_x + menu_w - math.floor(196 * sc)
     local value_x = menu_x + menu_w - math.floor(139 * sc)
     local plus_x = menu_x + menu_w - math.floor(94 * sc)
@@ -4127,7 +4141,7 @@ local function render_quality_menu()
     -- Versions section
     if has_versions then
         draw_text(ass, menu_x + padding, cy + heading_h / 2, ass_escape_text(i18n.upper("web.player.quality.version")),
-            fs_small, config.dim_text_color, "58", 1.0, 4, nil, true)
+            fs_small, config.dim_text_color, "58", 1.0, 4, nil, true, bolder_weight.badge)
         cy = cy + heading_h
         for _, ver in ipairs(versions) do
             keyboard_row = keyboard_row + 1
@@ -4147,13 +4161,13 @@ local function render_quality_menu()
 
             local label = ver.label or ver.resolution or "Unknown"
             draw_text(ass, menu_x + padding + math.floor(24 * sc), cy + item_h / 2, ass_escape_text(label),
-                fs, text_color, "00", 1.0, 4)
+                fs, text_color, "00", 1.0, 4, nil, false, is_active and bolder_weight.label)
 
             local status = is_active and T("web.player.quality.versionPlaying")
                 or (is_requested and T("web.player.quality.versionRequested") or "")
             if status ~= "" then
                 draw_text(ass, menu_x + menu_w - padding, cy + item_h / 2, ass_escape_text(status),
-                    fs_small, config.dim_text_color, "40", 1.0, 6)
+                    fs_small, config.dim_text_color, "40", 1.0, 6, nil, false, bolder_weight.secondary)
             end
 
             table.insert(state.quality_menu_items, {
@@ -4170,7 +4184,7 @@ local function render_quality_menu()
         cy = cy + 4
 
         draw_text(ass, menu_x + padding, cy + heading_h / 2, ass_escape_text(i18n.upper("web.player.quality.title")),
-            fs_small, config.dim_text_color, "58", 1.0, 4, nil, true)
+            fs_small, config.dim_text_color, "58", 1.0, 4, nil, true, bolder_weight.badge)
         cy = cy + heading_h
     end
 
@@ -4191,13 +4205,13 @@ local function render_quality_menu()
         end
 
         draw_text(ass, menu_x + padding + math.floor(24 * sc), cy + item_h / 2, ass_escape_text(tier.label),
-            fs, text_color, "00", 1.0, 4)
+            fs, text_color, "00", 1.0, 4, nil, false, is_active and bolder_weight.label)
 
         local sublabel = tier.sublabel
 
         if sublabel then
             draw_text(ass, menu_x + menu_w - padding, cy + item_h / 2, ass_escape_text(sublabel),
-                fs_small, config.dim_text_color, "40", 1.0, 6)
+                fs_small, config.dim_text_color, "40", 1.0, 6, nil, false, bolder_weight.secondary)
         end
 
         table.insert(state.quality_menu_items, {
@@ -4237,10 +4251,10 @@ local function render_subtitle_sync_notice()
     local ass = assdraw.ass_new()
     draw_rounded_rect(ass, x, y, x + width, y + height, 12 * sc, "141414", "18", 1.0)
     draw_text(ass, x + pad, y + pad + line_h / 2, ass_escape_text(data.title), math.floor(14 * sc),
-        config.text_color, "00", 1.0, 4, nil, true)
+        config.text_color, "00", 1.0, 4, nil, true, bolder_weight.emphasis)
     for n, line in ipairs(lines) do
         draw_text(ass, x + pad, y + pad + line_h * (n + 0.5), ass_escape_text(line), math.floor(12 * sc),
-            config.dim_text_color, "18", 1.0, 4)
+            config.dim_text_color, "18", 1.0, 4, nil, false, bolder_weight.secondary)
     end
     if data.tone == "progress" then
         local bar_y = y + height - pad / 2
@@ -4290,14 +4304,14 @@ render_buffering_quality = function()
         or "bufferingQuality.lowered")
     draw_text(ass, x + math.floor(16 * sc), y + math.floor(24 * sc),
         ass_escape_text(truncate_display_text(title, width - math.floor(32 * sc), math.floor(16 * sc))),
-        math.floor(16 * sc), config.text_color, "00", 1.0, 4, nil, true)
+        math.floor(16 * sc), config.text_color, "00", 1.0, 4, nil, true, bolder_weight.emphasis)
     local function action(name, text, left, button_width)
         local top, h = y + math.floor(54 * sc), math.floor(36 * sc)
         local focused = (state.buffering_quality_focus or 1) == #state.buffering_quality_actions + 1
         draw_rounded_rect(ass, left, top, left + button_width, top + h, math.floor(6 * sc),
             focused and config.accent_color or "404040", "10", 1.0)
         draw_text(ass, left + button_width / 2, top + h / 2, ass_escape_text(truncate_display_text(text, button_width - math.floor(8 * sc), math.floor(14 * sc))),
-            math.floor(14 * sc), config.text_color, "00", 1.0, 5)
+            math.floor(14 * sc), config.text_color, "00", 1.0, 5, nil, false, bolder_weight.label)
         table.insert(state.buffering_quality_actions, {x = left, y = top, w = button_width, h = h, action = name})
     end
     if pill == "prompt" then
@@ -4370,12 +4384,12 @@ local function render_notice()
     local text_y = box_y + padding_y
     if title_h > 0 then
         draw_text(ass, box_x + padding_x, text_y + title_h / 2, ass_escape_text(state.notice_title),
-            fs, config.text_color, "00", 1.0, 4, nil, true)
+            fs, config.text_color, "00", 1.0, 4, nil, true, bolder_weight.emphasis)
         text_y = text_y + title_h + title_gap
     end
     for _, line in ipairs(message_lines) do
         draw_text(ass, box_x + padding_x, text_y + line_h / 2,
-            ass_escape_text(line), fs, config.text_color, "26", 1.0, 4)
+            ass_escape_text(line), fs, config.text_color, "26", 1.0, 4, nil, false, bolder_weight.secondary)
         text_y = text_y + line_h
     end
 
@@ -4453,11 +4467,11 @@ local function render_playback_failure()
     local text_y = box_y + padding
     draw_text(ass, box_x + padding, text_y + math.floor(16 * sc),
         ass_escape_text(state.playback_failure_title), title_fs,
-        config.text_color, "00", 1.0, 4, nil, true)
+        config.text_color, "00", 1.0, 4, nil, true, bolder_weight.emphasis)
     text_y = text_y + math.floor(44 * sc)
     for _, line in ipairs(lines) do
         draw_text(ass, box_x + padding, text_y + line_h / 2,
-            ass_escape_text(line), body_fs, config.dim_text_color, "00", 1.0, 4)
+            ass_escape_text(line), body_fs, config.dim_text_color, "00", 1.0, 4, nil, false, bolder_weight.secondary)
         text_y = text_y + line_h
     end
 
@@ -4472,7 +4486,8 @@ local function render_playback_failure()
         draw_rounded_rect(ass, x, button_y, x + button_w, button_y + button_h,
             math.floor(8 * sc), focused and config.accent_color or "333333", focused and "10" or "20", 1.0)
         draw_text(ass, x + button_w / 2, button_y + button_h / 2,
-            ass_escape_text(truncate_display_text(label, button_w - math.floor(8 * sc), body_fs)), body_fs, config.text_color, "00", 1.0, 5, nil, true)
+            ass_escape_text(truncate_display_text(label, button_w - math.floor(8 * sc), body_fs)),
+            body_fs, config.text_color, "00", 1.0, 5, nil, true, bolder_weight.label)
         table.insert(actions, { x = x, y = button_y, w = button_w, h = button_h, action = name })
     end
 
@@ -4596,7 +4611,7 @@ local function render_audio_menu()
     draw_rounded_rect(ass, menu_x, menu_y, menu_x + menu_w, menu_y + menu_h,
         math.floor(8 * sc), "101010", "1A", 1.0)
     draw_text(ass, menu_x + padding, menu_y + padding + header_h / 2, ass_escape_text(i18n.upper("web.player.audioMenu.heading")),
-        math.floor(12 * sc), config.text_color, "70", 1.0, 4, nil, true)
+        math.floor(12 * sc), config.text_color, "70", 1.0, 4, nil, true, bolder_weight.emphasis)
 
     local cy = menu_y + padding + header_h
     state.audio_menu_items = {}
@@ -4643,7 +4658,7 @@ local function render_audio_menu()
         end
         draw_text(ass, text_x, cy + math.floor(18 * sc),
             ass_escape_text(title), math.floor(14 * sc), config.text_color,
-            active and "00" or "24", 1.0, 4, nil, true)
+            active and "00" or "24", 1.0, 4, nil, true, active and bolder_weight.label)
 
         -- Match the WebUI's compact codec/channel/default pills. Anchoring
         -- them to the right keeps technical identity visible for long titles.
@@ -4663,7 +4678,7 @@ local function render_audio_menu()
                 math.floor(3 * sc), config.text_color,
                 (default_badge and badge_index == #badges) and "C8" or "DC", 1.0)
             draw_text(ass, badge_x + badge_w / 2, badge_y + badge_h / 2,
-                ass_escape_text(badge), math.floor(9.5 * sc), config.text_color, "48", 1.0, 5, nil, true)
+                ass_escape_text(badge), math.floor(9.5 * sc), config.text_color, "48", 1.0, 5, nil, true, bolder_weight.label)
             badge_right = badge_x - math.floor(6 * sc)
         end
 
@@ -4683,7 +4698,7 @@ local function render_audio_menu()
         local bit_depth = tonumber(track.bit_depth) or 0
         if bit_depth > 0 then table.insert(meta, tostring(bit_depth) .. "-bit") end
         draw_text(ass, text_x, cy + math.floor(40 * sc),
-            ass_escape_text(table.concat(meta, " · ")), math.floor(11 * sc), config.text_color, "72", 1.0, 4)
+            ass_escape_text(table.concat(meta, " · ")), math.floor(11 * sc), config.text_color, "72", 1.0, 4, nil, false, bolder_weight.secondary)
 
         table.insert(state.audio_menu_items,
             { x = menu_x, y = cy, w = menu_w, h = item_h, index = index })
@@ -4737,7 +4752,7 @@ local function render_chapter_menu()
     draw_rounded_rect(ass, menu_x, menu_y, menu_x + menu_w, menu_y + menu_h,
         math.floor(8 * sc), "101010", "1A", 1.0)
     draw_text(ass, menu_x + padding, menu_y + padding + header_h / 2, ass_escape_text(i18n.upper("web.player.chaptersMenu.heading")),
-        math.floor(12 * sc), config.text_color, "70", 1.0, 4, nil, true)
+        math.floor(12 * sc), config.text_color, "70", 1.0, 4, nil, true, bolder_weight.emphasis)
 
     local cy = menu_y + padding + header_h
     state.chapter_menu_items = {}
@@ -4770,15 +4785,15 @@ local function render_chapter_menu()
             draw_rounded_rect(ass, thumb_x, thumb_y, thumb_x + thumb_w, thumb_y + thumb_h,
                 math.floor(4 * sc), "242424", "08", 1.0)
             draw_text(ass, thumb_x + thumb_w / 2, thumb_y + thumb_h / 2,
-                "CH", math.floor(9 * sc), config.text_color, "D0", 1.0, 5, nil, true)
+                "CH", math.floor(9 * sc), config.text_color, "D0", 1.0, 5, nil, true, bolder_weight.label)
         end
 
         local text_x = thumb_x + thumb_w + math.floor(12 * sc)
         draw_text(ass, text_x, cy + math.floor(25 * sc),
             ass_escape_text(chapter.title or TF("web.audiobooks.chapter.fallbackTitle", { number = tostring(i) })), math.floor(14 * sc),
-            config.text_color, active and "00" or "28", 1.0, 4, nil, active)
+            config.text_color, active and "00" or "28", 1.0, 4, nil, active, active and bolder_weight.label)
         draw_text(ass, text_x, cy + math.floor(44 * sc),
-            format_time(start_seconds), math.floor(11 * sc), config.text_color, "78", 1.0, 4, "Consolas", false)
+            format_time(start_seconds), math.floor(11 * sc), config.text_color, "78", 1.0, 4, "Consolas", false, bolder_weight.label)
         table.insert(state.chapter_menu_items,
             { x = menu_x, y = cy, w = menu_w, h = item_h, start_seconds = start_seconds })
         cy = cy + item_h
@@ -4880,7 +4895,7 @@ render_skip_button = function()
     -- Text
     draw_text(ass, r.x + r.w / 2, r.y + r.h / 2,
         ass_escape_text(truncate_display_text(i18n.skip_text(state.skip_label), r.w - math.floor(16 * sc), fs)),
-        fs, config.text_color, "00", 1.0, 5, nil, true)
+        fs, config.text_color, "00", 1.0, 5, nil, true, bolder_weight.label)
 
     local kind = state.skip_label == "Skip Recap" and "recap"
         or state.skip_label == "Skip Credits" and "credits" or "intro"
@@ -5208,17 +5223,17 @@ render_next_episode_countdown = function()
         remaining .. "{" .. ass_color("B3BABD") .. "}" .. ass_escape_text(lead_text:sub(count_end + 1)))
         or ass_escape_text(lead_text)
     draw_text(ass, text_x, card_y + pad + math.floor(8 * sc), lead,
-        label_size, "B3BABD", "00", 1.0, 4, nil, true)
+        label_size, "B3BABD", "00", 1.0, 4, nil, true, bolder_weight.label)
 
     draw_text(ass, text_x, card_y + pad + math.floor(26 * sc),
         ass_escape_text(truncate_display_text(TF("web.player.nextEpisode.seasonEpisode", {
             season = tostring(detail.season_number or "?"), episode = tostring(detail.episode_number or "?") }),
             text_w, math.floor(12 * sc))),
-        math.floor(12 * sc), "B3BABD", "00", 1.0, 4, nil, false)
+        math.floor(12 * sc), "B3BABD", "00", 1.0, 4, nil, false, bolder_weight.secondary)
     local title = truncate_display_text(tostring(detail.title or ""), text_w, math.floor(16 * sc))
     if title ~= "" then
         draw_text(ass, text_x, card_y + pad + math.floor(48 * sc), ass_escape_text(title),
-            math.floor(16 * sc), "EFF3F5", "00", 1.0, 4, nil, true)
+            math.floor(16 * sc), "EFF3F5", "00", 1.0, 4, nil, true, bolder_weight.emphasis)
     end
 
     draw_rounded_rect(ass, play_x, buttons_y, play_x + play_w, buttons_y + button_h,
@@ -5227,13 +5242,13 @@ render_next_episode_countdown = function()
         math.floor(14 * sc), "110E0E", "00", 1.0)
     draw_text(ass, play_x + play_w / 2 + math.floor(8 * sc), buttons_y + button_h / 2,
         ass_escape_text(truncate_display_text(T("web.player.nextEpisode.playNow"), play_w - math.floor(56 * sc), math.floor(13 * sc))),
-        math.floor(13 * sc), "110E0E", "00", 1.0, 5, nil, true)
+        math.floor(13 * sc), "110E0E", "00", 1.0, 5, nil, true, bolder_weight.emphasis)
 
     draw_rounded_rect(ass, cancel_x, buttons_y, cancel_x + cancel_w, buttons_y + button_h,
         button_h / 2, "FFFFFF", "E6", 1.0)
     draw_text(ass, cancel_x + cancel_w / 2, buttons_y + button_h / 2,
         ass_escape_text(truncate_display_text(T("common.cancel"), cancel_w - math.floor(8 * sc), math.floor(13 * sc))),
-        math.floor(13 * sc), "EFF3F5", "00", 1.0, 5, nil, true)
+        math.floor(13 * sc), "EFF3F5", "00", 1.0, 5, nil, true, bolder_weight.label)
 
     local bar_y = card_y + card_h - bar_h
     local elapsed = clamp(1 - (tonumber(state.next_ep_countdown_remaining) or 10) / 10, 0, 1)
@@ -5374,7 +5389,8 @@ render_playback_wait = function()
         local half = (13 + i18n.units(wait_label) * 3.2) * sc
         draw_rounded_rect(ass, W / 2 - half, H / 2 + 21 * sc, W / 2 + half, H / 2 + 47 * sc,
             13 * sc, "131010", "12", 1.0)
-        draw_text(ass, W / 2, H / 2 + 34 * sc, ass_escape_text(wait_label), 12 * sc, config.text_color, "00", 1.0, 5, nil, false)
+        draw_text(ass, W / 2, H / 2 + 34 * sc, ass_escape_text(wait_label),
+            12 * sc, config.text_color, "00", 1.0, 5, nil, false, bolder_weight.label)
     end
 
     if not state.playback_wait_overlay then
@@ -5418,7 +5434,7 @@ render_translation_buffering = function()
     draw_text(ass, panel_x + math.floor(27 * sc), panel_y + panel_h / 2,
         spinner, math.floor(18 * sc), config.text_color, "00", 1.0, 5, nil, false)
     draw_text(ass, panel_x + math.floor(48 * sc), panel_y + panel_h / 2,
-        ass_escape_text(label), math.floor(14 * sc), config.text_color, "00", 1.0, 4, nil, false)
+        ass_escape_text(label), math.floor(14 * sc), config.text_color, "00", 1.0, 4, nil, false, bolder_weight.label)
 
     if not state.translation_buffering_overlay then
         state.translation_buffering_overlay = mp.create_osd_overlay("ass-events")
@@ -5463,7 +5479,7 @@ render_next_episode_button = function()
     -- Label: "Next Episode ▶"
     draw_text(ass, r.x + r.w / 2, r.y + r.h / 2,
         ass_escape_text(truncate_display_text(T("web.player.controls.nextEpisode"), r.w - math.floor(36 * sc), fs)) .. " \xe2\x96\xb6",
-        fs, config.text_color, "00", 1.0, 5, nil, true)
+        fs, config.text_color, "00", 1.0, 5, nil, true, bolder_weight.emphasis)
 
     if not state.next_ep_overlay then
         state.next_ep_overlay = mp.create_osd_overlay("ass-events")
@@ -6903,9 +6919,31 @@ local function observe_properties()
         request_tick()
     end)
 
-    mp.register_script_message("osc-set-end-time-format", function(clock, template)
+    mp.register_script_message("osc-set-end-time-format", function(clock, template, pad_hour)
         state.end_time_clock = clock == "24h" and "24h" or "12h"
+        state.end_time_pad_hour = pad_hour ~= "false"
         if template and template:find("{time}", 1, true) then state.end_time_template = template end
+        request_tick()
+    end)
+
+    mp.register_script_message("osc-set-text-weight", function(value)
+        local strong = value == "strong"
+        if state.strong_text == strong then return end
+        state.strong_text = strong
+        if state.stats_visible then render_stats() end
+        if state.subtitle_menu_visible then render_subtitle_menu() end
+        if state.quality_menu_visible then render_quality_menu() end
+        if state.audio_menu_visible then render_audio_menu() end
+        if state.chapter_menu_visible then render_chapter_menu() end
+        if state.notice_visible then render_notice() end
+        if state.subtitle_sync_notice then render_subtitle_sync_notice() end
+        if state.skip_visible then render_skip_button() end
+        if state.next_ep_visible then render_next_episode_button() end
+        if state.next_ep_countdown_active then render_next_episode_countdown() end
+        if state.translation_buffering then render_translation_buffering() end
+        if state.playback_failure_visible then render_playback_failure() end
+        if state.playback_loading or state.playback_buffering or state.transport_reloading then render_playback_wait() end
+        state.buffering_quality_render_key = nil
         request_tick()
     end)
 

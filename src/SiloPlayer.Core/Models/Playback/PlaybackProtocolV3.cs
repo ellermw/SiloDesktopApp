@@ -177,6 +177,7 @@ public sealed class PlaybackPlanV3
 public sealed class PlaybackStreamV3
 {
     public string Url { get; set; } = "";
+    public string? ParallelRangeUrl { get; set; }
     public string Protocol { get; set; } = "";
     public string? Container { get; set; }
     public string? MimeType { get; set; }

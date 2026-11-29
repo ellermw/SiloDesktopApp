@@ -150,10 +150,16 @@ internal static class Oct24SubtitleAdoptionNativeFixture
                 var grace = Get(buffering, "_grace"); var promptRemaining = buffering.PillRemainingMs;
                 var meter = (NativeMediaThroughputMeter)Get(service, "_nativeMediaMeter")!;
                 meter.Reset(); meter.Observe(0, 0, false, false); meter.Observe(1000, 1000000, false, false);
+                var previousPlan = manager.CurrentSession!;
+                wire.RotateStreamQuery = true;
                 await (Task)Call(service, "ApplySubtitleReadyAsync", invalid.RootElement, "fixture")!;
+                wire.RotateStreamQuery = false;
                 await Until(() => !service.IsLoading && Get(service, "_loadedMediaInitCts") == null);
-                Require(Equals(inventoryNativeFile, Get(service, "_fileLoadGeneration")) && mpv.GetPropertyDouble("sid") == inventorySid,
-                    "An unchanged-transport inventory refresh reopened mpv or replaced the active subtitle SID.");
+                Require(manager.CurrentSession is { } nextPlan && nextPlan.PlanId != previousPlan.PlanId &&
+                    nextPlan.PlanAttemptKey != previousPlan.PlanAttemptKey && nextPlan.StreamUrl != previousPlan.StreamUrl &&
+                    Equals(inventoryNativeFile, Get(service, "_fileLoadGeneration")) && mpv.GetPropertyDouble("sid") == inventorySid,
+                    "A query-token rotation did not publish the new plan in place or preserve the active subtitle SID.");
+                Program.Log("PASS: a new subtitle inventory plan with a fresh stream query kept the loaded mpv file and SID.");
                 Require(wire.Replans.Count == 2 && wire.PreferenceWrites == writes && manager.CaptureLocalSubtitleIntent() == intent,
                     "Invalid optional track metadata did not recover through an intent-preserving authoritative replan.");
                 Require(ReferenceEquals(buffering, Get(service, "_bufferingController")) &&
@@ -920,6 +926,7 @@ internal static class Oct24SubtitleAdoptionNativeFixture
         public bool DownloadedAvailable;
         public bool AdditionalDownloadedAvailable;
         public bool ReverseDownloadedOrder;
+        public bool RotateStreamQuery;
         public bool ReindexReadyInventory;
         public TaskCompletionSource? HoldReplan, ReplanEntered;
         public TaskCompletionSource? HoldStoredList, StoredListEntered;
@@ -970,8 +977,10 @@ internal static class Oct24SubtitleAdoptionNativeFixture
                 protocol_version = 3, outcome = "playable", session_id = "fixture",
                 playback_plan = new
                 {
-                    plan_id = $"plan-{_file}-{Replans.Count}", plan_attempt_key = "key", session_id = "fixture", effective_media_file_id = _file,
-                    delivery = "original_http", stream = new { url = origin + "/media.wav" }, timeline = new { can_seek_anywhere = true }, source = new { duration_seconds = 60 },
+                    plan_id = $"plan-{_file}-{Replans.Count}", plan_attempt_key = RotateStreamQuery ? $"key-{Replans.Count}" : "key",
+                    session_id = "fixture", effective_media_file_id = _file, delivery = "original_http",
+                    stream = new { url = origin + "/media.wav" + (RotateStreamQuery ? $"?st=fixture-{Replans.Count}" : "") },
+                    timeline = new { can_seek_anywhere = true }, source = new { duration_seconds = 60 },
                     selected_tracks = new { audio = new { id = $"file:{_file}:audio:0", index = 0 }, subtitle = _subtitle < 0 ? null : new { id = SubtitleId, index = reindexReadyInventory && _subtitle == 0 ? 4 : _subtitle } },
                     subtitle = new { mode = _subtitle < 0 ? "off" : "sidecar", track_id = _subtitle < 0 ? null : SubtitleId,
                         inventory = Version(_file).SubtitleTracks!.Select(t => new { track_id = $"sub:{_file}:{t.Index}", combined_index = reindexReadyInventory && t.Index == 0 ? 4 : t.Index, language = t.Language, codec = t.Codec, source = "external", url = origin + $"/{t.Language}.srt", label = t.Language })
