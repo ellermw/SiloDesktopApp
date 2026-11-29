@@ -885,7 +885,10 @@ public sealed class PlayerServiceSourceTests
         Assert.Contains("ws.Options.AddSubProtocol(\"silo.ticket.\" + ticket.Ticket)", websocket);
         Assert.DoesNotContain("AppendToken", websocket);
         Assert.Contains("_seenCommandIds", websocket);
-        Assert.Contains("new PlaybackWebSocket(_apiClient, _playbackApi, sessionId)", playerService);
+        // PB-08: the socket is built from the authority captured for this playback and kept across same-session reloads.
+        Assert.Contains("var authority = _activeAuthority;", playerService);
+        Assert.Contains("new PlaybackWebSocket(client, authority.PlaybackApi, sessionId)", playerService);
+        Assert.Contains("current.SessionId == sessionId && current.HasAuthority(client)", playerService);
     }
 
     [Fact]
