@@ -408,6 +408,14 @@
         <Setter Property="Padding" Value="0" />
     </Style>
 
+    <!-- Keep WinUI's native scroll hit targets and use the WebUI overlay thumb and clear track. -->
+    <SolidColorBrush x:Key="ScrollBarThumbBackground" Color="#26E8E8EC" />
+    <SolidColorBrush x:Key="ScrollBarPanningThumbBackground" Color="#26E8E8EC" />
+    <SolidColorBrush x:Key="ScrollBarTrackFill" Color="Transparent" />
+    <SolidColorBrush x:Key="ScrollBarTrackFillPointerOver" Color="Transparent" />
+    <SolidColorBrush x:Key="ScrollBarTrackStroke" Color="Transparent" />
+    <SolidColorBrush x:Key="ScrollBarTrackStrokePointerOver" Color="Transparent" />
+
     <!-- ── Focus visuals ── -->
     <SolidColorBrush x:Key="FocusVisualPrimaryBrush" Color="{StaticResource AccentColor}" />
     <SolidColorBrush x:Key="FocusVisualSecondaryBrush" Color="Transparent" />

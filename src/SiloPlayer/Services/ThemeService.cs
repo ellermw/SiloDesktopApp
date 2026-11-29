@@ -405,6 +405,7 @@ public class ThemeService
         SetBrushColor(res, "SliderTrackFill", grayText);
         SetBrushColor(res, "SidebarSectionDividerBrush", windowText);
         SetBrushColor(res, "ToolTipBorderBrush", windowText);
+        SetScrollbarThumb(res, windowText);
         // Page backdrops read the background tokens; refresh them with the system ones.
         Helpers.PageBackdrop.RefreshAll();
         PaletteChanged?.Invoke();
@@ -524,6 +525,7 @@ public class ThemeService
             "MenuFlyoutItemForeground", "MenuFlyoutItemForegroundPointerOver",
             "NavigationViewItemForeground", "NavigationViewItemForegroundPointerOver",
             "ToggleSwitchKnobFillOff", "ToggleSwitchKnobFillOffPointerOver");
+        SetScrollbarThumb(resources, ColorFromHex("#26" + BrushHex(resources, "PrimaryTextBrush")[1..]));
         CopyBrushColor(resources, "SecondaryTextBrush",
             "ButtonForegroundPressed", "TextControlPlaceholderForeground", "TextControlPlaceholderForegroundPointerOver",
             "TextControlPlaceholderForegroundFocused", "ComboBoxPlaceHolderForeground");
@@ -572,6 +574,12 @@ public class ThemeService
         SetBrushColor(resources, "ToggleSwitchStrokeOff", color);
         SetColor(resources, "ToggleSwitchStrokeOffPointerOver", color);
         SetColor(resources, "ToggleSwitchStrokeOffPressed", color);
+    }
+
+    private static void SetScrollbarThumb(ResourceDictionary resources, Color color)
+    {
+        SetBrushColor(resources, "ScrollBarThumbBackground", color);
+        SetBrushColor(resources, "ScrollBarPanningThumbBackground", color);
     }
 
     private static string BrushHex(ResourceDictionary resources, string key)
