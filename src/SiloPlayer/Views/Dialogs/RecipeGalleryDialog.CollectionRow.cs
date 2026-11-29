@@ -147,9 +147,12 @@ public static partial class RecipeGalleryDialog
         var chooserFrame = new Border { BorderBrush = Resource("BorderBrush"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(16), Child = chooserBody };
         editor.Children.Add(new StackPanel { Spacing = 8, Children = { addLabel, chooserFrame } });
         // Narrow dialogs stack the bar; a wide one keeps the search, type filter and library filter on one line.
+        var isNarrow = false;
         bar.SizeChanged += (_, args) =>
         {
             var narrow = args.NewSize.Width < 560;
+            if (narrow == isNarrow) return;
+            isNarrow = narrow;
             bar.RowDefinitions.Clear();
             if (narrow) { bar.RowDefinitions.Add(new() { Height = GridLength.Auto }); bar.RowDefinitions.Add(new() { Height = GridLength.Auto }); }
             Grid.SetColumnSpan(search, narrow ? 3 : 1); Grid.SetRow(kindFrame, narrow ? 1 : 0); Grid.SetColumn(kindFrame, narrow ? 0 : 1);
