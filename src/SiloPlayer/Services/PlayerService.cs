@@ -3449,9 +3449,10 @@ public partial class PlayerService : IDisposable
 
     private void StartPlaybackStallWatchdog()
     {
-        StopPlaybackStallWatchdog();
         _stallDetector.Reset(CurrentMediaPosition, DateTimeOffset.UtcNow);
-        _stallWatchdogTimer = new Timer(_ => CheckPlaybackStall(), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+        _stallRecoveryLastAttemptMs = 0;
+        var timer = new Timer(_ => CheckPlaybackStall(), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+        Interlocked.Exchange(ref _stallWatchdogTimer, timer)?.Dispose();
     }
 
     private void BeginMpvLoad(PreparedPlaybackTransport prepared, bool restorePaused)
@@ -3927,8 +3928,7 @@ public partial class PlayerService : IDisposable
 
     private void StopPlaybackStallWatchdog()
     {
-        _stallWatchdogTimer?.Dispose();
-        _stallWatchdogTimer = null;
+        Interlocked.Exchange(ref _stallWatchdogTimer, null)?.Dispose();
         _stallDetector.Reset();
         _stallRecoveryLastAttemptMs = 0;
     }
