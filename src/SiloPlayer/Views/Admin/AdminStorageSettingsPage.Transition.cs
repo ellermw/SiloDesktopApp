@@ -367,7 +367,7 @@ public sealed partial class AdminStorageSettingsPage
         // Cancel/Queue stay pinned under the scrolled body, and the body keeps clear of its scrollbar.
         var layout = new Grid { RowSpacing = 20 };
         layout.RowDefinitions.Add(new() { Height = new(1, GridUnitType.Star) }); layout.RowDefinitions.Add(new() { Height = GridLength.Auto });
-        layout.Children.Add(new ScrollViewer { Content = _reviewContent, Padding = new(0, 0, 16, 0), VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
+        layout.Children.Add(SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = _reviewContent, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled }));
         if (_reviewCancel.Parent is Panel previous) previous.Children.Clear();
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
         actions.Children.Add(_reviewCancel); actions.Children.Add(_reviewQueue);

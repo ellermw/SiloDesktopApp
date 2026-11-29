@@ -52,7 +52,7 @@ public sealed partial class AdminDevicesPage : Page, IAdminPageSuspension, IAdmi
     private void BuildPanes()
     {
         _rail = Stack(14); _list = Stack(0); _detail = Stack(0);
-        _listScroll = new ScrollViewer { Content = _list, Padding = new(0, 0, 12, 0), VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        _listScroll = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = _list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
         _railPanel = LogsNativeUi.Panel(_rail, 12, 12); _listPanel = LogsNativeUi.Panel(_listScroll, 12, 4); _detailPanel = LogsNativeUi.Panel(_detail, 12, 0);
         _railPanel.VerticalAlignment = _listPanel.VerticalAlignment = _detailPanel.VerticalAlignment = VerticalAlignment.Top; _listScroll.VerticalAlignment = VerticalAlignment.Top; _list.VerticalAlignment = _detail.VerticalAlignment = VerticalAlignment.Top;
     }
