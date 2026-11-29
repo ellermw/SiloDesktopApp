@@ -286,7 +286,12 @@ public sealed class SectionRowLayout : VirtualizingLayout
         {
             var element = row.Realized[i].Element;
             var index = row.Owner?.GetElementIndex(element) ?? -1;
-            if (index < 0 || !affected(index)) continue;
+            if (index < 0)
+            {
+                row.Realized.RemoveAt(i);
+                continue;
+            }
+            if (!affected(index)) continue;
             context.RecycleElement(element);
             row.Realized.RemoveAt(i);
         }
