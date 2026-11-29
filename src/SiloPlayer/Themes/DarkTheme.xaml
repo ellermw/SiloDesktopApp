@@ -761,6 +761,8 @@
     <!-- ===== Outline Button Style (sign out) ===== -->
     <Style x:Key="OutlineButtonStyle" TargetType="Button">
         <Setter Property="Template" Value="{StaticResource WebUiOutlineButtonTemplate}" />
+        <Setter Property="MinHeight" Value="36" />
+        <Setter Property="FontWeight" Value="Medium" />
         <Setter Property="HorizontalContentAlignment" Value="Center" />
         <Setter Property="VerticalContentAlignment" Value="Center" />
         <Setter Property="UseSystemFocusVisuals" Value="True" />
