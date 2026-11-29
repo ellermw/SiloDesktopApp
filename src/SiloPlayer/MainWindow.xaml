@@ -107,7 +107,7 @@
                     </Image>
                     <Image FlowDirection="LeftToRight"
                         x:Name="SiloMarkImage"
-                        Source="ms-appx:///Assets/silo-mark-transparent.png"
+                        Source="ms-appx:///Assets/silo-icon-1024.png"
                         Width="36"
                         Height="36"
                         Stretch="Uniform"

@@ -3351,7 +3351,7 @@ public sealed partial class MainWindow : Window
                 ? "ms-appx:///Assets/silo-wordmark-sidebar-light.png"
                 : "ms-appx:///Assets/silo-wordmark-sidebar.png"));
         var defaultMark = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(
-            new Uri("ms-appx:///Assets/silo-mark-transparent.png"));
+            new Uri("ms-appx:///Assets/silo-icon-1024.png"));
         SiloWordmarkImage.Source = defaultWordmark;
         MobileSiloWordmarkImage.Source = defaultWordmark;
         SiloMarkImage.Source = defaultMark;

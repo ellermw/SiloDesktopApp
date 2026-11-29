@@ -95,14 +95,11 @@
     <SolidColorBrush x:Key="PrimaryTextBrush" Color="{StaticResource PrimaryTextColor}" />
     <SolidColorBrush x:Key="SecondaryTextBrush" Color="{StaticResource SecondaryTextColor}" />
     <SolidColorBrush x:Key="TertiaryTextBrush" Color="{StaticResource TertiaryTextColor}" />
-    <SolidColorBrush x:Key="DisabledTextBrush" Color="{StaticResource DisabledTextColor}" />
     <SolidColorBrush x:Key="SecondaryForegroundBrush" Color="{StaticResource SecondaryForegroundColor}" />
 
     <!-- ===== Brushes: Accent ===== -->
     <SolidColorBrush x:Key="AccentBrush" Color="{StaticResource AccentColor}" />
     <SolidColorBrush x:Key="AmbientBrush" Color="{StaticResource AmbientColor}" />
-    <SolidColorBrush x:Key="AccentHoverBrush" Color="{StaticResource AccentHoverColor}" />
-    <SolidColorBrush x:Key="AccentPressedBrush" Color="{StaticResource AccentPressedColor}" />
     <SolidColorBrush x:Key="AccentForegroundBrush" Color="{StaticResource AccentForegroundColor}" />
 
     <!-- ===== Brushes: Badge / Status ===== -->
@@ -113,7 +110,6 @@
     <!-- Card overlay badges (resolution/HDR/audio/etc. on poster cards).
          Web parity: rgba(0,0,0,0.6) with a thin white/15 border. Must be
          opaque enough to stay legible over bright backdrops. -->
-    <SolidColorBrush x:Key="CardOverlayBackgroundBrush" Color="#99000000" />
     <SolidColorBrush x:Key="CardOverlayBorderBrush" Color="#26FFFFFF" />
     <SolidColorBrush x:Key="ErrorBrush" Color="{StaticResource ErrorColor}" />
     <SolidColorBrush x:Key="DestructiveFillBrush" Color="{StaticResource DestructiveFillColor}" />
@@ -149,61 +145,28 @@
     <x:Double x:Key="FontSizeBody">14</x:Double>
     <x:Double x:Key="FontSizeSubtitle">16</x:Double>
     <x:Double x:Key="FontSizeTitle">20</x:Double>
-    <x:Double x:Key="FontSizeHeader">24</x:Double>
     <x:Double x:Key="FontSizeDisplay">32</x:Double>
     <x:Double x:Key="FontSizeDisplayLarge">42</x:Double>
-    <x:Double x:Key="FontSizeBranding">28</x:Double>
-    <x:Double x:Key="FontSizeSectionHeader">10</x:Double>
-    <x:Double x:Key="FontSizeNavItem">13</x:Double>
-    <x:Double x:Key="FontSizeBrandingTitle">17</x:Double>
-    <x:Double x:Key="FontSizeBrandingSubtitle">10</x:Double>
-
-    <!-- ===== Animation Durations (milliseconds) ===== -->
-    <x:Double x:Key="DurationFast">150</x:Double>
-    <x:Double x:Key="DurationNormal">250</x:Double>
-    <x:Double x:Key="DurationSlow">400</x:Double>
-    <x:Double x:Key="DurationGlacial">700</x:Double>
-    <x:Double x:Key="DurationCinematic">1200</x:Double>
 
     <!-- ===== Spacing Constants =====
          B23: Web Card is `py-6` with children handling horizontal `px-6`.
-         CardStyle uses the same 24px section inset. Specialized cards should
-         use `CardVerticalPadding` + the CardHeader/Content/Footer padding
-         tokens via the matching styles below. -->
-    <Thickness x:Key="PagePadding">24,24,24,24</Thickness>
-    <Thickness x:Key="SectionSpacing">0,0,0,40</Thickness>
+         CardStyle uses the same 24px section inset. -->
     <Thickness x:Key="CardPadding">24,24,24,24</Thickness>
     <Thickness x:Key="CardVerticalPadding">0,24,0,24</Thickness>
-    <Thickness x:Key="CardHeaderPadding">24,0,24,0</Thickness>
-    <Thickness x:Key="CardContentPadding">24,0,24,0</Thickness>
-    <Thickness x:Key="CardFooterPadding">24,0,24,0</Thickness>
-    <Thickness x:Key="ItemSpacing">0,0,12,0</Thickness>
     <x:Double x:Key="SidebarWidth">260</x:Double>
 
     <!-- Current WebUI app.css sets the radius variable to .75rem (12px) and derives
          sm/base-4, md/base-2, lg/base, xl/base+4, 2xl/base+8.
          Use the resolved product scale, not Tailwind's generic defaults. -->
-    <CornerRadius x:Key="RadiusXS">2</CornerRadius>
     <CornerRadius x:Key="RadiusSM">8</CornerRadius>
     <CornerRadius x:Key="RadiusMD">10</CornerRadius>
     <CornerRadius x:Key="RadiusLG">12</CornerRadius>
-    <CornerRadius x:Key="RadiusXL">16</CornerRadius>
     <CornerRadius x:Key="Radius2XL">20</CornerRadius>
-    <CornerRadius x:Key="RadiusFull">9999</CornerRadius>
 
     <!-- Existing aliases re-pointed at the corrected values. -->
-    <CornerRadius x:Key="SmallCornerRadius">8</CornerRadius>
     <CornerRadius x:Key="MediumCornerRadius">10</CornerRadius>
-    <CornerRadius x:Key="LargeCornerRadius">12</CornerRadius>
-    <CornerRadius x:Key="XLargeCornerRadius">16</CornerRadius>
-    <CornerRadius x:Key="XXLargeCornerRadius">24</CornerRadius>
-    <CornerRadius x:Key="ProfileCardCornerRadius">28</CornerRadius>
     <CornerRadius x:Key="AuthCardCornerRadius">32</CornerRadius>
-    <CornerRadius x:Key="CardCornerRadius">12</CornerRadius>
     <CornerRadius x:Key="PosterCornerRadius">16</CornerRadius>
-    <CornerRadius x:Key="BadgeCornerRadius">10</CornerRadius>
-    <CornerRadius x:Key="NavItemCornerRadius">12</CornerRadius>
-    <CornerRadius x:Key="RadiusPill">9999</CornerRadius>
 
     <!-- ===== PosterCard Dimensions ===== -->
     <!-- Web UI: w-[140px] sm:w-[160px] lg:w-[185px]; aspect-[2/3] -->
@@ -219,13 +182,6 @@
         <Setter Property="FontSize" Value="{StaticResource FontSizeDisplay}" />
         <Setter Property="Foreground" Value="{StaticResource PrimaryTextBrush}" />
         <Setter Property="FontWeight" Value="Bold" />
-    </Style>
-
-    <Style x:Key="HeaderTextStyle" TargetType="TextBlock">
-        <Setter Property="FontFamily" Value="{StaticResource ThemeFontFamily}" />
-        <Setter Property="FontSize" Value="{StaticResource FontSizeHeader}" />
-        <Setter Property="Foreground" Value="{StaticResource PrimaryTextBrush}" />
-        <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
 
     <Style x:Key="TitleTextStyle" TargetType="TextBlock">
@@ -674,14 +630,6 @@
         <Setter Property="PasswordRevealMode" Value="Peek" />
     </Style>
 
-    <!-- ===== Badge Style =====
-         B20: shadcn `Badge` is `px-2 py-0.5 rounded-md`. Padding fixed to 8,2. -->
-    <Style x:Key="BadgeStyle" TargetType="Border">
-        <Setter Property="Background" Value="{StaticResource BadgeBackgroundBrush}" />
-        <Setter Property="CornerRadius" Value="{StaticResource RadiusMD}" />
-        <Setter Property="Padding" Value="8,2" />
-    </Style>
-
     <!-- ===== Glass Card Style (auth pages) ===== -->
     <Style x:Key="GlassCardStyle" TargetType="Border">
         <Setter Property="Background" Value="{StaticResource SurfaceBrush}" />
@@ -689,16 +637,6 @@
         <Setter Property="Padding" Value="32,28" />
         <Setter Property="BorderBrush" Value="{StaticResource BorderBrush}" />
         <Setter Property="BorderThickness" Value="1" />
-    </Style>
-
-    <!-- ===== Profile Card Style ===== -->
-    <Style x:Key="ProfileCardStyle" TargetType="Border">
-        <Setter Property="Background" Value="{StaticResource SurfaceBrush}" />
-        <Setter Property="CornerRadius" Value="{StaticResource ProfileCardCornerRadius}" />
-        <Setter Property="Padding" Value="20" />
-        <Setter Property="BorderBrush" Value="{StaticResource BorderBrush}" />
-        <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="Width" Value="148" />
     </Style>
 
     <!-- ===== Destructive Button Style (delete/revoke confirmations) ===== -->
@@ -1031,14 +969,6 @@
         <Setter Property="SecondaryButtonStyle" Value="{StaticResource OutlineButtonStyle}" />
         <Setter Property="CloseButtonStyle" Value="{StaticResource OutlineButtonStyle}" />
     </Style>
-    <Style x:Key="SectionHeaderTextStyle" TargetType="TextBlock">
-        <Setter Property="FontFamily" Value="{StaticResource ThemeFontFamily}" />
-        <Setter Property="FontSize" Value="{StaticResource FontSizeSectionHeader}" />
-        <Setter Property="Foreground" Value="{StaticResource SecondaryTextBrush}" />
-        <Setter Property="FontWeight" Value="SemiBold" />
-        <Setter Property="CharacterSpacing" Value="220" />
-    </Style>
-
     <!-- Native WinUI template parts preserve keyboard, pointer, drag and UIA behavior.
          Adapted from Windows App SDK WinUI 1.8.260224000 generic.xaml (MIT,
          copyright Microsoft Corporation), with current WebUI track/thumb geometry. -->

@@ -13,7 +13,6 @@
 
     <Page.Resources>
         <converters:BoolToVisibilityConverter x:Key="BoolToVis" />
-        <converters:BoolToVisibilityConverter x:Key="BoolToVisInverse" Invert="True" />
         <converters:NullToVisibilityConverter x:Key="NullToVis" />
         <converters:NullToVisibilityConverter x:Key="NullToVisInverse" Invert="True" />
         <converters:InverseBoolConverter x:Key="InverseBool" />
