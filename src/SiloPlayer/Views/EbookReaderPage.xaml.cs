@@ -1065,6 +1065,21 @@ public sealed partial class EbookReaderPage : Page
         await ReadScrollFractionAsync();
         if (_book != null && _chapterIndex + 1 < _book.Chapters.Count) NavigateToChapter(_chapterIndex + 1);
     }
+    /// <summary>
+    /// Below 900px the toolbar's progress/file and page controls move to a second row: one row of them crushed the book title to a few
+    /// letters at 1024px and pushed the right-hand buttons off the window at 560px.
+    /// </summary>
+    private void ReaderToolbar_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        var stacked = e.NewSize.Width < 900;
+        Grid.SetRow(ReaderProgressCluster, stacked ? 1 : 0);
+        Grid.SetColumn(ReaderProgressCluster, stacked ? 0 : 2);
+        Grid.SetColumnSpan(ReaderProgressCluster, stacked ? 3 : 1);
+        ReaderProgressCluster.HorizontalAlignment = stacked ? HorizontalAlignment.Left : HorizontalAlignment.Stretch;
+        Grid.SetRow(ReaderActionsCluster, stacked ? 1 : 0);
+        Grid.SetRow(DownloadButton, stacked ? 1 : 0);
+    }
+
     private void Back_Click(object sender, RoutedEventArgs e)
     {
         var navigation = App.Services.GetRequiredService<NavigationService>();
