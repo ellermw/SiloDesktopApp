@@ -388,6 +388,25 @@
         <Setter Property="BorderThickness" Value="1" />
     </Style>
 
+    <SolidColorBrush x:Key="ToolTipBorderBrush" Color="#9928282E" />
+    <Style TargetType="ToolTip">
+        <Setter Property="Background" Value="{StaticResource PopoverBrush}" />
+        <Setter Property="Foreground" Value="{StaticResource PopoverForegroundBrush}" />
+        <Setter Property="BorderBrush" Value="{StaticResource ToolTipBorderBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="{StaticResource RadiusMD}" />
+        <Setter Property="Padding" Value="12,8" />
+    </Style>
+
+    <Style TargetType="FlyoutPresenter">
+        <Setter Property="Background" Value="{StaticResource PopoverBrush}" />
+        <Setter Property="Foreground" Value="{StaticResource PopoverForegroundBrush}" />
+        <Setter Property="BorderBrush" Value="{StaticResource BorderBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="{StaticResource RadiusXL}" />
+        <Setter Property="Padding" Value="0" />
+    </Style>
+
     <!-- ── Focus visuals ── -->
     <SolidColorBrush x:Key="FocusVisualPrimaryBrush" Color="{StaticResource AccentColor}" />
     <SolidColorBrush x:Key="FocusVisualSecondaryBrush" Color="Transparent" />

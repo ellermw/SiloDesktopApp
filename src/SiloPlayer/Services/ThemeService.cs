@@ -403,6 +403,7 @@ public class ThemeService
         SetToken(res, "AccentPressed", highlight);
         SetBrushColor(res, "SliderTrackFill", grayText);
         SetBrushColor(res, "SidebarSectionDividerBrush", windowText);
+        SetBrushColor(res, "ToolTipBorderBrush", windowText);
         // Page backdrops read the background tokens; refresh them with the system ones.
         Helpers.PageBackdrop.RefreshAll();
         PaletteChanged?.Invoke();
@@ -530,6 +531,7 @@ public class ThemeService
             "ComboBoxDropDownBorderBrush",
             "ContentDialogBorderBrush", "MenuFlyoutPresenterBorderBrush",
             "ToggleSwitchStrokeOff", "ToggleSwitchStrokeOffPointerOver");
+        UpdateBrush(resources, "ToolTipBorderBrush", "#99" + BrushHex(resources, "BorderBrush")[1..]);
         // Official #4308: a field's only edge, and the unchecked switch track
         // (bg-input), use the 3:1 input border instead of the hairline.
         CopyBrushColor(resources, "InputBorderBrush",
