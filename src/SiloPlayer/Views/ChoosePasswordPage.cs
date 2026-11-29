@@ -62,7 +62,7 @@ public sealed partial class ChoosePasswordPage : Page
         StackPanel PasswordGroup(string key, string label, PasswordBox input)
         {
             var group = new StackPanel { Spacing = 8 };
-            group.Children.Add(new TextBlock { Text = label, FontSize = 14, Height = 14, LineHeight = 14,
+            group.Children.Add(new TextBlock { Text = label, FontSize = 14, LineHeight = 14,
                 LineStackingStrategy = LineStackingStrategy.BlockLineHeight, FontWeight = Microsoft.UI.Text.FontWeights.Medium });
             Localized.SetText(group.Children[0], key);
             group.Children.Add(PasswordReveal.Wrap(input)); return group;

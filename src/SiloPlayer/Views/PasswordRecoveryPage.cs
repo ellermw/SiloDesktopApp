@@ -268,7 +268,7 @@ public sealed partial class PasswordRecoveryPage : Page
     private static StackPanel Field(string label, string key, FrameworkElement input)
     {
         var group = new StackPanel { Spacing = 8 };
-        group.Children.Add(new TextBlock { Text = label, FontSize = 14, Height = 14, LineHeight = 14,
+        group.Children.Add(new TextBlock { Text = label, FontSize = 14, LineHeight = 14,
             LineStackingStrategy = LineStackingStrategy.BlockLineHeight, FontWeight = FontWeights.Medium });
         Localized.SetText(group.Children[0], key);
         group.Children.Add(input); return group;
