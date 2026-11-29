@@ -133,7 +133,6 @@ public sealed class EventChannelClient : IDisposable
     // to Subscribe increments the count; Dispose on the returned handle
     // decrements. The live subscription set is `keys where count > 0`.
     private readonly Dictionary<string, int> _channelRefs = new(StringComparer.OrdinalIgnoreCase);
-    private string? _connectionId;
     private readonly object _snapshotLock = new();
     private readonly Dictionary<string, JsonElement> _latestSnapshots = new(StringComparer.OrdinalIgnoreCase);
 
@@ -504,7 +503,6 @@ public sealed class EventChannelClient : IDisposable
             catch (OperationCanceledException)
             {
                 { catchUp = false; lock (_lock) _transportCatchUpPending = false; SetPendingTransportCatchUp(ct, false); backoffMs = 1000; continue; }
-                return;
             }
             catch (Exception ex)
             {
@@ -756,8 +754,6 @@ public sealed class EventChannelClient : IDisposable
                     break;
                 case "hello":
                 {
-                    if (root.TryGetProperty("connection_id", out var idEl) && idEl.ValueKind == JsonValueKind.String)
-                        _connectionId = idEl.GetString();
                     // Client MUST send subscribe within 5 seconds — send immediately.
                     lock (_lock)
                     {

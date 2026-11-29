@@ -26,36 +26,6 @@ public sealed class ServerBrandingResponse
 
 public sealed class ServerIdentity { public string ServerId { get; set; } = ""; }
 
-public sealed class ServerNotificationChannelsResponse
-{
-    [JsonPropertyName("channels")] public List<ServerNotificationChannel> Channels { get; set; } = [];
-}
-
-public sealed class ServerNotificationChannel
-{
-    [JsonPropertyName("id")] public string Id { get; set; } = "";
-    [JsonPropertyName("name")] public string Name { get; set; } = "";
-    [JsonPropertyName("type")] public string Type { get; set; } = "";
-    [JsonPropertyName("url_host")] public string UrlHost { get; set; } = "";
-    [JsonPropertyName("enabled")] public bool Enabled { get; set; }
-    [JsonPropertyName("notify_new_movies")] public bool NotifyNewMovies { get; set; }
-    [JsonPropertyName("notify_new_episodes")] public bool NotifyNewEpisodes { get; set; }
-    [JsonPropertyName("notify_new_audiobooks")] public bool NotifyNewAudiobooks { get; set; }
-    [JsonPropertyName("notify_new_ebooks")] public bool NotifyNewEbooks { get; set; }
-    [JsonPropertyName("notify_request_submitted")] public bool NotifyRequestSubmitted { get; set; }
-    [JsonPropertyName("notify_request_approved")] public bool NotifyRequestApproved { get; set; }
-    [JsonPropertyName("notify_request_declined")] public bool NotifyRequestDeclined { get; set; }
-    [JsonPropertyName("notify_request_fulfilled")] public bool NotifyRequestFulfilled { get; set; }
-    [JsonPropertyName("consecutive_failures")] public int ConsecutiveFailures { get; set; }
-    [JsonPropertyName("disabled_reason")] public string? DisabledReason { get; set; }
-    [JsonPropertyName("last_success_at")] public string? LastSuccessAt { get; set; }
-    [JsonPropertyName("last_failure_at")] public string? LastFailureAt { get; set; }
-    [JsonPropertyName("last_failure_status")] public int? LastFailureStatus { get; set; }
-    [JsonPropertyName("last_failure_message")] public string? LastFailureMessage { get; set; }
-    [JsonPropertyName("created_at")] public string CreatedAt { get; set; } = "";
-    [JsonPropertyName("signing_secret")] public string? SigningSecret { get; set; }
-}
-
 public sealed class SigningSecretResponse
 {
     [JsonPropertyName("signing_secret")] public string SigningSecret { get; set; } = "";

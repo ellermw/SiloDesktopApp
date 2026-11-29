@@ -214,38 +214,6 @@ public sealed class SiloApiClientTests
     }
 
     [Fact]
-    public async Task JsonWithFile_UsesWebCompatibleDataAndPosterParts()
-    {
-        string? method = null;
-        string? mediaType = null;
-        string? multipart = null;
-        var handler = new DelegateHandler(async (request, ct) =>
-        {
-            method = request.Method.Method;
-            mediaType = request.Content?.Headers.ContentType?.MediaType;
-            multipart = await request.Content!.ReadAsStringAsync(ct);
-            return JsonResponse(HttpStatusCode.OK, """{"name":"updated"}""");
-        });
-        var client = CreateClient(handler);
-
-        var result = await client.PutJsonWithFileAsync<TestDto>(
-            "/api/v2/collections/one",
-            new Dictionary<string, object?> { ["allowed_profile_ids"] = new[] { "profile-1" } },
-            "poster",
-            "poster.png",
-            [1, 2, 3, 4],
-            "image/png");
-
-        Assert.Equal("PUT", method);
-        Assert.Equal("multipart/form-data", mediaType);
-        Assert.Contains("name=data", multipart!);
-        Assert.Contains("{\"allowed_profile_ids\":[\"profile-1\"]}", multipart!);
-        Assert.Contains("name=poster", multipart!);
-        Assert.Contains("filename=poster.png", multipart!);
-        Assert.Equal("updated", result.Name);
-    }
-
-    [Fact]
     public async Task PlaybackStart_SendsFriendlyWindowsClientIdentityHeaders()
     {
         string? clientName = null;

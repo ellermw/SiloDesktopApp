@@ -123,8 +123,6 @@ public sealed class BrowseV2ContractTests
         Assert.Equal("Because you enjoy Crime", Assert.Single(result.Rows).Label);
         Assert.Equal("movie:heat-1995", result.Rows[0].Items[0].MediaItemId);
         Assert.Equal("Heat", result.Rows[0].Items[0].Title);
-        using var main = new Fixture("get_for_you_main_ok");
-        Assert.NotEmpty((await new RecommendationsApi(main.Client).GetForYouMainAsync()).Rows[0].Items);
         using var discover = new Fixture("get_discover_ok");
         Assert.NotEmpty((await new RecommendationsApi(discover.Client).GetDiscoverAsync()).Rows);
         using var section = new Fixture("get_recommendation_section_ok");

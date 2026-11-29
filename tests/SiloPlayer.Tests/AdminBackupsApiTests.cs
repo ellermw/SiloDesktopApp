@@ -53,7 +53,7 @@ public sealed class AdminBackupsApiTests
             return BackupJson.Json(BackupJson.RestoreSet(BackupJson.Section("settings", BackupJson.Item("general"))));
         };
         Assert.NotNull(await api.GetRestoreSetAsync(lease, AdminBackupRestoreSourceRef.Backup(BackupJson.BackupId), false));
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.GetBytesAsync("/ordinary"));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.SendRawBytesRequestAsync(client.CaptureContext(), HttpMethod.Get, "/ordinary"));
         using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => api.GetRestoreSetAsync(lease,
             AdminBackupRestoreSourceRef.Backup(BackupJson.BackupId), false, cancel.Token));

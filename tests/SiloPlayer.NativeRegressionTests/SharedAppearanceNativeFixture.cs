@@ -25,11 +25,9 @@ internal static class SharedAppearanceNativeFixture
         client.SetBaseUrl("https://appearance-fixture.invalid");
         client.SetProfile("fixture-profile");
         var api = new SettingsApi(client);
-        var settings = new SettingsService(Path.Combine(Program.ResultDirectory, "appearance-settings"));
-        var local = settings.Load();
-        local.LastTheme = "cinema-light";
-        local.ThemeOverrides = new() { ["primary"] = "#FF0000" };
-        settings.Save(local);
+        var settingsDirectory = Path.Combine(Program.ResultDirectory, "appearance-settings");
+        var settings = new SettingsService(settingsDirectory);
+        File.WriteAllText(Path.Combine(settingsDirectory, "settings.json"), """{"lastTheme":"cinema-light","themeOverrides":{"primary":"#FF0000"}}""");
         var theme = new ThemeService(settings, api);
         var accessibility = new AccessibilityService(settings, theme);
         theme.ApplySavedTheme();
