@@ -9010,9 +9010,7 @@ public partial class PlayerService : IDisposable
         else if (_postRollActive && !_postRollVideoEnded)
             _videoWindow?.EnterPostRollPreview();
         else if (_postRollVideoEnded)
-            // The ended screen owns the client area. Every owner move and
-            // resize arrives here; showing the finished video again would put
-            // the native popup over the finishing artwork and its actions.
+            // Restoring the owner must keep the finished canvas above video.
             _videoWindow?.Hide();
         else if (!IsAudiobook && (State == PlayerState.Expanded || State == PlayerState.Fullscreen))
             _videoWindow?.Show();
