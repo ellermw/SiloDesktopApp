@@ -38,7 +38,7 @@ public partial class LibraryViewModel : ObservableObject
     private int _queryVersion;
     private WindowQuery? _windowQuery;
     private sealed record WindowQuery(int Version, string Key, string Fingerprint,
-        IReadOnlyList<QueryRule> Rules, IReadOnlyList<QueryGroup>? Groups);
+        Func<int, bool, string?, string?, CancellationToken, Task<CatalogResponse>> Read);
     private int _windowLoadVersion;
     private CancellationTokenSource _catalogQueryCts = new();
     private CancellationTokenSource? _windowLoadCts;
@@ -1088,7 +1088,38 @@ public partial class LibraryViewModel : ObservableObject
             var rules = BuildExtraRules();
             var groups = BuildAdvancedGroups();
             var key = CatalogQueryScopeKey(rules, groups);
-            _windowQuery = query = new(version, key, Fingerprint(key), rules, groups);
+            // Opening the filter sheet can change the draft mode before Apply
+            // starts a new version. Keep every parameter bound to this cursor.
+            var scope = new
+            {
+                LibraryId = Library!.Id, Advanced = UseAdvancedRules, SelectedSort, SelectedOrder,
+                SelectedGenre, SelectedStudio, SelectedContentRating, SelectedCountry, SelectedResolution,
+                SelectedAudioLanguage, SelectedYearMin, SelectedYearMax, SelectedType, AdvancedRulesMatch,
+            };
+            _windowQuery = query = new(version, key, Fingerprint(key), (start, totals, window, cursor, cancellation) =>
+                _catalogApi.GetCatalogAsync(
+                    libraryId: scope.LibraryId,
+                    sort: scope.SelectedSort,
+                    order: scope.SelectedOrder,
+                    genre: scope.Advanced ? null : scope.SelectedGenre,
+                    studio: scope.Advanced ? null : scope.SelectedStudio,
+                    contentRating: scope.Advanced ? null : scope.SelectedContentRating,
+                    country: scope.Advanced ? null : scope.SelectedCountry,
+                    resolution: scope.Advanced ? null : scope.SelectedResolution,
+                    audioLanguage: scope.Advanced ? null : scope.SelectedAudioLanguage,
+                    yearMin: scope.Advanced ? null : scope.SelectedYearMin,
+                    yearMax: scope.Advanced ? null : scope.SelectedYearMax,
+                    type: scope.SelectedType,
+                    extraRules: rules,
+                    extraRulesMatch: scope.AdvancedRulesMatch,
+                    queryGroups: groups,
+                    queryGroupsMatch: scope.AdvancedRulesMatch,
+                    limit: CatalogWindowPageSize,
+                    offset: start,
+                    includeTotal: totals,
+                    snapshot: window,
+                    ct: cancellation,
+                    nextCursor: cursor));
         }
         var queryKey = query.Key;
         var nextCursor = _completedBoundaries.TryGetValue(startIndex, out var boundary)
@@ -1104,29 +1135,7 @@ public partial class LibraryViewModel : ObservableObject
         CatalogResponse response;
         try
         {
-        response = await _catalogApi.GetCatalogAsync(
-            libraryId: Library!.Id,
-            sort: SelectedSort,
-            order: SelectedOrder,
-            genre: UseAdvancedRules ? null : SelectedGenre,
-            studio: UseAdvancedRules ? null : SelectedStudio,
-            contentRating: UseAdvancedRules ? null : SelectedContentRating,
-            country: UseAdvancedRules ? null : SelectedCountry,
-            resolution: UseAdvancedRules ? null : SelectedResolution,
-            audioLanguage: UseAdvancedRules ? null : SelectedAudioLanguage,
-            yearMin: UseAdvancedRules ? null : SelectedYearMin,
-            yearMax: UseAdvancedRules ? null : SelectedYearMax,
-            type: SelectedType,
-            extraRules: query.Rules,
-            extraRulesMatch: AdvancedRulesMatch,
-            queryGroups: query.Groups,
-            queryGroupsMatch: AdvancedRulesMatch,
-            limit: CatalogWindowPageSize,
-            offset: startIndex,
-            includeTotal: includeTotal,
-            snapshot: snapshot,
-            ct: ct,
-            nextCursor: nextCursor);
+            response = await query.Read(startIndex, includeTotal, snapshot, nextCursor, ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception ex)
