@@ -346,7 +346,7 @@ public sealed partial class NotificationSettingsControl : UserControl
         var content = new StackPanel { Spacing = 14, Width = 460 };
         content.Children.Add(new TextBlock
         {
-            Text = AppStrings.Get("web.common.signingSecret.description", fallback: "Silo signs every delivery with this secret so your receiver can verify it. It is shown only once — store it on the receiving service now. You can rotate it later if it is lost."),
+            Text = AppStrings.Get("web.common.signingSecret.description", fallback: "Silo signs webhooks with this secret so your service can verify them. Save it now — it’s shown only once, but you can rotate it if lost."),
             Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SecondaryTextBrush"],
             TextWrapping = TextWrapping.Wrap,
         });
