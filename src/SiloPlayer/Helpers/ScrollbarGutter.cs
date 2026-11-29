@@ -1,22 +1,25 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 
 namespace SiloPlayer.Helpers;
 
 /// <summary>
 /// Keeps a scroller's content clear of its vertical scrollbar. A browser's scrollbar takes room only on a box that overflows; this widens
 /// the scroller's right padding to <see cref="WidthProperty"/> only while the scroller has something to scroll, so content that fits keeps
-/// its full width and content that scrolls keeps its text, checkmarks, badges and buttons out from under the bar. The right padding the
-/// scroller had when it was first laid out is kept as the minimum; set it before then.
+/// its full width and content that scrolls keeps its text, checkmarks, badges and buttons out from under the bar. A right padding the
+/// scroller's own code sets (before or after) stays the minimum.
 /// </summary>
 public static class ScrollbarGutter
 {
     public static readonly DependencyProperty WidthProperty = DependencyProperty.RegisterAttached(
         "Width", typeof(double), typeof(ScrollbarGutter), new PropertyMetadata(0d, WidthChanged));
 
-    // The scroller's own right padding, captured on its first layout (after construction and XAML parsing); NaN until then.
+    // The right padding the scroller's own code last set, and the one this helper last wrote; NaN until the first update.
     private static readonly DependencyProperty BaseRightProperty = DependencyProperty.RegisterAttached(
         "BaseRight", typeof(double), typeof(ScrollbarGutter), new PropertyMetadata(double.NaN));
+    private static readonly DependencyProperty WrittenRightProperty = DependencyProperty.RegisterAttached(
+        "WrittenRight", typeof(double), typeof(ScrollbarGutter), new PropertyMetadata(double.NaN));
 
     private static readonly DependencyProperty AttachedProperty = DependencyProperty.RegisterAttached(
         "Attached", typeof(bool), typeof(ScrollbarGutter), new PropertyMetadata(false));
@@ -42,9 +45,9 @@ public static class ScrollbarGutter
 
     private static ScrollViewer? FindScroller(DependencyObject root)
     {
-        for (var i = 0; i < Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(root); i++)
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
         {
-            var child = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(root, i);
+            var child = VisualTreeHelper.GetChild(root, i);
             if (child is ScrollViewer scroller) return scroller;
             if (FindScroller(child) is { } found) return found;
         }
@@ -53,11 +56,15 @@ public static class ScrollbarGutter
 
     private static void WidthChanged(DependencyObject target, DependencyPropertyChangedEventArgs args)
     {
-        if (target is not ScrollViewer scroller || (bool)scroller.GetValue(AttachedProperty)) return;
-        scroller.SetValue(AttachedProperty, true);
-        scroller.RegisterPropertyChangedCallback(ScrollViewer.ScrollableHeightProperty, (sender, _) => Update((ScrollViewer)sender));
-        scroller.SizeChanged += (sender, _) => Update((ScrollViewer)sender);
-        scroller.Loaded += (sender, _) => Update((ScrollViewer)sender);
+        if (target is not ScrollViewer scroller) return;
+        if (!(bool)scroller.GetValue(AttachedProperty))
+        {
+            scroller.SetValue(AttachedProperty, true);
+            scroller.RegisterPropertyChangedCallback(ScrollViewer.ScrollableHeightProperty, (sender, _) => Update((ScrollViewer)sender));
+            scroller.RegisterPropertyChangedCallback(Control.PaddingProperty, (sender, _) => Update((ScrollViewer)sender));
+            scroller.SizeChanged += (sender, _) => Update((ScrollViewer)sender);
+            scroller.Loaded += (sender, _) => Update((ScrollViewer)sender);
+        }
         if (scroller.IsLoaded) Update(scroller);
     }
 
@@ -67,14 +74,17 @@ public static class ScrollbarGutter
     /// </summary>
     private static void Update(ScrollViewer scroller)
     {
+        var padding = scroller.Padding;
+        var written = (double)scroller.GetValue(WrittenRightProperty);
         var baseRight = (double)scroller.GetValue(BaseRightProperty);
-        if (double.IsNaN(baseRight))
+        // Anything but this helper's own last value came from the scroller's code: that is the new minimum.
+        if (double.IsNaN(baseRight) || Math.Abs(padding.Right - written) > .01)
         {
-            baseRight = scroller.Padding.Right;
+            baseRight = padding.Right;
             scroller.SetValue(BaseRightProperty, baseRight);
         }
         var right = scroller.ScrollableHeight > .5 ? Math.Max(baseRight, GetWidth(scroller)) : baseRight;
-        var padding = scroller.Padding;
+        scroller.SetValue(WrittenRightProperty, right);
         if (Math.Abs(padding.Right - right) > .01) scroller.Padding = new Thickness(padding.Left, padding.Top, right, padding.Bottom);
     }
 }
