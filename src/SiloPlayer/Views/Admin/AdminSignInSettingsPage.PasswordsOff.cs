@@ -38,8 +38,7 @@ public sealed partial class AdminSignInSettingsPage
 
         var openUsers = false;
         const string users = "Users";
-        var sessions = Linked(T("passwordsOff.sessions"), users, RequestUsers, "SignInPasswordOffSessions", 14);
-        var content = AdminAccessPageUi.Stack(U.Text(T("passwordsOff.description", provider), 14, true), scroll, sessions);
+        var content = AdminAccessPageUi.Stack(U.Text(T("passwordsOff.description", provider), 14, true), scroll);
         content.Width = Math.Min(454, Math.Max(160, root.Size.Width - 88));
         var dialog = CreateConfirmation(T("passwordsOff.title"), content, T("passwordsOff.confirm"), destructive: true, enabled: false);
         dialog.Resources["ContentDialogMaxWidth"] = 512d;
@@ -47,6 +46,7 @@ public sealed partial class AdminSignInSettingsPage
         AutomationProperties.SetAutomationId(dialog, "SignInPasswordOffDialog");
 
         void RequestUsers() { openUsers = true; dialog.Hide(); }
+        content.Children.Add(Linked(T("passwordsOff.sessions"), users, RequestUsers, "SignInPasswordOffSessions", 14));
 
         dialog.Opened += async (_, _) =>
         {
