@@ -2135,6 +2135,8 @@ public sealed partial class MainWindow : Window
             NotifyInheritedPreferenceFromRealtime(channel, eventName, data);
             NotifyAppLanguageFromRealtime(channel, eventName, data);
             _playerService.ReceivePlaybackSettingChange(channel, eventName, data);
+            if (channel == "user_settings")
+                App.Services.GetService<ThemeMusicService>()?.ReceiveSettingChange(channel, eventName, data);
         }
         if (_notificationSubscription == null ||
             !string.Equals(channel, "notifications", StringComparison.OrdinalIgnoreCase) ||
