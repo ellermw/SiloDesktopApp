@@ -152,7 +152,7 @@ public sealed partial class SettingsPage
                 if (reference is null) map.Remove(key); else if (map.Count < 32 || map.ContainsKey(key)) map[key] = reference;
                 UpdateCardOverlayItem(id, current with { ValueImages = map });
             }
-            flyout.Content = new ScrollViewer { Content = contents, MaxHeight = 520, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+            flyout.Content = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = contents, MaxHeight = 520, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
         };
         return button;
     }

@@ -41,7 +41,7 @@ public sealed partial class CollectionEditorPage
         Grid.SetColumn(SearchBox, 1); search.Children.Add(SearchBox); Grid.SetColumn(_manualSearchScope, 2); search.Children.Add(_manualSearchScope);
         body.Children.Add(new Border { Child = search, Height = 44, Padding = new(12, 0, 12, 0), BorderBrush = CurrentBrush("BorderBrush"), BorderThickness = new(1), CornerRadius = new(12), Background = CurrentBrush("AppBackgroundBrush") });
         SearchResultsPanel.Spacing = 2;
-        _manualSearchResults.Child = new ScrollViewer { Content = SearchResultsPanel, MaxHeight = 320, HorizontalScrollMode = ScrollMode.Disabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        _manualSearchResults.Child = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = SearchResultsPanel, MaxHeight = 320, HorizontalScrollMode = ScrollMode.Disabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
         _manualSearchResults.Background = CurrentBrush("CardBackgroundBrush"); _manualSearchResults.BorderBrush = CurrentBrush("BorderBrush");
         body.Children.Add(_manualSearchStatus);
         _manualSearchStatus.Foreground = CurrentBrush("SecondaryTextBrush");
