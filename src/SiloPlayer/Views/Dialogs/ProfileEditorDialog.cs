@@ -158,7 +158,7 @@ public sealed partial class ProfileEditorDialog
         EditorDialogPresentation.Configure(_dialog, 768, new Thickness(24, 24, 24, 0));
         _dialog.CornerRadius = new CornerRadius(12); _dialog.Resources["OverlayCornerRadius"] = new CornerRadius(12);
         var heading = new StackPanel { Spacing = 8 };
-        heading.Children.Add(new TextBlock { Text = profile == null ? "New profile" : "Edit profile", FontSize = 18, Height = 18, LineHeight = 18, LineStackingStrategy = LineStackingStrategy.BlockLineHeight, FontWeight = FontWeights.SemiBold });
+        heading.Children.Add(new TextBlock { Text = profile == null ? "New profile" : "Edit profile", FontSize = 18, LineHeight = 18, LineStackingStrategy = LineStackingStrategy.BlockLineHeight, FontWeight = FontWeights.SemiBold });
         heading.Children.Add(new TextBlock { Text = "Set the avatar, name, PIN, and access rules for this profile.", FontSize = 14, LineHeight = 20, LineStackingStrategy = LineStackingStrategy.BlockLineHeight, FontWeight = FontWeights.Normal, Foreground = Brush("SecondaryTextBrush"), TextWrapping = TextWrapping.Wrap });
         ((TextBlock)heading.Children[0]).Keyed(profile == null ? "web.profiles.editor.titleNew" : "web.profiles.editor.titleEdit");
         ((TextBlock)heading.Children[1]).Keyed("web.profiles.editor.description");
