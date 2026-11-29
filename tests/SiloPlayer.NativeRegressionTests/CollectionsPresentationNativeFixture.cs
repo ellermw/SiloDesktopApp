@@ -555,7 +555,7 @@ internal static partial class CollectionsPresentationNativeFixture
                     LibraryId = 1, LibraryName = "Movies", TotalCount = 1,
                     Collections = [new() { Id = "own-1", Title = "Included own" }],
                 });
-                await Until(() => PillCount(page, "Server") == "1");
+                await Until(() => Pills(page).Any(button => Auto.GetName(button) == "Server") && PillCount(page, "Server") == "1");
                 wire.SyncStatus = "failed"; wire.SyncMessage = "No key";
                 Choose(Entries((MenuFlyout)Card().ContextFlyout).Single(item => item.Text == "Sync now"));
                 await Until(() => wire.SyncRequests.Count == 1 && page.ViewModel.ErrorMessage == "Collection sync failed: No key", () => "error=" + page.ViewModel.ErrorMessage);
