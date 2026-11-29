@@ -190,7 +190,7 @@ public sealed partial class AdminDevicesPage
         {
             _tabsHost = Stack(0); _rowsHost = Stack(0);
             // The profile bar is pinned above the list; the list scrolls on its own (official: the tabs own the scroll region below the strip and the bar).
-            _rowsScroll = new ScrollViewer { Content = _rowsHost, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollMode = ScrollMode.Auto };
+            _rowsScroll = new ScrollViewer { Content = _rowsHost, Padding = new(0, 0, 16, 0), VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollMode = ScrollMode.Auto };
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(_rowsScroll, "DeviceRowsScroll");
             _detail.Children.Add(_tabsHost); _detail.Children.Add(_rowsScroll);
         }
