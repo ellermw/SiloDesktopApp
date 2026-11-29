@@ -27,6 +27,30 @@ public static class ScrollbarGutter
     /// <summary>Gives <paramref name="scroller"/> a <paramref name="width"/> scrollbar gutter while it scrolls; returns it for initializers.</summary>
     public static ScrollViewer Reserve(ScrollViewer scroller, double width = 16) { SetWidth(scroller, width); return scroller; }
 
+    /// <summary>The same gutter for a list's own template scroller, found once the list is loaded.</summary>
+    public static void Reserve(ListViewBase list, double width = 16)
+    {
+        void Attach(object sender, RoutedEventArgs args)
+        {
+            if (FindScroller(list) is not { } scroller) return;
+            list.Loaded -= Attach;
+            SetWidth(scroller, width);
+        }
+        list.Loaded += Attach;
+        if (list.IsLoaded) Attach(list, new RoutedEventArgs());
+    }
+
+    private static ScrollViewer? FindScroller(DependencyObject root)
+    {
+        for (var i = 0; i < Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(root, i);
+            if (child is ScrollViewer scroller) return scroller;
+            if (FindScroller(child) is { } found) return found;
+        }
+        return null;
+    }
+
     private static void WidthChanged(DependencyObject target, DependencyPropertyChangedEventArgs args)
     {
         if (target is not ScrollViewer scroller || (bool)scroller.GetValue(AttachedProperty)) return;
@@ -34,6 +58,7 @@ public static class ScrollbarGutter
         scroller.RegisterPropertyChangedCallback(ScrollViewer.ScrollableHeightProperty, (sender, _) => Update((ScrollViewer)sender));
         scroller.SizeChanged += (sender, _) => Update((ScrollViewer)sender);
         scroller.Loaded += (sender, _) => Update((ScrollViewer)sender);
+        if (scroller.IsLoaded) Update(scroller);
     }
 
     /// <summary>
