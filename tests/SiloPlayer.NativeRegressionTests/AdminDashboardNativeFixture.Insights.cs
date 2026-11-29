@@ -5,6 +5,7 @@ using System.Text.Json.Nodes;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Core.Models.Admin;
 using SiloPlayer.Core.Models.Auth;
 using SiloPlayer.Core.Services;
@@ -149,6 +150,64 @@ internal static class InsightsFixture
 
 internal static partial class AdminDashboardNativeFixture
 {
+    private static async Task CaptureHeatmapPaletteAsync(Window window)
+    {
+        var resources = Application.Current.Resources;
+        string[] keys = ["Chart1Color", "MutedColor", "PrimaryTextColor", "SecondaryTextColor"];
+        var original = keys.ToDictionary(key => key, key => resources[key]);
+        var previousContent = window.Content;
+        var previousSize = window.AppWindow.Size;
+        var scale = previousContent?.XamlRoot?.RasterizationScale ?? 1;
+        var factory = typeof(AdminDashboardPage).Assembly.GetType("SiloPlayer.Controls.Admin.DashboardViewingHeatmap")!
+            .GetMethod("Create")!;
+        var cells = Enumerable.Range(0, 7).SelectMany(day => Enumerable.Range(0, 24).Select(hour =>
+            new AdminInsightsHeatmapCell { DayOfWeek = day, Hour = hour, Plays = (hour + day * 2) % 5 })).ToArray();
+        try
+        {
+            foreach (var light in new[] { false, true })
+            {
+                var chart = light ? Windows.UI.Color.FromArgb(255, 51, 76, 194) : Windows.UI.Color.FromArgb(255, 95, 116, 238);
+                resources["Chart1Color"] = chart;
+                resources["MutedColor"] = light ? Windows.UI.Color.FromArgb(255, 227, 230, 239) : Windows.UI.Color.FromArgb(255, 28, 28, 32);
+                resources["PrimaryTextColor"] = light ? Microsoft.UI.Colors.Black : Microsoft.UI.Colors.White;
+                resources["SecondaryTextColor"] = light ? Microsoft.UI.Colors.DimGray : Microsoft.UI.Colors.LightGray;
+                foreach (var width in new[] { 1440, 560 })
+                {
+                    var heatmap = (StackPanel)factory.Invoke(null, [cells, false])!;
+                    var panel = new Border
+                    {
+                        RequestedTheme = light ? ElementTheme.Light : ElementTheme.Dark,
+                        Background = new SolidColorBrush(light ? Microsoft.UI.Colors.White : Windows.UI.Color.FromArgb(255, 28, 28, 32)),
+                        Padding = new Thickness(24),
+                        VerticalAlignment = VerticalAlignment.Top,
+                        Child = heatmap,
+                    };
+                    var root = new Grid();
+                    root.Children.Add(panel);
+                    window.Content = root;
+                    window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32((int)Math.Round(width * scale), (int)Math.Round(500 * scale)));
+                    await Until(() => Math.Abs(root.ActualWidth - width) < 2 && heatmap.ActualHeight > 0);
+                    var legend = (StackPanel)heatmap.Children[1];
+                    var colors = legend.Children.OfType<Border>().Select(swatch => ((SolidColorBrush)swatch.Background).Color).ToArray();
+                    byte Mix(byte value) => (byte)Math.Round(value * .45 + 255 * .55);
+                    var peak = Windows.UI.Color.FromArgb(255, Mix(chart.R), Mix(chart.G), Mix(chart.B));
+                    var label = $"heatmap-{(light ? "light" : "dark")}-{width}";
+                    Check(colors[0].A == 89 && colors[1] == Windows.UI.Color.FromArgb(102, chart.R, chart.G, chart.B)
+                        && colors[2] == Windows.UI.Color.FromArgb(178, chart.R, chart.G, chart.B) && colors[3] == chart && colors[4] == peak,
+                        $"{label} uses the chart palette at all five levels");
+                    Check(((ScrollViewer)heatmap.Children[0]).ScrollableWidth < 1, $"{label} fits the grid without horizontal scrolling");
+                    await CaptureAsync(panel, label + ".png");
+                }
+            }
+        }
+        finally
+        {
+            foreach (var (key, value) in original) resources[key] = value;
+            window.Content = previousContent;
+            window.AppWindow.Resize(previousSize);
+        }
+    }
+
     private const string InsightsLayout = """
         {"version":1,"entries":[
         {"id":"insights-plays","span":12,"rows":4,"range":"month","view":"method"},

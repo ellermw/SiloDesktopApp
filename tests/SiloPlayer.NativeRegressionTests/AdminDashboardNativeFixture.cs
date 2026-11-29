@@ -281,6 +281,7 @@ internal static partial class AdminDashboardNativeFixture
     internal static async Task RunAsync(Window window)
     {
         Failures.Clear();
+        await CaptureHeatmapPaletteAsync(window);
         var server = new Server();
         using var http = new HttpClient(server);
         var client = new SiloApiClient(http);
