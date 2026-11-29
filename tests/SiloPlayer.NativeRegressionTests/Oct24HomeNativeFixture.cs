@@ -266,7 +266,10 @@ internal static class Oct24HomeNativeFixture
         await VerifyVisibleCardsAsync("initial Home");
         var persisted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var beforeSave = Volatile.Read(ref wire.SectionReads);
+        vm.SetRealtimeVisibility(false);
+        vm.QueueUserStateRefresh("user_state.changed", "progress");
         vm.Receive(new PlaybackProgressUpdated("title4", 150, 1800, false) { Persisted = persisted.Task });
+        vm.SetRealtimeVisibility(true);
         try
         {
             await Task.Delay(650);

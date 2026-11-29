@@ -187,18 +187,31 @@ public partial class HomeViewModel : ObservableObject,
             }
 
             BumpRenderRevision();
-            _ = RefreshAfterProgressSaveAsync(message, owner);
+            var settlement = WaitForProgressWriteAsync(message.Persisted);
+            if (_pendingProgressSave is { } pending && pending.Owner == owner && !pending.Settlement.IsCompleted)
+                settlement = Task.WhenAll(pending.Settlement, settlement);
+            var save = _pendingProgressSave = new PendingProgressSave(owner, settlement);
+            _ = RefreshAfterProgressSaveAsync(message, save);
         });
     }
 
-    private async Task RefreshAfterProgressSaveAsync(PlaybackProgressUpdated message, ApiIdentityContext owner)
+    private static async Task WaitForProgressWriteAsync(Task persisted)
     {
-        try { await message.Persisted.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); }
+        try { await persisted.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); }
         catch { /* The write owner reports failures. Reconcile after settlement or timeout. */ }
+    }
+
+    private async Task RefreshAfterProgressSaveAsync(PlaybackProgressUpdated message, PendingProgressSave save)
+    {
+        await save.Settlement.ConfigureAwait(false);
+        var owner = save.Owner;
 
         await RunOnUiThreadAsync(() =>
         {
             if (!_homeApi.IsCurrentIdentityContext(owner) || _loadedIdentityContext != owner) return;
+            if (!ReferenceEquals(_pendingProgressSave, save) ||
+                ReferenceEquals(_coveredProgressSave, save) ||
+                (_realtimeRefreshRequested & RefreshRows.Progress) != 0) return;
             var context = _homeApi.CaptureContext();
             lock (_realtimeRefreshSync)
             {
@@ -274,6 +287,9 @@ public partial class HomeViewModel : ObservableObject,
     // _loadedContext with reconnect catch-ups taken out (HomeApi.CaptureContextAndOwner).
     private ApiRequestContext? _loadedOwner;
     private ApiIdentityContext? _loadedIdentityContext;
+    private sealed record PendingProgressSave(ApiIdentityContext Owner, Task Settlement);
+    private PendingProgressSave? _pendingProgressSave;
+    private PendingProgressSave? _coveredProgressSave;
 
     private sealed class PendingRealtimeRefresh(CancellationTokenSource cancellation, ApiRequestContext? context,
         DateTimeOffset due, bool fixedDeadline)
@@ -529,8 +545,19 @@ public partial class HomeViewModel : ObservableObject,
                         return;
                     }
                 }
+                // A dirty Home can resume before the local stop write settles.
+                // Keep the accumulated pass queued so it covers the save too.
+                if ((_realtimeRefreshRequested & RefreshRows.Progress) != 0 &&
+                    _pendingProgressSave is { } pending && pending.Owner == _loadedIdentityContext &&
+                    !pending.Settlement.IsCompleted)
+                {
+                    await pending.Settlement;
+                    continue;
+                }
                 var refreshRows = _realtimeRefreshRequested;
                 _realtimeRefreshRequested = RefreshRows.None;
+                if ((refreshRows & RefreshRows.Progress) != 0)
+                    _coveredProgressSave = _pendingProgressSave;
 
                 // Preserve the mounted visual tree and patch every row from the
                 // authoritative section endpoints. If the first layout has not
