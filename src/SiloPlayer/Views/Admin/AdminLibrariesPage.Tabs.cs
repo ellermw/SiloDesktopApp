@@ -729,7 +729,7 @@ public sealed partial class AdminLibrariesPage
                     AutomationProperties.SetAutomationId(row, "LibrariesQueueScan_" + scan.Id);
                     list.Children.Add(row);
                 }
-                box.Children.Add(new Border { Child = new ScrollViewer { Content = list, MaxHeight = 224, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }, BorderBrush = Tint("BorderBrush", 0.4), BorderThickness = new(0, 1, 0, 0), Padding = new(0, 8, 0, 0) });
+                box.Children.Add(new Border { Child = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = list, MaxHeight = 224, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }), BorderBrush = Tint("BorderBrush", 0.4), BorderThickness = new(0, 1, 0, 0), Padding = new(0, 8, 0, 0) });
             }
             stack.Children.Add(DashedFrame(new Border { Child = box, Padding = new(12, 8, 12, 8) }, RadiusXl, Tint("BorderBrush", 0.6), null));
         }

@@ -110,7 +110,7 @@ public sealed partial class AdminHomeSectionsPage
         AutomationProperties.SetName(libraryBox, T("web.home.addRow.collection.library")); AutomationProperties.SetAutomationId(libraryBox, "HomeSectionCollectionLibrary");
         var filters = new Grid { ColumnSpacing = 8 }; filters.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); filters.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         filters.Children.Add(kinds); Grid.SetColumn(libraryBox, 1); filters.Children.Add(libraryBox);
-        var results = new StackPanel { Spacing = 6 }; var status = U.Text("", 13, true); var scroller = new ScrollViewer { Content = results, MaxHeight = 320, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        var results = new StackPanel { Spacing = 6 }; var status = U.Text("", 13, true); var scroller = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = results, MaxHeight = 320, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
         // The list is one bounded read; when the server held more, a search cannot find the rest, and the picker says so.
         var truncated = U.Text("", 12, true); truncated.Visibility = Visibility.Collapsed; AutomationProperties.SetAutomationId(truncated, "HomeSectionCollectionsTruncated");
         var marks = new Dictionary<string, TextBlock>(StringComparer.Ordinal);

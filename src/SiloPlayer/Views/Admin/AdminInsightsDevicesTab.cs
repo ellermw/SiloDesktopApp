@@ -243,6 +243,6 @@ internal sealed class AdminInsightsDevicesTab(AdminInsightsPage page) : AdminIns
                     table.AddRow([client, version, A.Text(row.Sessions, 12, A.Foreground, trim: false), A.Text(row.LastSeen, 12, A.Muted, trim: false)], verticalPadding: 6);
                 }
                 // Many apps scroll inside the card (max-h-72), not past it.
-                return new ScrollViewer { Content = table, MaxHeight = 288, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, IsTabStop = false };
+                return SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = table, MaxHeight = 288, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, IsTabStop = false });
             });
 }

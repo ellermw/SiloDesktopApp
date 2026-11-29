@@ -505,7 +505,7 @@ public sealed partial class AdminBackupsPage
     {
         var text = Text(string.Join("\n", lines), 12, true);
         text.IsTextSelectionEnabled = true; text.FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Consolas");
-        return new ScrollViewer { Content = text, MaxHeight = 192, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        return SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = text, MaxHeight = 192, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
     }
 
     /// <summary>Official OmittedAccounts, worded for the Backups page or the restore chooser.</summary>

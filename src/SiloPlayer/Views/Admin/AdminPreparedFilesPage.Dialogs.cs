@@ -45,7 +45,7 @@ public sealed partial class AdminPreparedFilesPage
         using (lease)
         {
             var form = new NodeLocationForm(this, location, storage, lease);
-            var dialog = new ContentDialog { Title = T(LocKey + ".nodeTitle", new { name = location.Name }), Content = new ScrollViewer { Content = form.Root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = 520 }, PrimaryButtonText = T("common.save"), CloseButtonText = T("common.cancel") };
+            var dialog = new ContentDialog { Title = T(LocKey + ".nodeTitle", new { name = location.Name }), Content = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = form.Root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = 520 }), PrimaryButtonText = T("common.save"), CloseButtonText = T("common.cancel") };
             form.Bind(dialog);
             AutomationProperties.SetAutomationId(dialog, "PreparedFilesNodeLocationDialog");
             var shown = ShowDialogAsync(dialog);

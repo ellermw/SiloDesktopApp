@@ -204,7 +204,7 @@ public sealed partial class AdminRequestsPage : Page, IAdminGutterScrollPage, IA
         var errorText = U.Text("", 13); errorText.Visibility = Visibility.Collapsed;
         var fieldHost = new ContentControl { Content = fields, HorizontalContentAlignment = HorizontalAlignment.Stretch };
         var editor = Stack(fieldHost, errorText); var dialog = new ContentDialog { XamlRoot = XamlRoot, Title = title,
-            Content = new ScrollViewer { Content = editor, MaxHeight = Math.Max(240, Math.Min(620, XamlRoot.Size.Height - 230)), HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled },
+            Content = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = editor, MaxHeight = Math.Max(240, Math.Min(620, XamlRoot.Size.Height - 230)), HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled }),
             PrimaryButtonText = saveLabel ?? S("common.save"), CloseButtonText = S("common.cancel"), DefaultButton = ContentDialogButton.None };
         var sending = false; var completed = false; var reopen = false;
         var reloadButton = Button("Reload and review current values", "AdminRequestEditorReload", () => { reopen = true; dialog.Hide(); return Task.CompletedTask; });

@@ -120,7 +120,7 @@ public sealed partial class AdminCollectionsPage
         }
         body.Children.Add(ActionButton("Search", "CollectionTitlesSearchButton", Search));
         body.Children.Add(results);
-        var dialog = new ContentDialog { Title = "Add titles", Content = new ScrollViewer { Content = body, MaxHeight = 450 }, PrimaryButtonText = "Add titles", CloseButtonText = "Cancel" };
+        var dialog = new ContentDialog { Title = "Add titles", Content = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = body, MaxHeight = 450 }), PrimaryButtonText = "Add titles", CloseButtonText = "Cancel" };
         Identify(dialog, "CollectionTitlePicker", "Add titles");
         if (await ShowAsync(dialog) != ContentDialogResult.Primary || !Current(owner)) return;
         var collectionId = Controller.Editor?.Value["id"]?.ToString();

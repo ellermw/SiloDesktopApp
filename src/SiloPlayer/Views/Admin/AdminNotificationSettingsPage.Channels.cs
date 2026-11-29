@@ -204,7 +204,7 @@ public sealed partial class AdminNotificationSettingsPage
     // A channel name in a title may be long; those dialogs wrap it (official dialog titles wrap anywhere). Other titles stay plain strings.
     private ContentDialog NewDialog(string title, UIElement content, string? primary = null, bool wrapTitle = false) => new()
     {
-        Title = wrapTitle ? new TextBlock { Text = title, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = false } : title, Content = new ScrollViewer { Content = content, MaxHeight = 520, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled },
+        Title = wrapTitle ? new TextBlock { Text = title, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = false } : title, Content = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = content, MaxHeight = 520, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled }),
         XamlRoot = XamlRoot, PrimaryButtonText = primary ?? "", CloseButtonText = T("common.cancel"), DefaultButton = ContentDialogButton.Close,
     };
     private async Task ShowDialogAsync(ContentDialog dialog, MonitorAuthorityLease owner, System.Action? opened = null)

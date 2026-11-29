@@ -1444,7 +1444,7 @@ public sealed partial class AdminShellPage : Page
         Grid.SetColumn(escape, 2); searchRow.Children.Add(escape);
         var results = new StackPanel { Spacing = 4, Padding = new Thickness(8) };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(results, AdminText.T("web.admin.homeRows.commandDialog.resultsLabel"));
-        var scroll = new ScrollViewer { Content = results, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        var scroll = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = results, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
         var footer = A.Text("", 12, A.Muted);
         var footerHost = new Border { BorderThickness = new Thickness(0, 1, 0, 0), BorderBrush = A.Solid(A.Border), Padding = new Thickness(16, 8, 16, 8), Child = footer };
         var content = new Grid();

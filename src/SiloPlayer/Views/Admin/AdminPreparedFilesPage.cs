@@ -458,7 +458,7 @@ public sealed partial class AdminPreparedFilesPage : Page, IAdminGutterScrollPag
 
     private ContentDialog NewDialog(string title, UIElement content, string primary, bool destructive, string? cancel = null)
     {
-        var dialog = new ContentDialog { Title = title, Content = new ScrollViewer { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = 520 },
+        var dialog = new ContentDialog { Title = title, Content = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = 520 }),
             PrimaryButtonText = primary, CloseButtonText = cancel ?? T("common.cancel"), DefaultButton = destructive ? ContentDialogButton.Close : ContentDialogButton.Primary };
         if (destructive) dialog.PrimaryButtonStyle = (Style)Application.Current.Resources["DestructiveButtonStyle"];
         return dialog;

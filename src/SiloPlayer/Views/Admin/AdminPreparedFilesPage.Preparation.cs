@@ -878,7 +878,7 @@ public sealed partial class AdminPreparedFilesPage
                     Grid.SetColumn(text, 1); grid.Children.Add(text);
                     body.Children.Add(grid);
                 }
-            var panel = Panel(new ScrollViewer { Content = body, MaxHeight = 256, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }, 12, 12, true);
+            var panel = Panel(SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = body, MaxHeight = 256, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }), 12, 12, true);
             AutomationProperties.SetAutomationId(panel, "PreparedFilesPreparationConsole_" + job.Id);
             return panel;
         }

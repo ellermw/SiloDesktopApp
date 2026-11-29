@@ -119,7 +119,7 @@ public sealed partial class AdminLibrariesPage
             tools.Children.Add(up); tools.Children.Add(refresh);
             Grid.SetColumn(tools, 1); head.Children.Add(tools);
             var entries = new StackPanel { Padding = new(8), Spacing = 0 };
-            var list = new ScrollViewer { Content = entries, Height = 288, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollMode = ScrollMode.Enabled };
+            var list = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = entries, Height = 288, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollMode = ScrollMode.Enabled });
             var box = new StackPanel();
             box.Children.Add(head); box.Children.Add(list);
             content.Children.Add(new Border { Child = box, CornerRadius = new(RadiusMd), BorderThickness = new(1), BorderBrush = Tint("BorderBrush", 0.6) });

@@ -65,7 +65,7 @@ public sealed partial class AdminAutoscanSettingsPage
         var test = U.Action(T.T("test"), "AutoscanConnectionTest"); content.Children.Add(test);
         var reconcile = U.Action(T.T("reloadReview"), "AutoscanConnectionReconcile"); content.Children.Add(reconcile);
 
-        var scroll = new ScrollViewer { Content = content, MaxHeight = Math.Max(200, (XamlRoot?.Size.Height ?? 800) - 240), HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        var scroll = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = content, MaxHeight = Math.Max(200, (XamlRoot?.Size.Height ?? 800) - 240), HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
         var dialog = new ContentDialog { XamlRoot = XamlRoot, Title = T.T(initial.Id == null ? "connections.add" : "edit"), Content = scroll,
             PrimaryButtonText = T.T(initial.Id == null ? "connections.add" : "dialog.save"), CloseButtonText = AdminText.T("common.cancel"), DefaultButton = ContentDialogButton.Close };
         _dialog = dialog; var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously); _dialogClosed = closed;

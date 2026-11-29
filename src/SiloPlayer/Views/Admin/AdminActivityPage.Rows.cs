@@ -112,6 +112,7 @@ public sealed partial class AdminActivityPage
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
         };
+        SiloPlayer.Helpers.ScrollbarGutter.Reserve(scroller); // stream rows keep their badges clear of the scrollbar while they scroll
         card.Children.Add(scroller);
         if (header != null)
         {
@@ -1019,7 +1020,7 @@ public sealed partial class AdminActivityPage
                 grid.Children.Add(right);
                 rows.Children.Add(grid);
             }
-            content = new ScrollViewer { Content = rows, MaxHeight = 256, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+            content = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = rows, MaxHeight = 256, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
         }
         host.Children.Add(new Border
         {

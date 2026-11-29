@@ -80,7 +80,7 @@ public sealed partial class AdminCollectionsPage
         body.Children.Add(describe); body.Children.Add(rowsHost); body.Children.Add(hint);
         var removeRows = new CheckBox { Content = "Remove it from the rows that show it, then delete it", IsChecked = false };
         Identify(removeRows, "CollectionDeleteRows", "Remove it from rows"); body.Children.Add(removeRows); body.Children.Add(errorText);
-        var dialog = new ContentDialog { Title = AdminCollectionCopy.DeleteTitle(plan.Collection.Value["title"]?.ToString()), Content = new ScrollViewer { Content = body, MaxHeight = 450 }, PrimaryButtonText = AdminCollectionCopy.DeleteLabel, CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Close };
+        var dialog = new ContentDialog { Title = AdminCollectionCopy.DeleteTitle(plan.Collection.Value["title"]?.ToString()), Content = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = body, MaxHeight = 450 }), PrimaryButtonText = AdminCollectionCopy.DeleteLabel, CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Close };
         Identify(dialog, "CollectionDeleteDialog", "Delete collection"); FocusCancel(dialog);
         // A starter pack being added would race this delete: the confirm stays off with the official reason while one runs, and the press asks again.
         var needsReview = false; string? shownBlock = null;
@@ -147,7 +147,7 @@ public sealed partial class AdminCollectionsPage
         var owner = Controller.Owner!; var rows = await _api.RowsAsync(owner, id); if (!Current(owner)) return;
         var body = Stack(10);
         if (rows.Count == 0) body.Children.Add(Text("No rows show it yet."));
-        var dialog = new ContentDialog { Title = "Rows that show it", Content = new ScrollViewer { Content = body, MaxHeight = 420 }, CloseButtonText = "Close" };
+        var dialog = new ContentDialog { Title = "Rows that show it", Content = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = body, MaxHeight = 420 }), CloseButtonText = "Close" };
         foreach (var row in rows)
         {
             body.Children.Add(Text($"{AdminCollectionNames.PlainOr(row["title"]?.ToString(), AdminCollectionNames.UntitledRow)} · {(row["enabled"]?.GetValue<bool>() == true ? "On" : "Off")}", 15));
@@ -192,7 +192,7 @@ public sealed partial class AdminCollectionsPage
             Identify(pick, "CollectionConflict_" + key, "Keep my change to " + key.Replace('_', ' '));
             Toggled(pick, on => { if (on) keep.Add(key); else keep.Remove(key); return Task.CompletedTask; }); body.Children.Add(pick);
         }
-        var dialog = new ContentDialog { Title = "Review changes", Content = new ScrollViewer { Content = body, MaxHeight = 430 }, PrimaryButtonText = "Review selected changes", CloseButtonText = "Keep editing" };
+        var dialog = new ContentDialog { Title = "Review changes", Content = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = body, MaxHeight = 430 }), PrimaryButtonText = "Review selected changes", CloseButtonText = "Keep editing" };
         Identify(dialog, "CollectionConflictDialog", "Review changes");
         if (await ShowAsync(dialog) == ContentDialogResult.Primary && Current(owner))
         { Controller.Rebase(latest, keep); _invalidFields.Clear(); _invalidRules = false; RenderEditor(); Notice("Review the selected changes, then Save. Nothing was written during conflict review."); }
@@ -300,7 +300,7 @@ public sealed partial class AdminCollectionsPage
         var owner = Controller.Owner!; var catalog = await _api.TemplatesAsync(owner); if (!Current(owner)) return;
         var body = Stack(12); var templateHost = Stack(12);
         var search = new TextBox { PlaceholderText = "Search templates", MaxLength = 256 }; body.Children.Add(search); body.Children.Add(templateHost);
-        var dialog = new ContentDialog { Title = "Collection templates", Content = new ScrollViewer { Content = body, MaxHeight = 450 }, CloseButtonText = "Cancel" };
+        var dialog = new ContentDialog { Title = "Collection templates", Content = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = body, MaxHeight = 450 }), CloseButtonText = "Cancel" };
         void RenderTemplates()
         {
             templateHost.Children.Clear();
@@ -383,7 +383,7 @@ public sealed partial class AdminCollectionsPage
         var replace = new CheckBox { Content = "Delete existing collections", IsChecked = false }; body.Children.Add(replace);
         body.Children.Add(Text("Collections used by rows or shared with unselected libraries are kept.", 13, true));
         var resultHost = Stack(8); var resultSignature = "";
-        var dialog = new ContentDialog { Title = "Starter packs", Content = new ScrollViewer { Content = body, MaxHeight = 470 }, PrimaryButtonText = "Add starter pack", CloseButtonText = "Cancel", IsPrimaryButtonEnabled = false };
+        var dialog = new ContentDialog { Title = "Starter packs", Content = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = body, MaxHeight = 470 }), PrimaryButtonText = "Add starter pack", CloseButtonText = "Cancel", IsPrimaryButtonEnabled = false };
         Identify(dialog, "CollectionStarterPacksDialog", "Starter packs");
         string Signature() => bundle + ":" + string.Join(",", libraries.Order()) + ":" + replace.IsChecked + ":" + Featured().ToJsonString();
         body.Children.Add(ActionButton("Preview", "CollectionPackPreview", async () =>
