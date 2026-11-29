@@ -230,22 +230,34 @@ public partial class SettingsApi(SiloApiClient client)
     public Task<ServerBrandingResponse> GetServerBrandingAsync(CancellationToken ct = default)
         => client.GetUnauthenticatedAsync<ServerBrandingResponse>("/api/v2/theme/branding", ct);
 
-    public async Task<SettingEntry> GetSettingAsync(string key, CancellationToken ct = default)
+    public Task<SettingEntry> GetSettingAsync(string key, CancellationToken ct = default)
+        => GetSettingAsync(client.CaptureContext(), key, ct);
+
+    public async Task<SettingEntry> GetSettingAsync(ApiRequestContext context, string key, CancellationToken ct = default)
     {
-        var value = await client.GetAsync<ContractEffectiveSettingEntry>(BuildContractSettingPath(SettingsV2Values.CanonicalKey(key), "profile", null, null), ct);
+        var value = await client.SendRequestAsync<ContractEffectiveSettingEntry>(context, HttpMethod.Get,
+            BuildContractSettingPath(SettingsV2Values.CanonicalKey(key), "profile", null, null), null, ct);
         return new SettingEntry { Key = key, Value = SettingsV2Values.Display(value.Value) };
     }
 
     public Task PutSettingAsync(string key, string value, CancellationToken ct = default)
         => SetContractSettingValueAsync(SettingsV2Values.CanonicalKey(key), "profile", SettingsV2Values.Parse(key, value), ct: ct);
 
+    public Task PutSettingAsync(ApiIdentityContext owner, string key, string value, CancellationToken ct = default)
+        => NotifyLibrarySettingWriteAsync(() => client.SendIdentityBoundRequestAsync<ContractEffectiveSettingEntry>(owner, HttpMethod.Put,
+            BuildContractSettingPath(SettingsV2Values.CanonicalKey(key), "profile", null, null),
+            new Dictionary<string, object?> { ["value"] = SettingsV2Values.Parse(key, value) }, ct), SettingsV2Values.CanonicalKey(key));
+
     public Task DeleteSettingAsync(string key, CancellationToken ct = default)
         => DeleteContractSettingValueAsync(SettingsV2Values.CanonicalKey(key), "profile", ct: ct);
 
-    public async Task<EffectiveSettingsResponse> GetEffectiveSettingsAsync(IEnumerable<string> keys, CancellationToken ct = default)
+    public Task<EffectiveSettingsResponse> GetEffectiveSettingsAsync(IEnumerable<string> keys, CancellationToken ct = default)
+        => GetEffectiveSettingsAsync(client.CaptureContext(), keys, ct);
+
+    public async Task<EffectiveSettingsResponse> GetEffectiveSettingsAsync(ApiRequestContext context, IEnumerable<string> keys, CancellationToken ct = default)
     {
         var requested = keys.Where(key => !string.IsNullOrWhiteSpace(key)).Distinct().ToArray();
-        var response = await GetContractEffectiveSettingsAsync(requested.Select(SettingsV2Values.CanonicalKey), ct: ct);
+        var response = await GetContractEffectiveSettingsAsync(context, requested.Select(SettingsV2Values.CanonicalKey), ct: ct);
         return new EffectiveSettingsResponse
         {
             Settings = requested.Select(key => (Key: key, Entry: response.Settings.FirstOrDefault(item => item.Key == SettingsV2Values.CanonicalKey(key))))
@@ -429,6 +441,24 @@ public partial class SettingsApi(SiloApiClient client)
 
     public Task<ProfilesResponse> GetProfilesAsync(CancellationToken ct = default)
         => client.WithResolvedAvatars(() => client.GetAsync<ProfilesResponse>("/api/v2/profiles", ct));
+
+    public async Task<Profile?> TryGetPlaybackProfileAsync(ApiRequestContext context, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(context.ProfileId)) return null;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(2));
+        try
+        {
+            var profiles = await client.SendRequestAsync<ProfilesResponse>(context, HttpMethod.Get,
+                "/api/v2/profiles", null, deadline.Token).ConfigureAwait(false);
+            return profiles.Profiles.FirstOrDefault(profile => profile.Id == context.ProfileId);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex) when (ex is ApiException or HttpRequestException or OperationCanceledException or JsonException)
+        {
+            return null;
+        }
+    }
 
     public Task<OnboardingFlow> GetOnboardingFlowAsync(string surface = "web", CancellationToken ct = default)
         => client.GetAsync<OnboardingFlow>(

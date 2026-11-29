@@ -2,8 +2,11 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media.Animation;
 using SiloPlayer.Core.Models.Home;
+using SiloPlayer.Core.Services;
 using SiloPlayer.Services;
 using SiloPlayer.Helpers;
+using SiloPlayer.ViewModels;
+using SiloPlayer.Views;
 using Windows.System;
 
 namespace SiloPlayer.Controls;
@@ -76,6 +79,8 @@ public sealed partial class SectionRow : UserControl
     /// <summary>Home and library rows expose both their title and Explore all.</summary>
     public bool UseSectionBrowseLinks { get; set; }
 
+    internal bool IsHomeRow { get; init; }
+
     /// <summary>
     /// Optional callback invoked when the "Explore all" button is clicked.
     /// When set, the button becomes visible in the title row.
@@ -124,6 +129,9 @@ public sealed partial class SectionRow : UserControl
     public SectionRow()
     {
         this.InitializeComponent();
+        // The layout builds this row's cards ahead while the row is out of view (see SectionRowLayout).
+        CardsRepeater.Layout = SectionRowLayout.Shared;
+        SectionRowLayout.SetSpacing(CardsRepeater, 16);
         _uiCustomizationService = App.Services.GetRequiredService<UICustomizationService>();
         AppLocalization.Register(this, () => { if (Section is { } shown) UpdateTitle(shown); });
         UpdateThemeFadeColors();
@@ -198,12 +206,17 @@ public sealed partial class SectionRow : UserControl
         // A removal can change Continue Watching from a mixed episode row to
         // an all-cover row (or vice versa), so recompute both visibility and
         // the WebUI card variant instead of only hiding an emptied row.
+        var operation = IsHomeRow ? HomeViewModel.CurrentUndoRestoreOperation : null;
         DispatcherQueue.TryEnqueue(() =>
         {
-            if (IsLoaded && activation == _activationGeneration && ReferenceEquals(Section, section))
-                UpdateSection(section);
+            if (!IsLoaded || activation != _activationGeneration || !ReferenceEquals(Section, section)) return;
+            using var stall = IsHomeRow ? MeasureHomeRowRender(operation) : default;
+            UpdateSection(section);
         });
     }
+
+    private static UiStallLog.Operation MeasureHomeRowRender(string? operation = null) =>
+        UiStallLog.Shared.Measure(operation ?? "home-row-render", new(nameof(HomePage)));
 
     internal void RefreshPresentation()
     {
@@ -351,7 +364,11 @@ public sealed partial class SectionRow : UserControl
         // (a change reaching it mid-layout) resyncs this row instead of
         // throwing into the Home reconciler and aborting the section update.
         var previous = _cardsSource;
-        var next = new RepeaterItemsSource<MediaItem>(items, DispatcherQueue);
+        var next = new RepeaterItemsSource<MediaItem>(items, DispatcherQueue)
+        {
+            CaptureResyncOperation = IsHomeRow ? static () => HomeViewModel.CurrentUndoRestoreOperation : null,
+            MeasureResync = IsHomeRow ? MeasureHomeRowRender : null,
+        };
         next.Resyncing += CardsSource_Resyncing;
         next.Resynced += CardsSource_Resynced;
         next.GaveUp += CardsSource_GaveUp;
@@ -899,7 +916,7 @@ public sealed partial class SectionRow : UserControl
         CardsRepeater.Margin = edgeMargin;
         SkeletonPanel.Margin = edgeMargin;
         ErrorPanel.Margin = edgeMargin;
-        CardsLayout.Spacing = width < 1024 ? 16 : 20;
+        SectionRowLayout.SetSpacing(CardsRepeater, width < 1024 ? 16 : 20);
 
         foreach (var child in SkeletonPanel.Children.OfType<SkeletonPoster>())
             child.SetResponsiveWidth(GetSkeletonWidth(width));
@@ -923,6 +940,11 @@ public sealed partial class SectionRow : UserControl
 
     private void CardsRepeater_ElementPrepared(ItemsRepeater sender, ItemsRepeaterElementPreparedEventArgs args)
     {
+        // A Reset can leave card preparation to a later WinUI layout pass.
+        // Time our presentation work there without forcing layout on Reset.
+        // Synchronous preparation during recovery is already timed by the Reset.
+        using var stall = IsHomeRow && IsLoaded && _cardsSource is not { IsResyncing: true }
+            ? MeasureHomeRowRender(HomeViewModel.CurrentUndoRestoreOperation) : default;
         App.RecordUiDiagnostic($"SectionRow prepared type={Section?.SectionType} index={args.Index} count={Section?.Items.Count} loaded={IsLoaded}");
         if (args.Element is CollectionPosterCard collection)
             collection.SetCardWidth(_posterWidth);

@@ -1778,6 +1778,9 @@
                             <Button x:Name="ImportEmbyConnectModeBtn" Content="Emby Connect" loc:Localized.Content="web.settings.historyImport.mode.embyConnect" Tag="connect"
                                     Click="ImportEmbyMode_Click" Padding="14,8"
                                     Style="{StaticResource AccentButtonStyle}" />
+                            <Button x:Name="ImportEmbyDirectModeBtn" Content="Server URL" loc:Localized.Content="web.settings.historyImport.mode.serverUrl" Tag="direct"
+                                    Click="ImportEmbyMode_Click" Padding="14,8" Visibility="Collapsed"
+                                    Style="{StaticResource SecondaryButtonStyle}" />
                             <Button x:Name="ImportEmbySavedModeBtn" Content="Saved Server" loc:Localized.Content="web.settings.historyImport.savedServer" Tag="saved"
                                     Click="ImportEmbyMode_Click" Padding="14,8"
                                     Style="{StaticResource SecondaryButtonStyle}" />
@@ -1796,7 +1799,7 @@
 
                         <!-- Emby Connect form -->
                         <StackPanel x:Name="ImportEmbyConnectPanel" Spacing="12" Visibility="Collapsed">
-                            <Grid ColumnSpacing="12">
+                            <Grid ColumnSpacing="12" Tag="field-pair">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="*" />
@@ -1845,6 +1848,42 @@
                             </Border>
                         </StackPanel>
 
+                        <!-- Emby Server URL form (direct sign-in; shown only when the server supports it) -->
+                        <StackPanel x:Name="ImportEmbyDirectPanel" Spacing="12" Visibility="Collapsed">
+                            <StackPanel Spacing="6">
+                                <TextBlock Text="Emby Server URL" loc:Localized.Text="web.settings.historyImport.embyServerUrl" FontSize="13"
+                                           Foreground="{StaticResource SecondaryTextBrush}" />
+                                <TextBox x:Name="EmbyServerUrlBox"
+                                         PlaceholderText="https://emby.example.com"
+                                         Text="{x:Bind ViewModel.EmbyServerUrl, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                         Style="{StaticResource DarkTextBoxStyle}" FlowDirection="LeftToRight" />
+                            </StackPanel>
+                            <Grid ColumnSpacing="12" Tag="field-pair">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" Spacing="6">
+                                    <TextBlock Text="Emby Username" loc:Localized.Text="web.settings.historyImport.embyUsername" FontSize="13"
+                                               Foreground="{StaticResource SecondaryTextBrush}" />
+                                    <TextBox x:Name="EmbyDirectUsernameBox"
+                                             Text="{x:Bind ViewModel.EmbyDirectUsername, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                             Style="{StaticResource DarkTextBoxStyle}" />
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Spacing="6">
+                                    <TextBlock Text="Emby Password" loc:Localized.Text="web.settings.historyImport.embyPassword" FontSize="13"
+                                               Foreground="{StaticResource SecondaryTextBrush}" />
+                                    <PasswordBox x:Name="EmbyDirectPasswordBox"
+                                                 PlaceholderText="Leave blank if the account has none" loc:Localized.Placeholder="web.settings.historyImport.embyPasswordPlaceholder"
+                                                 PasswordChanged="EmbyDirectPassword_Changed"
+                                                 Style="{StaticResource DarkPasswordBoxStyle}" />
+                                </StackPanel>
+                            </Grid>
+                            <TextBlock Text="Enter the base URL for the Emby server you want to import from." loc:Localized.Text="web.settings.historyImport.embyDirectHelp"
+                                       FontSize="12" Foreground="{StaticResource TertiaryTextBrush}"
+                                       TextWrapping="Wrap" />
+                        </StackPanel>
+
                         <!-- Emby Saved form -->
                         <StackPanel x:Name="ImportEmbySavedPanel" Spacing="12" Visibility="Collapsed">
                             <TextBlock x:Name="EmbySavedSourcesLoadingText" Text="Loading saved servers…" loc:Localized.Text="web.settings.historyImport.loadingSavedServers" FontSize="13"
@@ -1862,7 +1901,7 @@
                                 <ComboBox x:Name="EmbySavedSourceCombo" HorizontalAlignment="Stretch" MaxWidth="420"
                                           SelectionChanged="EmbySavedSource_SelectionChanged" />
                             </StackPanel>
-                            <Grid ColumnSpacing="12">
+                            <Grid ColumnSpacing="12" Tag="field-pair">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="*" />
@@ -1987,7 +2026,7 @@
                                          Text="{x:Bind ViewModel.JellyfinServerUrl, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                          Style="{StaticResource DarkTextBoxStyle}" />
                             </StackPanel>
-                            <Grid ColumnSpacing="12">
+                            <Grid ColumnSpacing="12" Tag="field-pair">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="*" />
@@ -2033,6 +2072,16 @@
                                     Style="{StaticResource AccentButtonStyle}" Padding="24,10"
                                     Click="StartImport_Click" />
                         </Grid>
+                        <!-- The start error, shown at the form it came from -->
+                        <Border x:Name="ImportStartErrorPanel" Visibility="Collapsed"
+                                Background="#331F1F1F" BorderBrush="{StaticResource ErrorBrush}"
+                                BorderThickness="1" CornerRadius="10" Padding="14,12">
+                            <StackPanel Orientation="Horizontal" Spacing="10">
+                                <FontIcon Glyph="&#xE711;" FontSize="14" Foreground="{StaticResource ErrorBrush}" VerticalAlignment="Top" Margin="0,2,0,0" />
+                                <TextBlock x:Name="ImportStartErrorText" FontSize="13" Foreground="{StaticResource ErrorBrush}"
+                                           TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                            </StackPanel>
+                        </Border>
                     </StackPanel>
                 </Border>
 
@@ -2295,6 +2344,16 @@
                 </StackPanel>
                 <ProgressRing x:Name="DevicesLoadingRing" IsActive="False" Width="28" Height="28" HorizontalAlignment="Left" />
                 <StackPanel x:Name="DevicesContentHost" Spacing="12" />
+                <Border Style="{StaticResource SettingsGroupStyle}">
+                    <StackPanel Spacing="8">
+                        <TextBlock Text="Artwork cache on this PC" loc:Localized.Text="native.settings.artworkCache.title" FontSize="14" FontWeight="SemiBold" />
+                        <TextBlock Text="If you linked the artwork cache to another folder, review space that older cache files may still use. Nothing is deleted automatically."
+                                   loc:Localized.Text="native.settings.artworkCache.description" TextWrapping="Wrap" Foreground="{StaticResource SecondaryTextBrush}" />
+                        <Button x:Name="ReviewArtworkCacheButton" Content="Review old cache files" loc:Localized.Content="native.settings.artworkCache.review"
+                                Click="ReviewArtworkCache_Click" />
+                        <TextBlock x:Name="ArtworkCacheReviewStatus" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+                    </StackPanel>
+                </Border>
             </StackPanel>
 
             <!-- ===== Connect Apps Panel ===== -->

@@ -234,7 +234,8 @@ public sealed class CurrentHomeParitySourceTests
         Assert.Contains("AttachViewModelEvents();", page);
         // Native warm-return tests exercise identity, artwork and scroll. This
         // source guard keeps the retained-owner reconciliation boundary wired.
-        Assert.Contains("SynchronizeContent();", page);
+        Assert.Contains("SynchronizeContent(\"page-load-render\");", page);
+        Assert.Contains("SynchronizeContent(\"home-content-sync\");", page);
         Assert.Contains("_renderedSurfaceGeneration != ViewModel.SurfaceGeneration", page);
         Assert.Contains("row.RefreshPresentation();", page);
         Assert.Contains("Math.Clamp(e.NewSize.Height * ratio, 380, 760)", page);
@@ -260,7 +261,9 @@ public sealed class CurrentHomeParitySourceTests
         Assert.Contains("public void QueueRealtimeRefresh(string reason, ApiRequestContext? context = null)", viewModel);
         Assert.Contains("QueueRealtimeRefreshAsync(reason, delay, cts, context)", viewModel);
         Assert.Contains("if (context.HasValue && (!_homeApi.IsCurrentContext(context.Value) || _loadedContext != context)) return", viewModel);
-        Assert.Contains("await FetchSectionItemsInBatchesAsync(generation, _sectionLoadCts.Token)", viewModel);
+        // A realtime refresh applies each refreshed row once the page has stopped scrolling.
+        Assert.Contains("await FetchSectionItemsInBatchesAsync(generation, _sectionLoadCts.Token, waitForStillSurface: true)", viewModel);
+        Assert.Contains("if (waitForStillSurface) await WaitForStillSurfaceAsync(ct).ConfigureAwait(false);", viewModel);
         // Batch refresh and retry share the read-result helper, which must
         // preserve whole-read projection ownership for expanded rows.
         Assert.Contains("ApplySectionReadResult(completed, read.Shown, read.Whole, removalRevision)", viewModel);

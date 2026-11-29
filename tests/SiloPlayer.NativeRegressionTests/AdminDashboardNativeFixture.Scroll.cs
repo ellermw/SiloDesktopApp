@@ -8,6 +8,7 @@ using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin;
 using SiloPlayer.Services;
 using SiloPlayer.Views.Admin;
+using Windows.Foundation;
 
 /// <summary>Dashboard part of ScrollSmoothnessNativeFixture: the default widgets, Now Playing with three sessions, 3440x1440.</summary>
 internal static partial class AdminDashboardNativeFixture
@@ -46,7 +47,8 @@ internal static partial class AdminDashboardNativeFixture
             var frame = new Frame();
             window.Content = frame;
             frame.Navigate(typeof(AdminShellPage), new AdminRouteRequest(AdminRoute.Dashboard));
-            var innerFrame = (Frame)typeof(AdminShellPage).GetField("_frame", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(frame.Content)!;
+            var shell = (AdminShellPage)frame.Content;
+            var innerFrame = (Frame)typeof(AdminShellPage).GetField("_frame", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(shell)!;
             var page = (AdminDashboardPage)innerFrame.Content;
             page.SetHostActivity(visible: true, focused: true);
             await Until(() => page.LayoutSync?.IsLoaded == true && page.Store?.HasDashboardData == true, 10000);
@@ -63,7 +65,13 @@ internal static partial class AdminDashboardNativeFixture
                 await Task.Delay(2000);
                 Program.Log($"INFO: scroll dashboard all widgets={page.PlacedWidgets().Count} scrollable={scroller.ScrollableHeight:0}");
             }
-            ScrollSmoothnessNativeFixture.CheckWheelRoute(scroller, new Windows.Foundation.Point(20, scroller.ViewportHeight / 2), "dashboard gutter");
+            var column = (StackPanel)typeof(AdminDashboardPage).GetField("_content", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(page)!;
+            var banner = (StackPanel)typeof(AdminShellPage).GetField("_restartBannerHost", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(shell)!;
+            ScrollSmoothnessNativeFixture.Check(ReferenceEquals(banner.Parent, column), "dashboard restart banner stays inside the scroll column");
+            var columnBounds = column.TransformToVisual(scroller).TransformBounds(new Rect(0, 0, column.ActualWidth, column.ActualHeight));
+            var middle = scroller.ViewportHeight / 2;
+            ScrollSmoothnessNativeFixture.CheckWheelHit(scroller, new Point(columnBounds.Left / 2, middle), "dashboard left gutter");
+            ScrollSmoothnessNativeFixture.CheckWheelHit(scroller, new Point((columnBounds.Right + scroller.ViewportWidth) / 2, middle), "dashboard right gutter");
             await ScrollSmoothnessNativeFixture.MeasurePageAsync(scroller, "dashboard", frame);
             // Live: the page's clock runs (so its own polls fire), a library scan reports progress each
             // second, and the recent-errors read changes every five seconds, as on a scanning server.

@@ -317,7 +317,6 @@ dotnet publish $ProjectPath `
     -p:Platform=x64 `
     -p:PublishSingleFile=false `
     -p:PublishTrimmed=false `
-    -p:PublishReadyToRun=false `
     -o $PublishDir
 
 if ($LASTEXITCODE -ne 0) {
@@ -355,6 +354,7 @@ $ApprovedMonitorPublishedResources = @(
     'Views/Admin/AdminPlaybackHistoryPage.xbf',
     'Views/Admin/AdminMarkerHistoryPage.xbf',
     'Views/Admin/AdminActivityPage.xbf',
+    'Views/Admin/AdminInsightsPage.xbf',
     'Views/Admin/AdminSubtitlesPage.xbf',
     'Views/Admin/AdminLibrariesPage.xbf',
     'Views/Admin/AdminPluginsPage.xbf',
