@@ -264,6 +264,19 @@ internal static class Oct24HomeNativeFixture
         var repeater = (ItemsRepeater)row.FindName("CardsRepeater");
         var scroll = (ScrollViewer)row.FindName("CardsScrollViewer");
         await VerifyVisibleCardsAsync("initial Home");
+        var persisted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var beforeSave = Volatile.Read(ref wire.SectionReads);
+        vm.Receive(new PlaybackProgressUpdated("title4", 150, 1800, false) { Persisted = persisted.Task });
+        try
+        {
+            await Task.Delay(650);
+            Require(Volatile.Read(ref wire.SectionReads) == beforeSave, "Home read progress rows before the final save settled.");
+        }
+        finally { persisted.TrySetResult(); }
+        await WaitUntil(() => Volatile.Read(ref wire.SectionReads) > beforeSave, "Home did not refresh after the final save settled.");
+        await Task.Delay(450);
+        Require(Volatile.Read(ref wire.SectionReads) == beforeSave + 1, "Home sent more than one progress refresh after the final save.");
+        Program.Log("PASS: Home waits for the final progress save and refreshes its progress row once.");
         navigation.Navigate<SearchPage>("Space Force");
         var search = (SearchPage)frame.Content;
         var best = (ItemsRepeater)search.FindName("BestRepeater");

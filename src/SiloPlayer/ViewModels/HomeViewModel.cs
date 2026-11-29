@@ -185,8 +185,26 @@ public partial class HomeViewModel : ObservableObject,
             }
 
             BumpRenderRevision();
-            QueueRealtimeRefresh(message.Completed ? "playback_completed" : "playback_progress");
+            _ = RefreshAfterProgressSaveAsync(message, owner);
         });
+    }
+
+    private async Task RefreshAfterProgressSaveAsync(PlaybackProgressUpdated message, ApiIdentityContext owner)
+    {
+        try { await message.Persisted.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); }
+        catch { /* The write owner reports failures. Reconcile after settlement or timeout. */ }
+
+        await RunOnUiThreadAsync(() =>
+        {
+            if (!_homeApi.IsCurrentIdentityContext(owner) || _loadedIdentityContext != owner) return;
+            var context = _homeApi.CaptureContext();
+            lock (_realtimeRefreshSync)
+            {
+                if (_pendingRealtimeRefresh is { } pending && pending.Context == context
+                    && (pending.Rows & RefreshRows.Progress) != 0) return;
+            }
+            QueueRealtimeRefresh(message.Completed ? "playback_completed" : "playback_progress", context, RefreshRows.Progress);
+        }).ConfigureAwait(false);
     }
 
     private void RemoveFromProgressRows(string contentId, string? seriesId)
