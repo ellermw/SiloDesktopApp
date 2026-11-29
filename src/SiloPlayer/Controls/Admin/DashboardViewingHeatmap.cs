@@ -24,15 +24,16 @@ internal static class DashboardViewingHeatmap
     private const double CompactCellHeight = 16;
     private const double CellHeight = 20;
 
-    /// <summary>Fills for levels 0 to 4 (bg-muted/35 then bg-primary at 20, 40, 65 and 90 percent).</summary>
+    /// <summary>The muted empty cell and the WebUI's chart-1 intensity ramp.</summary>
     public static SolidColorBrush LevelBrush(int level) => level switch
     {
         // The theme's muted tone can equal the card, which would hide an empty cell; a faint foreground wash keeps the grid readable.
         <= 0 => B(Mix(Muted, 0.5, Foreground), 0.35),
-        1 => B(Primary, 0.20),
-        2 => B(Primary, 0.40),
-        3 => B(Primary, 0.65),
-        _ => B(Primary, 0.90),
+        1 => B(Chart(0), 0.40),
+        2 => B(Chart(0), 0.70),
+        3 => B(Chart(0)),
+        // Both official contrast-boost tokens currently resolve to white.
+        _ => B(Mix(Chart(0), 0.45, Microsoft.UI.Colors.White)),
     };
 
     public static FrameworkElement Create(IReadOnlyList<AdminInsightsHeatmapCell> cells, bool compact = true)

@@ -256,7 +256,7 @@ public sealed partial class AdminRequestsPage : Page, IAdminGutterScrollPage, IA
     }
 
     /// <summary>True only when the operation itself completed. Inline controls redraw from the canonical document otherwise.</summary>
-    private async Task<bool> WriteAsync(Func<MonitorAuthorityLease, Task> operation, Func<Task>? reconcile = null)
+    private async Task<bool> WriteAsync(Func<MonitorAuthorityLease, Task> operation, Func<Task>? reconcile = null, bool deletingServer = false)
     {
         if (_busy || _lifetime == null) return false;
         if (_pendingWriteReview != null) { Notice("Reload and review the previous change before making another change."); return false; }
@@ -271,7 +271,7 @@ public sealed partial class AdminRequestsPage : Page, IAdminGutterScrollPage, IA
         {
             if (Current(pageOwner))
             {
-                Notice(AdminRequestRules.Error(error, true));
+                Notice(AdminRequestRules.Error(error, true, deletingServer));
                 if (error is ArgumentException or ApiException { StatusCode: 422 }) SetWriteReview(null);
             }
         }

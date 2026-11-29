@@ -184,7 +184,7 @@ public sealed partial class AdminRequestsPage
             if (current == null) await _api.CreateIntegrationAsync(lease, Body()); else await _api.SaveDocumentAsync(lease, current, Body());
         }, reload: id == null ? RefreshConfigurationAsync : () => EditServerAsync(id));
         if (delete && current != null && Current(owner) && await ConfirmAsync(S("web.admin.settings.requests.serverEditor.deleteTitle", new { server = J.Text(data, "name") }), S("web.admin.settings.requests.serverEditor.deleteDescription"), S("web.admin.settings.requests.shared.delete")))
-            await WriteAsync(lease => _api.DeleteDocumentAsync(lease, current));
+            await WriteAsync(lease => _api.DeleteDocumentAsync(lease, current), deletingServer: true);
         if (Current(owner)) await RefreshConfigurationAsync();
     }
 
