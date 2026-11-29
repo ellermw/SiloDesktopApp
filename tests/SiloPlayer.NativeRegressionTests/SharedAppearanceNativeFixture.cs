@@ -242,8 +242,7 @@ internal static class SharedAppearanceNativeFixture
         var scroll = new ScrollBar { Orientation = Orientation.Horizontal, Width = 320, Maximum = 100, ViewportSize = 40, Value = 20 };
         var chrome = new StackPanel { Padding = new Thickness(16), Spacing = 10, Width = 440,
             Background = (Brush)resources["SurfaceBrush"], Children = { buttons, field, select, toggle, divider, statuses, scroll } };
-        var tooltip = new ToolTip { Content = "Tooltip preview" };
-        ToolTipService.SetToolTip(outline, tooltip);
+        var tooltip = new ToolTip { Content = "Tooltip preview", HorizontalAlignment = HorizontalAlignment.Left };
         var flyout = new Flyout { Content = new TextBlock { Text = "Flyout preview", Margin = new Thickness(12) } };
         parent.Children.Add(chrome);
         try
@@ -257,10 +256,13 @@ internal static class SharedAppearanceNativeFixture
             VisualStateManager.GoToState(scroll, "ExpandedWithoutAnimation", false);
             await CaptureAsync(chrome, "shared-chrome-cinema-dark.png");
 
-            tooltip.IsOpen = true;
-            await Task.Delay(200);
+            // The fixture host does not deliver pointer hover to an owned tooltip popup.
+            // Mount the native Tooltip template for a deterministic capture of its chrome.
+            chrome.Children.Add(tooltip);
+            chrome.UpdateLayout();
+            VisualStateManager.GoToState(tooltip, "Opened", false);
             await CaptureAsync(tooltip, "shared-tooltip.png");
-            tooltip.IsOpen = false;
+            chrome.Children.Remove(tooltip);
 
             flyout.ShowAt(outline);
             await Task.Delay(200);
@@ -271,7 +273,6 @@ internal static class SharedAppearanceNativeFixture
         }
         finally
         {
-            tooltip.IsOpen = false;
             flyout.Hide();
             parent.Children.Remove(chrome);
         }
@@ -287,7 +288,7 @@ internal static class SharedAppearanceNativeFixture
         var bitmap = new RenderTargetBitmap();
         await bitmap.RenderAsync(element);
         if (bitmap.PixelWidth == 0 || bitmap.PixelHeight == 0)
-            throw new InvalidOperationException("Appearance fixture was not laid out for capture.");
+            throw new InvalidOperationException($"Appearance fixture '{name}' was not laid out for capture.");
         var pixels = await bitmap.GetPixelsAsync();
         var folder = await StorageFolder.GetFolderFromPathAsync(Path.GetFullPath(Program.ResultDirectory));
         var file = await folder.CreateFileAsync(name, CreationCollisionOption.ReplaceExisting);
