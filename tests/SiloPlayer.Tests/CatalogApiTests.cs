@@ -9,6 +9,27 @@ namespace SiloPlayer.Tests;
 public sealed class CatalogApiTests
 {
     [Fact]
+    public async Task HiddenLibrariesHaveASeparateCacheThatIsClearedWithVisibleLibraries()
+    {
+        using var handler = new CaptureHandler();
+        using var http = new HttpClient(handler);
+        var client = new SiloApiClient(http);
+        client.SetBaseUrl("https://example.test");
+        var catalog = new CatalogApi(client);
+
+        var visible = await catalog.GetLibrariesAsync();
+        var hidden = await catalog.GetLibrariesAsync(includeHidden: true);
+        Assert.Equal("?include_hidden=true", handler.LastUri!.Query);
+        Assert.NotSame(visible, hidden);
+        for (var i = 0; i < 10; i++) Assert.Same(hidden, await catalog.GetLibrariesAsync(includeHidden: true));
+        Assert.Same(visible, await catalog.GetLibrariesAsync());
+
+        catalog.InvalidateLibraryCache();
+        Assert.NotSame(hidden, await catalog.GetLibrariesAsync(includeHidden: true));
+        Assert.NotSame(visible, await catalog.GetLibrariesAsync());
+    }
+
+    [Fact]
     public async Task GetCatalogAsync_SendsPersonalSourceAndPaginationSnapshot()
     {
         var handler = new CaptureHandler();
