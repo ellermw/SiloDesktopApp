@@ -84,6 +84,7 @@ public sealed partial class EditMetadataDialog : ContentDialog
         _root.ColumnDefinitions.Add(new() { Width = new GridLength(160) });
         _root.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
         _navigationScroll = new() { Content = _navigation, Padding = new Thickness(0, 8, 0, 8), Background = new SolidColorBrush(Microsoft.UI.Colors.Black) { Opacity = .1 }, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        SiloPlayer.Helpers.ScrollbarGutter.Reserve(_navigationScroll); // section labels keep clear of the scrollbar while the list scrolls
         _root.Children.Add(_navigationScroll); Grid.SetRow(_navigationScroll, 1);
         _scroll = new() { Content = _body, Padding = new Thickness(24, 20, 24, 20), VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         Grid.SetColumn(_scroll, 1); Grid.SetRow(_scroll, 1); _root.Children.Add(_scroll);

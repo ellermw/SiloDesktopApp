@@ -38,7 +38,7 @@ public sealed class EditPersonDialog : ContentDialog
         Add("birth_date", "web.item.editPerson.birthDate", person.BirthDate); Add("death_date", "web.item.editPerson.deathDate", person.DeathDate);
         Add("birthplace", "web.item.editPerson.birthplace", person.Birthplace); Add("homepage", "web.item.editPerson.homepage", person.Homepage);
         Add("tmdb_id", "web.item.dialog.tmdbId", person.TmdbId); Add("imdb_id", "web.item.dialog.imdbId", person.ImdbId); Add("tvdb_id", "web.item.dialog.tvdbId", person.TvdbId);
-        Content = new ScrollViewer { Content = _form, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        Content = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = _form, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
         Opened += (_, _) => Reflow(); SizeChanged += (_, _) => Reflow();
         PrimaryButtonClick += Save;
     }

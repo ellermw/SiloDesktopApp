@@ -314,13 +314,13 @@ public sealed partial class ProfileEditorDialog
         BuildAvatarPresets();
         UpdateAvatarPreview();
 
-        return new ScrollViewer
+        return SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer
         {
             MaxHeight = 690,
-            Margin = new Thickness(0, 0, 8, 0),
+            Padding = new Thickness(0, 0, 8, 0),
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             Content = root,
-        };
+        });
     }
 
     private Border BuildProfileSection()
