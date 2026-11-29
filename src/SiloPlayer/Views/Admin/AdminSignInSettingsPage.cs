@@ -399,9 +399,16 @@ public sealed partial class AdminSignInSettingsPage : Page, IAdminGutterScrollPa
         var passwordsOn = Controller.SavedValue(AdminSignInController.Local) != "false";
         var title = T("provider.binding.turnOffTitle", new { name = label });
         var description = T(passwordsOn ? "provider.binding.turnOffDescription" : "provider.binding.turnOffBlocked", new { name = label });
-        var dialog = CreateConfirmation(title, U.Text(description), T("provider.binding.turnOffConfirm"), destructive: true, enabled: passwordsOn);
-        dialog.Opened += (_, _) => ArrangePasswordOffActions(dialog);
-        if (await _ui.ShowAsync(dialog) == ContentDialogResult.Primary && ReferenceEquals(owner, Controller.Owner))
+        var action = T("provider.binding.turnOffConfirm");
+        if (!passwordsOn)
+        {
+            if (XamlRoot is not { } root) return;
+            var dialog = new ContentDialog { Title = title };
+            _ = new PasswordOffConfirmation(dialog, AdminAccessPageUi.Stack(U.Text(description)), root.Size.Width, action, enabled: false);
+            await _ui.ShowAsync(dialog);
+            return;
+        }
+        if (await ConfirmAsync(title, description, action, destructive: true) && ReferenceEquals(owner, Controller.Owner))
             await Controller.SetBindingAsync(provider, false, null, true);
     }
 
@@ -794,19 +801,13 @@ public sealed partial class AdminSignInSettingsPage : Page, IAdminGutterScrollPa
     /// <summary>A confirmation that holds the page's lease; a destructive one (turning a sign-in method off) uses the official destructive fill.</summary>
     private async Task<bool> ConfirmAsync(string title, string description, string action, bool destructive = false)
     {
-        var dialog = CreateConfirmation(title, U.Text(description), action, destructive, enabled: true);
-        return await _ui.ShowAsync(dialog) == ContentDialogResult.Primary;
-    }
-
-    private static ContentDialog CreateConfirmation(string title, FrameworkElement body, string action, bool destructive, bool enabled)
-    {
         var dialog = new ContentDialog
         {
-            Title = title, Content = body, PrimaryButtonText = action, CloseButtonText = AdminText.T("common.cancel"),
-            DefaultButton = ContentDialogButton.Close, IsPrimaryButtonEnabled = enabled,
+            Title = title, Content = U.Text(description), PrimaryButtonText = action, CloseButtonText = AdminText.T("common.cancel"),
+            DefaultButton = ContentDialogButton.Close,
         };
         if (destructive) AdminSignInDestructiveFill.Apply(dialog);
-        return dialog;
+        return await _ui.ShowAsync(dialog) == ContentDialogResult.Primary;
     }
 
     private static string T(string suffix, object? values = null) => AdminText.T("web.admin.settings.signIn." + suffix, values);
@@ -827,15 +828,15 @@ public sealed partial class AdminSignInSettingsPage : Page, IAdminGutterScrollPa
 internal static class AdminSignInDestructiveFill
 {
     private static readonly Color Fill = Color.FromArgb(255, 0xDC, 0x26, 0x26);
-    internal static void Apply(ContentDialog dialog)
+    internal static void Apply(ContentDialog dialog, Button? action = null)
     {
-        Update(dialog);
+        Update(dialog, action);
         AccessibilitySettings? settings = null;
-        void Changed(AccessibilitySettings changed, object _) => dialog.DispatcherQueue.TryEnqueue(() => Update(dialog));
+        void Changed(AccessibilitySettings changed, object _) => dialog.DispatcherQueue.TryEnqueue(() => Update(dialog, action));
         // Following a contrast change needs the system's settings object; without one (no shell attached) the dialog keeps the colors it opened with.
         try { settings = new AccessibilitySettings(); settings.HighContrastChanged += Changed; } catch { settings = null; }
         dialog.Closed += (_, _) => { try { if (settings != null) settings.HighContrastChanged -= Changed; } catch { } };
-        dialog.Opened += (_, _) => Update(dialog);
+        dialog.Opened += (_, _) => Update(dialog, action);
     }
     internal static bool HighContrast() { try { return new AccessibilitySettings().HighContrast; } catch { return false; } }
     internal static Color Blend(Color top, Color bottom, double opacity) => Color.FromArgb(255, (byte)Math.Round(top.R * opacity + bottom.R * (1 - opacity)), (byte)Math.Round(top.G * opacity + bottom.G * (1 - opacity)), (byte)Math.Round(top.B * opacity + bottom.B * (1 - opacity)));
@@ -847,7 +848,7 @@ internal static class AdminSignInDestructiveFill
         }
         return (Fill, Microsoft.UI.Colors.White);
     }
-    private static void Update(ContentDialog dialog)
+    private static void Update(ContentDialog dialog, Button? action)
     {
         var highContrast = HighContrast(); var (fill, text) = Palette(highContrast);
         // Official: the fill at 90% on hover (Blend over the dialog's surface), 80% pressed; a contrast theme keeps the one system color in every state.
@@ -881,6 +882,7 @@ internal static class AdminSignInDestructiveFill
         style.Setters.Add(new Setter(FrameworkElement.MinHeightProperty, 36d));
         style.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(16, 8, 16, 8)));
         style.Setters.Add(new Setter(Control.UseSystemFocusVisualsProperty, true));
-        dialog.PrimaryButtonStyle = style;
+        if (action == null) dialog.PrimaryButtonStyle = style;
+        else action.Style = style;
     }
 }

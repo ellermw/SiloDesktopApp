@@ -210,7 +210,7 @@ public sealed class AdminSignInController(AdminSignInApi api, AdminServerSetting
                 var provider = ActiveProvider(Providers);
                 LocalPasswordError = value ? null : PasswordOffError(provider);
                 Message = LocalPasswordError;
-                if (LocalPasswordError == null && !value && Capabilities?.LocalPasswordOffAccounts == true && _form!.GetPersisted(Local) != "false")
+                if (LocalPasswordError == null && !value && Capabilities?.LocalPasswordOffAccounts == true)
                     confirmation = PasswordOffContext(provider!);
             }
             if (Message == null && confirmation == null) _form!.Set(key, value ? "true" : "false");

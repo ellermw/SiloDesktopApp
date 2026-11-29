@@ -466,6 +466,7 @@ internal static class AdminSignInProvisioningNativeFixture
     private static async Task PasswordOffDialogs(Window window, FrameworkElement page, Server server)
     {
         const string localId = "SignIn_auth.local_password_login";
+        const string confirmId = "SignInPasswordOffConfirm", cancelId = "SignInPasswordOffCancel";
         const string settingsWrite = "PUT /api/v2/admin/settings";
         const string bindingWrite = "PUT /api/v2/admin/plugins/installations/5/auth-binding";
         server.PasswordOffSupported = true;
@@ -487,7 +488,7 @@ internal static class AdminSignInProvisioningNativeFixture
             {
                 var dialog = await Ask();
                 await Until(() => server.Reads.GetValueOrDefault(gateKey) == reads + 2);
-                Check(!dialog.IsPrimaryButtonEnabled && Switch(localId).IsOn, "loads both groups and holds the confirmed switch value");
+                Check(!Confirm(dialog).IsEnabled && Switch(localId).IsOn, "loads both groups and holds the confirmed switch value");
                 await CaptureState(dialog, "loading", width, enabled: false);
                 server.Gates.Remove(gateKey);
                 gate.TrySetResult();
@@ -522,7 +523,7 @@ internal static class AdminSignInProvisioningNativeFixture
             await Until(() => Descendants(accounts).OfType<TextBlock>().Any(t =>
                 Id(t) == "SignInPasswordOffMoreFailedEmailMatch" && t.Visibility == Visibility.Visible) &&
                 Buttons(accounts).Single(b => Id(b) == moreMatch).IsEnabled);
-            Check(HasTextContaining(accounts, "matched-1") && accounts.IsPrimaryButtonEnabled, "pagination failure retains the first page and confirm");
+            Check(HasTextContaining(accounts, "matched-1") && Confirm(accounts).IsEnabled, "pagination failure retains the first page and confirm");
             await CaptureState(accounts, "more-failed", width);
             server.FailPasswordOffContinuation = false;
             Click(accounts, moreMatch);
@@ -532,15 +533,15 @@ internal static class AdminSignInProvisioningNativeFixture
             Check(server.PasswordOffQueries.Contains("?group=email_match&email_auto_match=true&limit=5&cursor=match-next") &&
                 server.PasswordOffQueries.Contains("?group=admin_link&email_auto_match=true&limit=5&cursor=link-next"), "group paging sends the two opaque cursors");
 
-            Primary(accounts);
+            Click(accounts, confirmId);
             await Until(() => !Controller(page).Busy && Controller(page).Dirty("auth.local_password_login"));
             Check(server.Count(settingsWrite) == writes, "confirming the switch stages the change");
             Switch("SignIn_auth.email_auto_match").IsOn = false;
             await Until(() => Controller(page).Dirty("auth.email_auto_match"));
             var recheck = await ClickForDialog(page, "SignInSave");
-            await Until(() => recheck.IsPrimaryButtonEnabled && HasTextContaining(recheck, "Email matching is off"));
+            await Until(() => Confirm(recheck).IsEnabled && HasTextContaining(recheck, "Email matching is off"));
             Check(!HasText(recheck, "7 accounts connect by email") && server.Count(settingsWrite) == writes, "Save rechecks staged email matching before writing");
-            Primary(recheck);
+            Click(recheck, confirmId);
             await Until(() => !Controller(page).Busy && Controller(page).SavedValue("auth.local_password_login") == "false");
             Check(server.Count(settingsWrite) == writes + 1, "the second confirmation continues the save");
 
@@ -550,7 +551,7 @@ internal static class AdminSignInProvisioningNativeFixture
             await Pick(page, 2);
             var bindings = server.Count(bindingWrite);
             var blocked = await ClickForDialog(page, "SignInBinding_5");
-            Check(HasTextContaining(blocked, "Turn password sign-in back on first") && !blocked.IsPrimaryButtonEnabled &&
+            Check(HasTextContaining(blocked, "Turn password sign-in back on first") && !Confirm(blocked).IsEnabled &&
                 server.Count(bindingWrite) == bindings, "saved passwords off blocks provider turn-off");
             await CaptureState(blocked, "provider-blocked", width, enabled: false);
             await Cancel(blocked);
@@ -560,6 +561,7 @@ internal static class AdminSignInProvisioningNativeFixture
         }
 
         ToggleSwitch Switch(string id) => Descendants(page).OfType<ToggleSwitch>().Single(t => Id(t) == id);
+        Button Confirm(ContentDialog dialog) => Buttons(dialog).Single(b => Id(b) == confirmId);
 
         async Task<ContentDialog> Ask()
         {
@@ -573,8 +575,9 @@ internal static class AdminSignInProvisioningNativeFixture
                         .SelectMany(p => Descendants(p.Child)).OfType<ContentDialog>().FirstOrDefault();
                     if (dialog != null)
                     {
-                        Check((string)dialog.Title == "Turn off password sign-in?" && dialog.PrimaryButtonText == "Turn off password sign-in" &&
-                            dialog.CloseButtonText == "Cancel", "the password-off dialog uses the official title and actions");
+                        await Until(() => Buttons(dialog).Any(b => Id(b) == confirmId));
+                        Check((string)dialog.Title == "Turn off password sign-in?" && Confirm(dialog).Content as string == "Turn off password sign-in" &&
+                            Buttons(dialog).Single(b => Id(b) == cancelId).Content as string == "Cancel", "the password-off dialog uses the official title and actions");
                         return dialog;
                     }
                     await Task.Delay(25);
@@ -585,16 +588,16 @@ internal static class AdminSignInProvisioningNativeFixture
 
         async Task Cancel(ContentDialog dialog)
         {
-            Decline(dialog);
+            Click(dialog, cancelId);
             await Until(() => !dialog.IsLoaded);
         }
 
         async Task CaptureState(ContentDialog dialog, string state, int width, bool enabled = true)
         {
-            await Until(() => Buttons(dialog).Any(b => b.Name == "PrimaryButton" && b.IsEnabled == enabled));
+            await Until(() => Buttons(dialog).Any(b => Id(b) == confirmId && b.IsEnabled == enabled));
             await Task.Delay(160);
-            var primary = Buttons(dialog).Single(b => b.Name == "PrimaryButton");
-            var cancel = Buttons(dialog).Single(b => b.Name == "CloseButton");
+            var primary = Confirm(dialog);
+            var cancel = Buttons(dialog).Single(b => Id(b) == cancelId);
             if (!new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast)
                 Check(primary.Background is SolidColorBrush fill && fill.Color == Microsoft.UI.ColorHelper.FromArgb(255, 0xDC, 0x26, 0x26), "password-off destructive button is red");
             var surface = Descendants(dialog).OfType<Border>().Single(b => b.Name == "BackgroundElement");

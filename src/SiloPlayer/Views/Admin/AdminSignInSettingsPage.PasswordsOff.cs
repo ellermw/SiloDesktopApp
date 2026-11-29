@@ -8,7 +8,6 @@ using SiloPlayer.Controls;
 using SiloPlayer.Core.Models.Admin;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin;
-using SiloPlayer.Helpers;
 using U = SiloPlayer.Controls.AdminSettingsUi;
 
 namespace SiloPlayer.Views.Admin;
@@ -40,18 +39,14 @@ public sealed partial class AdminSignInSettingsPage
         var openUsers = false;
         const string users = "Users";
         var content = AdminAccessPageUi.Stack(U.Text(T("passwordsOff.description", provider), 14, true), scroll);
-        content.Width = Math.Min(454, Math.Max(160, root.Size.Width - 88));
-        var dialog = CreateConfirmation(T("passwordsOff.title"), content, T("passwordsOff.confirm"), destructive: true, enabled: false);
-        dialog.Resources["ContentDialogMaxWidth"] = 512d;
-        dialog.Resources["ContentDialogMinWidth"] = 0d;
-        AutomationProperties.SetAutomationId(dialog, "SignInPasswordOffDialog");
+        var dialog = new ContentDialog { Title = T("passwordsOff.title") };
 
         void RequestUsers() { openUsers = true; dialog.Hide(); }
         content.Children.Add(Linked(T("passwordsOff.sessions"), users, RequestUsers, "SignInPasswordOffSessions", 14));
+        var confirmation = new PasswordOffConfirmation(dialog, content, root.Size.Width, T("passwordsOff.confirm"), enabled: false);
 
         dialog.Opened += async (_, _) =>
         {
-            ArrangePasswordOffActions(dialog);
             try { await Task.WhenAll(matched.LoadNextAsync(closed.Token), unmatched.LoadNextAsync(closed.Token)); }
             catch (OperationCanceledException) when (closed.IsCancellationRequested) { return; }
             if (closed.IsCancellationRequested) return;
@@ -70,38 +65,46 @@ public sealed partial class AdminSignInSettingsPage
                 var usersLink = T("passwordsOff.usersLink");
                 accounts.Children.Add(Linked(usersLink, usersLink, RequestUsers, "SignInPasswordOffUsers", 12));
             }
-            dialog.IsPrimaryButtonEnabled = true;
-            ArrangePasswordOffActions(dialog);
+            confirmation.Confirm.IsEnabled = true;
             (FrameworkElementAutomationPeer.FromElement(accounts) ?? FrameworkElementAutomationPeer.CreatePeerForElement(accounts))
                 ?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
         };
 
-        ContentDialogResult result;
-        try { result = await _ui.ShowAsync(dialog); }
+        try { await _ui.ShowAsync(dialog); }
         finally { closed.Cancel(); }
         if (!ReferenceEquals(owner, Controller.Owner) || !owner.IsCurrent) return false;
         if (_settings.TryGetValue(AdminSignInController.Local, out var toggle)) toggle.Focus(FocusState.Programmatic);
         if (openUsers) AdminShellPage.TryOpenHref("/admin/users");
-        return result == ContentDialogResult.Primary && Controller.ConfirmPasswordOff(owner, context);
+        return confirmation.Accepted && Controller.ConfirmPasswordOff(owner, context);
     }
 
-    private static void ArrangePasswordOffActions(ContentDialog dialog)
+    // Like the settings discard confirmation, place the standard actions in the body so the native command template cannot reorder them.
+    private sealed class PasswordOffConfirmation
     {
-        // Let WinUI finish applying its command visibility state before moving the buttons.
-        dialog.DispatcherQueue.TryEnqueue(() =>
+        public Button Confirm { get; }
+        public bool Accepted { get; private set; }
+
+        public PasswordOffConfirmation(ContentDialog dialog, StackPanel content, double availableWidth, string action, bool enabled)
         {
-            var commands = EditorDialogPresentation.Descendants<Grid>(dialog).FirstOrDefault(grid => grid.Name == "CommandSpace");
-            if (commands?.ColumnDefinitions.Count != 5) return;
-            var cancel = commands.Children.OfType<Button>().FirstOrDefault(button => button.Name == "CloseButton");
-            var confirm = commands.Children.OfType<Button>().FirstOrDefault(button => button.Name == "PrimaryButton");
-            if (cancel == null || confirm == null) return;
-            commands.ColumnDefinitions[2].Width = GridLength.Auto;
-            commands.ColumnDefinitions[4].Width = GridLength.Auto;
-            Grid.SetColumn(cancel, 2);
-            Grid.SetColumn(confirm, 4);
-            cancel.TabIndex = 0;
-            confirm.TabIndex = 1;
-        });
+            content.Width = Math.Min(454, Math.Max(160, availableWidth - 88));
+            dialog.Content = content;
+            dialog.Resources["ContentDialogMaxWidth"] = 512d;
+            dialog.Resources["ContentDialogMinWidth"] = 0d;
+            AutomationProperties.SetAutomationId(dialog, "SignInPasswordOffDialog");
+            var cancel = U.Action(AdminText.T("common.cancel"), "SignInPasswordOffCancel");
+            cancel.Height = 36;
+            Confirm = new Button { Content = action, IsEnabled = enabled, FontSize = 14, MinWidth = 0 };
+            AutomationProperties.SetAutomationId(Confirm, "SignInPasswordOffConfirm");
+            AdminSignInDestructiveFill.Apply(dialog, Confirm);
+
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
+            actions.Children.Add(cancel);
+            actions.Children.Add(Confirm);
+            content.Children.Add(actions);
+            cancel.Click += (_, _) => dialog.Hide();
+            Confirm.Click += (_, _) => { if (Confirm.IsEnabled) { Accepted = true; dialog.Hide(); } };
+            dialog.Opened += (_, _) => cancel.Focus(FocusState.Programmatic);
+        }
     }
 
     private static FrameworkElement PasswordOffGroup(AdminPasswordOffAccountList group, AdminPasswordOffContext context, CancellationToken ct)
