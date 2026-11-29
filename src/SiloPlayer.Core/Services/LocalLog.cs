@@ -8,10 +8,8 @@ public static partial class LocalLog
     public const long DefaultMaxBytes = 2 * 1024 * 1024;
     public const string LogDirectoryEnvironmentVariable = "SILOPLAYER_LOG_DIRECTORY";
     private static readonly object s_gate = new();
-    // A contended managed wait on an STA thread (the WinUI UI thread) enters a
-    // COM modal loop (CoWaitForMultipleHandles) for as long as another thread
-    // writes to disk. Ordinary STA appends hand off without waiting.
-    private static Func<bool> s_avoidBlockingWait = () => Thread.CurrentThread.GetApartmentState() == ApartmentState.STA;
+    private static readonly Lazy<string> s_defaultDirectory = new(() => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SiloPlayer"));
     private sealed record PendingWrite(string Path, long MaxBytes, int ArchiveCount, string Text)
     {
         internal TaskCompletionSource Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -213,9 +211,7 @@ public static partial class LocalLog
         var overrideDirectory = Environment.GetEnvironmentVariable(LogDirectoryEnvironmentVariable);
         return !string.IsNullOrWhiteSpace(overrideDirectory)
             ? Path.GetFullPath(overrideDirectory)
-            : Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "SiloPlayer");
+            : s_defaultDirectory.Value;
     }
 
     private static void Write(string path, long maxBytes, int archiveCount, string text, bool waitForCompletion = false)
@@ -228,7 +224,7 @@ public static partial class LocalLog
         s_deferred.Enqueue(entry);
         if (Interlocked.Exchange(ref s_drainingDeferred, 1) == 0)
             ThreadPool.UnsafeQueueUserWorkItem(_ => DrainDeferred(), null);
-        if (waitForCompletion || !s_avoidBlockingWait())
+        if (waitForCompletion)
             entry.Completion.Task.GetAwaiter().GetResult();
     }
 

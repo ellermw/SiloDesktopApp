@@ -266,6 +266,7 @@ public sealed class AdminPreparedFilesApiTests
         await Assert.ThrowsAnyAsync<Exception>(() => api.UpdateNodeLocationAsync(lease, new AdminPreparedFilesNode { Id = "9", ConfigETag = "\"v1\"" }, new AdminNodeLocationChange(true, "/srv/prepared/maya-private", false, null)));
         await Assert.ThrowsAnyAsync<Exception>(() => api.ListNodesAsync(lease));
 
+        TestLogIsolation.Flush(directory);
         var diagnostics = System.IO.File.ReadAllText(Path.Combine(directory, "api_diagnostics.txt"));
         Assert.Contains("error=admin_downloads_nodes_transport_failed", diagnostics);
         Assert.DoesNotContain("maya-private", diagnostics);
