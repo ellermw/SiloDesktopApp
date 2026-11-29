@@ -448,22 +448,33 @@ public partial class CardOverlayService
         _ => 0,
     };
 
+    private sealed record OrderedDefinitions(CardOverlayPrefs Document, int Revision, bool ManifestUnavailable,
+        IReadOnlyList<OverlayDef> Values);
+    private OrderedDefinitions? _orderedDefinitions;
+
     public IReadOnlyList<OverlayDef> GetOrderedDefinitions()
     {
-        if (_document.Order.Count == 0)
-            return OverlayRegistry.All.Where(d => OffersOverlay(d.Id)).ToArray();
+        var document = _document;
+        var revision = ManifestRevision;
+        var manifestUnavailable = _manifestUnavailable;
+        if (_orderedDefinitions is { } cached && ReferenceEquals(cached.Document, document)
+            && cached.Revision == revision && cached.ManifestUnavailable == manifestUnavailable)
+            return cached.Values;
 
-        var configuredOrder = _document.Order
-            .Select((id, index) => (id, index))
-            .GroupBy(pair => pair.id, StringComparer.Ordinal)
-            .ToDictionary(group => group.Key, group => group.First().index, StringComparer.Ordinal);
-        return OverlayRegistry.All
-            .Where(d => OffersOverlay(d.Id))
-            .Select((definition, registryIndex) => (definition, registryIndex))
-            .OrderBy(pair => configuredOrder.TryGetValue(pair.definition.Id, out var index) ? index : int.MaxValue)
-            .ThenBy(pair => pair.registryIndex)
-            .Select(pair => pair.definition)
-            .ToArray();
+        var offered = OverlayRegistry.All.Where(definition => manifestUnavailable || revision >= IntroducedInRevision(definition.Id));
+        if (document.Order.Count > 0)
+        {
+            var configuredOrder = document.Order
+                .Select((id, index) => (id, index))
+                .GroupBy(pair => pair.id, StringComparer.Ordinal)
+                .ToDictionary(group => group.Key, group => group.First().index, StringComparer.Ordinal);
+            // OrderBy is stable, so unconfigured definitions retain registry order.
+            offered = offered.OrderBy(definition => configuredOrder.GetValueOrDefault(definition.Id, int.MaxValue));
+        }
+
+        var values = Array.AsReadOnly(offered.ToArray());
+        _orderedDefinitions = new(document, revision, manifestUnavailable, values);
+        return values;
     }
 
     public async Task EnsureLoadedAsync(CancellationToken ct = default)
