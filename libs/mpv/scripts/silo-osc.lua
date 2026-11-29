@@ -1253,13 +1253,13 @@ local marker_regions = {
 }
 
 local show_osc -- forward declaration; marker editor can open before input setup
-local function should_tick()
+function state.should_tick()
     return not state.osc_disabled and (not state.idle or state.playback_loading or
         state.playback_buffering or state.transport_reloading)
 end
 
 local function request_tick()
-    if state.tick_timer and should_tick() and not state.tick_timer:is_enabled() then
+    if state.tick_timer and state.should_tick() and not state.tick_timer:is_enabled() then
         state.last_fade_time = mp.get_time()
         state.tick_timer:resume()
     end
@@ -3562,7 +3562,7 @@ local render_pause_indicator
 local render_playback_wait
 
 local function tick()
-    if not should_tick() then
+    if not state.should_tick() then
         state.tick_timer:stop()
         return
     end
@@ -3645,11 +3645,11 @@ local function get_mouse_pos()
     return state.mouse_x, state.mouse_y
 end
 
-local embedded_pointer = mp.get_property_number("options/wid", 0) > 0
+state.embedded_pointer = mp.get_property_number("options/wid", 0) > 0
 local function handle_mouse_move()
     -- The embedded host sends client coordinates and screen-space movement.
     -- Its script message owns hover, dragging and controller focus.
-    if embedded_pointer then return end
+    if state.embedded_pointer then return end
     if state.native_menu_request or native_dialog_active() then return end
     local mx, my = get_mouse_pos()
     if mx == nil or my == nil or mx < 0 or my < 0 then return end
@@ -7594,7 +7594,7 @@ local function observe_properties()
 
     mp.observe_property("idle-active", "bool", function(_, val)
         state.idle = val ~= false
-        if not should_tick() and state.tick_timer then state.tick_timer:stop() end
+        if not state.should_tick() and state.tick_timer then state.tick_timer:stop() end
         request_tick()
     end)
 

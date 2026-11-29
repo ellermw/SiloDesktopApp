@@ -19,7 +19,7 @@ public sealed class MpvPlayerSourceTests
 
         var lua = File.ReadAllText(Path.Combine(root, "libs", "mpv", "scripts", "silo-osc.lua"));
         var handler = lua[lua.IndexOf("local function handle_mouse_move()", StringComparison.Ordinal)..];
-        Assert.InRange(handler.IndexOf("if embedded_pointer then return end", StringComparison.Ordinal),
+        Assert.InRange(handler.IndexOf("if state.embedded_pointer then return end", StringComparison.Ordinal),
             0, handler.IndexOf("get_mouse_pos()", StringComparison.Ordinal) - 1);
     }
 
