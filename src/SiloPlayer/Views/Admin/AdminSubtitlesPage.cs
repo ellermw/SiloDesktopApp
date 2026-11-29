@@ -161,7 +161,8 @@ public sealed partial class AdminSubtitlesPage : Page, IAdminNavigationGuard, IA
         _root.Children.Add(_feedback);
         Content = _root;
 
-        SizeChanged += (_, args) => ApplyWidth(args.NewSize.Width);
+        // The body, not the page: the page spans the shell gutters (IAdminGutterScrollPage).
+        _body.SizeChanged += (_, args) => ApplyWidth(args.NewSize.Width);
         Loaded += (_, _) => Open();
         Unloaded += (_, _) => Close();
     }
@@ -188,7 +189,7 @@ public sealed partial class AdminSubtitlesPage : Page, IAdminNavigationGuard, IA
         controller.Changed += QueueRender;
         controller.Retired += OnRetired;
         controller.Notice += OnNotice;
-        ApplyWidth(ActualWidth);
+        ApplyWidth(_body.ActualWidth);
         Render(controller.State);
         _ = controller.OpenAsync(_query);
     }
