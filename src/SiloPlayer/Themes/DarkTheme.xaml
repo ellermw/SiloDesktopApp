@@ -321,8 +321,9 @@
     <SolidColorBrush x:Key="ToggleSwitchFillOffPointerOver" Color="{StaticResource InputBorderColor}" />
     <SolidColorBrush x:Key="ToggleSwitchStrokeOn" Color="{StaticResource AccentColor}" />
     <SolidColorBrush x:Key="ToggleSwitchStrokeOnPointerOver" Color="{StaticResource AccentHoverColor}" />
-    <SolidColorBrush x:Key="ToggleSwitchStrokeOff" Color="{StaticResource BorderColor}" />
-    <SolidColorBrush x:Key="ToggleSwitchStrokeOffPointerOver" Color="{StaticResource BorderColor}" />
+    <SolidColorBrush x:Key="ToggleSwitchStrokeOff" Color="#4DA4A4AE" />
+    <Color x:Key="ToggleSwitchStrokeOffPointerOver">#4DA4A4AE</Color>
+    <Color x:Key="ToggleSwitchStrokeOffPressed">#4DA4A4AE</Color>
     <SolidColorBrush x:Key="ToggleSwitchKnobFillOn" Color="{StaticResource AccentForegroundColor}" />
     <SolidColorBrush x:Key="ToggleSwitchKnobFillOnPointerOver" Color="{StaticResource AccentForegroundColor}" />
     <SolidColorBrush x:Key="ToggleSwitchKnobFillOnPressed" Color="{StaticResource AccentForegroundColor}" />
@@ -1479,12 +1480,12 @@
                   HorizontalAlignment="Left"
                   Width="18"
                   Height="18.4">
-                                <Border x:Name="SwitchKnobOn" Background="{ThemeResource ToggleSwitchKnobFillOn}" BorderBrush="{ThemeResource ToggleSwitchKnobStrokeOn}" BackgroundSizing="OuterBorderEdge" Width="16" Height="16" CornerRadius="7" Opacity="0" HorizontalAlignment="Center" Margin="0" RenderTransformOrigin="0.5, 0.5">
+                                <Border x:Name="SwitchKnobOn" Background="{ThemeResource ToggleSwitchKnobFillOn}" BorderBrush="{ThemeResource ToggleSwitchKnobStrokeOn}" BackgroundSizing="OuterBorderEdge" Width="16" Height="16" CornerRadius="8" Opacity="0" HorizontalAlignment="Center" Margin="0" RenderTransformOrigin="0.5, 0.5">
                                     <Border.RenderTransform>
                                         <CompositeTransform />
                                     </Border.RenderTransform>
                                 </Border>
-                                <Rectangle x:Name="SwitchKnobOff" Fill="{ThemeResource ToggleSwitchKnobFillOff}" Width="16" Height="16" RadiusX="7" RadiusY="7" HorizontalAlignment="Center" Margin="0" RenderTransformOrigin="0.5, 0.5">
+                                <Rectangle x:Name="SwitchKnobOff" Fill="{ThemeResource ToggleSwitchKnobFillOff}" Width="16" Height="16" RadiusX="8" RadiusY="8" HorizontalAlignment="Center" Margin="0" RenderTransformOrigin="0.5, 0.5">
                                     <Rectangle.RenderTransform>
                                         <CompositeTransform />
                                     </Rectangle.RenderTransform>

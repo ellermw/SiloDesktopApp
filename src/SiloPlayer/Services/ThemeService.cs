@@ -398,6 +398,7 @@ public class ThemeService
         SetBrushColor(res, "SystemControlHighlightListAccentMediumBrush", highlight);
         SetBrushColor(res, "ToggleSwitchFillOff", window);
         SetBrushColor(res, "ToggleSwitchFillOffPointerOver", window);
+        SetSwitchOffStroke(res, windowText);
         SetBrushColor(res, "WebUiPrimaryHoverBrush", highlight);
         SetToken(res, "AccentHover", highlight);
         SetToken(res, "AccentPressed", highlight);
@@ -529,8 +530,8 @@ public class ThemeService
         CopyBrushColor(resources, "BorderBrush",
             "ButtonBorderBrush", "ButtonBorderBrushPointerOver", "ButtonBorderBrushPressed",
             "ComboBoxDropDownBorderBrush",
-            "ContentDialogBorderBrush", "MenuFlyoutPresenterBorderBrush",
-            "ToggleSwitchStrokeOff", "ToggleSwitchStrokeOffPointerOver");
+            "ContentDialogBorderBrush", "MenuFlyoutPresenterBorderBrush");
+        SetSwitchOffStroke(resources, ColorFromHex("#4D" + BrushHex(resources, "SecondaryTextBrush")[1..]));
         UpdateBrush(resources, "ToolTipBorderBrush", "#99" + BrushHex(resources, "BorderBrush")[1..]);
         // Official #4308: a field's only edge, and the unchecked switch track
         // (bg-input), use the 3:1 input border instead of the hairline.
@@ -564,6 +565,13 @@ public class ThemeService
         CopyBrushColor(resources, "AppBackgroundBrush", "NavigationViewContentBackground", "ContentDialogBackground",
             "SliderOuterThumbBackground", "SliderThumbBackground", "SliderThumbBackgroundPointerOver", "SliderThumbBackgroundPressed");
         CopyBrushColor(resources, "SurfaceHoverBrush", "NavigationViewItemBackgroundPointerOver");
+    }
+
+    private static void SetSwitchOffStroke(ResourceDictionary resources, Color color)
+    {
+        SetBrushColor(resources, "ToggleSwitchStrokeOff", color);
+        SetColor(resources, "ToggleSwitchStrokeOffPointerOver", color);
+        SetColor(resources, "ToggleSwitchStrokeOffPressed", color);
     }
 
     private static string BrushHex(ResourceDictionary resources, string key)
