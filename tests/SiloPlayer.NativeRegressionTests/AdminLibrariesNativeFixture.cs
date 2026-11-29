@@ -346,6 +346,7 @@ internal static partial class AdminLibrariesNativeFixture
         var services = new ServiceCollection()
             .AddSingleton(client).AddSingleton(auth).AddSingleton(authority).AddSingleton(monitor).AddSingleton(store)
             .AddSingleton(navigation).AddSingleton(new ToastService()).AddSingleton(new SettingsService(Program.ResultDirectory))
+            .AddSingleton<SettingsApi>().AddSingleton<ThemeService>().AddSingleton<AccessibilityService>()
             .AddSingleton(new MediaMaintenanceApi(client))
             .AddSingleton(new AdminLibrariesRealtimeSource(realtime))
             .AddAdminLibraries();
@@ -689,6 +690,7 @@ internal static partial class AdminLibrariesNativeFixture
             await RunVisualMatrixAsync(window, outer, shell, page, server);
             page = await RunTabsLayoutAsync(window, outer, shell, inner, page, server, realtime);
             controller = page.Controller!;
+            await CheckScaledDiagnosticsLayoutAsync(window, outer, shell, page);
 
             // ── Legacy Autoscan link ─────────────────────────────────────
             // ── A fresh page seeds its scans from the activity store, with no snapshot ──
@@ -936,6 +938,62 @@ internal static partial class AdminLibrariesNativeFixture
         }
         Resize(window, 1440, 900);
         await Task.Delay(500);
+    }
+
+    private static async Task CheckScaledDiagnosticsLayoutAsync(Window window, FrameworkElement outer, AdminShellPage shell, AdminLibrariesPage page)
+    {
+        var scroller = (ScrollViewer)Field(page, "_scroll")!;
+        Resize(window, 1440, 900);
+        await Task.Delay(400);
+        var accessibility = SiloPlayer.App.Services.GetRequiredService<AccessibilityService>();
+        try
+        {
+            foreach (var (preference, scale, compact, wide) in new[] { ("large", 1.125, 1152, 1440), ("x-large", 1.25, 1280, 1600) })
+            {
+                accessibility.Apply(preference, "default", false, page);
+                foreach (var width in new[] { 1440, 560, compact - 8, compact, wide - 8, wide }.Distinct())
+                {
+                    Resize(window, width, 900);
+                    await ShowLibrariesAsync(page);
+                    var id = width >= compact ? "LibrariesTable" : "LibrariesCards";
+                    await Until(() => Shown(Find<FrameworkElement>(page, id)));
+                    Check(Shown(Find<FrameworkElement>(page, id)), $"[{preference} {width}] Libraries shows {id}");
+                    if (width is 1440 or 560)
+                    {
+                        accessibility.ApplySaved(page);
+                        scroller.ChangeView(null, 0, null, disableAnimation: true);
+                        await Task.Delay(200);
+                        await CaptureAsync(outer, $"libraries-list-{preference}-{width}.png");
+                        if (width == 560 && Find<FrameworkElement>(page, id) is { } cards)
+                            await CaptureAsync(cards, $"libraries-list-{preference}-{width}-cards.png");
+                    }
+                    await OpenHealthTileAsync(shell, page, "Stale");
+                    await Until(() => ShowsDiagnosticsTable(shell) == (width >= wide));
+                    Check(ShowsDiagnosticsTable(shell) == (width >= wide), $"[{preference} {width}] Stale IDs follows the scaled wide breakpoint");
+                    if (width is 1440 or 560)
+                    {
+                        accessibility.ApplySaved(page);
+                        var tile = Find<Button>(page, "LibrariesTile_Stale")!;
+                        var label = Descendants(tile).OfType<TextBlock>().First(text => text.Text == "Stale External IDs");
+                        Check(Math.Abs(label.FontSize - 12 * scale) < .1, $"[{preference} {width}] the Catalog Health label applies the saved scale once");
+                        var section = (FrameworkElement)Field(page, "_healthBody")!;
+                        outer.UpdateLayout();
+                        var top = section.TransformToVisual(scroller).TransformPoint(new(0, 0)).Y;
+                        scroller.ChangeView(null, Math.Clamp(scroller.VerticalOffset + top - 24, 0, scroller.ScrollableHeight), null, disableAnimation: true);
+                        await Task.Delay(200);
+                        await CaptureAsync(outer, $"libraries-stale-{preference}-{width}.png");
+                        scroller.ChangeView(null, 0, null, disableAnimation: true);
+                    }
+                }
+                Resize(window, 1440, 900);
+                await Task.Delay(300);
+            }
+        }
+        finally
+        {
+            accessibility.Apply("default", "default", false, page);
+            Resize(window, 1440, 900);
+        }
     }
 
     /// <summary>Official #5228: a long unbroken queue path wraps in the width it has, the badges stay on its first line, nothing widens the table or page.</summary>

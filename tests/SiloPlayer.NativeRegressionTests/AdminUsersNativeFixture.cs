@@ -378,6 +378,7 @@ internal static class AdminUsersNativeFixture
         var navigation = new NavigationService();
         var services = new ServiceCollection().AddSingleton(client).AddSingleton(auth).AddSingleton(authority).AddSingleton(monitor).AddSingleton(store)
             .AddSingleton(navigation).AddSingleton(new ToastService()).AddSingleton(new SettingsService(Program.ResultDirectory)).AddAdminUsers()
+            .AddSingleton<SettingsApi>().AddSingleton<ThemeService>().AddSingleton<AccessibilityService>()
             .AddSingleton(new AdminUserAvatarImages(http)).AddSingleton(new AuthApi(client));
         await using var provider = services.BuildServiceProvider();
         var registration = provider.GetServices<AdminPageRegistration>().Single();
@@ -1076,15 +1077,26 @@ internal static class AdminUsersNativeFixture
             await SettledAsync(() => Ready(users));
             await Task.Delay(300);
         }
-        async Task Shot(string name, int width, int height)
+        async Task Shot(string name, int width, int height, double scale = 1)
         {
             Resize(window, width, height);
             await SettledAsync(() => Math.Abs((window.Content.XamlRoot?.Size.Width ?? 0) - width) < 2);
             await Task.Delay(500);
-            if (name == "users-list")
+            if (scale != 1)
+            {
+                SiloPlayer.App.Services.GetRequiredService<AccessibilityService>().ApplySaved(users);
+                users.UpdateLayout();
+            }
+            if (name == "users-list" || scale != 1)
             {
                 var tableShown = Descendants(body).OfType<Button>().Any(button => AutomationProperties.GetAutomationId(button) == "UsersSort_username");
-                Check(tableShown == (width >= 1280), name + "-" + width + (width >= 1280 ? " shows the table" : " shows the compact rows"));
+                var expectsTable = width >= 1280 * scale;
+                Check(tableShown == expectsTable, name + "-" + width + (expectsTable ? " shows the table" : " shows the compact rows"));
+                var filters = (Dictionary<string, Control>)Field(users, "_filters")!;
+                var searchY = filters["users-search"].TransformToVisual(body).TransformPoint(new(0, 0)).Y;
+                var groupY = filters["users-group"].TransformToVisual(body).TransformPoint(new(0, 0)).Y;
+                Check(expectsTable ? Math.Abs(groupY - searchY) < 12 : groupY - searchY > 24,
+                    name + "-" + width + " places search according to the list layout");
                 Check(Descendants(body).OfType<TextBox>().Count(box => box.ActualWidth > 0) == 1 && !Descendants(body).OfType<Button>().Any(button => (button.Content as string ?? AutomationProperties.GetName(button)).Contains("exact identity", StringComparison.OrdinalIgnoreCase)),
                     name + "-" + width + " has one search box and no exact-identity box");
             }
@@ -1101,6 +1113,23 @@ internal static class AdminUsersNativeFixture
         {
             await Show(null, "users");
             foreach (var width in new[] { 1440, 1280, 1279, 1100, 1024, 800, 560 }) await Shot("users-list", width, width == 1440 ? 900 : width == 1024 ? 768 : 900);
+            var accessibility = SiloPlayer.App.Services.GetRequiredService<AccessibilityService>();
+            Resize(window, 1440, 900);
+            await SettledAsync(() => Math.Abs((window.Content.XamlRoot?.Size.Width ?? 0) - 1440) < 2);
+            try
+            {
+                foreach (var (preference, scale, breakpoint) in new[] { ("large", 1.125, 1440), ("x-large", 1.25, 1600) })
+                {
+                    accessibility.Apply(preference, "default", false, users);
+                    foreach (var width in new[] { 1440, 560, breakpoint - 8, breakpoint }.Distinct())
+                    {
+                        await Shot("users-list-" + preference, width, 900, scale);
+                    }
+                    Resize(window, 1440, 900);
+                    await SettledAsync(() => Math.Abs((window.Content.XamlRoot?.Size.Width ?? 0) - 1440) < 2);
+                }
+            }
+            finally { accessibility.Apply("default", "default", false, users); }
             // One search box that also asks the server's exact filter for an account that is not in the loaded pages (debounced, one answer per search).
             server.MoreUsers = true; await Show(null, "users");
             Resize(window, 1440, 900); await SettledAsync(() => Math.Abs((window.Content.XamlRoot?.Size.Width ?? 0) - 1440) < 2); await Task.Delay(400);
