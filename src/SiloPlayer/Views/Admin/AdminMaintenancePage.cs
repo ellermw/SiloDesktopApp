@@ -452,8 +452,7 @@ public sealed partial class AdminMaintenancePage : Page, IAdminGutterScrollPage,
             _ => null,
         };
         if (data == null) return UI.Icon(name, size, foreground);
-        var path = (Microsoft.UI.Xaml.Shapes.Path)Microsoft.UI.Xaml.Markup.XamlReader.Load("<Path xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Data='" + data +
-            "' StrokeThickness='2' StrokeStartLineCap='Round' StrokeEndLineCap='Round' StrokeLineJoin='Round'/>");
+        var path = SiloPlayer.Controls.WebUiIcon.CreatePath(data);
         path.Stroke = foreground ?? UI.Brush("PrimaryTextBrush");
         var canvas = new Canvas { Width = 24, Height = 24 };
         canvas.Children.Add(path);

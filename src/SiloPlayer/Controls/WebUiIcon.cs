@@ -8,6 +8,15 @@ namespace SiloPlayer.Controls;
 /// <summary>24-unit stroke icons used by the corresponding WebUI controls.</summary>
 public static class WebUiIcon
 {
+    internal static Microsoft.UI.Xaml.Shapes.Path CreatePath(string data) => new()
+    {
+        Data = (Geometry)XamlBindingHelper.ConvertValue(typeof(Geometry), data),
+        StrokeThickness = 2,
+        StrokeStartLineCap = PenLineCap.Round,
+        StrokeEndLineCap = PenLineCap.Round,
+        StrokeLineJoin = PenLineJoin.Round,
+    };
+
     public static ImageIcon Navigation(string name, double size = 18, Brush? foreground = null)
         => new() { Width = size, Height = size, Foreground = foreground ?? (Brush)Application.Current.Resources["PrimaryTextBrush"],
             Source = new Microsoft.UI.Xaml.Media.Imaging.SvgImageSource(new Uri($"ms-appx:///Assets/Icons/{name}.svg")) };
@@ -67,14 +76,13 @@ public static class WebUiIcon
             _ => "M12 5v14 M5 12h14"
         };
         var canvas = new Canvas { Width = 24, Height = 24 };
-        var path = (Microsoft.UI.Xaml.Shapes.Path)XamlReader.Load(
-            $"<Path xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Data='{data}' StrokeThickness='2' StrokeStartLineCap='Round' StrokeEndLineCap='Round' StrokeLineJoin='Round'/>" );
+        var path = CreatePath(data);
         path.Stroke = foreground ?? (Brush)Application.Current.Resources["PrimaryTextBrush"];
         path.StrokeThickness = strokeThickness;
         canvas.Children.Add(path);
         if (name == "bookmark-check")
         {
-            var check = (Microsoft.UI.Xaml.Shapes.Path)XamlReader.Load("<Path xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Data='M9 10l2 2 4-4' StrokeThickness='2' StrokeStartLineCap='Round' StrokeEndLineCap='Round' StrokeLineJoin='Round'/>" );
+            var check = CreatePath("M9 10l2 2 4-4");
             check.Stroke = path.Stroke; canvas.Children.Add(check);
         }
         return new Viewbox { Width = size, Height = size, Child = canvas, IsHitTestVisible = false };
