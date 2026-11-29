@@ -3639,7 +3639,11 @@ local function get_mouse_pos()
     return state.mouse_x, state.mouse_y
 end
 
+local embedded_pointer = mp.get_property_number("options/wid", 0) > 0
 local function handle_mouse_move()
+    -- The embedded host sends client coordinates and screen-space movement.
+    -- Its script message owns hover, dragging and controller focus.
+    if embedded_pointer then return end
     if state.native_menu_request or native_dialog_active() then return end
     local mx, my = get_mouse_pos()
     if mx == nil or my == nil or mx < 0 or my < 0 then return end
@@ -3647,10 +3651,7 @@ local function handle_mouse_move()
     local moved = mx ~= state.mouse_x or my ~= state.mouse_y
     state.mouse_x = mx
     state.mouse_y = my
-    -- Embedded input ownership belongs to the host's screen-space movement
-    -- flag, not this duplicate client-space binding (in either delivery order).
-    -- Keep native mouse ownership for standalone/headless mpv callers.
-    if moved and mp.get_property_number("options/wid", 0) <= 0 then
+    if moved then
         state.controller_focus_name = nil
         show_osc()
     end
