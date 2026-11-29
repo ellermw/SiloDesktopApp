@@ -80,7 +80,12 @@ public sealed partial class AdminUsersPage
             EvictRead(_listData, "users");
             Navigate(null, "users", force: true);
         }
-        else await LoadAsync(_location);
+        else
+        {
+            if (completed == AdminUsersOperation.ResetSetting && write.Identity is { } identity && write.SettingKey is { } key)
+                RemoveResetPreference(identity, key);
+            await LoadAsync(_location);
+        }
         return result;
     }
 

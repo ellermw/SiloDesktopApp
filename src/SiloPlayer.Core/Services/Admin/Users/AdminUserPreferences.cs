@@ -4,6 +4,16 @@ namespace SiloPlayer.Core.Services.Admin.Users;
 
 public static class AdminUserPreferences
 {
+    public static int RemoveStoredSetting(List<JsonObject> rows, AdminUserSettingIdentity identity, string key)
+    {
+        // A shortcuts reset writes an empty document. The next read supplies that row.
+        if (key == "nav.shortcuts") return 0;
+        var mirror = AdminDevicePresentation.IntroSkipCompanion(key);
+        var fields = identity.ToRow();
+        return rows.RemoveAll(row => (row.Text("key") == key || row.Text("key") == mirror) &&
+            fields.All(field => (row[field.Key]?.ToString() ?? "") == (field.Value?.ToString() ?? "")));
+    }
+
     public static JsonObject ValueDefinition(JsonObject definition)
     {
         var wire = definition["value_schema"]?.DeepClone().AsObject() ?? throw new InvalidDataException("Missing setting value schema.");
