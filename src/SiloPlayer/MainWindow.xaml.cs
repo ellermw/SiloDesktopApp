@@ -144,6 +144,12 @@ public sealed partial class MainWindow : Window
             UIElement.PointerPressedEvent,
             new Microsoft.UI.Xaml.Input.PointerEventHandler(NavView_PointerPressed),
             handledEventsToo: true);
+        // Preview runs before child and shell key handlers (including synchronous Back).
+        RootGrid.PreviewKeyDown += static (_, e) => UiStallLog.Shared.NoteInput("key", e.OriginalSource?.GetType().Name);
+        RootGrid.AddHandler(UIElement.PointerPressedEvent,
+            new Microsoft.UI.Xaml.Input.PointerEventHandler(RootGrid_PointerPressed), handledEventsToo: true);
+        RootGrid.AddHandler(UIElement.PointerWheelChangedEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler(
+            static (_, e) => NotePointerAction("wheel", e)), handledEventsToo: true);
         NavView.AddHandler(
             UIElement.KeyDownEvent,
             new Microsoft.UI.Xaml.Input.KeyEventHandler(NavView_KeyDown),
@@ -197,6 +203,7 @@ public sealed partial class MainWindow : Window
         // of a series episode and marks true EOF separately. PlayerOverlay used to own this but its
         // Activate() is never called, so the subscription lives here now.
         _playerService.ShowPlayingNextRequested += OnShowPlayingNextRequested;
+        _playerService.CreditsAutoPlayPreferenceChanged += OnCreditsAutoPlayPreferenceChanged;
         // Every way Playing Next closes retires its finishing artwork with it.
         PlayingNextOverlay.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, OnPlayingNextOverlayVisibilityChanged);
         _playerService.StillWatchingChanged += OnStillWatchingChanged;
@@ -593,6 +600,7 @@ public sealed partial class MainWindow : Window
         _authService.ProfileVerificationRequired -= OnProfileVerificationRequired;
         _authService.CredentialStoreFailed -= OnCredentialStoreFailed;
         _playerService.ShowPlayingNextRequested -= OnShowPlayingNextRequested;
+        _playerService.CreditsAutoPlayPreferenceChanged -= OnCreditsAutoPlayPreferenceChanged;
         _playerService.StillWatchingChanged -= OnStillWatchingChanged;
         _playerService.LoadingBackdropChanged -= OnLoadingBackdropChanged;
         _playerService.PositionChanged -= OnPlaybackPositionForPlayingNext;
@@ -628,6 +636,7 @@ public sealed partial class MainWindow : Window
     private bool _playingNextAutoPlay = true;
     private bool _playingNextAutoPlayLoaded;
     private long _playingNextPresentationGeneration;
+    private long _playingNextAutoPlayRevision;
     private const int PlayingNextCountdownSeconds = 10;
     private string? _playingNextTimerContentId;
     private bool _playingNextFinishedCountdown;
@@ -875,13 +884,26 @@ public sealed partial class MainWindow : Window
 
     private async Task RefreshPlayingNextAutoPlayAsync(long presentationGeneration)
     {
+        var revision = _playingNextAutoPlayRevision;
         var autoPlay = await GetPlayingNextAutoPlayAsync();
-        if (presentationGeneration != Volatile.Read(ref _playingNextPresentationGeneration) ||
+        if (revision != _playingNextAutoPlayRevision || presentationGeneration != Volatile.Read(ref _playingNextPresentationGeneration) ||
             PlayingNextOverlay.Visibility != Visibility.Visible)
         {
             return;
         }
 
+        ApplyPlayingNextAutoPlay(autoPlay);
+    }
+
+    private void OnCreditsAutoPlayPreferenceChanged(bool autoPlay)
+    {
+        if (PlayingNextOverlay.Visibility != Visibility.Visible) return;
+        ++_playingNextAutoPlayRevision;
+        ApplyPlayingNextAutoPlay(autoPlay);
+    }
+
+    private void ApplyPlayingNextAutoPlay(bool autoPlay)
+    {
         _playingNextAutoPlay = autoPlay;
         _playingNextAutoPlayLoaded = true;
         // Auto-play governs the next episode only, never the finished screen's own close.
@@ -907,13 +929,17 @@ public sealed partial class MainWindow : Window
 
     private async void PlayingNextAutoplayToggle_Click(object sender, RoutedEventArgs e)
     {
+        ++_playingNextAutoPlayRevision;
         _playingNextAutoPlay = !_playingNextAutoPlay;
         _playingNextAutoPlayLoaded = true;
         UpdatePlayingNextAutoPlayVisuals();
 
         try
         {
-            await _playerService.PlaybackSettingsApi.PutDeviceSettingAsync(AutoPlayNextSettingKey, _playingNextAutoPlay ? "true" : "false");
+            var api = _playerService.PlaybackSettingsApi;
+            var owner = api.CaptureContext();
+            await api.SetContractSettingValueAsync(owner, AutoPlayNextSettingKey, "profile_device", _playingNextAutoPlay);
+            if (api.IsCurrentContext(owner)) api.NotifyLocalizedSettingChanged(AutoPlayNextSettingKey);
         }
         catch (Exception ex)
         {
@@ -1269,16 +1295,22 @@ public sealed partial class MainWindow : Window
 
     private async void NavView_Loaded(object sender, RoutedEventArgs e)
     {
+        var timing = _navigationHostLoaded ? null : StartupTiming.Current;
         _navigationHostLoaded = true;
-        if (TryConsumePendingActivation()) return;
-        if ((IsResetActivationRoute(_pendingActivationArgument) || InviteDeepLink.IsServerLinkRoute(_pendingActivationArgument)) && string.IsNullOrWhiteSpace(_apiClient.BaseUrl))
+        try
         {
-            // An account link cannot choose a server or restore an unrelated saved account.
-            HideMainNavigation();
-            _navigationService.Navigate<ServerSelectPage>();
-            return;
+            if (TryConsumePendingActivation()) return;
+            if ((IsResetActivationRoute(_pendingActivationArgument) || InviteDeepLink.IsServerLinkRoute(_pendingActivationArgument)) && string.IsNullOrWhiteSpace(_apiClient.BaseUrl))
+            {
+                // An account link cannot choose a server or restore an unrelated saved account.
+                HideMainNavigation();
+                _navigationService.Navigate<ServerSelectPage>();
+                return;
+            }
+            timing?.RestoreStarted();
+            await TryAutoLoginAsync();
         }
-        await TryAutoLoginAsync();
+        finally { timing?.RestoreFinished(ContentFrame.Content is HomePage); }
     }
 
     private void SidebarBrandHost_Tapped(object sender, Microsoft.UI.Xaml.Input.TappedRoutedEventArgs e)
@@ -1698,18 +1730,30 @@ public sealed partial class MainWindow : Window
         void Refresh()
         {
             if (!_apiClient.IsCurrentContext(context) || !CanExposeAuthenticatedNavigation) return;
-            RefreshAppLanguageForOwner(catchUp: true);
-            _catalogApi.InvalidateLibraryCache();
-            _catalogApi.InvalidateFilterCache();
-            _catalogApi.InvalidateRatingCapability();
-            App.Services.GetRequiredService<ItemDetailPrefetchCache>().Clear();
-            CancelShellHydration();
-            RetireSidebarNavigation(retireCustomization: false);
-            _pendingAccessRefresh = true;
+            using (UiStallLog.Shared.Measure("access-change", UiStallMonitor.LocationOf(ContentFrame.Content)))
+            {
+                RefreshAppLanguageForOwner(catchUp: true);
+                _catalogApi.InvalidateLibraryCache();
+                _catalogApi.InvalidateFilterCache();
+                _catalogApi.InvalidateRatingCapability();
+                App.Services.GetRequiredService<ItemDetailPrefetchCache>().Clear();
+                CancelShellHydration();
+                RetireSidebarNavigation(retireCustomization: false);
+                _pendingAccessRefresh = true;
+            }
             ApplyPendingAccessRefresh();
         }
         if (DispatcherQueue.HasThreadAccess) Refresh();
         else DispatcherQueue.TryEnqueue(Refresh);
+    }
+
+    private static void NotePointerAction(string kind, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
+    {
+        // Pointer timestamps are in microseconds since boot, before child handlers run.
+        var timestamp = e.GetCurrentPoint(null).Timestamp;
+        long? age = timestamp == 0 ? null : Math.Max(0, UiStallMonitor.BootMilliseconds - (long)(timestamp / 1_000));
+        UiStallLog.PointerPress? press = kind == "click" && timestamp != 0 ? new(e.Pointer.PointerId, timestamp) : null;
+        UiStallLog.Shared.NoteInput(kind, e.OriginalSource?.GetType().Name, age, press);
     }
 
     private void OnReadCatchUpRequested(ApiRequestContext context)
@@ -1719,6 +1763,7 @@ public sealed partial class MainWindow : Window
         DispatcherQueue.TryEnqueue(() =>
         {
             if (_windowClosed || !_apiClient.IsCurrentContext(context) || !CanExposeAuthenticatedNavigation) return;
+            using var stall = UiStallLog.Shared.Measure("catch-up", UiStallMonitor.LocationOf(ContentFrame.Content));
             RefreshAppLanguageForOwner(catchUp: true);
             _catalogApi.InvalidateLibraryCache();
             _catalogApi.InvalidateFilterCache();
@@ -1798,7 +1843,11 @@ public sealed partial class MainWindow : Window
         _pendingHomeCatchUp = null;
         // A pending access change already remounts the route.
         if (_pendingAccessRefresh) return;
-        if (ContentFrame.Content is HomePage home && _apiClient.IsCurrentContext(context)) CatchUpHome(home, context);
+        if (ContentFrame.Content is HomePage home && _apiClient.IsCurrentContext(context))
+        {
+            using var stall = UiStallLog.Shared.Measure("catch-up", new(nameof(HomePage)));
+            CatchUpHome(home, context);
+        }
         // Playback moved off Home, or the context moved on without a newer
         // catch-up: keep the ordinary route refresh.
         else _pendingAccessRefresh = true;
@@ -1839,6 +1888,7 @@ public sealed partial class MainWindow : Window
         ApplyPendingHomeCatchUp();
         if ((!_pendingAccessRefresh && !_pendingDetailCatchUp) || !CanExposeAuthenticatedNavigation || !NavView.IsPaneVisible ||
             _playerService.State is PlayerState.Expanded or PlayerState.Fullscreen) return;
+        using var stall = UiStallLog.Shared.Measure("access-refresh", UiStallMonitor.LocationOf(ContentFrame.Content));
         // Access changes still remount the route. Reconnect alone preserves a
         // healthy detail; a failed initial load needs the normal navigation retry.
         var preserveDetail = !_pendingAccessRefresh && !_pendingDetailCatchUpRequiresRemount
@@ -2083,11 +2133,7 @@ public sealed partial class MainWindow : Window
             NotifyEpisodeSpoilerSettingFromRealtime(channel, eventName, data);
             NotifyInheritedPreferenceFromRealtime(channel, eventName, data);
             NotifyAppLanguageFromRealtime(channel, eventName, data);
-            if (channel == "user_settings" && eventName == "user_settings.changed"
-                && data.ValueKind == System.Text.Json.JsonValueKind.Object
-                && (!data.TryGetProperty("profile_id", out var changedProfile) || changedProfile.ValueKind == System.Text.Json.JsonValueKind.String && changedProfile.GetString() == _authService.SelectedProfileId)
-                && data.TryGetProperty("key", out var subtitleKey) && subtitleKey.ValueKind == System.Text.Json.JsonValueKind.String && subtitleKey.GetString() is "playback.subtitle_appearance" or "player.subtitle_sync_ms" or MarkerDetailsPreferences.ConfidenceKey or MarkerDetailsPreferences.SourceKey)
-                App.Services.GetRequiredService<SettingsApi>().NotifyLocalizedSettingChanged(subtitleKey.GetString()!);
+            _playerService.ReceivePlaybackSettingChange(channel, eventName, data);
         }
         if (_notificationSubscription == null ||
             !string.Equals(channel, "notifications", StringComparison.OrdinalIgnoreCase) ||
@@ -2181,11 +2227,12 @@ public sealed partial class MainWindow : Window
         object sender,
         Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
     {
+        // Observe this routed press once, before it can synchronously commit Back.
+        NotePointerAction("click", e);
+        if (e.Handled) return;
         var point = e.GetCurrentPoint(RootGrid);
-        if (!point.Properties.IsXButton1Pressed)
-            return;
-
-        e.Handled = TryHandleShellBack();
+        if (point.Properties.IsXButton1Pressed)
+            e.Handled = TryHandleShellBack();
     }
 
     private void RootGrid_KeyDown(

@@ -81,6 +81,7 @@ internal static partial class AdminDashboardNativeFixture
     private sealed class Server : HttpMessageHandler
     {
         public int Sessions;
+        public bool RestartRequired;
         public bool IncludeMethodSplit;
         /// <summary>The capability read's <c>streams_by_method</c>; follows <see cref="IncludeMethodSplit"/> unless set, so a case can advertise the split while the points carry none.</summary>
         public bool? AdvertiseMethodSplit;
@@ -100,6 +101,8 @@ internal static partial class AdminDashboardNativeFixture
         /// <summary>A server older than Insights: every Insights read answers 404.</summary>
         public bool InsightsUnsupported;
         public bool LegacyTopActivityAvailable;
+        public string? ReplayMessageDelivery;
+        public readonly List<(string? Id, long Sequence)> MessageAttempts = [];
         public readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> ArtworkReads = new();
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -118,6 +121,16 @@ internal static partial class AdminDashboardNativeFixture
             if (request.Method != HttpMethod.Get)
             {
                 lock (Writes) Writes.Add($"{request.Method} {path} If-Match={string.Join(",", request.Headers.IfMatch)}");
+                if (path.EndsWith("/message", StringComparison.Ordinal) && ReplayMessageDelivery is { } delivery)
+                {
+                    using var command = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
+                    var id = command.RootElement.GetProperty("command_id").GetString();
+                    var sequence = command.RootElement.GetProperty("sequence").GetInt64();
+                    MessageAttempts.Add((id, sequence));
+                    return MessageAttempts.Count == 1
+                        ? Json("""{"title":"Unknown outcome","status":503}""", HttpStatusCode.ServiceUnavailable)
+                        : Json(JsonSerializer.Serialize(new { command_id = id, sequence, outcome = "replayed", delivery }));
+                }
                 if (PersistLayout && path == "/api/v2/admin/dashboard/layout")
                 {
                     if (request.Method == HttpMethod.Delete) StoredLayout = null;
@@ -232,7 +245,7 @@ internal static partial class AdminDashboardNativeFixture
                 "/api/v2/admin/stats/top-activity" => $$"""{"days":{{(query == "?days=7" ? 7 : 30)}},"titles":[{"media_item_id":"m1","title":"Legacy Movie","plays":9,"total_seconds":30000}],"profiles":[{"user_id":"7","username":"viewer","profile_id":"p1","profile_name":"Legacy Profile","plays":6,"total_seconds":12000}]}""",
                 "/api/v2/admin/stats/downloads" => """{"users_with_downloads":2,"active_downloads":5,"total_bytes":8589934592,"downloads_started_24h":3,"downloads_completed_24h":2,"top_users":[{"user_id":"7","username":"viewer","downloads":4,"total_bytes":6442450944}]}""",
                 "/api/v2/admin/stats/api-clients" => """{"hours":24,"total_requests":1200,"clients":[{"session_id":"login-1","user_id":"7","username":"viewer","device_name":"Synthetic TV","user_agent":"SyntheticAgent/1.0","requests":900,"refused":3,"peak_hour_requests":120,"session_active":true},{"session_id":"login-2","user_id":"8","username":"guest","device_name":"","user_agent":"curl/8","requests":300,"refused":0,"peak_hour_requests":40,"session_active":false}]}""",
-                "/api/v2/admin/server/status" => $$$$"""{"started_at":"{{{{Iso(now.AddHours(-76))}}}}","restart_required":false,"restart_requested":false,"restart_mark_count":0,"health":{"postgres":{"configured":true,"ok":true,"latency_ms":0.42},"redis":{"configured":false},"errors_24h":2,"warnings_24h":5}}""",
+                "/api/v2/admin/server/status" => $$$$"""{"started_at":"{{{{Iso(now.AddHours(-76))}}}}","restart_required":{{{{(RestartRequired ? "true" : "false")}}}},"restart_requested":false,"restart_mark_count":{{{{(RestartRequired ? 1 : 0)}}}},"health":{"postgres":{"configured":true,"ok":true,"latency_ms":0.42},"redis":{"configured":false},"errors_24h":2,"warnings_24h":5}}""",
                 "/api/v2/admin/system/build" => """{"display":"v1.2.3","revision":"abc","dirty":false,"build_number":4321,"available":true}""",
                 "/api/v2/admin/system/resources/capabilities" => """{"state":"available","allowed":true,"instance_attribution":true,"process_resources":true}""",
                 "/api/v2/admin/system/resources" => $$$$"""{"available":true,"stale":false,"sampled_at":"{{{{Iso(now)}}}}","system":{"cpu_pct":37,"cores":8,"load1":1.25,"mem_used_mb":6144,"mem_total_mb":16384,"disks":[]},"gpu":[{"device":"gpu0","source":"nvml","video_busy_pct":22,"sessions":1}],"attribution":{"instance_id":"0123456789abcdef","sample_interval_seconds":5,"cpu":{"available":true,"scope":"host"},"memory":{"available":true,"scope":"host"},"network":{"available":true},"load":{"available":true},"process":{"resident_bytes":734003200,"heap_live_bytes":104857600}}}""",
@@ -282,15 +295,13 @@ internal static partial class AdminDashboardNativeFixture
         using var store = new ServerActivityStore(api, authority, realtime);
         var cache = new DashboardMemoryLayoutCache();
         var clock = new CaptureClock();
-        IServiceCollection Common() => new ServiceCollection()
+        await using var services = new ServiceCollection()
             .AddSingleton(client).AddSingleton(auth).AddSingleton(authority).AddSingleton(api).AddSingleton(store)
             .AddSingleton(new AdminInsightsApi(client)).AddSingleton(new AdminInsightsRefreshGate(clock))
             .AddSingleton<TimeProvider>(clock).AddSingleton(http)
             .AddSingleton(new ImageService(Path.Combine(Program.ResultDirectory, "dashboard-images")))
-            .AddSingleton(new ToastService()).AddSingleton(new SiloPlayer.Helpers.NavigationService()).AddSingleton(new SettingsService(Program.ResultDirectory)).AddSingleton<IDashboardLayoutCache>(cache);
-        await using var services = Common().BuildServiceProvider();
-        // The same app once an Insights page is registered: the shell can open it, so the cards show their "Insights ›" links.
-        await using var servicesWithInsightsPage = Common().AddSingleton(new AdminPageRegistration(AdminRoute.Insights, typeof(Page))).BuildServiceProvider();
+            .AddSingleton(new ToastService()).AddSingleton(new SiloPlayer.Helpers.NavigationService()).AddSingleton(new SettingsService(Program.ResultDirectory)).AddSingleton<IDashboardLayoutCache>(cache)
+            .BuildServiceProvider();
         var field = typeof(SiloPlayer.App).GetField("_services", BindingFlags.NonPublic | BindingFlags.Static)!;
         var previous = field.GetValue(null);
         field.SetValue(null, services);
@@ -306,11 +317,10 @@ internal static partial class AdminDashboardNativeFixture
                 await ConcurrentCorrectionAsync(window, server, authority);
                 await VerifyRetainedUiAsync(window, server, store, clock);
                 await InsightsAsync(window, server, cache);
-                field.SetValue(null, servicesWithInsightsPage);
                 await InsightsLinksAsync(window, server);
-                field.SetValue(null, services);
                 await InsightsFailureAsync(window, server, auth);
                 await InsightsAddSheetAsync(window, server);
+                await DashboardRestartBannerAsync(window, server);
             }
             if (Environment.GetEnvironmentVariable("SILO_ADMIN_CAPTURE_STATES") == "1")
                 await CaptureQueryStatesAsync(window, server, auth);
@@ -324,6 +334,25 @@ internal static partial class AdminDashboardNativeFixture
             field.SetValue(null, previous);
         }
         if (Failures.Count > 0) throw new InvalidOperationException($"Admin Dashboard fixture failed: {string.Join("; ", Failures)}");
+    }
+
+    private static async Task DashboardRestartBannerAsync(Window window, Server server)
+    {
+        server.RestartRequired = true;
+        try
+        {
+            var (frame, page) = OpenDashboard(window);
+            var content = (StackPanel)typeof(AdminDashboardPage).GetField("_content", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(page)!;
+            var banner = (StackPanel)typeof(AdminShellPage).GetField("_restartBannerHost", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(frame.Content)!;
+            bool BannerShown() => banner.IsLoaded && banner.Visibility == Visibility.Visible
+                && content.Children.Count > 0 && ReferenceEquals(content.Children[0], banner);
+            await Until(BannerShown);
+            Check(BannerShown(), "server restart required shows a banner above the Dashboard header");
+        }
+        finally
+        {
+            server.RestartRequired = false;
+        }
     }
 
     private static async Task DashboardAsync(Window window, Server server, AuthService auth, Realtime realtime)
@@ -625,6 +654,11 @@ internal static partial class AdminDashboardNativeFixture
         var pausedPoster = Poster(cards[1]);
         var beforeTick = page.WidgetRenderCount(DashboardRegistry.NowPlaying);
         void TickClock() => typeof(AdminDashboardPage).GetMethod("RefreshClockLabels", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(page, null);
+        // The 30s tick must leave the card in place: a rebuilt card drops keyboard focus from its header link.
+        var errorsView = Descendants(errors).FirstOrDefault(element => element.GetType().Name == "RecentErrorsWidget");
+        var errorsScroll = Descendants(errors).OfType<ScrollViewer>().FirstOrDefault();
+        var errorsLink = errorsView == null ? null : Descendants(errorsView).OfType<Button>().FirstOrDefault();
+        var errorsRenders = page.WidgetRenderCount(DashboardRegistry.RecentErrors);
         try
         {
             clock.Now += TimeSpan.FromMinutes(12);
@@ -642,6 +676,10 @@ internal static partial class AdminDashboardNativeFixture
             Check(cachedErrors != null && ReferenceEquals(cachedErrors, store.Get(DashboardDataStore.RecentErrors).Data) &&
                 Descendants(errors).OfType<TextBlock>().Any(text => text.Text == "scan · " + errorAge),
                 "Recent Errors age advances without replacing the cached query data");
+            Check(errorsScroll != null && ReferenceEquals(errorsScroll, Descendants(errors).OfType<ScrollViewer>().FirstOrDefault()) &&
+                (errorsLink == null || Descendants(errors).Contains(errorsLink)) &&
+                page.WidgetRenderCount(DashboardRegistry.RecentErrors) == errorsRenders,
+                "Recent Errors age advances without rebuilding the card, its scroller or its header link");
         }
         finally
         {

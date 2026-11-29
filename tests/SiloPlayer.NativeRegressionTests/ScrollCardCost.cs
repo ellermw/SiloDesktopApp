@@ -92,7 +92,7 @@ internal static class ScrollCardHandles
         var afterAgain = await ScrollSmoothnessNativeFixture.HandlesAfterFullGcAsync("one more full collection later");
         return $"{(landscape ? "landscape" : "poster")} card: {(live - before) / (double)Count:0} GC handles per live card; {after - before} handles left after the cards were removed, {afterAgain - before} after one more collection; first card collected={!probe.IsAlive}";
     }
-    /// <summary>
+
     /// <summary>
     /// The full-collection cost of live cards, measured in a clean process (Home's data loaded, Home not opened):
     /// a forced collection's reference-tracker walk and GC work with 150 cards of a kind in the window, and with
@@ -278,7 +278,7 @@ internal static class ScrollCardHandles
             var elements = CountDescendants(host);
             await Task.Delay(500);
             await ScrollSmoothnessNativeFixture.HandlesAfterFullGcAsync($"traversal round {round}: after walking {elements} elements");
-            await ScrollSmoothnessNativeFixture.HandlesAfterFullGcAsync($"traversal round {round}: after walking, again");
+            await ScrollSmoothnessNativeFixture.HandlesAfterFullGcAsync($"traversal round {round}: after walking {elements} elements, again");
             var after = LastCost();
             Program.Log($"INFO: scroll traversal round {round}: walking {elements} elements from managed code changed the collection's walk {before.Walk:0.0} -> {after.Walk:0.0} ms, GC work {before.Work:0.0} -> {after.Work:0.0} ms");
         }

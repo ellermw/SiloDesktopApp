@@ -59,6 +59,10 @@ internal abstract class DashboardWidgetView : Grid
     private HashSet<string> _keys = new(StringComparer.Ordinal);
     private bool _attached;
     private bool _renderQueued;
+    // Whether every change since the last queued render came from a render trigger (for example scan
+    // progress) rather than one of the widget's own queries.
+    private bool _onlyTriggerChanges = true;
+    private readonly List<(TextBlock Label, Func<DateTimeOffset, string> Format)> _clockLabels = [];
 
     protected DashboardWidgetView(DashboardWidgetContext context)
     {
@@ -81,6 +85,13 @@ internal abstract class DashboardWidgetView : Grid
     protected abstract IEnumerable<string> Keys { get; }
     protected virtual IEnumerable<string> RenderTriggers => [];
     protected abstract FrameworkElement Render();
+
+    /// <summary>
+    /// A change only a render trigger reported (scan progress arrives several times a second while a
+    /// library scans) may update the drawn content in place when nothing else in the widget changed:
+    /// return true after doing so. Otherwise, and by default, the widget is drawn again.
+    /// </summary>
+    protected virtual bool TryUpdateInPlace() => false;
 
     public void Attach()
     {
@@ -143,6 +154,32 @@ internal abstract class DashboardWidgetView : Grid
 
     protected virtual void UpdateClock() { }
 
+    /// <summary>
+    /// A label of the current render whose text follows the clock. <see cref="UpdateClockLabels"/> rewrites it in place, so a
+    /// clock tick never replaces the card and cannot take keyboard focus or the scroll position from it.
+    /// </summary>
+    protected TextBlock Clocked(TextBlock label, Func<DateTimeOffset, string> format)
+    {
+        label.Text = format(Now);
+        _clockLabels.Add((label, format));
+        return label;
+    }
+
+    /// <summary>Rewrites the last render's clock labels in place; true when a text changed.</summary>
+    protected bool UpdateClockLabels()
+    {
+        var now = Now;
+        var changed = false;
+        foreach (var (label, format) in _clockLabels)
+        {
+            var text = format(now);
+            if (label.Text == text) continue;
+            label.Text = text;
+            changed = true;
+        }
+        return changed;
+    }
+
     protected void Remount()
     {
         foreach (var mount in _mounts) mount.Dispose();
@@ -154,17 +191,22 @@ internal abstract class DashboardWidgetView : Grid
     private void OnStoreChanged(string key)
     {
         if (!_attached || (!_keys.Contains(key) && !RenderTriggers.Contains(key))) return;
+        if (_keys.Contains(key)) _onlyTriggerChanges = false;
         if (_renderQueued) return;
         _renderQueued = true;
         DispatcherQueue.TryEnqueue(() =>
         {
             _renderQueued = false;
-            if (_attached && Store.IsCurrent) RenderNow();
+            var onlyTriggers = _onlyTriggerChanges;
+            _onlyTriggerChanges = true;
+            if (_attached && Store.IsCurrent && !(onlyTriggers && TryUpdateInPlace())) RenderNow();
         });
     }
 
     protected void RenderNow()
     {
+        // The labels belong to the content this render replaces.
+        _clockLabels.Clear();
         if (!Store.IsCurrent) { Children.Clear(); return; }
         var content = Render();
         if (Children.Count == 0 || !ReferenceEquals(Children[0], content))

@@ -41,7 +41,7 @@ public sealed partial class AdminUsersPage
             if (PasswordManage) passwordActions.Children.Add(Wire(ActionButton(user.Text("id") == _review.Viewer.Text("id") ? T("admin.native.users.signin.setMyPassword") : T("admin.native.users.signin.setPassword")), SetPasswordAsync));
             else password.Add(Text(T("admin.native.users.signin.ownerOnly"), 12, true));
             if (_review.Viewer.Flag("is_owner") && user.Text("role") == "admin" && AdminUsersRules.Feature(Document("external-capabilities"), "break_glass"))
-                passwordActions.Children.Add(Wire(ActionButton(T("admin.native.users.signin.breakGlass")), () => EditAsync("Break-glass password access", "AdminAccountUpdateBody", user, AdminUsersOperation.UpdateAccount, fields: ["break_glass"])));
+                passwordActions.Children.Add(Wire(ActionButton(T("admin.native.users.signin.breakGlass")), EditBreakGlassAsync));
         }
         if (passwordActions.Children.Count > 0) password.Add(passwordActions);
         password.Add(Text(T("admin.native.users.signin.passwordNote"), 12, true));
@@ -64,7 +64,7 @@ public sealed partial class AdminUsersPage
         {
             var identities = Rows("identities");
             UIElement list;
-            if (!_rows.ContainsKey("identities")) list = Failure(T("web.admin.common.adminUserSignIn.identities.loadFailed"), Wire(ActionButton(T("common.retry")), () => LoadAsync(_location)));
+            if (!_rows.ContainsKey("identities")) list = Failure("identities", T("web.admin.common.adminUserSignIn.identities.loadFailed"), Wire(ActionButton(T("common.retry")), () => LoadAsync(_location)));
             else if (identities.Count == 0) list = Empty(T("web.admin.common.adminUserSignIn.identities.empty"));
             else list = RowStack(identities.Select(identity =>
             {
@@ -98,7 +98,9 @@ public sealed partial class AdminUsersPage
                 Manage ? Wire(ActionButton(T("web.admin.common.adminUserSignIn.identities.connect"), "plus", "OutlineButtonStyle", 28, T("admin.native.users.signin.linkIdentity")), LinkIdentityAsync) : null,
                 list, footer.Children.Count > 0 ? footer : null, "UsersSignInIdentities");
         }
-        else identitiesCard = DetailCard(T("web.admin.common.adminUserSignIn.identities.title"), null, null, Body(Text(T("admin.native.users.signin.identitiesUnsupported"), 14, true)), null, "UsersSignInIdentities");
+        else identitiesCard = DetailCard(T("web.admin.common.adminUserSignIn.identities.title"), null, null,
+            Document("external-capabilities") == null ? Failure("external-capabilities", T("web.admin.common.adminUserSignIn.identities.loadFailed"), Action(T("common.retry"), () => LoadAsync(_location)))
+                : Body(Text(T("admin.native.users.signin.identitiesUnsupported"), 14, true)), null, "UsersSignInIdentities");
 
         var top = new Grid { ColumnSpacing = 24, RowSpacing = 24 };
         if (_wide)
@@ -118,7 +120,7 @@ public sealed partial class AdminUsersPage
         {
             var sessions = Rows("login-sessions");
             UIElement list;
-            if (!_rows.ContainsKey("login-sessions")) list = Failure(T("web.settings.sessions.loadFailed"), Wire(ActionButton(T("common.retry")), () => LoadAsync(_location)));
+            if (!_rows.ContainsKey("login-sessions")) list = Failure("login-sessions", T("web.settings.sessions.loadFailed"), Wire(ActionButton(T("common.retry")), () => LoadAsync(_location)));
             else if (sessions.Count == 0) list = Empty(T("web.settings.sessions.admin.empty"));
             else list = RowStack(sessions.Select(session =>
             {
@@ -174,6 +176,8 @@ public sealed partial class AdminUsersPage
             panel.Children.Add(DetailCard(T("web.settings.sessions.title"), T("web.settings.sessions.adminDescription", ("username", username)), signOutAll, list,
                 more, "UsersSignInSessions"));
         }
+        else if (Feature("login_sessions") && Document("sessions-capabilities") == null)
+            panel.Children.Add(Failure("sessions-capabilities", T("web.settings.sessions.loadFailed"), Action(T("common.retry"), () => LoadAsync(_location))));
         else panel.Children.Add(Text(T("admin.native.users.signin.sessionsUnsupported"), 14, true));
         return panel;
     }
@@ -191,16 +195,4 @@ public sealed partial class AdminUsersPage
         return T("web.settings.sessions.lastSeen.days", ("count", days), ("count_text", days));
     }
 
-    private Task LinkIdentityAsync()
-    {
-        var candidates = Rows("providers").Where(installation =>
-        {
-            var capability = (installation["capabilities"] as JsonArray)?.OfType<JsonObject>().FirstOrDefault(item => item.Text("type") == "auth_provider.v1");
-            return capability != null && (installation["auth_bindings"] as JsonArray)?.OfType<JsonObject>().Any(binding => binding.Text("capability_id") == capability.Text("id")) == true;
-        }).Select(installation => (installation.Text("id"), installation["metadata"].Text("name", installation.Text("plugin_id")))).ToArray();
-        if (candidates.Length == 0) { _notice.Text = "No loaded auth-provider installation has a sign-in binding. Load the next bounded provider page if available."; return Task.CompletedTask; }
-        IReadOnlyDictionary<string, IReadOnlyList<(string Id, string Name)>> choices = new Dictionary<string, IReadOnlyList<(string Id, string Name)>> { ["installation_id"] = candidates };
-        return EditAsync("Link an exact external identity", "AdminUserIdentityCreateInputBody", new JsonObject { ["installation_id"] = candidates[0].Item1, ["external_subject"] = "" },
-            AdminUsersOperation.LinkIdentity, create: true, choices: choices, readbacks: Baselines("providers"));
-    }
 }

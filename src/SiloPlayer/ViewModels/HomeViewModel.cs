@@ -21,6 +21,7 @@ public partial class HomeViewModel : ObservableObject,
     private readonly HomeApi _homeApi;
     private readonly AuthService _authService;
     private readonly SettingsApi? _settingsApi;
+    private readonly ImageService? _images;
     private readonly Microsoft.UI.Dispatching.DispatcherQueue? _dispatcher = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
     private IReadOnlyList<HomeSection> _layoutOrder = [];
     private readonly Dictionary<string, HomeSectionWithItems> _rawSections = new(StringComparer.Ordinal);
@@ -32,11 +33,12 @@ public partial class HomeViewModel : ObservableObject,
     private readonly Dictionary<string, (long Revision, string? SeriesId)> _progressRemovals = new(StringComparer.Ordinal);
     private HashSet<string> _avoidDuplicateTypes = new(StringComparer.Ordinal);
 
-    public HomeViewModel(HomeApi homeApi, AuthService authService, SettingsApi? settingsApi = null)
+    public HomeViewModel(HomeApi homeApi, AuthService authService, SettingsApi? settingsApi = null, ImageService? images = null)
     {
         _homeApi = homeApi;
         _authService = authService;
         _settingsApi = settingsApi;
+        _images = images;
         // F4: subscribe to media state changes + playback progress so the
         // home screen's Continue Watching / Next Up rows reflect activity
         // from anywhere in the app without a full reload.
@@ -133,7 +135,7 @@ public partial class HomeViewModel : ObservableObject,
                 && _dismissContext == message.Context)
             {
                 // This surface still offers the same Undo: finish it as its own Undo does.
-                RestoreDismissedItem();
+                RestoreSuccessfulUndo();
                 ShowUndoBanner = false;
                 ClearDismissState();
             }
@@ -220,6 +222,10 @@ public partial class HomeViewModel : ObservableObject,
     [ObservableProperty]
     private string? _errorMessage;
 
+    // Scoped to the synchronous restore so row listeners can capture its attribution.
+    [field: ThreadStatic]
+    internal static string? CurrentUndoRestoreOperation { get; private set; }
+
     // Dismissal undo state
     [ObservableProperty]
     private bool _showUndoBanner;
@@ -250,7 +256,8 @@ public partial class HomeViewModel : ObservableObject,
     private ApiIdentityContext? _loadedIdentityContext;
     private readonly object _realtimeRefreshSync = new();
     private CancellationTokenSource? _realtimeRefreshCts;
-    private DateTimeOffset _realtimeRefreshDeadline;
+    private DateTimeOffset _realtimeRefreshDue;
+    private ApiRequestContext? _realtimeRefreshContext;
     private bool _realtimeRefreshInProgress;
     private bool _realtimeRefreshRequested;
     private bool _isActive;
@@ -289,7 +296,11 @@ public partial class HomeViewModel : ObservableObject,
         lock (_realtimeRefreshSync)
         {
             _isActive = active;
-            if (!active) pending = Interlocked.Exchange(ref _realtimeRefreshCts, null);
+            if (!active)
+            {
+                pending = _realtimeRefreshCts;
+                _realtimeRefreshCts = null;
+            }
         }
         pending?.Cancel();
         pending?.Dispose();
@@ -303,29 +314,32 @@ public partial class HomeViewModel : ObservableObject,
     public void QueueRealtimeRefresh(string reason, ApiRequestContext? context = null)
     {
         InvalidateCache();
+        CancellationTokenSource? previous;
         lock (_realtimeRefreshSync)
         {
             if (!_isActive) return;
 
             var now = DateTimeOffset.UtcNow;
             var delay = _realtimeRefreshGate.GetDelay(reason, now);
-            var deadline = now + delay;
-            var existing = Volatile.Read(ref _realtimeRefreshCts);
-            // Coalesce deferred catalog requests only if the pending refresh
-            // is due no later. A scan cooldown must not hold up an item change.
+            var due = now + delay;
+            previous = _realtimeRefreshCts;
             if ((HomeRealtimeRefreshGate.IsCatalogBurst(reason) || HomeRealtimeRefreshGate.IsCatalogItemChange(reason))
-                && delay > RealtimeRefreshDebounce
-                && existing is { IsCancellationRequested: false }
-                && _realtimeRefreshDeadline <= deadline)
+                && previous != null && _realtimeRefreshDue <= due
+                && (!_realtimeRefreshContext.HasValue || _realtimeRefreshContext == context))
+            {
+                // Catalog events can pull a refresh forward, but never push it back, even
+                // during the initial debounce. A refresh for another context cannot cover this event.
                 return;
+            }
 
             var cts = new CancellationTokenSource();
-            _realtimeRefreshDeadline = deadline;
-            var previous = Interlocked.Exchange(ref _realtimeRefreshCts, cts);
-            previous?.Cancel();
-            previous?.Dispose();
+            _realtimeRefreshCts = cts;
+            _realtimeRefreshDue = due;
+            _realtimeRefreshContext = context;
             _ = QueueRealtimeRefreshAsync(reason, delay, cts, context);
         }
+        previous?.Cancel();
+        previous?.Dispose();
     }
 
     private async Task QueueRealtimeRefreshAsync(
@@ -339,11 +353,14 @@ public partial class HomeViewModel : ObservableObject,
             await Task.Delay(delay, owner.Token).ConfigureAwait(false);
             await RunOnUiThreadAsync(() =>
             {
-                if (!ReferenceEquals(_realtimeRefreshCts, owner) || owner.IsCancellationRequested || !_isActive)
-                    return;
                 if (context.HasValue && (!_homeApi.IsCurrentContext(context.Value) || _loadedContext != context)) return;
-
-                _realtimeRefreshGate.MarkRefreshed(reason, DateTimeOffset.UtcNow);
+                lock (_realtimeRefreshSync)
+                {
+                    if (!ReferenceEquals(_realtimeRefreshCts, owner) || !_isActive) return;
+                    _realtimeRefreshCts = null;
+                    owner.Dispose();
+                    _realtimeRefreshGate.MarkRefreshed(reason, DateTimeOffset.UtcNow);
+                }
                 _ = RefreshMountedSectionsAsync(reason);
             }).ConfigureAwait(false);
         }
@@ -353,8 +370,14 @@ public partial class HomeViewModel : ObservableObject,
         }
         finally
         {
-            if (ReferenceEquals(Interlocked.CompareExchange(ref _realtimeRefreshCts, null, owner), owner))
-                owner.Dispose();
+            lock (_realtimeRefreshSync)
+            {
+                if (ReferenceEquals(_realtimeRefreshCts, owner))
+                {
+                    _realtimeRefreshCts = null;
+                    owner.Dispose();
+                }
+            }
         }
     }
 
@@ -486,6 +509,7 @@ public partial class HomeViewModel : ObservableObject,
             var layout = await _homeApi.GetLayoutAsync();
             if (!_homeApi.IsCurrentContext(context)) return;
 
+            using var stall = MeasureResponseApplication();
             _layoutOrder = layout.Sections;
             var activeIds = layout.Sections.Select(section => section.Id).ToHashSet(StringComparer.Ordinal);
             foreach (var staleId in _rawSections.Keys.Where(id => !activeIds.Contains(id)).ToList())
@@ -600,6 +624,9 @@ public partial class HomeViewModel : ObservableObject,
             await Task.Delay(StillSurfacePoll, ct).ConfigureAwait(false);
     }
 
+    private static UiStallLog.Operation MeasureResponseApplication() =>
+        UiStallLog.Shared.Measure("page-load-apply", new(nameof(Views.HomePage)));
+
     private async Task FetchSectionItemsInBatchesAsync(int generation, CancellationToken ct, bool waitForStillSurface = false)
     {
         _ = LoadRecipeTypesAsync(generation, ct);
@@ -640,6 +667,7 @@ public partial class HomeViewModel : ObservableObject,
                 await RunOnUiThreadAsync(() =>
                 {
                     if (!IsCurrentSectionLoad(generation, ct, sectionId)) return;
+                    using var stall = MeasureResponseApplication();
 
                     // A successful HTTP response can still contain JSON null or a
                     // section without an items array. Keep the mounted Home row
@@ -663,7 +691,10 @@ public partial class HomeViewModel : ObservableObject,
                         if (!IsCurrentSectionLoad(generation, ct, section.Id)) return;
                         var mounted = FindMountedSection(section.Id);
                         if (mounted is not { LoadCompleted: true })
+                        {
+                            using var stall = MeasureResponseApplication();
                             ReplaceInBoundCollection(CloneSection(section, loadFailed: true, loadCompleted: true));
+                        }
                     }).ConfigureAwait(false);
                 }
                 catch (Exception uiEx)
@@ -709,6 +740,7 @@ public partial class HomeViewModel : ObservableObject,
             if (!IsCurrentSectionRetry(retryGeneration, retryToken, retryProfileId, sectionId))
                 return;
 
+            using var stall = MeasureResponseApplication();
             var completed = response?.Section ?? CloneSection(current, loadFailed: false);
             ApplySectionReadResult(completed, shown, whole, removalRevision);
         }
@@ -832,6 +864,7 @@ public partial class HomeViewModel : ObservableObject,
                             || !_homeApi.IsCurrentReadContext(owner, language)
                             || !_rawSections.TryGetValue(sectionId, out var current) || !current.CanComplete
                             || response.Section == null) return;
+                        using var stall = MeasureResponseApplication();
                         response.Section.Items ??= new ObservableCollection<MediaItem>();
                         FilterProgressRemovals(response.Section, removalRevision);
                         var completed = HomeRowWindow.Complete(shown, response.Section, current, ++_rowCompletionOrder);
@@ -1054,6 +1087,15 @@ public partial class HomeViewModel : ObservableObject,
 
     private void ApplyRefreshedSection(HomeSectionWithItems updated, bool whole = false)
     {
+        if (_images != null && updated.SectionType is HomeDismissalPolicy.ContinueWatching or HomeDismissalPolicy.NextUp)
+        {
+            foreach (var item in updated.Items.Take(128))
+            {
+                _images.ProtectProgressArtwork(item.ContentId, "poster", item.PosterUrl);
+                _images.ProtectProgressArtwork(item.ContentId, "backdrop", item.BackdropUrl);
+                _images.ProtectProgressArtwork(item.ContentId, "logo", item.LogoUrl);
+            }
+        }
         _rawSections[updated.Id] = HomeSectionDedupe.Snapshot(updated);
         ApplySectionProjection(whole ? updated.Id : null);
     }
@@ -1094,6 +1136,7 @@ public partial class HomeViewModel : ObservableObject,
             {
                 if (ct.IsCancellationRequested || generation != _sectionLoadGeneration
                     || !_loadedContext.HasValue || !_homeApi.IsCurrentContext(_loadedContext.Value)) return;
+                using var stall = MeasureResponseApplication();
                 _avoidDuplicateTypes = HomeSectionDedupe.AvoidTypes(catalog);
                 ApplySectionProjection();
             }).ConfigureAwait(false);
@@ -1233,7 +1276,7 @@ public partial class HomeViewModel : ObservableObject,
         {
             await _homeApi.UndoDismissalAsync(owner, _lastDismissedSurface, _lastDismissedItemId);
             if (generation != _undoGeneration || (_dismissContext.HasValue && !_homeApi.IsCurrentContext(_dismissContext.Value))) return;
-            RestoreDismissedItem();
+            RestoreSuccessfulUndo();
             QueueRealtimeRefresh("home_dismissal_undo", _loadedContext);
         }
         catch (Exception ex)
@@ -1246,6 +1289,16 @@ public partial class HomeViewModel : ObservableObject,
         }
 
         ClearDismissState();
+    }
+
+    private void RestoreSuccessfulUndo()
+    {
+        const string operation = "home-undo-restore";
+        using var stall = UiStallLog.Shared.Measure(operation, new(nameof(Views.HomePage)));
+        var previous = CurrentUndoRestoreOperation;
+        CurrentUndoRestoreOperation = operation;
+        try { RestoreDismissedItem(); }
+        finally { CurrentUndoRestoreOperation = previous; }
     }
 
     private void RestoreDismissedItem()

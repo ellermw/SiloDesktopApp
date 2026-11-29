@@ -88,6 +88,7 @@ public sealed class SectionRowLayout : VirtualizingLayout
         // The indexes realized by the previous measure (kept, so measuring allocates nothing).
         public readonly HashSet<int> Previous = new();
         public double Pitch;
+        public double MaxHeight;
         public Point LastCenter = new(double.NaN, double.NaN);
         public bool AwaitingLoad;
         // Held weakly: the repeater holds this state.
@@ -131,7 +132,7 @@ public sealed class SectionRowLayout : VirtualizingLayout
 
     protected override void UninitializeForContextCore(VirtualizingLayoutContext context)
     {
-        if (context.LayoutState is Row row) s_waiting.Remove(row);
+        if (context.LayoutState is Row row && s_waiting.Remove(row)) KickNext();
         context.LayoutState = null;
     }
 
@@ -147,7 +148,9 @@ public sealed class SectionRowLayout : VirtualizingLayout
         var count = context.ItemCount;
         if (count == 0)
         {
+            row.MaxHeight = 0;
             row.LastCenter = new(double.NaN, double.NaN);
+            if (s_waiting.Remove(row)) KickNext();
             return new Size(0, 0);
         }
 
@@ -157,8 +160,7 @@ public sealed class SectionRowLayout : VirtualizingLayout
         // The anchor (StackLayout's: the card at the window's start) also gives the row's card width.
         var anchorStart = inView ? window.X : row.VisibleWindow()?.Start ?? 0;
         var anchor = row.Pitch > 0 ? Math.Clamp((int)Math.Floor(anchorStart / row.Pitch), 0, count - 1) : 0;
-        double maxHeight = 0;
-        var anchorElement = Realize(context, row, anchor, availableSize, ref maxHeight);
+        var anchorElement = Realize(context, row, anchor, availableSize);
         row.Attach(anchorElement);
         var spacing = row.Owner is { } repeater ? SpacingOf(repeater) : 0;
         var cardWidth = anchorElement.DesiredSize.Width;
@@ -198,29 +200,34 @@ public sealed class SectionRowLayout : VirtualizingLayout
             (visibleLow, visibleHigh) = (Math.Clamp((int)Math.Floor((visible.Start - cardWidth) / row.Pitch) + 1, 0, count - 1),
                 Math.Clamp((int)Math.Ceiling((visible.Start + visible.Width) / row.Pitch) - 1, 0, count - 1));
         else if (inView) (visibleLow, visibleHigh) = (low, high);
+        bool? canBuildAhead = null;
         var pending = false;
         for (var index = low; index <= high; index++)
         {
             if (index == anchor) continue;
             if (index >= visibleLow && index <= visibleHigh || row.Previous.Contains(index))
             {
-                Realize(context, row, index, availableSize, ref maxHeight);
+                Realize(context, row, index, availableSize);
                 continue;
             }
-            if (!MayBuildAhead(row)) { pending = true; continue; }
+            if (!(canBuildAhead ??= MayBuildAhead(row)) || s_budgetSpentMs >= FrameBudgetMs)
+            {
+                pending = true;
+                continue;
+            }
             var started = Stopwatch.GetTimestamp();
-            Realize(context, row, index, availableSize, ref maxHeight);
+            Realize(context, row, index, availableSize);
             s_budgetSpentMs += Stopwatch.GetElapsedTime(started).TotalMilliseconds;
             BuiltAhead++;
         }
         // Keep a card the repeater was asked to bring into view (focus, BringIntoView).
         var recommended = context.RecommendedAnchorIndex;
         if (recommended >= 0 && recommended < count && (recommended < low || recommended > high) && recommended != anchor)
-            Realize(context, row, recommended, availableSize, ref maxHeight);
+            Realize(context, row, recommended, availableSize);
 
         if (pending) Wait(row);
         else if (s_waiting.Remove(row)) KickNext();
-        return new Size(Math.Max(0, count * row.Pitch - spacing), maxHeight);
+        return new Size(Math.Max(0, count * row.Pitch - spacing), row.MaxHeight);
     }
 
     protected override Size ArrangeOverride(VirtualizingLayoutContext context, Size finalSize)
@@ -241,6 +248,7 @@ public sealed class SectionRowLayout : VirtualizingLayout
         switch (args.Action)
         {
             case NotifyCollectionChangedAction.Reset:
+                row.MaxHeight = 0;
                 Recycle(context, row, _ => true);
                 row.Realized.Clear();
                 break;
@@ -275,17 +283,22 @@ public sealed class SectionRowLayout : VirtualizingLayout
         {
             var element = row.Realized[i].Element;
             var index = row.Owner?.GetElementIndex(element) ?? -1;
-            if (index < 0 || !affected(index)) continue;
+            if (index < 0)
+            {
+                row.Realized.RemoveAt(i);
+                continue;
+            }
+            if (!affected(index)) continue;
             context.RecycleElement(element);
             row.Realized.RemoveAt(i);
         }
     }
 
-    private static UIElement Realize(VirtualizingLayoutContext context, Row row, int index, Size availableSize, ref double maxHeight)
+    private static UIElement Realize(VirtualizingLayoutContext context, Row row, int index, Size availableSize)
     {
         var element = context.GetOrCreateElementAt(index);
         element.Measure(availableSize);
-        maxHeight = Math.Max(maxHeight, element.DesiredSize.Height);
+        row.MaxHeight = Math.Max(row.MaxHeight, element.DesiredSize.Height);
         row.Realized.Add((index, element));
         return element;
     }
@@ -309,7 +322,7 @@ public sealed class SectionRowLayout : VirtualizingLayout
         if (Turn() is { } turn && !ReferenceEquals(turn, row)) return false;
         // The budget belongs to the frame: it is refilled when the next frame starts (OnFrame).
         WatchFrames();
-        return s_budgetSpentMs < FrameBudgetMs;
+        return true;
     }
 
     // Rendering is raised at the start of each frame, before its layout pass. Watched only while rows wait.
@@ -324,7 +337,12 @@ public sealed class SectionRowLayout : VirtualizingLayout
     private static void OnFrame(object? sender, object e)
     {
         s_budgetSpentMs = 0;
-        if (s_waiting.Count > 0) return;
+        if (s_waiting.Count > 0)
+        {
+            // A row can collapse after a kick invalidates it, so it may never measure again.
+            KickNext();
+            return;
+        }
         CompositionTarget.Rendering -= OnFrame;
         s_watchingFrames = false;
     }
@@ -332,6 +350,7 @@ public sealed class SectionRowLayout : VirtualizingLayout
     private static void Wait(Row row)
     {
         if (!s_waiting.Contains(row)) s_waiting.Add(row);
+        WatchFrames();
         KickNext();
     }
 
@@ -339,9 +358,7 @@ public sealed class SectionRowLayout : VirtualizingLayout
     /// ordinary UI work), or once the page has been still long enough.</summary>
     private static void KickNext(double delayMs = 0)
     {
-        if (s_kickQueued) return;
-        Prune();
-        if (s_waiting.Count == 0) return;
+        if (s_kickQueued || s_waiting.Count == 0) return;
         var dispatcher = DispatcherQueue.GetForCurrentThread();
         if (dispatcher == null) return;
         s_kickQueued = true;
@@ -366,23 +383,39 @@ public sealed class SectionRowLayout : VirtualizingLayout
         s_kickQueued = false;
         Kicks++;
         Prune();
-        Turn()?.Remeasure();
+        if (s_waiting.Count > 0) s_waiting[0].Remeasure();
     }
 
-    /// <summary>The waiting row that builds now: the first one whose repeater has loaded.</summary>
-    private static Row? Turn() => s_waiting.FirstOrDefault(row => row.Owner is { IsLoaded: true });
+    /// <summary>The waiting row that builds now: the first one whose repeater can be measured.</summary>
+    private static Row? Turn()
+    {
+        foreach (var row in s_waiting)
+            if (row.Owner is { IsLoaded: true } owner && IsVisibleInTree(owner)) return row;
+        return null;
+    }
 
-    // A row whose repeater is not in the live tree (still entering it, its page cached away by navigation,
-    // or discarded) gives up its place, so nothing waits on it and nothing static keeps it. Its repeater's
-    // Loaded measures it again, and a row with cards still to build then asks again.
+    private static bool IsVisibleInTree(ItemsRepeater owner)
+    {
+        for (DependencyObject? element = owner; element != null; element = VisualTreeHelper.GetParent(element))
+            if (element is UIElement { Visibility: Visibility.Collapsed }) return false;
+        return true;
+    }
+
+    // Collapsed rows give up their turn until shown and measured again. Detached rows also give up
+    // their place; their repeater's Loaded handler makes sure they measure again when reattached.
     private static void Prune()
     {
-        for (var i = s_waiting.Count - 1; i >= 0; i--)
+        while (s_waiting.Count > 0)
         {
-            var row = s_waiting[i];
-            if (row.Owner is { IsLoaded: true }) continue;
-            s_waiting.RemoveAt(i);
-            row.AwaitLoad();
+            var row = s_waiting[0];
+            if (row.Owner is { IsLoaded: true } owner)
+            {
+                if (IsVisibleInTree(owner)) return;
+                // Leave the repeater needing a measure when its ancestor is shown again.
+                owner.InvalidateMeasure();
+            }
+            else row.AwaitLoad();
+            s_waiting.RemoveAt(0);
         }
     }
 }

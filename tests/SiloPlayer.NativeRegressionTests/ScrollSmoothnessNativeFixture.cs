@@ -15,6 +15,7 @@ using SiloPlayer.Helpers;
 using SiloPlayer.Services;
 using SiloPlayer.ViewModels;
 using SiloPlayer.Views;
+using Windows.Foundation;
 using Windows.Graphics.Imaging;
 using Windows.Storage;
 using Windows.Storage.Streams;
@@ -200,6 +201,13 @@ internal static class ScrollSmoothnessNativeFixture
             Check(vm.Sections.Count == HomeWire.RowCount, $"Home mounted {vm.Sections.Count} rows of {HomeWire.RowCount} (+ hero {vm.FeaturedSections.Count})");
             await WaitLoadedAsync(scroller);
             await Task.Delay(1500);
+            var hero = (SiloPlayer.Controls.HeroCarousel)page.FindName("HeroCarouselControl");
+            var sections = (StackPanel)page.FindName("SectionsPanel");
+            var heroBottom = hero.TransformToVisual(scroller).TransformPoint(new Point(0, hero.ActualHeight)).Y;
+            var sectionsTop = sections.TransformToVisual(scroller).TransformPoint(default).Y;
+            Check(hero.ActualHeight > 0 && sectionsTop > heroBottom, "Home has a gap between the hero and the first row");
+            CheckWheelHit(scroller, new Point(scroller.ViewportWidth / 2, 4), "Home top padding");
+            CheckWheelHit(scroller, new Point(scroller.ViewportWidth / 2, (heroBottom + sectionsTop) / 2), "Home row gap");
             Program.Log($"INFO: scroll home artwork census before measuring: {ScrollArtworkCensus.Format(ScrollArtworkCensus.Take(root))}");
             Program.Log($"INFO: scroll home artwork reads before measuring={wire.ArtworkReads} extent={scroller.ExtentHeight:0} viewport={scroller.ViewportHeight:0}");
             LogMemory("before the Home scroll");
@@ -212,10 +220,10 @@ internal static class ScrollSmoothnessNativeFixture
             if (Environment.GetEnvironmentVariable("SILO_SCROLL_VARIANTS") != "0")
             {
                 // Isolation: the hero as it is while the pointer rests on it (rail fill paused, no auto-advance).
-                var hero = (SiloPlayer.Controls.HeroCarousel)page.FindName("HeroCarouselControl");
                 const BindingFlags Private = BindingFlags.NonPublic | BindingFlags.Instance;
                 // Builds before the compositor rail ran it as a Storyboard; later ones pause and restart it.
                 var rail = typeof(SiloPlayer.Controls.HeroCarousel).GetField("_progressStoryboard", Private)?.GetValue(hero) as Microsoft.UI.Xaml.Media.Animation.Storyboard;
+                Program.Log($"INFO: scroll home hero rail storyboard={(rail == null ? "none" : rail.GetCurrentState().ToString())}");
                 typeof(SiloPlayer.Controls.HeroCarousel).GetMethod("StopAutoAdvance", Private)!.Invoke(hero, null);
                 rail?.Pause();
                 typeof(SiloPlayer.Controls.HeroCarousel).GetMethod("PauseProgressRail", Private)?.Invoke(hero, null);
@@ -246,9 +254,9 @@ internal static class ScrollSmoothnessNativeFixture
                 vm.QueueRealtimeRefresh("catalog:library.item_added");
             });
             Program.Log($"INFO: scroll home-live section reads during measurement={wire.SectionReads - readsBefore} generation={wire.Generation}");
-            // One catalog event a second, as a scanning server sends them: Home re-reads its 14 sections at most once per
+            // One catalog event a second, as a scanning server sends them: Home re-reads its sections at most once per
             // 2 s window (WebUI realtimeCatalogInvalidation.ts), not once per event.
-            Check(wire.SectionReads - readsBefore <= (wire.Generation / 2 + 2) * 14,
+            Check(wire.SectionReads - readsBefore <= (wire.Generation / 2 + 2) * (HomeWire.RowCount + 1),
                 $"catalog events refresh Home once per 2 s window ({wire.SectionReads - readsBefore} section reads for {wire.Generation} events)");
             if (Environment.GetEnvironmentVariable("SILO_SCROLL_BADGES") == "1")
             {
@@ -282,6 +290,7 @@ internal static class ScrollSmoothnessNativeFixture
                 await HandlesAfterFullGcAsync("after the live refreshes");
                 await HandlesAfterFullGcAsync("after the live refreshes, again");
             }
+            await CatalogRefreshDeadlinesAsync(vm, wire);
             await AwayWhileBuildingAsync(window, root);
             if (Gc != null)
             {
@@ -290,6 +299,7 @@ internal static class ScrollSmoothnessNativeFixture
                 Program.Log("INFO: scroll gc " + await ScrollCardHandles.MeasureAsync(root, vm.Sections[2].Items, landscape: false));
                 Program.Log("INFO: scroll gc " + await ScrollCardHandles.MeasureAsync(root, vm.Sections[4].Items, landscape: true));
             }
+            await CollapseWhileBuildingAsync(window, root);
         }
         finally
         {
@@ -308,6 +318,35 @@ internal static class ScrollSmoothnessNativeFixture
             vm.SetActive(false); WeakReferenceMessenger.Default.UnregisterAll(vm);
             field.SetValue(null, previous);
         }
+    }
+
+    private static async Task CatalogRefreshDeadlinesAsync(HomeViewModel vm, HomeWire wire)
+    {
+        const string item = "catalog:library.item_added", burst = "catalog:library.changed";
+        // Let any refresh left by the live scrolling measurement finish first.
+        await Task.Delay(HomeRealtimeRefreshGate.DefaultCatalogWindow + TimeSpan.FromMilliseconds(500));
+        var before = wire.FeaturedReads;
+        for (var i = 0; i < 40 && wire.FeaturedReads - before < 2; i++)
+        {
+            vm.QueueRealtimeRefresh(item);
+            await Task.Delay(100);
+        }
+        Check(wire.FeaturedReads - before >= 2, "Home refreshes repeatedly while catalog events arrive faster than the debounce");
+
+        // Prime both cooldowns, then put a deferred scan notification ahead of an item change.
+        before = wire.FeaturedReads;
+        vm.QueueRealtimeRefresh(burst);
+        await Until(() => wire.FeaturedReads > before, 3000);
+        Check(wire.FeaturedReads > before, "Home refreshes for the first scan notification");
+        before = wire.FeaturedReads;
+        vm.QueueRealtimeRefresh(item);
+        await Until(() => wire.FeaturedReads > before, 4000);
+        Check(wire.FeaturedReads > before, "Home refreshes for the catalog item before testing interleaving");
+        before = wire.FeaturedReads;
+        vm.QueueRealtimeRefresh(burst);
+        vm.QueueRealtimeRefresh(item);
+        await Until(() => wire.FeaturedReads > before, 4000);
+        Check(wire.FeaturedReads > before, "a pending scan cooldown does not hold back a catalog item refresh");
     }
 
     /// <summary>
@@ -341,6 +380,43 @@ internal static class ScrollSmoothnessNativeFixture
         await Task.Delay(200);
     }
 
+    private static async Task CollapseWhileBuildingAsync(Window window, Grid root)
+    {
+        const BindingFlags StaticPrivate = BindingFlags.NonPublic | BindingFlags.Static;
+        var layout = typeof(SiloPlayer.App).Assembly.GetType("SiloPlayer.Controls.SectionRowLayout");
+        if (layout == null) return;
+        var waiting = (System.Collections.IList)layout.GetField("s_waiting", StaticPrivate)!.GetValue(null)!;
+        var host = new Grid { Background = root.Background, Children = { new HomePage() } };
+        window.Content = host;
+        try
+        {
+            List<SiloPlayer.Controls.SectionRow> rows = [];
+            SiloPlayer.Controls.SectionRow? first = null;
+            await Until(() =>
+            {
+                if (waiting.Count < 2 || (rows = ScrollArtworkCensus.Rows(host)).Count != HomeWire.RowCount) return false;
+                var turn = waiting[0]!;
+                var repeater = turn.GetType().GetProperty("Owner")!.GetValue(turn);
+                first = rows.FirstOrDefault(row => ReferenceEquals(row.FindName("CardsRepeater"), repeater));
+                if (first == null) return false;
+                first.Visibility = Visibility.Collapsed;
+                return true;
+            }, 10000, 10);
+            Check(first != null, "collapsed the first waiting Home row while other rows were queued");
+            if (first == null) return;
+
+            bool OtherRowsBuilt() => ScrollArtworkCensus.RealizedCards(rows.Where(row => row != first)).All(cards => cards >= 16);
+            await Until(() => waiting.Count == 0 && OtherRowsBuilt(), 15000, 50);
+            Check(first.Visibility == Visibility.Collapsed && waiting.Count == 0 && OtherRowsBuilt(),
+                "a collapsed waiting row leaves the queue and other rows finish building");
+        }
+        finally
+        {
+            window.Content = root;
+            await Task.Delay(200);
+        }
+    }
+
     private sealed class Services(IServiceProvider fallback, Dictionary<Type, object> overrides) : IServiceProvider
     { public object? GetService(Type type) => overrides.TryGetValue(type, out var value) ? value : fallback.GetService(type); }
 
@@ -352,11 +428,12 @@ internal static class ScrollSmoothnessNativeFixture
         internal const int CardsPerRow = 24;
         private static readonly string[] RowTypes = ["continue_watching", "recently_added", "trending_on_server", "recommended_for_you"];
         private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Task<byte[]>> _art = new();
-        private int _artworkReads, _sectionReads;
+        private int _artworkReads, _sectionReads, _featuredReads;
         private long _artworkBytes;
         public int Generation;
         public int ArtworkReads => Volatile.Read(ref _artworkReads);
         public int SectionReads => Volatile.Read(ref _sectionReads);
+        public int FeaturedReads => Volatile.Read(ref _featuredReads);
 
         public long ArtworkBytesServed => Interlocked.Read(ref _artworkBytes);
 
@@ -406,6 +483,7 @@ internal static class ScrollSmoothnessNativeFixture
                 var type = hero ? "recently_added" : RowTypes[row % RowTypes.Length];
                 var count = hero ? 8 : CardsPerRow;
                 Interlocked.Increment(ref _sectionReads);
+                if (hero) Interlocked.Increment(ref _featuredReads);
                 // Live churn as a scanning server produces it: Recently Added rows gain a title at the
                 // front (the oldest leaves), Trending rows see one title's metadata change.
                 var generation = Volatile.Read(ref Generation);
@@ -712,6 +790,26 @@ internal static class ScrollSmoothnessNativeFixture
     }
 
     // ---------------------------------------------------------------- helpers
+
+    internal static void CheckWheelHit(ScrollViewer scroller, Point point, string area)
+    {
+        // Use the topmost XAML hit and its bubble path. The off-screen fixture cannot inject
+        // a real mouse wheel event without sending input to the user's desktop.
+        var reachesContent = false;
+        if (scroller.XamlRoot?.Content is { } root && scroller.Content is UIElement content
+            && point.X > 0 && point.X < scroller.ViewportWidth && point.Y > 0 && point.Y < scroller.ViewportHeight)
+        {
+            var hostPoint = scroller.TransformToVisual(null).TransformPoint(point);
+            var hit = VisualTreeHelper.FindElementsInHostCoordinates(hostPoint, root, false).FirstOrDefault();
+            for (DependencyObject? element = hit; element != null && element is not ScrollViewer; element = VisualTreeHelper.GetParent(element))
+            {
+                if (!ReferenceEquals(element, content)) continue;
+                reachesContent = true;
+                break;
+            }
+        }
+        Check(reachesContent, $"{area} hit-tests on the wheel handler's route before any ScrollViewer");
+    }
 
     internal static async Task WaitLoadedAsync(FrameworkElement element)
     {

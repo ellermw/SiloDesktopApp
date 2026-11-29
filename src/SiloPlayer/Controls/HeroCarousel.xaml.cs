@@ -155,7 +155,8 @@ public sealed partial class HeroCarousel : UserControl
         SubscribePlayer();
         RefreshPrimaryAction();
         _ = ConfigureHeroTranslationAsync();
-        StartAutoAdvance();
+        // Returning to a cached hero starts a fresh 8 s cycle, with the rail restarting empty alongside the timer (official #5121).
+        ResumeCarouselCycleIfAllowed();
         UpdateThemeGradientColors();
         UpdateHeightFromWindow();
 
@@ -284,6 +285,10 @@ public sealed partial class HeroCarousel : UserControl
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
         StopAutoAdvance();
+        PauseProgressRail();
+        // Detaching the hero can leave hover or focus holds set without a matching exit event.
+        _isPointerOver = false;
+        _isKeyboardFocusWithin = false;
         if (_spoilerPreferences != null) _spoilerPreferences.Changed -= HeroSpoilersChanged;
         CancelHeroTranslation();
         UnsubscribePlayer();
@@ -827,18 +832,24 @@ public sealed partial class HeroCarousel : UserControl
                 bytes = await ArtworkEffects.BlurEpisodeStillAsync(bytes, ct);
             if (!IsCurrentBackdropLoad(version, ct)) return;
 
-            App.SetPerfBreadcrumb($"Hero backdrop decode start item={item.ContentId}");
+            // Breadcrumbs reach ui_lag.txt and crash reports: operation names only, never an item id.
+            App.SetPerfBreadcrumb("Hero backdrop decode start");
             var bitmapImage = new BitmapImage();
             using var stream = new MemoryStream(bytes);
             await bitmapImage.SetSourceAsync(stream.AsRandomAccessStream());
 
             if (!IsCurrentBackdropLoad(version, ct)) return;
 
-            App.SetPerfBreadcrumb($"Hero backdrop source assign item={item.ContentId}");
-            incoming.Source = bitmapImage;
-            Crossfade();
-            MarkBackdropDisplayed(item);
-            App.SetPerfBreadcrumb($"Hero backdrop source end item={item.ContentId}");
+            // Home and Library recommendations both host this carousel.
+            DependencyObject? owner = this;
+            while (owner is not null and not Page) owner = VisualTreeHelper.GetParent(owner);
+            using (UiStallLog.Shared.Measure("hero-backdrop", UiStallMonitor.LocationOf(owner)))
+            {
+                incoming.Source = bitmapImage;
+                Crossfade();
+                MarkBackdropDisplayed(item);
+            }
+            App.SetPerfBreadcrumb("Hero backdrop source end");
         }
         catch (OperationCanceledException)
         {
@@ -1050,7 +1061,7 @@ public sealed partial class HeroCarousel : UserControl
         SetProgressRail(0);
         if (_progressRail is not { } rail) return;
 
-        if (!_animationsEnabled || _items == null || _items.Count <= 1 || IsAutoAdvancePaused)
+        if (!IsLoaded || !_animationsEnabled || _items == null || _items.Count <= 1 || IsAutoAdvancePaused)
             return;
 
         var compositor = rail.Compositor;
@@ -1185,7 +1196,7 @@ public sealed partial class HeroCarousel : UserControl
 
     private void ResumeCarouselCycleIfAllowed()
     {
-        if (IsAutoAdvancePaused)
+        if (!IsLoaded || IsAutoAdvancePaused)
             return;
 
         StartAutoAdvance();
