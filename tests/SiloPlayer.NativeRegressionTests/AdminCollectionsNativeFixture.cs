@@ -380,8 +380,17 @@ internal static class AdminCollectionsNativeFixture
                 Check(Find<Button>(picker, "CollectionsNew_manual") != null && Find<Button>(picker, "CollectionsNew_smart") != null && Find<Button>(picker, "CollectionsNew_synced") != null, "picker offers Manual, Smart and Synced list");
                 await Click(Find<Button>(picker, "CollectionsTemplates"));
                 await Until(() => Dialog(page) != null && Find<Button>(Dialog(page)!, "CollectionTemplate_t1") != null, "template catalog dialog", 12000);
-                await CaptureAsync(Dialog(page)!, "admin-collections-templates-dialog.png");
-                await Click(Find<Button>(Dialog(page)!, "CollectionTemplate_t1"));
+                var templates = Dialog(page)!;
+                await CaptureAsync(templates, "admin-collections-templates-dialog.png");
+                var templateSearch = Tree(templates).OfType<TextBox>().Single(box => box.PlaceholderText == "Search templates");
+                var original = Find<Button>(templates, "CollectionTemplate_t1");
+                templateSearch.Text = "missing";
+                templateSearch.Text = "still missing";
+                Check(ReferenceEquals(original, Find<Button>(templates, "CollectionTemplate_t1")), "consecutive template keystrokes keep the current visual nodes");
+                await Until(() => Texts(templates).Contains("No templates match."), "debounced template search");
+                templateSearch.Text = "Fixture";
+                await Until(() => Find<Button>(templates, "CollectionTemplate_t1") is { IsLoaded: true }, "filtered template is selectable");
+                await Click(Find<Button>(templates, "CollectionTemplate_t1"));
                 await Until(() => Dialog(page) == null && Find<TextBox>(page, "CollectionName") != null, "template seeds a real editor");
                 Check(Find<TextBox>(page, "CollectionName")!.Text == "Fixture template", "template title seeds the editor draft");
                 Check(shell.CurrentRequest.Segment(0) == "new", "template editor uses the /new route");
@@ -975,7 +984,8 @@ internal static class AdminCollectionsNativeFixture
                 await CaptureAsync(shell, "admin-collections-manual-editor-1440.png");
                 await CaptureWidthsAsync(shell, "admin-collections-manual-editor");
                 // Titles dialog on the created collection.
-                await Click(Find<Button>(page, "CollectionAddTitles")); await Until(() => Dialog(page) != null, "title picker");
+                await Click(Find<Button>(page, "CollectionAddTitles"));
+                await Until(() => Dialog(page) is { } dialog && Find<TextBox>(dialog, "CollectionTitleSearch") is { IsLoaded: true }, "title picker search loaded");
                 var picker = Dialog(page)!; await SetText(Find<TextBox>(picker, "CollectionTitleSearch")!, "Fixture");
                 await Click(Find<Button>(picker, "CollectionTitlesSearchButton")); await Until(() => Find<CheckBox>(picker, "CollectionTitlePick_m1") != null, "title result");
                 Check(server.Requests.Any(r => r.StartsWith("GET /api/v2/catalog?") && r.Contains("limit=30")), "title search is bounded to 30 results");
