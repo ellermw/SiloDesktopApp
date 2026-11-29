@@ -56,6 +56,32 @@ public sealed class AppUpdateTests
     }
 
     [Fact]
+    public async Task LaunchCheckStartsOffTheCallersSynchronizationContext()
+    {
+        using var wire = new ChangingRelease(false);
+        using var http = new HttpClient(wire);
+        var service = new AppUpdateService(http, Path.GetTempPath(), new Version(1, 2, 334));
+        var startedOn = new TaskCompletionSource<SynchronizationContext?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        service.Changed += state =>
+        {
+            if (state.IsChecking) startedOn.TrySetResult(SynchronizationContext.Current);
+        };
+        using var stop = new CancellationTokenSource();
+        var callerContext = new SynchronizationContext();
+        var previousContext = SynchronizationContext.Current;
+        Task loop;
+        try
+        {
+            SynchronizationContext.SetSynchronizationContext(callerContext);
+            loop = service.RunAutomaticChecksAsync(stop.Token);
+        }
+        finally { SynchronizationContext.SetSynchronizationContext(previousContext); }
+
+        try { Assert.NotSame(callerContext, await startedOn.Task.WaitAsync(TimeSpan.FromSeconds(5))); }
+        finally { stop.Cancel(); await loop.WaitAsync(TimeSpan.FromSeconds(5)); }
+    }
+
+    [Fact]
     public async Task RepeatedChecksAreConditionalAndKeepTheReleaseOnNotModified()
     {
         // Conditional requests save metadata bytes; unauthenticated 304s still use quota.

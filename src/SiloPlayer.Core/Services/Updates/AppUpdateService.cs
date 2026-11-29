@@ -38,8 +38,9 @@ public sealed partial class AppUpdateService(HttpClient http, string cacheDirect
         try
         {
             var clock = timeProvider ?? TimeProvider.System;
-            // The first check runs at once: a launch should say whether an update exists
-            // as soon as GitHub answers, not after a fixed wait.
+            // Leave the caller's UI context before cooldown I/O and proxy resolution,
+            // without adding a fixed delay to the first check.
+            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
             while (!ct.IsCancellationRequested)
             {
                 await CheckAsync(ct).ConfigureAwait(false);
