@@ -254,7 +254,10 @@ public partial class HomeViewModel : ObservableObject,
     // _loadedContext with reconnect catch-ups taken out (HomeApi.CaptureContextAndOwner).
     private ApiRequestContext? _loadedOwner;
     private ApiIdentityContext? _loadedIdentityContext;
+    private readonly object _realtimeRefreshSync = new();
     private CancellationTokenSource? _realtimeRefreshCts;
+    private DateTimeOffset _realtimeRefreshDue;
+    private ApiRequestContext? _realtimeRefreshContext;
     private bool _realtimeRefreshInProgress;
     private bool _realtimeRefreshRequested;
     private bool _isActive;
@@ -289,13 +292,18 @@ public partial class HomeViewModel : ObservableObject,
     /// </summary>
     public void SetActive(bool active)
     {
-        _isActive = active;
-        if (!active)
+        CancellationTokenSource? pending = null;
+        lock (_realtimeRefreshSync)
         {
-            var pending = Interlocked.Exchange(ref _realtimeRefreshCts, null);
-            pending?.Cancel();
-            pending?.Dispose();
+            _isActive = active;
+            if (!active)
+            {
+                pending = _realtimeRefreshCts;
+                _realtimeRefreshCts = null;
+            }
         }
+        pending?.Cancel();
+        pending?.Dispose();
     }
 
     /// <summary>
@@ -306,25 +314,32 @@ public partial class HomeViewModel : ObservableObject,
     public void QueueRealtimeRefresh(string reason, ApiRequestContext? context = null)
     {
         InvalidateCache();
-        if (!_isActive) return;
-
-        var delay = _realtimeRefreshGate.GetDelay(reason, DateTimeOffset.UtcNow);
-        var existing = Volatile.Read(ref _realtimeRefreshCts);
-        if (HomeRealtimeRefreshGate.IsCatalogBurst(reason)
-            && delay > RealtimeRefreshDebounce
-            && existing is { IsCancellationRequested: false })
+        CancellationTokenSource? previous;
+        lock (_realtimeRefreshSync)
         {
-            // Keep the already-scheduled refresh. Repeated scan notifications
-            // share one absolute cooldown deadline instead of perpetually
-            // cancelling and pushing that refresh farther into the future.
-            return;
-        }
+            if (!_isActive) return;
 
-        var cts = new CancellationTokenSource();
-        var previous = Interlocked.Exchange(ref _realtimeRefreshCts, cts);
+            var now = DateTimeOffset.UtcNow;
+            var delay = _realtimeRefreshGate.GetDelay(reason, now);
+            var due = now + delay;
+            previous = _realtimeRefreshCts;
+            if ((HomeRealtimeRefreshGate.IsCatalogBurst(reason) || HomeRealtimeRefreshGate.IsCatalogItemChange(reason))
+                && previous != null && _realtimeRefreshDue <= due
+                && (!_realtimeRefreshContext.HasValue || _realtimeRefreshContext == context))
+            {
+                // Catalog events can pull a refresh forward, but never push it back, even
+                // during the initial debounce. A refresh for another context cannot cover this event.
+                return;
+            }
+
+            var cts = new CancellationTokenSource();
+            _realtimeRefreshCts = cts;
+            _realtimeRefreshDue = due;
+            _realtimeRefreshContext = context;
+            _ = QueueRealtimeRefreshAsync(reason, delay, cts, context);
+        }
         previous?.Cancel();
         previous?.Dispose();
-        _ = QueueRealtimeRefreshAsync(reason, delay, cts, context);
     }
 
     private async Task QueueRealtimeRefreshAsync(
@@ -338,11 +353,14 @@ public partial class HomeViewModel : ObservableObject,
             await Task.Delay(delay, owner.Token).ConfigureAwait(false);
             await RunOnUiThreadAsync(() =>
             {
-                if (!ReferenceEquals(_realtimeRefreshCts, owner) || owner.IsCancellationRequested || !_isActive)
-                    return;
                 if (context.HasValue && (!_homeApi.IsCurrentContext(context.Value) || _loadedContext != context)) return;
-
-                _realtimeRefreshGate.MarkRefreshed(reason, DateTimeOffset.UtcNow);
+                lock (_realtimeRefreshSync)
+                {
+                    if (!ReferenceEquals(_realtimeRefreshCts, owner) || !_isActive) return;
+                    _realtimeRefreshCts = null;
+                    owner.Dispose();
+                    _realtimeRefreshGate.MarkRefreshed(reason, DateTimeOffset.UtcNow);
+                }
                 _ = RefreshMountedSectionsAsync(reason);
             }).ConfigureAwait(false);
         }
@@ -352,8 +370,14 @@ public partial class HomeViewModel : ObservableObject,
         }
         finally
         {
-            if (ReferenceEquals(Interlocked.CompareExchange(ref _realtimeRefreshCts, null, owner), owner))
-                owner.Dispose();
+            lock (_realtimeRefreshSync)
+            {
+                if (ReferenceEquals(_realtimeRefreshCts, owner))
+                {
+                    _realtimeRefreshCts = null;
+                    owner.Dispose();
+                }
+            }
         }
     }
 
@@ -384,7 +408,7 @@ public partial class HomeViewModel : ObservableObject,
                 _sectionLoadCts = new CancellationTokenSource();
                 var generation = ++_sectionLoadGeneration;
                 LocalLog.AppendLine("home_refresh.txt", $"realtime | reason={reason} | generation={generation}");
-                await FetchSectionItemsInBatchesAsync(generation, _sectionLoadCts.Token);
+                await FetchSectionItemsInBatchesAsync(generation, _sectionLoadCts.Token, waitForStillSurface: true);
                 _lastLoadedAt = DateTime.UtcNow;
             }
         }
@@ -577,10 +601,33 @@ public partial class HomeViewModel : ObservableObject,
         }
     }
 
+    private long _lastSurfaceMotion;
+
+    /// <summary>
+    /// The page showing Home reports each movement of its scroller. A realtime refresh applies each
+    /// refreshed row once the page has been still briefly, so cards changing under a moving page never
+    /// add work to its frames.
+    /// </summary>
+    public void NoteSurfaceMotion() => Volatile.Write(ref _lastSurfaceMotion, System.Diagnostics.Stopwatch.GetTimestamp());
+
+    private bool IsSurfaceMoving =>
+        Volatile.Read(ref _lastSurfaceMotion) is var at && at != 0
+        && System.Diagnostics.Stopwatch.GetElapsedTime(at).TotalMilliseconds < 150;
+
+    private static readonly TimeSpan StillSurfacePoll = TimeSpan.FromMilliseconds(100);
+    private const int StillSurfaceMaxPolls = 50;
+
+    private async Task WaitForStillSurfaceAsync(CancellationToken ct)
+    {
+        // Never hold refreshed content back for more than a few seconds of continuous scrolling.
+        for (var poll = 0; poll < StillSurfaceMaxPolls && IsSurfaceMoving; poll++)
+            await Task.Delay(StillSurfacePoll, ct).ConfigureAwait(false);
+    }
+
     private static UiStallLog.Operation MeasureResponseApplication() =>
         UiStallLog.Shared.Measure("page-load-apply", new(nameof(Views.HomePage)));
 
-    private async Task FetchSectionItemsInBatchesAsync(int generation, CancellationToken ct)
+    private async Task FetchSectionItemsInBatchesAsync(int generation, CancellationToken ct, bool waitForStillSurface = false)
     {
         _ = LoadRecipeTypesAsync(generation, ct);
         // Gather all placeholder sections in display order (featured first).
@@ -616,6 +663,7 @@ public partial class HomeViewModel : ObservableObject,
                     : read.Whole ? _homeApi.GetSectionItemsAsync(owner, language, sectionId, ct)
                     : _homeApi.GetInitialSectionItemsAsync(owner, language, sectionId, read.ConfiguredLimit, ct)).ConfigureAwait(false);
                 ct.ThrowIfCancellationRequested();
+                if (waitForStillSurface) await WaitForStillSurfaceAsync(ct).ConfigureAwait(false);
                 await RunOnUiThreadAsync(() =>
                 {
                     if (!IsCurrentSectionLoad(generation, ct, sectionId)) return;
