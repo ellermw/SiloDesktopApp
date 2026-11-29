@@ -1253,10 +1253,16 @@ local marker_regions = {
 }
 
 local show_osc -- forward declaration; marker editor can open before input setup
+local function should_tick()
+    return not state.osc_disabled and (not state.idle or state.playback_loading or
+        state.playback_buffering or state.transport_reloading)
+end
+
 local function request_tick()
-    -- The periodic renderer normally paints within 33 ms. Resuming is a
-    -- harmless immediate nudge when a callback fires while the timer is idle.
-    if state.tick_timer then state.tick_timer:resume() end
+    if state.tick_timer and should_tick() and not state.tick_timer:is_enabled() then
+        state.last_fade_time = mp.get_time()
+        state.tick_timer:resume()
+    end
 end
 
 local function each_marker_range(visit)
@@ -3556,12 +3562,12 @@ local render_pause_indicator
 local render_playback_wait
 
 local function tick()
-    if render_buffering_quality then render_buffering_quality() end
-    local now = mp.get_time()
-    if state.osc_disabled then
-        state.last_fade_time = now
+    if not should_tick() then
+        state.tick_timer:stop()
         return
     end
+    if render_buffering_quality then render_buffering_quality() end
+    local now = mp.get_time()
     -- Animate alpha
     local dt = now - state.last_fade_time
     state.last_fade_time = now
@@ -6837,6 +6843,8 @@ local function observe_properties()
         state.pressed_control = nil
         state.osc_disabled = (val == "false")
         if state.osc_disabled then
+            if state.tick_timer then state.tick_timer:stop() end
+            if state.hide_timer then state.hide_timer:kill(); state.hide_timer = nil end
             trickplay.remove()
             trickplay.focus(-1)
             dismiss_transport_menus_for_fade()
@@ -7165,6 +7173,7 @@ local function observe_properties()
         state.playback_spinner_frame = -1
         render_playback_wait()
         render_pause_indicator()
+        request_tick()
     end)
 
     mp.register_script_message("osc-set-transport-reloading", function(value)
@@ -7584,7 +7593,9 @@ local function observe_properties()
     end)
 
     mp.observe_property("idle-active", "bool", function(_, val)
-        state.idle = val or true
+        state.idle = val ~= false
+        if not should_tick() and state.tick_timer then state.tick_timer:stop() end
+        request_tick()
     end)
 
     mp.observe_property("media-title", "string", function(_, val)
@@ -8245,6 +8256,7 @@ local function init()
         render_next_episode_button()
         render_next_episode_countdown()
         show_osc()
+        request_tick()
     end)
 
     -- Clean up all overlays and timers on shutdown

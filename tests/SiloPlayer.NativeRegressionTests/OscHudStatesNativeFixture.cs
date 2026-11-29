@@ -18,6 +18,77 @@ using Windows.Storage;
 
 internal static class OscHudStatesNativeFixture
 {
+    internal static async Task VerifyOscTickLifecycleAsync(Window owner)
+    {
+        using var video = new MpvVideoWindow();
+        using var player = new MpvPlayer();
+        owner.AppWindow.MoveAndResize(new RectInt32(-20000, -20000, 960, 540));
+        video.Create(WinRT.Interop.WindowNative.GetWindowHandle(owner));
+        video.Show();
+        player.InitializeWithWindow(video.Hwnd);
+        video.SetMpv(player);
+        var script = Path.Combine(Program.AppDirectory, "libs", "mpv", "scripts", "silo-osc.lua");
+        var observer = Path.Combine(Program.ResultDirectory, "osc-tick-observer.lua");
+        var reports = new ConcurrentDictionary<string, TaskCompletionSource<string[]>>();
+        player.ScriptMessageReceived += message =>
+        {
+            if (message.Length == 5 && message[0] == "silo-osc-ticks" && reports.TryRemove(message[1], out var report))
+                report.TrySetResult(message);
+        };
+        await File.WriteAllTextAsync(observer, await File.ReadAllTextAsync(script) + """
+
+            local ticks = 0
+            local original = render_osc
+            render_osc = function(...) ticks = ticks + 1; return original(...) end
+            mp.register_script_message('osc-tick-fixture-query', function(request)
+                mp.commandv('script-message', 'silo-osc-ticks', request, tostring(ticks),
+                    tostring(state.tick_timer:is_enabled()), tostring(state.current_alpha))
+            end)
+            """);
+        Command(player, "load-script", observer);
+        async Task<(int Count, bool Enabled, double Alpha)> Read()
+        {
+            var id = Guid.NewGuid().ToString("N");
+            var reply = reports[id] = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            player.SendScriptMessage("osc-tick-fixture-query", id);
+            var message = await reply.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            return (int.Parse(message[2]), bool.Parse(message[3]),
+                double.Parse(message[4], System.Globalization.CultureInfo.InvariantCulture));
+        }
+        async Task<int> CountAsync(bool enabled)
+        {
+            await Task.Delay(150);
+            var start = await Read();
+            await Task.Delay(1000);
+            var end = await Read();
+            Require(end.Enabled == enabled, "Unexpected Lua redraw timer state.");
+            return end.Count - start.Count;
+        }
+        var initial = await CountAsync(false);
+        var clip = Path.Combine(Program.ResultDirectory, "osc-lifecycle.y4m");
+        GenerateClip(clip, 48, 900);
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        player.PlaybackRestarted += () => ready.TrySetResult();
+        player.LoadFile(clip);
+        await ready.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var visible = await CountAsync(true);
+        player.SendScriptMessage("osc-set-visibility", "false");
+        var disabled = await CountAsync(false);
+        player.SendScriptMessage("osc-set-visibility", "true");
+        player.SendScriptMessage("osc-hide");
+        await Task.Delay(450);
+        Require((await Read()).Alpha < .1, "OSC did not fade normally after it resumed.");
+        player.SendScriptMessage("osc-mouse-move", "450", "290", "true");
+        await Task.Delay(450);
+        Require((await Read()).Alpha > .95, "First pointer move did not fade the resumed OSC in.");
+        player.Pause();
+        player.Stop();
+        var idle = await CountAsync(false);
+        Require(initial == 0 && disabled == 0 && idle == 0 && visible >= 20,
+            $"Unexpected redraws per second: prewarm={initial}, visible={visible}, disabled={disabled}, stopped={idle}.");
+        Program.Log($"PASS: OSC redraws/s prewarm={initial}, visible={visible}, disabled={disabled}, stopped={idle}; normal fade and pointer reveal preserved.");
+    }
+
     internal static async Task RunAsync(Window owner, string? reviewCase = null, bool introOnly = false)
     {
         if (reviewCase is not (null or "all" or "fit" or "exit" or "minimize"))

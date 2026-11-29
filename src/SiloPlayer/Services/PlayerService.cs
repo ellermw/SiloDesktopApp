@@ -2454,7 +2454,10 @@ public partial class PlayerService : IDisposable
             _videoWindow?.EnterPictureInPicture();
         }
         else
+        {
+            _mpv?.SendScriptMessage("osc-set-visibility", "false");
             _videoWindow?.Hide();
+        }
 
         PublishNativeMenuScopes();
         InvokeSubscribersSafely(StateChanged, newState, nameof(StateChanged));
