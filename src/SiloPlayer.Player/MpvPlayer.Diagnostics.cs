@@ -10,6 +10,7 @@ public sealed partial class MpvPlayer
     private long _lastEventTick = Stopwatch.GetTimestamp();
     private int _diagnosticLoad;
     private const ulong UdDiagnosticCache = 101, UdDiagnosticSpeed = 102, UdDiagnosticDropped = 103;
+    private const ulong UdDiagnosticIdle = 104;
     internal PlaybackDiagnostics? Diagnostics => _diagnostics;
 
     private void ObserveDiagnostics()
@@ -17,6 +18,7 @@ public sealed partial class MpvPlayer
         mpv_observe_property(_mpvHandle, UdDiagnosticCache, "demuxer-cache-duration", MPV_FORMAT_DOUBLE);
         mpv_observe_property(_mpvHandle, UdDiagnosticSpeed, "cache-speed", MPV_FORMAT_DOUBLE);
         mpv_observe_property(_mpvHandle, UdDiagnosticDropped, "frame-drop-count", MPV_FORMAT_DOUBLE);
+        mpv_observe_property(_mpvHandle, UdDiagnosticIdle, "idle-active", MPV_FORMAT_FLAG);
     }
 
     private void StartDiagnostics(bool direct, double start)
@@ -29,6 +31,7 @@ public sealed partial class MpvPlayer
             reader = Volatile.Read(ref _directRequest)?.Reader?.DiagnosticSnapshot()
         });
         _diagnostics.Record("load", new { load = ++_diagnosticLoad, transport = direct ? "signed_direct" : "native_other", startPosition = start });
+        _diagnostics.SetSampling(true);
     }
 
     private void RecordBuffering(bool buffering)

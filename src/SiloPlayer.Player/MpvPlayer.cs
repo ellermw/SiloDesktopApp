@@ -1074,6 +1074,10 @@ public sealed partial class MpvPlayer : IDisposable
 
         switch (ev.ReplyUserdata)
         {
+            case UdDiagnosticIdle:
+                if (prop.Format == MPV_FORMAT_FLAG && prop.Data != IntPtr.Zero)
+                    _diagnostics?.SetSampling(Marshal.ReadInt32(prop.Data) == 0);
+                break;
             case UdDiagnosticCache:
             case UdDiagnosticSpeed:
             case UdDiagnosticDropped:
