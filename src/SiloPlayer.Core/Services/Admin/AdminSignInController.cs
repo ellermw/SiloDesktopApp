@@ -9,6 +9,12 @@ namespace SiloPlayer.Core.Services.Admin;
 /// <summary>The last provider change that succeeded (turned on or off, or account creation changed), so its provider can say so in its own words.</summary>
 public sealed record AdminSignInChange(string ProviderId, bool Enabled, bool? AutoProvision);
 
+public sealed record AdminPasswordOffContext(string ProviderId, string Provider, bool AutoProvision, bool EmailMatch)
+{
+    internal bool Matches(AdminPasswordOffContext? other) =>
+        other != null && ProviderId == other.ProviderId && AutoProvision == other.AutoProvision && EmailMatch == other.EmailMatch;
+}
+
 public sealed class AdminSignInController(AdminSignInApi api, AdminServerSettingsApi settings, AdminServerSettingsStore store, AdminMonitorAuthority authority) : AdminAccessController(authority)
 {
     public const string Local = "auth.local_password_login", EmailMatch = "auth.email_auto_match", UserKeys = "auth.user_api_keys";
@@ -32,6 +38,7 @@ public sealed class AdminSignInController(AdminSignInApi api, AdminServerSetting
     public bool Loaded { get; private set; }
     public bool ProvidersKnown { get; private set; }
     private bool _accountsRead;
+    private AdminPasswordOffContext? _confirmedPasswordOff;
     // What the current write learned about the page's picture of the server (see RequiresReview). Reset when a write begins; read and written under Gate.
     private bool _applied, _secretErased;
     private string? _why, _note;
@@ -39,6 +46,7 @@ public sealed class AdminSignInController(AdminSignInApi api, AdminServerSetting
     public bool AccountsKnown => _accountsRead && AccountCursor == null;
     public string PublicUrl { get; private set; } = "";
     public string? ProviderError { get; private set; }
+    public string? LocalPasswordError { get; private set; }
     public IReadOnlyDictionary<string, AdminSignInTestResult> TestResults { get; private set; } = new Dictionary<string, AdminSignInTestResult>();
     /// <summary>Why a connection test did not run, per provider (official: the test step's inline error); cleared by the next test or edit.</summary>
     public IReadOnlyDictionary<string, string> TestFailures { get; private set; } = new Dictionary<string, string>();
@@ -64,7 +72,8 @@ public sealed class AdminSignInController(AdminSignInApi api, AdminServerSetting
     {
         foreach (var draft in _drafts.Values) draft.Value.Clear(); _drafts.Clear(); _auto.Clear(); _form?.Discard(); _form = null; SupportedKeys = [];
         Providers = []; Accounts = []; AccountCursor = null; Capabilities = null; Managed = []; EnvManaged = AdminEnvManagedSettings.None; PublicUrl = ""; Loaded = ProvidersKnown = _accountsRead = false;
-        ProviderError = null; TestResults = new Dictionary<string, AdminSignInTestResult>(); TestFailures = new Dictionary<string, string>(); LastChange = null; RestartKeys = new();
+        ProviderError = LocalPasswordError = null; _confirmedPasswordOff = null;
+        TestResults = new Dictionary<string, AdminSignInTestResult>(); TestFailures = new Dictionary<string, string>(); LastChange = null; RestartKeys = new();
         _applied = _secretErased = false; _why = _note = null;
     }
     /// <summary>Records which settings the environment sets: a key it sets loses its draft and is never sent. Called under the controller's publish.</summary>
@@ -87,7 +96,7 @@ public sealed class AdminSignInController(AdminSignInApi api, AdminServerSetting
         catch (OperationCanceledException) when (!owner.IsCurrent) { throw; }
         catch { /* the list the page has stays */ }
     }
-    private void BeginWrite() { lock (Gate) { _applied = _secretErased = false; _why = _note = null; } }
+    private void BeginWrite() { lock (Gate) { _applied = _secretErased = false; _why = _note = LocalPasswordError = null; } }
     /// <summary>The page's own check refused before anything was sent and a fresh read showed that the page's list is out of date: the refusal is definite and the page stays editable, but the message says so.</summary>
     private void Note(string note) { lock (Gate) _note = note; }
     private void Applied() { lock (Gate) _applied = true; }
@@ -111,6 +120,7 @@ public sealed class AdminSignInController(AdminSignInApi api, AdminServerSetting
     {
         lock (Gate)
         {
+            if (error is AdminAccessException { Code: "sign_in_provider_required", Status: 409, Uncertain: false }) return false;
             if (_applied || _why != null) return true;
             return error switch
             {
@@ -187,20 +197,76 @@ public sealed class AdminSignInController(AdminSignInApi api, AdminServerSetting
         Notify();
     }
 
-    public void Set(string key, bool value)
+    public AdminPasswordOffContext? Set(string key, bool value)
+    {
+        AdminPasswordOffContext? confirmation = null;
+        lock (Gate)
+        {
+            if (!Current || Busy || ReviewRequired || !Loaded || Managed.Contains(key) || !SupportedKeys.Contains(key) || key == PasswordMinimum) return null;
+            Message = null;
+            if (key == Local)
+            {
+                _confirmedPasswordOff = null;
+                var provider = ActiveProvider(Providers);
+                LocalPasswordError = value ? null : PasswordOffError(provider);
+                Message = LocalPasswordError;
+                if (LocalPasswordError == null && !value && Capabilities?.LocalPasswordOffAccounts == true)
+                    confirmation = PasswordOffContext(provider!);
+            }
+            if (Message == null && confirmation == null) _form!.Set(key, value ? "true" : "false");
+        }
+        Notify();
+        return confirmation;
+    }
+
+    private static AdminSignInProvider? ActiveProvider(IReadOnlyList<AdminSignInProvider> providers) =>
+        providers.FirstOrDefault(p => !p.Network && p.Enabled && p.Binding?.Enabled == true);
+
+    private string? PasswordOffError(AdminSignInProvider? provider)
+    {
+        if (AccountsKnown && !Accounts.Any(BreakGlass))
+            return AdminText.T("web.admin.settings.signIn.page.noBreakGlassError");
+        if (provider == null || !ProvidersKnown)
+            return ProviderError ?? AdminText.T("web.admin.settings.signIn.page.noProviderError");
+        if (provider.Auth?.SignInMode == "oauth" && string.IsNullOrWhiteSpace(PublicUrl))
+            return AdminText.T("web.admin.settings.signIn.page.noPublicUrlError", new { name = AdminSignInText.Plain(provider.Name, 60) });
+        return null;
+    }
+
+    private AdminPasswordOffContext PasswordOffContext(AdminSignInProvider provider) =>
+        new(provider.Id, AdminSignInText.Plain(provider.Name, 60), AutoProvision(provider), _form!.Get(EmailMatch) == "true");
+
+    public AdminPasswordOffContext? PasswordOffConfirmationForSave()
+    {
+        lock (Gate)
+            return Capabilities?.LocalPasswordOffAccounts == true && _form?.DirtyKeys.Contains(Local) == true &&
+                _form.Get(Local) == "false" && ActiveProvider(Providers) is { } provider &&
+                PasswordOffContext(provider) is { } context && !context.Matches(_confirmedPasswordOff) ? context : null;
+    }
+
+    public bool ConfirmPasswordOff(MonitorAuthorityLease owner, AdminPasswordOffContext context)
     {
         lock (Gate)
         {
-            if (!Current || Busy || ReviewRequired || !Loaded || Managed.Contains(key) || !SupportedKeys.Contains(key) || key == PasswordMinimum) return;
-            // As on the official page, "no break-glass admin" needs the whole account list; when it is not fully known the server decides
-            // (409 break_glass_required on save). A provider list that failed to load still blocks turning passwords off here.
-            var noBreakGlass = AccountsKnown && !Accounts.Any(BreakGlass);
-            var noProvider = !ProvidersKnown || !Providers.Any(p => !p.Network && p.Enabled && p.Binding?.Enabled == true);
-            if (key == Local && !value && (noBreakGlass || noProvider))
-            { Message = noBreakGlass ? AdminText.T("web.admin.settings.signIn.page.noBreakGlassError") : ProvidersKnown ? AdminText.T("web.admin.settings.signIn.page.noProviderError") : ProviderError ?? AdminText.T("web.admin.settings.signIn.page.noProviderError"); }
-            else { _form!.Set(key, value ? "true" : "false"); Message = null; }
+            if (!ReferenceEquals(owner, Owner) || !Current || Busy || WritesBlocked || Managed.Contains(Local) ||
+                Capabilities?.LocalPasswordOffAccounts != true || ActiveProvider(Providers) is not { } provider ||
+                PasswordOffError(provider) != null || !context.Matches(PasswordOffContext(provider))) return false;
+            _confirmedPasswordOff = context;
+            _form!.Set(Local, "false");
+            LocalPasswordError = Message = null;
         }
         Notify();
+        return true;
+    }
+
+    public AdminPasswordOffAccountList CreatePasswordOffAccountList(MonitorAuthorityLease owner, AdminPasswordOffContext context, AdminPasswordOffGroup group)
+    {
+        lock (Gate)
+        {
+            if (!ReferenceEquals(owner, Owner) || !Current || Capabilities?.LocalPasswordOffAccounts != true)
+                throw new OperationCanceledException();
+            return new(group, (cursor, ct) => api.PasswordOffAccountsAsync(owner, group, context.EmailMatch, cursor, ct));
+        }
     }
     /// <summary>How many listed break-glass candidates a save reads again before leaving the decision to the server.</summary>
     private const int BreakGlassChecks = 10;
@@ -251,6 +317,8 @@ public sealed class AdminSignInController(AdminSignInApi api, AdminServerSetting
         lock (Gate)
         {
             if (!Current || Busy) return; _form?.Discard(); foreach (var draft in _drafts.Values) draft.Value.Clear(); _drafts.Clear(); _auto.Clear();
+            _confirmedPasswordOff = null;
+            if (LocalPasswordError != null) LocalPasswordError = Message = null;
             TestResults = new Dictionary<string, AdminSignInTestResult>();
         }
         Notify();
@@ -279,7 +347,7 @@ public sealed class AdminSignInController(AdminSignInApi api, AdminServerSetting
     }
     private async Task SaveCoreAsync(MonitorAuthorityLease owner, bool confirmed)
     {
-        if (!confirmed || _form == null || DirtyCount == 0) return;
+        if (!confirmed || _form == null || DirtyCount == 0 || PasswordOffConfirmationForSave() != null) return;
         BeginWrite();
         // Freeze the full intent before awaiting. Inputs are disabled until completion. An entry the plugin no longer lists has nothing to send (a refresh drops such drafts).
         var frozen = new List<(string Provider, string Schema, AdminSignInConfigWrite Write)>();
@@ -317,7 +385,19 @@ public sealed class AdminSignInController(AdminSignInApi api, AdminServerSetting
                 // Past the bound, the server's own transactional check decides.
                 if (candidates.Length > 0 && stale == candidates.Length) { Note("The account list on this page is out of date: reload the page to see the current one."); throw new AdminAccessException("break_glass_required", 409); }
                 var providers = await ReadAsync(() => api.GetInstallationsAsync(owner)).ConfigureAwait(false);
-                if (!providers.Any(p => !p.Network && p.Enabled && p.Binding?.Enabled == true)) { Note("The provider list on this page is out of date: reload the page to see the current one."); throw new AdminAccessException("provider_required", 409); }
+                var provider = ActiveProvider(providers);
+                if (provider == null) { Note("The provider list on this page is out of date: reload the page to see the current one."); throw new AdminAccessException("provider_required", 409); }
+                if (provider.Auth?.SignInMode == "oauth" && string.IsNullOrWhiteSpace(PublicUrl))
+                {
+                    var error = AdminText.T("web.admin.settings.signIn.page.noPublicUrlError", new { name = AdminSignInText.Plain(provider.Name, 60) });
+                    Publish(owner, () => LocalPasswordError = error);
+                    throw new AdminAccessException("sign_in_provider_required", 409, detail: error);
+                }
+                if (Capabilities?.LocalPasswordOffAccounts == true && !PasswordOffContext(provider).Matches(_confirmedPasswordOff))
+                {
+                    Publish(owner, () => { Providers = providers; PruneManagedDrafts(); });
+                    return;
+                }
             }
             foreach (var item in configs)
             {
@@ -346,8 +426,15 @@ public sealed class AdminSignInController(AdminSignInApi api, AdminServerSetting
                     Publish(owner, () => _form?.Acknowledge(intent, result.Values, result.ETag, result.RestartRequired)); store.Invalidate();
                 }
             }
-            // The server's transactional check is authoritative (409 break_glass_required, the only 409 a settings write documents): say so, as the official page does.
-            catch (ApiException refused) when (refused.StatusCode == 409 && intent.Values.ContainsKey(Local)) { throw new AdminAccessException("break_glass_required", 409); }
+            catch (ApiException refused) when (refused is { StatusCode: 409, ProblemType: "sign_in_provider_required" })
+            {
+                var error = new AdminAccessException("sign_in_provider_required", 409, detail: refused.Message);
+                if (_applied) await RefreshProvidersAsync(owner, error.Message, providersChanged: true).ConfigureAwait(false);
+                Publish(owner, () => LocalPasswordError = error.Message);
+                throw error;
+            }
+            catch (ApiException refused) when (refused is { StatusCode: 409, ProblemType: "break_glass_required" })
+            { throw new AdminAccessException("break_glass_required", 409); }
             // A refusal can mean the environment took a setting over since the page last asked: read the list again, so that draft goes and the rest can save.
             catch (ApiException refused) when (refused.StatusCode == 422) { await RefreshEnvironmentAsync(owner).ConfigureAwait(false); throw; }
             finally { Publish(owner, () => _form?.EndSave(intent)); }
@@ -414,6 +501,9 @@ public sealed class AdminSignInController(AdminSignInApi api, AdminServerSetting
     {
         if (!confirmed || Capabilities is not { Available: true, LiveProviderChanges: true } || !Providers.Contains(captured)) return;
         BeginWrite();
+        if (!captured.Network && !enabled && autoProvision == null && SavedValue(Local) == "false")
+            throw new AdminAccessException("sign_in_provider_required", 409,
+                detail: AdminText.T("web.admin.settings.signIn.provider.binding.turnOffBlocked", new { name = AdminSignInText.Plain(captured.Name, 60) }));
         Publish(owner, () => LastChange = null);
         var providers = await ReadAsync(() => api.GetInstallationsAsync(owner)).ConfigureAwait(false);
         var provider = providers.FirstOrDefault(p => p.Id == captured.Id && p.Auth?.Id == captured.Auth?.Id) ?? throw new AdminAccessException("not_found", 404);

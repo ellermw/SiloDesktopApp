@@ -12,6 +12,12 @@ public enum AdminSignInDirection { None, LeftToRight, RightToLeft, Auto }
 /// </summary>
 public static class AdminSignInText
 {
+    internal static string ProviderRequiredMessage(string? detail)
+    {
+        var text = Plain(LocalLog.RedactDiagnosticText(detail ?? ""), 500);
+        return text.Length > 0 ? text : Localization.AppStrings.Get("error.sign_in_provider_required");
+    }
+
     // Written as numbers so the invisible characters are visible in the source.
     private const char Zwj = (char)0x200D, Zwnj = (char)0x200C, Replacement = (char)0xFFFD;
 
