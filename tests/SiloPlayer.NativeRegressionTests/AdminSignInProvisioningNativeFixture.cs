@@ -604,6 +604,9 @@ internal static class AdminSignInProvisioningNativeFixture
             var cancelBounds = Bounds(cancel);
             var primaryBounds = Bounds(primary);
             Check(cancelBounds.Right <= primaryBounds.Left, $"Cancel precedes the destructive action at {width} ({state}, Cancel ends at {cancelBounds.Right:F1}, confirm starts at {primaryBounds.Left:F1})");
+            var contentViewport = Descendants(surface).OfType<ScrollViewer>().Single(s => s.Name == "ContentScrollViewer");
+            Check(Math.Max(cancelBounds.Bottom, primaryBounds.Bottom) <= Bounds(contentViewport).Bottom - 23,
+                $"both actions stay above the dialog's bottom padding at {width} ({state})");
             foreach (var text in Descendants(surface).OfType<TextBlock>().Where(t => t.IsLoaded && t.Visibility == Visibility.Visible && t.ActualWidth > 0))
             {
                 var bounds = Bounds(text);

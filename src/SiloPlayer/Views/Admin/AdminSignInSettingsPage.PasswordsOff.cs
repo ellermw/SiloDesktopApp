@@ -38,12 +38,14 @@ public sealed partial class AdminSignInSettingsPage
 
         var openUsers = false;
         const string users = "Users";
-        var content = AdminAccessPageUi.Stack(U.Text(T("passwordsOff.description", provider), 14, true), scroll);
+        var content = new Grid { RowSpacing = 12 };
+        AddConfirmationRow(content, U.Text(T("passwordsOff.description", provider), 14, true), GridLength.Auto);
+        AddConfirmationRow(content, scroll, new GridLength(1, GridUnitType.Star));
         var dialog = new ContentDialog { Title = T("passwordsOff.title") };
 
         void RequestUsers() { openUsers = true; dialog.Hide(); }
-        content.Children.Add(Linked(T("passwordsOff.sessions"), users, RequestUsers, "SignInPasswordOffSessions", 14));
-        var confirmation = new PasswordOffConfirmation(dialog, content, root.Size.Width, T("passwordsOff.confirm"), enabled: false);
+        AddConfirmationRow(content, Linked(T("passwordsOff.sessions"), users, RequestUsers, "SignInPasswordOffSessions", 14), GridLength.Auto);
+        var confirmation = new PasswordOffConfirmation(dialog, content, root, T("passwordsOff.confirm"), enabled: false);
 
         dialog.Opened += async (_, _) =>
         {
@@ -78,15 +80,30 @@ public sealed partial class AdminSignInSettingsPage
         return confirmation.Accepted && Controller.ConfirmPasswordOff(owner, context);
     }
 
+    private static void AddConfirmationRow(Grid content, FrameworkElement element, GridLength height)
+    {
+        Grid.SetRow(element, content.RowDefinitions.Count);
+        content.RowDefinitions.Add(new RowDefinition { Height = height });
+        content.Children.Add(element);
+    }
+
     // Like the settings discard confirmation, place the standard actions in the body so the native command template cannot reorder them.
     private sealed class PasswordOffConfirmation
     {
         public Button Confirm { get; }
         public bool Accepted { get; private set; }
 
-        public PasswordOffConfirmation(ContentDialog dialog, StackPanel content, double availableWidth, string action, bool enabled)
+        public PasswordOffConfirmation(ContentDialog dialog, Grid content, XamlRoot root, string action, bool enabled)
         {
-            content.Width = Math.Min(454, Math.Max(160, availableWidth - 88));
+            void SizeContent()
+            {
+                var height = Math.Max(0, root.Size.Height - 64);
+                dialog.Resources["ContentDialogMaxHeight"] = height;
+                content.Width = Math.Min(454, Math.Max(160, root.Size.Width - 88));
+                // Reserve the dialog's padding and title above the bounded grid. Only its list row can shrink.
+                content.MaxHeight = Math.Max(0, height - 112);
+            }
+            SizeContent();
             dialog.Content = content;
             dialog.Resources["ContentDialogMaxWidth"] = 512d;
             dialog.Resources["ContentDialogMinWidth"] = 0d;
@@ -100,10 +117,16 @@ public sealed partial class AdminSignInSettingsPage
             var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
             actions.Children.Add(cancel);
             actions.Children.Add(Confirm);
-            content.Children.Add(actions);
+            AddConfirmationRow(content, actions, GridLength.Auto);
             cancel.Click += (_, _) => dialog.Hide();
             Confirm.Click += (_, _) => { if (Confirm.IsEnabled) { Accepted = true; dialog.Hide(); } };
-            dialog.Opened += (_, _) => cancel.Focus(FocusState.Programmatic);
+            void Resized(XamlRoot sender, XamlRootChangedEventArgs args) => SizeContent();
+            dialog.Opened += (_, _) =>
+            {
+                root.Changed += Resized;
+                cancel.Focus(FocusState.Programmatic);
+            };
+            dialog.Closed += (_, _) => root.Changed -= Resized;
         }
     }
 

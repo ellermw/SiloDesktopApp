@@ -404,7 +404,9 @@ public sealed partial class AdminSignInSettingsPage : Page, IAdminGutterScrollPa
         {
             if (XamlRoot is not { } root) return;
             var dialog = new ContentDialog { Title = title };
-            _ = new PasswordOffConfirmation(dialog, AdminAccessPageUi.Stack(U.Text(description)), root.Size.Width, action, enabled: false);
+            var content = new Grid { RowSpacing = 12 };
+            AddConfirmationRow(content, U.Text(description), GridLength.Auto);
+            _ = new PasswordOffConfirmation(dialog, content, root, action, enabled: false);
             await _ui.ShowAsync(dialog);
             return;
         }
