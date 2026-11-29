@@ -48,10 +48,34 @@ public sealed class CollectionPageLoadingBehaviorTests
         Assert.Same(serverLibrary, Assert.Single(vm.ServerLibraries));
     }
 
+    [Fact]
+    public async Task AWriteDuringLoadAwaitsANewerPersonalCollectionRead()
+    {
+        using var wire = new Wire { HoldPersonal = true };
+        var client = wire.Client();
+        var vm = new CollectionsViewModel(new CollectionsApi(client), new CatalogApi(client), requestClient: client);
+        var initial = vm.LoadCollectionsCommand.ExecuteAsync(null);
+        await wire.PersonalStarted.Task;
+        var create = vm.CreateGroupAsync("New group");
+        await wire.Created.Task;
+        Assert.False(create.IsCompleted);
+        wire.Personal.SetResult(Wire.Success("""{"items":[],"groups":[]}"""));
+
+        Assert.True(await create);
+        await initial;
+        Assert.Equal("New group", Assert.Single(vm.Groups).Name);
+        Assert.Equal(2, wire.PersonalReads);
+        Assert.Equal(1, wire.ServerReads);
+    }
+
     private sealed class Wire : HttpMessageHandler
     {
         public const string ServerBody = "{\"libraries\":[{\"library_id\":1,\"library_name\":\"Movies\",\"total_count\":1,\"collections\":[{\"id\":\"one\",\"title\":\"One\"}]}]}";
-        public bool FailServer, HoldServer;
+        public bool FailServer, HoldServer, HoldPersonal;
+        private bool _created;
+        public TaskCompletionSource PersonalStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Created { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<HttpResponseMessage> Personal { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int ServerReads, PersonalReads;
         public TaskCompletionSource ServerStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<HttpResponseMessage> Server { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -67,7 +91,29 @@ public sealed class CollectionPageLoadingBehaviorTests
                 if (FailServer) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("{\"message\":\"unavailable\"}") });
                 return Task.FromResult(Success(ServerBody));
             }
-            if (request.RequestUri.AbsolutePath == "/api/v2/collections" && request.Method == HttpMethod.Get) PersonalReads++;
+            if (request.RequestUri.AbsolutePath == "/api/v2/collections/groups/group")
+            {
+                var response = Success("""{"id":"group","name":"Before"}""");
+                response.Headers.ETag = new System.Net.Http.Headers.EntityTagHeaderValue("\"group-v1\"");
+                return Task.FromResult(response);
+            }
+            if (request.RequestUri.AbsolutePath == "/api/v2/collections/groups" && request.Method == HttpMethod.Post)
+            {
+                _created = true;
+                Created.TrySetResult();
+                return Task.FromResult(Success("""{"id":"new","name":"New group"}"""));
+            }
+            if (request.RequestUri.AbsolutePath == "/api/v2/collections" && request.Method == HttpMethod.Get)
+            {
+                PersonalReads++;
+                if (HoldPersonal && PersonalReads == 1)
+                {
+                    PersonalStarted.TrySetResult();
+                    return Personal.Task;
+                }
+                if (_created)
+                    return Task.FromResult(Success("""{"items":[],"groups":[{"id":"new","name":"New group"}]}"""));
+            }
             return Task.FromResult(Success("{\"items\":[],\"groups\":[],\"import_sources\":[],\"item_reorder\":true}"));
         }
     }

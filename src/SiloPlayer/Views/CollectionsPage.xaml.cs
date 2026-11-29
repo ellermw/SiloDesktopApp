@@ -25,8 +25,6 @@ public sealed partial class CollectionsPage : Page
     private int _collectionColumnCount;
     private int _serverCardSizeClass;
     private long _collectionsPageGeneration;
-    private bool _libraryRefreshQueued;
-    private bool _libraryRefreshPending;
     private SiloPlayer.Core.Api.CatalogApi? _libraryEvents;
     private SiloPlayer.Services.UICustomizationService? _presentationEvents;
 
@@ -78,7 +76,7 @@ public sealed partial class CollectionsPage : Page
             ResetWallAdmission();
             if (_libraryEvents != null) _libraryEvents.LibraryCacheInvalidated -= CollectionsLibraryInvalidated; _libraryEvents = null;
             if (_presentationEvents != null) _presentationEvents.Changed -= PosterSizeChanged; _presentationEvents = null;
-            ++_collectionsPageGeneration; _libraryRefreshPending = _libraryRefreshQueued = false;
+            ++_collectionsPageGeneration;
         };
     }
 
@@ -91,21 +89,7 @@ public sealed partial class CollectionsPage : Page
         {
             if (!Current()) return;
             ResetWallAdmission();
-            _libraryRefreshPending = true;
-            if (_libraryRefreshQueued) return;
-            _libraryRefreshQueued = true;
-            try
-            {
-                while (Current() && _libraryRefreshPending)
-                {
-                    _libraryRefreshPending = false;
-                    // Let an earlier page read finish, then perform the invalidated
-                    // read. The view model's concurrent-load guard would drop it.
-                    while (Current() && ViewModel.LoadCollectionsCommand.IsRunning) await Task.Delay(20);
-                    if (Current()) await ViewModel.LoadCollectionsCommand.ExecuteAsync(null);
-                }
-            }
-            finally { if (generation == _collectionsPageGeneration) _libraryRefreshQueued = false; }
+            await ViewModel.LoadCollectionsCommand.ExecuteAsync(null);
         });
     }
 

@@ -19,7 +19,8 @@ public partial class CollectionsViewModel : ObservableObject
 
     private readonly CollectionsApi _collectionsApi;
     private readonly CatalogApi _catalogApi;
-    private bool _loadInProgress;
+    private TaskCompletionSource? _loadCompletion;
+    private bool? _reloadPersonalOnly;
     private long _loadGeneration;
     private ApiRequestContext? _loadContext;
     private ApiRequestContext? _displayContext;
@@ -200,10 +201,50 @@ public partial class CollectionsViewModel : ObservableObject
         return LoadCollectionsCoreAsync(personalOnly);
     }
 
-    private async Task LoadCollectionsCoreAsync(bool personalOnly)
+    private Task LoadCollectionsCoreAsync(bool personalOnly)
     {
         var context = _requestClient?.CaptureContext();
-        if (_loadInProgress && _loadContext == context) return;
+        if (_loadCompletion is { } running && _loadContext == context)
+        {
+            _reloadPersonalOnly = (_reloadPersonalOnly ?? true) && personalOnly;
+            return running.Task;
+        }
+
+        var owner = _loadCompletion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _loadContext = context;
+        _reloadPersonalOnly = null;
+        _ = RunCollectionsLoadsAsync(owner, context, personalOnly);
+        return owner.Task;
+    }
+
+    private async Task RunCollectionsLoadsAsync(TaskCompletionSource owner, ApiRequestContext? context, bool personalOnly)
+    {
+        try
+        {
+            do
+            {
+                _reloadPersonalOnly = null;
+                await LoadCollectionsPassAsync(personalOnly, context);
+                if (!ReferenceEquals(_loadCompletion, owner) || _reloadPersonalOnly is not { } repeat ||
+                    (context.HasValue && !_requestClient!.IsCurrentContext(context.Value))) break;
+                personalOnly = repeat;
+            }
+            while (true);
+            owner.TrySetResult();
+        }
+        catch (Exception ex) { owner.TrySetException(ex); }
+        finally
+        {
+            if (ReferenceEquals(_loadCompletion, owner))
+            {
+                _loadCompletion = null;
+                _reloadPersonalOnly = null;
+            }
+        }
+    }
+
+    private async Task LoadCollectionsPassAsync(bool personalOnly, ApiRequestContext? context)
+    {
         personalOnly &= _displayContext == context;
         var generation = personalOnly ? _loadGeneration : ++_loadGeneration;
         if (!personalOnly) RetireServerCollectionLoads();
@@ -216,9 +257,6 @@ public partial class CollectionsViewModel : ObservableObject
             _serverRest.Clear(); _requestedServerLibraries.Clear(); _serverCollectionErrors.Clear();
             _displayContext = context;
         }
-        _loadContext = context;
-
-        _loadInProgress = true;
         // Preserve the previous page while refreshing. Skeletons are useful
         // only for the first visit; hiding populated collections on every
         // navigation makes the route look as though it was torn down.
@@ -305,7 +343,6 @@ public partial class CollectionsViewModel : ObservableObject
             {
                 if (!personalOnly) IsLoadingServerCollections = false;
                 IsLoading = false;
-                _loadInProgress = false;
             }
         }
     }
