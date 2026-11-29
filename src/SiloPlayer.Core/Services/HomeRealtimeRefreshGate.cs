@@ -7,8 +7,8 @@ namespace SiloPlayer.Core.Services;
 /// while allowing item, playback, and user-state changes to remain responsive.
 /// Item-level catalog events (a scanning server sends one per file it touches)
 /// refresh as the WebUI does (realtimeCatalogInvalidation.ts,
-/// CATALOG_INVALIDATION_WINDOW_MS): the first after a quiet window at once,
-/// later ones folded into one refresh per window.
+/// CATALOG_INVALIDATION_WINDOW_MS): the first after a quiet window on the short
+/// debounce, later ones folded into one refresh per window.
 /// </summary>
 public sealed class HomeRealtimeRefreshGate
 {

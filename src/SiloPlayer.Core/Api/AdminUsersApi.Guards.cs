@@ -7,6 +7,33 @@ namespace SiloPlayer.Core.Api;
 
 public sealed partial class AdminUsersApi
 {
+    private static bool MatchesReadback(AdminUsersWrite write, string root, AdminUsersReadback reviewed, JsonObject current)
+    {
+        const string codes = "/api/v2/admin/invite-codes";
+        if ((write.Operation is AdminUsersOperation.UpdateCode or AdminUsersOperation.TopUpCode) &&
+            (reviewed.Path == codes || reviewed.Path.StartsWith(codes + "?", StringComparison.Ordinal)))
+        {
+            // The list is the read endpoint, but unrelated redemptions are not changes to this code.
+            var before = reviewed.Body.Items().SingleOrDefault(row => row.Text("id") == write.ResourceId);
+            if (before != null) return JsonNode.DeepEquals(before, current.Items().SingleOrDefault(row => row.Text("id") == write.ResourceId));
+        }
+        if (write.Operation == AdminUsersOperation.UpdateProfile && reviewed.Path == root + "/profiles/" + Segment(write.ResourceId!))
+            return JsonNode.DeepEquals(WithoutLastSeen(reviewed.Body), WithoutLastSeen(current));
+        if (write.Operation == AdminUsersOperation.CreateProfile && reviewed.Path == root + "/profiles")
+        {
+            // Playback activity is not a profile configuration change.
+            var before = reviewed.Body.Copy(); var after = current.Copy();
+            foreach (var row in before.Items().Concat(after.Items()).OfType<JsonObject>()) row.Remove("last_seen_at");
+            return JsonNode.DeepEquals(before, after);
+        }
+        return JsonNode.DeepEquals(reviewed.Body, current);
+
+        static JsonObject WithoutLastSeen(JsonObject body)
+        {
+            var copy = body.Copy(); copy.Remove("last_seen_at"); return copy;
+        }
+    }
+
     private static void RequireCompleteChain(string path, IReadOnlyList<AdminUsersReadback> pages)
     {
         if (pages.Count is < 1 or > 10) throw new InvalidDataException("A complete bounded readback chain is required.");
@@ -86,8 +113,9 @@ public sealed partial class AdminUsersApi
         {
             var identity = write.Identity ?? throw new ArgumentException("Missing exact preference identity.");
             identity.Validate();
-            var capabilities = await Read("/api/v2/settings/contract/capabilities");
-            Require(AdminUsersRules.Available(capabilities));
+            const string capabilityPath = "/api/v2/settings/contract/capabilities";
+            var capabilities = await Read(capabilityPath);
+            RequireCapability(AdminUsersRules.Available(capabilities), capabilityPath);
             Require((capabilities["scopes"] as JsonArray ?? []).Any(scope => scope?.GetValue<string>() == identity.Scope));
             if (identity.ClientFamily != null) Require((capabilities["client_families"] as JsonArray ?? []).Any(family => family?.GetValue<string>() == identity.ClientFamily));
             if (identity.ProfileId != null) Require((await Read(root + "/profiles/" + Segment(identity.ProfileId))).Text("id") == identity.ProfileId);
@@ -115,7 +143,9 @@ public sealed partial class AdminUsersApi
         }
         if (operation is AdminUsersOperation.CreateInvitation or AdminUsersOperation.ResendInvitation)
         {
-            var capability = await Read("/api/v2/admin/invitations/capabilities");
+            const string capabilityPath = "/api/v2/admin/invitations/capabilities";
+            var capability = await Read(capabilityPath);
+            RequireCapability(AdminUsersRules.Available(capability), capabilityPath);
             if (operation == AdminUsersOperation.CreateInvitation)
             {
                 var profile = !body!.ContainsKey("create_profile") || body.Flag("create_profile");

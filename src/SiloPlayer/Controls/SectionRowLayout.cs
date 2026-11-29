@@ -163,7 +163,8 @@ public sealed class SectionRowLayout : VirtualizingLayout
         var anchor = row.Pitch > 0 ? Math.Clamp((int)Math.Floor(anchorStart / row.Pitch), 0, count - 1) : 0;
         var anchorElement = Realize(context, row, anchor, availableSize);
         row.Attach(anchorElement);
-        var spacing = row.Owner is { } repeater ? SpacingOf(repeater) : 0;
+        var repeater = row.Owner;
+        var spacing = repeater != null ? SpacingOf(repeater) : 0;
         var cardWidth = anchorElement.DesiredSize.Width;
         row.Pitch = cardWidth + spacing;
 
@@ -201,16 +202,21 @@ public sealed class SectionRowLayout : VirtualizingLayout
             (visibleLow, visibleHigh) = (Math.Clamp((int)Math.Floor((visible.Start - cardWidth) / row.Pitch) + 1, 0, count - 1),
                 Math.Clamp((int)Math.Ceiling((visible.Start + visible.Width) / row.Pitch) - 1, 0, count - 1));
         else if (inView) (visibleLow, visibleHigh) = (low, high);
+        bool? canBuildAhead = null;
         var pending = false;
         for (var index = low; index <= high; index++)
         {
             if (index == anchor) continue;
-            if (index >= visibleLow && index <= visibleHigh || row.Previous.Contains(index))
+            if (index >= visibleLow && index <= visibleHigh || row.Previous.Contains(index) || repeater?.TryGetElement(index) != null)
             {
                 Realize(context, row, index, availableSize);
                 continue;
             }
-            if (!MayBuildAhead(row)) { pending = true; continue; }
+            if (!(canBuildAhead ??= MayBuildAhead(row)) || s_budgetSpentMs >= FrameBudgetMs)
+            {
+                pending = true;
+                continue;
+            }
             var started = Stopwatch.GetTimestamp();
             Realize(context, row, index, availableSize);
             s_budgetSpentMs += Stopwatch.GetElapsedTime(started).TotalMilliseconds;
@@ -311,10 +317,10 @@ public sealed class SectionRowLayout : VirtualizingLayout
     private static bool MayBuildAhead(Row row)
     {
         if (Stopwatch.GetElapsedTime(s_lastMotion).TotalMilliseconds < QuietAfterMotionMs) return false;
-        if (s_waiting.Count > 0 && !ReferenceEquals(s_waiting[0], row)) return false;
+        if (Turn() is { } turn && !ReferenceEquals(turn, row)) return false;
         // The budget belongs to the frame: it is refilled when the next frame starts (OnFrame).
         WatchFrames();
-        return s_budgetSpentMs < FrameBudgetMs;
+        return true;
     }
 
     // Rendering is raised at the start of each frame, before its layout pass. Watched only while rows wait.
@@ -331,13 +337,10 @@ public sealed class SectionRowLayout : VirtualizingLayout
         s_budgetSpentMs = 0;
         if (s_waiting.Count > 0)
         {
-            // A row can collapse after a kick invalidates it, so it never gets to measure and yield.
-            var first = s_waiting[0];
-            if (Turn() is { } turn)
-            {
-                if (!ReferenceEquals(first, turn)) KickNext();
-                return;
-            }
+            // A row can collapse after a kick invalidates it and never measure again.
+            // Give the queue another chance without walking ancestors in the frame callback.
+            KickNext();
+            return;
         }
         CompositionTarget.Rendering -= OnFrame;
         s_watchingFrames = false;
@@ -346,6 +349,7 @@ public sealed class SectionRowLayout : VirtualizingLayout
     private static void Wait(Row row)
     {
         if (!s_waiting.Contains(row)) s_waiting.Add(row);
+        WatchFrames();
         KickNext();
     }
 
@@ -358,7 +362,7 @@ public sealed class SectionRowLayout : VirtualizingLayout
     /// ordinary UI work), or once the page has been still long enough.</summary>
     private static void KickNext(double delayMs = 0)
     {
-        if (s_kickQueued || Turn() is null) return;
+        if (s_kickQueued || s_waiting.Count == 0) return;
         var dispatcher = DispatcherQueue.GetForCurrentThread();
         if (dispatcher == null) return;
         s_kickQueued = true;
@@ -397,6 +401,8 @@ public sealed class SectionRowLayout : VirtualizingLayout
             if (row.Owner is { IsLoaded: true } owner)
             {
                 if (IsVisibleInTree(owner)) return row;
+                // Leave the repeater needing a measure when its ancestor is shown again.
+                owner.InvalidateMeasure();
             }
             else row.AwaitLoad();
             s_waiting.RemoveAt(0);

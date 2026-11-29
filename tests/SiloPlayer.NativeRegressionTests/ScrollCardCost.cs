@@ -93,7 +93,6 @@ internal static class ScrollCardHandles
         return $"{(landscape ? "landscape" : "poster")} card: {(live - before) / (double)Count:0} GC handles per live card; {after - before} handles left after the cards were removed, {afterAgain - before} after one more collection; first card collected={!probe.IsAlive}";
     }
     /// <summary>
-    /// <summary>
     /// The full-collection cost of live cards, measured in a clean process (Home's data loaded, Home not opened):
     /// a forced collection's reference-tracker walk and GC work with 150 cards of a kind in the window, and with
     /// them gone (and what still keeps them, if anything). Also dumps one card's element tree.

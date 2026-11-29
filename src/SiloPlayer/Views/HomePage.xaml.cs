@@ -53,15 +53,19 @@ public sealed partial class HomePage : Page
         App.RecordUiDiagnostic($"Home loaded built={_contentBuilt} revision={ViewModel.RenderRevision} rows={ViewModel.Sections.Count}");
         try
         {
-            AttachViewModelEvents();
-            AttachRealtimeEvents();
-            ViewModel.SetActive(true);
-
-            _isRefreshingLayout = true;
-            await ViewModel.LoadCommand.ExecuteAsync(null);
+            Task load;
+            using (UiStallLog.Shared.Measure("page-load-start", new(nameof(HomePage))))
+            {
+                AttachViewModelEvents();
+                AttachRealtimeEvents();
+                ViewModel.SetActive(true);
+                _isRefreshingLayout = true;
+                load = ViewModel.LoadCommand.ExecuteAsync(null);
+            }
+            await load;
             if (!_pageActive || activation != _activationGeneration) return;
             _isRefreshingLayout = false;
-            SynchronizeContent();
+            SynchronizeContent("page-load-render");
 
             await UpdateTasteSeedBannerAsync();
         }
@@ -212,9 +216,10 @@ public sealed partial class HomePage : Page
             : Visibility.Visible;
     }
 
-    private void SynchronizeContent()
+    private void SynchronizeContent(string operation)
     {
         if (!_pageActive) return;
+        using var stall = UiStallLog.Shared.Measure(operation, new(nameof(HomePage)));
         if (!_contentBuilt || _renderedSurfaceGeneration != ViewModel.SurfaceGeneration)
         {
             // A different authority must never inherit the previous profile's
@@ -258,6 +263,16 @@ public sealed partial class HomePage : Page
         }
         _lastRenderedRevision = ViewModel.RenderRevision;
         UpdateUndoBanner();
+        ObserveStartupHome();
+    }
+
+    private void ObserveStartupHome()
+    {
+        if (StartupTiming.Current is not { } timing) return;
+        if (EmptyHomeState.Visibility == Visibility.Visible || HeroCarouselControl.Visibility == Visibility.Visible ||
+            SectionsPanel.Children.OfType<SectionRow>().Any(row => row.Section is { } section &&
+                (section.Items.Count > 0 || section.HoldsCollections)))
+            timing.ObserveHomeContent();
     }
 
     private void RefreshHeroIfChanged()
@@ -286,7 +301,7 @@ public sealed partial class HomePage : Page
     private async void UndoButton_Click(object sender, RoutedEventArgs e)
     {
         await ViewModel.UndoDismissalCommand.ExecuteAsync(null);
-        SynchronizeContent();
+        SynchronizeContent("home-undo-render");
     }
 
     private async Task UpdateTasteSeedBannerAsync()
@@ -320,7 +335,7 @@ public sealed partial class HomePage : Page
     }
 
     private void PersonalizeHome_Click(object sender, RoutedEventArgs e)
-        => Frame.Navigate(typeof(TasteSeedPage), null, PageTransitionHelper.ForPageChange());
+        => App.Services.GetRequiredService<NavigationService>().NavigateImmediately(typeof(TasteSeedPage), null);
 
     private void DismissTasteSeed_Click(object sender, RoutedEventArgs e)
     {
@@ -346,7 +361,7 @@ public sealed partial class HomePage : Page
         DispatcherQueue.TryEnqueue(() =>
         {
             if (!_pageActive || activation != _activationGeneration || _isRefreshingLayout) return;
-            SynchronizeContent();
+            SynchronizeContent("home-content-sync");
         });
     }
     private void RefreshHeroLocale()
@@ -422,6 +437,7 @@ public sealed partial class HomePage : Page
     {
         var row = new SectionRow
         {
+            IsHomeRow = true,
             Section = section,
             HorizontalAlignment = HorizontalAlignment.Stretch,
         };
@@ -525,10 +541,12 @@ public sealed partial class HomePage : Page
                         heroSection?.Items,
                         itemLimit))
                 {
+                    using var stall = UiStallLog.Shared.Measure("page-load-render", new(nameof(HomePage)));
                     RefreshHero();
                 }
 
                 _lastRenderedRevision = Math.Max(_lastRenderedRevision, revision);
+                ObserveStartupHome();
             });
         }
     }

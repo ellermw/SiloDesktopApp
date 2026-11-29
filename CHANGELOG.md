@@ -2,6 +2,10 @@
 
 Published release history. The [current download](README.md#download) and [Latest release](https://github.com/ellermw/SiloDesktopApp/releases/latest) are **1.2.516**. Unpublished candidates are retained separately in [historical development handoffs](docs/archive/2026-10-29-development-handoffs.md); candidate 1.2.505 was superseded without a public release.
 
+## Unreleased
+
+- Faster launches: on supported installations, the launcher can skip re-reading unchanged app files after the first confirmed launch. To get this improvement on an existing installation, run this release’s full Windows installer over your current installation. The in-app incremental update does not replace the launcher.
+
 ## 1.2.516 — current
 
 Keep Check for updates visible above the update footer while long notes and preferences scroll within the dialog. Resize and live metadata refresh remain supported. See the [one-change record](docs/releases/1.2.516.md).

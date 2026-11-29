@@ -1710,7 +1710,7 @@ internal static class SubtitleSidecarOwnershipNativeFixture
         void ObserveSettings(string[] args)
         {
             if (args.FirstOrDefault() == "silo-budget-settings-ready") probeReady.TrySetResult();
-            if (args.FirstOrDefault() == "silo-budget-auto-skip" && args.Length == 4 && args[1] == "true")
+            if (args.FirstOrDefault() == "silo-budget-auto-skip" && args.Length == 4)
                 settingsPublished.TrySetResult(args[1..]);
             if (args.FirstOrDefault() == "silo-budget-intro-mode" && args.Length == 2)
                 introModePublished.TrySetResult(args[1]);
@@ -1723,11 +1723,13 @@ internal static class SubtitleSidecarOwnershipNativeFixture
                 var script = Path.Combine(Program.ResultDirectory, scenario + "-settings.lua");
                 await File.WriteAllTextAsync(script, """
                     local mp = require 'mp'
-                    mp.register_script_message('osc-set-auto-skip', function(intro, recap, credits)
-                        mp.commandv('script-message', 'silo-budget-auto-skip', intro, recap, credits)
+                    -- The load resets stale preferences without a generation. Observe the
+                    -- scoped settings publication, not the temporary reset values.
+                    mp.register_script_message('osc-set-auto-skip', function(intro, recap, credits, play, load)
+                        if play and load then mp.commandv('script-message', 'silo-budget-auto-skip', intro, recap, credits) end
                     end)
-                    mp.register_script_message('osc-set-intro-mode', function(mode)
-                        mp.commandv('script-message', 'silo-budget-intro-mode', mode)
+                    mp.register_script_message('osc-set-intro-mode', function(mode, play, load)
+                        if play and load then mp.commandv('script-message', 'silo-budget-intro-mode', mode) end
                     end)
                     mp.commandv('script-message', 'silo-budget-settings-ready')
                     """);

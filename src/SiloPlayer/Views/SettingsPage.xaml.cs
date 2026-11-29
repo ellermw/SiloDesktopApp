@@ -68,18 +68,25 @@ public sealed partial class SettingsPage : Page
     private CancellationTokenSource? _overlaySaveCts;
     private bool _rememberLibraryPagesLoaded;
     private bool _pageInitialized;
+    private bool _selectingInitialSettingsSection;
+    private CancellationTokenSource? _playbackSectionRefresh;
+    private readonly SemaphoreSlim _playbackSectionRefreshGate = new(1, 1);
     private bool _suppressRequestSetting;
     private int _requestSettingGeneration;
     private ApiRequestContext _requestSettingContext;
     private int _profilesLoadGeneration;
-    private int _householdSessionsLoadGeneration;
     private DispatcherTimer? _householdSessionsTimer;
-    private bool _householdSessionsLoading;
-    private IReadOnlyList<PlaybackSessionSummary> _householdSessions = [];
+    private AuthService? _householdSessionsAuth;
+    private SiloApiClient? _householdSessionsClient;
+    private HouseholdSessionOwner? _householdSessionsOwner;
+    private CancellationTokenSource? _householdSessionsLifetime;
+    private CancellationTokenSource? _householdSessionsRead;
+    private HouseholdStreamsView? _householdStreams;
     private DateTime _loadedAtUtc;
     private bool _showingSettingsOverview;
     private bool _canManageProfiles;
     private bool _requestsAvailable;
+    private ApiIdentityContext? _requestAvailabilityOwner;
     private readonly List<SettingsOverviewCard> _settingsOverviewCards = [];
     // Start suppressed — handlers that fire during XAML parse (before all sibling
     // x:Name fields are assigned) would otherwise null-ref on their forward references
@@ -173,6 +180,9 @@ public sealed partial class SettingsPage : Page
         {
             if (args.PropertyName is nameof(SettingsViewModel.IsLoading) or nameof(SettingsViewModel.ErrorMessage) or nameof(SettingsViewModel.StatusMessage))
                 DispatcherQueue.TryEnqueue(SynchronizeSettingsStatusPresentation);
+            if (args.PropertyName is nameof(SettingsViewModel.CanStartImport) or nameof(SettingsViewModel.ImportCapability) or nameof(SettingsViewModel.EffectiveImportEmbyMode)
+                or nameof(SettingsViewModel.ImportStartErrorShown) or nameof(SettingsViewModel.EmbyServerUrlInvalid) or nameof(SettingsViewModel.CanEmbyConnectLogin))
+                DispatcherQueue.TryEnqueue(() => { if (IsLoaded) UpdateImportPanelVisibility(); });
             if (args.PropertyName == nameof(SettingsViewModel.QualityPreference))
                 DispatcherQueue.TryEnqueue(SynchronizeQualityDescription);
             if (args.PropertyName is nameof(SettingsViewModel.SubtitleOffsetMs) or nameof(SettingsViewModel.SubtitlePreferencesLoaded)
@@ -197,6 +207,7 @@ public sealed partial class SettingsPage : Page
         {
             ViewModel.SubtitleSettingsApi.LocalProfileSettingChanged -= OnSubtitlePreferenceChanged;
             ViewModel.CloseNewEpisodesPreference();
+            StopHouseholdSessionsPolling();
         };
         BuildSubtitleColorSwatches();
         InitializeNotInterested();
@@ -381,7 +392,10 @@ public sealed partial class SettingsPage : Page
                         grid.Children.OfType<FrameworkElement>().Select(element => (element, Grid.GetRow(element), Grid.GetColumn(element))).ToList());
                     _responsiveRows[grid] = original;
                 }
-                if (grid.Children[0] is StackPanel label)
+                // A pair of fields (username and password) has the same look in both columns; any other row styles its label column only.
+                var pair = grid.Tag as string == "field-pair";
+                var labelPanels = pair ? grid.Children.OfType<StackPanel>().ToList() : grid.Children[0] is StackPanel first ? new List<StackPanel> { first } : new List<StackPanel>();
+                foreach (var label in labelPanels)
                 {
                     label.Spacing = 4;
                     foreach (var text in label.Children.OfType<TextBlock>())
@@ -390,6 +404,8 @@ public sealed partial class SettingsPage : Page
                         text.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
                     }
                 }
+                // Stacked, the second column is 0 wide but the gap between columns would still narrow the first: a stacked pair is as wide as the field above it.
+                if (pair) grid.ColumnSpacing = compact ? 0 : 12;
                 foreach (var control in original.Children.Where(child => child.Column == 1).Select(child => child.Child).OfType<ComboBox>())
                 {
                     control.MinHeight = 36;
@@ -493,6 +509,10 @@ public sealed partial class SettingsPage : Page
     {
         _layoutTransferActive = true;
         base.OnNavigatedTo(e);
+        var requests = App.Services.GetService<RequestsApi>();
+        var requestOwner = requests?.CaptureIdentityContext();
+        if (_requestAvailabilityOwner != requestOwner) _requestsAvailable = false;
+        _requestAvailabilityOwner = requestOwner;
         _ = ViewModel.OpenMarkerDetailsSettingsAsync();
         var receiver = App.Services.GetRequiredService<SiloPlayer.Services.SiloCast.SiloCastReceiverService>();
         receiver.StatusChanged -= OnSiloCastStatusChanged;
@@ -505,12 +525,17 @@ public sealed partial class SettingsPage : Page
         // Pick the visible route before awaiting network data. A late response
         // must not reset a tab the user selected while settings was loading.
         BuildSettingsOverview();
-        if (e.Parameter is string requestedTab && ResolveSettingsTabButton(requestedTab) is { } button)
-            ShowSettingsDetail(button);
-        else if (SettingsViewportWidth >= 1024)
-            ShowSettingsDetail(PlaybackTab);
-        else
-            ShowSettingsOverview();
+        _selectingInitialSettingsSection = true;
+        try
+        {
+            if (e.Parameter is string requestedTab && ResolveSettingsTabButton(requestedTab) is { } button)
+                ShowSettingsDetail(button);
+            else if (SettingsViewportWidth >= 1024)
+                ShowSettingsDetail(PlaybackTab);
+            else
+                ShowSettingsOverview();
+        }
+        finally { _selectingInitialSettingsSection = false; }
 
         var homePreferenceTask = ViewModel.ReloadNewEpisodesPreferenceCommand.ExecuteAsync(null);
         var stale = !_pageInitialized || DateTime.UtcNow - _loadedAtUtc > TimeSpan.FromMinutes(2);
@@ -530,10 +555,21 @@ AudioPassthroughToggle.IsOn = App.Services.GetRequiredService<SiloPlayer.Core.Se
             _pageInitialized = true;
             _loadedAtUtc = DateTime.UtcNow;
         }
+        else if (ActiveSettingsSection is "Playback" or "Subtitles")
+            await RefreshPlaybackSectionAsync(ActiveSettingsSection);
 
         await homePreferenceTask;
-        try { _requestsAvailable = (await App.Services.GetRequiredService<RequestsApi>().GetStatusAsync()).RequestsEnabled; }
-        catch { _requestsAvailable = false; }
+        if (requests == null || requestOwner is not { } owner)
+        {
+            BuildSettingsOverview();
+            return;
+        }
+        if (!requests.IsCurrentIdentityContext(owner)) return;
+        var available = false;
+        try { available = (await requests.GetStatusAsync()).RequestsEnabled; }
+        catch { }
+        if (!requests.IsCurrentIdentityContext(owner)) return;
+        _requestsAvailable = available;
         BuildSettingsOverview();
     }
 
@@ -566,6 +602,7 @@ AudioPassthroughToggle.IsOn = App.Services.GetRequiredService<SiloPlayer.Core.Se
 
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
+        _playbackSectionRefresh?.Cancel();
         ViewModel.CloseMarkerDetailsSettings();
         App.Services.GetRequiredService<SiloPlayer.Services.SiloCast.SiloCastReceiverService>().StatusChanged -= OnSiloCastStatusChanged;
         DeactivateDevices();
@@ -587,7 +624,7 @@ _webhookPlexAuthCts?.Cancel();
         _webhookPlexAuthCts?.Dispose();
         _webhookPlexAuthCts = null;
         _webhookRefreshTimer?.Stop();
-        _householdSessionsTimer?.Stop();
+        StopHouseholdSessionsPolling();
         base.OnNavigatedFrom(e);
     }
 
@@ -779,7 +816,7 @@ _webhookPlexAuthCts?.Cancel();
         settings.NvidiaVideoUpscaling = mode == "nvidia"; // Safe preference if an older build is opened again.
         service.Save(settings);
         UpdateUpscalingHardwareText(SiloPlayer.Player.VideoUpscalingPolicy.ResolveMode(mode, false));
-        RtxUpscalingHardwareText.Text += " Saved for this PC. Restart Silo for Windows Desktop App to apply.";
+        RtxUpscalingHardwareText.Text += " Saved for this PC. Applies the next time you start playback after closing the player.";
     }
 
     private async Task LoadRememberLibraryPagesAsync()
@@ -1179,6 +1216,8 @@ _webhookPlexAuthCts?.Cancel();
 
     private void ShowSettingsOverview()
     {
+        _playbackSectionRefresh?.Cancel();
+        StopHouseholdSessionsPolling();
         RetireWebhookOwnership();
         DeactivateDevices();
         DeactivateLoginSessions();
@@ -1346,6 +1385,11 @@ _webhookPlexAuthCts?.Cancel();
         CardOverlaysPanel.Visibility = tag == "Interface" ? Visibility.Visible : Visibility.Collapsed;
         TitlePagesPanel.Visibility = tag == "TitlePages" ? Visibility.Visible : Visibility.Collapsed;
         ActiveSettingsSection = tag;
+        if (tag is "Playback" or "Subtitles")
+        {
+            if (_pageInitialized && !_selectingInitialSettingsSection) _ = RefreshPlaybackSectionAsync(tag);
+        }
+        else _playbackSectionRefresh?.Cancel();
         SettingsSectionChanged?.Invoke(tag);
         PersonalizePanel.Visibility = tag == "Personalize" ? Visibility.Visible : Visibility.Collapsed;
         RequestsPanel.Visibility = tag == "Requests" ? Visibility.Visible : Visibility.Collapsed;
@@ -1367,7 +1411,7 @@ _webhookPlexAuthCts?.Cancel();
         ApiKeysPanel.Visibility = tag == "ApiKeys" ? Visibility.Visible : Visibility.Collapsed;
         if (tag != "ApiKeys") DeactivateApiKeys();
         if (tag != "WebhookSync") RetireWebhookOwnership();
-        if (tag != "Profiles") _householdSessionsTimer?.Stop();
+        if (tag != "Profiles") StopHouseholdSessionsPolling();
 
         if (tag == "Interface")
         {
@@ -1434,6 +1478,36 @@ _webhookPlexAuthCts?.Cancel();
         else if (tag == "NotificationsSettings" && NotificationsSettingsHost.Content is null)
         {
             NotificationsSettingsHost.Content = new global::SiloPlayer.Controls.NotificationSettingsControl();
+        }
+    }
+
+    private async Task RefreshPlaybackSectionAsync(string section)
+    {
+        _playbackSectionRefresh?.Cancel();
+        using var refresh = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        _playbackSectionRefresh = refresh;
+        var acquired = false;
+        try
+        {
+            await _playbackSectionRefreshGate.WaitAsync(refresh.Token);
+            acquired = true;
+            await ViewModel.RefreshPlaybackSettingsSectionAsync(section == "Subtitles", refresh.Token);
+            if (refresh.IsCancellationRequested || ActiveSettingsSection != section) return;
+            SyncComboBoxes();
+            if (section == "Subtitles") SyncSubtitleAppearanceControls();
+            else
+            {
+                _suppressEvents = true;
+                try { AudioPassthroughToggle.IsOn = App.Services.GetRequiredService<SettingsService>().Load().AudioBitstreamPassthrough; }
+                finally { _suppressEvents = false; }
+                await InitializeRtxUpscalingSettingAsync();
+            }
+        }
+        catch (OperationCanceledException) when (refresh.IsCancellationRequested) { }
+        finally
+        {
+            if (acquired) _playbackSectionRefreshGate.Release();
+            if (ReferenceEquals(_playbackSectionRefresh, refresh)) _playbackSectionRefresh = null;
         }
     }
 
@@ -1906,11 +1980,16 @@ _webhookPlexAuthCts?.Cancel();
                 catch (ApiException ex) when (ex.StatusCode == 404) { }
             }
             else await api.SetContractSettingValueAsync("requests.watchlist_auto_request", "profile", false, profileId: context.ProfileId);
-            if (client.IsCurrentContext(context)) await LoadRequestPreferenceAsync();
+            if (client.IsCurrentContext(context))
+            {
+                App.Services.GetRequiredService<RequestsApi>().InvalidateStatus();
+                await LoadRequestPreferenceAsync();
+            }
         }
         catch (Exception ex)
         {
             if (!client.IsCurrentContext(context)) return;
+            App.Services.GetRequiredService<RequestsApi>().InvalidateStatus();
             _suppressRequestSetting = true; WatchlistAutoRequestToggle.IsOn = !enabled; _suppressRequestSetting = false;
             WatchlistAutoRequestToggle.IsEnabled = true; WatchlistRequestSettingStatus.Text = $"Couldn't save request preference: {ex.DisplayMessage()}";
         }
@@ -3614,16 +3693,20 @@ _webhookPlexAuthCts?.Cancel();
         // Style Emby mode buttons as accent/secondary based on ImportEmbyMode
         var emodeAccent = (Style)Application.Current.Resources["AccentButtonStyle"];
         var emodeSecondary = (Style)Application.Current.Resources["SecondaryButtonStyle"];
-        ImportEmbyConnectModeBtn.Style = ViewModel.ImportEmbyMode == "connect" ? emodeAccent : emodeSecondary;
-        ImportEmbySavedModeBtn.Style = ViewModel.ImportEmbyMode == "saved" ? emodeAccent : emodeSecondary;
+        var embyMode = ViewModel.EffectiveImportEmbyMode;
+        ImportEmbyDirectModeBtn.Visibility = ViewModel.SupportsEmbyDirect ? Visibility.Visible : Visibility.Collapsed;
+        ImportEmbyConnectModeBtn.Style = embyMode == "connect" ? emodeAccent : emodeSecondary;
+        ImportEmbyDirectModeBtn.Style = embyMode == "direct" ? emodeAccent : emodeSecondary;
+        ImportEmbySavedModeBtn.Style = embyMode == "saved" ? emodeAccent : emodeSecondary;
 
         // Style Plex mode buttons
         ImportPlexOAuthModeBtn.Style = ViewModel.ImportPlexMode == "oauth" ? emodeAccent : emodeSecondary;
         ImportPlexSavedModeBtn.Style = ViewModel.ImportPlexMode == "saved" ? emodeAccent : emodeSecondary;
 
         // Auth panels
-        ImportEmbyConnectPanel.Visibility = (source == "emby" && ViewModel.ImportEmbyMode == "connect") ? Visibility.Visible : Visibility.Collapsed;
-        ImportEmbySavedPanel.Visibility   = (source == "emby" && ViewModel.ImportEmbyMode == "saved")   ? Visibility.Visible : Visibility.Collapsed;
+        ImportEmbyConnectPanel.Visibility = (source == "emby" && embyMode == "connect") ? Visibility.Visible : Visibility.Collapsed;
+        ImportEmbyDirectPanel.Visibility  = (source == "emby" && embyMode == "direct")  ? Visibility.Visible : Visibility.Collapsed;
+        ImportEmbySavedPanel.Visibility   = (source == "emby" && embyMode == "saved")   ? Visibility.Visible : Visibility.Collapsed;
         ImportPlexOAuthPanel.Visibility   = (source == "plex" && ViewModel.ImportPlexMode == "oauth")   ? Visibility.Visible : Visibility.Collapsed;
         ImportPlexSavedPanel.Visibility   = (source == "plex" && ViewModel.ImportPlexMode == "saved")   ? Visibility.Visible : Visibility.Collapsed;
         ImportJellyfinPanel.Visibility    = source == "jellyfin" ? Visibility.Visible : Visibility.Collapsed;
@@ -3651,9 +3734,17 @@ _webhookPlexAuthCts?.Cancel();
         PlexAuthSignInButton.Visibility = (plexConnected || ViewModel.PlexAuthPending || !string.IsNullOrEmpty(ViewModel.PlexAuthError))
             ? Visibility.Collapsed : Visibility.Visible;
 
+        EmbyConnectLoginButton.IsEnabled = ViewModel.CanEmbyConnectLogin;
+
         // Emby Connect connected panel
         bool embyConnected = ViewModel.EmbyConnectServers.Count > 0;
         EmbyConnectConnectedPanel.Visibility = embyConnected ? Visibility.Visible : Visibility.Collapsed;
+
+        // The start error shows at the form it came from; a refused server address flags its own field.
+        ImportStartErrorPanel.Visibility = ViewModel.ImportStartErrorShown != null ? Visibility.Visible : Visibility.Collapsed;
+        ImportStartErrorText.Text = ViewModel.ImportStartErrorShown ?? "";
+        if (ViewModel.EmbyServerUrlInvalid) EmbyServerUrlBox.BorderBrush = (Brush)Application.Current.Resources["ErrorBrush"];
+        else EmbyServerUrlBox.ClearValue(Control.BorderBrushProperty);
 
         // Start button enabled state
         StartImportButton.IsEnabled = ViewModel.CanStartImport && !ViewModel.IsImporting;
@@ -3666,6 +3757,8 @@ _webhookPlexAuthCts?.Cancel();
         => ViewModel.EmbySavedPassword = EmbySavedPasswordBox.Password;
     private void PlexSavedToken_Changed(object sender, RoutedEventArgs e)
         => ViewModel.PlexSavedToken = PlexSavedTokenBox.Password;
+    private void EmbyDirectPassword_Changed(object sender, RoutedEventArgs e)
+        => ViewModel.EmbyDirectPassword = EmbyDirectPasswordBox.Password;
     private void JellyfinPassword_Changed(object sender, RoutedEventArgs e)
         => ViewModel.JellyfinPassword = JellyfinPasswordBox.Password;
 
@@ -3738,7 +3831,14 @@ _webhookPlexAuthCts?.Cancel();
     {
         var submittedConnectSession = ViewModel.ImportSourceType == "emby" && ViewModel.ImportEmbyMode == "connect"
             ? ViewModel.EmbyConnectSessionId : null;
+        var submittedBoxes = (Direct: EmbyDirectPasswordBox.Password, Saved: EmbySavedPasswordBox.Password, Token: PlexSavedTokenBox.Password, Jellyfin: JellyfinPasswordBox.Password);
         await ViewModel.StartImportCommand.ExecuteAsync(null);
+        // A started run took the password or token it was sent: the boxes are cleared, unless something else was typed since.
+        void Cleared(PasswordBox box, string submitted, string model) { if (model.Length == 0 && submitted.Length > 0 && box.Password == submitted) box.Password = ""; }
+        Cleared(EmbyDirectPasswordBox, submittedBoxes.Direct, ViewModel.EmbyDirectPassword);
+        Cleared(EmbySavedPasswordBox, submittedBoxes.Saved, ViewModel.EmbySavedPassword);
+        Cleared(PlexSavedTokenBox, submittedBoxes.Token, ViewModel.PlexSavedToken);
+        Cleared(JellyfinPasswordBox, submittedBoxes.Jellyfin, ViewModel.JellyfinPassword);
         // Only a consumed authorization clears the native controls. PasswordChanged
         // can still be queued when a failed request completes; copying the model
         // back on failure would discard that usable input.
@@ -6556,6 +6656,21 @@ _webhookPlexAuthCts?.Cancel();
         App.MainWindowInstance?.NavigateToHome();
     }
 
+    private sealed record HouseholdSessionOwner(ApiIdentityContext Identity, long AccessGeneration, string? AccountId);
+    private sealed record HouseholdStreamDisplay(string Id, string? Poster, string Profile, bool Paused, string Delivery,
+        bool Jellyfin, string Title, string? ItemId, int FileId, string? Subtitle);
+    private sealed record HouseholdStreamRow(HouseholdStreamDisplay Display, Border Element, TextBlock Meta);
+    private sealed class HouseholdStreamsView(StackPanel content, Border badge, TextBlock count, ProgressRing busy, TextBlock empty)
+    {
+        public StackPanel Content { get; } = content;
+        public Border Badge { get; } = badge;
+        public TextBlock Count { get; } = count;
+        public ProgressRing Busy { get; } = busy;
+        public TextBlock Empty { get; } = empty;
+        public List<HouseholdStreamRow> Rows { get; set; } = [];
+        public bool HasResult { get; set; }
+    }
+
     private void StartHouseholdSessionsPolling()
     {
         if (_householdSessionsTimer == null)
@@ -6563,113 +6678,119 @@ _webhookPlexAuthCts?.Cancel();
             _householdSessionsTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
             _householdSessionsTimer.Tick += async (_, _) =>
             {
-                if (ProfilesPanel.Visibility == Visibility.Visible)
+                if (IsLoaded && !_showingSettingsOverview && ProfilesPanel.Visibility == Visibility.Visible)
                     await LoadHouseholdSessionsAsync(showLoading: false);
             };
         }
-
-        _householdSessionsTimer.Stop();
         _householdSessionsTimer.Start();
     }
 
+    private void StopHouseholdSessionsPolling()
+    {
+        _householdSessionsTimer?.Stop();
+        if (_householdSessionsAuth is { } auth)
+        {
+            auth.UserChanged -= OnHouseholdIdentityChanged;
+            auth.ProfileChanged -= OnHouseholdIdentityChanged;
+            _householdSessionsAuth = null;
+        }
+        if (_householdSessionsClient is { } client)
+        {
+            client.ContextInvalidated -= OnHouseholdIdentityChanged;
+            _householdSessionsClient = null;
+        }
+        RetireHouseholdSessions();
+    }
+
+    private void RetireHouseholdSessions()
+    {
+        _householdSessionsOwner = null;
+        _householdSessionsRead = null;
+        var lifetime = _householdSessionsLifetime;
+        _householdSessionsLifetime = null;
+        lifetime?.Cancel();
+        lifetime?.Dispose();
+        _householdStreams = null;
+        HouseholdStreamsPanel.Children.Clear();
+        HouseholdStreamsPanel.Visibility = Visibility.Collapsed;
+    }
+
+    private void OnHouseholdIdentityChanged()
+    {
+        void Retire()
+        {
+            if (_householdSessionsOwner is { } owner && _householdSessionsClient is { } client && owner != HouseholdOwner(client, _householdSessionsAuth!))
+                RetireHouseholdSessions();
+        }
+        if (DispatcherQueue.HasThreadAccess) Retire();
+        else DispatcherQueue.TryEnqueue(Retire);
+    }
+
+    private static HouseholdSessionOwner HouseholdOwner(SiloApiClient client, AuthService auth) =>
+        new(client.CaptureIdentityContext(), client.CaptureContext().AccessGeneration, auth.CurrentUser?.Id);
+
     private async Task LoadHouseholdSessionsAsync(bool showLoading)
     {
-        if (_householdSessionsLoading) return;
-        _householdSessionsLoading = true;
-        var generation = Interlocked.Increment(ref _householdSessionsLoadGeneration);
+        var client = App.Services.GetRequiredService<SiloApiClient>();
+        var auth = App.Services.GetRequiredService<AuthService>();
+        if (_householdSessionsClient == null)
+        {
+            _householdSessionsClient = client;
+            client.ContextInvalidated += OnHouseholdIdentityChanged;
+            _householdSessionsAuth = auth;
+            auth.ProfileChanged += OnHouseholdIdentityChanged;
+            auth.UserChanged += OnHouseholdIdentityChanged;
+        }
+        var owner = HouseholdOwner(client, auth);
+        if (owner != _householdSessionsOwner)
+        {
+            RetireHouseholdSessions();
+            _householdSessionsOwner = owner;
+        }
+        if (_householdSessionsRead != null || !auth.IsLoggedIn) return;
 
+        var lifetime = _householdSessionsLifetime ??= new CancellationTokenSource();
+        using var read = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        read.CancelAfter(TimeSpan.FromSeconds(10));
+        _householdSessionsRead = read;
+        bool Current() => ReferenceEquals(_householdSessionsRead, read) && HouseholdOwner(client, auth) == owner;
         HouseholdStreamsPanel.Visibility = Visibility.Visible;
-        HouseholdStreamsPanel.Children.Clear();
-        if (showLoading && _householdSessions.Count == 0)
-            HouseholdStreamsPanel.Children.Add(BuildHouseholdStreamsLoadingCard());
-        else
-            HouseholdStreamsPanel.Children.Add(BuildHouseholdStreamsCard(_householdSessions, refreshing: true));
-
+        var view = _householdStreams ??= BuildHouseholdStreamsCard(showLoading);
+        view.Busy.Visibility = Visibility.Visible;
+        view.Busy.IsActive = true;
         try
         {
-            var authApi = App.Services.GetRequiredService<AuthApi>();
-            var sessions = await authApi.GetHouseholdSessionsAsync();
-            if (generation != Volatile.Read(ref _householdSessionsLoadGeneration)) return;
-            _householdSessions = sessions;
-            HouseholdStreamsPanel.Children.Clear();
-            HouseholdStreamsPanel.Children.Add(BuildHouseholdStreamsCard(sessions, refreshing: false));
+            var sessions = await App.Services.GetRequiredService<AuthApi>().GetHouseholdSessionsAsync(read.Token);
+            if (Current() && !read.IsCancellationRequested)
+                UpdateHouseholdStreams(view, sessions, owner, lifetime.Token);
         }
         catch (ApiException ex) when (ex.StatusCode is 403 or 404)
         {
-            // Older servers did not expose this account-scoped route. Do not
-            // leave a permanently empty error card on those versions.
-            HouseholdStreamsPanel.Visibility = Visibility.Collapsed;
+            if (Current()) RetireHouseholdSessions();
         }
         catch
         {
-            // React Query keeps the last successful result during a failed
-            // refetch. Match that behavior and avoid making the panel flash.
-            HouseholdStreamsPanel.Children.Clear();
-            HouseholdStreamsPanel.Children.Add(BuildHouseholdStreamsCard(_householdSessions, refreshing: false));
+            if (Current() && !view.HasResult) UpdateHouseholdStreams(view, [], owner, lifetime.Token);
         }
         finally
         {
-            _householdSessionsLoading = false;
-        }
-    }
-
-    private Border BuildHouseholdStreamsLoadingCard()
-    {
-        var card = CreateHouseholdStreamsCard();
-        var content = new StackPanel { Spacing = 12 };
-        content.Children.Add(BuildHouseholdStreamsHeader([], refreshing: true));
-        for (var index = 0; index < 2; index++)
-        {
-            content.Children.Add(new Border
+            if (ReferenceEquals(_householdSessionsRead, read))
             {
-                Height = 80,
-                Background = (Brush)Application.Current.Resources["SurfaceBrush"],
-                BorderBrush = (Brush)Application.Current.Resources["BorderBrush"],
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(10),
-                Opacity = 0.62,
-            });
+                _householdSessionsRead = null;
+                view.Busy.IsActive = false;
+                view.Busy.Visibility = Visibility.Collapsed;
+            }
         }
-        card.Child = content;
-        return card;
     }
 
-    private Border BuildHouseholdStreamsCard(IReadOnlyList<PlaybackSessionSummary> sessions, bool refreshing)
+    private HouseholdStreamsView BuildHouseholdStreamsCard(bool showLoading)
     {
-        var card = CreateHouseholdStreamsCard();
-        var stack = new StackPanel { Spacing = 12 };
-        stack.Children.Add(BuildHouseholdStreamsHeader(sessions, refreshing));
-
-        if (sessions.Count == 0)
+        var card = new Border
         {
-            stack.Children.Add(new TextBlock
-            {
-                Text = L("web.profiles.streams.empty", "No one is streaming right now."),
-                FontSize = 13,
-                Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"],
-            });
-        }
-        else
-        {
-            foreach (var session in sessions)
-                stack.Children.Add(BuildHouseholdStreamRow(session));
-        }
-
-        card.Child = stack;
-        return card;
-    }
-
-    private static Border CreateHouseholdStreamsCard() => new()
-    {
-        Background = (Brush)Application.Current.Resources["CardBackgroundBrush"],
-        BorderBrush = (Brush)Application.Current.Resources["BorderBrush"],
-        BorderThickness = new Thickness(1),
-        CornerRadius = new CornerRadius(10),
-        Padding = new Thickness(16),
-    };
-
-    private FrameworkElement BuildHouseholdStreamsHeader(IReadOnlyList<PlaybackSessionSummary> sessions, bool refreshing)
-    {
+            Background = (Brush)Application.Current.Resources["CardBackgroundBrush"],
+            BorderBrush = (Brush)Application.Current.Resources["BorderBrush"],
+            BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10), Padding = new Thickness(16),
+        };
         var header = new Grid { ColumnSpacing = 12 };
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -6679,72 +6800,95 @@ _webhookPlexAuthCts?.Cancel();
         titleRow.Children.Add(new TextBlock
         {
             Text = L("web.profiles.streams.heading", "Active streams"),
-            FontSize = 14,
-            FontWeight = FontWeights.SemiBold,
+            FontSize = 14, FontWeight = FontWeights.SemiBold,
             Foreground = (Brush)Application.Current.Resources["PrimaryTextBrush"],
             VerticalAlignment = VerticalAlignment.Center,
         });
-        if (sessions.Count > 0)
+        var count = new TextBlock { FontSize = 10, FontWeight = FontWeights.SemiBold };
+        var live = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+        live.Children.Add(new FontIcon { Glyph = "\uE720", FontSize = 10, VerticalAlignment = VerticalAlignment.Center });
+        live.Children.Add(count);
+        var badge = new Border
         {
-            var live = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
-            live.Children.Add(new FontIcon { Glyph = "\uE720", FontSize = 10, VerticalAlignment = VerticalAlignment.Center });
-            live.Children.Add(new TextBlock { Text = $"{sessions.Count} live", FontSize = 10, FontWeight = FontWeights.SemiBold });
-            titleRow.Children.Add(new Border
-            {
-                Background = (Brush)Application.Current.Resources["AccentBackgroundBrush"],
-                CornerRadius = new CornerRadius(10),
-                Padding = new Thickness(7, 2, 7, 2),
-                Child = live,
-            });
-        }
+            Background = (Brush)Application.Current.Resources["AccentBackgroundBrush"],
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(7, 2, 7, 2), Child = live, Visibility = Visibility.Collapsed,
+        };
+        titleRow.Children.Add(badge);
         titleStack.Children.Add(titleRow);
         titleStack.Children.Add(new TextBlock
         {
             Text = L("web.profiles.streams.hint", "Playback happening on any profile in this account."),
-            FontSize = 13,
-            Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"],
+            FontSize = 13, Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"],
             TextWrapping = TextWrapping.Wrap,
         });
         header.Children.Add(titleStack);
 
-        if (refreshing)
+        var busy = new ProgressRing { Width = 16, Height = 16, VerticalAlignment = VerticalAlignment.Top };
+        Grid.SetColumn(busy, 1);
+        header.Children.Add(busy);
+        var empty = new TextBlock
         {
-            var progress = new ProgressRing { Width = 16, Height = 16, IsActive = true, VerticalAlignment = VerticalAlignment.Top };
-            Grid.SetColumn(progress, 1);
-            header.Children.Add(progress);
+            Text = L("web.profiles.streams.empty", "No one is streaming right now."),
+            FontSize = 13, Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"],
+            Visibility = showLoading ? Visibility.Collapsed : Visibility.Visible,
+        };
+        var content = new StackPanel { Spacing = 12, Children = { header, empty } };
+        if (showLoading)
+        {
+            for (var index = 0; index < 2; index++)
+            {
+                content.Children.Add(new Border
+                {
+                    Height = 80, Background = (Brush)Application.Current.Resources["SurfaceBrush"],
+                    BorderBrush = (Brush)Application.Current.Resources["BorderBrush"], BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(10), Opacity = 0.62,
+                });
+            }
         }
-        return header;
+        card.Child = content;
+        HouseholdStreamsPanel.Children.Add(card);
+        return new(content, badge, count, busy, empty);
     }
 
-    private FrameworkElement BuildHouseholdStreamRow(PlaybackSessionSummary session)
+    private void UpdateHouseholdStreams(HouseholdStreamsView view, IReadOnlyList<PlaybackSessionSummary> sessions,
+        HouseholdSessionOwner owner, CancellationToken lifetime)
     {
-        var row = new Border
+        var next = new List<HouseholdStreamRow>(sessions.Count);
+        var reusable = new List<HouseholdStreamRow>(view.Rows);
+        foreach (var session in sessions)
         {
-            BorderBrush = (Brush)Application.Current.Resources["BorderBrush"],
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(12),
-        };
-        var layout = new Grid { ColumnSpacing = 12 };
-        layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(40) });
-        layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var display = DescribeHouseholdStream(session);
+            var previous = reusable.FindIndex(row => row.Display == display);
+            var row = previous < 0 ? BuildHouseholdStreamRow(display, owner, lifetime) : reusable[previous];
+            if (previous >= 0) reusable.RemoveAt(previous);
+            var meta = HouseholdStreamMeta(session);
+            if (row.Meta.Text != meta) row.Meta.Text = meta;
+            next.Add(row);
+        }
 
-        var poster = new Border
+        var children = view.Content.Children;
+        var retained = next.Select(row => row.Element).ToHashSet();
+        for (var index = children.Count - 1; index >= 2; index--)
+            if (children[index] is not Border row || !retained.Contains(row)) children.RemoveAt(index);
+        for (var index = 0; index < next.Count; index++)
         {
-            Width = 40,
-            Height = 56,
-            Background = (Brush)Application.Current.Resources["SurfaceBrush"],
-            CornerRadius = new CornerRadius(4),
-            VerticalAlignment = VerticalAlignment.Top,
-        };
-        if (!string.IsNullOrWhiteSpace(session.PosterUrl) && Uri.TryCreate(session.PosterUrl, UriKind.Absolute, out var posterUri))
-            poster.Child = new Image { Source = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(posterUri) { DecodePixelType = Microsoft.UI.Xaml.Media.Imaging.DecodePixelType.Logical, DecodePixelWidth = 40 }, Stretch = Stretch.UniformToFill };
-        layout.Children.Add(poster);
+            var row = next[index].Element;
+            var position = index + 2;
+            if (position < children.Count && ReferenceEquals(children[position], row)) continue;
+            if (children.Contains(row)) children.Remove(row);
+            children.Insert(position, row);
+        }
+        view.Rows = next;
+        view.HasResult = true;
+        var count = $"{sessions.Count} live";
+        if (view.Count.Text != count) view.Count.Text = count;
+        view.Badge.Visibility = sessions.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        view.Empty.Visibility = sessions.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
 
-        var content = new StackPanel { Spacing = 6 };
-        var badgeRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        badgeRow.Children.Add(ProfileBadge(string.IsNullOrWhiteSpace(session.ProfileName) ? L("web.profiles.streams.profileFallback", "Profile") : session.ProfileName.Trim()));
-        badgeRow.Children.Add(ProfileBadge(session.IsPaused ? "\u23F8  Paused" : "\u25B6  Playing"));
+    private static HouseholdStreamDisplay DescribeHouseholdStream(PlaybackSessionSummary session)
+    {
         var method = session.PlayMethod?.Trim().ToLowerInvariant() switch
         {
             "direct" => L("web.player.info.delivery.directPlay", "Direct play"),
@@ -6753,66 +6897,95 @@ _webhookPlexAuthCts?.Cancel();
             _ => L("web.common.activity.method.unknown.label", "Unknown"),
         };
         var bitrate = SessionDisplayText.FormatBitrate(session.StreamBitrateKbps);
+        var delivery = string.IsNullOrWhiteSpace(bitrate) ? method : $"{method} · {bitrate}";
+        var profile = string.IsNullOrWhiteSpace(session.ProfileName) ? L("web.profiles.streams.profileFallback", "Profile") : session.ProfileName.Trim();
+        return new(session.SessionId, session.PosterUrl, profile, session.IsPaused, delivery, session.IsJellyfinClient,
+            SessionDisplayText.GetTitle(session), SessionDisplayText.GetItemId(session), session.MediaFileId, SessionDisplayText.GetSubtitle(session));
+    }
+
+    private static string HouseholdStreamMeta(PlaybackSessionSummary session) => string.Join(" · ", new[]
+    {
+        FormatHouseholdStreamElapsed(session.StartedAt), SessionDisplayText.GetClientLabel(session),
+        session.ClientIp?.Trim() ?? "", session.NodeDisplayName?.Trim() ?? "",
+    }.Where(value => !string.IsNullOrWhiteSpace(value)));
+
+    private HouseholdStreamRow BuildHouseholdStreamRow(HouseholdStreamDisplay display, HouseholdSessionOwner owner,
+        CancellationToken lifetime)
+    {
+        var row = new Border
+        {
+            BorderBrush = (Brush)Application.Current.Resources["BorderBrush"],
+            BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10), Padding = new Thickness(12),
+        };
+        var layout = new Grid { ColumnSpacing = 12 };
+        layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(40) });
+        layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var poster = new Border
+        {
+            Width = 40, Height = 56, Background = (Brush)Application.Current.Resources["SurfaceBrush"],
+            CornerRadius = new CornerRadius(4), VerticalAlignment = VerticalAlignment.Top,
+        };
+        var client = _householdSessionsClient!;
+        var auth = _householdSessionsAuth!;
+        bool Current() => !lifetime.IsCancellationRequested && HouseholdOwner(client, auth) == owner;
+        if (AdminPosterArtwork.WebUrl(display.Poster) is { } url)
+        {
+            var image = new Image { Stretch = Stretch.UniformToFill };
+            poster.Child = image;
+            var artwork = new AdminPosterArtwork(row, "household-poster:" + owner.AccountId, Current, lifetime, 40, source => image.Source = source);
+            artwork.SetUrl(url);
+        }
+        layout.Children.Add(poster);
+
+        var content = new StackPanel { Spacing = 6 };
+        var badgeRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        badgeRow.Children.Add(ProfileBadge(display.Profile));
+        badgeRow.Children.Add(ProfileBadge(display.Paused ? "\u23F8  Paused" : "\u25B6  Playing"));
         badgeRow.Children.Add(new TextBlock
         {
-            Text = string.IsNullOrWhiteSpace(bitrate) ? method : $"{method} · {bitrate}",
-            FontSize = 11,
+            Text = display.Delivery, FontSize = 11,
             Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"],
             VerticalAlignment = VerticalAlignment.Center,
         });
-        if (session.IsJellyfinClient) badgeRow.Children.Add(ProfileBadge("JF"));
+        if (display.Jellyfin) badgeRow.Children.Add(ProfileBadge("JF"));
         content.Children.Add(badgeRow);
 
-        var title = SessionDisplayText.GetTitle(session);
-        if (SessionDisplayText.GetItemId(session) is { } contentId && session.MediaFileId > 0)
+        if (display.ItemId is { } item && display.FileId > 0)
         {
-            var fileId = session.MediaFileId;
-            var titleLink = new HyperlinkButton
+            var link = new HyperlinkButton
             {
-                Content = title,
-                Padding = new Thickness(0),
-                FontSize = 13,
-                FontWeight = FontWeights.SemiBold,
+                Content = display.Title, Padding = new Thickness(0), FontSize = 13, FontWeight = FontWeights.SemiBold,
                 Foreground = (Brush)Application.Current.Resources["PrimaryTextBrush"],
             };
-            titleLink.Click += (_, _) => _ = App.Services.GetRequiredService<PlayerService>().PlayAsync(contentId, fileId: fileId);
-            content.Children.Add(titleLink);
+            link.Click += (_, _) =>
+            {
+                if (row.IsLoaded && Current()) _ = App.Services.GetRequiredService<PlayerService>().PlayAsync(item, fileId: display.FileId);
+            };
+            content.Children.Add(link);
         }
         else
         {
             content.Children.Add(new TextBlock
             {
-                Text = title,
-                FontSize = 13,
-                FontWeight = FontWeights.SemiBold,
+                Text = display.Title, FontSize = 13, FontWeight = FontWeights.SemiBold,
                 Foreground = (Brush)Application.Current.Resources["PrimaryTextBrush"],
                 TextTrimming = TextTrimming.CharacterEllipsis,
             });
         }
 
-        var subtitle = SessionDisplayText.GetSubtitle(session);
-        if (!string.IsNullOrWhiteSpace(subtitle))
-            content.Children.Add(new TextBlock { Text = subtitle, FontSize = 11, Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"], TextTrimming = TextTrimming.CharacterEllipsis });
+        if (!string.IsNullOrWhiteSpace(display.Subtitle))
+            content.Children.Add(new TextBlock { Text = display.Subtitle, FontSize = 11, Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"], TextTrimming = TextTrimming.CharacterEllipsis });
 
-        var meta = new[]
+        var meta = new TextBlock
         {
-            FormatHouseholdStreamElapsed(session.StartedAt),
-            SessionDisplayText.GetClientLabel(session),
-            session.ClientIp?.Trim() ?? "",
-            session.NodeDisplayName?.Trim() ?? "",
-        }.Where(value => !string.IsNullOrWhiteSpace(value));
-        content.Children.Add(new TextBlock
-        {
-            Text = string.Join(" · ", meta),
-            FontSize = 11,
-            Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"],
+            FontSize = 11, Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"],
             TextTrimming = TextTrimming.CharacterEllipsis,
-        });
+        };
+        content.Children.Add(meta);
         Grid.SetColumn(content, 1);
         layout.Children.Add(content);
         row.Child = layout;
-
-        return row;
+        return new(display, row, meta);
     }
 
     private static string FormatHouseholdStreamElapsed(string startedAt)
