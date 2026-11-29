@@ -10,6 +10,7 @@ using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin;
 using SiloPlayer.Controls;
 using SiloPlayer.Helpers;
+using SiloPlayer.Services;
 using static SiloPlayer.Views.Admin.AdminLibrariesUi;
 
 namespace SiloPlayer.Views.Admin;
@@ -33,6 +34,7 @@ public sealed partial class AdminLibrariesPage : Page, IAdminNavigationGuard, IA
     internal const double WideTableBreakpoint = 1280;
 
     private readonly AdminLibrariesApi _api;
+    private readonly AccessibilityService? _accessibility;
     private readonly AdminMonitorAuthority _authority;
     private readonly IAdminRealtimeChannel? _realtime;
     private readonly ServerActivityStore? _activity;
@@ -79,7 +81,10 @@ public sealed partial class AdminLibrariesPage : Page, IAdminNavigationGuard, IA
     public AdminLibrariesController? Controller => _controller;
 
     public AdminLibrariesPage() : this(App.Services.GetRequiredService<AdminLibrariesApi>(), App.Services.GetRequiredService<AdminMonitorAuthority>(),
-        App.Services.GetService<AdminLibrariesRealtimeSource>()?.Channel, App.Services.GetRequiredService<ServerActivityStore>()) { }
+        App.Services.GetService<AdminLibrariesRealtimeSource>()?.Channel, App.Services.GetRequiredService<ServerActivityStore>())
+    {
+        _accessibility = App.Services.GetService<AccessibilityService>();
+    }
 
     public AdminLibrariesPage(AdminLibrariesApi api, AdminMonitorAuthority authority, IAdminRealtimeChannel? realtime, ServerActivityStore? activity = null)
     {
@@ -116,8 +121,16 @@ public sealed partial class AdminLibrariesPage : Page, IAdminNavigationGuard, IA
         _content.Visibility = Visibility.Collapsed;
 
         SizeChanged += (_, _) => ApplyWidth();
-        Loaded += (_, _) => Open();
-        Unloaded += (_, _) => Close();
+        Loaded += (_, _) =>
+        {
+            if (_accessibility != null) _accessibility.TextScaleChanged += ApplyWidth;
+            Open();
+        };
+        Unloaded += (_, _) =>
+        {
+            if (_accessibility != null) _accessibility.TextScaleChanged -= ApplyWidth;
+            Close();
+        };
     }
 
     protected override void OnNavigatedTo(NavigationEventArgs args)
@@ -393,10 +406,11 @@ public sealed partial class AdminLibrariesPage : Page, IAdminNavigationGuard, IA
     {
         var width = XamlRoot?.Size.Width ?? ActualWidth;
         if (width <= 0) return;
-        var wide = width >= TableBreakpoint;
+        var scale = _accessibility?.TextScaleFactor ?? 1;
+        var wide = width >= TableBreakpoint * scale;
         var phone = width < 640;
-        var compact = wide && width < WideTableBreakpoint;
-        var wideTable = width >= WideTableBreakpoint;
+        var wideTable = width >= WideTableBreakpoint * scale;
+        var compact = wide && !wideTable;
         if (wide == _wide && phone == _phone && compact == _compactTable && wideTable == _wideTable) return;
         _wide = wide; _phone = phone; _compactTable = compact; _wideTable = wideTable;
         _renderedHeaderKey = null; _renderedListKey = null;

@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Core.Services;
@@ -10,12 +9,19 @@ namespace SiloPlayer.Services;
 public sealed class AccessibilityService(SettingsService settingsService, ThemeService themeService)
 {
     private sealed record Baseline(double FontSize, FontWeight FontWeight, double LineHeight = 0);
-    private readonly ConditionalWeakTable<FrameworkElement, Baseline> _baselines = new();
+    // XAML can recreate a managed wrapper while the native element remains in the tree.
+    // Store the original typography on the element so another layout pass sees the same baseline.
+    private static readonly DependencyProperty BaselineProperty = DependencyProperty.RegisterAttached(
+        "TypographyBaseline", typeof(object), typeof(AccessibilityService), new PropertyMetadata(null));
     private bool _typographyModified;
+
+    public double TextScaleFactor => AccessibilityTypographyPolicy.ScaleFactor(settingsService.Load().UiTextScale);
+    public event Action? TextScaleChanged;
 
     public void Apply(string textScale, string textWeight, bool highContrast, DependencyObject? root = null)
     {
         var settings = settingsService.Load();
+        var previousFactor = TextScaleFactor;
         settings.UiTextScale = NormalizeScale(textScale);
         settings.UiTextWeight = textWeight == "strong" ? "strong" : "default";
         settings.UiHighContrast = highContrast;
@@ -26,8 +32,10 @@ public sealed class AccessibilityService(SettingsService settingsService, ThemeS
         // afterwards would cover the system palette. Turning high contrast off stays exact.
         themeService.ApplyTheme(themeService.CurrentTheme);
 
+        var factor = TextScaleFactor;
+        if (factor != previousFactor) TextScaleChanged?.Invoke();
         root ??= App.MainWindowInstance?.Content;
-        if (root != null) ApplyTypography(root, ScaleFactor(settings.UiTextScale), settings.UiTextWeight == "strong");
+        if (root != null) ApplyTypography(root, factor, settings.UiTextWeight == "strong");
     }
 
     /// <summary>
@@ -42,7 +50,7 @@ public sealed class AccessibilityService(SettingsService settingsService, ThemeS
         if (root == null || !AccessibilityTypographyPolicy.RequiresTreeWalk(
                 settings.UiTextScale, settings.UiTextWeight, _typographyModified))
             return;
-        ApplyTypography(root, ScaleFactor(NormalizeScale(settings.UiTextScale)), settings.UiTextWeight == "strong");
+        ApplyTypography(root, TextScaleFactor, settings.UiTextWeight == "strong");
     }
 
     private void ApplyTypography(DependencyObject node, double scale, bool strong)
@@ -62,21 +70,30 @@ public sealed class AccessibilityService(SettingsService settingsService, ThemeS
 
         if (node is TextBlock text)
         {
-            var baseline = _baselines.GetValue(text, element => new Baseline(text.FontSize, text.FontWeight, text.LineHeight));
+            var baseline = (Baseline?)text.GetValue(BaselineProperty);
+            if (baseline == null)
+            {
+                baseline = new(text.FontSize, text.FontWeight, text.LineHeight);
+                text.SetValue(BaselineProperty, baseline);
+            }
             text.FontSize = baseline.FontSize * scale;
             text.LineHeight = baseline.LineHeight * scale;
             text.FontWeight = strong ? StrongWeight(baseline.FontWeight) : baseline.FontWeight;
         }
         else if (node is Control control)
         {
-            var baseline = _baselines.GetValue(control, element => new Baseline(control.FontSize, control.FontWeight));
+            var baseline = (Baseline?)control.GetValue(BaselineProperty);
+            if (baseline == null)
+            {
+                baseline = new(control.FontSize, control.FontWeight);
+                control.SetValue(BaselineProperty, baseline);
+            }
             control.FontSize = baseline.FontSize * scale;
             control.FontWeight = strong ? StrongWeight(baseline.FontWeight) : baseline.FontWeight;
         }
     }
 
     private static string NormalizeScale(string? value) => value is "large" or "x-large" ? value : "default";
-    private static double ScaleFactor(string value) => value switch { "large" => 1.125, "x-large" => 1.25, _ => 1 };
     private static FontWeight StrongWeight(FontWeight baseline) => new()
     {
         Weight = baseline.Weight switch { < 500 => 520, < 600 => 600, < 700 => 700, _ => 800 }
