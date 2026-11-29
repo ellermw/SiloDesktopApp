@@ -52,8 +52,8 @@ public sealed class SubtitleReviewRegressionTests
         Assert.Contains("_liveSubtitleOperationOwner?.IsCurrentForAi == false", live);
         Assert.Contains("if (_switchingContent || IsLoading) _restorePausedAfterLoad = false;", live);
         Assert.Contains("else if (_mpv?.IsPaused == true) _mpv.Play();", live);
-        var overlay = File.ReadAllText(Path.Combine(TestRepository.Root, "src", "SiloPlayer", "Controls", "PlayerOverlay.xaml.cs"));
-        Assert.Contains("bool currentOwner() => operationOwner.IsCurrentForAi;", overlay);
+        var dialog = File.ReadAllText(Path.Combine(TestRepository.Root, "src", "SiloPlayer", "Services", "PlaybackSubtitleAiDialog.cs"));
+        Assert.Contains("bool currentOwner() => operationOwner.IsCurrentForAi;", dialog);
     }
 
     [Fact]

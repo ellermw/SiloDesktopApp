@@ -456,7 +456,7 @@ public sealed class PlayerServiceSourceTests
         var source = File.ReadAllText(Path.Combine(root, "src", "SiloPlayer", "Services", "PlayerService.cs"));
         var mpv = File.ReadAllText(Path.Combine(root, "src", "SiloPlayer.Player", "MpvPlayer.cs"));
         var aiDialog = File.ReadAllText(Path.Combine(root, "src", "SiloPlayer", "Controls", "SubtitleAiDialog.xaml.cs"));
-        var overlay = File.ReadAllText(Path.Combine(root, "src", "SiloPlayer", "Controls", "PlayerOverlay.xaml.cs"));
+        var playbackAiDialog = File.ReadAllText(Path.Combine(root, "src", "SiloPlayer", "Services", "PlaybackSubtitleAiDialog.cs"));
 
         Assert.Contains("subtitle_translation_started", source);
         Assert.Contains("subtitle_translation_cues", source);
@@ -505,8 +505,8 @@ public sealed class PlayerServiceSourceTests
         Assert.Contains("if (_resumeAfterLiveSubtitleBuffer)", begin, StringComparison.Ordinal);
         Assert.Contains("_mpv.Pause();", begin, StringComparison.Ordinal);
         Assert.Contains("Playback pauses while the first lines are translated", aiDialog, StringComparison.Ordinal);
-        Assert.Contains("MediaLanguageCatalog.Normalize(selection.SourceLanguage)", overlay, StringComparison.Ordinal);
-        Assert.Contains("MediaLanguageCatalog.Normalize(selection.TargetLanguage)", overlay, StringComparison.Ordinal);
+        Assert.Contains("MediaLanguageCatalog.Normalize(selection.SourceLanguage)", playbackAiDialog, StringComparison.Ordinal);
+        Assert.Contains("MediaLanguageCatalog.Normalize(selection.TargetLanguage)", playbackAiDialog, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1475,18 +1475,18 @@ public sealed class PlayerServiceSourceTests
             "SiloPlayer",
             "Services",
             "PlayerService.cs"));
-        var overlay = File.ReadAllText(Path.Combine(
+        var dialog = File.ReadAllText(Path.Combine(
             root,
             "src",
             "SiloPlayer",
-            "Controls",
-            "PlayerOverlay.xaml.cs"));
+            "Services",
+            "PlaybackSubtitleAiDialog.cs"));
 
         Assert.Contains("session?.SubtitleUrls.Any(IsTranslatableSubtitleSource) == true", service);
         Assert.Contains("currentVersion?.AudioTracks?.Count > 0", service);
-        Assert.Contains("IsTranslatableSubtitleSource(entry.Track)", overlay);
+        Assert.Contains(".Where(IsTranslatableSubtitleSource)", dialog);
         Assert.Contains("\"pgs\" or \"hdmv_pgs_subtitle\" or \"sup\"", service);
-        Assert.Contains("\"srt\" or \"subrip\" or \"vtt\" or \"webvtt\"", overlay);
+        Assert.Contains("\"srt\" or \"subrip\" or \"vtt\" or \"webvtt\"", dialog);
     }
 
     [Fact]

@@ -44,6 +44,7 @@ public sealed partial class MainWindow : Window
     private readonly RealtimeMediaStateRefresh _realtimeMediaStateRefresh;
     private bool _windowClosed;
     private readonly PlayerService _playerService;
+    private readonly PlaybackSubtitleAiDialog _subtitleAiDialog;
     private readonly ThemeService _themeService;
     private readonly UICustomizationService _uiCustomizationService;
     private readonly AsyncLoadVersionGate _brandingLoadGate = new();
@@ -179,6 +180,7 @@ public sealed partial class MainWindow : Window
 
         // Listen for player state changes
         _playerService = App.Services.GetRequiredService<PlayerService>();
+        _subtitleAiDialog = new PlaybackSubtitleAiDialog(_playerService, DispatcherQueue);
         _playerService.StateChanged += OnPlayerStateChanged;
         MiniPlayerBarControl.SizeChanged += (_, args) =>
         {
@@ -3271,7 +3273,7 @@ public sealed partial class MainWindow : Window
     }
 
     public Task ShowSubtitleAiDialogAsync(XamlRoot? dialogXamlRoot = null, Func<bool>? isCurrent = null, bool activate = true, Func<ContentDialog, Task>? showDialog = null)
-        => PlayerOverlayControl.ShowSubtitleAiDialogAsync(dialogXamlRoot, isCurrent, activate, showDialog);
+        => _subtitleAiDialog.ShowSubtitleAiDialogAsync(dialogXamlRoot ?? RootGrid.XamlRoot, isCurrent, activate, showDialog);
 
     public async void NavigateToHome()
     {

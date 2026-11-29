@@ -1803,10 +1803,11 @@ internal static partial class SubtitleIdentityNativeFixture
             else if (refresh) wire.BeforeAiInventory = () => { entered.TrySetResult(); return release.Task; };
             else wire.BeforeAiJob = () => { entered.TrySetResult(); return release.Task; };
             wire.DownloadedInventory = new() { Subtitles = [new() { Id = 91, Language = "fr", Format = "srt" }] };
-            var monitor = typeof(PlayerOverlay).GetMethod("MonitorSubtitleAiJobAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var dialogType = typeof(PlayerService).Assembly.GetType("SiloPlayer.Services.PlaybackSubtitleAiDialog", throwOnError: true)!;
+            var dialog = Activator.CreateInstance(dialogType, service, parent.DispatcherQueue)!;
+            var monitor = dialogType.GetMethod("MonitorSubtitleAiJobAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
             var capturedOwner = typeof(PlayerService).GetMethod("CaptureSubtitleOperationOwner", BindingFlags.Instance | BindingFlags.NonPublic)?.Invoke(service, [session]);
-            var pending = (Task)monitor.Invoke(overlay, monitor.GetParameters().Length == 3
-                ? [authority.PlaybackApi, 77L, 42] : [authority.PlaybackApi, 77L, 42, capturedOwner])!;
+            var pending = (Task)monitor.Invoke(dialog, [authority.PlaybackApi, 77L, 42, capturedOwner])!;
             try
             {
                 await entered.Task.WaitAsync(TimeSpan.FromSeconds(4)); Change(); release.TrySetResult();
