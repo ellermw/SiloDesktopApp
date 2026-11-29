@@ -17,6 +17,7 @@ public sealed class AdminDirectConnectionsControllerTests
 {
     private const string StatusRead = "GET /api/v2/admin/direct-connections/status";
     private const string StatusRefresh = "GET /api/v2/admin/direct-connections/status?refresh=true";
+    private const string PeersRead = "GET /api/v2/admin/direct-connections/peers";
 
     private static string StatusJson(string directState = "on", string checkedAt = "2026-11-22T10:00:00.000Z") => $$"""
         {"enabled":true,"hosts":[{"host":{"id":"api","name":"API","role":"api"},"checked_at":"{{checkedAt}}",
@@ -35,6 +36,7 @@ public sealed class AdminDirectConnectionsControllerTests
         internal string Sensitive = """{"configured":[],"managed_by_env":[],"managed_by_env_vars":{}}""";
         internal HttpStatusCode SettingsStatus = HttpStatusCode.OK;
         internal Func<HttpRequestMessage, Task<HttpResponseMessage>>? Status, Put;
+        internal Func<HttpResponseMessage>? Peers;
         internal bool Defer;
         internal readonly List<string> Puts = [];
 
@@ -48,6 +50,7 @@ public sealed class AdminDirectConnectionsControllerTests
             {
                 var path = request.RequestUri!.AbsolutePath;
                 if (path.EndsWith("/direct-connections/status")) return Status != null ? await Status(request) : AdminMonitorKit.Json(StatusJson());
+                if (path.EndsWith("/direct-connections/peers")) return Peers?.Invoke() ?? AdminMonitorKit.Json("""{"items":[]}""");
                 if (request.Method == HttpMethod.Put)
                 {
                     var body = await request.Content!.ReadAsStringAsync();
@@ -100,61 +103,74 @@ public sealed class AdminDirectConnectionsControllerTests
     // ── when the section exists ──────────────────────────
 
     [Fact]
-    public async Task ASectionSavedOffAndNothingStagedExistsNowhereAndSendsNoStatusRequest()
+    public async Task ASectionSavedOffStaysVisibleWithoutDiagnosticsOrPolling()
     {
         using var h = await OpenedAsync(configure: h => h.Enabled = "false");
         Assert.True(h.Controller.State.Loaded);
-        Assert.False(h.Controller.State.SectionVisible);
+        Assert.True(h.Controller.State.SectionVisible);
+        Assert.False(h.Controller.State.DiagnosticsVisible);
         Assert.False(h.Controller.State.StatusLoading);
+        Assert.False(h.Controller.IsPolling);
         h.Time.Advance(TimeSpan.FromSeconds(45));
         await Task.Delay(50);
         Assert.Equal(0, h.Count(StatusRead));
         Assert.Equal(0, h.Count(StatusRefresh));
+        Assert.Equal(0, h.Count(PeersRead));
     }
 
     [Fact]
-    public async Task StagingASettingMakesTheSectionAppearAndReadAndDiscardingRemovesItAgain()
+    public async Task StagedSettingsKeepTheirDraftButDoNotStartDiagnosticsWhileSavedOff()
     {
         using var h = await OpenedAsync(configure: h => h.Enabled = "false");
         Assert.True(h.Controller.SetPortMapping(false));
         Assert.True(h.Controller.State.SectionVisible);
-        await Until(() => h.Controller.State.Status != null, "status read");
-        Assert.Equal(1, h.Count(StatusRead));
+        Assert.True(R.AdvancedForcedOpen(h.Controller.State.DirtyKeys));
+        Assert.True(h.Controller.SetEnabled(true));
+        Assert.False(h.Controller.State.DiagnosticsVisible);
         h.Controller.Discard();
-        Assert.False(h.Controller.State.SectionVisible);
+        Assert.True(h.Controller.State.SectionVisible);
+        Assert.Empty(h.Controller.State.DirtyKeys);
         Assert.Null(h.Controller.State.Status);
         h.Time.Advance(TimeSpan.FromSeconds(30));
         await Task.Delay(50);
-        Assert.Equal(1, h.Count(StatusRead));
+        Assert.Equal(0, h.Count(StatusRead));
+        Assert.Equal(0, h.Count(PeersRead));
     }
 
     [Fact]
     public async Task ASavedOnSectionReadsOnceOnOpenWithNoQueryAndNoBody()
     {
         using var h = await OpenedAsync();
-        await Until(() => h.Controller.State.Status != null, "status read");
+        await Until(() => h.Controller.State.Status != null && h.Controller.State.Peers != null, "status and peers read");
         Assert.True(h.Controller.State.SectionVisible);
         Assert.Equal(1, h.Count(StatusRead));
         Assert.Equal(0, h.Count(StatusRefresh));
+        Assert.Equal(1, h.Count(PeersRead));
+        Assert.Empty(h.Controller.State.Peers!);
         Assert.Equal("on", h.Controller.State.Status!.Hosts.Single().Features.Single().State);
         Assert.All(h.Kit.Http.Bodies, body => Assert.Equal("", body));
     }
 
     [Fact]
-    public async Task TurningTheSavedSwitchOffAndSavingRemovesTheSectionAndStopsReading()
+    public async Task SavingOffKeepsTheSectionAndStopsBothReads()
     {
         using var h = await OpenedAsync();
-        await Until(() => h.Controller.State.Status != null, "status read");
+        await Until(() => h.Controller.State.Status != null && h.Controller.State.Peers != null, "status and peers read");
         Assert.True(h.Controller.SetEnabled(false));
-        Assert.True(h.Controller.State.SectionVisible, "the draft keeps the section reachable");
+        Assert.True(h.Controller.State.DiagnosticsVisible, "diagnostics follow the saved value");
         await h.Controller.SaveAsync();
         Assert.Equal(["{\"values\":{\"direct_connections.enabled\":\"false\"}} | If-Match \"one\""], h.Puts);
-        Assert.False(h.Controller.State.SectionVisible);
+        Assert.True(h.Controller.State.SectionVisible);
+        Assert.False(h.Controller.State.DiagnosticsVisible);
+        Assert.False(h.Controller.IsPolling);
         Assert.Null(h.Controller.State.Status);
+        Assert.Null(h.Controller.State.Peers);
         var reads = h.Count(StatusRead);
+        var peerReads = h.Count(PeersRead);
         h.Time.Advance(TimeSpan.FromSeconds(45));
         await Task.Delay(50);
         Assert.Equal(reads, h.Count(StatusRead));
+        Assert.Equal(peerReads, h.Count(PeersRead));
     }
 
     [Fact]
@@ -163,7 +179,8 @@ public sealed class AdminDirectConnectionsControllerTests
         using var h = await OpenedAsync(configure: h => h.SettingsStatus = HttpStatusCode.ServiceUnavailable);
         Assert.False(h.Controller.State.Loaded);
         Assert.NotNull(h.Controller.State.LoadFailure);
-        Assert.False(h.Controller.State.SectionVisible);
+        Assert.True(h.Controller.State.SectionVisible);
+        Assert.False(h.Controller.SetEnabled(true));
         h.SettingsStatus = HttpStatusCode.OK;
         await h.Controller.ReloadAsync(false);
         Assert.Null(h.Controller.State.LoadFailure);
@@ -177,12 +194,13 @@ public sealed class AdminDirectConnectionsControllerTests
     public async Task ItPollsEveryFifteenSecondsOnlyWhileActive()
     {
         using var h = await OpenedAsync();
-        await Until(() => h.Controller.State.Status != null, "first read");
+        await Until(() => h.Controller.State.Status != null && h.Controller.State.Peers != null, "first reads");
         h.Time.Advance(TimeSpan.FromSeconds(14));
         await Task.Delay(30);
         Assert.Equal(1, h.Count(StatusRead));
+        Assert.Equal(1, h.Count(PeersRead));
         h.Time.Advance(TimeSpan.FromSeconds(1));
-        await Until(() => h.Count(StatusRead) == 2, "first poll");
+        await Until(() => h.Count(StatusRead) == 2 && h.Count(PeersRead) == 2, "first poll");
         // The request is out; wait until its answer is applied, so activation sees a finished read.
         for (long seen = -1; seen != h.Controller.State.Revision;) { seen = h.Controller.State.Revision; await Task.Delay(120); }
         h.Controller.SetActive(false);
@@ -190,10 +208,27 @@ public sealed class AdminDirectConnectionsControllerTests
         h.Time.Advance(TimeSpan.FromSeconds(60));
         await Task.Delay(30);
         Assert.Equal(2, h.Count(StatusRead));
+        Assert.Equal(2, h.Count(PeersRead));
         // Activation reads again only when the last read is a full interval old.
         h.Controller.SetActive(true);
-        await Until(() => h.Count(StatusRead) == 3, "activation read");
+        await Until(() => h.Count(StatusRead) == 3 && h.Count(PeersRead) == 3, "activation read");
         Assert.Equal(0, h.Count(StatusRefresh));
+    }
+
+    [Fact]
+    public async Task PeerFailuresShowTheProblemDetailAndTheNextPollRecovers()
+    {
+        const string detail = "The direct connections service is temporarily unavailable.";
+        using var h = await OpenedAsync(configure: h => h.Peers = () => Problem(HttpStatusCode.ServiceUnavailable, "dependency_unavailable", detail));
+        await Until(() => h.Controller.State.PeersFailure != null, "peer failure");
+        Assert.Null(h.Controller.State.Peers);
+        Assert.False(h.Controller.State.PeersLoading);
+        Assert.Equal(detail, h.Controller.State.PeersErrorDetail);
+        h.Peers = null;
+        h.Time.Advance(TimeSpan.FromSeconds(15));
+        await Until(() => h.Controller.State.Peers != null, "successful peer poll");
+        Assert.Null(h.Controller.State.PeersFailure);
+        Assert.Null(h.Controller.State.PeersErrorDetail);
     }
 
     [Fact]
@@ -385,18 +420,19 @@ public sealed class AdminDirectConnectionsControllerTests
     }
 
     [Fact]
-    public async Task ARunCheckAnswerForASectionThatWentAwayIsDiscarded()
+    public async Task ARunCheckAnswerAfterDisablingDirectConnectionsIsDiscarded()
     {
         var gate = new TaskCompletionSource<HttpResponseMessage>();
-        using var h = await OpenedAsync(configure: h => h.Enabled = "false");
-        h.Controller.SetPortMapping(false);
+        using var h = await OpenedAsync();
         await Until(() => h.Controller.State.Status != null, "first read");
         h.Status = request => request.RequestUri!.Query.Contains("refresh") ? gate.Task : Task.FromResult(AdminMonitorKit.Json(StatusJson()));
         var run = h.Controller.RunCheckAsync();
-        h.Controller.Discard();
+        h.Controller.SetEnabled(false);
+        await h.Controller.SaveAsync();
         gate.SetResult(AdminMonitorKit.Json(StatusJson("capped")));
         await run;
-        Assert.False(h.Controller.State.SectionVisible);
+        Assert.True(h.Controller.State.SectionVisible);
+        Assert.False(h.Controller.State.DiagnosticsVisible);
         Assert.Null(h.Controller.State.Status);
         Assert.False(h.Controller.State.Checking);
     }

@@ -23,3 +23,11 @@ public sealed record AdminDirectConnectionsStatus(bool Enabled, IReadOnlyList<Ad
 {
     public override string ToString() => nameof(AdminDirectConnectionsStatus);
 }
+
+public sealed record AdminDirectConnectionPeerHost(string Id, string Role, string Name);
+
+public sealed record AdminDirectConnectionPeer(string DeviceId, string? DeviceName, string UserId, string Username,
+    string PeerEndpoint, int LocalPort, DateTimeOffset ConnectedAt, string AddressFamily, string Class, AdminDirectConnectionPeerHost Host)
+{
+    public override string ToString() => nameof(AdminDirectConnectionPeer);
+}

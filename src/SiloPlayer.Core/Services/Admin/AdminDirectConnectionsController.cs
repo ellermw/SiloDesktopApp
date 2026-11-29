@@ -31,8 +31,13 @@ public sealed record AdminDirectConnectionsState
     public LoggingRestartKeys RestartKeys { get; init; } = new();
     /// <summary>The STUN draft checked against the server's rules; only a draft the admin edited is checked.</summary>
     public AdminStunCheck Stun { get; init; } = AdminStunCheck.Valid;
-    /// <summary>Whether the section exists (saved enabled, or any key staged).</summary>
+    /// <summary>The settings group stays visible while the page owns this section, including before settings have loaded.</summary>
     public bool SectionVisible { get; init; }
+    public bool DiagnosticsVisible { get; init; }
+    public bool PeersLoading { get; init; }
+    public IReadOnlyList<AdminDirectConnectionPeer>? Peers { get; init; }
+    public AdminFailureKind? PeersFailure { get; init; }
+    public string? PeersErrorDetail { get; init; }
     // Status.
     /// <summary>No status has been read yet and a read is pending or running (official isLoading).</summary>
     public bool StatusLoading { get; init; }
@@ -56,7 +61,7 @@ public sealed record AdminDirectConnectionsState
 /// <item>The three settings are one batched form read and written through the shared settings API; an untouched form sends
 /// nothing, a draft starts from the raw saved values, a key the environment sets is never sent, and the STUN list is checked
 /// with the server's rules before Save.</item>
-/// <item>Status reads begin when the section appears (saved enabled, or a staged edit) and stop when it disappears. They poll
+/// <item>Status and peer reads follow the saved enabled setting. They poll
 /// every 15 s only while <see cref="SetActive"/> is true and playback is not loading; a failed poll keeps the data and keeps polling.</item>
 /// <item>Request order decides: a poll that started before a Run check result was published is dropped; a check result always
 /// replaces the status; a result is applied only for the owner, section and request that asked.</item>
@@ -83,6 +88,11 @@ public sealed class AdminDirectConnectionsController : IDisposable
     private AdminFailureKind? _statusFailure;
     private int? _statusLimit;
     private DateTimeOffset _statusReadAt = DateTimeOffset.MinValue;
+    private CancellationTokenSource? _peersRead;
+    private IReadOnlyList<AdminDirectConnectionPeer>? _peers;
+    private AdminFailureKind? _peersFailure;
+    private string? _peersErrorDetail;
+    private DateTimeOffset _peersReadAt = DateTimeOffset.MinValue;
     private long _statusSeq, _checkSeq, _publications, _revision;
     private bool _statusRunning, _checking, _active, _disposed;
     private AdminDirectConnectionsCheckOutcome _checkOutcome;
@@ -128,7 +138,6 @@ public sealed class AdminDirectConnectionsController : IDisposable
             if (_disposed) return;
             ResetLocked();
             _owner = owner; _loading = true;
-            if (_active) StartPollLocked();
             Derive();
         }
         Raise();
@@ -304,11 +313,11 @@ public sealed class AdminDirectConnectionsController : IDisposable
         {
             if (_disposed || _active == active) return;
             _active = active;
-            if (!active) { _poll?.Dispose(); _poll = null; }
-            else if (_owner is { } owner && _lifetime.IsCurrent(owner))
+            if (active && _state.DiagnosticsVisible && _owner is { } owner && _lifetime.IsCurrent(owner) && !_deferBackground())
             {
-                StartPollLocked();
-                if (_state.SectionVisible && !_statusRunning && R.PollDue(_statusReadAt, _time.GetUtcNow()) && !_deferBackground()) StartReadLocked(owner);
+                var now = _time.GetUtcNow();
+                if (!_statusRunning && !_checking && R.PollDue(_statusReadAt, now)) StartReadLocked(owner);
+                if (_peersRead == null && R.PollDue(_peersReadAt, now)) StartPeersReadLocked(owner);
             }
             Derive();
         }
@@ -320,7 +329,7 @@ public sealed class AdminDirectConnectionsController : IDisposable
     {
         lock (_gate)
         {
-            if (_owner is not { } owner || !_lifetime.IsCurrent(owner) || !_state.SectionVisible || _statusRunning) return;
+            if (_owner is not { } owner || !_lifetime.IsCurrent(owner) || !_state.DiagnosticsVisible || _statusRunning) return;
             StartReadLocked(owner);
             Derive();
         }
@@ -337,7 +346,7 @@ public sealed class AdminDirectConnectionsController : IDisposable
             long mine;
             lock (_gate)
             {
-                if (!_lifetime.IsCurrent(action) || !_state.SectionVisible || _checking) return;
+                if (!_lifetime.IsCurrent(action) || !_state.DiagnosticsVisible || _checking) return;
                 _checking = true; _checkOutcome = AdminDirectConnectionsCheckOutcome.None; _checkFailure = null; _checkDetail = null;
                 mine = ++_checkSeq;
                 CancelReadLocked();
@@ -349,7 +358,7 @@ public sealed class AdminDirectConnectionsController : IDisposable
                 var result = await _direct.RefreshAsync(action).ConfigureAwait(false);
                 lock (_gate)
                 {
-                    if (!_lifetime.IsCurrent(action) || mine != _checkSeq || !_state.SectionVisible) return;
+                    if (!_lifetime.IsCurrent(action) || mine != _checkSeq || !_state.DiagnosticsVisible) return;
                     _checking = false; _status = result; _statusFailure = null; _statusLimit = null;
                     _statusReadAt = _time.GetUtcNow(); _publications++;
                     Derive();
@@ -363,7 +372,7 @@ public sealed class AdminDirectConnectionsController : IDisposable
                     if (!_lifetime.IsCurrent(action) || mine != _checkSeq) return;
                     _checking = false; _checkOutcome = AdminDirectConnectionsCheckOutcome.Unknown;
                     // The check may have run: read what the server holds now instead of sending it again.
-                    if (_owner is { } owner && _state.SectionVisible) StartReadLocked(owner);
+                    if (_owner is { } owner && _state.DiagnosticsVisible) StartReadLocked(owner);
                     Derive();
                 }
             }
@@ -410,7 +419,7 @@ public sealed class AdminDirectConnectionsController : IDisposable
             cts.Dispose();
             if (ReferenceEquals(_statusRead, cts)) _statusRead = null;
             // A superseded, retired or hidden read raises nothing: not even its late failure.
-            if (sequence != _statusSeq || _disposed || !ReferenceEquals(_owner, owner) || !_lifetime.IsCurrent(owner) || !_state.SectionVisible) return;
+            if (sequence != _statusSeq || _disposed || !ReferenceEquals(_owner, owner) || !_lifetime.IsCurrent(owner) || !_state.DiagnosticsVisible) return;
             _statusRunning = false;
             if (result != null)
             {
@@ -428,20 +437,41 @@ public sealed class AdminDirectConnectionsController : IDisposable
         Raise();
     }
 
-    private void StartPollLocked()
+    private void StartPeersReadLocked(MonitorAuthorityLease owner)
     {
-        _poll?.Dispose();
-        _poll = _time.CreateTimer(_ => OnPoll(), null, R.PollInterval, R.PollInterval);
+        var read = CancellationTokenSource.CreateLinkedTokenSource(owner.Token);
+        _peersRead = read;
+        _ = Task.Run(async () =>
+        {
+            IReadOnlyList<AdminDirectConnectionPeer>? result = null;
+            Exception? failure = null;
+            try { result = await _direct.GetPeersAsync(owner, read.Token).ConfigureAwait(false); }
+            catch (Exception error) { failure = error; }
+            lock (_gate)
+            {
+                read.Dispose();
+                if (!ReferenceEquals(_peersRead, read)) return;
+                _peersRead = null;
+                if (_disposed || !_lifetime.IsCurrent(owner) || !_state.DiagnosticsVisible) return;
+                _peers = result;
+                _peersFailure = failure == null ? null : ClassifyRead(failure, owner);
+                _peersErrorDetail = (failure as ApiException)?.ProblemDetail;
+                _peersReadAt = _time.GetUtcNow();
+                Derive();
+            }
+            Raise();
+        });
     }
 
     private void OnPoll()
     {
         lock (_gate)
         {
-            if (_disposed || !_active || _owner is not { } owner || !_lifetime.IsCurrent(owner) || !_state.SectionVisible) return;
-            // Foreground navigation or playback start keeps the network; the next tick tries again. One read at a time.
-            if (_deferBackground() || _statusRunning) return;
-            StartReadLocked(owner);
+            if (_disposed || !_active || _owner is not { } owner || !_lifetime.IsCurrent(owner) || !_state.DiagnosticsVisible) return;
+            // Foreground navigation or playback start keeps the network; the next tick tries again.
+            if (_deferBackground()) return;
+            if (!_statusRunning) StartReadLocked(owner);
+            if (_peersRead == null) StartPeersReadLocked(owner);
             Derive();
         }
         Raise();
@@ -463,7 +493,7 @@ public sealed class AdminDirectConnectionsController : IDisposable
         Raise();
     }
 
-    /// <summary>Publishes the state and keeps the status reads in step with the section's existence. Caller holds the gate.</summary>
+    /// <summary>Publishes the state and keeps diagnostics in step with the saved setting. Caller holds the gate.</summary>
     private void Derive()
     {
         var state = new AdminDirectConnectionsState { Owner = _owner };
@@ -481,34 +511,47 @@ public sealed class AdminDirectConnectionsController : IDisposable
                 Stun = stunEdited ? R.CheckStunServers(values[R.StunServers]) : AdminStunCheck.Valid,
             };
         }
-        var visible = state.Loaded && R.SectionVisible(state.PersistedValues.GetValueOrDefault(R.Enabled), state.DirtyKeys.Count);
-        SyncStatusLocked(visible);
+        var visible = _owner is { IsCurrent: true };
+        var enabled = visible && R.DiagnosticsVisible(state.PersistedValues.GetValueOrDefault(R.Enabled));
+        SyncDiagnosticsLocked(enabled);
         var settingsDirty = state.DirtyKeys.Any(key => !_environment.IsManaged(key));
         state = state with
         {
             Loading = _loading, LoadFailure = _loadFailure, Conflict = _conflict, OutcomeUnknown = _outcomeUnknown,
             SaveFailure = _saveFailure, SaveDetail = _saveDetail, Saving = _saving,
-            EnvManaged = _environment, RestartKeys = _restartKeys, SectionVisible = visible,
+            EnvManaged = _environment, RestartKeys = _restartKeys, SectionVisible = visible, DiagnosticsVisible = enabled,
             CanSave = settingsDirty && state.Stun.IsValid && !_conflict && !_outcomeUnknown && !AccessBlocked(_loadFailure) && state.Loaded && !_loading && !_saving &&
                 _owner is { IsCurrent: true },
-            StatusLoading = visible && _status == null && _statusFailure == null,
-            Status = visible ? _status : null, StatusFailure = visible ? _statusFailure : null, StatusLimit = visible ? _statusLimit : null,
-            Checking = visible && _checking, CheckOutcome = visible ? _checkOutcome : AdminDirectConnectionsCheckOutcome.None,
-            CheckFailure = visible ? _checkFailure : null, CheckDetail = visible ? _checkDetail : null,
+            StatusLoading = enabled && _status == null && _statusFailure == null,
+            Status = _status, StatusFailure = _statusFailure, StatusLimit = _statusLimit,
+            Checking = _checking, CheckOutcome = _checkOutcome, CheckFailure = _checkFailure, CheckDetail = _checkDetail,
+            PeersLoading = enabled && _peers == null && _peersFailure == null,
+            Peers = _peers, PeersFailure = _peersFailure, PeersErrorDetail = _peersErrorDetail,
             Polling = _poll != null, Revision = ++_revision,
         };
         _state = state;
     }
 
-    /// <summary>The section's existence starts and ends the status reads (official: the Diagnostics query mounts with the section).</summary>
-    private void SyncStatusLocked(bool visible)
+    private void SyncDiagnosticsLocked(bool enabled)
     {
-        if (!visible)
+        if (enabled && _active) _poll ??= _time.CreateTimer(_ => OnPoll(), null, R.PollInterval, R.PollInterval);
+        else { _poll?.Dispose(); _poll = null; }
+        if (!enabled)
         {
             if (_statusRunning || _status != null || _statusFailure != null || _checking || _checkOutcome != AdminDirectConnectionsCheckOutcome.None) ClearStatusLocked();
+            ClearPeersLocked();
             return;
         }
-        if (_status == null && _statusFailure == null && !_statusRunning && _owner is { } owner && _lifetime.IsCurrent(owner)) StartReadLocked(owner);
+        if (_owner is not { } owner || !_lifetime.IsCurrent(owner)) return;
+        if (_status == null && _statusFailure == null && !_statusRunning && !_checking) StartReadLocked(owner);
+        if (_peers == null && _peersFailure == null && _peersRead == null) StartPeersReadLocked(owner);
+    }
+
+    private void ClearPeersLocked()
+    {
+        _peersRead?.Cancel();
+        _peersRead = null;
+        _peers = null; _peersFailure = null; _peersErrorDetail = null; _peersReadAt = DateTimeOffset.MinValue;
     }
 
     private void ClearStatusLocked()
@@ -523,6 +566,7 @@ public sealed class AdminDirectConnectionsController : IDisposable
     {
         _poll?.Dispose(); _poll = null;
         ClearStatusLocked();
+        ClearPeersLocked();
         _form?.Discard(); _form = null; _owner = null;
         _loading = false; _loadFailure = null; _conflict = false; _outcomeUnknown = false; _saving = false; _saveFailure = null; _saveDetail = null;
         _environment = AdminEnvManagedSettings.None; _restartKeys = new();
