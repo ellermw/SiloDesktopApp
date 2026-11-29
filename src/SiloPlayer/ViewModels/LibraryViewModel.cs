@@ -36,6 +36,9 @@ public partial class LibraryViewModel : ObservableObject
     private bool _hasExactTotal;
     private int _lastVisibleEndIndex = PageSize - 1;
     private int _queryVersion;
+    private WindowQuery? _windowQuery;
+    private sealed record WindowQuery(int Version, string Key, string Fingerprint,
+        IReadOnlyList<QueryRule> Rules, IReadOnlyList<QueryGroup>? Groups);
     private int _windowLoadVersion;
     private CancellationTokenSource _catalogQueryCts = new();
     private CancellationTokenSource? _windowLoadCts;
@@ -1064,27 +1067,36 @@ public partial class LibraryViewModel : ObservableObject
         }
     }
 
-    internal string CatalogQueryScopeKey() => System.Text.Json.JsonSerializer.Serialize(new
+    internal string CatalogQueryScopeKey() => CatalogQueryScopeKey(BuildExtraRules(), BuildAdvancedGroups());
+
+    private string CatalogQueryScopeKey(IReadOnlyList<QueryRule> rules, IReadOnlyList<QueryGroup>? groups) =>
+        System.Text.Json.JsonSerializer.Serialize(new
     {
         library = Library?.Id, SelectedSort, SelectedOrder, UseAdvancedRules, SelectedGenre,
         SelectedStudio, SelectedContentRating, SelectedCountry, SelectedResolution, SelectedAudioLanguage,
-        SelectedYearMin, SelectedYearMax, SelectedType, rules = BuildExtraRules(),
-        groups = BuildAdvancedGroups(), AdvancedRulesMatch,
+        SelectedYearMin, SelectedYearMax, SelectedType, rules, groups, AdvancedRulesMatch,
     });
 
     private async Task<CatalogResponse> FetchWindowPageAsync(int startIndex, bool includeTotal, string? snapshot, CancellationToken ct, bool publishState = true)
     {
-        using var operation = SiloPlayer.Core.Services.LocalLog.BeginOperation("catalog-" + Guid.NewGuid().ToString("N"));
+        var trace = SiloPlayer.Core.Services.LibraryPerformanceTrace.Enabled;
+        using var operation = trace ? SiloPlayer.Core.Services.LocalLog.BeginOperation("catalog-" + Guid.NewGuid().ToString("N")) : null;
         var context = _catalogApi.CaptureContext();
         var version = _queryVersion;
-        var queryKey = CatalogQueryScopeKey();
+        if (_windowQuery is not { } query || query.Version != version)
+        {
+            var rules = BuildExtraRules();
+            var groups = BuildAdvancedGroups();
+            var key = CatalogQueryScopeKey(rules, groups);
+            _windowQuery = query = new(version, key, Fingerprint(key), rules, groups);
+        }
+        var queryKey = query.Key;
         var nextCursor = _completedBoundaries.TryGetValue(startIndex, out var boundary)
             && boundary.QueryVersion == version && boundary.Context == context && boundary.QueryKey == queryKey
             && boundary.Snapshot == snapshot ? boundary.NextCursor : null;
         static string Fingerprint(string? text) => string.IsNullOrEmpty(text) ? "none"
             : Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text)))[..16];
-        var queryFingerprint = Fingerprint(queryKey);
-        var cursorFingerprint = Fingerprint(nextCursor ?? snapshot);
+        var queryFingerprint = query.Fingerprint;
         // A refetch retires the boundary supplied by that page immediately;
         // failed or canceled replacements cannot leave an older cursor usable.
         foreach (var end in _completedBoundaries.Where(pair => pair.Value.Start == startIndex).Select(pair => pair.Key).ToArray())
@@ -1105,9 +1117,9 @@ public partial class LibraryViewModel : ObservableObject
             yearMin: UseAdvancedRules ? null : SelectedYearMin,
             yearMax: UseAdvancedRules ? null : SelectedYearMax,
             type: SelectedType,
-            extraRules: BuildExtraRules(),
+            extraRules: query.Rules,
             extraRulesMatch: AdvancedRulesMatch,
-            queryGroups: BuildAdvancedGroups(),
+            queryGroups: query.Groups,
             queryGroupsMatch: AdvancedRulesMatch,
             limit: CatalogWindowPageSize,
             offset: startIndex,
@@ -1116,18 +1128,19 @@ public partial class LibraryViewModel : ObservableObject
             ct: ct,
             nextCursor: nextCursor);
         }
-        catch (OperationCanceledException) { throw; }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception ex)
         {
             SiloPlayer.Core.Services.LocalLog.AppendException("catalog_errors.txt", ex,
-                $"catalog_window start={startIndex} limit={CatalogWindowPageSize} totals={includeTotal} cursor_kind={(nextCursor is not null ? "next" : snapshot is not null ? "window" : "none")} query_version={version} read_generation={context.RequestContextGeneration} query_fingerprint={queryFingerprint} cursor_fingerprint={cursorFingerprint}");
+                $"catalog_window start={startIndex} limit={CatalogWindowPageSize} totals={includeTotal} cursor_kind={(nextCursor is not null ? "next" : snapshot is not null ? "window" : "none")} query_version={version} read_generation={context.RequestContextGeneration} query_fingerprint={queryFingerprint} cursor_fingerprint={Fingerprint(nextCursor ?? snapshot)}");
             throw;
         }
         ct.ThrowIfCancellationRequested();
         if (version != _queryVersion || context != _catalogApi.CaptureContext() || _catalogLibraryScope != LibraryCatalogScope(Library))
             throw new OperationCanceledException("Catalog continuation authority changed.", ct);
-        SiloPlayer.Core.Services.LocalLog.AppendLine("catalog_queries.txt",
-            $"action={SiloPlayer.Core.Services.LocalLog.CurrentOperationId} start={startIndex} limit={CatalogWindowPageSize} query_version={version} read_generation={context.RequestContextGeneration} query_fingerprint={queryFingerprint} input_cursor={cursorFingerprint} window_cursor={Fingerprint(response.Snapshot)} next_cursor={Fingerprint(response.Page?.NextCursor)} items={response.Items.Count} totals={includeTotal}");
+        if (trace)
+            SiloPlayer.Core.Services.LocalLog.AppendLine("catalog_queries.txt",
+                $"action={SiloPlayer.Core.Services.LocalLog.CurrentOperationId} start={startIndex} limit={CatalogWindowPageSize} query_version={version} read_generation={context.RequestContextGeneration} query_fingerprint={queryFingerprint} input_cursor={Fingerprint(nextCursor ?? snapshot)} window_cursor={Fingerprint(response.Snapshot)} next_cursor={Fingerprint(response.Page?.NextCursor)} items={response.Items.Count} totals={includeTotal}");
         // An unpublished catch-up read addresses each chunk by position in its
         // snapshot; it must not leave continuation cursors for later reads.
         if (publishState && response.Items.Count == CatalogWindowPageSize && response.HasMore
