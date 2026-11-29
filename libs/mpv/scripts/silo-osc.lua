@@ -7952,39 +7952,43 @@ local function setup_script_messages()
             state.controller_focus_name = request.focus_name; show_osc(); request_tick()
         end
     end)
-    for _, menu_kind in ipairs({'audio','subtitle','quality','chapters','speed','more','party'}) do
-        local kind = menu_kind
-        mp.register_script_message('osc-native-' .. kind .. '-scope', function(token)
-            if kind == 'audio' then
-                -- Revocation must not silently reopen the ASS fallback.
-                state.native_audio_capable = true
-                state.native_audio_legacy = token == 'legacy'
-            end
-            local scope = token and #token == 32 and token:match('^%x+$') and token or nil
-            local key = 'native_' .. kind .. '_scope'
-            if scope ~= state[key] then
-                if kind == 'party' then
-                    state.watch_party_end_confirm = false
-                    state.watch_party_actions = {}
-                end
-                if scope and state.native_dialog_request and state.native_dialog_request.kind == kind
-                    and state.native_dialog_request.owner ~= scope then state.native_dialog_request = nil end
-                if kind == 'quality' or kind == 'speed' then state.native_speed_handoff = nil end
-                local request = state.native_menu_request
-                if request and (request.kind == kind or (not request.kind and kind == 'audio')) then
-                    state.native_menu_request = nil
-                    render_pause_indicator()
-                end
-                if kind == "more" then state.native_more_closed = nil end
-                if kind == "subtitle" and scope and state.native_subtitle_dialog_request
-                    and state.native_subtitle_dialog_request.owner ~= scope then state.native_subtitle_dialog_request = nil end
-                state[key] = scope
-                -- Sequences span all kinds sharing one host/gate. Rotating an
-                -- unrelated capability cannot reset a live request sequence.
-                request_tick()
-            end
-        end)
+    local native_scope_order = {'subtitle','audio','quality','speed','party','chapters','more'}
+    local function set_native_scope(kind, token)
+        if kind == 'audio' then
+            -- Revocation must not silently reopen the ASS fallback.
+            state.native_audio_capable = true
+            state.native_audio_legacy = token == 'legacy'
+        end
+        local scope = token and #token == 32 and token:match('^%x+$') and token or nil
+        local key = 'native_' .. kind .. '_scope'
+        if scope == state[key] then return end
+        if kind == 'party' then
+            state.watch_party_end_confirm = false
+            state.watch_party_actions = {}
+        end
+        if scope and state.native_dialog_request and state.native_dialog_request.kind == kind
+            and state.native_dialog_request.owner ~= scope then state.native_dialog_request = nil end
+        if kind == 'quality' or kind == 'speed' then state.native_speed_handoff = nil end
+        local request = state.native_menu_request
+        if request and (request.kind == kind or (not request.kind and kind == 'audio')) then
+            state.native_menu_request = nil
+            render_pause_indicator()
+        end
+        if kind == "more" then state.native_more_closed = nil end
+        if kind == "subtitle" and scope and state.native_subtitle_dialog_request
+            and state.native_subtitle_dialog_request.owner ~= scope then state.native_subtitle_dialog_request = nil end
+        state[key] = scope
+        -- Sequences span all kinds sharing one host/gate. Rotating an
+        -- unrelated capability cannot reset a live request sequence.
+        request_tick()
     end
+    for _, menu_kind in ipairs(native_scope_order) do
+        local kind = menu_kind
+        mp.register_script_message('osc-native-' .. kind .. '-scope', function(token) set_native_scope(kind, token) end)
+    end
+    mp.register_script_message('osc-native-scopes', function(...)
+        for index, kind in ipairs(native_scope_order) do set_native_scope(kind, select(index, ...)) end
+    end)
     mp.register_script_message('osc-native-speed-handoff', function(token, sequence)
         -- The first host must acknowledge close/release before a second request.
         -- A rotated scope or newer intent retires this exact handoff.
