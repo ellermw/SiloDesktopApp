@@ -38,7 +38,9 @@ public sealed partial class AppUpdateService(HttpClient http, string cacheDirect
         try
         {
             var clock = timeProvider ?? TimeProvider.System;
-            await Task.Delay(TimeSpan.FromSeconds(5), clock, ct).ConfigureAwait(false);
+            // Leave the caller's UI context before cooldown I/O and proxy resolution,
+            // without adding a fixed delay to the first check.
+            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
             while (!ct.IsCancellationRequested)
             {
                 await CheckAsync(ct).ConfigureAwait(false);

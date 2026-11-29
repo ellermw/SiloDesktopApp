@@ -42,7 +42,7 @@ public sealed class AppUpdateTests
         var loop = service.RunAutomaticChecksAsync(stop.Token);
         try
         {
-            var first = await clock.NextAsync(); Assert.Equal(TimeSpan.FromSeconds(5), first.Due); first.Fire();
+            // The launch check runs at once: the first timer is already the wait for the second check.
             var next = await clock.NextAsync();
             Assert.Equal(firstCheckFails ? TimeSpan.FromMinutes(5) : TimeSpan.FromMinutes(15), next.Due);
             Assert.Null(service.State.Release); Assert.Equal(1, wire.Checks);
@@ -52,6 +52,32 @@ public sealed class AppUpdateTests
             Assert.Equal(new Version(1, 2, 335, 0), service.State.Release?.Version);
             Assert.Equal(2, wire.Checks); Assert.Null(service.State.Error);
         }
+        finally { stop.Cancel(); await loop.WaitAsync(TimeSpan.FromSeconds(5)); }
+    }
+
+    [Fact]
+    public async Task LaunchCheckStartsOffTheCallersSynchronizationContext()
+    {
+        using var wire = new ChangingRelease(false);
+        using var http = new HttpClient(wire);
+        var service = new AppUpdateService(http, Path.GetTempPath(), new Version(1, 2, 334));
+        var startedOn = new TaskCompletionSource<SynchronizationContext?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        service.Changed += state =>
+        {
+            if (state.IsChecking) startedOn.TrySetResult(SynchronizationContext.Current);
+        };
+        using var stop = new CancellationTokenSource();
+        var callerContext = new SynchronizationContext();
+        var previousContext = SynchronizationContext.Current;
+        Task loop;
+        try
+        {
+            SynchronizationContext.SetSynchronizationContext(callerContext);
+            loop = service.RunAutomaticChecksAsync(stop.Token);
+        }
+        finally { SynchronizationContext.SetSynchronizationContext(previousContext); }
+
+        try { Assert.NotSame(callerContext, await startedOn.Task.WaitAsync(TimeSpan.FromSeconds(5))); }
         finally { stop.Cancel(); await loop.WaitAsync(TimeSpan.FromSeconds(5)); }
     }
 
@@ -83,12 +109,43 @@ public sealed class AppUpdateTests
         var loop = service.RunAutomaticChecksAsync(stop.Token);
         try
         {
-            (await clock.NextAsync()).Fire();
             var next = await clock.NextAsync();
             Assert.InRange(next.Due.TotalMinutes, expectedMinutes - 1, expectedMinutes + 0.01);
             Assert.Contains("limiting update checks", service.State.Error);
         }
         finally { stop.Cancel(); await loop.WaitAsync(TimeSpan.FromSeconds(5)); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReleaseMetadataIsRequestedCompressedAndBoundedAfterInflation(bool oversized)
+    {
+        // Notes far above the 512 KiB metadata limit still compress to a few hundred bytes.
+        var body = Encoding.UTF8.GetBytes(oversized ? Release().Replace("Playback and navigation", new string('a', 600 * 1024)) : Release());
+        using var packed = new MemoryStream();
+        using (var gzip = new System.IO.Compression.GZipStream(packed, System.IO.Compression.CompressionLevel.Optimal, leaveOpen: true)) gzip.Write(body);
+        Assert.True(packed.Length < 4096);
+        string? accepted = null;
+        using var http = new HttpClient(new Respond(request =>
+        {
+            accepted = request.Headers.AcceptEncoding.ToString();
+            var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(packed.ToArray()) };
+            response.Content.Headers.ContentEncoding.Add("gzip");
+            return response;
+        }));
+        var service = new AppUpdateService(http, Path.GetTempPath(), new Version(1, 2, 334));
+
+        await service.CheckAsync();
+
+        Assert.Equal("gzip", accepted);
+        if (oversized) { Assert.Null(service.State.Release); Assert.Contains("too large", service.State.Error); }
+        else { Assert.Null(service.State.Error); Assert.Equal("## Fixed\nPlayback and navigation", service.State.Release?.Notes); }
+    }
+
+    private sealed class Respond(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) => Task.FromResult(respond(request));
     }
 
     private sealed class ConditionalRelease : HttpMessageHandler
