@@ -412,7 +412,7 @@ public partial class SearchViewModel : ObservableObject
             // Local results are already visible before this task begins.
             StartOutsideSearchIfNeeded();
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             // Expected on new search
         }
@@ -588,7 +588,7 @@ public partial class SearchViewModel : ObservableObject
             _snapshot ??= response.Snapshot;
             _hasMore = response.HasMore || (response.Items.Count > 0 && (response.Total <= 0 || Results.Count < response.Total));
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
         }
         catch (Exception ex)

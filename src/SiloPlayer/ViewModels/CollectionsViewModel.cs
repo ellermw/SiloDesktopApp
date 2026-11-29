@@ -229,11 +229,10 @@ public partial class CollectionsViewModel : ObservableObject
                     PersonalLoaded = true;
                 }
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex)
             {
                 if (Current()) ErrorMessage = $"Failed to load collections: {LocalProblem(ex)}";
             }
-            catch (OperationCanceledException) { }
             finally
             {
                 if (Current()) IsLoading = false;
@@ -259,12 +258,11 @@ public partial class CollectionsViewModel : ObservableObject
                     if (Current()) ServerCollectionsChanged();
                 }
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex)
             {
                 // Report this independent failure without hiding the personal cards.
                 if (Current()) ServerCollectionsErrorMessage = $"Couldn't load server collections: {LocalProblem(ex)}";
             }
-            catch (OperationCanceledException) { }
             finally
             {
                 if (Current()) IsLoadingServerCollections = false;

@@ -953,7 +953,7 @@ public partial class LibraryViewModel : ObservableObject
                 Items.SetPage(result.Page, result.Response.Items);
             PageLoaded?.Invoke();
         }
-        catch (OperationCanceledException) { }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception ex)
         {
             if (version == _queryVersion)
