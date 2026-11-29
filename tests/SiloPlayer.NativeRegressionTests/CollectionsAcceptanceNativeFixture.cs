@@ -40,13 +40,13 @@ internal static class CollectionsAcceptanceNativeFixture
         using var auth = new AuthService(client, new AuthApi(client)); auth.SetTokens("fixture", "fixture", 86400);
         auth.SetCurrentUser(new() { Id = "fixture", Role = "user" }); auth.SelectProfile("fixture", profile: new() { Id = "fixture", Name = "Primary", IsPrimary = true });
         var catalog = new CatalogApi(client); var collections = new CollectionsApi(client); var settings = new SettingsApi(client);
-        var navigation = new NavigationService(); var frame = new Frame { Width = 1280, Height = 900 };
+        var navigation = new NavigationService(); var frame = new Frame { Width = 1280, Height = 900 }; var watchProviders = new WatchProvidersApi(client);
         var window = new Window { Content = frame }; navigation.Frame = frame;
         field.SetValue(null, new Services(previous, new()
         {
             [typeof(SiloApiClient)] = () => client, [typeof(AuthService)] = () => auth,
             [typeof(CatalogApi)] = () => catalog, [typeof(CollectionsApi)] = () => collections, [typeof(SettingsApi)] = () => settings,
-            [typeof(NavigationService)] = () => navigation, [typeof(ToastService)] = () => new ToastService(),
+            [typeof(NavigationService)] = () => navigation, [typeof(ToastService)] = () => new ToastService(), [typeof(WatchProvidersApi)] = () => watchProviders,
             [typeof(HttpClient)] = () => artworkHttp, [typeof(ImageService)] = () => images,
             [typeof(CollectionsViewModel)] = () => new CollectionsViewModel(collections, catalog),
             [typeof(CollectionEditorViewModel)] = () => new CollectionEditorViewModel(collections, catalog, settings, auth),
@@ -60,6 +60,13 @@ internal static class CollectionsAcceptanceNativeFixture
                 await Case("manual title search keyboard/recovery and item-kind labels", () => ManualSearchAsync(frame, window, wire));
                 if (Failures.Count != 0) throw new InvalidOperationException(string.Join("; ", Failures));
                 Program.Log("PASS: collection title search rows, keyboard, recovery and item-kind labels.");
+                return;
+            }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "collections-mdblist-own")
+            {
+                foreach (var width in new[] { 1440, 560 }) await Case($"MDBList Your lists at {width}px", () => OwnListsAsync(frame, window, wire, watchProviders, width));
+                if (Failures.Count != 0) throw new InvalidOperationException(string.Join("; ", Failures));
+                Program.Log("PASS: MDBList Your lists, private rows, filter, failure, connect note and browse view.");
                 return;
             }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "synced-sort-direction")
@@ -377,6 +384,105 @@ internal static class CollectionsAcceptanceNativeFixture
         ((ISelectionItemProvider)new RadioButtonAutomationPeer(pick).GetPattern(PatternInterface.SelectionItem)).Select();
         Check(page.ViewModel.Name == "Current search" && ((TextBox)Read(page, "_syncedLink")!).Text == "https://mdblist.com/lists/fixture/current/json", "actual discovery selection did not fill current editor draft and source URL");
         await Capture(frame, "collections-current-synced-discovery-460.png"); wire.SearchGate = null; frame.Content = null;
+    }
+    // Official MDBListBrowser at silo-server 5d0006f6b (#5534/#5535): the profile's own MDBList lists beside browsing.
+    private static async Task OwnListsAsync(Frame frame, Window window, Wire wire, WatchProvidersApi watchProviders, int width)
+    {
+        async Task<CollectionEditorPage> Open()
+        {
+            await Viewport(frame, window, width); var opened = new CollectionEditorPage(); frame.Content = opened;
+            Set(opened, "_editorActive", true); await opened.ViewModel.LoadReferenceDataCommand.ExecuteAsync(null);
+            await (Task)Call(opened, "ConfigureSyncedCreationAsync")!; await Layout(); return opened;
+        }
+        async Task Shot(CollectionEditorPage shown, string name)
+        {
+            ((FrameworkElement)Read(shown, "_syncedChoiceFrame")!).StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = .5, AnimationDesired = false });
+            await Layout(); await Capture(frame, name);
+        }
+        void Inside(CollectionEditorPage shown, string what)
+        {
+            var choices = (StackPanel)Read(shown, "_syncedChoices")!; var bounds = ((FrameworkElement)Read(shown, "_syncedChoiceFrame")!).TransformToVisual(frame).TransformBounds(new(0, 0, ((FrameworkElement)Read(shown, "_syncedChoiceFrame")!).ActualWidth, ((FrameworkElement)Read(shown, "_syncedChoiceFrame")!).ActualHeight));
+            Probe(bounds.Right <= width + .5 && bounds.Left >= 0, $"{what}/{width}: the list box runs past the window (right edge {bounds.Right:0.#})");
+            foreach (var row in choices.Children.OfType<RadioButton>())
+            {
+                var box = row.TransformToVisual(frame).TransformBounds(new(0, 0, row.ActualWidth, row.ActualHeight));
+                Probe(box.Right <= bounds.Right + .5 && row.ActualHeight >= 60, $"{what}/{width}: a list row is clipped or squashed ({box.Right:0.#} > {bounds.Right:0.#}, height {row.ActualHeight:0.#})");
+                foreach (var text in All<TextBlock>(row).Where(text => text.ActualWidth > 0))
+                {
+                    var line = text.TransformToVisual(frame).TransformBounds(new(0, 0, text.ActualWidth, text.ActualHeight));
+                    Probe(line.Right <= bounds.Right - 8, $"{what}/{width}: '{text.Text}' reaches the list's right edge ({line.Right:0.#} of {bounds.Right:0.#})");
+                }
+            }
+        }
+        string Texts(DependencyObject root) => string.Join(" | ", All<TextBlock>(root).Where(text => text.Visibility == Visibility.Visible && !string.IsNullOrEmpty(text.Text)).Select(text => text.Text));
+        wire.AccountLists = true; wire.Connectable = false; wire.RejectMine = false;
+        wire.MineItems = [
+            new { name = "Weekend picks", url = "https://mdblist.com/lists/fixture/weekend", media_types = new[] { "movie" }, items = 42, @private = true, dynamic = false, owned = true },
+            new { name = "Shows I liked from somebody else, a public list whose name keeps going well past one line", url = "https://mdblist.com/lists/someone/shows", media_types = new[] { "show" }, items = 7, @private = false, dynamic = true, owned = false },
+            new { name = "Everything we keep coming back to on long winter weekends, movies and shows alike", url = "https://mdblist.com/lists/fixture/everything", media_types = new[] { "movie", "show" }, items = 1, @private = true, dynamic = false, owned = true }];
+        var page = await Open();
+        var choices = (StackPanel)Read(page, "_syncedChoices")!; var search = (TextBox)Read(page, "_listSearch")!;
+        var own = (RadioButton)Read(page, "_ownListsTab")!; var browse = (RadioButton)Read(page, "_browseListsTab")!;
+        await Until(() => choices.Children.OfType<RadioButton>().Count() == 3);
+        Check(((FrameworkElement)Read(page, "_mdblistViewSwitch")!).Visibility == Visibility.Visible && own.IsChecked == true && browse.IsChecked != true, "Your lists is not offered first");
+        Probe(Texts(choices).StartsWith("Your MDBList lists From this profile's MDBList connection, private ones too"), $"own lists heading/help: {Texts(choices)}");
+        Probe(All<TextBlock>(own).Any(text => text.Text == "Your lists") && All<TextBlock>(own).Any(text => text.Text == "3"), "Your lists tab lacks its label or count");
+        Probe(search.PlaceholderText == "Search your lists" && search.IsEnabled, $"own-lists search placeholder is '{search.PlaceholderText}'");
+        Probe(((FrameworkElement)Read(page, "_syncedThemes")!).Visibility == Visibility.Collapsed, "themes show over Your lists");
+        var rows = choices.Children.OfType<RadioButton>().ToArray();
+        Probe(All<TextBlock>(rows[0]).Any(text => text.Text == "PRIVATE") && All<TextBlock>(rows[0]).Any(text => text.Text == "Movies · 42 titles") && All<Viewbox>(rows[0]).Any(), $"private row lacks tag, lock or meta: {Texts(rows[0])}");
+        Probe(!All<TextBlock>(rows[1]).Any(text => text.Text == "PRIVATE") && All<TextBlock>(rows[1]).Any(text => text.Text == "Liked · TV · 7 titles"), $"liked row meta: {Texts(rows[1])}");
+        Probe(All<TextBlock>(rows[2]).Any(text => text.Text == "1 title"), $"mixed row meta: {Texts(rows[2])}");
+        Probe(All<TextBlock>(rows[0]).First().TextReadingOrder == TextReadingOrder.DetectFromContent, "list name does not detect its reading order");
+        var help = (TextBlock)Read(page, "_syncedLinkHelp")!;
+        Probe(help.Visibility == Visibility.Visible && help.Text == "Private lists work too if they belong to this profile's connected MDBList account.", $"link help: '{help.Text}'");
+        Probe(((FrameworkElement)Read(page, "_connectOwnLists")!).Visibility == Visibility.Collapsed, "connect note shows for a connected profile");
+        Inside(page, "own lists");
+        await Shot(page, $"collections-own-lists-{width}.png");
+        ((ISelectionItemProvider)new RadioButtonAutomationPeer(rows[0]).GetPattern(PatternInterface.SelectionItem)).Select(); await Layout();
+        var picked = (CollectionTemplate?)Read(page, "_syncedPick");
+        Probe(((TextBox)Read(page, "_syncedLink")!).Text == "https://mdblist.com/lists/fixture/weekend/json" && page.ViewModel.Name == "Weekend picks" && picked?.MediaKind == "movie" && picked.Id == "mdblist-account:https://mdblist.com/lists/fixture/weekend",
+            $"own-list pick: link={((TextBox)Read(page, "_syncedLink")!).Text}, name={page.ViewModel.Name}, kind={picked?.MediaKind}");
+        var searches = wire.SearchCalls;
+        search.Text = "zzz"; await Layout(); await Task.Delay(400);
+        Probe(!choices.Children.OfType<RadioButton>().Any() && All<TextBlock>(choices).Any(text => text.Text == "None of your lists match “zzz”."), $"no-match: {Texts(choices)}");
+        Probe(wire.SearchCalls == searches, "typing in Your lists searched MDBList");
+        await Shot(page, $"collections-own-lists-nomatch-{width}.png");
+        search.Text = "picks"; await Layout();
+        Probe(choices.Children.OfType<RadioButton>().Count() == 1, "filter by name did not keep the one matching list");
+        search.Text = "";
+        browse.IsChecked = true; await Layout();
+        Probe(own.IsChecked != true && search.PlaceholderText == "Search MDBList and popular picks" && All<TextBlock>(choices).Any(text => text.Text.StartsWith("Popular picks")) && !All<TextBlock>(choices).Any(text => text.Text.StartsWith("Your MDBList lists")),
+            $"browse view: placeholder={search.PlaceholderText}, list={Texts(choices)}");
+        Inside(page, "browse");
+        await Shot(page, $"collections-own-lists-browse-{width}.png");
+        frame.Content = null;
+
+        wire.RejectMine = true; page = await Open(); choices = (StackPanel)Read(page, "_syncedChoices")!;
+        await Until(() => All<TextBlock>(choices).Any(text => text.Text.StartsWith("Couldn't load your MDBList lists.")));
+        Probe(((FrameworkElement)Read(page, "_mdblistViewSwitch")!).Visibility == Visibility.Visible, "a failed read hides Your lists");
+        await Shot(page, $"collections-own-lists-failed-{width}.png");
+        frame.Content = null; wire.RejectMine = false;
+
+        wire.MineItems = []; page = await Open(); choices = (StackPanel)Read(page, "_syncedChoices")!;
+        await Until(() => All<TextBlock>(choices).Any(text => text.Text.StartsWith("Popular picks")));
+        Probe(((FrameworkElement)Read(page, "_mdblistViewSwitch")!).Visibility == Visibility.Collapsed, "an account without lists is offered Your lists");
+        frame.Content = null;
+
+        wire.AccountLists = false; wire.Connectable = true; page = await Open(); choices = (StackPanel)Read(page, "_syncedChoices")!;
+        var note = (FrameworkElement)Read(page, "_connectOwnLists")!;
+        Probe(note.Visibility == Visibility.Visible && All<TextBlock>(note).Any(text => string.Concat(text.Inlines.Select(inline => inline is Microsoft.UI.Xaml.Documents.Run run ? run.Text : inline is Microsoft.UI.Xaml.Documents.Hyperlink link ? string.Concat(link.Inlines.OfType<Microsoft.UI.Xaml.Documents.Run>().Select(r => r.Text)) : "")).StartsWith("Connect MDBList in Settings › Watch providers to pick from your own lists")),
+            "connect note missing for a profile that could connect MDBList");
+        Probe(All<Microsoft.UI.Xaml.Controls.TextBlock>(note).Any(text => text.Inlines.OfType<Microsoft.UI.Xaml.Documents.Hyperlink>().Any()), "connect note has no Watch providers link");
+        Probe(((FrameworkElement)Read(page, "_mdblistViewSwitch")!).Visibility == Visibility.Collapsed && ((TextBlock)Read(page, "_syncedLinkHelp")!).Visibility == Visibility.Visible, "connect state shows the switch or hides the private-link help");
+        await Shot(page, $"collections-own-lists-connect-{width}.png");
+        // Connecting MDBList elsewhere reads the capabilities and lists again.
+        wire.AccountLists = true; wire.Connectable = false; wire.MineItems = [new { name = "Fresh list", url = "https://mdblist.com/lists/fixture/fresh", media_types = new[] { "movie" }, items = 3, @private = false, dynamic = false, owned = true }];
+        await watchProviders.DeleteConnectionAsync("mdblist");
+        await Until(() => All<TextBlock>(choices).Any(text => text.Text == "Fresh list"));
+        Probe(note.Visibility == Visibility.Collapsed, "connect note stays after the connection changed");
+        frame.Content = null;
+        wire.AccountLists = false; wire.Connectable = false; wire.MineItems = [];
     }
     private static async Task ManualDraftAsync(Frame frame, Window window)
     {
@@ -1112,6 +1218,7 @@ internal static class CollectionsAcceptanceNativeFixture
         internal static string PosterUrl = ""; internal static int MutationCalls;
         internal static readonly CollectionTemplate Template = new() { Id = "fixture", Title = "A current collection template with a long title", Description = "Collection template description", Source = "tmdb", MediaKind = "movie", Icon = "🎬", RequiresProfile = true, DefaultSyncSchedule = "0 0 * * *", DefaultLimit = 100, PosterPath = "/artwork/template.png" };
         internal string[] ImportSources = ["tmdb", "mdblist", "tmdb_list"]; internal bool RejectCapabilities;
+        internal bool AccountLists, Connectable, RejectMine; internal object[] MineItems = [];
         internal bool? CollectionDefaultSort = true; internal bool RejectSortWrites; internal JsonElement? SortWriteBody;
         internal int PreviewCalls; internal string? PreviewBody; internal bool RejectPreview;
         internal string SmartSortField = "added_at", SmartSortOrder = "desc";
@@ -1142,6 +1249,7 @@ internal static class CollectionsAcceptanceNativeFixture
                     "artwork payload lost its file field, MIME type or bytes");
                 return PosterGate is null ? Reply(Collection("imported")) : await PosterGate.Task.WaitAsync(ct);
             }
+            if (path == "/api/v2/collections/import/mdblist/mine") return RejectMine ? Reply(new { title = "MDBList unavailable", status = 502, detail = "MDBList did not answer." }, HttpStatusCode.BadGateway) : Reply(new { configured = true, items = MineItems });
             if (path.EndsWith("/mdblist/search")) { SearchCalls++; SearchQuery = request.RequestUri.Query; return await SearchGate!.Task.WaitAsync(ct); }
             if (path == "/api/v2/collections/preview") { PreviewCalls++; PreviewBody = await request.Content!.ReadAsStringAsync(ct); if (PreviewGate != null) return await PreviewGate.Task; return RejectPreview ? Reply(new { message = "Fixture preview rejected" }, HttpStatusCode.ServiceUnavailable) : Reply(new { total = 80, items = Enumerable.Range(0, 24).Select(i => new { content_id = "preview-" + i, title = "Preview " + i, type = "movie", poster_url = PosterUrl }).ToArray() }); }
             if (path.EndsWith("/mdblist/top")) { TopCalls++; return Reply(new { configured = true, items = new[] { List("top", "Top list") } }); }
@@ -1150,7 +1258,8 @@ internal static class CollectionsAcceptanceNativeFixture
             {
                 if (RejectCapabilities) return Reply(new { message = "Fixture capabilities rejected" }, HttpStatusCode.ServiceUnavailable);
                 var capabilities = new Dictionary<string, object> { ["item_reorder"] = false, ["imports"] = true,
-                    ["import_sources"] = ImportSources, ["mdblist_search"] = true, ["artwork"] = true, ["sync_schedule_editable"] = true };
+                    ["import_sources"] = ImportSources, ["mdblist_search"] = true, ["artwork"] = true, ["sync_schedule_editable"] = true,
+                    ["mdblist_account_lists"] = AccountLists, ["mdblist_account_lists_connectable"] = Connectable };
                 if (CollectionDefaultSort is { } supported) capabilities["collection_default_sort"] = supported;
                 return Reply(capabilities);
             }

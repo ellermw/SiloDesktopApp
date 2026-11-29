@@ -1,4 +1,5 @@
 using SiloPlayer.Core.Models.Collections;
+using SiloPlayer.Core.Services;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Collections.Concurrent;
@@ -96,6 +97,15 @@ public class CollectionsApi(SiloApiClient client)
 
     public Task<MDBListDiscoveryResponse> GetTopMDBListAsync(CancellationToken ct = default)
         => ReadDiscoveryAsync("/api/v2/collections/import/mdblist/top", ct);
+
+    /// <summary>The lists of the acting profile's own MDBList connection, private ones included. Asked only when the capabilities report mdblist_account_lists.</summary>
+    public async Task<MDBListAccountListsResponse> GetMyMDBListListsAsync(CancellationToken ct = default)
+    {
+        var context = client.CaptureContext();
+        var body = await client.GetAsync<JsonElement>("/api/v2/collections/import/mdblist/mine", ct);
+        if (!client.IsCurrentContext(context)) throw new OperationCanceledException("Collection context changed.", ct);
+        return MDBListAccountLists.Parse(body, V2Json.Options);
+    }
 
     public async Task<Collection> CreateCollectionAsync(CreateCollectionRequest request, CancellationToken ct = default)
     {

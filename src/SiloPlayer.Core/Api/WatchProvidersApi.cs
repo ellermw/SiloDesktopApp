@@ -5,6 +5,19 @@ namespace SiloPlayer.Core.Api;
 public sealed class WatchProvidersApi(SiloApiClient client)
 {
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (ApiRequestContext Context, string ETag)> _revisions = new();
+
+    /// <summary>
+    /// A provider was connected or disconnected. A connection can turn the collection capability
+    /// mdblist_account_lists on or off, so surfaces that show it read the capabilities and account lists again.
+    /// </summary>
+    public event EventHandler? ConnectionsChanged;
+
+    private void RaiseConnectionsChanged()
+    {
+        try { ConnectionsChanged?.Invoke(this, EventArgs.Empty); }
+        catch (Exception) { /* A listener never turns a completed connection change into a failure. */ }
+    }
+
     public async Task<WatchProvidersResponse> GetProvidersAsync(CancellationToken ct = default)
         => new() { Providers = await client.GetAllItemsAsync<WatchProviderSummary>("/api/v2/watch-providers", ct) };
 
@@ -57,6 +70,7 @@ public sealed class WatchProvidersApi(SiloApiClient client)
             $"/api/v2/watch-providers/{Uri.EscapeDataString(provider)}/auth/poll",
             new Dictionary<string, object?> { ["auth_session_id"] = authSessionId },
             ct);
+        RaiseConnectionsChanged();
         if (!client.IsCurrentContext(context)) throw new OperationCanceledException("Provider context changed.", ct);
         return await GetConnectionAsync(provider, ct);
     }
@@ -72,6 +86,7 @@ public sealed class WatchProvidersApi(SiloApiClient client)
             $"/api/v2/watch-providers/{Uri.EscapeDataString(provider)}/auth/api-key",
             new Dictionary<string, object?> { ["api_key"] = apiKey.Trim(), ["connection_config"] = connectionConfig },
             ct);
+        RaiseConnectionsChanged();
         if (!client.IsCurrentContext(context)) throw new OperationCanceledException("Provider context changed.", ct);
         return await GetConnectionAsync(provider, ct);
     }
@@ -90,8 +105,11 @@ public sealed class WatchProvidersApi(SiloApiClient client)
         return await GetConnectionAsync(provider, ct);
     }
 
-    public Task DeleteConnectionAsync(string provider, CancellationToken ct = default)
-        => client.DeleteAsync($"/api/v2/watch-providers/{Uri.EscapeDataString(provider)}/connection", ct);
+    public async Task DeleteConnectionAsync(string provider, CancellationToken ct = default)
+    {
+        await client.DeleteAsync($"/api/v2/watch-providers/{Uri.EscapeDataString(provider)}/connection", ct);
+        RaiseConnectionsChanged();
+    }
 
     public Task<WatchProviderManualSyncResponse> TriggerSyncAsync(string provider, CancellationToken ct = default)
         => client.SendRequestAsync<WatchProviderManualSyncResponse>(HttpMethod.Post,

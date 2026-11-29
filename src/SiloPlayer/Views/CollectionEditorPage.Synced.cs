@@ -73,7 +73,8 @@ public sealed partial class CollectionEditorPage
         var searchLine = new Grid { ColumnSpacing = 8 }; searchLine.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); searchLine.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
         var searchIcon = WebUiIcon.Create("search", 16, CurrentBrush("SecondaryTextBrush")); searchIcon.VerticalAlignment = VerticalAlignment.Center; searchLine.Children.Add(searchIcon); Grid.SetColumn(_listSearch, 1); searchLine.Children.Add(_listSearch);
         _listSearchPanel.Children.Add(new Border { Child = searchLine, Height = 44, Padding = new(12, 0, 12, 0), CornerRadius = new(12), Background = CurrentBrush("AppBackgroundBrush"), BorderBrush = CurrentBrush("BorderBrush"), BorderThickness = new(1) });
-        if (!_listSearch.IsEnabled) _listSearchPanel.Children.Add(CollectionText.Keyed(new TextBlock { Text = "Search is off for this profile. Popular picks and pasted links still work.", FontSize = 13, TextWrapping = TextWrapping.Wrap, Foreground = CurrentBrush("SecondaryTextBrush") }, "web.collections.copy.mdblistSearchOffProfile"));
+        _searchOffNote.Foreground = CurrentBrush("SecondaryTextBrush"); _searchOffNote.Visibility = _listSearch.IsEnabled ? Visibility.Collapsed : Visibility.Visible;
+        _listSearchPanel.Children.Add(_searchOffNote);
         _listSearchPanel.Children.Add(_syncedThemes);
         _syncedChoiceFrame.Child = new ScrollViewer { Content = _syncedChoices, MaxHeight = 420, HorizontalScrollMode = ScrollMode.Disabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
         _syncedBody.Children.Add(_listSearchPanel); _syncedBody.Children.Add(_syncedChoiceFrame);
@@ -89,6 +90,7 @@ public sealed partial class CollectionEditorPage
         };
         _syncedLink.MinHeight = 0; _syncedLink.Height = 44; _syncedLink.FontSize = 14;
         _syncedLinkField = Field(null, "Or paste any MDBList link", _syncedLink); _syncedBody.Children.Add(_syncedLinkField);
+        BuildMdblistAccountUi();
         foreach (var (key, label) in new[] { ("trending", "Trending"), ("popular", "Popular"), ("top_rated", "Top rated"), ("now_playing", "Now playing"), ("upcoming", "Upcoming"), ("airing_today", "Airing today"), ("on_the_air", "On the air") })
             _chartPreset.Items.Add(new ComboBoxItem { Content = label, Tag = key });
         _chartWindow.Items.Add(new ComboBoxItem { Content = "Today", Tag = "day" }); _chartWindow.Items.Add(new ComboBoxItem { Content = "This week", Tag = "week" }); _chartWindow.SelectedIndex = 0;
@@ -114,7 +116,7 @@ public sealed partial class CollectionEditorPage
         _syncedBody.Children.Add(SyncedDivider(Field("web.collections.syncedList.syncHeading", "Sync", _newSchedule)));
         _syncedError.Foreground = CurrentBrush("ErrorBrush"); _syncedBody.Children.Add(_syncedError);
         _syncedImports = new(App.Services.GetRequiredService<CollectionsApi>(), App.Services.GetRequiredService<CatalogApi>(), requestClient: client);
-        RenderSyncedSource(); UpdateCurrentEditor(); await LoadSyncedPicksAsync();
+        RenderSyncedSource(); UpdateCurrentEditor(); var ownLists = LoadOwnListsAsync(); await LoadSyncedPicksAsync(); await ownLists;
     }
     private void RefreshSyncedLibraries()
     {
@@ -153,6 +155,7 @@ public sealed partial class CollectionEditorPage
         _syncedChoices.Children.Clear(); _syncedChart.Visibility = _syncedSource == "tmdb" ? Visibility.Visible : Visibility.Collapsed;
         _listSearchPanel.Visibility = _syncedSource == "mdblist" ? Visibility.Visible : Visibility.Collapsed;
         BuildSyncedThemes();
+        UpdateMdblistViewControls();
         RefreshSyncedLibraries();
         if (_syncedLinkField != null) _syncedLinkField.Visibility = _syncedSource == "tmdb" ? Visibility.Collapsed : Visibility.Visible;
         _syncedLink.PlaceholderText = _syncedSource == "mdblist" ? "https://mdblist.com/lists/…" : CollectionText.Get("web.collections.copy.pasteTmdbListLink", "Paste a public TMDB list link or list ID");
@@ -160,6 +163,8 @@ public sealed partial class CollectionEditorPage
             linkLabel.Text = _syncedSource == "mdblist" ? CollectionText.Get("web.collections.copy.pasteMdblistLink", "Or paste any MDBList link") : CollectionText.Get("web.collections.copy.tmdbListLink", "Public TMDB list link or list ID");
         AutomationProperties.SetName(_syncedLink, _syncedSource == "mdblist" ? CollectionText.Get("web.collections.copy.mdblistLink", "MDBList link") : CollectionText.Get("web.collections.copy.tmdbListLink", "TMDB list link"));
         if (_syncedCheckFailed) _syncedError.Text = SyncedCheckFailedText();
+        // Your lists need no templates: they show while popular picks still load.
+        if (!MdblistBrowsing) { _syncedChoiceFrame.Visibility = Visibility.Visible; RenderOwnLists(); return; }
         if (_sourceChoiceLoading) { _syncedChoices.Children.Add(new SkeletonText { Width = 160, Height = 20, HorizontalAlignment = HorizontalAlignment.Left }); return; }
         if (_syncedImports?.TemplateErrorMessage != null && _syncedImports.TemplateGroups.Count == 0)
         {
@@ -196,7 +201,7 @@ public sealed partial class CollectionEditorPage
             {
                 var url = (list.Url ?? $"https://mdblist.com/lists/{list.UserName}/{list.Slug}").TrimEnd('/');
                 if (!url.EndsWith("/json", StringComparison.OrdinalIgnoreCase)) url += "/json";
-                var row = new RadioButton { GroupName = "personal-list-" + GetHashCode(), Content = new StackPanel { Spacing = 2, Children = { new TextBlock { Text = list.Name, FontSize = 14.5, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis }, new TextBlock { Text = CollectionText.Get("web.collections.templateGallery.byUser", $"by {list.UserName}", ("user", list.UserName)) + " · " + CollectionText.Titles(list.Items), FontSize = 12.5, Foreground = CurrentBrush("SecondaryTextBrush") } } } };
+                var row = new RadioButton { GroupName = "personal-list-" + GetHashCode(), Content = new StackPanel { Spacing = 2, Children = { new TextBlock { Text = list.Name, FontSize = 14.5, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, TextReadingOrder = TextReadingOrder.DetectFromContent }, new TextBlock { Text = CollectionText.Get("web.collections.templateGallery.byUser", $"by {list.UserName}", ("user", list.UserName)) + " · " + CollectionText.Titles(list.Items), FontSize = 12.5, Foreground = CurrentBrush("SecondaryTextBrush") } } } };
                 row.Checked += (_, _) => { _pickingTemplate = true; _syncedLink.Text = url; _syncedPick = new() { Source = "mdblist", MediaKind = list.Mediatype == "show" ? "tv" : list.Mediatype, Mdblist = new() { Url = url } }; ApplySyncedPickFields(list.Name, list.Description, null, ""); _pickingTemplate = false; RefreshSyncedLibraries(); UpdateCurrentEditor(); };
                 _syncedChoices.Children.Add(row);
             }
@@ -231,13 +236,14 @@ public sealed partial class CollectionEditorPage
         var debounce = _listSearchDebounce = new CancellationTokenSource();
         var query = _listSearch.Text.Trim();
         RenderSyncedSource();
-        if (query.Length == 0 || !_listSearch.IsEnabled || _syncedImports == null) return;
+        // Typing in Your lists only filters them; MDBList is searched while browsing with search on.
+        if (query.Length == 0 || !MdblistBrowsing || _creationCapabilities?.MdblistSearch != true || _syncedImports == null) return;
         var client = App.Services.GetRequiredService<SiloApiClient>(); var context = client.CaptureContext();
         try
         {
             await Task.Delay(300, debounce.Token);
             await _syncedImports.SearchMDBListAsync(query);
-            if (debounce.IsCancellationRequested || !_editorActive || !client.IsCurrentContext(context)) return;
+            if (debounce.IsCancellationRequested || !_editorActive || !client.IsCurrentContext(context) || !MdblistBrowsing) return;
             _syncedError.Text = _syncedImports.TemplateErrorMessage ?? "";
             RenderSyncedSource();
         }
