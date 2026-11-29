@@ -1247,16 +1247,18 @@ internal static class LibraryLettersNativeFixture
     private static async Task VerifyFailedLibraryFlagsReadAsync(LibraryPage page, Wire wire, CatalogApi catalog)
     {
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
-        var refresh = typeof(LibraryPage).GetMethod("RefreshLibraryFlagsAsync", flags)!;
         var ensure = typeof(LibraryPage).GetMethod("EnsureLibraryCatalogLoadedAsync", flags)!;
         var dirty = typeof(LibraryPage).GetField("_libraryFlagsDirty", flags)!;
+        var visit = typeof(LibraryPage).GetField("_libraryFlagsVisit", flags)!;
+        var attemptedVisit = typeof(LibraryPage).GetField("_libraryFlagsAttemptedVisit", flags)!;
         var reads = wire.LibraryReads;
         try
         {
             wire.FailLibraries = true;
-            // Returning navigation awaits this same policy read before opening
-            // either the saved Library tab or another tab with a later selection.
-            await (Task)refresh.Invoke(page, [false])!;
+            // A simulated policy change invalidates the shared library list.
+            // Wait for the failed revalidation, not a hit on the cached list.
+            catalog.InvalidateLibraryCache();
+            await Until(() => Equals(attemptedVisit.GetValue(page), visit.GetValue(page)));
             if (!(bool)dirty.GetValue(page)! || wire.LibraryReads != reads + 1)
                 throw new InvalidOperationException("A failed policy read must remain dirty for a later visit.");
             await (Task)ensure.Invoke(page, null)!;
