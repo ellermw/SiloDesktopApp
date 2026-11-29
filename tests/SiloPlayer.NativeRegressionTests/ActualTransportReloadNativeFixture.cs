@@ -21,6 +21,50 @@ internal static class ActualTransportReloadNativeFixture
 {
     private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
 
+    internal static async Task VerifyAbandonedHlsRequestAsync()
+    {
+        using var web = new TcpListener(IPAddress.Loopback, 0);
+        web.Start();
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var requests = 0;
+        var firstResponse = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var origin = (IPEndPoint)web.LocalEndpoint;
+        var serving = Task.Run(async () =>
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                using var upstream = await web.AcceptTcpClientAsync(stop.Token);
+                var stream = upstream.GetStream();
+                using var headers = new StreamReader(stream, leaveOpen: true);
+                while (await headers.ReadLineAsync(stop.Token) is { Length: > 0 }) { }
+                Interlocked.Increment(ref requests);
+                await stream.WriteAsync("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray(), stop.Token);
+                firstResponse.TrySetResult();
+            }
+        });
+        using var proxy = new HlsProxy($"http://{origin}/master.m3u8", (string?)null);
+        var relayed = new Uri(proxy.Start());
+        try
+        {
+            using (var downstream = new TcpClient())
+            {
+                await downstream.ConnectAsync(relayed.Host, relayed.Port, stop.Token);
+                await downstream.GetStream().WriteAsync(Encoding.ASCII.GetBytes(
+                    $"GET {relayed.PathAndQuery} HTTP/1.1\r\nHost: {relayed.Authority}\r\nConnection: close\r\n\r\n"), stop.Token);
+                await firstResponse.Task.WaitAsync(stop.Token);
+            }
+            await Task.Delay(TimeSpan.FromMilliseconds(3600), stop.Token);
+            Require(Volatile.Read(ref requests) == 1, "The proxy retried upstream after the loopback peer disconnected.");
+            Program.Log("PASS: abandoned HLS request issued one upstream GET and no retry after disconnect.");
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            try { await serving; } catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        }
+    }
+
+
     internal static void VerifyControlSocketReuse()
     {
         using var http = new HttpClient(new Wire("http://127.0.0.1:1", "control-reuse"));

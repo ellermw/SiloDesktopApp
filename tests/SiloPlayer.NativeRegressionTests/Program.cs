@@ -487,6 +487,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await ActualTransportReloadNativeFixture.RunAsync(_window);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "hls-abandoned-request")
+            {
+                await ActualTransportReloadNativeFixture.VerifyAbandonedHlsRequestAsync();
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "transport-reload-controls")
             {
                 await TransportReloadControlsNativeFixture.RunAsync(_window);

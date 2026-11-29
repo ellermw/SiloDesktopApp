@@ -172,7 +172,7 @@ public sealed class HlsProxy : IDisposable
                 }
 
                 request.Headers.TryGetValue("Range", out var range);
-                await ServeRemoteAsync(stream, remoteUrl, range, headOnly, ct).ConfigureAwait(false);
+                await ServeRemoteAsync(client.Client, stream, remoteUrl, range, headOnly, ct).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
@@ -181,6 +181,7 @@ public sealed class HlsProxy : IDisposable
     }
 
     private async Task ServeRemoteAsync(
+        Socket client,
         NetworkStream stream,
         string rawRemoteUrl,
         string? range,
@@ -189,6 +190,12 @@ public sealed class HlsProxy : IDisposable
     {
         for (var attempt = 0; attempt < 15 && !ct.IsCancellationRequested; attempt++)
         {
+            // A readable socket with no buffered bytes has received FIN or reset.
+            // Keep the initial request compatible with clients that half-close
+            // after sending headers, but never start another upstream attempt
+            // once a waiting playback request has lost its downstream peer.
+            if (attempt > 0 && client.Poll(0, SelectMode.SelectRead) && client.Available == 0)
+                return;
             var remoteUrl = ApplyCurrentAuthentication(rawRemoteUrl);
             var responseStarted = false;
             try
