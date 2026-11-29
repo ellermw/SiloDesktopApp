@@ -882,7 +882,8 @@
                                     <ScrollViewer MaxHeight="360"
                                                   Width="320"
                                                   HorizontalScrollBarVisibility="Disabled"
-                                                  VerticalScrollBarVisibility="Auto">
+                                                  VerticalScrollBarVisibility="Auto"
+                                                  helpers:ScrollbarGutter.Width="16">
                                         <StackPanel x:Name="AudioTracksFlyoutContent" Spacing="2" />
                                     </ScrollViewer>
                                 </Flyout>
@@ -916,7 +917,8 @@
                                         </Grid.RowDefinitions>
                                         <ScrollViewer MaxHeight="270"
                                                       HorizontalScrollBarVisibility="Disabled"
-                                                      VerticalScrollBarVisibility="Auto">
+                                                      VerticalScrollBarVisibility="Auto"
+                                                      helpers:ScrollbarGutter.Width="16">
                                             <StackPanel x:Name="SubtitlesPopoverContent" Spacing="8" />
                                         </ScrollViewer>
                                         <Border Grid.Row="1" BorderBrush="{StaticResource BorderBrush}"

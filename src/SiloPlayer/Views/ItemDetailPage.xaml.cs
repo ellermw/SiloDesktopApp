@@ -246,13 +246,13 @@ public sealed partial class ItemDetailPage : Page
         _tvCopyHost = new Grid { VerticalAlignment = VerticalAlignment.Stretch };
         _tvCopyHost.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         _tvCopyHost.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        _tvCopyScroll = new ScrollViewer { Content = HeroInfoPanel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        _tvCopyScroll = ScrollbarGutter.Reserve(new ScrollViewer { Content = HeroInfoPanel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
         HeroInfoPanel.VerticalAlignment = VerticalAlignment.Bottom;
         _tvCopyHost.Children.Add(_tvCopyScroll);
         _tvPinnedActions = new StackPanel { Spacing = 8 };
         HeroInfoPanel.Children.Remove(HeroActionsRow); HeroInfoPanel.Children.Remove(PlaybackOptionsRow);
         _tvPinnedActions.Children.Add(HeroActionsRow); _tvPinnedActions.Children.Add(PlaybackOptionsRow);
-        _tvActionsScroll = new ScrollViewer { Content = _tvPinnedActions, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = 180 };
+        _tvActionsScroll = ScrollbarGutter.Reserve(new ScrollViewer { Content = _tvPinnedActions, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = 180 });
         Grid.SetRow(_tvActionsScroll, 1); _tvCopyHost.Children.Add(_tvActionsScroll); HeroContentGrid.Children.Add(_tvCopyHost);
     }
     private void SizeTvViewport()
@@ -295,7 +295,8 @@ public sealed partial class ItemDetailPage : Page
         _tvCopyHost.RowDefinitions[0].Height = naturalCopy ? GridLength.Auto : new GridLength(1, GridUnitType.Star);
         _tvCopyHost.Padding = new Thickness(4);
         // The original information scroller reserves its scrollbar gutter
-        // on desktop, including when the current copy does not overflow.
+        // on desktop, including when the current copy does not overflow; narrow
+        // copy takes the gutter only while it scrolls (ScrollbarGutter).
         _tvCopyScroll.Padding = new Thickness(0, 0, narrow ? 0 : 16, 0);
         _tvCopyScroll.VerticalScrollBarVisibility = naturalCopy ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto;
         _tvCopyScroll.VerticalScrollMode = naturalCopy ? ScrollMode.Disabled : ScrollMode.Enabled;
@@ -3704,7 +3705,7 @@ public sealed partial class ItemDetailPage : Page
         {
             XamlRoot = XamlRoot,
             Title = "Media Info",
-            Content = new ScrollViewer { Content = body, MaxHeight = dialogHeight, HorizontalScrollMode = ScrollMode.Disabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled },
+            Content = ScrollbarGutter.Reserve(new ScrollViewer { Content = body, MaxHeight = dialogHeight, HorizontalScrollMode = ScrollMode.Disabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled }),
             CloseButtonText = "Close",
         }, title: "web.detail.mediaInfo.title", closeButton: "web.ui.close");
         await dialog.ShowAsync();
