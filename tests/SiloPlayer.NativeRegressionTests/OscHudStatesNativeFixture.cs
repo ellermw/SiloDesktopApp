@@ -95,6 +95,48 @@ internal static class OscHudStatesNativeFixture
     [DllImport("user32.dll")]
     private static extern IntPtr SendMessageW(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
 
+    internal static async Task VerifyPipelineSnapshotsAsync(Window owner)
+    {
+        using var video = new MpvVideoWindow();
+        using var player = new MpvPlayer();
+        video.Create(WinRT.Interop.WindowNative.GetWindowHandle(owner));
+        player.InitializeWithWindow(video.Hwnd);
+        var clip = Path.Combine(Program.ResultDirectory, "pipeline.y4m");
+        GenerateClip(clip, 48, 300);
+        var restarts = 0;
+        player.PlaybackRestarted += () => Interlocked.Increment(ref restarts);
+        player.Pause();
+        player.LoadFile(clip);
+        await Until(() => Volatile.Read(ref restarts) >= 1);
+        for (var i = 1; i <= 6; i++)
+        {
+            var before = Volatile.Read(ref restarts);
+            player.Seek(i);
+            await Until(() => Volatile.Read(ref restarts) > before);
+        }
+        var replacement = Volatile.Read(ref restarts);
+        player.LoadFile(clip);
+        await Until(() => Volatile.Read(ref restarts) > replacement);
+
+        var path = Path.Combine(Program.ResultDirectory, "diagnostics", "playback-current.jsonl");
+        int snapshots = 0, loggedRestarts = 0;
+        await Until(() =>
+        {
+            if (!File.Exists(path)) return false;
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var reader = new StreamReader(stream);
+            snapshots = loggedRestarts = 0;
+            while (reader.ReadLine() is { } line)
+            {
+                if (line.Contains("\"Event\":\"video_pipeline\"", StringComparison.Ordinal)) snapshots++;
+                if (line.Contains("\"Event\":\"playback_restart\"", StringComparison.Ordinal)) loggedRestarts++;
+            }
+            return loggedRestarts >= replacement + 1;
+        });
+        Require(snapshots == 2, $"Expected one pipeline snapshot per load, measured {snapshots} across {loggedRestarts} restarts.");
+        Program.Log($"PASS: {snapshots} video-pipeline snapshots across two loads and {loggedRestarts} playback restarts.");
+    }
+
     internal static async Task RunAsync(Window owner, string? reviewCase = null, bool introOnly = false)
     {
         if (reviewCase is not (null or "all" or "fit" or "exit" or "minimize"))
