@@ -112,8 +112,8 @@ public sealed partial class AdminCollectionsPage
         else if (smart) RenderSmart(draft);
         else RenderSynced(draft, id);
         _surface.Children.Add(Card(_contents));
-        RenderOrder(draft, smart);
-        if (Controller.Capabilities?.Artwork == true) RenderArtwork(id);
+        RenderOrder(smart);
+        if (Controller.Capabilities?.Artwork == true) RenderArtwork();
     }
     /// <summary>A save whose outcome is unknown is answered by the canonical list, never by a replay.</summary>
     private async Task CheckListAfterUnknownAsync()
@@ -298,7 +298,7 @@ public sealed partial class AdminCollectionsPage
             if (Current(owner) && serial == _previewSerial) { _preview.Children.Clear(); _preview.Children.Add(Text("The preview didn’t load. You can still save.", 13, true)); }
         }
     }
-    private void RenderOrder(JsonObject draft, bool smart)
+    private void RenderOrder(bool smart)
     {
         if (smart) return; // The grouped rule editor owns smart Order; synced lists render their own below.
         var order = Stack(12); order.Children.Add(Text("Order", 20));
@@ -483,7 +483,7 @@ public sealed partial class AdminCollectionsPage
         box.Unloaded += (_, _) => { timer.Stop(); _mdbListReads?.Cancel(); };
         target.Children.Add(box); target.Children.Add(ActionButton("Search", "CollectionMdbListSearchButton", SearchAsync)); target.Children.Add(results);
     }
-    private void RenderArtwork(string? id)
+    private void RenderArtwork()
     {
         var panel = Stack(12); panel.Children.Add(Text("Look", 20));
         foreach (var slot in new[] { "poster", "backdrop" })

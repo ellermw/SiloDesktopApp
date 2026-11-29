@@ -188,7 +188,6 @@ public sealed class DashboardDataStore : IDisposable
     public bool ScansHydrated { get; private set; }
     public IReadOnlyList<DashboardActiveScan> ActiveScans => _activeScanOrder.Select(id => _activeScans[id]).ToArray();
     public string? ScanStartingLibraryId => _startingLibraries.FirstOrDefault();
-    public string? ScanCancellingLibraryId => _cancellingLibraries.FirstOrDefault();
     public bool IsStartingLibraryScan(string id) => _startingLibraries.Contains(id);
     public bool IsCancellingLibraryScans(string id) => _cancellingLibraries.Contains(id);
     public bool ScanAllPending { get; private set; }

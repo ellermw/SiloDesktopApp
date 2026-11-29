@@ -258,7 +258,6 @@ public sealed partial class AdminPreparedFilesPage
         /// <summary>One prepared-file row. Its check box and title host are built once; the other cells are rebuilt only when what they show changed.</summary>
         private sealed class FileRow
         {
-            private readonly FilesView _view;
             private readonly CellRow _cells = new(Weights);
             private readonly Tick _select;
             private readonly ContentControl _titleHost = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
@@ -266,7 +265,6 @@ public sealed partial class AdminPreparedFilesPage
 
             public FileRow(FilesView view, string id)
             {
-                _view = view;
                 AutomationProperties.SetAutomationId(_cells.Grid, "PreparedFilesRow_" + id);
                 _select = new Tick("", "PreparedFilesSelect_" + id, on =>
                 {

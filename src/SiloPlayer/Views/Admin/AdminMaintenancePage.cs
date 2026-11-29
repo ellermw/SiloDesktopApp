@@ -481,7 +481,6 @@ public sealed partial class AdminMaintenancePage : Page, IAdminGutterScrollPage,
         private readonly AdminMaintenanceListKind _kind;
         private readonly string _id, _empty;
         private readonly string _loadOlder, _refreshing;
-        private readonly bool _controlsFirst;
         private readonly ContentControl _badge = new() { VerticalAlignment = VerticalAlignment.Center };
         private readonly StackPanel _rows = new();
         private readonly StackPanel _controls = new() { Orientation = Orientation.Horizontal, Spacing = 8, Padding = new(12) };
@@ -495,7 +494,7 @@ public sealed partial class AdminMaintenancePage : Page, IAdminGutterScrollPage,
         internal JobList(AdminMaintenancePage page, AdminMaintenanceListKind kind, string id, string title, string body, string empty, string loadOlder,
             string refreshing, bool controlsFirst, string? refreshName = null)
         {
-            _page = page; _kind = kind; _id = id; _empty = empty; _loadOlder = loadOlder; _refreshing = refreshing; _controlsFirst = controlsFirst;
+            _page = page; _kind = kind; _id = id; _empty = empty; _loadOlder = loadOlder; _refreshing = refreshing;
             var header = new Grid { ColumnSpacing = 8, Padding = new(16, 12, 16, 12) };
             header.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
             header.ColumnDefinitions.Add(new() { Width = GridLength.Auto });

@@ -73,7 +73,7 @@ public sealed partial class AdminPreparedFilesPage
         private TextBlock? _scratch;
         private string _currentDir = "";
         private long? _currentBudget;
-        private bool _closed, _saving, _syncing;
+        private bool _closed, _saving;
 
         public NodeLocationForm(AdminPreparedFilesPage page, AdminDownloadStorageLocation location, AdminDownloadStorage storage, MonitorAuthorityLease lease)
         {
@@ -229,7 +229,7 @@ public sealed partial class AdminPreparedFilesPage
 
         private void Validate(long stored)
         {
-            if (_syncing || _dir == null || _gb == null || _dirError == null || _gbError == null || _dirChange == null) return;
+            if (_dir == null || _gb == null || _dirError == null || _gbError == null || _dirChange == null) return;
             var trimmed = DirectoryText;
             var dirInvalid = trimmed != _currentDir && trimmed.Length > 0 && (!trimmed.StartsWith('/') || trimmed.Length > 4096);
             _dirError.Text = T(LocKey + ".dirError"); _dirError.Visibility = dirInvalid ? Visibility.Visible : Visibility.Collapsed;
