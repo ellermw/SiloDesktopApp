@@ -42,29 +42,6 @@ public class RecommendationsApi(SiloApiClient client)
         => client.PostAsync<TasteSeedSubmitResponse>("/api/v2/recommendations/taste-seed",
             new Dictionary<string, object?> { ["item_ids"] = itemIds.Where(id => !string.IsNullOrWhiteSpace(id)).Distinct().ToArray() },
             ct);
-
-    /// <summary>
-    /// Fetch the swipe-deck "Watch Tonight" cards. Supports "continue" (pick up
-    /// where you left off) and "discover" (find something new) modes, with
-    /// optional genre filtering and an exclude list for infinite paging.
-    /// </summary>
-    public Task<SwipeCardsPage> GetWatchTonightCardsAsync(
-        string mode,
-        IReadOnlyList<string>? genres = null,
-        IReadOnlyList<string>? excludeIds = null,
-        int limit = 12,
-        CancellationToken ct = default)
-    {
-        var query = new List<string> { $"mode={Uri.EscapeDataString(mode)}", $"limit={Math.Clamp(limit, 1, 20)}" };
-        if (genres != null)
-            foreach (var g in genres.OrderBy(x => x, StringComparer.Ordinal))
-                query.Add($"genres={Uri.EscapeDataString(g)}");
-        if (excludeIds != null)
-            foreach (var id in excludeIds)
-                query.Add($"exclude_ids={Uri.EscapeDataString(id)}");
-        return client.GetAsync<SwipeCardsPage>(
-            $"/api/v2/recommendations/watch-tonight/cards?{string.Join("&", query)}", ct);
-    }
 }
 
 public sealed class TasteSeedItemsPage
