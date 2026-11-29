@@ -48,8 +48,8 @@ public sealed class AdminPlaybackReviewFixTests
     {
         var task = TaskOf("{\"key\":\"sync_markers\",\"name\":\"Sync\",\"state\":\"idle\"}");
         Assert.Null(AdminPlaybackMarkerTaskStatus.StatusLabel(task));
-        Assert.Equal("Last run: Never run", AdminPlaybackMarkerTaskStatus.ResultText(task));
-        Assert.Equal("Last run: Never run", AdminPlaybackMarkerTaskStatus.ResultText(null));
+        Assert.Equal("Last run: Never", AdminPlaybackMarkerTaskStatus.ResultText(task));
+        Assert.Equal("Last run: Never", AdminPlaybackMarkerTaskStatus.ResultText(null));
     }
 
     [Theory]
@@ -61,7 +61,7 @@ public sealed class AdminPlaybackReviewFixTests
     {
         var task = TaskOf("{\"key\":\"detect_intro_markers\",\"state\":\"idle\",\"last_execution\":{\"status\":\"" + status + "\",\"completed_at\":\"2026-11-01T10:00:00Z\",\"task_key\":\"detect_intro_markers\"}}");
         Assert.Equal(label, AdminPlaybackMarkerTaskStatus.StatusLabel(task)); Assert.Equal(tone, AdminPlaybackMarkerTaskStatus.Tone(task));
-        Assert.StartsWith("Last run: ", AdminPlaybackMarkerTaskStatus.ResultText(task)); Assert.NotEqual("Last run: Never run", AdminPlaybackMarkerTaskStatus.ResultText(task));
+        Assert.StartsWith("Last run: ", AdminPlaybackMarkerTaskStatus.ResultText(task)); Assert.NotEqual("Last run: Never", AdminPlaybackMarkerTaskStatus.ResultText(task));
     }
 
     [Fact]

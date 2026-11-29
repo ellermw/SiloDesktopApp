@@ -506,13 +506,13 @@ internal static class AdminIntegrationsNativeFixture
                 await Until(() => olderController.State.Loaded, "the settings of a server that sends no same-address value are loaded");
                 await Task.Delay(200);
                 var olderWrites = handler.Writes.Count;
-                Check(olderSwitch.Parent is FrameworkElement { Visibility: Visibility.Collapsed } && !Descendants(page).OfType<TextBlock>().Any(text => text.Text == "Play without sign-in from the same address" && IsVisibleInTree(text)),
+                Check(olderSwitch.Parent is FrameworkElement { Visibility: Visibility.Collapsed } && !Descendants(page).OfType<TextBlock>().Any(text => text.Text == "Allow playback without sign-in from the same IP address" && IsVisibleInTree(text)),
                     "a server that sends no value for the same-address switch gets no row for it");
                 olderSwitch.IsOn = true; await Task.Delay(150);
                 Check(olderController.State.DirtyKeys.Count == 0 && handler.Writes.Count == olderWrites, "nothing is staged or written for a same-address switch the server does not have");
             }
 
-            // Server #4466: "Play without sign-in from the same address" opens off, shows the official warning, and only the admin's own action on its switch changes it.
+            // Server #4466: "Allow playback without sign-in from the same IP address" opens off, shows the official warning, and only the admin's own action on its switch changes it.
             handler.Values["jellyfin_compat.enabled"] = "true"; handler.Values["jellyfin_compat.web_enabled"] = "true"; handler.Values[AdminIntegrationsSettings.AddressStreamGrant] = "false";
             await Unload(outer, page); page = null;
             page = await Open(outer, "/admin/settings/compatibility"); await Idle(page);
@@ -528,10 +528,10 @@ internal static class AdminIntegrationsNativeFixture
             }
             await Idle(page);
             var writesBeforeGrant = handler.Writes.Count;
-            Check(!grantSwitch.IsOn && settingsController.State.DirtyKeys.Count == 0 && AutomationProperties.GetName(grantSwitch) == "Play without sign-in from the same address",
+            Check(!grantSwitch.IsOn && settingsController.State.DirtyKeys.Count == 0 && AutomationProperties.GetName(grantSwitch) == "Allow playback without sign-in from the same IP address",
                 "the same-address stream switch opens off with its official label and its realization stages nothing");
-            Check(Descendants(page).OfType<TextBlock>().Any(text => text.Text.StartsWith("Some Jellyfin apps, such as Findroid, open direct-play and download links without signing in.", StringComparison.Ordinal)
-                    && text.Text.Contains("Anyone who shares that address", StringComparison.Ordinal) && text.Text.EndsWith("Turn it on only if you use one of those apps.", StringComparison.Ordinal)),
+            Check(Descendants(page).OfType<TextBlock>().Any(text => text.Text.StartsWith("For apps like Findroid that open direct-play and download links without signing in.", StringComparison.Ordinal)
+                    && text.Text.Contains("Anyone sharing that IP", StringComparison.Ordinal) && text.Text.EndsWith("turn this on only if you use one of those apps.", StringComparison.Ordinal)),
                 "the official warning is shown with the same-address stream switch");
             await settingsController.ReloadAsync(false); await Idle(page);
             await Task.Delay(150);

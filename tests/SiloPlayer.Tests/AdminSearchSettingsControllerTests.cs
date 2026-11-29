@@ -757,7 +757,7 @@ public sealed class AdminSearchSettingsControllerTests
         Assert.Equal("ms", AdminText.T("web.admin.common.units.milliseconds"));
         Assert.Equal("81%", AdminText.T("web.common.format.percent", new { percent = 81 }));
         Assert.Equal("Managed by SILO_SEARCH_PROVIDER.", AdminText.T("web.admin.settings.search.managedByEnv", new { env = "SILO_SEARCH_PROVIDER" }));
-        Assert.Equal("schema 3/4", AdminText.T("web.admin.settings.search.status.schema", new { version = 3, expected = 4 }));
+        Assert.Equal("Schema 3/4", AdminText.T("web.admin.settings.search.status.schema", new { version = 3, expected = 4 }));
         Assert.Equal("Last sync 1/2/2026 · 1 item indexed", AdminText.T("web.admin.settings.search.status.summary",
             new Dictionary<string, object?> { ["count"] = 1L, ["count_text"] = "1", ["last_sync"] = "1/2/2026" }));
         Assert.Equal("movie: 8/10 (80%)", AdminText.T("web.admin.settings.search.status.typeCoverage", new { type = "movie", vectorized = 8, eligible = 10, percent = "80%" }));

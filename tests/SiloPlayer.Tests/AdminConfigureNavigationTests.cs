@@ -155,7 +155,7 @@ public sealed class AdminConfigureNavigationTests
         Assert.Equal("Living Room · API server", AdminText.T("web.admin.settings.network.host.namedRole", new { name = "Living Room", role = "API server" }));
         Assert.Equal("Access Silo through your Tailscale network without port forwarding.",
             AdminText.T("web.admin.settings.network.provider.description", new { name = "Tailscale" }));
-        Assert.Equal("Last heard from 1/2/2026", AdminText.T("web.admin.settings.network.host.lastHeard", new { time = "1/2/2026" }));
+        Assert.Equal("Last reported 1/2/2026", AdminText.T("web.admin.settings.network.host.lastHeard", new { time = "1/2/2026" }));
     }
 
     [Fact]
@@ -213,7 +213,7 @@ public sealed class AdminConfigureNavigationTests
         Assert.Equal("Reset Prepared file directory to default", AdminText.T("web.settings.pathSettingField.resetLabel", new { label = "Prepared file directory" }));
         Assert.Equal("Advanced · 6 settings", AdminText.T("web.settings.advancedSection.accessibleLabel", new Dictionary<string, object?> { ["title"] = "Advanced", ["count"] = 6L, ["count_text"] = "6" }));
         Assert.Equal("Advanced · 1 setting", AdminText.T("web.settings.advancedSection.accessibleLabel", new Dictionary<string, object?> { ["title"] = "Advanced", ["count"] = 1L, ["count_text"] = "1" }));
-        Assert.Equal("Leave blank for a silo-download-artifacts folder beside this server's transcode directory. Transcode nodes use download-artifacts inside their own transcode directory unless a node has its own directory.",
+        Assert.Equal("Leave blank to use a silo-download-artifacts folder beside this server’s transcode directory. Unless configured otherwise, transcode nodes use download-artifacts inside their transcode directory.",
             AdminText.T("web.admin.settings.downloads.artifactDir.description"));
     }
 

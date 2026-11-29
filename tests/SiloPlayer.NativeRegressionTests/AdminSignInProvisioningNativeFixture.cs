@@ -235,7 +235,7 @@ internal static class AdminSignInProvisioningNativeFixture
             using (var body = JsonDocument.Parse(server.Bodies["PUT /api/v2/admin/plugins/installations/5/auth-binding"]))
                 Check(!body.RootElement.GetProperty("enabled").GetBoolean() && body.RootElement.GetProperty("capability_id").GetString() == "cap5" && !body.RootElement.TryGetProperty("callback_mode", out _), "the binding write is the saved row with only the change, and no callback mode");
             await Until(() => !Controller(page).Busy && Controller(page).LastChange != null);
-            Check(Descendants(page).OfType<TextBlock>().Any(t => Id(t) == "SignInDone_5" && t.Text.Contains("is off. Only Silo passwords sign in now.")), "the provider says in its own words that it is off");
+            Check(Descendants(page).OfType<TextBlock>().Any(t => Id(t) == "SignInDone_5" && t.Text.Contains("is off. People can sign in with Silo passwords only.")), "the provider says in its own words that it is off");
 
             // ── The network sign-in: an owned switch is read-only; the other switch asks first and is sent once ──
             var autoNetwork = Descendants(page).OfType<ToggleSwitch>().Single(t => Id(t) == "SignInNetworkAuto_7");

@@ -11,7 +11,7 @@ using SiloPlayer.Core.Services.Admin;
 internal static partial class AdminPlaybackAdministrationNativeFixture
 {
     private const string PausedKey = "playback.paused_session_timeout_minutes";
-    private const string PausedHelp = "0 to 1440. Ends a video paused this long in a Silo app, freeing its stream and any transcode; playing it again continues from the same spot. Watch Together, casting and audiobooks are not affected. 0 turns this off.";
+    private const string PausedHelp = "Ends paused video sessions in Silo apps to free streams and transcodes; playback resumes from the same spot. Doesn’t affect Watch Together, casting, or audiobooks. 0–1440 (0 turns this off).";
 
     private static async Task PausedPlaybackAsync(Window window, Frame outer, FrameworkElement playback, Server server)
     {

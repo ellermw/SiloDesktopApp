@@ -399,11 +399,11 @@ internal static class AdminSignInSecurityNativeFixture
             await Until(() => signInState.Busy && signInState.Loaded); await Task.Delay(150);
             server.Gates.Remove(capsRead); capsGate.SetResult();
             await Until(() => !signInState.Busy && HasTextContaining(signIn, "Break-glass admin: synthetic-admin"));
-            Check(HasTextContaining(signIn, "so only Silo passwords sign in") && !HasTextContaining(signIn, "External sign-in could not be loaded"), "unavailable external sign-in is explained after the page has loaded, and the earlier failure is no longer shown");
+            Check(HasTextContaining(signIn, "People can only sign in with Silo passwords.") && !HasTextContaining(signIn, "External sign-in could not be loaded"), "unavailable external sign-in is explained after the page has loaded, and the earlier failure is no longer shown");
             Check(!Descendants(signIn).OfType<ToggleSwitch>().Any(t => Id(t) == "SignIn_auth.email_auto_match"), "the email-match setting is hidden when external sign-in is unavailable");
             server.ExternalUnavailable = false;
             await ClickWhenReady(signIn, "AccessReload");
-            await Until(() => !HasTextContaining(signIn, "so only Silo passwords sign in") && Descendants(signIn).OfType<TextBox>().Any(t => Id(t) == "SignIn_3_ldap_allowed_groups") && Descendants(signIn).OfType<ToggleSwitch>().Any(t => Id(t) == "SignIn_auth.local_password_login" && t.IsEnabled));
+            await Until(() => !HasTextContaining(signIn, "People can only sign in with Silo passwords.") && Descendants(signIn).OfType<TextBox>().Any(t => Id(t) == "SignIn_3_ldap_allowed_groups") && Descendants(signIn).OfType<ToggleSwitch>().Any(t => Id(t) == "SignIn_auth.local_password_login" && t.IsEnabled));
 
             // ── Sign-in: failed and unknown-outcome saves block further writes until reload ──
             signIn = await Open(outer, "/admin/settings/sign-in", "AdminSignInSettingsPage", visited);

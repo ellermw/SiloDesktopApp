@@ -188,9 +188,9 @@ internal static class AdminNetworkAccessNativeFixture
 
             // Loading: header, intro and the capability skeleton while capabilities are in flight.
             await Until(() => Field<StackPanel>(page, "_loading").Visibility == Visibility.Visible, "capability skeleton");
-            Check(Texts(page).Contains("Network Access") && Texts(page).Contains("Overlay-network providers such as Tailscale that reach this server without port forwarding."),
+            Check(Texts(page).Contains("Network Access") && Texts(page).Contains("Connect this server to Tailscale or other overlay networks without port forwarding."),
                 "header shows the official title and settings description");
-            Check(Texts(page).Any(t => t.StartsWith("Network access providers give this server an identity", StringComparison.Ordinal)), "intro paragraph uses the official text");
+            Check(Texts(page).Any(t => t.StartsWith("Connect this server to an overlay network such as Tailscale", StringComparison.Ordinal)), "intro paragraph uses the official text");
             await Task.Delay(100);
             Check(Math.Abs(((FrameworkElement)Field<StackPanel>(page, "_loading").Children[1]).ActualWidth - Field<StackPanel>(page, "_body").ActualWidth) < 1.5 && Field<StackPanel>(page, "_body").ActualWidth > 1100,
                 "capability skeleton spans the full settings column");
@@ -260,7 +260,7 @@ internal static class AdminNetworkAccessNativeFixture
             var badge = Descendants(api).OfType<Border>().First(b => b.Child is TextBlock { Text: "tailscale 1.80.2" });
             Check(badge.CornerRadius.TopLeft == 10 && badge.BorderThickness.Left == 1 && badge.ActualWidth > badge.ActualHeight, "version badge is a bounded outline badge");
             Check(apiTexts.Contains("100.64.0.1, fd7a:115c:a1e0::1"), "addresses are joined by comma");
-            Check(apiTexts.Any(t => t.StartsWith("Last heard from ", StringComparison.Ordinal) && t.Contains(", ", StringComparison.Ordinal)), "last-heard time is formatted as date, time");
+            Check(apiTexts.Any(t => t.StartsWith("Last reported ", StringComparison.Ordinal) && t.Contains(", ", StringComparison.Ordinal)), "last-heard time is formatted as date, time");
             var reach = ReachText(api);
             Check(reach != null && Plain(reach) == "Clients reach this host at https://silo.tail1234.ts.net", "reach line links the origin and omits a duplicate hostname");
             var longReach = ReachText(Row(page, "node:10"));
@@ -484,7 +484,7 @@ internal static class AdminNetworkAccessNativeFixture
             inner.GoBack(); await Until(() => inner.Content is AdminNetworkAccessSettingsPage { Controller.State.CapabilitiesLoaded: true }, "Back to empty providers");
             page = (AdminNetworkAccessSettingsPage)inner.Content; page.Launcher = uri => { launched.Enqueue(uri); return Task.FromResult(true); };
             await Task.Delay(200);
-            Check(Texts(page).Contains("No providers installed") && Text(page, "NetworkAccessNoProviders").Text.StartsWith("No installed plugin provides network access.", StringComparison.Ordinal),
+            Check(Texts(page).Contains("No providers installed") && Text(page, "NetworkAccessNoProviders").Text.StartsWith("Install a network access provider from the Plugins page to manage it here.", StringComparison.Ordinal),
                 "no installed providers shows the official empty group");
             await CaptureAsync(outer, "network-no-providers.png");
             server.NoProviders = false;

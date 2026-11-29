@@ -240,7 +240,7 @@ internal static class AdminDirectConnectionsNativeFixture
             server.Enabled = "true"; server.StatusGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
             page = await Reopen();
             await Until(() => Present(page, "NetworkAccessDirectGroup") && Descendants(page).OfType<StackPanel>().Any(p => AutomationProperties.GetName(p) == "Loading direct connection status" && p.Visibility == Visibility.Visible), "status skeleton");
-            Check(Texts(page).Contains("Direct connections") && Texts(page).Contains("Check this server’s readiness for direct connections."), "group title and description are the official text");
+            Check(Texts(page).Contains("Direct connections") && Texts(page).Contains("Let devices connect directly to this server over UDP and check network readiness."), "group title and description are the official text");
             Check(Texts(page).Contains("Readiness checks do not start direct playback.") && Button(page, "NetworkAccessDirectRunCheck").IsEnabled, "the readiness note and an enabled Run check show while loading");
             await CaptureAsync(outer, "direct-loading-1440.png");
             server.StatusGate.SetResult(); server.StatusGate = null;
@@ -260,8 +260,8 @@ internal static class AdminDirectConnectionsNativeFixture
             Check(Lines(page, "Listener_jellyfin").SequenceEqual(["Algorithm: requested BBR; active Off", "BBR is not available (ENOENT)", "Send buffer: Capped", "Requested: 32.0 MB; granted: 208.0 KB", "NET_ADMIN capability missing (EPERM)"]), "a listener shows algorithm, reason with errno and its send buffer");
             Check(Lines(page, "Listener_abs").SequenceEqual(["Disabled", "Send buffer: Not needed"]), "a send buffer that needs no increase reads Not needed");
             Check(Texts(page).Contains("Host tuning") && Texts(page).Contains("TCP congestion control") && Texts(page).Contains("TCP send buffer") && Texts(page).Contains("SILO_NET_TCP_CONGESTION"), "host tuning labels carry the variable name underneath");
-            Check(Value(page, "Knob_SILO_NET_TCP_CONGESTION") == "Effective: BBR" && Lines(page, "Knob_SILO_NET_TCP_CONGESTION").SequenceEqual(["Default: BBR", "Allowed: BBR, Off"]), "an algorithm reads in capitals");
-            Check(Value(page, "Knob_SILO_NET_TCP_SEND_BUFFER") == "Effective: Off" && Lines(page, "Knob_SILO_NET_TCP_SEND_BUFFER").SequenceEqual(["Default: 32.0 MB", "Requested: lots", "Invalid value; using off"]), "off reads Off, a size reads as a size, an unparsed request stays as sent");
+            Check(Value(page, "Knob_SILO_NET_TCP_CONGESTION") == "Active: BBR" && Lines(page, "Knob_SILO_NET_TCP_CONGESTION").SequenceEqual(["Default: BBR", "Allowed: BBR, Off"]), "an algorithm reads in capitals");
+            Check(Value(page, "Knob_SILO_NET_TCP_SEND_BUFFER") == "Active: Off" && Lines(page, "Knob_SILO_NET_TCP_SEND_BUFFER").SequenceEqual(["Default: 32.0 MB", "Requested: lots", "Invalid value; turned off"]), "off reads Off, a size reads as a size, an unparsed request stays as sent");
             Check(Texts(page).Contains("SILO_NET_FUTURE_KNOB_WITH_A_VERY_LONG_NAME_THAT_MUST_WRAP_INSIDE_THE_ROW"), "a variable with no plain name shows by its name alone");
             Check(!Texts(page).Any(t => t.StartsWith("web.", StringComparison.Ordinal) || t.StartsWith("configure.", StringComparison.Ordinal)), "no catalog key shows as text");
             Check(!Descendants(page).OfType<TextBlock>().Where(Visible).Any(t => t.FlowDirection != FlowDirection.LeftToRight && Descendants(page).OfType<Grid>().Any(g => AutomationProperties.GetAutomationId(g).StartsWith("NetworkAccessDirect", StringComparison.Ordinal) && IsInside(t, g))),
@@ -347,7 +347,7 @@ internal static class AdminDirectConnectionsNativeFixture
             await Task.Delay(150);
             Check(Visible(TextBox(page, "NetworkAccessDirectStun")) && AutomationProperties.GetItemStatus(advanced) == "expanded", "opening advanced shows Port mapping and STUN servers");
             Check(Texts(page).Contains("Port mapping") && Texts(page).Contains("Check the router for UPnP, NAT-PMP, or PCP support.") && Texts(page).Contains("STUN servers") &&
-                  Texts(page).Contains("A comma-separated list of up to eight host:port entries. Leave it empty to use the defaults."), "advanced settings use the official labels and descriptions");
+                  Texts(page).Contains("Up to 8 comma-separated host:port entries. Leave blank to use the defaults."), "advanced settings use the official labels and descriptions");
             Check(TextBox(page, "NetworkAccessDirectStun").Text == "stun.fixture.invalid:3478" && Toggle(page, "NetworkAccessDirectPortMapping").IsOn, "the fields start from the saved values");
             await CaptureAsync(outer, "direct-advanced-1440.png");
             Invoke(advanced); await Task.Delay(100);

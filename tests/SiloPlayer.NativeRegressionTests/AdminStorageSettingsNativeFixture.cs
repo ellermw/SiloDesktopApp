@@ -181,7 +181,7 @@ internal static class AdminStorageSettingsNativeFixture
                 "rendered page and navigation labels have catalog text");
             var backend = Combo(page, "Storage_artwork.storage_backend");
             Check((backend.SelectedItem as ComboBoxItem)?.Tag as string == "local" && backend.IsEnabled, "locked local storage shows Local disk as the backend");
-            Check(Texts(page).Contains("Edit the local path, or choose S3 and fill in Public storage. Saving opens a managed transition review."), "locked local backend explains the transition");
+            Check(Texts(page).Contains("Edit the local path, or choose S3 and configure Public storage. Saving opens the migration review."), "locked local backend explains the transition");
             Check(Group(page, "Storage_public").Visibility == Visibility.Collapsed && Group(page, "Storage_private").Visibility == Visibility.Collapsed,
                 "local disk without a private bucket hides public and private storage");
             Check(Field<FrameworkElement>(page, "_lockAlert").Visibility == Visibility.Collapsed, "known lock status shows no lock alert");
@@ -427,11 +427,11 @@ internal static class AdminStorageSettingsNativeFixture
             await Until(() => controller.State.IsDirty("artwork.storage_backend"), "backend staged");
             await Task.Delay(150);
             Check(Group(page, "Storage_public").Visibility == Visibility.Visible && Group(page, "Storage_private").Visibility == Visibility.Visible, "S3 shows public and private storage");
-            Check(Button(page, "StorageSave").Content?.ToString() == "Review transition", "a location change relabels Save as Review transition");
+            Check(Button(page, "StorageSave").Content?.ToString() == "Review migration", "a location change relabels Save as Review transition");
             Input(page, "Storage_s3.public_bucket").Text = "media";
             await Until(() => controller.State.IsDirty("s3.public_bucket"), "bucket staged");
             await Task.Delay(100);
-            Check(Text(page, "Storage_public_LocationNote").Text == "Saving this bucket opens a managed transition from local storage. Choose what to copy before switching.",
+            Check(Text(page, "Storage_public_LocationNote").Text == "Saving opens a storage migration from local disk. You’ll choose what to copy before anything switches.",
                 "public location note explains the transition from local storage");
 
             // Write-only credentials.
@@ -528,13 +528,13 @@ internal static class AdminStorageSettingsNativeFixture
                     values.GetProperty("s3.public_bucket").GetString() == "media" && values.GetProperty("s3.public_secret_key").GetString() == Secret &&
                     !values.TryGetProperty("metadata.cache_images", out _), "the reviewed command carries the target and staged storage keys only");
             }
-            await Until(() => page.LastNotice == "Storage transition queued (job-1).", "queued toast");
+            await Until(() => page.LastNotice == "Storage migration queued (job-1).", "queued toast");
             await Until(() => Password(page, "Storage_s3.public_secret_key").Password.Length == 0, "a queued transition erases the typed credential");
             Check(true, "a queued transition erases the typed credential");
 
             // Active transition with jobs polling only while the page is in front.
             await Until(() => Field<FrameworkElement>(page, "_activePanel").Visibility == Visibility.Visible, "active panel");
-            Check(Text(page, "StorageActiveTitle").Text == "Storage transition: queued" && Text(page, "StorageActivePhase").Text == "Waiting to start", "active panel shows status and phase");
+            Check(Text(page, "StorageActiveTitle").Text == "Storage migration: queued" && Text(page, "StorageActivePhase").Text == "Waiting to start", "active panel shows status and phase");
             Check(controller.IsJobsPolling, "an active transition polls jobs while the page is active");
             page.SetHostActivity(false, false);
             Check(!controller.IsJobsPolling, "a background window stops job polling");
@@ -543,7 +543,7 @@ internal static class AdminStorageSettingsNativeFixture
             Check(server.Count("GET /api/v2/admin/jobs") == jobReads, "no job reads while the window is in the background");
             page.SetHostActivity(true, true);
             Invoke(Button(page, "StorageTransitionCancel"));
-            await Until(() => page.LastNotice == "Storage transition cancellation requested.", "cancel toast");
+            await Until(() => page.LastNotice == "Storage migration cancellation requested.", "cancel toast");
             Check(server.Writes.Count(w => w.Request == "POST /api/v2/admin/jobs/job-1/cancel") == 1, "Cancel transition targets the captured job once");
             await CaptureAsync(outer, "storage-active.png");
 
@@ -560,7 +560,7 @@ internal static class AdminStorageSettingsNativeFixture
             controller.RetryStatus();
             await Until(() => !controller.State.StatusKnown && !controller.State.StatusLoading, "lock status unknown");
             await Task.Delay(150);
-            Check(Field<FrameworkElement>(page, "_lockAlert").Visibility == Visibility.Visible && Text(page, "StorageLockStatusText").Text == "Storage lock status is unavailable",
+            Check(Field<FrameworkElement>(page, "_lockAlert").Visibility == Visibility.Visible && Text(page, "StorageLockStatusText").Text == "Storage status is unavailable",
                 "unknown lock status shows its alert with Retry status");
             Check(!Combo(page, "Storage_artwork.storage_backend").IsEnabled && !Input(page, "Storage_artwork.local_path").IsEnabled, "location fields wait for a known lock status");
             server.StatusKnown = true;

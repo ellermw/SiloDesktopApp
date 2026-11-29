@@ -272,7 +272,7 @@ internal static class AdminEmailSettingsNativeFixture
             var send = Button(page, "EmailSendTest");
             Check(AutomationProperties.GetName(recipient) == "Test email recipient" && recipient.PlaceholderText == "you@example.com", "test recipient has its official name and hint");
             Check(!send.IsEnabled, "Send test is disabled for an empty recipient");
-            Check(Descendants(page).OfType<TextBlock>().Any(t => t.Text == "Save your changes first; the test uses the saved settings." && t.Visibility == Visibility.Visible),
+            Check(Descendants(page).OfType<TextBlock>().Any(t => t.Text == "Tests use your saved settings — save any changes first." && t.Visibility == Visibility.Visible),
                 "saved-settings hint is shown while a draft exists");
             recipient.Text = "admin@siloserver"; await Until(() => send.IsEnabled, "send enabled for nonempty text");
             Invoke(send); await Task.Delay(150);
@@ -315,7 +315,7 @@ internal static class AdminEmailSettingsNativeFixture
             Invoke(send); await Until(() => server.Tests == 5 && !controller.State.TestPending, "fresh test");
             await Click(page, "EmailDiscard"); await Until(() => controller.State.DirtyKeys.Count == 0, "discard after tests");
             await Task.Delay(100);
-            Check(Descendants(page).OfType<TextBlock>().Any(t => t.Text == "Save your changes first; the test uses the saved settings." && t.Visibility == Visibility.Visible),
+            Check(Descendants(page).OfType<TextBlock>().Any(t => t.Text == "Tests use your saved settings — save any changes first." && t.Visibility == Visibility.Visible),
                 "saved-settings hint stays visible when the page is clean");
 
             // Official #4816: an emptied secret goes back to what is saved. The explicit clear is the only way to send an empty password.

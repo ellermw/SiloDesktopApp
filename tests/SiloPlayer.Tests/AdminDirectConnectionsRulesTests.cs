@@ -39,12 +39,12 @@ public sealed class AdminDirectConnectionsRulesTests
     {
         var view = Show(knobs: [Congestion(), SendBuffer()]);
         var algorithm = Row(view.Knobs, "TCP congestion control");
-        Assert.Equal("Effective: BBR", algorithm.Value);
+        Assert.Equal("Active: BBR", algorithm.Value);
         Assert.Contains("Default: BBR", algorithm.Details);
         Assert.Contains("Allowed: BBR, Off", algorithm.Details);
         Assert.Equal("SILO_NET_TCP_CONGESTION", algorithm.Variable);
         var buffer = Row(view.Knobs, "TCP send buffer");
-        Assert.Equal("Effective: 32.0 MB", buffer.Value);
+        Assert.Equal("Active: 32.0 MB", buffer.Value);
         Assert.Contains("Default: 32.0 MB", buffer.Details);
         Assert.DoesNotContain(AllText(view), text => text.Contains("33554432"));
     }
@@ -54,11 +54,11 @@ public sealed class AdminDirectConnectionsRulesTests
     {
         var view = Show(knobs: [Congestion("off", "bbrr", "invalid"), SendBuffer("off", "lots", "invalid")]);
         var algorithm = Row(view.Knobs, "TCP congestion control");
-        Assert.Equal("Effective: Off", algorithm.Value);
+        Assert.Equal("Active: Off", algorithm.Value);
         Assert.Contains("Requested: bbrr", algorithm.Details);
-        Assert.Contains("Invalid value; using off", algorithm.Details);
+        Assert.Contains("Invalid value; turned off", algorithm.Details);
         var buffer = Row(view.Knobs, "TCP send buffer");
-        Assert.Equal("Effective: Off", buffer.Value);
+        Assert.Equal("Active: Off", buffer.Value);
         Assert.Contains("Requested: lots", buffer.Details);
     }
 
@@ -69,7 +69,7 @@ public sealed class AdminDirectConnectionsRulesTests
         var row = Assert.Single(view.Knobs);
         Assert.Equal("", row.Label);
         Assert.Equal("SILO_NET_FUTURE_KNOB", row.Variable);
-        Assert.Equal("Effective: a", row.Value);
+        Assert.Equal("Active: a", row.Value);
     }
 
     // ── states that need no action ───────────────────────
@@ -167,10 +167,10 @@ public sealed class AdminDirectConnectionsRulesTests
         };
         var view = Show(knobs: knobs);
         Assert.Equal(["Default: 8094", "Requested: bad-port", "Range: 1 to 65535", "UDP port is invalid"], Row(view.Knobs, "Direct connection UDP port").Details);
-        Assert.Equal(["Default: 128.0 MB", "Requested: 2.0 MB", "Range: 4.0 MB to 128.0 MB", "Clamped to the allowed range"], Row(view.Knobs, "Client receive window").Details);
+        Assert.Equal(["Default: 128.0 MB", "Requested: 2.0 MB", "Range: 4.0 MB to 128.0 MB", "Adjusted to the allowed range"], Row(view.Knobs, "Client receive window").Details);
         Assert.Equal(["Default: On", "Allowed: On, Off"], Row(view.Knobs, "UDP segmentation offload").Details);
         Assert.Equal(["Default: both", "Allowed: both, no_lower, loss_thresh, Off"], Row(view.Knobs, "BBR loss policy").Details);
-        Assert.Equal("Effective: future", Row(view.Knobs, "ACK decimation").Value);
+        Assert.Equal("Active: future", Row(view.Knobs, "ACK decimation").Value);
         Assert.Equal(["Default: On"], Row(view.Knobs, "ACK decimation").Details);
     }
 

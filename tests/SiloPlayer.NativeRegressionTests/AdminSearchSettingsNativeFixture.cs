@@ -201,7 +201,7 @@ internal static class AdminSearchSettingsNativeFixture
             server.ManagedApiKey = true; await controller.ReloadAsync(true);
             await Until(() => controller.State.EnvManaged.IsManaged(ApiKey), "the managed API key is applied");
             Check(EnvironmentNoteProbe.Verify(page, Secret(page), EnvironmentNoteProbe.Named("SILO_MEILISEARCH_API_KEY_FILE")) is null, "a managed API key is disabled and shows the note naming the variable the server sent");
-            Check(Description(page, ApiKey).StartsWith("Master key, or one that can read and write the index.", StringComparison.Ordinal) && !Description(page, ApiKey).Contains("saved", StringComparison.OrdinalIgnoreCase), "a managed API key keeps its hint and makes no claim about a saved value");
+            Check(Description(page, ApiKey).StartsWith("Master key, or a key with read/write index access (optional).", StringComparison.Ordinal) && !Description(page, ApiKey).Contains("saved", StringComparison.OrdinalIgnoreCase), "a managed API key keeps its hint and makes no claim about a saved value");
             server.NamedVariables = false; await controller.ReloadAsync(true);
             await Until(() => EnvironmentNoteProbe.Verify(page, Secret(page), EnvironmentNoteProbe.Unnamed) is null, "a managed API key the server names no variable for shows the unnamed note");
             server.NamedVariables = true; server.ManagedApiKey = false; await controller.ReloadAsync(true);
@@ -251,7 +251,7 @@ internal static class AdminSearchSettingsNativeFixture
             var advanced = Button(page, "SearchAdvanced");
             Check(AutomationProperties.GetName(advanced) == "Advanced · 4 settings", "the disclosure names its four settings");
             Invoke(advanced); await Until(() => Shown(Input(page, Timeout), page), "Advanced opened");
-            await Until(() => Descendants(page).OfType<TextBlock>().Any(t => t.Text == "Answering searches"), "status rows built");
+            await Until(() => Descendants(page).OfType<TextBlock>().Any(t => t.Text == "Active search engine"), "status rows built");
             Check(Input(page, Timeout).Text == "" && Input(page, "catalog.search.meilisearch.index").Text == "" &&
                 Input(page, "catalog.search.meilisearch.sync_batch_size").Text == "" && Input(page, "catalog.search.meilisearch.semantic_ratio").Text == "",
                 "blank tuning values show nothing (the settings snapshot carries every default; official #4816)");
@@ -263,8 +263,8 @@ internal static class AdminSearchSettingsNativeFixture
                 await Task.Delay(100);
                 Check(timeoutBox.Text == "" && controller.State.DirtyKeys.Count == 0, "erasing a timeout typed with nothing saved stages nothing and shows no default of 800");
             }
-            Check(Descendants(page).OfType<TextBlock>().Any(t => t.Text == "SEARCH STATUS") && Descendants(page).Any(e => AutomationProperties.GetName(e) == "Documents: 1234"), "Search status lists the index state");
-            Check(Descendants(page).Any(e => AutomationProperties.GetName(e) == "Answering searches: Meilisearch meilisearch"), "the status row names the answering engine and configured provider");
+            Check(Descendants(page).OfType<TextBlock>().Any(t => t.Text == "SEARCH STATUS") && Descendants(page).Any(e => AutomationProperties.GetName(e) == "Indexed items: 1234"), "Search status lists the index state");
+            Check(Descendants(page).Any(e => AutomationProperties.GetName(e) == "Active search engine: Meilisearch meilisearch"), "the status row names the answering engine and configured provider");
             var rebuild = Button(page, "SearchRebuildIndex");
             var maintenance = Button(page, "SearchAutomaticMaintenance");
             // Scheduled Tasks is registered by the production Configure registration, so both official task links are live.
@@ -279,7 +279,7 @@ internal static class AdminSearchSettingsNativeFixture
             // Status polling: 2 seconds, only while a rebuild is required and the page is visible.
             server.RebuildRequired = true; controller.RefreshStatus();
             await Until(() => controller.State.Status?.Index.RebuildRequired == true && controller.IsPolling, "polling starts for a required rebuild");
-            await Until(() => Descendants(page).Any(e => AutomationProperties.GetName(e) is { } n && n.StartsWith("Active index:", StringComparison.Ordinal) && n.EndsWith("rebuild required", StringComparison.Ordinal)), "status row shows rebuild required");
+            await Until(() => Descendants(page).Any(e => AutomationProperties.GetName(e) is { } n && n.StartsWith("Active index:", StringComparison.Ordinal) && n.EndsWith("Rebuild required", StringComparison.Ordinal)), "status row shows rebuild required");
             var reads = server.StatusReads;
             await Until(() => server.StatusReads > reads, "a poll read arrives", 4500);
             page.SetHostActivity(visible: false, focused: true); await Task.Delay(100);
@@ -304,7 +304,7 @@ internal static class AdminSearchSettingsNativeFixture
                 "a failed status read says so and offers Retry, never an endless skeleton");
             Check(rebuild.IsEnabled && maintenance.IsEnabled, "a failed status read leaves both task links available, as the official panel shows them whether or not status resolved");
             server.StatusFailure = false; Invoke(Button(page, "SearchRetryStatus"));
-            await Until(() => controller.State.StatusFailure == null && Descendants(page).Any(e => AutomationProperties.GetName(e) == "Documents: 1234"), "retry restores the status rows");
+            await Until(() => controller.State.StatusFailure == null && Descendants(page).Any(e => AutomationProperties.GetName(e) == "Indexed items: 1234"), "retry restores the status rows");
 
             // Save only the dirty tuning key under the strong ETag; the restart chip marks the server-flagged field.
             var timeout = Input(page, Timeout);
@@ -365,7 +365,7 @@ internal static class AdminSearchSettingsNativeFixture
             typeof(AdminSearchSettingsPage).GetMethod("QueueRender", flags)!.Invoke(page, null);
             controller.Discard(); // supersedes the queued snapshot without changing fresh status
             await Until(() => AutomationProperties.GetItemStatus(Button(page, "SearchAdvanced")) == "expanded" &&
-                Descendants(page).Any(e => AutomationProperties.GetName(e) == "Documents: 1234"), "persisted Advanced renders already completed status");
+                Descendants(page).Any(e => AutomationProperties.GetName(e) == "Indexed items: 1234"), "persisted Advanced renders already completed status");
             Check(server.StatusReads == reads && !controller.IsPolling && Shown(Input(page, Timeout), page),
                 "restoring Advanced populates fresh status without an interaction, extra read or polling");
 
