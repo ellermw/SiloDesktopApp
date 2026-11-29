@@ -650,7 +650,8 @@ public sealed class AdminSignInProvisioningTests
                 var paging = next ? """{"has_more":false}""" : """{"has_more":true,"next_cursor":"last"}""";
                 return AdminMonitorKit.Json($$"""
                     {"items":[{"id":"{{(next ? "2" : "1")}}","username":"synthetic","email":"person@example.test","role":"user","is_owner":false,"reason":"email_match"}],
-                    "page":{{paging}},"email_auto_match":true,"totals":{"email_match":{{(next ? 2 : 3)}},"admin_link":7}}
+                    "page":{{paging}},"email_auto_match":true,"totals":{"email_match":{{(next ? 2 : 3)}},"admin_link":7}
+                    }
                     """);
             },
         };

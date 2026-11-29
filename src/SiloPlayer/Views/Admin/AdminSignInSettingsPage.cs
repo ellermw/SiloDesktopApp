@@ -79,9 +79,9 @@ public sealed partial class AdminSignInSettingsPage : Page, IAdminGutterScrollPa
     private async Task SaveAsync()
     {
         if (Controller.Owner is not { IsCurrent: true } owner) return;
-        var turningPasswordsOff = Controller.Capabilities?.LocalPasswordOffAccounts == true &&
-            Controller.Dirty(AdminSignInController.Local) && Controller.Value(AdminSignInController.Local) == "false";
-        if (!turningPasswordsOff && !await ConfirmAsync(N("saveTitle"), N("saveBody"), AdminText.T("common.save"))) return;
+        var changingPasswordSignIn = Controller.Capabilities?.LocalPasswordOffAccounts == true &&
+            Controller.Dirty(AdminSignInController.Local);
+        if (!changingPasswordSignIn && !await ConfirmAsync(N("saveTitle"), N("saveBody"), AdminText.T("common.save"))) return;
         do
         {
             if (!ReferenceEquals(owner, Controller.Owner) || !owner.IsCurrent) return;
@@ -397,8 +397,12 @@ public sealed partial class AdminSignInSettingsPage : Page, IAdminGutterScrollPa
     {
         var owner = Controller.Owner; var label = Plain(provider.Name);
         var passwordsOn = Controller.SavedValue(AdminSignInController.Local) != "false";
-        if (await ConfirmAsync(T("provider.binding.turnOffTitle", new { name = label }), T(passwordsOn ? "provider.binding.turnOffDescription" : "provider.binding.turnOffBlocked", new { name = label }), T("provider.binding.turnOffConfirm"), destructive: true, enabled: passwordsOn)
-            && ReferenceEquals(owner, Controller.Owner)) await Controller.SetBindingAsync(provider, false, null, true);
+        var title = T("provider.binding.turnOffTitle", new { name = label });
+        var description = T(passwordsOn ? "provider.binding.turnOffDescription" : "provider.binding.turnOffBlocked", new { name = label });
+        var dialog = CreateConfirmation(title, U.Text(description), T("provider.binding.turnOffConfirm"), destructive: true, enabled: passwordsOn);
+        dialog.Opened += (_, _) => ArrangePasswordOffActions(dialog);
+        if (await _ui.ShowAsync(dialog) == ContentDialogResult.Primary && ReferenceEquals(owner, Controller.Owner))
+            await Controller.SetBindingAsync(provider, false, null, true);
     }
 
     private FrameworkElement ProviderPanel(AdminSignInProvider provider, AdminSignInProvider[] primary, string? otherActive)
@@ -788,9 +792,9 @@ public sealed partial class AdminSignInSettingsPage : Page, IAdminGutterScrollPa
     }
 
     /// <summary>A confirmation that holds the page's lease; a destructive one (turning a sign-in method off) uses the official destructive fill.</summary>
-    private async Task<bool> ConfirmAsync(string title, string description, string action, bool destructive = false, bool enabled = true)
+    private async Task<bool> ConfirmAsync(string title, string description, string action, bool destructive = false)
     {
-        var dialog = CreateConfirmation(title, U.Text(description), action, destructive, enabled);
+        var dialog = CreateConfirmation(title, U.Text(description), action, destructive, enabled: true);
         return await _ui.ShowAsync(dialog) == ContentDialogResult.Primary;
     }
 

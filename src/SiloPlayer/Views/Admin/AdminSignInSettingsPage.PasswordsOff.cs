@@ -8,6 +8,7 @@ using SiloPlayer.Controls;
 using SiloPlayer.Core.Models.Admin;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin;
+using SiloPlayer.Helpers;
 using U = SiloPlayer.Controls.AdminSettingsUi;
 
 namespace SiloPlayer.Views.Admin;
@@ -50,6 +51,7 @@ public sealed partial class AdminSignInSettingsPage
 
         dialog.Opened += async (_, _) =>
         {
+            ArrangePasswordOffActions(dialog);
             try { await Task.WhenAll(matched.LoadNextAsync(closed.Token), unmatched.LoadNextAsync(closed.Token)); }
             catch (OperationCanceledException) when (closed.IsCancellationRequested) { return; }
             if (closed.IsCancellationRequested) return;
@@ -80,6 +82,21 @@ public sealed partial class AdminSignInSettingsPage
         if (_settings.TryGetValue(AdminSignInController.Local, out var toggle)) toggle.Focus(FocusState.Programmatic);
         if (openUsers) AdminShellPage.TryOpenHref("/admin/users");
         return result == ContentDialogResult.Primary && Controller.ConfirmPasswordOff(owner, context);
+    }
+
+    private static void ArrangePasswordOffActions(ContentDialog dialog)
+    {
+        var commands = EditorDialogPresentation.Descendants<Grid>(dialog).FirstOrDefault(grid => grid.Name == "CommandSpace");
+        if (commands?.ColumnDefinitions.Count != 5) return;
+        var cancel = commands.Children.OfType<Button>().FirstOrDefault(button => button.Name == "CloseButton");
+        var confirm = commands.Children.OfType<Button>().FirstOrDefault(button => button.Name == "PrimaryButton");
+        if (cancel == null || confirm == null) return;
+        commands.ColumnDefinitions[2].Width = GridLength.Auto;
+        commands.ColumnDefinitions[4].Width = GridLength.Auto;
+        Grid.SetColumn(cancel, 2);
+        Grid.SetColumn(confirm, 4);
+        cancel.TabIndex = 0;
+        confirm.TabIndex = 1;
     }
 
     private static FrameworkElement PasswordOffGroup(AdminPasswordOffAccountList group, AdminPasswordOffContext context, CancellationToken ct)

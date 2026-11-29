@@ -113,7 +113,7 @@ internal static class AdminSignInProvisioningNativeFixture
                 username = (matched ? "matched-" : "unlinked-") + i,
                 email = (matched, i) switch
                 {
-                    (false, 2) => "",
+                    (false, _) when i == 2 || emailMatch && i > 1 => "",
                     (true, 2) => "averylongsyntheticemailaddressfortestingwrappingandscrollbargutters@example.test",
                     _ => "person-" + i + "@example.test",
                 },
@@ -554,24 +554,39 @@ internal static class AdminSignInProvisioningNativeFixture
                 server.Count(bindingWrite) == bindings, "saved passwords off blocks provider turn-off");
             await CaptureState(blocked, "provider-blocked", width, enabled: false);
             await Cancel(blocked);
+            await ClickWhenReady(page, "SignInSave");
+            await Until(() => !Controller(page).Busy && Controller(page).SavedValue("auth.local_password_login") == "true");
+            Check(server.Count(settingsWrite) == writes + 2, "turning password sign-in back on saves without confirmation");
         }
 
         ToggleSwitch Switch(string id) => Descendants(page).OfType<ToggleSwitch>().Single(t => Id(t) == id);
 
         async Task<ContentDialog> Ask()
         {
-            Switch(localId).IsOn = false;
-            var dialog = await Dialog(page);
-            Check((string)dialog.Title == "Turn off password sign-in?" && dialog.PrimaryButtonText == "Turn off password sign-in" &&
-                dialog.CloseButtonText == "Cancel", "the password-off dialog uses the official title and actions");
-            return dialog;
+            for (var attempt = 0; attempt < 10; attempt++)
+            {
+                await Until(() => Switch(localId).IsEnabled && Switch(localId).IsOn);
+                Switch(localId).IsOn = false;
+                for (var i = 0; i < 12; i++)
+                {
+                    var dialog = VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot)
+                        .SelectMany(p => Descendants(p.Child)).OfType<ContentDialog>().FirstOrDefault();
+                    if (dialog != null)
+                    {
+                        Check((string)dialog.Title == "Turn off password sign-in?" && dialog.PrimaryButtonText == "Turn off password sign-in" &&
+                            dialog.CloseButtonText == "Cancel", "the password-off dialog uses the official title and actions");
+                        return dialog;
+                    }
+                    await Task.Delay(25);
+                }
+            }
+            throw new TimeoutException("Provisioning fixture: the password-off dialog did not open.");
         }
 
         async Task Cancel(ContentDialog dialog)
         {
             Decline(dialog);
-            await Until(() => !VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot)
-                .SelectMany(p => Descendants(p.Child)).Contains(dialog));
+            await Until(() => !dialog.IsLoaded);
         }
 
         async Task CaptureState(ContentDialog dialog, string state, int width, bool enabled = true)
@@ -579,15 +594,20 @@ internal static class AdminSignInProvisioningNativeFixture
             await Until(() => Buttons(dialog).Any(b => b.Name == "PrimaryButton" && b.IsEnabled == enabled));
             await Task.Delay(160);
             var primary = Buttons(dialog).Single(b => b.Name == "PrimaryButton");
+            var cancel = Buttons(dialog).Single(b => b.Name == "CloseButton");
             if (!new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast)
                 Check(primary.Background is SolidColorBrush fill && fill.Color == Microsoft.UI.ColorHelper.FromArgb(255, 0xDC, 0x26, 0x26), "password-off destructive button is red");
             var surface = Descendants(dialog).OfType<Border>().Single(b => b.Name == "BackgroundElement");
+            Check(Bounds(cancel).Right <= Bounds(primary).Left, "Cancel precedes the destructive action");
             foreach (var text in Descendants(surface).OfType<TextBlock>().Where(t => t.IsLoaded && t.Visibility == Visibility.Visible && t.ActualWidth > 0))
             {
-                var bounds = text.TransformToVisual(surface).TransformBounds(new Windows.Foundation.Rect(0, 0, text.ActualWidth, text.ActualHeight));
+                var bounds = Bounds(text);
                 Check(bounds.Left >= -1 && bounds.Right <= surface.ActualWidth + 1, "dialog text stays inside its horizontal bounds at " + width);
             }
             await Capture(surface, "password-off-" + state + "-" + width + ".png");
+
+            Windows.Foundation.Rect Bounds(FrameworkElement element) => element.TransformToVisual(surface)
+                .TransformBounds(new Windows.Foundation.Rect(0, 0, element.ActualWidth, element.ActualHeight));
         }
     }
 
