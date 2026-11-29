@@ -145,10 +145,11 @@ public sealed class SectionRowLayout : VirtualizingLayout
         row.Previous.Clear();
         foreach (var (index, _) in row.Realized) row.Previous.Add(index);
         row.Realized.Clear();
+        // Measure the height afresh so the row can shrink with its cards.
+        row.MaxHeight = 0;
         var count = context.ItemCount;
         if (count == 0)
         {
-            row.MaxHeight = 0;
             row.LastCenter = new(double.NaN, double.NaN);
             if (s_waiting.Remove(row)) KickNext();
             return new Size(0, 0);
