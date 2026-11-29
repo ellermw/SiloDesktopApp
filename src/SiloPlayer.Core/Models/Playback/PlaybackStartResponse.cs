@@ -2,6 +2,7 @@ namespace SiloPlayer.Core.Models.Playback;
 
 public class PlaybackStartResponse
 {
+    internal PlaybackPlanV3? ProtocolPlan { get; init; }
     public int ProtocolVersion { get; set; }
     public string? PlaybackAttemptId { get; set; }
     public string? PlanId { get; set; }

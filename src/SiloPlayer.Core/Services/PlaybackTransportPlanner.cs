@@ -15,6 +15,52 @@ public sealed class PlaybackTransportContractException(string message)
 /// </summary>
 public static class PlaybackTransportPlanner
 {
+    public static bool KeepsOriginalStream(PlaybackStartResponse current, PlaybackStartResponse next)
+        => current.ProtocolPlan is { } currentPlan && next.ProtocolPlan is { } nextPlan &&
+           KeepsOriginalStream(currentPlan, nextPlan);
+
+    /// <summary>A subtitle replan can keep the original file on the loaded transport.</summary>
+    public static bool KeepsOriginalStream(PlaybackPlanV3 current, PlaybackPlanV3 next)
+    {
+        if (current.Delivery != "original_http" || next.Delivery != "original_http" ||
+            current.Subtitle.Mode == "burn_in" || next.Subtitle.Mode == "burn_in" ||
+            string.IsNullOrWhiteSpace(current.SessionId) || current.SessionId != next.SessionId ||
+            current.EffectiveMediaFileId != next.EffectiveMediaFileId)
+            return false;
+
+        var playing = current.Stream;
+        var answered = next.Stream;
+        var currentAudio = current.SelectedTracks.Audio;
+        var nextAudio = next.SelectedTracks.Audio;
+        return playing.Protocol == answered.Protocol && playing.Container == answered.Container &&
+               playing.MimeType == answered.MimeType && playing.HeaderRefresh == answered.HeaderRefresh &&
+               AddressPath(playing.Url) == AddressPath(answered.Url) &&
+               AddressPath(playing.HeaderRefreshUrl) == AddressPath(answered.HeaderRefreshUrl) &&
+               AddressPath(playing.ParallelRangeUrl) == AddressPath(answered.ParallelRangeUrl) &&
+               playing.Headers.Count == answered.Headers.Count &&
+               playing.Headers.All(header => answered.Headers.TryGetValue(header.Key, out var value) && value == header.Value) &&
+               currentAudio?.Id == nextAudio?.Id && currentAudio?.Index == nextAudio?.Index &&
+               SameRecipe(current.EffectiveRecipe, next.EffectiveRecipe) &&
+               current.Timeline.StreamOriginSeconds == next.Timeline.StreamOriginSeconds &&
+               current.Timeline.TimelineOffsetSeconds == next.Timeline.TimelineOffsetSeconds &&
+               current.Timeline.CanSeekAnywhere == next.Timeline.CanSeekAnywhere;
+    }
+
+    // Original-file stream tokens live in the query. Keep the authority and
+    // path, including any proxy address whose identity lives in that path.
+    private static string? AddressPath(string? url)
+    {
+        var query = url?.IndexOf('?') ?? -1;
+        return query >= 0 ? url![..query] : url;
+    }
+
+    private static bool SameRecipe(PlaybackRecipeV3 current, PlaybackRecipeV3 next)
+        => current.VideoCodec == next.VideoCodec && current.AudioCodec == next.AudioCodec &&
+           current.Width == next.Width && current.Height == next.Height &&
+           current.FrameRate == next.FrameRate && current.BitrateKbps == next.BitrateKbps &&
+           current.DynamicRange == next.DynamicRange && current.AudioChannels == next.AudioChannels &&
+           current.AudioLayout == next.AudioLayout;
+
     public static PlaybackTransportPlan Plan(PlaybackStartResponse response)
     {
         ArgumentNullException.ThrowIfNull(response);
