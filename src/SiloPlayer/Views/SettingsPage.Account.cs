@@ -58,9 +58,9 @@ public sealed partial class SettingsPage
             browser.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(280) });
             browser.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             var listSurface = SettingsSurface();
-            var listScroller = new ScrollViewer { Content = listSurface, MaxHeight = 520, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+            var listScroller = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = listSurface, MaxHeight = 520, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
             var listHost = (StackPanel)listSurface.Child;
-            var detailScroller = new ScrollViewer { HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+            var detailScroller = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
             var detailHost = new StackPanel { Spacing = 12 };
             var backToList = new Button { Content = "Back to devices", Visibility = Visibility.Collapsed };
             detailScroller.Content = new StackPanel { Spacing = 12, Children = { backToList, detailHost } };
