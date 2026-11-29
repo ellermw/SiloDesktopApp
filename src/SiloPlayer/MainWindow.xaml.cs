@@ -182,8 +182,9 @@ public sealed partial class MainWindow : Window
         _playerService.StateChanged += OnPlayerStateChanged;
         MiniPlayerBarControl.SizeChanged += (_, args) =>
         {
+            // The audiobook bar sets its own height, which grows when its tools wrap to a second row.
             if (_playerService.State == PlayerState.Minimized && _playerService.IsAudiobook)
-                NavView.Margin = new Thickness(0, 0, 0, Controls.MiniPlayerBar.AudiobookHeightForWidth(args.NewSize.Width));
+                NavView.Margin = new Thickness(0, 0, 0, args.NewSize.Height);
         };
         _authService.LoggedOut += OnAuthLoggedOut;
         _authService.UserChanged += OnAccountAuthorityChanged;

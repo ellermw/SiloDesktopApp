@@ -63,7 +63,8 @@
         </Border>
 
         <!-- Current WebUI audiobook mini player: full-width seek rail above a
-             balanced metadata / transport / utilities row. -->
+             balanced metadata / transport / utilities row. When the row can't hold
+             the tools they take a second row (UpdateAudiobookRows, official #5406). -->
         <Border x:Name="AudiobookBar" Visibility="Collapsed"
                 Background="{StaticResource AppBackgroundBrush}"
                 BorderBrush="{StaticResource SidebarBorderBrush}" BorderThickness="0,1,0,0">
@@ -78,12 +79,16 @@
 
                 <Grid x:Name="AudiobookControlsRow" Grid.Row="1" ColumnSpacing="18">
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" MinWidth="0" />
+                        <ColumnDefinition x:Name="AudiobookTitleColumn" Width="*" MinWidth="0" />
                         <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="*" MinWidth="0" />
+                        <ColumnDefinition x:Name="AudiobookToolsColumn" Width="*" MinWidth="0" />
                     </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
 
-                    <Grid Grid.Column="0" ColumnSpacing="12" VerticalAlignment="Center">
+                    <Grid x:Name="AudiobookTitleArea" Grid.Column="0" ColumnSpacing="12" VerticalAlignment="Center">
                         <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*" MinWidth="0"/></Grid.ColumnDefinitions>
                         <Button x:Name="AudiobookCoverButton" Width="36" Height="54" Padding="0" BorderThickness="0" CornerRadius="6"
                                 Background="{StaticResource CardBackgroundBrush}" Click="Expand_Click"
@@ -136,7 +141,7 @@
                         </Button>
                     </StackPanel>
 
-                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="2"
+                    <StackPanel x:Name="AudiobookToolsRow" Grid.Column="2" Orientation="Horizontal" Spacing="2"
                                 HorizontalAlignment="Right" VerticalAlignment="Center">
                         <Button x:Name="AudiobookMuteButton" Click="Mute_Click" Style="{StaticResource SubtleButtonStyle}" Padding="7"
                                 ToolTipService.ToolTip="Mute" AutomationProperties.Name="Mute">
