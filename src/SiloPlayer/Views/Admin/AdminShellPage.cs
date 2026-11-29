@@ -60,6 +60,7 @@ public sealed partial class AdminShellPage : Page
     private readonly Frame _frame = new();
     private readonly UiStallNavigation _stallNavigation = new();
     private readonly StackPanel _restartBannerHost = new() { Visibility = Visibility.Collapsed };
+    private bool _activityButtonSuppressed;
     private readonly ServerActivityButton _desktopActivity = new();
     private readonly ServerActivityButton _narrowActivity = new() { ButtonSize = 44 };
     private readonly AdminNavTopicState _topics;
@@ -800,6 +801,13 @@ public sealed partial class AdminShellPage : Page
         return button;
     }
 
+    internal void SetActivityButtonSuppressed(bool suppressed)
+    {
+        _activityButtonSuppressed = suppressed;
+        _desktopActivity.Suppressed = suppressed || _narrow;
+        _narrowActivity.Suppressed = suppressed || !_narrow;
+    }
+
     private void ApplyResponsiveLayout(double width)
     {
         if (width <= 0) return;
@@ -808,8 +816,7 @@ public sealed partial class AdminShellPage : Page
         _narrow = narrow;
         _desktopSidebarHost.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
         _narrowHeader.Visibility = narrow ? Visibility.Visible : Visibility.Collapsed;
-        _desktopActivity.Suppressed = narrow;
-        _narrowActivity.Suppressed = !narrow;
+        SetActivityButtonSuppressed(_activityButtonSuppressed);
         if (!narrow) CloseDrawer();
 
         // Gutter: 1rem / 1.5rem (≥640) / 2rem (≥1024) / 2.5rem (≥1280); lg:pt-16 lg:pb-8; ms-[240px].

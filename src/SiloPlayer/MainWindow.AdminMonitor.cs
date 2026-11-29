@@ -206,14 +206,10 @@ public sealed partial class MainWindow
 
         var shellContext = acting && !adminShell && _criticalContentLoaded &&
                            ContentFrame.Content is not (EbookReaderPage or ProfileSelectPage or PasswordRecoveryPage);
+        UpdateAdminActivityVisibility();
         MainServerActivityButton.Eligible = shellContext && !_isNarrowShell;
         MobileServerActivityButton.Eligible = shellContext && _isNarrowShell;
-        var covered = _playerService is { State: PlayerState.Expanded or PlayerState.Fullscreen } ||
-                      PlayingNextOverlay.Visibility == Visibility.Visible ||
-                      LoadingOverlay.Visibility == Visibility.Visible ||
-                      AudiobookNowListeningControl.Visibility == Visibility.Visible;
-        MainServerActivityButton.Suppressed = covered;
-        MobileServerActivityButton.Suppressed = covered;
+
 
         if (adminShell)
         {
@@ -222,6 +218,18 @@ public sealed partial class MainWindow
             NavView.SelectedItem = null;
             if (MobileShellHeader.Visibility != Visibility.Collapsed) MobileShellHeader.Visibility = Visibility.Collapsed;
         }
+    }
+
+    private void UpdateAdminActivityVisibility()
+    {
+        var covered = !IsShellWindowVisible ||
+                      _playerService is { State: PlayerState.Expanded or PlayerState.Fullscreen } ||
+                      PlayingNextOverlay.Visibility == Visibility.Visible ||
+                      LoadingOverlay.Visibility == Visibility.Visible ||
+                      AudiobookNowListeningControl.Visibility == Visibility.Visible;
+        MainServerActivityButton.Suppressed = covered;
+        MobileServerActivityButton.Suppressed = covered;
+        if (ContentFrame.Content is AdminShellPage shell) shell.SetActivityButtonSuppressed(covered);
     }
 
     private bool _adminNavigationHideQueued;
