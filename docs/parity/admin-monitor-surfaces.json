@@ -123,6 +123,7 @@
     "src/SiloPlayer/Views/Admin/AdminCollectionsPage.Board.cs",
     "src/SiloPlayer/Views/Admin/AdminCollectionsPage.Dialogs.cs",
     "src/SiloPlayer/Views/Admin/AdminCollectionsPage.Editor.cs",
+    "src/SiloPlayer/Views/Admin/AdminCollectionsPage.MdbListOwn.cs",
     "src/SiloPlayer/Views/Admin/AdminCollectionsPage.Members.cs",
     "src/SiloPlayer/Views/Admin/AdminCollectionsPage.Names.cs",
     "src/SiloPlayer/Views/Admin/AdminCollectionsPage.Ui.cs",

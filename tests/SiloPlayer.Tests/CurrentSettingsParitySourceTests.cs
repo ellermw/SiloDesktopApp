@@ -284,7 +284,9 @@ public sealed class CurrentSettingsParitySourceTests
         var code = ReadRepoFile("src", "SiloPlayer", "Controls", "NotificationSettingsControl.xaml.cs");
 
         Assert.Contains("Save your signing secret", code);
-        Assert.Contains("It is shown only once", code);
+        Assert.Contains("AppStrings.Get(\"web.common.signingSecret.description\"", code);
+        Assert.Contains("shown only once", code);
+        Assert.Contains("shown only once", SiloPlayer.Core.Localization.AppStrings.English("web.common.signingSecret.description"));
         Assert.Contains("Clipboard.SetContent", code);
         Assert.Contains("I've saved it", code);
     }
