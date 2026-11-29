@@ -111,6 +111,10 @@ public class DisplayQueryDefinition
 public class CollectionCapabilitiesResponse
 {
     public bool MdblistSearch { get; set; }
+    /// <summary>GET /api/v2/collections/import/mdblist/mine lists the acting profile's own MDBList lists, private ones included.</summary>
+    public bool MdblistAccountLists { get; set; }
+    /// <summary>The profile has no MDBList connection, and connecting one in Settings › Watch providers would turn on <see cref="MdblistAccountLists"/>.</summary>
+    public bool MdblistAccountListsConnectable { get; set; }
     public bool SyncScheduleEditable { get; set; }
     public bool ItemReorder { get; set; }
     public bool Artwork { get; set; }

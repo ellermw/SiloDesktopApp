@@ -59,9 +59,11 @@ public sealed partial class CollectionEditorPage
         }
     }
 
-    private StackPanel SyncedGroupHeading(string title, string help) => new() { Orientation = Orientation.Horizontal, Spacing = 4, Margin = new(14, 12, 14, 4), Children = {
-        new TextBlock { Text = title, FontSize = 13, FontWeight = FontWeights.SemiBold },
-        new TextBlock { Text = help, FontSize = 13, Foreground = CurrentBrush("SecondaryTextBrush"), TextTrimming = TextTrimming.CharacterEllipsis }
+    // One wrapping line like the official group heading paragraph: a long help wraps instead of running past the list's edge.
+    private TextBlock SyncedGroupHeading(string title, string help) => new() { FontSize = 13, Margin = new(14, 12, 14, 4), TextWrapping = TextWrapping.Wrap, Inlines = {
+        new Microsoft.UI.Xaml.Documents.Run { Text = title, FontWeight = FontWeights.SemiBold },
+        new Microsoft.UI.Xaml.Documents.Run { Text = " " },
+        new Microsoft.UI.Xaml.Documents.Run { Text = help, Foreground = CurrentBrush("SecondaryTextBrush") }
     } };
 
     private Border SyncedDivider(FrameworkElement child) => new() { Child = child, Padding = new(0, 16, 0, 0), BorderThickness = new(0, 1, 0, 0), BorderBrush = CurrentBrush("BorderBrush") };

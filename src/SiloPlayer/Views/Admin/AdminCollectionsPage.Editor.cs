@@ -327,10 +327,16 @@ public sealed partial class AdminCollectionsPage
         else _contents.Children.Add(Text(source switch { "mdblist" => "MDBList", "tmdb_list" => "TMDB list", "tmdb_collection" => "TMDB franchise", "tmdb_discover" => "TMDB Discover", _ => "TMDB chart" }, 15));
         if (source is "mdblist" or "tmdb_list")
         {
-            if (source == "mdblist" && id == null) RenderMdbListSearch(draft, config);
+            if (source == "mdblist" && id == null) RenderMdbListPicker(draft, config);
             var url = config["url"]?.ToString() ?? draft["source_url"]?.ToString() ?? "";
             // What is typed is cleaned the way the official editor sends it, whether the list is new or saved; the box keeps the text as typed.
             Input(_contents, source == "mdblist" ? "MDBList URL" : "TMDB list URL or ID", "CollectionListUrl", url, value => { var link = AdminCollectionsApi.CleanListLink(source, value); config["url"] = link; draft["source_url"] = link; config["mode"] = source == "mdblist" ? "mdblist_json" : "tmdb_list"; }).FlowDirection = FlowDirection.LeftToRight;
+            if (source == "mdblist")
+            {
+                // A private list syncs through the server's MDBList key, the same one the account lists come from.
+                var privateHelp = Text(SiloPlayer.Helpers.CollectionText.Get("web.collections.templateGallery.pasteLinkPrivateServer", "Private lists work too if the server's MDBList API key belongs to the account that owns them."), 13, true);
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(privateHelp, "CollectionListUrlHelp"); _contents.Children.Add(privateHelp);
+            }
         }
         else if (source == "tmdb")
         {
@@ -427,11 +433,11 @@ public sealed partial class AdminCollectionsPage
     private CancellationTokenSource? _mdbListReads;
     private int _mdbListSerial;
     /// <summary>Official MDBList tab: a search box over MDBList's public lists, shown only when the server reports mdblist_search; a pasted link always works.</summary>
-    private void RenderMdbListSearch(JsonObject draft, JsonObject config)
+    private void RenderMdbListSearch(JsonObject draft, JsonObject config, StackPanel target)
     {
         if (Controller.Capabilities?.MdblistSearch != true)
         {
-            _contents.Children.Add(Text("Searching MDBList needs an API key in Settings › Providers. Popular picks and pasted links still work.", 13, true));
+            target.Children.Add(Text("Searching MDBList needs an API key in Settings › Providers. Popular picks and pasted links still work.", 13, true));
             return;
         }
         var owner = Controller.Owner!; var results = Stack(8); var box = new TextBox { PlaceholderText = "Search MDBList and popular picks", MaxLength = 256, HorizontalAlignment = HorizontalAlignment.Stretch };
@@ -456,7 +462,7 @@ public sealed partial class AdminCollectionsPage
                     var detail = $"by {list.UserName}" + (list.MediaType is "movie" or "show" ? $" · {list.MediaType}" : "") + $" · {list.Items:N0} titles" + (list.Likes > 0 ? $" · ♥ {list.Likes:N0}" : "");
                     var choose = ActionButton(list.Name, "CollectionMdbListPick_" + list.Id, () =>
                     {
-                        config["url"] = feed; config["mode"] = "mdblist_json"; draft["source_url"] = feed;
+                        config["url"] = feed; config["mode"] = "mdblist_json"; draft["source_url"] = feed; _mdbListPickId = "mdblist:" + list.Id;
                         // A pick fills the name and description only where nothing was typed.
                         if (string.IsNullOrWhiteSpace(draft["title"]?.ToString())) draft["title"] = list.Name;
                         if (string.IsNullOrWhiteSpace(draft["description"]?.ToString())) draft["description"] = list.Description;
@@ -475,7 +481,7 @@ public sealed partial class AdminCollectionsPage
         timer.Tick += async (_, _) => await SearchAsync();
         box.TextChanged += (_, _) => { timer.Stop(); timer.Start(); };
         box.Unloaded += (_, _) => { timer.Stop(); _mdbListReads?.Cancel(); };
-        _contents.Children.Add(box); _contents.Children.Add(ActionButton("Search", "CollectionMdbListSearchButton", SearchAsync)); _contents.Children.Add(results);
+        target.Children.Add(box); target.Children.Add(ActionButton("Search", "CollectionMdbListSearchButton", SearchAsync)); target.Children.Add(results);
     }
     private void RenderArtwork(string? id)
     {

@@ -120,6 +120,32 @@ public sealed class MDBListDiscoveryResponse
     public List<MDBListListSummary> Lists { get; set; } = [];
 }
 
+/// <summary>
+/// One list of the MDBList account behind a key: its own, private ones included, or one it liked. Read from
+/// GET /api/v2/collections/import/mdblist/mine (the acting profile's connection) and
+/// GET /api/v2/admin/collections/mdblist/lists (the account that owns the server's API key).
+/// </summary>
+public sealed class MDBListAccountList
+{
+    public string Name { get; set; } = "";
+    /// <summary>The list page; a synced collection follows its JSON feed.</summary>
+    public string Url { get; set; } = "";
+    /// <summary>movie and/or show.</summary>
+    public List<string> MediaTypes { get; set; } = [];
+    public int Items { get; set; }
+    public bool Private { get; set; }
+    public bool Dynamic { get; set; }
+    /// <summary>False for a list the account liked.</summary>
+    public bool Owned { get; set; }
+}
+
+/// <summary>The envelope of an MDBList account's lists; <see cref="Configured"/> is false when there is no key to read with.</summary>
+public sealed class MDBListAccountListsResponse
+{
+    public bool Configured { get; set; }
+    public List<MDBListAccountList> Items { get; set; } = [];
+}
+
 public sealed class MDBListListSummary
 {
     public long Id { get; set; }
