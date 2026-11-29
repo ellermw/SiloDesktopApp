@@ -241,7 +241,7 @@ internal static class AdminDirectConnectionsNativeFixture
             page = await Reopen();
             await Until(() => Present(page, "NetworkAccessDirectGroup") && Descendants(page).OfType<StackPanel>().Any(p => AutomationProperties.GetName(p) == "Loading direct connection status" && p.Visibility == Visibility.Visible), "status skeleton");
             Check(Texts(page).Contains("Direct connections") && Texts(page).Contains("Let devices connect directly to this server over UDP and check network readiness."), "group title and description are the official text");
-            Check(Texts(page).Contains("Readiness checks do not start direct playback.") && Button(page, "NetworkAccessDirectRunCheck").IsEnabled, "the readiness note and an enabled Run check show while loading");
+            Check(Texts(page).Contains("Turning this on opens a UDP port for direct connections and asks your router to forward it when Port mapping is on. Run check only inspects current status.") && Button(page, "NetworkAccessDirectRunCheck").IsEnabled, "the readiness note and an enabled Run check show while loading");
             await CaptureAsync(outer, "direct-loading-1440.png");
             server.StatusGate.SetResult(); server.StatusGate = null;
             await Until(() => Controller().State.Status != null, "status shown");
@@ -346,7 +346,7 @@ internal static class AdminDirectConnectionsNativeFixture
             Invoke(advanced);
             await Task.Delay(150);
             Check(Visible(TextBox(page, "NetworkAccessDirectStun")) && AutomationProperties.GetItemStatus(advanced) == "expanded", "opening advanced shows Port mapping and STUN servers");
-            Check(Texts(page).Contains("Port mapping") && Texts(page).Contains("Check the router for UPnP, NAT-PMP, or PCP support.") && Texts(page).Contains("STUN servers") &&
+            Check(Texts(page).Contains("Port mapping") && Texts(page).Contains("Ask your router to forward the port automatically using UPnP, NAT-PMP, or PCP.") && Texts(page).Contains("STUN servers") &&
                   Texts(page).Contains("Up to 8 comma-separated host:port entries. Leave blank to use the defaults."), "advanced settings use the official labels and descriptions");
             Check(TextBox(page, "NetworkAccessDirectStun").Text == "stun.fixture.invalid:3478" && Toggle(page, "NetworkAccessDirectPortMapping").IsOn, "the fields start from the saved values");
             await CaptureAsync(outer, "direct-advanced-1440.png");

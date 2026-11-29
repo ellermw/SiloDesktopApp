@@ -207,7 +207,7 @@ internal static class AdminSignInProvisioningNativeFixture
             Check(!Buttons(page).Single(b => Id(b) == "SignInBinding_4").IsEnabled, "Turn on waits for the setup");
             await Pick(page, 2);
             Check(Descendants(page).OfType<TextBlock>().Any(t => Id(t) == "SignInState_5" && t.Text == "Pending"), "an enabled binding waiting for the public URL is pending");
-            Check(Descendants(page).OfType<TextBlock>().Any(t => t.Text.Contains("The redirect URI needs the server's public URL")), "a pending provider explains the missing public URL");
+            Check(Descendants(page).OfType<TextBlock>().Any(t => t.Text.Contains("Set your server’s public URL in General settings to generate the redirect URI.")), "a pending provider explains the missing public URL");
             await Pick(page, 3);
             Check(Descendants(page).OfType<TextBlock>().Any(t => t.Text.Contains("The plugin is turned off. Turn it on from its plugin page first.")) && !Buttons(page).Single(b => Id(b) == "SignInBinding_6").IsEnabled, "a provider whose plugin is off says so and cannot be turned on");
             await Pick(page, 4);

@@ -34,7 +34,7 @@ public static class AdminAppearanceText
         ["web.admin.settings.appearance.logos.mark.description"] = "Shown in the collapsed sidebar and the installed app.",
         ["web.admin.settings.appearance.logos.mark.label"] = "Logo (icon)",
         ["web.admin.settings.appearance.logos.restartForUploads"] = "Restart the server to finish enabling image uploads.",
-        ["web.admin.settings.appearance.logos.storageNeeded"] = "Image uploads need artwork storage (local disk or S3), set in Storage settings.",
+        ["web.admin.settings.appearance.logos.storageNeeded"] = "Set up local disk or S3 in Storage settings to upload images.",
         ["web.admin.settings.appearance.logos.wordmark.description"] = "Shown in the expanded sidebar.",
         ["web.admin.settings.appearance.logos.wordmark.label"] = "Logo (wordmark)",
         ["web.admin.settings.appearance.overlays.enabled.description"] = "Default for all profiles. Profiles that set their own preference keep it.",

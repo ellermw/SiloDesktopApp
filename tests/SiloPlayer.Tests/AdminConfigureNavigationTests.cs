@@ -165,7 +165,7 @@ public sealed class AdminConfigureNavigationTests
             new { origin = "https://x.example.test/<link>spoof</link>", hostname = "x<muted>" });
         Assert.Equal([("", "Clients reach this host at "), ("link", "https://x.example.test/<link>spoof</link>"), ("", " (x<muted>)")],
             runs.Select(run => (run.Tag, run.Text)));
-        Assert.Equal([("link", "Open the authorization page"), ("muted", " to finish enrolling this host.")],
+        Assert.Equal([("link", "Open the authorization page"), ("muted", " to finish connecting this host.")],
             AdminNetworkAccessText.Rich("web.admin.settings.network.host.authorize").Select(run => (run.Tag, run.Text)));
     }
 
