@@ -18,6 +18,9 @@ using SiloPlayer.Views.Dialogs;
 
 internal static class BrowsePersonNativeFixture
 {
+    // An Arabic paragraph under the English interface: it reads right to left and still lines up with the page.
+    private const string LayoutArabicBio = "\u0647\u0630\u0647 \u0633\u064A\u0631\u0629 \u0630\u0627\u062A\u064A\u0629 \u0642\u0635\u064A\u0631\u0629 (Silo).";
+
     internal static async Task RunAsync(StackPanel parent)
     {
         var field = typeof(SiloPlayer.App).GetField("_services", BindingFlags.NonPublic | BindingFlags.Static)!;
@@ -106,7 +109,8 @@ internal static class BrowsePersonNativeFixture
                     var filter = (Button)person.FindName("FilterAllButton");
                     var personRefresh = (Button)person.FindName("RefreshPersonButton");
                     var badge = (Border)person.FindName("BirthDateBadge"); var label = (TextBlock)badge.Child;
-                    var bio = (TextBlock)person.FindName("BioText");
+                    var bio = (StackPanel)person.FindName("BioPanel");
+                    var bioLines = bio.Children.OfType<TextBlock>().ToArray();
                     var viewport = (FrameworkElement)((ScrollViewer)person.FindName("ContentScroll")).Content;
                     var photoPoint = photo.TransformToVisual(viewport).TransformPoint(new());
                     var name = (TextBlock)person.FindName("PersonName");
@@ -117,8 +121,12 @@ internal static class BrowsePersonNativeFixture
                     var expectedHeroTop = width >= 1024 ? 120 : width >= 640 ? 104 : 88;
                     if (Math.Abs(photoPoint.Y - expectedHeroTop) > 1)
                         differences.Add($"{width}: person hero starts at {photoPoint.Y}, expected {expectedHeroTop} with outer page padding.");
-                    if (bio.Text.Contains('\n') || bio.Text.Contains("  ", StringComparison.Ordinal) || !bio.Text.Contains("Second paragraph", StringComparison.Ordinal))
-                        differences.Add($"{width}: biography must follow WebUI normal whitespace without extra paragraph gaps or lost text.");
+                    // Official #5505/#5548: the trimmed bio keeps its breaks (pre-line), collapses runs of spaces, and each line takes its own direction.
+                    string[] expectedBio = ["A cached biography.", "", "Second paragraph remains readable.", LayoutArabicBio];
+                    if (!bioLines.Select(line => line.Text).SequenceEqual(expectedBio) || bioLines.Any(line => line.TextReadingOrder != TextReadingOrder.DetectFromContent || line.MaxLines != 0 || line.LineHeight != 22.75) ||
+                        Math.Abs(bioLines[1].ActualHeight - 22.75) > .5 || bio.MaxWidth != 672 || bio.Visibility != Visibility.Visible)
+                        differences.Add($"{width}: biography must keep its paragraphs (pre-line) with one direction-detecting line each: [{string.Join(" | ", bioLines.Select(line => line.Text))}], blank line {(bioLines.Length > 1 ? bioLines[1].ActualHeight : -1)}px.");
+                    await MediaParityNativeFixture.CaptureAsync(owner, $"person-bio-{width}.png");
                     if (Math.Abs(badge.ActualHeight - 26) > 1)
                         differences.Add($"{width}: person metadata line box gives {badge.ActualHeight}px badge instead of26px.");
                     if (photo.CornerRadius.TopLeft != 16 || photo.ActualWidth != (width < 640 ? 140 : 180))
@@ -167,7 +175,7 @@ internal static class BrowsePersonNativeFixture
             wire.RefreshGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
             var refresh = (Button)film.FindName("RefreshPersonButton"); Invoke(refresh);
             await Until(() => wire.Refreshes == 1 && !refresh.IsEnabled);
-            Check(film.ViewModel.Person?.Name == wire.Name && ((TextBlock)film.FindName("BioText")).Text == "A cached biography for actual admin actions." && !film.ViewModel.IsLoading,
+            Check(film.ViewModel.Person?.Name == wire.Name && ((StackPanel)film.FindName("BioPanel")).Children.OfType<TextBlock>().Select(line => line.Text).SequenceEqual(["A cached biography for actual admin actions."]) && !film.ViewModel.IsLoading,
                 "Pending admin refresh discarded its cached biography or blocked the whole page.");
             wire.RefreshGate.SetResult(new(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("{\"message\":\"fixture refresh unavailable\"}") });
             await Until(() => refresh.IsEnabled && !film.ViewModel.IsRefreshing);
@@ -232,6 +240,6 @@ internal static class BrowsePersonNativeFixture
             if (status != HttpStatusCode.OK) body = new { message = "isolated unavailable response" };
             return new(status) { Content = new StringContent(JsonSerializer.Serialize(body)) };
         }
-        private object Person(string id) => new { id, name = Name, bio = id.StartsWith("layout-") ? "A cached biography.\n\nSecond paragraph  remains readable." : "A cached biography for actual admin actions.", birth_date = "1970-01-02", photo_url = "https://browse-person.invalid/artwork.png", tmdb_id = "7" };
+        private object Person(string id) => new { id, name = Name, bio = id.StartsWith("layout-") ? " \r\nA cached biography. \r\n\r\nSecond paragraph \t remains readable.\n" + LayoutArabicBio + "\n\n " : "A cached biography for actual admin actions.", birth_date = "1970-01-02", photo_url = "https://browse-person.invalid/artwork.png", tmdb_id = "7" };
     }
 }

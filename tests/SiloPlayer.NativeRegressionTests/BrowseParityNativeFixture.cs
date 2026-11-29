@@ -334,8 +334,8 @@ internal static class BrowseParityNativeFixture
         foreach (var width in new[] { 1280d, 460d })
         {
             page.Width = width; page.Height = 800; Invoke(page, "ApplyResponsiveLayout", width); Invoke(page, "UpdateUI"); await LayoutAsync(page, width, 800);
-            var info = (FrameworkElement)page.FindName("PersonInfo"); var bio = (TextBlock)page.FindName("BioText");
-            if (bio.MaxLines != 0 || bio.MaxWidth != 672 || Grid.GetRow(info) != (width < 1024 ? 1 : 0)) throw new InvalidOperationException("Person biography or responsive stack differs from source contract.");
+            var info = (FrameworkElement)page.FindName("PersonInfo"); var bio = (StackPanel)page.FindName("BioPanel"); var bioLines = bio.Children.OfType<TextBlock>().ToArray();
+            if (bioLines.Length != 1 || bioLines[0].MaxLines != 0 || bio.MaxWidth != 672 || Grid.GetRow(info) != (width < 1024 ? 1 : 0)) throw new InvalidOperationException("Person biography or responsive stack differs from source contract.");
             if (((Button)page.FindName("EditPersonButton")).Visibility != Visibility.Collapsed || ((Button)page.FindName("RefreshPersonButton")).Visibility != Visibility.Visible) throw new InvalidOperationException("Ordinary person viewer actions are wrong.");
             await CaptureAsync(page, $"browse-person-{width}.png");
         }
