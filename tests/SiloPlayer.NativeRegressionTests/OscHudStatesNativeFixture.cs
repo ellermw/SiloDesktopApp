@@ -37,6 +37,7 @@ internal static class OscHudStatesNativeFixture
         var observer = Path.Combine(Program.ResultDirectory, "osc-input-bindings.lua");
         await File.WriteAllTextAsync(observer, await File.ReadAllTextAsync(script) + """
 
+            mp.flush_keybindings()
             mp.commandv('script-message', 'silo-input-bindings',
                 require('mp.utils').format_json(mp.get_property_native('input-bindings')))
             """);
@@ -61,14 +62,14 @@ internal static class OscHudStatesNativeFixture
         await ready.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
         void Key(int vk) => SendMessageW(video.Hwnd, 0x0100 /* WM_KEYDOWN */, new IntPtr(vk), IntPtr.Zero);
-        var brightness = player.GetPropertyDouble("contrast");
+        var contrast = player.GetPropertyDouble("contrast");
         var volume = player.GetPropertyDouble("volume");
         var subtitleVisibility = player.GetPropertyFlag("sub-visibility");
         foreach (var key in new[] { (int)'1', '9', 'L', 'V', 'Q', 0x22 }) Key(key);
         await Task.Delay(500);
         var eventThread = (Thread)typeof(MpvPlayer).GetField("_eventThread", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(player)!;
         Require(eventThread.IsAlive, "Q sent through the video window shut down the mpv event pump.");
-        Require(player.GetPropertyDouble("contrast") == brightness && player.GetPropertyDouble("volume") == volume &&
+        Require(player.GetPropertyDouble("contrast") == contrast && player.GetPropertyDouble("volume") == volume &&
             player.GetPropertyFlag("sub-visibility") == subtitleVisibility, "A built-in key changed playback state.");
         Program.Log("PASS: Q, number keys, loop, subtitle visibility and Page Down leave the embedded player in control.");
         foreach (var (vk, intent) in new[] { (0x20, "silo-pause-toggle"), ((int)'K', "silo-pause-toggle"),
