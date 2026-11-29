@@ -1217,6 +1217,7 @@ _webhookPlexAuthCts?.Cancel();
     private void ShowSettingsOverview()
     {
         _playbackSectionRefresh?.Cancel();
+        PlaybackConnectionPanel.SetHostActive(false);
         StopHouseholdSessionsPolling();
         RetireWebhookOwnership();
         DeactivateDevices();
