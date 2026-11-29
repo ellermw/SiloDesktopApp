@@ -1182,8 +1182,10 @@ public sealed class PlayerServiceSourceTests
 
         Assert.Contains("SendAutoSkipSettingsToOscAsync(ct)", source, StringComparison.Ordinal);
         Assert.Contains("GetProfilesAsync(ct)", source, StringComparison.Ordinal);
-        Assert.Contains("GetEffectiveSettingsAsync(", source, StringComparison.Ordinal);
-        Assert.Contains("osc-set-auto-skip", source, StringComparison.Ordinal);
+        Assert.Contains("GetContractEffectiveSettingsAsync(identity,", source, StringComparison.Ordinal);
+        var live = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "SiloPlayer", "Services", "PlayerService.LiveSettings.cs"));
+        Assert.Contains("api.GetContractEffectiveSettingsAsync(identity, keys, ct)", live, StringComparison.Ordinal);
+        Assert.Contains("osc-set-auto-skip", live, StringComparison.Ordinal);
         Assert.Contains("AutoSkipIntroSettingKey", source, StringComparison.Ordinal);
         Assert.Contains("AutoSkipRecapSettingKey", source, StringComparison.Ordinal);
         Assert.Contains("AutoSkipCreditsSettingKey", source, StringComparison.Ordinal);
@@ -1457,8 +1459,9 @@ public sealed class PlayerServiceSourceTests
             "PlayerService.cs"));
 
         Assert.Contains("Title = watchDetail.SeriesTitle ?? watchDetail.Title;", source, StringComparison.Ordinal);
-        // Task 5: the "S2 · E10 — Title" line now comes from web.player.hud.* (PlayerService.Localization.cs).
-        Assert.Contains("_hudEpisode = (watchDetail.SeasonNumber.Value, watchDetail.EpisodeNumber.Value, watchDetail.Title);", source, StringComparison.Ordinal);
+        // The subtitle formatter receives both the numbered fallback and the optional air-date fields.
+        Assert.Contains("_hudEpisode = (watchDetail.SeasonNumber.Value, watchDetail.EpisodeNumber.Value, watchDetail.Title,\n                watchDetail.EpisodeLabels, watchDetail.AirDate);",
+            source.Replace("\r\n", "\n"), StringComparison.Ordinal);
         Assert.Contains("Subtitle = HudEpisodeLine();", source, StringComparison.Ordinal);
     }
 

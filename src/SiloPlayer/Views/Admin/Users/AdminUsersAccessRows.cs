@@ -136,19 +136,21 @@ internal sealed class VideoAccessRow : AccessRow
 {
     private readonly ComboBox _mode = new() { Width = 128 };
     private readonly TextBox _max = new() { Width = 80, Visibility = Visibility.Collapsed, InputScope = new InputScope { Names = { new InputScopeName(InputScopeNameValue.Number) } } };
+    private readonly JsonObject _start;
     private AdminUserVideoTranscoding? _inherited;
     private string? _tag;
 
-    internal VideoAccessRow(string label, string id, AdminUserVideoTranscoding? start, AdminUserVideoTranscoding? inherited, Action raise, bool enabled = true)
+    internal VideoAccessRow(string label, string id, JsonObject start, AdminUserVideoTranscoding? inherited, Action raise, bool enabled = true)
     {
-        Fields = ["transcode_allowed", "max_transcodes"]; Raise = raise; _inherited = inherited;
+        Fields = ["transcode_allowed", "max_transcodes"]; Raise = raise; _start = start; _inherited = inherited;
         _mode.PlaceholderText = T("web.admin.users.detail.access.choose");
         _mode.Items.Add(new ComboBoxItem { Content = T("web.admin.users.detail.access.value.off"), Tag = AdminUserVideoTranscoding.Off });
         _mode.Items.Add(new ComboBoxItem { Content = T("web.admin.users.detail.access.value.unlimited"), Tag = AdminUserVideoTranscoding.Unlimited });
         _mode.Items.Add(new ComboBoxItem { Content = T("web.admin.users.detail.access.playback.upTo"), Tag = AdminUserVideoTranscoding.Limit });
         AutomationProperties.SetName(_mode, label); AutomationProperties.SetAutomationId(_mode, id + "Value");
         AutomationProperties.SetName(_max, T("web.admin.users.detail.access.playback.videoMaxAria")); AutomationProperties.SetAutomationId(_max, id + "Max");
-        Show(start);
+        var initial = AdminUserVideoTranscoding.FromOverrides(start);
+        Show(initial);
         _mode.SelectionChanged += (_, _) =>
         {
             if (_mode.SelectedItem is not ComboBoxItem { Tag: string tag } || _tag == tag) return;
@@ -161,7 +163,7 @@ internal sealed class VideoAccessRow : AccessRow
         var pair = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
         pair.Children.Add(_mode); pair.Children.Add(_max);
         _mode.IsEnabled = _max.IsEnabled = enabled;
-        Segment = new(label, id, inherited == null ? null : Format(inherited), start != null, custom =>
+        Segment = new(label, id, inherited == null ? null : Format(inherited), initial != null, custom =>
         {
             Show(custom ? _inherited : null); Raise();
         }, pair, enabled);
@@ -193,8 +195,8 @@ internal sealed class VideoAccessRow : AccessRow
     internal override bool Valid => !Segment.Custom || Current() != null;
     internal override JsonNode?[] Values()
     {
-        var (allowed, max) = Segment.Custom && Current() is { } value ? AdminUserVideoTranscoding.ToFields(value) : (null, null);
-        return [allowed == null ? null : JsonValue.Create(allowed.Value), max == null ? null : JsonValue.Create(max.Value)];
+        var (allowed, max) = AdminUserVideoTranscoding.DraftFields(_start, Segment.Custom ? Current() : null);
+        return [allowed, max];
     }
 }
 

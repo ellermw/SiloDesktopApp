@@ -4,6 +4,22 @@ Branch `t3/admin-users-forms-confirmations`, on top of the profile and invitatio
 
 Unit run `conf-unit-2` passed 523 tests; native `admin-users` (`conf-run-7`) passed 998 checks, with each confirmation opened, its title, buttons, red styling and lines checked inside the window at 1440 and 560, captured, and the real sends (remove PIN, delete profile, unlink, sign out, Home save) checked.
 
+November 28: Beta was merged in after parts 1 and 2, #320 and #306 landed there in reviewed form, which conflicted with this branch's older copies of them in 28 files. Beta's code is kept for everything those four own; only this part's change is carried over, and the confirmation dialog now follows Beta's per-account review rules (`NeedsReviewFor`, the invitation and invite-code list check before a write, the reconciliation alert). "Disable instead" reloads the account instead of returning to the list. A change saved on click keeps its failure notice after the reload. A lost View as answer says to verify separately and redraws the page with the action blocked. Delete account, Disable and Make owner are worded from the account as read when the window opens, and Delete profile and Remove PIN from the profile just read. Four waits in the Admin Users native fixture that fail on Beta itself were corrected (a dialog button, a search box and a password box were read before the control reported, and a visual pass left its search text behind); the pipeline's VM does not run this fixture. Verified on the merged source: x64 publish, 526 Admin Users unit tests, native `admin-users` 1207 passed, 0 failed (`D:\SiloPlayer-build\parity-nov23\pr325`).
+
+# November 28 — Faster launcher verification requires a full installer
+
+Keep the in-app incremental update available: it replaces only versioned client files, not the root launcher or its copy of `SiloPlayer.Core.dll`. An existing installation gets the launcher speed-up by running this release’s full installer over the existing installation; taking only the in-app incremental update leaves the old launcher hashing the payload on every launch. Include this requirement in the published release notes.
+
+For startup QA, run the full installer before comparing launcher timings. The first confirmed launch verifies the full payload; later confirmed launches can reuse the verification receipt on an eligible installation if file metadata is unchanged. Pending and fallback launches still verify file contents. In `startup_timing.txt`, `launcher_to_app_ms=-` means no usable launcher timing was received: older launchers do not send it, but the missing value alone does not identify the launcher version.
+
+# November 27 — Playback settings update during playback
+
+On Beta `b42d63438`, compared setting invalidation and player behavior with Silo WebUI `c59798116`. Settings saves and `user_settings.changed` now share a debounced, cancellable effective-settings read for the file in playback. The read uses the captured account, profile and device. Skip markers, auto-play, Next Up timing, marker labels, seek intervals, subtitle appearance and timing, speed and buffering policy adopt the result. Quality and default track selection still resolve for a new start.
+
+The Beta fixture reproduced the live failures and confirmed that the next file already picked up a saved credits setting. During playback, enabling credits auto-skip now skips the remainder of a visible marker and disabling it leaves the manual prompt. Playback and Language & Subtitles refresh when reopened. Track-default changes retire cached watch detail, and a prewarmed player picks up an upscaling change on the next start from Idle.
+
+The x64 publish and 299 focused unit tests passed. Native runs `live-final` passed 26 live-settings, 8 credits-autoplay, 2 marker-details and 5 subtitle-preferences checks. The corrected Beta baseline `red-fixture` logged five passes and six failed checks before its terminal failure. Verification used synthetic media and server responses. Real-server and second-device interoperability and hardware upscaling were outside the run.
+
 # November 27 — Admin Users: profile, PIN, invitation, invite-code and identity forms (official `c59798116`)
 
 Branch `t3/admin-users-forms-profiles-invites`, on top of the Access cards (`de26a7faa`); versions unchanged. Add profile and Edit profile are the official profile editor (a Profile box with the preview, name, PIN and the five preset avatar styles that load as the window opens, over an Access box with Kids profile, content rating, advisory age, playback quality, library access and requests); Set PIN / Change PIN is the official single PIN field; Invite someone has the delivery cards, address, group and role, library access, note and the two switches, then shows what happened and the link under Done in the same window; Create invite code, Edit invite code and Add uses are small forms with their errors at the field; Connect a sign-in identity has the provider, the exact subject and the optional names. No window shows Apply, "Read back / review", "Set an explicit value" or a true/false list any more.
@@ -11,6 +27,12 @@ Branch `t3/admin-users-forms-profiles-invites`, on top of the Access cards (`de2
 What is sent now: an edited profile sends only the members that changed (the web sends every member it owns; the result is the same and a member the server did not report is never overwritten); a new profile leaves out what it did not set; an invitation defaults to email when the server can send it (it defaulted to a link) and leaves the group, libraries and note out unless chosen; an invite code and an identity send only what the form owns.
 
 Unit run `prof-unit-2` passed 508 tests; native `admin-users` (`prof-run-8`) passed 853 checks, with a real save from each form, every input whole inside its window at 1440 and 560, and captures (top and bottom of the long ones) of each window at both widths.
+
+# November 27 — Admin Users: Access cards, break-glass and request quota as the official forms (official `c59798116`)
+
+Branch `t3/admin-users-forms-access`, on top of the Create user form (`c7a287c5b`); versions unchanged. The account Sign-in & role, Library access, Playback & streaming, Downloads and Requests cards, Break-glass and the request limit now open as the official card editors, in a window: rows with their help text, a Default · value / Custom segment for every inherited limit (what Default resolves to is named), real switches, named choices, one "N unsaved changes" line, Save and Cancel. The raw "Set an explicit value" boxes, true/false lists, Apply and "Read back / review" are gone from these windows. Only the rows that changed are sent (Default sends null); the old form sent every field it listed. A write whose outcome cannot be confirmed still cannot be sent again; an account another admin changed first keeps the edits and offers "Reload and review"; closing after either reads the page again. The Requests card edits "Can request media"; the approval and limit stay in their own Request quota window (the web edits both in one card with two writes).
+
+Unit run `acc-unit-4` passed 497 tests; native `admin-users` (`acc-run-11`) passed 564 checks, including a real save from each card, the unknown-outcome window, the whole-inside check at 1440 and 560 and captures of every window at both widths.
 
 # November 27 — Admin Users: Access cards, break-glass and request quota as the official forms (official `c59798116`)
 
@@ -33,6 +55,381 @@ Unit run `user-unit-3` passed 239 tests; native `admin-users` passed 416 checks 
 On Beta `79188932a`, Admin Users reads independent sections concurrently and shows them as they arrive. Writes remain exclusive. The list and the current account retain reads for 30 seconds under the same Admin authority, matching the WebUI's Users freshness window. Back restores the list scroll, and stale data stays visible while refreshed.
 
 Synthetic checks in `nov26-adminload`: `users-red` failed the delayed-read regression on Beta as expected. `users-green` passed 161 unit tests and `users-native` published x64 and passed 335 native checks, including partial rendering and no redundant reads on tab switches or return. Real-server verification remains open.
+
+# November 26 — Admin Users: Create user and Reset password dialogs, table from 1280 (official #5191, `c59798116`)
+
+On top of the Users load rework (`06542deaf`). Create user is now the official form: a "Create a default profile" box over Account, Access and Limits tabs, with Username, Email, Password (the live policy hint and named field errors) and a "Require change at first sign-in" switch, Role, Group by name, Marker Editing and Metadata Curation switches, Library Access, Downloads, Download Transcodes and Media Requests (Default, Allowed or Not allowed), and Max Streams, Max Transcodes and the two bitrate caps as Override fields, Video and Audio Transcoding, Max Playback Quality and Max Profiles. It ends in Save and Cancel, shows the email, password and limit problems at their fields, and cannot be sent twice after an outcome it could not confirm. Set password and the Reset password menu entries open the official Reset password dialog: Email a reset link, Create a link to share (with Copy link) or Set a temporary password, then Done. The Users list shows its table from 1280 px (compact rows below, search on its own row), and usernames, emails and group names wrap.
+
+What is sent differs from the old raw form: `require_password_change` only when its switch is on (the old form sent it by default); `permissions` always, starting with `marker_edit`; `access_group_id` is the default group's id unless another is picked; policy fields only when overridden. A temporary password sends `require_password_change: true` or leaves it out (the old form sent an explicit false).
+
+Follow-up: the Create user fields were cut off 14 px at the right edge at 1440 px (the form was sized to the dialog, not to its scroll area); fixed, with a native check that every input lies whole inside the dialog at 1440 and 560 on each tab and in Reset password. The Users page has one search box again: the extra "Exact username or email" box is gone, and when what is typed matches no loaded account while more pages exist, the same box asks the server's exact filter (after a pause, one answer per search, never another search's result).
+
+Unit run `user-unit-3` passed 239 tests; native `admin-users` passed 416 checks (`user-final`), including a real create, a set password, link and email resets, the field-inside-dialog check and the one-search-box lookup. Opened the Create user and Reset password captures at 1440 and 560 px and the list at 1280, 1100 and 560. The old native steps that pinned the raw dialogs (a true/false drop-down for the password requirement, Apply and Read back, errors on Apply) were rewritten to the official form. Opened the captures of every changed dialog and the list at 1440, 1280, 1100 and 560 px. Verification used synthetic server responses. Not changed: the other Users dialogs (profile, PIN, invitation, invite code, identity, quota, sign-in and policy cards, confirmations) still use the field-list look.
+
+# November 26 — Admin Users load sections together
+
+On Beta `79188932a`, Admin Users reads independent sections concurrently and shows them as they arrive. Writes remain exclusive. The list and the current account retain reads for 30 seconds under the same Admin authority, matching the WebUI's Users freshness window. Back restores the list scroll, and stale data stays visible while refreshed.
+
+Synthetic checks in `nov26-adminload`: `users-red` failed the delayed-read regression on Beta as expected. `users-green` passed 161 unit tests and `users-native` published x64 and passed 335 native checks, including partial rendering and no redundant reads on tab switches or return. Real-server verification remains open.
+
+# November 26 — Device detail follows the WebUI override list
+
+Compared the device detail at WebUI `c59798116` (`deviceOverrides.tsx`, `SettingSlider.tsx`, `AdminDevices.tsx`). An overridden row is marked by a 6 px dot, not a pill; a row without an override keeps its small uppercase source label. Numeric settings are sliders with their value beside them: the manifest's range and step (step 1 when it has none), a page key or Shift with an arrow moves ten steps, and one write is sent when the thumb is released or a key is pressed, never one per pixel. The profile bar and tabs stay above the list, which scrolls on its own and keeps its place and its keyboard focus when the page re-reads after a write. Header, read-out, tabs, profile bar, row type sizes, loading and empty states follow the official sizes and colours; each profile's colour comes from the official id hash.
+
+The WebUI panel is as tall as its grid row, so its own scroll region only shows once the page is bounded; the desktop bounds the list to the window. The x64 publish, 224 focused unit tests and 726 native checks passed (`final`); the 726 include the three-width override-badge check. Opened the device detail captures at 1440, 1024 (list scrolled to the sliders) and 800 pixels. Not verified: real pointer drag and key presses on the slider (the native host sends no global input), Shift with an arrow, and a real server. Verification used synthetic responses.
+
+# November 26 — Device overrides follow confirmed writes
+
+On Beta `c26719144`, ported Silo Server #5201 and #5296 from WebUI `c59798116`. The subtitle editor adopts the stored response, including server normalization, and reopens on the inherited appearance after reset. Each confirmed reset updates the current device list immediately. Either intro-skip reset removes both rows, and an older values read cannot restore them.
+
+The x64 publish, 170 focused unit tests and 657 native checks passed. The capture-only follow-up also passed all 657 checks. Opened the stored and inherited subtitle dialog and the filtered override list at 1440 and 800 pixels. Verification used synthetic responses.
+
+The layout follow-up keeps the raw setting key beneath the title, as WebUI does. Override and warning pills wrap when the heading runs out of room, and the Status description can use a second line. The warning treatment and Reset icon follow the official row. Native number boxes and the detail pane's scroll behavior remain different from the WebUI slider and pinned profile bar.
+
+The new badge-width check reproduced the 1440-pixel clipping on the prior layout in `dev2-red`. The final x64 publish, 684 native checks and 66 focused unit tests passed. Opened the final override captures at 1440, 1024 and 800 pixels and checked the all-settings rows. Verification used synthetic responses.
+
+# November 26 — History Import: Emby Server URL (official #5382)
+
+Compared Beta `c26719144` with Silo WebUI `c59798116`. History Import has a third Emby mode, Server URL, between Emby Connect and Saved Server. It shows only when `GET /api/v2/history-imports/capability` says `state: available` and `emby_custom_server: true` (a missing member, a failed read or an older server means no), and the page falls back to Connect when support goes away. Fields: Emby Server URL (placeholder `https://emby.example.com`), Emby Username, Emby Password (placeholder "Leave blank if the account has none") and the help line. Start needs a profile, an address and a username. The run sends `emby_base_url`, the trimmed address and name and the password as typed, and no Connect session or saved source. A refused start shows its reason in a panel at the form, clears when the mode changes, and flags the address when it is not an http or https address; a failure that arrives after leaving the form goes to the page's status line. The submitted password or token is cleared after a started run (Emby direct and saved, Plex saved, Jellyfin), unless something else was typed since. Find Servers waits for a username and a password.
+
+Follow-up: the username and password fields sat side by side at different heights in every Emby mode and in Jellyfin: the Settings page restyled the label of the first column of any two-column row (taller line, tighter gap) and not the second, and stacked pairs lost 12 px to the unused column gap. Pairs are now tagged and styled alike, with a native check that paired fields share top, height, label height and fill at 1440 and stacked fields share their edges at 560.
+
+Focused unit runs passed 53 and 761 tests; native `history-import-emby-url` passed 27 checks and `history-import-auth` 25 (`emby-final`). Opened the form, error and fallback captures at 1440 and 560 px. The three new English strings ("Server URL", "Emby Server URL", the help line) ship with English fallbacks; the generated locale snapshots were not refreshed. Verification used synthetic server responses.
+
+# November 26 — Settings show the stored value after a failed save (official #5204)
+
+Compared Beta `c26719144` with Silo WebUI `c59798116`. Text size, text weight, high contrast, date format and time format: a save the server refused (a 4xx other than 408) shows the last stored value again at once. A save whose outcome is unknown (5xx, timeout, dropped connection) leaves the value shown until every save has settled, then reads what the server holds and shows that, even when it equals the old value. It never repaints another server's or profile's settings, and a failed read changes nothing. No new text, no setting key, no screen change.
+
+Focused unit run `save-unit-1` passed 29 tests (the port of the official `useShowThenSave` cases and the older-server defaults). Native `shared-appearance` passed with the new refused, unknown-outcome, failed-read and profile-change checks. Verification used synthetic server responses.
+
+# November 26 — Admin tables fit their space (official #5191, #5228, #5122)
+
+Compared Beta `c26719144` with Silo WebUI `c59798116`. Libraries: Ambiguous Roots, Troubleshooting and Stale External IDs show their table from 1280 px and cards below it (they used 1024); the other sections keep 1024, and touch sizing stays below 1024. Matcher queue: a long path with no break wraps in the width it has and the status badges stay at the top of the entry. Scheduled task run history: the table scrolls sideways inside its own panel at narrow widths, and the Error text wraps at every width.
+
+The x64 publish passed; `admin-configure-scheduled-tasks` passed 210 checks. `admin-libraries` passed 995 and stops at "the editor opened on Folders holds keyboard focus", which is after the new checks and also stops unchanged Beta there (907 passed). Opened the captures at 1440, 1100 and 560 px. Verification used synthetic server responses.
+
+# November 26 — Device overrides follow confirmed writes
+
+On Beta `c26719144`, ported Silo Server #5201 and #5296 from WebUI `c59798116`. The subtitle editor adopts the stored response, including server normalization, and reopens on the inherited appearance after reset. Each confirmed reset updates the current device list immediately. Either intro-skip reset removes both rows, and an older values read cannot restore them.
+
+The x64 publish, 170 focused unit tests and 657 native checks passed. The capture-only follow-up also passed all 657 checks. Opened the stored and inherited subtitle dialog and the filtered override list at 1440 and 800 pixels. Verification used synthetic responses.
+
+The layout follow-up keeps the raw setting key beneath the title, as WebUI does. Override and warning pills wrap when the heading runs out of room, and the Status description can use a second line. The warning treatment and Reset icon follow the official row. Native number boxes and the detail pane's scroll behavior remain different from the WebUI slider and pinned profile bar.
+
+The new badge-width check reproduced the 1440-pixel clipping on the prior layout in `dev2-red`. The final x64 publish, 684 native checks and 66 focused unit tests passed. Opened the final override captures at 1440, 1024 and 800 pixels and checked the all-settings rows. Verification used synthetic responses.
+
+# November 26 — Catalog import sources and completed restore jobs
+
+On Beta `c26719144`, ported Silo Server #5206 and #5185 from WebUI `c59798116`. Both catalog job lists use the export job ID for the source label when the server supplies it. Restore retains a confirmed terminal job for the current authority, so a stale jobs list leaves the chooser open with the completed report available.
+
+The x64 publish, 168 focused unit tests, 57 Maintenance native checks and 88 Backups native checks passed. Opened both catalog job lists and the reopened restore chooser at 1440 and 800 pixels. Verification used synthetic responses.
+
+# November 26 — Direct connection diagnostics and OAuth start budget
+
+On Beta `c26719144`, ported Silo Server #5273 and #5277 from WebUI `c59798116`. Direct Connections names the supplied engine state, explains replica and tuning outcomes, and formats host values and bounds. Security reads and saves the OAuth start budget with the existing config validator when the server reports it.
+
+The x64 publish, 189 focused unit tests, 825 Network Access native checks and 381 Security native checks passed. Opened engine, tuning and OAuth budget captures at 1440 and 720 pixels. Verification used synthetic responses.
+
+# November 26 — Marker and AI settings keep visible drafts
+
+On Beta `c26719144`, ported Silo Server #5202 and #5299 from WebUI `c59798116`. Marker visibility and help follow the selected source and storage. Source and storage edits leave Find markers on playback unchanged. AI keeps an edited service tier in Advanced and restores the saved API-key provider when switching to the ChatGPT plan.
+
+The x64 publish, 171 focused unit tests, 291 Playback native checks and 199 AI native checks passed. The AI layout follow-up published and passed the 199 checks again. Opened the marker and AI captures at 1440 and 720 pixels. Verification used synthetic responses.
+
+# November 26 — Edit Metadata names its fields and lock toggles (official `c59798116`)
+
+Branch `t3/edit-metadata-field-names` from Beta `c26719144`; versions unchanged. Compared with official Silo main `c59798116` (`37c12c6e0` #5118, `36b7e64dd` #5295).
+
+Every Edit Metadata text, number and tag input is named for assistive technology by its visible label (`AutomationProperties.LabeledBy`; the tag input's entry box too). Each lock is now a toggle named "Lock {field label}" whatever its state, and its locked state is the toggle state, as the WebUI's `aria-pressed` is. The lock follows the toggle's checked state, so a click, a key and assistive technology's Toggle all lock the same way; it keeps the ghost button's look (`GhostToggleButtonStyle`). The name was "Unlock title" or "Lock title" with the raw field key before.
+
+`web.item.editMetadata.lockField` is in the catalogs regenerated here from silo-translations `2026.11.26-dd23235` (official `c59798116`) with `tools/SiloTranslationsImport`, run from a scratch copy that reads the files from the official clone by commit. 11 keys are new against the `2026.11.23-f30b3d6` catalog and one (`web.settings.historyImport.source.emby`) changed; against Beta's `2026.11.22-d12da65` it adds the password-rule, paused-timeout, rating and `upNext.playNow`/`web.player.nextEpisode.playNow` ("Play Next Up") changes too. The branch that makes the Playing Next button read Play Next Up carries the same regenerated files, so the two merge without conflict.
+
+Native `conditional-editors` passed (34 PASS lines, including the new wide and narrow case: 10 text, 6 number and 3 tag inputs named by their labels, every lock named and reporting its state, a Toggle flipping the state and keeping the name) and `profiles-metadata` passed (11; its lock check now expects the new name and toggle state instead of "Unlock title"). Unit `meta-unit1`: 570 passed. Opened the wide and narrow dialog captures. Not verified: a real screen reader, and a non-English interface (the new name is the catalog's own text).
+
+# November 26 — Insights People, Devices & Quality, Bandwidth and the person panel (official `c59798116`)
+
+Branch `t3/insights-tabs-people-devices-bandwidth` from `t3/insights-tabs-playback-titles-library`; versions unchanged. Last of six Insights pull requests (official #5269, #5279, #5328). No placeholder tab is left.
+
+People has the watch-time notice, three KPI cards, the 250 ms search, the sortable table (default watch time descending; the active column flips, a new one starts descending), expandable profile rows, Live and profile-count badges, the top client, relative Last seen with the absolute time as its tooltip, Details and History, and "Show more accounts" 50 at a time. The official tab has no "Most active profiles" list (the map listed one in error), so none is drawn; its header carries Add to dashboard for Top profiles. Devices & Quality has the coverage banner, four KPI cards, the colour-coded matrix (5+ sessions / All) and every usage section, each number opening Playback History. Bandwidth has the notice, four KPI cards, the chart (data sent / peak speed, total / by node) and the node table. The person panel reads Activity, Titles and Devices scoped to the person, with a profile picker (an unlisted profile stays reachable), Open account (only when that page opens), View history, Top titles and Clients. A title's viewer link now opens the person and closes the title, as official does; a title opened from the panel keeps the person.
+
+The Egress widget and the Bandwidth chart take node colours and duplicate-name labels from one rule, `AdminEgressBands` (the widget's own copy is gone). Behaviour change from official: a node id of "0" is not added to a duplicate name; Insights labels the API "API server". The Library tab's long unplayed title now wraps inside its card. `AdminInsightsTable` is a table that shares column widths and scrolls inside its own card.
+
+Verified: focused unit run `u5`, 443 passed, 0 failed; x64 publish, native `admin-monitor` (1,593 passed) and `admin-dashboard` (573 passed, Egress widget unchanged) in run `n15` (`D:\SiloPlayer-build\parity-nov23\nov26-insights-tabs`), synthetic data only; captures at 1440 and 560 opened. Not verified: a real server, real history volumes, many nodes (four named bands plus Other only), the sticky header of App versions (it scrolls away).
+
+# November 26 — Insights Playback, Titles and Library tabs, title panel and Add to dashboard (official `c59798116`)
+
+Branch `t3/insights-tabs-playback-titles-library` from `t3/insights-page-activity`; versions unchanged. Fifth of six Insights pull requests (official #5269, #5279, #5328). People, Devices & Quality, Bandwidth and the person panel keep their placeholders.
+
+Playback has the notice, four KPI cards and seven cards (volume with its plays/watch-time and method/media toggles, the full viewing heatmap, peak concurrent streams as lines, stacked or total with the scope notice, weekday and hour with their own switches, active people, how sessions end). Titles has the rank-by toggle and four lists; a library row narrows the page, a title row opens the title panel, and while a new sort loads the old rows keep the formatting of the sort they were ranked with. Library has four KPI cards and six cards. The title panel (movie, series, scoped to a person with "Show everyone", truncation notes, not found) opens the way the person and details panels do. The charts are the dashboard widgets' charts (`DashboardInsightsCharts`); the widgets now share them, and a single-series chart no longer shows a redundant Total row in its tooltip.
+
+`AdminInsightsReader` holds one read per key under the page's lease: fresh for 45 s, previous result kept as a placeholder only on tabs, a failed refresh keeps the last data, nothing outlives the account, server or profile. Add to dashboard goes through one `DashboardLayoutSync` per Insights visit; `DashboardLayoutWrites` makes a departing owner register its last write and makes the Dashboard (and the next Insights visit) wait for it before its first layout read. The Dashboard also registers its departure when it is navigated away from.
+
+Verified: focused unit run `u2`, 372 passed, 0 failed; x64 publish and native `admin-monitor` (1,386 passed) and `admin-dashboard` (573 passed) in run `n6` (`D:\SiloPlayer-build\parity-nov23\nov26-insights-tabs`), synthetic data only. An earlier native run hung because the reader raised its change event on every request and the title panel redraws and asks again from that event; the reader now raises only for a visible change and the new case has a time limit. Not verified: a real server and real history volumes, the Add to dashboard flow on a second device, and an all-time read of years of history.
+
+# November 26 — Insights shell and live Activity (official `c59798116`)
+
+Branch `t3/insights-page-activity` from `47aaf5d05`. Monitor now shows Dashboard, Insights and Logs. The legacy Activity link opens the live tab or redirects `view=preparations` to Prepared Files. Insights keeps the tab, filters and detail scopes in the route query and uses native date pickers. The six analytics tabs show a single empty-state line, and the title and person hosts are ready for their content.
+
+Live Activity keeps the expandable table and adds Cards, a persisted layout choice, shared poster artwork and a session-details panel. An ended stream closes its details. A first-load failure keeps IP Lookup and offers Retry. The unit also ports the message confirmation warning (#4621) and leads audio summaries with the language when a track title only names the format (#4589).
+
+Verified with x64 publish, 731 focused unit tests (`page-u2`), and 4,683 native checks across 13 selectors (`page-acceptance`). The final Monitor rerun (`page-retired-sheet`, 1,272 checks) covers reattaching with details open. WinUI owns the detached visual tree while Insights retires its leases. When the shell reattaches it closes the retired overlay before reopening the route. Opened the Cards, Table, paused card, details, Playback placeholder and sidebar captures at 1440 and 560 pixels, plus the first-load failure. Evidence is under `D:\SiloPlayer-build\parity-nov23\nov26-insights`. Verification used synthetic sessions.
+
+# November 26 — Dashboard Insights widgets, longer windows and Insights leaderboards (official `c59798116`)
+
+Branch `t3/insights-dashboard-widgets`, built on `t3/insights-core` and the merged Dashboard loading fix; versions unchanged. Compared with official Silo main `c59798116` (`registry.tsx`, `range.ts`, `InsightsWidgets.tsx`, `TopTitlesWidget.tsx`, `TopProfilesWidget.tsx`, `BarList.tsx`, `hooks/queries/admin/insights.ts`). Fixes a data loss: the desktop used to drop `insights-*` widgets and `quarter`, `year` and `all` windows from a layout the WebUI had saved the next time it saved the layout.
+
+The registry has the six Insights widgets (Playback over time, Viewing hours, Plays by day of week, Plays by hour of day, Active people, Library coverage) after Top profiles, with the official spans, rows, windows (week, 30 days, 90 days, year, all time; 30 days by default) and views. The two leaderboards offer the same five windows and start on a week; a stored day or hour falls back to it. Sampled charts never offer the new windows. The dashboard reads Insights through `DashboardDataStore`: one shared read per window, re-read every 5 minutes (week, 30 days) or 15 (longer), never by the 60 s loop or a page-return refresh, with `refresh=true` only after the Refresh button, retained for ten minutes like the other reads, and "Failed to load Insights." (never zero) on a server without the endpoints. A failed poll keeps the last data. Top titles and Top profiles read Insights titles and people; `stats/top-activity` is no longer called. `DashboardInsightsPresentation` shapes the reads, `DashboardViewingHeatmap` is new, the bar list gained a fixed maximum and series colour, and stacked columns keep the official 2 px minimum with a clamped corner. "Insights ›" links appear only while the Insights page can open (it cannot yet), and only where the official card header is wide enough.
+
+Observed: focused unit run `dash-u2`, 317 passed, 0 failed; x64 publish and `admin-dashboard` native run `dash-n5`, 573 passed, 0 failed (results under `D:\SiloPlayer-build\parity-nov23\nov26-insights\results`). Opened the 1440, 800 and 560 px captures of all eight widgets, the Add widget sheet, the unsupported-server state and the link-visible state. Not verified: a real server, real Insights data volumes (an all-time read of years of history), and the Insights page itself.
+
+# November 26 — Insights Core contract (no UI yet; official `c59798116`)
+
+Branch `t3/insights-core` from Beta `be1049ef6`; versions unchanged. First of six pull requests that bring the official admin Insights area and the reworked Playback History to the desktop; this one has no user interface, only the Core contract the others build on. Compared with official Silo main `c59798116` (`web/src/api/v2/schema.ts`, the Insights and history hooks, `insightsHelpers.ts`, `internal/apiv2/admin_insights*.go`).
+
+`AdminInsightsApi` reads all eight `GET /admin/insights/*` endpoints under a `MonitorAuthorityLease` with their exact query parameters and the `refresh` flag, a 90 s deadline per read (the shared client allows 100 s, the WebUI 30 s), and `AdminInsightsUnsupportedException` for a server without the endpoint. `AdminInsightsModels` has every response field with its wire name and nullability. `AdminPlaybackHistoryApi` gained the new filters, `ReadPageAsync` with a server cursor (a repeated cursor is refused), the 31 new entry fields, `GetEntryAsync` and `GetCapabilitiesAsync`. The Insights URL state, the dashboard-range map, bucket and heatmap grids, formatters, History drilldown and the stale and poll intervals are in `Services/Admin/AdminInsights*.cs`. `AdminRoute.Insights` is appended with a leaf but no page, so nothing shows it. The 378 new English keys are in the catalogs the desktop already uses; the 11 changed strings are untouched. Two navigation tests that counted 45 leaves now count 46.
+
+Observed: focused unit run `core-r7`, 327 passed, 0 failed. Not verified: a real server, the WinUI app (no page uses this yet), and `#` in an ICU plural prints without a thousands separator in the existing formatter.
+
+# November 26 — Admin Dashboard loading and Now Playing
+
+Compared Beta `be1049ef6` with Silo WebUI `c59798116`. Dashboard queries retain data in memory for ten minutes after use under the same admin authority. Now Playing updates session cards in place and shares the artwork caches with Activity. The dashboard preserves list scroll offsets and logs initial query timings. The update also covers refresh ordering, admin user links, confirmed pause events, range title wrapping and Add widget scroll containment.
+
+The baseline fixture recorded 376 passes and two new failures. Four scan updates raised the Now Playing render count from 4 to 8 and replaced the poster. The final x64 publish, 270 focused unit tests and 392 native checks passed. Opened the 1440px and 800px captures with three synthetic sessions, including one paused. Verification used synthetic data. Live server latency, linked user navigation and physical wheel input were outside the checks.
+
+# November 26 — See-through badge text, hero rail restart, wrapped row headings, narrow week labels (official `c59798116`)
+
+Branch `t3/home-badges-hero-headings-calendar` from Beta `c26719144`; versions unchanged. Compared with official Silo main `c59798116` (`71f760e96` #5226, `9ff11a8fa` #5121, `64f9ee20e` #5229, `8067b3c46` #5230).
+
+Badges: with Look > Fill set to None, the presets that fill with the accent (classic, vibrant, pill) draw white text, so vibrant without an accent is no longer black on the artwork, and any see-through fill adds the text shadow Minimal has unless Shadow is off (`OverlayAppearance`). Plate's source chips keep their own look: the only preset with chips already draws the badge shadow, so the see-through rule adds nothing to it. Hero: the rail restarts empty whenever the hero is shown again (a cached Home returned to); the timer already did. The official hold while scrolled out of view or minimized is not ported: the desktop timer and rail both keep running there, together. Row headings wrap, and a word too long for the column breaks, instead of running under Explore all (`SectionRow` header is two columns). Calendar: below 768 wide a week with a weekday name longer than four characters (Polish "niedz.") shows the shortest names; the button's accessible name still carries the full day.
+
+Unit `home-unit1`: 633 passed (the official style cases and a Polish and English week added). Native `home-badges-hero-heading` passed (badge text colour and shadow by preset over dark and bright artwork, headings clear of Explore all at 1440 and 480, the rail 44.6 wide before leaving and 12.4 wide 0.7 s after coming back), `calendar-culture` passed with Polish added (labels match the rule and fit their buttons at 460 and 1280), `home-row-window` and `oct24-hero` passed. Opened the badge, heading and Polish week captures. Not verified: a real scroll or window minimize hold, and badges on real artwork.
+
+# November 26 — Detail studio and network links, audio flyout titles, season Watched name (official `c59798116`)
+
+Branch `t3/detail-studio-links-and-audio-titles` from Beta `7dd03df2a`; versions unchanged. Compared with official Silo main `c59798116` (`beeeee130` #5234, `fdb187a77` #4589, `6274ef234` #5123).
+
+A movie's studio and a series' network on the detail page are now links (an ebook's publisher stays plain text). The text keeps its eyebrow look at 85% and goes full on hover. From a library page the link opens that library on the exact `studio` or `network` rule and the media type alone (the remembered filters do not narrow it); without a library it opens the catalog with the same rule and the type as scope. The audio tracks flyout leaves a title that only names the format ("ATSC A/52B (AC-3, E-AC-3)") off a track row, with the same `AudioTrackDisplayText.TitleOnlyNamesAudioFormat` rule the player menus already used. A completed season card is named "Season 1, 10 episodes, Watched" and its check badge is named Watched, with the glyph hidden from assistive technology.
+
+Unit `detail-unit1`: 69 passed (the official format-title cases and the repeated-layout case added to `AudioTrackDisplayTextTests`). Native `detail-studio-audio-season` passed at 1440 and 560 wide (UI Automation name, Invoke and the navigation target of each link; flyout rows; season names and badge) and `library-studio-link` passed (the library read asks for the studio and `type=movie` only). Opened the movie and series eyebrow, audio rows, season and Library captures. Not observed: a real pointer hover (the 85%-to-full handler was not driven; the hover capture sets the same opacity), the catalog page the no-library link opens, and a real server.
+
+# November 26 — Playing Next reads Play Next Up; a rejected subtitle upload clears its selection (official `c59798116`)
+
+Branch `t3/player-next-up-and-subtitle-upload` from Beta `79188932a`; versions unchanged. Compared with official Silo main `c59798116` (`704dffbb2` #5245, `1f11c1189` #5291).
+
+The Playing Next screen's button reads "Play Next Up" (was "Play Now"). The catalogs are regenerated from silo-translations `2026.11.26-dd23235` (official `c59798116`) with `tools/SiloTranslationsImport`: 7,104 messages per language (was 7,074). `upNext.playNow` and `web.player.nextEpisode.playNow` change in all 22 languages and `web.settings.historyImport.source.emby` in English; the other new keys nothing here reads (password rules, the paused-timeout texts, the rating control, `lockField`, the Emby server URL and hide-watched texts). The Edit Metadata branch carries the same regenerated files. The tool was run from a scratch copy that reads those files from the official clone by commit (the clone is blobless and read only, so it cannot be checked out). The XAML default text and the OSC fallback follow. The OSC's own Up next card is no longer shown (#4502), so its button text has no live use.
+
+In Add Subtitles a rejected file (an unsupported type, or over 5 MB) now also drops the language detection still running for the earlier file and lets Browse work again; a language that detection found goes back to the dialog's default, and one the person chose stays, as in the WebUI.
+
+Unit run `player-unit5` on the final catalog: 1,176 passed (localization including the new Play Next Up test and the catalog pins, OSC runtime and history-import tests); an earlier run on the `2026.11.23` catalog passed 1,306 tests that also cover the main-window and player source tests. Native `hud-completion` case `finished-eof` passed (the Playing Next screen at 1440 and 800 wide) and `subtitle-upload-reject` passed (rejection after a detected language, after a chosen one, and while detection is still running). Opened the Playing Next and the three upload captures. Not verified: a real server's language detector, or the mpv OSC card.
+
+# November 26 — Requests status and Profiles streams stay steady
+
+On Beta `79188932a`, concurrent Requests callers share a status read. Results stay fresh for 30 seconds under the active viewer, matching WebUI `c59798116`. Access changes, reconnect catch-up and request mutations retire freshness. The Profiles streams card keeps its existing ten-second poll and retains unchanged rows and cached artwork.
+
+The request-count tests failed three times on unchanged Beta in `req-red`. `req-green2` passed 198 focused tests. `req-native` published x64 and passed 11 Profiles and 41 request permission checks, including an unchanged poll and artwork reuse after pause. Verification used synthetic server data.
+
+# November 26 — Admin sidebar keeps its place
+
+On Beta `79188932a`, the Admin desktop sidebar and drawer stay mounted. Navigation updates the current-page marker and topic disclosure in place. A changed Activity or request badge updates its own slot.
+
+The `side-red2` native run reproduced loss of element instances, scroll offset and focus. The `side-green2` x64 publish and 22 native checks passed. Both 1440×700 captures were opened and show the same bottom topic and keyboard focus before and after navigation. Verification used synthetic server data.
+
+# November 26 — Admin Users load sections together
+
+On Beta `79188932a`, Admin Users reads independent sections concurrently and shows them as they arrive. Writes remain exclusive. The list and the current account retain reads for 30 seconds under the same Admin authority, matching the WebUI's Users freshness window. Back restores the list scroll, and stale data stays visible while refreshed.
+
+Synthetic checks in `nov26-adminload`: `users-red` failed the delayed-read regression on Beta as expected. `users-green` passed 161 unit tests and `users-native` published x64 and passed 335 native checks, including partial rendering and no redundant reads on tab switches or return. Real-server verification remains open.
+
+# November 26 — Admin Logs retain live rows and scroll
+
+On Beta `7dd03df2a`, Admin Logs keeps the same table and surviving rows across live batches and identical reconnect snapshots. It retains the WebUI `c59798116` 75 ms cadence and the existing 100-row limit. Changes to the stream, filters or history still open a fresh result.
+
+The `logs-red2` run reproduced replacement of retained rows and loss of horizontal scroll. `logs-unit` passed 50 tests. The final `logs-snapshot` x64 publish and 317 native checks passed, including both scroll offsets, row focus, the open detail and unchanged snapshot replay. Real-server and sustained busy-log verification remain open.
+
+# November 26 — Scans of other libraries no longer refresh the open Library grid
+
+Compared Beta `7dd03df2a` with Silo WebUI `c59798116` (`RealtimeEventsProvider.tsx` `catalogEventLibraryID`). Catalog events send `library_id` as a string, but the Library page read it only as a number (`LibraryPage.xaml.cs:858`). Every event therefore looked unscoped, and a scan of any library reread the open grid every 2 seconds. `CatalogEventScope` now reads the id as a string or a number, as the WebUI does. Only the open library, or an event without a library, refreshes the grid, and the 2-second batch is unchanged.
+
+The count read still starts after the first cards read. It must send that read's window cursor: on the server the cursor's snapshot time also bounds the count (`internal/catalog/query_executor.go`), so a count started alongside the cards could include titles their later pages never return.
+
+Unit `lib2-unit1`: 315 passed (new `CatalogEventScopeTests`, string and numeric ids for the open library, another library and malformed values, with the unchanged Library loading, letter, refresh, scope, cursor and count tests). Native `lib2-native1`: library-cursor 4 PASS and library-letters 7 PASS. library-scan-refresh passed 11 checks, including the string and numeric other-library checks in each case it reached, then stopped at its `refresh-error` case with "a consumed dirty batch refreshed itself again". That failure was also recorded on 21 November on other code. Verification used synthetic servers; a real server scan was not observed.
+
+# November 26 — Artwork disk cache eviction
+
+Beta base `c038c25f0`, version 1.2.1759. The shared image cache keeps a checksummed last-use and size index, reconciles the folder in the background, and trims from the 2 GiB cap to 85% in least-recently-used order. Continue Watching and Next Up protect up to 1,024 artwork keys for 30 days. The pass expires 60-day-unused artwork and removes invalid and abandoned files. The startup cleanup of playback scratch files and the reader's per-session WebView data were taken out of this change on November 27 and are kept on branch `t3/playback-reader-scratch-cleanup` for a separate change; those files are as Beta has them.
+
+Synthetic 35,000-file test (48 KiB median) measured 773 ms for Beta's first inventory and 1,621 ms to rebuild the new index. Over-cap trim took 868 ms for 69 removals on Beta and 875 ms for 5,329 removals with no rescan after the change. Ten batches of 50 downloads, 46 seconds apart on the test clock, triggered 10 further trims on Beta and zero after the change. The first start after an upgrade rebuilds the index in the background using file sizes and the later of each file's write and access times. The installed cache was outside verification.
+
+**Upgrade note for linked artwork caches:** When `ImageCache` or an ancestor is a junction or symlink, the app uses a private `SiloPlayer.ArtworkCache-…` subfolder of the resolved cache directory if it can verify private storage. The cap and expiry apply only to the active subfolder. A legacy `.img` file in the resolved directory is taken over when the app requests the artwork it holds: the name is derived from that request, the file must be an ordinary single-link file of acceptable size owned by the current Windows user, and it is moved into the active subfolder by handle, without following links or replacing anything, and given that subfolder's permissions. From then on the cap and expiry apply to it. Legacy files nobody requests, and old private subfolders no longer recognized after a disk move or registry reset, are left untouched because the app cannot verify ownership. **Settings → Your Devices → Review old cache files** estimates the size of readable, cache-shaped files outside the active subfolder and can open the current target in File Explorer, even on volumes such as exFAT that cannot host the private cache. It does not search previous targets. To reclaim that space, close SiloPlayer and remove only files or old subfolders you can confirm came from its former artwork cache. Do not clear the shared target itself or remove the active cache.
+
+
+# November 26 — Playback History drilldowns and session details (official `c59798116`)
+
+Branch `t3/insights-playback-history` from `90d4ba118`, version 1.2.1759. Compared with official #5269 (`3f7985e7e`) at `c5979811664dde95a48bd8b643782e9a6143fa28`. Playback History sends cursor and page-size requests, polls the visible first page, and keeps filters and session selection in the route. The table shows per-page counts, client details and localized actions. Session details share the live Activity formatters for recorded media and routing facts.
+
+The x64 publish (`history-native-7`), 189 focused unit tests (`history-unit-3`), and 154 native checks (`history-native-8`) passed. Opened the rows, toolbar chips, detail sheet, and empty state at 1440 and 560 pixels, plus the scrolled table actions and sheet route at 560 pixels. Evidence is under `D:\SiloPlayer-build\parity-nov23\nov26-history`. Verification used synthetic responses. Live server behavior and real history volumes remain unverified.
+
+# November 26 — Insights shell and live Activity (official `c59798116`)
+
+Branch `t3/insights-page-activity` from `47aaf5d05`. Monitor now shows Dashboard, Insights and Logs. The legacy Activity link opens the live tab or redirects `view=preparations` to Prepared Files. Insights keeps the tab, filters and detail scopes in the route query and uses native date pickers. The six analytics tabs show a single empty-state line, and the title and person hosts are ready for their content.
+
+Live Activity keeps the expandable table and adds Cards, a persisted layout choice, shared poster artwork and a session-details panel. An ended stream closes its details. A first-load failure keeps IP Lookup and offers Retry. The unit also ports the message confirmation warning (#4621) and leads audio summaries with the language when a track title only names the format (#4589).
+
+Verified with x64 publish, 731 focused unit tests (`page-u2`), and 4,683 native checks across 13 selectors (`page-acceptance`). The final Monitor rerun (`page-retired-sheet`, 1,272 checks) covers reattaching with details open. WinUI owns the detached visual tree while Insights retires its leases. When the shell reattaches it closes the retired overlay before reopening the route. Opened the Cards, Table, paused card, details, Playback placeholder and sidebar captures at 1440 and 560 pixels, plus the first-load failure. Evidence is under `D:\SiloPlayer-build\parity-nov23\nov26-insights`. Verification used synthetic sessions.
+
+# November 26 — Dashboard Insights widgets, longer windows and Insights leaderboards (official `c59798116`)
+
+Branch `t3/insights-dashboard-widgets`, built on `t3/insights-core` and the merged Dashboard loading fix; versions unchanged. Compared with official Silo main `c59798116` (`registry.tsx`, `range.ts`, `InsightsWidgets.tsx`, `TopTitlesWidget.tsx`, `TopProfilesWidget.tsx`, `BarList.tsx`, `hooks/queries/admin/insights.ts`). Fixes a data loss: the desktop used to drop `insights-*` widgets and `quarter`, `year` and `all` windows from a layout the WebUI had saved the next time it saved the layout.
+
+The registry has the six Insights widgets (Playback over time, Viewing hours, Plays by day of week, Plays by hour of day, Active people, Library coverage) after Top profiles, with the official spans, rows, windows (week, 30 days, 90 days, year, all time; 30 days by default) and views. The two leaderboards offer the same five windows and start on a week; a stored day or hour falls back to it. Sampled charts never offer the new windows. The dashboard reads Insights through `DashboardDataStore`: one shared read per window, re-read every 5 minutes (week, 30 days) or 15 (longer), never by the 60 s loop or a page-return refresh, with `refresh=true` only after the Refresh button, retained for ten minutes like the other reads, and "Failed to load Insights." (never zero) on a server without the endpoints. A failed poll keeps the last data. Top titles and Top profiles read Insights titles and people; `stats/top-activity` is no longer called. `DashboardInsightsPresentation` shapes the reads, `DashboardViewingHeatmap` is new, the bar list gained a fixed maximum and series colour, and stacked columns keep the official 2 px minimum with a clamped corner. "Insights ›" links appear only while the Insights page can open (it cannot yet), and only where the official card header is wide enough.
+
+Observed: focused unit run `dash-u2`, 317 passed, 0 failed; x64 publish and `admin-dashboard` native run `dash-n5`, 573 passed, 0 failed (results under `D:\SiloPlayer-build\parity-nov23\nov26-insights\results`). Opened the 1440, 800 and 560 px captures of all eight widgets, the Add widget sheet, the unsupported-server state and the link-visible state. Not verified: a real server, real Insights data volumes (an all-time read of years of history), and the Insights page itself.
+
+# November 26 — Insights Core contract (no UI yet; official `c59798116`)
+
+Branch `t3/insights-core` from Beta `be1049ef6`; versions unchanged. First of six pull requests that bring the official admin Insights area and the reworked Playback History to the desktop; this one has no user interface, only the Core contract the others build on. Compared with official Silo main `c59798116` (`web/src/api/v2/schema.ts`, the Insights and history hooks, `insightsHelpers.ts`, `internal/apiv2/admin_insights*.go`).
+
+`AdminInsightsApi` reads all eight `GET /admin/insights/*` endpoints under a `MonitorAuthorityLease` with their exact query parameters and the `refresh` flag, a 90 s deadline per read (the shared client allows 100 s, the WebUI 30 s), and `AdminInsightsUnsupportedException` for a server without the endpoint. `AdminInsightsModels` has every response field with its wire name and nullability. `AdminPlaybackHistoryApi` gained the new filters, `ReadPageAsync` with a server cursor (a repeated cursor is refused), the 31 new entry fields, `GetEntryAsync` and `GetCapabilitiesAsync`. The Insights URL state, the dashboard-range map, bucket and heatmap grids, formatters, History drilldown and the stale and poll intervals are in `Services/Admin/AdminInsights*.cs`. `AdminRoute.Insights` is appended with a leaf but no page, so nothing shows it. The 378 new English keys are in the catalogs the desktop already uses; the 11 changed strings are untouched. Two navigation tests that counted 45 leaves now count 46.
+
+Observed: focused unit run `core-r7`, 327 passed, 0 failed. Not verified: a real server, the WinUI app (no page uses this yet), and `#` in an ICU plural prints without a thousands separator in the existing formatter.
+
+# November 26 — Admin Dashboard loading and Now Playing
+
+Compared Beta `be1049ef6` with Silo WebUI `c59798116`. Dashboard queries retain data in memory for ten minutes after use under the same admin authority. Now Playing updates session cards in place and shares the artwork caches with Activity. The dashboard preserves list scroll offsets and logs initial query timings. The update also covers refresh ordering, admin user links, confirmed pause events, range title wrapping and Add widget scroll containment.
+
+The baseline fixture recorded 376 passes and two new failures. Four scan updates raised the Now Playing render count from 4 to 8 and replaced the poster. The final x64 publish, 270 focused unit tests and 392 native checks passed. Opened the 1440px and 800px captures with three synthetic sessions, including one paused. Verification used synthetic data. Live server latency, linked user navigation and physical wheel input were outside the checks.
+
+# November 26 — The stall log names where each stall happened
+
+`ui_lag.txt` now logs a sample when the 250 ms dispatcher timer runs at least 500 ms late in awake time; samples spanning system suspend or using inconsistent clock readings are skipped. `delay_ms` is still the raw tick gap, while `late_ms` measures lateness beyond the expected tick, not proven blocked time. Each line names the page and Admin route visible at the tick, the last navigation or input and its age, playback state, the longest measured operation and its owner (plus the intended destination for navigation), and the breadcrumb with its age.
+
+The measurements cover synchronous Frame navigation, reconnect and access-change work (including applying deferred refreshes), synchronous setup and post-read rendering in Home and Favorites, Library grid render and card bind, and hero backdrop assignment. `page-loaded` is a separate lifecycle breadcrumb; the measurements do not include network waits or first layout. Admin and Settings rendering are not measured separately. Route and input labels use code names; the hero breadcrumb no longer includes item IDs.
+
+At most every ten minutes with stalls, the summary reports count, worst lateness, and the three locations with the most lateness. Each sample goes to the longest operation's owner, to a separate transition bucket if that operation navigated between locations, or to the page visible at the tick if no operation was measured. Quiet ticks write and allocate nothing; LocalLog still rotates the file.
+
+# November 26 — Insights Playback, Titles and Library tabs, title panel and Add to dashboard (official `c59798116`)
+
+Branch `t3/insights-tabs-playback-titles-library` from `t3/insights-page-activity`; versions unchanged. Fifth of six Insights pull requests (official #5269, #5279, #5328). People, Devices & Quality, Bandwidth and the person panel keep their placeholders.
+
+Playback has the notice, four KPI cards and seven cards (volume with its plays/watch-time and method/media toggles, the full viewing heatmap, peak concurrent streams as lines, stacked or total with the scope notice, weekday and hour with their own switches, active people, how sessions end). Titles has the rank-by toggle and four lists; a library row narrows the page, a title row opens the title panel, and while a new sort loads the old rows keep the formatting of the sort they were ranked with. Library has four KPI cards and six cards. The title panel (movie, series, scoped to a person with "Show everyone", truncation notes, not found) opens the way the person and details panels do. The charts are the dashboard widgets' charts (`DashboardInsightsCharts`); the widgets now share them, and a single-series chart no longer shows a redundant Total row in its tooltip.
+
+`AdminInsightsReader` holds one read per key under the page's lease: fresh for 45 s, previous result kept as a placeholder only on tabs, a failed refresh keeps the last data, nothing outlives the account, server or profile. Add to dashboard goes through one `DashboardLayoutSync` per Insights visit; `DashboardLayoutWrites` makes a departing owner register its last write and makes the Dashboard (and the next Insights visit) wait for it before its first layout read. The Dashboard also registers its departure when it is navigated away from.
+
+Verified: focused unit run `u2`, 372 passed, 0 failed; x64 publish and native `admin-monitor` (1,386 passed) and `admin-dashboard` (573 passed) in run `n6` (`D:\SiloPlayer-build\parity-nov23\nov26-insights-tabs`), synthetic data only. An earlier native run hung because the reader raised its change event on every request and the title panel redraws and asks again from that event; the reader now raises only for a visible change and the new case has a time limit. Not verified: a real server and real history volumes, the Add to dashboard flow on a second device, and an all-time read of years of history.
+
+# November 26 — Insights shell and live Activity (official `c59798116`)
+
+Branch `t3/insights-page-activity` from `47aaf5d05`. Monitor now shows Dashboard, Insights and Logs. The legacy Activity link opens the live tab or redirects `view=preparations` to Prepared Files. Insights keeps the tab, filters and detail scopes in the route query and uses native date pickers. The six analytics tabs show a single empty-state line, and the title and person hosts are ready for their content.
+
+Live Activity keeps the expandable table and adds Cards, a persisted layout choice, shared poster artwork and a session-details panel. An ended stream closes its details. A first-load failure keeps IP Lookup and offers Retry. The unit also ports the message confirmation warning (#4621) and leads audio summaries with the language when a track title only names the format (#4589).
+
+Verified with x64 publish, 731 focused unit tests (`page-u2`), and 4,683 native checks across 13 selectors (`page-acceptance`). The final Monitor rerun (`page-retired-sheet`, 1,272 checks) covers reattaching with details open. WinUI owns the detached visual tree while Insights retires its leases. When the shell reattaches it closes the retired overlay before reopening the route. Opened the Cards, Table, paused card, details, Playback placeholder and sidebar captures at 1440 and 560 pixels, plus the first-load failure. Evidence is under `D:\SiloPlayer-build\parity-nov23\nov26-insights`. Verification used synthetic sessions.
+
+# November 26 — Dashboard Insights widgets, longer windows and Insights leaderboards (official `c59798116`)
+
+Branch `t3/insights-dashboard-widgets`, built on `t3/insights-core` and the merged Dashboard loading fix; versions unchanged. Compared with official Silo main `c59798116` (`registry.tsx`, `range.ts`, `InsightsWidgets.tsx`, `TopTitlesWidget.tsx`, `TopProfilesWidget.tsx`, `BarList.tsx`, `hooks/queries/admin/insights.ts`). Fixes a data loss: the desktop used to drop `insights-*` widgets and `quarter`, `year` and `all` windows from a layout the WebUI had saved the next time it saved the layout.
+
+The registry has the six Insights widgets (Playback over time, Viewing hours, Plays by day of week, Plays by hour of day, Active people, Library coverage) after Top profiles, with the official spans, rows, windows (week, 30 days, 90 days, year, all time; 30 days by default) and views. The two leaderboards offer the same five windows and start on a week; a stored day or hour falls back to it. Sampled charts never offer the new windows. The dashboard reads Insights through `DashboardDataStore`: one shared read per window, re-read every 5 minutes (week, 30 days) or 15 (longer), never by the 60 s loop or a page-return refresh, with `refresh=true` only after the Refresh button, retained for ten minutes like the other reads, and "Failed to load Insights." (never zero) on a server without the endpoints. A failed poll keeps the last data. Top titles and Top profiles read Insights titles and people; `stats/top-activity` is no longer called. `DashboardInsightsPresentation` shapes the reads, `DashboardViewingHeatmap` is new, the bar list gained a fixed maximum and series colour, and stacked columns keep the official 2 px minimum with a clamped corner. "Insights ›" links appear only while the Insights page can open (it cannot yet), and only where the official card header is wide enough.
+
+Observed: focused unit run `dash-u2`, 317 passed, 0 failed; x64 publish and `admin-dashboard` native run `dash-n5`, 573 passed, 0 failed (results under `D:\SiloPlayer-build\parity-nov23\nov26-insights\results`). Opened the 1440, 800 and 560 px captures of all eight widgets, the Add widget sheet, the unsupported-server state and the link-visible state. Not verified: a real server, real Insights data volumes (an all-time read of years of history), and the Insights page itself.
+
+# November 26 — Insights Core contract (no UI yet; official `c59798116`)
+
+Branch `t3/insights-core` from Beta `be1049ef6`; versions unchanged. First of six pull requests that bring the official admin Insights area and the reworked Playback History to the desktop; this one has no user interface, only the Core contract the others build on. Compared with official Silo main `c59798116` (`web/src/api/v2/schema.ts`, the Insights and history hooks, `insightsHelpers.ts`, `internal/apiv2/admin_insights*.go`).
+
+`AdminInsightsApi` reads all eight `GET /admin/insights/*` endpoints under a `MonitorAuthorityLease` with their exact query parameters and the `refresh` flag, a 90 s deadline per read (the shared client allows 100 s, the WebUI 30 s), and `AdminInsightsUnsupportedException` for a server without the endpoint. `AdminInsightsModels` has every response field with its wire name and nullability. `AdminPlaybackHistoryApi` gained the new filters, `ReadPageAsync` with a server cursor (a repeated cursor is refused), the 31 new entry fields, `GetEntryAsync` and `GetCapabilitiesAsync`. The Insights URL state, the dashboard-range map, bucket and heatmap grids, formatters, History drilldown and the stale and poll intervals are in `Services/Admin/AdminInsights*.cs`. `AdminRoute.Insights` is appended with a leaf but no page, so nothing shows it. The 378 new English keys are in the catalogs the desktop already uses; the 11 changed strings are untouched. Two navigation tests that counted 45 leaves now count 46.
+
+Observed: focused unit run `core-r7`, 327 passed, 0 failed. Not verified: a real server, the WinUI app (no page uses this yet), and `#` in an ICU plural prints without a thousands separator in the existing formatter.
+
+# November 26 — Admin Dashboard loading and Now Playing
+
+Compared Beta `be1049ef6` with Silo WebUI `c59798116`. Dashboard queries retain data in memory for ten minutes after use under the same admin authority. Now Playing updates session cards in place and shares the artwork caches with Activity. The dashboard preserves list scroll offsets and logs initial query timings. The update also covers refresh ordering, admin user links, confirmed pause events, range title wrapping and Add widget scroll containment.
+
+The baseline fixture recorded 376 passes and two new failures. Four scan updates raised the Now Playing render count from 4 to 8 and replaced the poster. The final x64 publish, 270 focused unit tests and 392 native checks passed. Opened the 1440px and 800px captures with three synthetic sessions, including one paused. Verification used synthetic data. Live server latency, linked user navigation and physical wheel input were outside the checks.
+
+# November 26 — Back keeps collection and person pages
+
+Back to a collection or a person page rebuilt it from the top: neither page was kept by the frame (`CollectionBrowsePage` and `PersonDetailPage` set no `NavigationCacheMode`, and both always reloaded in `OnNavigatedTo`). Both are now kept within the frame's 16-page cache, and the frame reuses a kept page only for Back to the same entry under the same account, profile and access (`KeptForBack`, `KeptPageEntry`). Any other navigation to the page type, or Back after an identity change, gets a fresh page as before. Back shows the same cards at the same scroll offset without a read. The page rereads in place, keeping mounted cards and offset, when a title changed while it was away (watched, progress, not interested), when it was left for the collection editor or mid-read, or when it is older than the WebUI's ten-minute catalog staleTime. A collection's items read no longer waits for the ratings capability. The capability now only adjusts the sort choices, and the first page is read again only when the server's saved sort is a rating source that is not offered.
+
+Unit `back-unit2`: 131 passed (new `KeptPageEntryTests` and `PersonKeptRefreshTests` with the existing person and collection source tests). Native `back-native2` (new `kept-detail-pages`): 9 PASS, covering items shown before a held ratings answer, Back keeping 120 collection cards and 60 filmography cards at offset 1200 with no reread, an in-place reread after a title was marked watched away, a profile change getting a fresh page, and another collection getting its own page. Opened `kept-collection-back-1440.png` and `kept-person-back-1440.png`. `collections-presentation` stopped at the Collections wall pagination step with "operation did not settle", the same failure as a 23 November run before this change, so its later hero checks did not run. Not verified: the editor and ten-minute paths natively, a real server, and the 107,000-item library.
+
+# November 26 — Insights shell and live Activity (official `c59798116`)
+
+Branch `t3/insights-page-activity` from `47aaf5d05`. Monitor now shows Dashboard, Insights and Logs. The legacy Activity link opens the live tab or redirects `view=preparations` to Prepared Files. Insights keeps the tab, filters and detail scopes in the route query and uses native date pickers. The six analytics tabs show a single empty-state line, and the title and person hosts are ready for their content.
+
+Live Activity keeps the expandable table and adds Cards, a persisted layout choice, shared poster artwork and a session-details panel. An ended stream closes its details. A first-load failure keeps IP Lookup and offers Retry. The unit also ports the message confirmation warning (#4621) and leads audio summaries with the language when a track title only names the format (#4589).
+
+Verified with x64 publish, 731 focused unit tests (`page-u2`), and 4,683 native checks across 13 selectors (`page-acceptance`). The final Monitor rerun (`page-retired-sheet`, 1,272 checks) covers reattaching with details open. WinUI owns the detached visual tree while Insights retires its leases. When the shell reattaches it closes the retired overlay before reopening the route. Opened the Cards, Table, paused card, details, Playback placeholder and sidebar captures at 1440 and 560 pixels, plus the first-load failure. Evidence is under `D:\SiloPlayer-build\parity-nov23\nov26-insights`. Verification used synthetic sessions.
+
+# November 26 — Uninstall removes everything; updates stop leaving files behind
+
+Owner report: after uninstalling, `C:\Program Files\Silo Desktop Player` stayed and a fresh install of an older stable refused it until the folder was deleted by hand. Owner decision: uninstall removes everything (install folder, downloaded updates, caches, logs, settings, sign-in), with no option to keep settings. Branch `t3/uninstall-and-update-cleanup` from Beta `969384d49`; versions unchanged.
+
+**Causes.** Every incremental update left the elevated updater's release-authority copy (`.silo-update\authority\<id>\<sha256>.manifest.json`, `UpdateWorker.FetchAuthoritativePackage`) and the confirmed transaction's `.silo-update\staging\<id>\bootstrap` folder (`Confirm` deleted only the journal). The old `--silo-uninstall-owned` removed only inventoried version files and two records, and Inno removes only its logged files, so `.silo-update` kept the folder. After a full-installer upgrade into an existing folder, `UninstallLogMode=overwrite` also leaves the folder and its pre-existing subfolders out of the uninstall log, so Inno never removes them. With the uninstall entry gone, `PrepareToInstall` saw an unregistered, non-empty folder and refused it (`DirectoryHasForeignContent`). The owner's installed folder holds exactly those `authority` and `staging` entries today; a temp-root test reproduced the leftovers on unchanged code. Package caches accumulated because `CleanupCache` kept the newest two regardless of version.
+
+**Uninstall** (takes effect for a machine once a full installer of this version has run: incremental updates replace neither the uninstaller nor the root launcher). `--silo-uninstall-owned` removes `versions\` and `.silo-update\` entirely, then, only when the folder is the registered machine installation, the per-user data of the uninstalling account and of the signed-in session user when another account elevated it: `%LOCALAPPDATA%\SiloPlayer`, WebView2's `SiloPlayer.exe.WebView2` folders, `silo-subtitle-*` temp files, and the account's `SiloPlayer:` entries in Credential Manager. After Inno removes its logged files, `CurUninstallStepChanged` removes the rest of the install folder. Junctions and symbolic links are removed as links and never followed. A locked file never stalls uninstall; in a protected installation it is queued for deletion at restart. Nothing is removed from a system, account, data, repository or linked folder, or from a folder that holds another program's Inno uninstaller. Not removed: other Windows accounts' data and sign-in, and the signed-in user's Credential Manager entries when a different administrator account elevates the uninstall.
+
+**Install over leftovers.** Setup removes leftovers it can prove are Silo's (the `.silo-update` marker with `versions\`, plus empty folders) and installs. Any other file or a link still refuses. A full installer of an older version keeps no newer fallback and removes it, so the update back to it works.
+
+**No accumulation.** Confirm removes staging and the authority copy; the next update run and recovery remove what earlier runs left. A full install keeps only the active and previous versions. At startup the per-user cache drops packages of installed versions (keeping one not yet confirmed and at most one newer), keeps the newest Inno log, removes orphaned `result-*.tmp` files, trims `install.log` to its last 16 KB once it passes 64 KB, and keeps only the pending transaction's success marker. `mpv_log.txt` also rotates before each new load; it grew without limit within one session. The image cache is unchanged. Updates still never run the uninstaller, so settings survive them.
+
+Verification (logs in `D:\SiloPlayer-build\parity-nov23\nov26-uninstall\logs`): on unchanged code `UninstallAfterAnIncrementalUpdateLeavesNoInstallFolder` failed listing the `authority` and `staging` leftovers, and the installer guard returned `silo-leftover: refused`. After the change, all 12,958 SiloPlayer.Tests, 49 side-by-side and 52 update-protocol tests passed, and the x64 publish and the update host build succeeded. The isolated Inno fixture (own AppId, lowest privileges, temp folder) ran fresh install, upgrade, uninstall with a junction, install over leftovers and a second uninstall. The full production script compiled with ISCC `/O-` and produced no output. **No real Silo installer, uninstaller or update was run on this machine.** The pipeline's Windows QA VM must run the built installer: install, run, uninstall and check that nothing remains in the install folder, `%LOCALAPPDATA%\SiloPlayer` or Credential Manager; install over leftovers of a newer version; old stable, then update, then uninstall; and uninstall with Silo still open.
+
+# November 26 — Paused playback ends after the admin's timeout (official #5180 and #5225 at `c59798116`)
+
+Branch `t3/paused-playback-timeout` on Beta `be1049ef6` with `t3/realtime-close-codes` (`8f5f473c1`) merged; versions unchanged. Official #5180 (`dde5ed21c`) lets the server end a native video left paused past `playback.paused_session_timeout_minutes`; #5225 (`bbde112e7`) makes the player leave even while it is minimized.
+
+- **Admin > Playback:** a "Paused playback" group after Watch behavior with "End paused playback after" (minutes, whole number 0 to 1440, default 15, 0 turns it off), the official help text, and the two search entries. It saves through the page's existing form, ETag, restart and environment handling.
+- **Player:** video starts advertise `paused_timeout_v1` only when the server lists it, and never for SiloCast receiver, audiobook or audio-only starts; every replan restates it. A 410 `playback_session_paused_timeout` or `playback_session_ended` from periodic progress, the pause/resume report, a replan, or the check that recovery now makes before reopening or restarting without the server ends that session once. Reporting stops, nothing retries or recovers, and the player closes from any state with "Playback stopped because it was paused for too long." or, for the generic code, "Playback ended" without attributing it to an administrator. A paused-timeout control-ticket mint leaves the same way; a generic 410 mint only stops minting, as before. A late answer for a replaced session is ignored, and no final progress or stop goes to the ended session, so the server keeps the resume position. Network failures, 404 and other refusals keep the normal retry.
+- **#4641 (`e898a72df`, `hls_transport_marker_v1`) not ported:** it is an opt-in that no first-party client sends at `c59798116`. The desktop plays one libmpv instance and gives each transport its own loopback HLS proxy, so a replaced player's segment requests stop with it. Without the opt-in the server serves unmarked URLs as before.
+
+Observed (task `nov26-paused`): red run `red1` on unchanged code failed 1 of 1 (the periodic 410 kept the progress timer running). Unit `green2` passed 546 of 546 across the touched areas, and `green3-new` passed the 44 new tests. Lane `n1` published x64; native `admin-playback-administration` logged 298 PASS and 0 FAIL, and `paused-playback-timeout` (new) 4 PASS and 0 FAIL. Opened: `playback-paused-group-1440.png`, `playback-paused-group-800.png`, `playback-paused-group-error-1440.png`, `paused-timeout-minimized-before-1280.png`, `paused-timeout-full-1280.png`, `paused-timeout-minimized-1280.png`.
+
+Not verified: a real server's sweep, a real media 410, the control-socket mint path on the live app (covered by unit rules and source checks), and picture in picture (it closes through the same path as the full and mini players).
+
+# November 26 — The server's five-minute events close no longer reloads the app (official `c59798116`)
+
+Branch `t3/realtime-close-codes` on Beta `be1049ef6`; versions unchanged. Since official #4556 (`f31842a6f`) the server ends the events socket at its 300 s lifetime with close 4003 `lifetime_ended`; before, it dropped the connection. The app accepted only 1000, 1001 and 1005 as a planned end, so every five minutes it ran a full reconnect catch-up: the open page was rebuilt, Home re-read every row, library cards hid until re-read, and the detail, library and filter caches were cleared. The owner's `events_channel.txt` had 1,231 "Catch-up needed (closed with code 4003)" lines, one every five minutes.
+
+Each v2 socket now follows `internal/api/handlers/socket_close.go` and the "Close codes" table in `docs/realtime-api.md`:
+
+- **Events:** a 4003 at the announced lifetime reconnects at once with no catch-up. The existing lifetime and 5 s window checks still apply, so a 4003 that arrives early (expired access token) or is read late still catches up. 4001 is unchanged. On 4002 the app asks for the account (a revoked session signs out) and waits 30 s before another ticket. On 4004 it waits at least 5 s. Both waits match the WebUI events client.
+- **Admin log stream:** 4002 ends the stream and the page offers Reconnect. 4004 waits at least 5 s. 4001 and 4003 renew as before.
+- **Playback control:** 4002 ends the lane. 4004 waits at least 5 s and keeps its backoff growing. 4001 and 4003 reconnect after 500 ms as before.
+- **Watch Together room:** 4002 stops reconnecting, 4004 waits 5 s, and 4001 and 4003 behave as before.
+- **Home:** after a real catch-up while another page was open, returning to Home keeps its rows and re-reads them in place when only the reconnect moved the read generation (same account, profile, proof, device and access). Any other change still clears Home.
+
+Observed (task `nov26-realtime`): the red run `r1-red` on unchanged event-channel code had 2 failures and 51 passes; the failures were the 4003-at-lifetime case and the end-to-end 4003 test. The focused unit run `r3` passed 343 of 343. Lane `r4` published x64; native `oct24-home` logged 6 PASS lines and `admin-monitor-logs` 303, with no failures. With `SILO_NATIVE_HOME_CATCHUP_ONLY=1`, `oct24-home` passed on the fix in `r5-catchup` and again after the final publish in `r7-final`. Its new "Home was away" check failed on Beta's `HomeViewModel` in `r6-home-red`.
+
+Not verified: a real server. After this ships, `events_channel.txt` should log `Server closed connection: lifetime_ended (4003)`, then `Planned end; reconnecting now`, then `Quick reconnect (planned end after 300...s ...): no catch-up` every five minutes, and no more `Catch-up needed (closed with code 4003)`. Also not verified: the playback-control and Watch Together sockets against a server (covered only by unit rules and source checks), and real 4002 or 4004 closes.
+
+# November 26 — Dashboard Insights widgets, longer windows and Insights leaderboards (official `c59798116`)
+
+Branch `t3/insights-dashboard-widgets`, built on `t3/insights-core` and the merged Dashboard loading fix; versions unchanged. Compared with official Silo main `c59798116` (`registry.tsx`, `range.ts`, `InsightsWidgets.tsx`, `TopTitlesWidget.tsx`, `TopProfilesWidget.tsx`, `BarList.tsx`, `hooks/queries/admin/insights.ts`). Fixes a data loss: the desktop used to drop `insights-*` widgets and `quarter`, `year` and `all` windows from a layout the WebUI had saved the next time it saved the layout.
+
+The registry has the six Insights widgets (Playback over time, Viewing hours, Plays by day of week, Plays by hour of day, Active people, Library coverage) after Top profiles, with the official spans, rows, windows (week, 30 days, 90 days, year, all time; 30 days by default) and views. The two leaderboards offer the same five windows and start on a week; a stored day or hour falls back to it. Sampled charts never offer the new windows. The dashboard reads Insights through `DashboardDataStore`: one shared read per window, re-read every 5 minutes (week, 30 days) or 15 (longer), never by the 60 s loop or a page-return refresh, with `refresh=true` only after the Refresh button, retained for ten minutes like the other reads, and "Failed to load Insights." (never zero) on a server without the endpoints. A failed poll keeps the last data. Top titles and Top profiles prefer Insights titles and people. If those endpoints are unsupported, the leaderboards share the legacy `stats/top-activity` read for the same window (7 or 30 days), showing 30-day data for longer selections without rewriting the saved range. `DashboardInsightsPresentation` shapes the reads, `DashboardViewingHeatmap` is new, the bar list gained a fixed maximum and series colour, and stacked columns keep the official 2 px minimum with a clamped corner. "Insights ›" links appear only while the Insights page can open (it cannot yet), and only where the official card header is wide enough.
+
+Observed: focused unit run `dash-u2`, 317 passed, 0 failed; x64 publish and `admin-dashboard` native run `dash-n5`, 573 passed, 0 failed (results under `D:\SiloPlayer-build\parity-nov23\nov26-insights\results`). Opened the 1440, 800 and 560 px captures of all eight widgets, the Add widget sheet, the unsupported-server state and the link-visible state. Not verified: a real server, real Insights data volumes (an all-time read of years of history), and the Insights page itself.
+
+# November 26 — Insights Core contract (no UI yet; official `c59798116`)
+
+Branch `t3/insights-core` from Beta `be1049ef6`; versions unchanged. First of six pull requests that bring the official admin Insights area and the reworked Playback History to the desktop; this one has no user interface, only the Core contract the others build on. Compared with official Silo main `c59798116` (`web/src/api/v2/schema.ts`, the Insights and history hooks, `insightsHelpers.ts`, `internal/apiv2/admin_insights*.go`).
+
+`AdminInsightsApi` reads all eight `GET /admin/insights/*` endpoints under a `MonitorAuthorityLease` with their exact query parameters and the `refresh` flag, a 90 s deadline per read (the shared client allows 100 s, the WebUI 30 s), and `AdminInsightsUnsupportedException` for a server without the endpoint. `AdminInsightsModels` has every response field with its wire name and nullability. `AdminPlaybackHistoryApi` gained the new filters, `ReadPageAsync` with a server cursor (a repeated cursor is refused), the 31 new entry fields, `GetEntryAsync` and `GetCapabilitiesAsync`. The Insights URL state, the dashboard-range map, bucket and heatmap grids, formatters, History drilldown and the stale and poll intervals are in `Services/Admin/AdminInsights*.cs`. `AdminRoute.Insights` is appended with a leaf but no page, so nothing shows it. The 378 new English keys are in the catalogs the desktop already uses; the 11 changed strings are untouched. Two navigation tests that counted 45 leaves now count 46.
+
+Observed: focused unit run `core-r7`, 327 passed, 0 failed. Not verified: a real server, the WinUI app (no page uses this yet), and `#` in an ICU plural prints without a thousands separator in the existing formatter.
+
+# November 26 — Admin Dashboard loading and Now Playing
+
+Compared Beta `be1049ef6` with Silo WebUI `c59798116`. Dashboard queries retain data in memory for ten minutes after use under the same admin authority. Now Playing updates session cards in place and shares the artwork caches with Activity. The dashboard preserves list scroll offsets and logs initial query timings. The update also covers refresh ordering, admin user links, confirmed pause events, range title wrapping and Add widget scroll containment.
+
+The baseline fixture recorded 376 passes and two new failures. Four scan updates raised the Now Playing render count from 4 to 8 and replaced the poster. The final x64 publish, 270 focused unit tests and 392 native checks passed. Opened the 1440px and 800px captures with three synthetic sessions, including one paused. Verification used synthetic data. Live server latency, linked user navigation and physical wheel input were outside the checks.
+
+# November 26 — Air-date episode labels
+
+Ported official Silo Server #5129 (`08af5257d`) against main `c5979811664dde95a48bd8b643782e9a6143fa28` on Beta `be1049ef6`. Catalog, detail, playback and Watch Together display the air date when the series asks for it. Viewer labels use the existing date preference. Shared party subtitles use English. Unknown modes retain numbered presentation. A missing date follows the official fallback for each surface.
+
+The x64 publish passed. The focused unit run passed 65 tests, and all five targeted native selectors passed. Opened the card, series detail and OSC captures at 1440 and 480 pixels, plus Playing Next and the party pickers. Verification used synthetic media and API responses.
 
 # November 26 — Insights Core contract (no UI yet; official `c59798116`)
 
@@ -4088,7 +4485,7 @@ Retained review limits: a household read cancelled without a catch-up (for examp
 
 Reconciles Beta `f3a463074023bf636037a6f4fb01fc1b4d7f8218` with pending PR #141 at `97528979a4d04e48f9873d0f7a14929d93b2bc2e`, including its pipeline fixes, where source was **1.2.981-beta.1** (Windows file version **1.2.980.1**) when this entry was written; since merged with newer Beta. No stamps changed. Beta 981 did not contain the still-open PR. The sole merge conflict was this document; both sets of historical records are retained below.
 
-Source version: `1.2.1764-beta.1`; numeric version: `1.2.1763.1`.
+Source version: `1.2.1837-beta.1`; numeric version: `1.2.1836.1`.
 
 These are the existing stamps after that merge; this change alters none. The verification below was recorded against the earlier base and does not verify the merged source; no builds or tests were run for the merge.
 
@@ -4104,7 +4501,7 @@ App DLL SHA256 `F77623EFF7E90940F920AFB677E5B4DC61BEC5821A18E8E90DBB0D10649B89EE
 
 Official Server/WebUI main rechecked directly at `4a9e527a432e8ef3a15dcd568802a45c15169039`. Reconciled with fetched Beta `97cc284a53f94adc7d1f675a6294fda828c41640`, where source was **1.2.970** when this entry was written; since merged with newer Beta. Stamps and packaging remain owned by the Beta pipeline.
 
-Source version: `1.2.1764-beta.1`; numeric version: `1.2.1763.1`.
+Source version: `1.2.1837-beta.1`; numeric version: `1.2.1836.1`.
 
 These are the existing stamps after that merge; this change alters none. The verification below was recorded against the earlier base and does not verify the merged source; no builds or tests were run for the merge.
 
@@ -4120,7 +4517,7 @@ Synthetic HTTP/media/native fixtures do not certify a live room/server or full v
 
 Based on Beta `16f43b3a24a0372e2b85bf1c059ea3462b14690a`, where source was **1.2.973-beta.1** when this entry was written; since merged with newer Beta. Version stamps remain pipeline-owned.
 
-Source version: `1.2.1764-beta.1`; numeric version: `1.2.1763.1`.
+Source version: `1.2.1837-beta.1`; numeric version: `1.2.1836.1`.
 
 These are the existing stamps after that merge; this change alters none. The verification below was recorded against the earlier base and does not verify the merged source; no builds or tests were run for the merge.
 
@@ -4138,7 +4535,7 @@ This Lua-only layout fix does not claim a full unit/native suite, physical point
 
 Official Server/WebUI main rechecked at `4a9e527a432e8ef3a15dcd568802a45c15169039`. Reconciled with fresh Desktop Beta `97cc284a53f94adc7d1f675a6294fda828c41640`, where source was **1.2.970** when this entry was written; since merged with newer Beta. Stamps and packaging remain owned by the Beta pipeline.
 
-Source version: `1.2.1764-beta.1`; numeric version: `1.2.1763.1`.
+Source version: `1.2.1837-beta.1`; numeric version: `1.2.1836.1`.
 
 These are the existing stamps after that merge; this change alters none. The verification below was recorded against the earlier base and does not verify the merged source; no builds or tests were run for the merge.
 
@@ -4154,7 +4551,7 @@ The independent final review found two P2s; the lead reproduced both before fixi
 
 Based on Beta `94687096195771dbfa62d0b82d3d3004a09cf1a0`, where source was **1.2.973-beta.1** (Windows file version **1.2.972.1**) when this entry was written; since merged with newer Beta. Version stamps remain pipeline-owned. This deliberately supersedes the older context below.
 
-Source version: `1.2.1764-beta.1`; numeric version: `1.2.1763.1`.
+Source version: `1.2.1837-beta.1`; numeric version: `1.2.1836.1`.
 
 These are the existing stamps after that merge; this change alters none. The verification below was recorded against the earlier base and does not verify the merged source; no builds or tests were run for the merge.
 
@@ -4172,7 +4569,7 @@ Receipts, original failures, baseline comparison, screenshots and review: `D:/Si
 
 Based on freshly fetched Beta `370ada819d2675a9e98f76a6aff7fe3994b67407`; official Server/WebUI main reviewed through `4a9e527a432e8ef3a15dcd568802a45c15169039`, following prior scoped reference `bb1ee4352b1bec38b4a6441ba81e61a92da81d54`. The Beta pipeline owns integration, versioning and publication.
 
-Source version: `1.2.1764-beta.1`; numeric version: `1.2.1763.1`.
+Source version: `1.2.1837-beta.1`; numeric version: `1.2.1836.1`.
 
 These are the existing app, updater, launcher and installer-default stamps; this change alters no version stamps. Version statements in the older entries below, including `1.2.970`, are historical: each records the source at the time that entry was written, not the current stamps.
 
@@ -4372,7 +4769,7 @@ Limits: Existing sidebar-publication IsPaneOpen failure reproduces on baseline a
 
 Source head: `01bd0534a533f33392ad4e52ac2a701a67049a0a` (reviewed PR #91 input); integrated with Beta's native Audio and Watch Party changes below.
 
-Source version: `1.2.1764-beta.1`; numeric version: `1.2.1763.1`.
+Source version: `1.2.1837-beta.1`; numeric version: `1.2.1836.1`.
 
 These are the existing app, updater, launcher and installer-default stamps; this merge changes no version stamps. The input identities and earlier verification records below are historical and do not verify the merged source. No builds or tests were run for this merge; fresh pipeline verification and final commit binding are required.
 
@@ -4380,7 +4777,7 @@ These are the existing app, updater, launcher and installer-default stamps; this
 
 Source head: `2e359e6055440789dfc7e42b171519e5e9c58ee3`.
 
-Source version: `1.2.1764-beta.1`; numeric version: `1.2.1763.1`.
+Source version: `1.2.1837-beta.1`; numeric version: `1.2.1836.1`.
 
 The app, update host, launcher and installer defaults already carry this identity; no version stamps were changed for this QA correction. This is an inspected source-identity record, not a build, test or release receipt. Builds and tests were not run for this correction; the pipeline must verify the corrected source. Earlier candidate and PR #86 identities and verification receipts below are historical and do not certify PR #90.
 
@@ -4388,7 +4785,7 @@ The app, update host, launcher and installer defaults already carry this identit
 
 Source head: `9f0495bbc2990b45ea0c7b1d6a69c1687c6e6c4e`.
 
-Source version: `1.2.1764-beta.1`; numeric version: `1.2.1763.1`.
+Source version: `1.2.1837-beta.1`; numeric version: `1.2.1836.1`.
 
 These values match the existing app, updater, launcher and installer-default stamps; this correction changes no version stamps. Earlier source identities and verification receipts below describe historical candidates, not this head. No builds or tests were run for this correction; the pipeline must verify the corrected source.
 
@@ -4418,7 +4815,7 @@ Evidence and exact committed source binding: `D:/SiloPlayer/.codex-tmp/browse-po
 
 ## Current source identity — native Quality menu (PR #89)
 
-Source version: `1.2.1764-beta.1`; numeric version: `1.2.1763.1`.
+Source version: `1.2.1837-beta.1`; numeric version: `1.2.1836.1`.
 
 Source head: `5f38c219a0b5f53b32446e0d936631ef6fa99642`. This records the existing app, updater, launcher and installer-default stamps without changing them. No builds or tests were run for this documentation correction; pipeline verification is required. The PR #86 review and verification records below remain historical and do not verify this head.
 

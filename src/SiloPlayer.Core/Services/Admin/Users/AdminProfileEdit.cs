@@ -32,6 +32,22 @@ public sealed partial record AdminProfileDraft(
         SortedIds((profile?["allowed_library_ids"] as JsonArray)?.Select(node => node?.ToString() ?? "")),
         profile == null || profile["requests_allowed"] is not JsonValue flag || !flag.TryGetValue<bool>(out var allowed) || allowed);
 
+    /// <summary>Take fresh values for fields the admin did not edit; keep staged changes, including any PIN input.</summary>
+    public AdminProfileDraft Rebase(AdminProfileDraft before, AdminProfileDraft fresh)
+    {
+        static T Keep<T>(T before, T draft, T fresh) => EqualityComparer<T>.Default.Equals(before, draft) ? fresh : draft;
+        return this with
+        {
+            Name = Name.Trim() == before.Name ? fresh.Name : Name, Avatar = Keep(before.Avatar, Avatar, fresh.Avatar),
+            IsChild = Keep(before.IsChild, IsChild, fresh.IsChild), MaxContentRating = Keep(before.MaxContentRating, MaxContentRating, fresh.MaxContentRating),
+            MaxAdvisoryAge = Keep(before.MaxAdvisoryAge, MaxAdvisoryAge, fresh.MaxAdvisoryAge),
+            RequireAdvisoryAge = Keep(before.RequireAdvisoryAge, RequireAdvisoryAge, fresh.RequireAdvisoryAge),
+            Quality = Keep(before.Quality, Quality, fresh.Quality), LibraryRestrictions = Keep(before.LibraryRestrictions, LibraryRestrictions, fresh.LibraryRestrictions),
+            AllowedLibraries = AllowedLibraries.ToHashSet(StringComparer.Ordinal).SetEquals(before.AllowedLibraries) ? fresh.AllowedLibraries : AllowedLibraries,
+            RequestsAllowed = Keep(before.RequestsAllowed, RequestsAllowed, fresh.RequestsAllowed),
+        };
+    }
+
     [GeneratedRegex(@"^\d{4}$", RegexOptions.CultureInvariant)]
     private static partial Regex FourDigits();
 

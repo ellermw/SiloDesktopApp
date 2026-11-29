@@ -13,12 +13,19 @@ namespace SiloPlayer.Views.Admin;
 
 public sealed partial class AdminUsersPage
 {
-    private bool FormBlocked => _dialog != null || _workspace.NeedsReview;
+    private const string VerifyReceiptNotice = "The outcome is unknown. Verify it separately before choosing this action again.";
+    private const string VerifyReceiptInWindow = "We couldn't confirm the outcome. Close this window and verify it separately before choosing this action again.";
 
-    private string ReviewNotice(bool created = false) => _workspace.OutcomeUnknown
-        ? UnconfirmedWriteText(created, inDialog: false) : T("admin.native.users.refreshedNotice");
-
-    private Task ReloadForReviewAsync(bool created = false) => LoadAsync(_location, ReviewNotice(created));
+    private bool FormBlocked(AdminUsersOperation operation)
+    {
+        if (_dialog != null) return true;
+        var account = _location.Segment(0);
+        if (!_workspace.NeedsReviewFor(account, operation)) return false;
+        RenderAt();
+        _notice.Text = _workspace.ReceiptReview(account, operation) != null
+            ? VerifyReceiptNotice : "Review the pending change before choosing this action again.";
+        return true;
+    }
 
     /// <summary>What one Users form or confirmation dialog needs from the page: its content, how to build the write, and what to say when the server answers otherwise.</summary>
     private sealed class FormDialogSpec
@@ -62,26 +69,27 @@ public sealed partial class AdminUsersPage
         /// <summary>A second action beside Save (Delete account offers "Disable instead"): its own write, sent the same guarded way.</summary>
         internal string? SecondaryText { get; init; }
         internal Func<AdminUserReview, AdminUsersWrite?>? SecondaryBuild { get; init; }
+        /// <summary>The operation of the write that succeeded: with a second action, the caller must know which of the two was sent.</summary>
+        internal AdminUsersOperation? Completed { get; set; }
         /// <summary>After a successful write: the content that replaces the form (the invitation link), shown under Done; null closes the window as usual.</summary>
         internal Func<AdminUsersDocument, FrameworkElement?>? ShowResult { get; init; }
     }
 
-    private sealed record FormDialogResult(AdminUsersDocument Document, AdminUsersOperation Operation);
-
     /// <summary>
     /// The official form dialog: a title, the form, Cancel and Save (Save is red for a destructive action and reads "Saving…" while it runs). A refused write can be
     /// corrected and sent again; one whose outcome is unknown cannot be sent a second time from this window, and one the account changed under (another admin) keeps
-    /// the admin's edits and offers "Reload and review" before it can be saved. Returns the server's answer and the operation sent, or null when nothing was saved.
+    /// the admin's edits and offers "Reload and review" before it can be saved. Returns the server's answer, or null when nothing was saved.
     /// </summary>
-    private async Task<FormDialogResult?> FormDialogAsync(FormDialogSpec spec, long generation)
+    private async Task<AdminUsersDocument?> FormDialogAsync(FormDialogSpec spec, long generation)
     {
         RequireGeneration(generation);
-        if (!_workspace.IsCurrent(generation) || XamlRoot == null) return null;
+        if (_dialog != null || !_workspace.IsCurrent(generation) || XamlRoot == null) return null;
         var error = AlertText();
-        var conflict = new StackPanel { Spacing = 8, Visibility = Visibility.Collapsed };
+        var conflict = new StackPanel { Spacing = 8 };
         var conflictText = Text(T("web.admin.users.detail.access.card.conflict"), 13);
         var reloadButton = ActionButton(T("web.admin.users.detail.access.card.reloadAndReview"), height: 28);
-        conflict.Children.Add(conflictText); conflict.Children.Add(reloadButton);
+        conflict.Children.Add(conflictText);
+        if (spec.Reload != null) conflict.Children.Add(reloadButton);
         var conflictBox = new Border
         {
             Child = conflict, Padding = new(12, 8, 12, 8), CornerRadius = new(8), BorderThickness = new(1), Visibility = Visibility.Collapsed,
@@ -105,36 +113,45 @@ public sealed partial class AdminUsersPage
         var busy = false;
         var dialogCompleted = false;
         var blocked = false;
-        var unknown = false;
         var needsReload = false;
         var resultShown = false;
+        bool IsActive() => !dialogCompleted && ReferenceEquals(_dialog, dialog) && _workspace.IsCurrent(generation);
         void SyncSave()
         {
+            if (!IsActive() || resultShown) return;
             dialog.IsPrimaryButtonEnabled = !busy && !blocked && (spec.CanSave?.Invoke() ?? true);
             dialog.IsSecondaryButtonEnabled = !busy && !blocked;
-            if (!busy && !resultShown && spec.PrimaryLabel != null) dialog.PrimaryButtonText = spec.PrimaryLabel();
+            if (!busy) dialog.PrimaryButtonText = spec.PrimaryLabel?.Invoke() ?? spec.Primary;
             var note = spec.Footnote?.Invoke() ?? "";
             footnote.Text = note; footnote.Visibility = note.Length == 0 || blocked ? Visibility.Collapsed : Visibility.Visible;
         }
         spec.OnChanged?.Invoke(SyncSave);
         SyncSave();
-        dialog.Closing += (_, args) => { if (busy) args.Cancel = true; };
-        FormDialogResult? result = null;
+        dialog.Closing += (_, args) => { if (busy && ReferenceEquals(_dialog, dialog)) args.Cancel = true; };
+        AdminUsersDocument? result = null;
+        AdminUsersOperation? submittedOperation = null;
         reloadButton.Click += async (_, _) =>
         {
-            if (busy || spec.Reload == null) return;
+            var account = spec.Review.User.Text("id");
+            if (!IsActive() || busy || !blocked || spec.Reload == null || submittedOperation is not { } operation ||
+                _workspace.OutcomeUnknownFor(account, operation)) return;
             busy = true; reloadButton.IsEnabled = false;
             try
             {
                 var fresh = await spec.Reload();
-                if (dialogCompleted || !_workspace.IsCurrent(generation)) return;
+                if (!IsActive() || _workspace.OutcomeUnknownFor(account, operation)) return;
+                spec.Rebase?.Invoke(fresh);
                 _workspace.AcceptReviewedReadback(generation);
-                spec.Review = fresh; spec.Rebase?.Invoke(fresh);
-                blocked = false; conflictBox.Visibility = Visibility.Collapsed; Show(error, null);
+                spec.Review = fresh;
+                blocked = false; needsReload = false; conflictBox.Visibility = Visibility.Collapsed; Show(error, null);
             }
-            catch (OperationCanceledException) { if (!_workspace.IsCurrent(generation)) dialog.Hide(); else Show(error, T("web.admin.users.detail.access.card.reloadFailed")); }
-            catch (Exception) { if (_workspace.IsCurrent(generation)) Show(error, T("web.admin.users.detail.access.card.reloadFailed")); }
-            finally { busy = false; reloadButton.IsEnabled = true; if (!dialogCompleted) SyncSave(); }
+            catch (OperationCanceledException)
+            {
+                if (!_workspace.IsCurrent(generation)) { busy = false; dialog.Hide(); }
+                else if (IsActive()) Show(error, T("web.admin.users.detail.access.card.reloadFailed"));
+            }
+            catch (Exception) { if (IsActive()) Show(error, T("web.admin.users.detail.access.card.reloadFailed")); }
+            finally { busy = false; if (IsActive()) { reloadButton.IsEnabled = true; SyncSave(); } }
         };
         dialog.PrimaryButtonClick += async (_, args) => await Submit(args, spec.Build);
         if (spec.SecondaryBuild != null)
@@ -146,24 +163,30 @@ public sealed partial class AdminUsersPage
         {
             if (resultShown) return;
             args.Cancel = true;
-            if (busy || blocked) return;
+            if (!IsActive() || busy || blocked) return;
             Show(error, null);
             AdminUsersWrite? write;
             try { write = build(spec.Review); }
             catch (ArgumentException exception) { Show(error, exception.Message); return; }
             if (write == null) return;
+            var account = spec.Review.User.Text("id");
+            var operation = write.Operation;
+            submittedOperation = operation;
+            bool OutcomeUnknown() => _workspace.OutcomeUnknownFor(account, operation);
+            bool NeedsReview() => _workspace.NeedsReviewFor(account, operation);
             var deferral = args.GetDeferral();
             busy = true; SyncSave();
             dialog.PrimaryButtonText = spec.SavingLabel?.Invoke() ?? spec.Saving;
             spec.Body.IsHitTestVisible = false;
             try
             {
-                if (!_workspace.IsCurrent(generation)) return;
-                var document = await _workspace.WriteAsync(generation, _api, spec.Review, write);
-                if (dialogCompleted || !_workspace.IsCurrent(generation)) { await document.DiscardViewAsAsync(); return; }
-                result = new(document, write.Operation);
+                if (!IsActive()) return;
+                result = await _workspace.WriteAsync(generation, _api, spec.Review, write);
+                if (!IsActive()) { await result.DiscardViewAsAsync(); result = null; return; }
+                spec.Completed = operation;
+                blocked = true;
                 busy = false;
-                if (spec.ShowResult?.Invoke(document) is { } view)
+                if (spec.ShowResult?.Invoke(result) is { } view)
                 {
                     content.Children.Clear(); content.Children.Add(view);
                     resultShown = true; dialog.PrimaryButtonText = AppStrings.Get("common.done", fallback: "Done"); dialog.CloseButtonText = ""; dialog.IsPrimaryButtonEnabled = true;
@@ -174,36 +197,47 @@ public sealed partial class AdminUsersPage
             catch (OperationCanceledException)
             {
                 if (!_workspace.IsCurrent(generation)) { busy = false; dialog.Hide(); }
-                else Unconfirmed(_workspace.OutcomeUnknown, "The request didn't finish. Check your connection and try again.");
+                else if (IsActive()) HandleReviewOrFailure("The request didn't finish. Check your connection and try again.");
             }
-            catch (AdminUsersReviewRequiredException) { Unconfirmed(_workspace.OutcomeUnknown); }
+            catch (AdminUsersReviewRequiredException)
+            {
+                if (IsActive()) HandleReviewOrFailure();
+            }
             catch (Exception exception)
             {
-                if (_workspace.IsCurrent(generation))
+                if (HandlePreflightRefusal(generation, exception)) return;
+                if (IsActive())
                 {
-                    if (exception is ApiException refused && spec.PlaceFieldError != null && !dialogCompleted && await spec.PlaceFieldError(refused)) blocked = _workspace.NeedsReview;
-                    else if (_workspace.OutcomeUnknown || _workspace.NeedsReview) Unconfirmed(_workspace.OutcomeUnknown);
-                    else Show(error, RefusalText(exception, spec.FailureText));
+                    if (OutcomeUnknown() || NeedsReview()) HandleReviewOrFailure();
+                    else if (exception is not ApiException refused || AdminUsersApi.RefusedReadPath(refused) != null || spec.PlaceFieldError == null || !await spec.PlaceFieldError(refused))
+                    {
+                        if (IsActive()) Show(error, RefusalText(exception, spec.FailureText));
+                    }
                 }
             }
             finally
             {
                 spec.Body.IsHitTestVisible = true;
                 busy = false;
-                if (!dialogCompleted && !resultShown) { dialog.PrimaryButtonText = spec.PrimaryLabel?.Invoke() ?? spec.Primary; SyncSave(); }
+                SyncSave();
                 deferral.Complete();
             }
 
             // An outcome nobody can confirm blocks Save for good; an account another admin changed first keeps the edits and waits for "Reload and review".
-            void Unconfirmed(bool outcomeUnknown, string? plain = null)
+            void HandleReviewOrFailure(string? plain = null)
             {
-                if (outcomeUnknown || _workspace.OutcomeUnknown || spec.Reload == null)
+                if (OutcomeUnknown())
                 {
-                    blocked = true; unknown = true; needsReload = true;
-                    Show(error, spec.UnconfirmedText ?? UnconfirmedWriteText(spec.Created));
+                    blocked = true; needsReload = true;
+                    // A lost answer to View as cannot be read back from the account: say so, as the page does.
+                    Show(error, _workspace.ReceiptReview(account, operation) != null ? VerifyReceiptInWindow : spec.UnconfirmedText ?? UnconfirmedWriteText(spec.Created));
                 }
-                else if (_workspace.NeedsReview) { blocked = true; needsReload = true; conflictBox.Visibility = Visibility.Visible; }
-                else Show(error, plain ?? T("web.admin.users.detail.access.card.saveFailed"));
+                else if (NeedsReview())
+                {
+                    blocked = true; needsReload = true; conflictBox.Visibility = Visibility.Visible;
+                    if (spec.Reload == null) Show(error, "Close this window and reload Users before trying again.");
+                }
+                else Show(error, plain ?? spec.FailureText);
             }
         }
         var handedOff = false;
@@ -211,10 +245,11 @@ public sealed partial class AdminUsersPage
         {
             spec.Opened?.Invoke();
             await dialog.ShowAsync();
-            if (!_workspace.IsCurrent(generation)) return null;
+            if (!IsActive()) return null;
             handedOff = true;
-            // A window closed after a conflict or an unknown outcome reads the page again, which lifts the block on the next change.
-            if (result == null && (needsReload || unknown)) { RequireGeneration(generation); await LoadAsync(_location); }
+            if (result == null && needsReload && _workspace.NeedsReloadReview) { RequireGeneration(generation); await LoadAsync(_location); }
+            // An action left blocked by a lost answer is drawn blocked, with the way to clear it.
+            else if (result == null && submittedOperation is { } sent && _workspace.ReceiptReview(spec.Review.User.Text("id"), sent) != null && CanPublish(generation)) RenderAt();
             return result;
         }
         finally
@@ -222,7 +257,7 @@ public sealed partial class AdminUsersPage
             dialogCompleted = true;
             if (root != null) root.Changed -= Resized;
             if (ReferenceEquals(_dialog, dialog)) { _dialog = null; _dialogDirty = false; }
-            if (!handedOff && result != null) await result.Document.DiscardViewAsAsync();
+            if (!handedOff && result != null) await result.DiscardViewAsAsync();
         }
     }
 }

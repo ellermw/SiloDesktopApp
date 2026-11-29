@@ -413,7 +413,6 @@ internal sealed class AdminUsersCreateForm
         var help = Text("", 12, true);
         var body = new StackPanel { Spacing = 4 };
         body.Children.Add(input); body.Children.Add(help);
-        ToggleSwitch toggle = null!;
         void Update()
         {
             var draftValue = AdminUserCreatePolicy.ParseLimit(input.Text, min);
@@ -421,13 +420,6 @@ internal sealed class AdminUsersCreateForm
             help.Visibility = help.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         }
         _hintRefreshers.Add(Update);
-        input.TextChanged += (_, _) =>
-        {
-            var parsed = AdminUserCreatePolicy.ParseLimit(input.Text, min);
-            if (parsed == null) _invalidDrafts[key] = input.Text; else _invalidDrafts.Remove(key);
-            if (parsed != null) set(parsed);
-            Update();
-        };
         var field = OverrideField(label, id, get() != null, on =>
         {
             if (!on) { input.Text = ""; set(null); _invalidDrafts.Remove(key); return; }
@@ -436,9 +428,18 @@ internal sealed class AdminUsersCreateForm
             input.Text = seeded?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "";
             set(seeded);
             if (seeded == null) _invalidDrafts[key] = ""; else _invalidDrafts.Remove(key);
-        }, hints => effective(hints) is { } value ? value == 0 ? S("web.profiles.userPolicy.unlimited", "Unlimited") : value.ToString(System.Globalization.CultureInfo.InvariantCulture) : null, body, out _, out toggle);
-        var overrideToggle = toggle;
-        _revealInvalid[key] = () => { ShowTab("limits"); overrideToggle.IsOn = true; input.Focus(FocusState.Programmatic); };
+            Update();
+        }, hints => effective(hints) is { } value ? value == 0 ? S("web.profiles.userPolicy.unlimited", "Unlimited") : value.ToString(System.Globalization.CultureInfo.InvariantCulture) : null, body, out _, out var toggle);
+        input.TextChanged += (_, _) =>
+        {
+            // Clearing the hidden box can raise TextChanged after the toggle callback returns.
+            if (!toggle.IsOn) return;
+            var parsed = AdminUserCreatePolicy.ParseLimit(input.Text, min);
+            if (parsed == null) _invalidDrafts[key] = input.Text; else _invalidDrafts.Remove(key);
+            if (parsed != null) set(parsed);
+            Update();
+        };
+        _revealInvalid[key] = () => { ShowTab("limits"); input.Focus(FocusState.Programmatic); };
         return field;
     }
 
@@ -446,21 +447,20 @@ internal sealed class AdminUsersCreateForm
     {
         var id = "CreateUser_" + key;
         var control = new AdminUsersBitrateControl(label, id, get());
-        control.Changed += () =>
-        {
-            if (control.IsValid) { _invalidDrafts.Remove(key); set(control.Value); }
-            else _invalidDrafts[key] = control.DraftText;
-        };
-        ToggleSwitch toggle = null!;
         var field = OverrideField(label, id, get() != null, on =>
         {
             if (!on) { set(null); _invalidDrafts.Remove(key); control.Reset(); return; }
             var seeded = effective(Hints());
             set(seeded); control.Set(seeded);
             if (seeded == null) _invalidDrafts[key] = ""; else _invalidDrafts.Remove(key);
-        }, hints => effective(hints) is { } value ? AdminUsersBitrateControl.Format(value) : null, control.Content, out _, out toggle);
-        var overrideToggle = toggle;
-        _revealInvalid[key] = () => { ShowTab("limits"); overrideToggle.IsOn = true; control.FocusInput(); };
+        }, hints => effective(hints) is { } value ? AdminUsersBitrateControl.Format(value) : null, control.Content, out _, out var toggle);
+        control.Changed += () =>
+        {
+            if (!toggle.IsOn) return;
+            if (control.IsValid) { _invalidDrafts.Remove(key); set(control.Value); }
+            else _invalidDrafts[key] = control.DraftText;
+        };
+        _revealInvalid[key] = () => { ShowTab("limits"); control.FocusInput(); };
         return field;
     }
 

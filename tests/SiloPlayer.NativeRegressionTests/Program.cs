@@ -141,6 +141,7 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 .AddSingleton<WatchTogetherCoordinator>()
                 .AddSingleton<SiloPlayer.Services.SiloCast.SiloCastReceiverService>()
                 .AddSingleton(new UICustomizationService(new SettingsApi(api)))
+                .AddSingleton(new RecommendationsApi(api))
                 .AddSingleton(new ItemDetailPrefetchCache((_, _) => throw new InvalidOperationException("Unexpected detail fetch")))
                 .AddTransient<ItemDetailViewModel>()
                 .AddTransient(_ => new CalendarViewModel(new CatalogApi(api), new SettingsService(Program.ResultDirectory)) { HasLoaded = true })
@@ -165,6 +166,21 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "detail-rating-also-in")
             {
                 await DetailRatingAlsoInNativeFixture.RunAsync(parent);
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "home-badges-hero-heading")
+            {
+                await HomeBadgesHeroHeadingNativeFixture.RunAsync(parent);
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "detail-studio-audio-season")
+            {
+                await DetailStudioAudioSeasonNativeFixture.RunAsync(parent);
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "subtitle-upload-reject")
+            {
+                await SubtitleUploadRejectNativeFixture.RunAsync(parent);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "profile-transfer-final")
@@ -435,12 +451,22 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await PlaybackSeekPreviewNativeFixture.RunAsync();
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
-            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "hud-completion")
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") is "hud-completion" or "episode-air-date-next" or "live-playback-settings")
             {
                 await PlaybackHudCompletionNativeFixture.RunAsync();
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
-            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "playback-localization")
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "episode-air-date-party")
+            {
+                await PartyPickerNativeFixture.RunAsync(parent);
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "episode-air-date-ui")
+            {
+                await EpisodeAirDateNativeFixture.RunAsync();
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") is "playback-localization" or "episode-air-date-playback")
             {
                 await PlaybackLocalizationNativeFixture.RunAsync(_window);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
@@ -468,6 +494,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 if (string.IsNullOrEmpty(reviewCase))
                     await OscHudStatesNativeFixture.RunAsync(_window);
                 await OscHudStatesNativeFixture.RunAsync(_window, reviewCase ?? "all");
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "episode-air-date-start-party")
+            {
+                await MediaInteractionsNativeFixture.RunAsync(parent);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "watch-party-policy")
@@ -574,6 +605,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await PasswordSessionsNativeFixture.RunAsync(parent);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "history-import-emby-url")
+            {
+                await HistoryImportEmbyUrlNativeFixture.RunAsync(parent);
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "history-import-auth")
             {
                 await HistoryImportAuthNativeFixture.RunAsync();
@@ -659,6 +695,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "playback-startup-failure")
             {
                 await PlaybackStartupFailureNativeFixture.RunAsync();
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "paused-playback-timeout")
+            {
+                await PausedPlaybackTimeoutNativeFixture.RunAsync();
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") is "sidebar-publication" or "sidebar-detached-publication" ||
@@ -1231,6 +1272,12 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
 
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") is "scroll-smoothness" or "scroll-smoothness-plain" or "scroll-smoothness-home" or "scroll-smoothness-dashboard")
+            {
+                var scrollSelector = Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY")!;
+                await ScrollSmoothnessNativeFixture.RunAsync(_window, scrollSelector == "scroll-smoothness" ? "all" : scrollSelector["scroll-smoothness-".Length..]);
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "admin-dashboard")
             {
                 await AdminDashboardNativeFixture.RunAsync(_window);
@@ -1291,6 +1338,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
             {
                 await LibraryCursorNativeFixture.RunAsync(parent, _window);
                 parent.Children.Clear(); await Task.Delay(100);
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "library-studio-link")
+            {
+                await LibraryFilterClearNativeFixture.RunAsync(parent, studioLinkOnly: true);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "library-reconnect")
@@ -1426,6 +1478,23 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await RequestsLifecycleNativeFixture.RunAsync(parent);
                 await RequestInteractionNativeFixture.RunAsync(parent);
                 await RequestRemovalNativeFixture.RunAsync(parent);
+                Program.Log("PASS: native regression run completed.");
+                return;
+            }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "ui-stall-log")
+            {
+                await UiStallNativeFixture.RunAsync(parent);
+                Program.Log("PASS: native regression run completed.");
+                return;
+            }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "ui-stall-pointer-physical")
+            {
+                await UiStallNativeFixture.VerifyPhysicalPointerBackAsync();
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "kept-detail-pages")
+            {
+                await KeptDetailPagesNativeFixture.RunAsync();
                 Program.Log("PASS: native regression run completed.");
                 return;
             }

@@ -92,7 +92,12 @@ internal abstract class AdminUsersCardEditor
         Raise();
     }
 
-    protected static TextBlock Problem() => AdminUsersFormKit.Problem();
+    protected static TextBlock Problem()
+    {
+        var block = AdminUsersFormKit.Problem();
+        block.HorizontalAlignment = HorizontalAlignment.Right; block.TextAlignment = TextAlignment.Right;
+        return block;
+    }
 
     protected static void Say(TextBlock block, string? message) => AdminUsersFormKit.Say(block, message);
 
@@ -144,7 +149,6 @@ internal sealed class SignInEditor : AdminUsersCardEditor
         AutomationProperties.SetAutomationId(_username, "AccessUsername"); AutomationProperties.SetName(_username, Labels["username"]);
         AutomationProperties.SetAutomationId(_email, "AccessEmail"); AutomationProperties.SetName(_email, Labels["email"]);
         _usernameProblem = Problem(); _emailProblem = Problem();
-        _usernameProblem.HorizontalAlignment = _emailProblem.HorizontalAlignment = HorizontalAlignment.Right; _usernameProblem.TextAlignment = _emailProblem.TextAlignment = TextAlignment.Right;
         _username.TextChanged += (_, _) => { Say(_usernameProblem, null); Raise(); };
         _email.TextChanged += (_, _) => { Say(_emailProblem, null); Raise(); };
         _role = new() { Width = 160 };
@@ -231,7 +235,8 @@ internal sealed class SignInEditor : AdminUsersCardEditor
         if (_profiles == null) return new JsonObject();
         var values = _profiles.Valid ? _profiles.Values()[0] : null;
         var limit = values is JsonValue value && UserJson.TryInteger(value, out var number) ? number : (long?)null;
-        var body = AdminUserAccountEdit.SignInBody(Saved, _username.Text, _email.Text.Trim(), _role.SelectedItem is ComboBoxItem { Tag: string role } && role != "owner" ? role : Saved.Text("role"),
+        var email = _email.Text == Saved.Text("email") ? _email.Text : _email.Text.Trim();
+        var body = AdminUserAccountEdit.SignInBody(Saved, _username.Text, email, _role.SelectedItem is ComboBoxItem { Tag: string role } && role != "owner" ? role : Saved.Text("role"),
             _enabled.IsOn, _profiles.Valid, limit);
         // An empty username is not a change a save can send; it is reported at the field.
         if (body.ContainsKey("username") && body.Text("username").Trim().Length == 0) body.Remove("username");
@@ -244,7 +249,7 @@ internal sealed class SignInEditor : AdminUsersCardEditor
     {
         Say(_usernameProblem, null); Say(_emailProblem, null);
         if (_username.Text.Trim().Length == 0) { Say(_usernameProblem, T("web.admin.users.detail.access.signIn.enterUsername")); _username.Focus(FocusState.Programmatic); return false; }
-        if (!AdminUserCreatePolicy.IsValidEmail(_email.Text)) { Say(_emailProblem, AppStrings.Get("web.auth.invalidEmail", fallback: "Enter a valid email address.")); _email.Focus(FocusState.Programmatic); return false; }
+        if (Collect().ContainsKey("email") && !AdminUserCreatePolicy.IsValidEmail(_email.Text)) { Say(_emailProblem, AppStrings.Get("web.auth.invalidEmail", fallback: "Enter a valid email address.")); _email.Focus(FocusState.Programmatic); return false; }
         return true;
     }
 }

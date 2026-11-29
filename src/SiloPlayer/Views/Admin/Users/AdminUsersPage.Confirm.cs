@@ -25,12 +25,18 @@ public sealed partial class AdminUsersPage
     /// The one confirmation dialog of Admin › Users. The write is sent under the fresh account and the reads it names (an invitation or code row that changed since it was drawn is never
     /// acted on), and an outcome nobody can confirm blocks a second send from the same window. The ViewAs caller adopts its own result; a deleted account returns to the list.
     /// </summary>
-    private async Task<AdminUsersDocument?> ConfirmAsync(ConfirmText text, AdminUsersWrite write, bool sensitiveResult = false, long? expectedGeneration = null)
+    private Task<AdminUsersDocument?> ConfirmAsync(ConfirmText text, AdminUsersWrite write, bool sensitiveResult = false, long? expectedGeneration = null) =>
+        ConfirmFreshAsync(_ => text, write, sensitiveResult, expectedGeneration);
+
+    /// <summary>The same dialog, worded from the account as it is read when the window opens: a name to type is the name the account has now.</summary>
+    private async Task<AdminUsersDocument?> ConfirmFreshAsync(Func<JsonObject, ConfirmText> describe, AdminUsersWrite write, bool sensitiveResult = false, long? expectedGeneration = null)
     {
         var generation = expectedGeneration ?? _generation;
         RequireGeneration(generation);
-        if (FormBlocked) { await ReloadForReviewAsync(); return null; }
+        if (FormBlocked(write.Operation)) return null;
         var review = await FreshReviewAsync(generation);
+        var text = describe(review.User);
+        await CheckListCapabilityAsync(write.Operation, generation);
         write = await GuardedAsync(write, generation);
         if (text.SecondaryWrite != null) text = text with { SecondaryWrite = await GuardedAsync(text.SecondaryWrite, generation) };
         RequireGeneration(generation);
@@ -64,16 +70,18 @@ public sealed partial class AdminUsersPage
         };
         var result = await FormDialogAsync(spec, generation);
         if (result == null) return null;
+        // "Disable instead" is a second write in the same window: what follows depends on the one that was sent.
+        var completed = spec.Completed ?? write.Operation;
         // The ViewAs caller owns adoption or revocation, including stale receipts.
-        if (result.Operation == AdminUsersOperation.ViewAs) return result.Document;
+        if (completed == AdminUsersOperation.ViewAs) return result;
         RequireGeneration(generation);
-        if (result.Operation == AdminUsersOperation.DeleteAccount)
+        if (completed == AdminUsersOperation.DeleteAccount)
         {
-            _listData.Rows.Remove("users");
+            EvictRead(_listData, "users");
             Navigate(null, "users", force: true);
         }
         else await LoadAsync(_location);
-        return result.Document;
+        return result;
     }
 
     /// <summary>Reads what the write must find unchanged: an invitation or code row as it was drawn.</summary>
@@ -99,10 +107,13 @@ public sealed partial class AdminUsersPage
     {
         var generation = expectedGeneration ?? _generation;
         RequireGeneration(generation);
-        if (FormBlocked) { await ReloadForReviewAsync(); return; }
+        if (FormBlocked(write.Operation)) return;
         var review = await FreshReviewAsync(generation);
+        await CheckListCapabilityAsync(write.Operation, generation);
         write = await GuardedAsync(write, generation);
         RequireGeneration(generation);
+        var account = review.User.Text("id");
+        bool Unconfirmed() => _workspace.OutcomeUnknownFor(account, write.Operation) || _workspace.NeedsReviewFor(account, write.Operation);
         string? notice = null;
         try
         {
@@ -111,36 +122,50 @@ public sealed partial class AdminUsersPage
         }
         catch (OperationCanceledException) when (_workspace.IsCurrent(generation))
         {
-            notice = _workspace.OutcomeUnknown || _workspace.NeedsReview ? ReviewNotice() : T("admin.native.users.requestUnfinished");
+            notice = Unconfirmed() ? UnconfirmedPageText : T("admin.native.users.requestUnfinished");
         }
         catch (Exception exception) when (_workspace.IsCurrent(generation))
         {
-            notice = _workspace.OutcomeUnknown || _workspace.NeedsReview ? ReviewNotice() : RefusalText(exception, failure);
+            if (HandlePreflightRefusal(generation, exception)) return;
+            notice = Unconfirmed() ? UnconfirmedPageText : RefusalText(exception, failure);
         }
         RequireGeneration(generation);
-        await LoadAsync(_location, notice);
+        // The reload clears the page notice, so what went wrong is said again once the page has been read.
+        var reload = _loadRevision + 1;
+        await LoadAsync(_location);
+        if (notice == null || !_activePage || _loadRevision != reload) return;
+        _notice.Text = _notice.Text.Length == 0 ? notice : notice + "\n" + _notice.Text;
+        if (!_body.Children.Contains(_notice)) _body.Children.Insert(0, _notice);
     }
+
+    /// <summary>A change sent with no window open cannot say "close this window".</summary>
+    private const string UnconfirmedPageText = "We couldn't confirm that this change was saved. Check the page before trying again.";
 
     private string AccountName => _review!.User.Text("username");
 
     /// <summary>The official confirmation for each action on this page, by name.</summary>
-    private Task<AdminUsersDocument?> ConfirmDisableAsync() => ConfirmAsync(new(T("web.admin.users.page.disableTitle", ("username", AccountName)), T("web.admin.users.page.disableDescription"),
+    private Task<AdminUsersDocument?> ConfirmDisableAsync() => ConfirmFreshAsync(user => new(T("web.admin.users.page.disableTitle", ("username", user.Text("username"))), T("web.admin.users.page.disableDescription"),
         T("web.admin.users.page.disableConfirm"), Destructive: true), new(AdminUsersOperation.UpdateAccount, new JsonObject { ["enabled"] = false }));
 
     private Task EnableAccountAsync() => QuickWriteAsync(new(AdminUsersOperation.UpdateAccount, new JsonObject { ["enabled"] = true }), T("admin.native.users.enableFailed"));
 
-    private Task<AdminUsersDocument?> ConfirmTransferAsync() => ConfirmAsync(new(T("web.admin.users.page.transferTitle", ("username", AccountName)),
-        T("web.admin.users.page.transferDescription", ("username", AccountName)), T("web.admin.users.page.transferConfirm")), new(AdminUsersOperation.Transfer));
+    private Task<AdminUsersDocument?> ConfirmTransferAsync() => ConfirmFreshAsync(user => new(T("web.admin.users.page.transferTitle", ("username", user.Text("username"))),
+        T("web.admin.users.page.transferDescription", ("username", user.Text("username"))), T("web.admin.users.page.transferConfirm")), new(AdminUsersOperation.Transfer));
 
     private Task<AdminUsersDocument?> ConfirmDeleteAccountAsync()
     {
         var profiles = _rows.ContainsKey("profiles") ? Rows("profiles").Count : (int?)null;
-        var enabled = _review!.User.Flag("enabled");
-        return ConfirmAsync(new(T("web.admin.users.deleteDialog.title", ("username", AccountName)),
-            profiles == null ? T("web.admin.users.deleteDialog.description") : T("web.admin.users.deleteDialog.descriptionCounted", ("count", profiles.Value), ("count_text", profiles.Value)),
-            T("web.admin.users.deleteDialog.confirm"), Destructive: true, TypeToConfirm: AccountName, TypeLabel: T("web.admin.users.deleteDialog.confirmLabel", ("username", AccountName)),
-            Hint: enabled ? T("web.admin.users.deleteDialog.disableHint") : null,
-            SecondaryText: enabled ? T("web.admin.users.deleteDialog.disableInstead") : null,
-            SecondaryWrite: enabled ? new(AdminUsersOperation.UpdateAccount, new JsonObject { ["enabled"] = false }) : null), new(AdminUsersOperation.DeleteAccount));
+        // The name to type and the "Disable instead" offer follow the account as it is now, not as the page last drew it.
+        return ConfirmFreshAsync(user =>
+        {
+            var name = user.Text("username");
+            var enabled = user.Flag("enabled");
+            return new(T("web.admin.users.deleteDialog.title", ("username", name)),
+                profiles == null ? T("web.admin.users.deleteDialog.description") : T("web.admin.users.deleteDialog.descriptionCounted", ("count", profiles.Value), ("count_text", profiles.Value)),
+                T("web.admin.users.deleteDialog.confirm"), Destructive: true, TypeToConfirm: name, TypeLabel: T("web.admin.users.deleteDialog.confirmLabel", ("username", name)),
+                Hint: enabled ? T("web.admin.users.deleteDialog.disableHint") : null,
+                SecondaryText: enabled ? T("web.admin.users.deleteDialog.disableInstead") : null,
+                SecondaryWrite: enabled ? new(AdminUsersOperation.UpdateAccount, new JsonObject { ["enabled"] = false }) : null);
+        }, new(AdminUsersOperation.DeleteAccount));
     }
 }

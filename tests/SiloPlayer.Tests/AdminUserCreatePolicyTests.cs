@@ -148,6 +148,7 @@ public sealed class AdminUserCreatePolicyTests
     [InlineData("0.25", 250)]
     [InlineData("12,5", 12500)]
     [InlineData(".5", 500)]
+    [InlineData("8.", 8000)]
     [InlineData(" 20 ", 20000)]
     [InlineData("0", null)]
     [InlineData("0.", null)]
@@ -155,8 +156,22 @@ public sealed class AdminUserCreatePolicyTests
     [InlineData("1.2345", null)]
     [InlineData("abc", null)]
     [InlineData("-3", null)]
+    [InlineData("\u0663", null)]
+    [InlineData("١.٥", null)]
+    [InlineData("１２.５", null)]
+    [InlineData("1000000000000000000000000", null)]
+    [InlineData("9999999999999999999999999999999999", null)]
     public void ACustomBitrateIsAPositiveNumberOfMbpsWithThreeDecimalsAtMost(string text, int? expected) =>
         Assert.Equal((long?)expected, AdminUserCreatePolicy.ParseStreamBitrateMbps(text));
+
+    [Fact]
+    public void CustomBitrateDoesNotOverflowKbps()
+    {
+        const string maxMbps = "9223372036854775.807";
+        Assert.Equal((long?)long.MaxValue, AdminUserCreatePolicy.ParseStreamBitrateMbps(maxMbps));
+        Assert.Equal(maxMbps, AdminUserCreatePolicy.StreamBitrateMbpsText(long.MaxValue));
+        Assert.Null(AdminUserCreatePolicy.ParseStreamBitrateMbps("9223372036854775.808"));
+    }
 
     [Fact]
     public void BitrateCapsRoundTripAndLowOnesAreFlagged()

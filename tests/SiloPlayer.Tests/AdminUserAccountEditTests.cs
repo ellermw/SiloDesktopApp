@@ -69,6 +69,30 @@ public sealed class AdminUserAccountEditTests
         Assert.Equal(new AdminUserVideoTranscoding(AdminUserVideoTranscoding.Off), AdminUserVideoTranscoding.FromEffective(false, 4));
     }
 
+    [Theory]
+    [InlineData("""{"transcode_allowed":true}""", true, 2, AdminUserVideoTranscoding.Limit)]
+    [InlineData("""{"transcode_allowed":true}""", true, 0, AdminUserVideoTranscoding.Unlimited)]
+    [InlineData("""{"max_transcodes":3}""", true, 3, AdminUserVideoTranscoding.Limit)]
+    [InlineData("""{"max_transcodes":3}""", false, 3, AdminUserVideoTranscoding.Off)]
+    public void UnchangedVideoModePreservesPartialOverrides(string overrides, bool effectiveAllowed, int effectiveMax, string expectedMode)
+    {
+        var user = Json(overrides);
+        user["effective_policy"] = new JsonObject { ["transcode_allowed"] = effectiveAllowed, ["max_transcodes"] = (long)effectiveMax };
+        var initial = AdminUserVideoTranscoding.FromOverrides(user);
+        Assert.Equal(expectedMode, initial?.Mode);
+        var (allowed, max) = AdminUserVideoTranscoding.DraftFields(user, initial);
+        var body = AdminUserAccountEdit.Diff(user, new JsonObject
+        {
+            ["transcode_allowed"] = allowed?.DeepClone(), ["max_transcodes"] = max?.DeepClone(), ["max_streams"] = 5,
+        });
+        Assert.Equal(["max_streams"], body.Select(pair => pair.Key));
+
+        (allowed, max) = AdminUserVideoTranscoding.DraftFields(user, new(AdminUserVideoTranscoding.Limit, 4));
+        Assert.True(allowed!.GetValue<bool>());
+        Assert.Equal(4L, max!.GetValue<long>());
+        Assert.Equal(((JsonNode?)null, (JsonNode?)null), AdminUserVideoTranscoding.DraftFields(user, null));
+    }
+
     [Fact]
     public void QualityIsOneOfThreePresetsAndAnyIsTheEmptyString()
     {
@@ -78,6 +102,33 @@ public sealed class AdminUserAccountEditTests
         Assert.Equal("standard", AdminUserAccountEdit.QualityPreset("720p"));
         Assert.Equal("4k", AdminUserAccountEdit.QualityPreset("2160p"));
         Assert.Equal("any", AdminUserAccountEdit.QualityPreset(null));
+        Assert.Equal("any", AdminUserAccountEdit.QualityOverrideTag(""));
+        Assert.Equal("standard", AdminUserAccountEdit.QualityOverrideTag("1080p"));
+        Assert.Equal("4k", AdminUserAccountEdit.QualityOverrideTag("2160p"));
+    }
+
+    [Theory]
+    [InlineData("480p")]
+    [InlineData("720p")]
+    [InlineData("1440p")]
+    [InlineData("4320p")]
+    [InlineData("4K")]
+    [InlineData("any")]
+    [InlineData("auto")]
+    [InlineData("original")]
+    public void StoredQualityChoiceKeepsTheExactCeilingButPresetsReplaceIt(string ceiling)
+    {
+        var user = new JsonObject { ["max_playback_quality"] = ceiling };
+        var preset = AdminUserAccountEdit.QualityPreset(ceiling);
+        var storedTag = AdminUserAccountEdit.QualityOverrideTag(ceiling);
+        Assert.Equal(AdminUserAccountEdit.StoredQualityTag, storedTag);
+        var draft = AdminUserAccountEdit.QualityOverride(user["max_playback_quality"], storedTag);
+        var body = AdminUserAccountEdit.Diff(user, new JsonObject { ["max_playback_quality"] = draft?.DeepClone(), ["max_streams"] = 5 });
+        Assert.Equal(["max_streams"], body.Select(pair => pair.Key));
+        var otherPreset = preset == "4k" ? "standard" : "4k";
+        Assert.Equal(AdminUserAccountEdit.QualityValue(otherPreset), AdminUserAccountEdit.QualityOverride(user["max_playback_quality"], otherPreset)?.GetValue<string>());
+        var presetBody = AdminUserAccountEdit.Diff(user, new JsonObject { ["max_playback_quality"] = AdminUserAccountEdit.QualityOverride(user["max_playback_quality"], preset) });
+        Assert.Equal(AdminUserAccountEdit.QualityValue(preset), presetBody["max_playback_quality"]?.GetValue<string>());
     }
 
     [Fact]
@@ -171,7 +222,7 @@ public sealed class AdminUserAccountEditTests
         var grouped = AdminRequestTermsResolver.Inherited(User(), Json("""{"limit_mode":"custom","max_requests":3,"window_days":2,"approval_mode":"auto"}"""), settings)!;
         Assert.True(grouped.QuotaFromGroup && grouped.ApprovalFromGroup && grouped.AutoApprove);
         Assert.Equal((3L, 2L), (grouped.Max, grouped.Days));
-        var passes = AdminRequestTermsResolver.Inherited(User(), Json("""{"limit_mode":"inherit","approval_mode":"inherit","max_requests":null,"window_days":null}"""), settings)!;
+        var passes = AdminRequestTermsResolver.Inherited(User(), Json("""{"limit_mode":"inherit","max_requests":null,"window_days":null,"approval_mode":"inherit"}"""), settings)!;
         Assert.False(passes.QuotaFromGroup || passes.ApprovalFromGroup || passes.AutoApprove);
         Assert.Equal((10L, 7L), (passes.Max, passes.Days));
         Assert.Null(AdminRequestTermsResolver.Inherited(User(), null, settings));

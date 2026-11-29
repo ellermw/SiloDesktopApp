@@ -15,12 +15,9 @@ namespace SiloPlayer.Views.Admin;
 public sealed partial class AdminUsersPage
 {
     /// <summary>The words an admin sees when a write may or may not have happened and must not be sent again.</summary>
-    private static string UnconfirmedWriteText(bool created, bool inDialog = true)
-    {
-        var message = created ? "We couldn't confirm that the account was created." : "We couldn't confirm that this change was saved.";
-        if (!inDialog) return message + (created ? " Check the Users list before trying again." : " Check the page before trying again.");
-        return message + (created ? " Close this window and check the Users list before trying again." : " Close this window and check the account before trying again.");
-    }
+    private static string UnconfirmedWriteText(bool created) => created
+        ? "We couldn't confirm that the account was created. Close this window and check the Users list before trying again."
+        : "We couldn't confirm that this change was saved. Close this window and check the account before trying again.";
 
     private static TextBlock AlertText()
     {
@@ -57,9 +54,12 @@ public sealed partial class AdminUsersPage
     /// </summary>
     private async Task CreateUserAsync()
     {
+        const AdminUsersOperation operation = AdminUsersOperation.CreateUser;
+        const string reloadBeforeRetry = "Close this window and reload Users before trying again.";
         var generation = _generation;
         RequireGeneration(generation);
-        if (FormBlocked) { await ReloadForReviewAsync(); return; }
+        if (_dialog != null) { _notice.Text = "Close the active editor before creating a user."; return; }
+        if (_workspace.NeedsReloadReview) { _notice.Text = "Review the pending change before creating a user."; return; }
         var review = await FreshReviewAsync(generation);
         var groupsSupported = Feature("access_groups");
         if (groupsSupported)
@@ -73,9 +73,9 @@ public sealed partial class AdminUsersPage
         if (!_rows.ContainsKey("library-choices")) throw new InvalidOperationException("Library choices failed to load. Reload before creating a user.");
         var policy = await ReadPasswordPolicyAsync(generation);
         RequireGeneration(generation);
-        if (!_workspace.IsCurrent(generation) || XamlRoot == null) return;
+        if (_dialog != null || !_workspace.IsCurrent(generation) || XamlRoot == null) return;
 
-        var form = new AdminUsersCreateForm(new(_review!.Viewer.Flag("is_owner"), Feature("default_profile"), groupsSupported, Feature("profile_limits"),
+        var form = new AdminUsersCreateForm(new(review.Viewer.Flag("is_owner"), Feature("default_profile"), groupsSupported, Feature("profile_limits"),
             groupsSupported ? Rows("groups") : [], Rows("library-choices"), policy));
         var error = AlertText();
         // Wide enough to use the room a window has (the dialog is as wide as its content), at most the official sm:max-w-2xl.
@@ -94,15 +94,17 @@ public sealed partial class AdminUsersPage
         var busy = false;
         var dialogCompleted = false;
         var blocked = false;
-        void SyncSave() => dialog.IsPrimaryButtonEnabled = !busy && !blocked && !form.SaveBlocked;
+        bool NeedsReview() => _workspace.NeedsReviewFor(null, operation);
+        string ReviewMessage() => _workspace.OutcomeUnknownFor(null, operation) ? UnconfirmedWriteText(true) : reloadBeforeRetry;
+        void SyncSave() => dialog.IsPrimaryButtonEnabled = ReferenceEquals(_dialog, dialog) && !busy && !blocked && !form.SaveBlocked;
         form.Changed += SyncSave;
         SyncSave();
-        dialog.Closing += (_, args) => { if (busy) args.Cancel = true; };
+        dialog.Closing += (_, args) => { if (busy && ReferenceEquals(_dialog, dialog)) args.Cancel = true; };
         AdminUsersDocument? result = null;
         dialog.PrimaryButtonClick += async (_, args) =>
         {
             args.Cancel = true;
-            if (busy || blocked) return;
+            if (busy || blocked || !ReferenceEquals(_dialog, dialog)) return;
             Show(error, null); form.ShowPasswordError(null);
             if (!form.HasUsername) { Show(error, AppStrings.Get("error.required", fallback: "Fill in the username.")); form.FocusUsername(); return; }
             if (!form.EmailIsValid) { Show(error, AppStrings.Get("web.auth.invalidEmail", fallback: "Enter a valid email address.")); form.FocusEmail(); return; }
@@ -124,21 +126,21 @@ public sealed partial class AdminUsersPage
             try
             {
                 if (!_workspace.IsCurrent(generation)) return;
-                result = await _workspace.WriteAsync(generation, _api, review, new(AdminUsersOperation.CreateUser, body));
-                if (dialogCompleted || !_workspace.IsCurrent(generation)) { await result.DiscardViewAsAsync(); result = null; return; }
+                result = await _workspace.WriteAsync(generation, _api, review, new(operation, body));
+                if (dialogCompleted || !ReferenceEquals(_dialog, dialog) || !_workspace.IsCurrent(generation)) { await result.DiscardViewAsAsync(); result = null; return; }
                 busy = false;
                 dialog.Hide();
             }
             catch (OperationCanceledException)
             {
                 if (!_workspace.IsCurrent(generation)) { busy = false; dialog.Hide(); }
-                else { blocked = _workspace.NeedsReview; Show(error, blocked ? UnconfirmedWriteText(true) : "The request didn't finish. Check your connection and try again."); }
+                else { blocked = NeedsReview(); Show(error, blocked ? ReviewMessage() : "The request didn't finish. Check your connection and try again."); }
             }
-            catch (AdminUsersReviewRequiredException) { blocked = true; Show(error, UnconfirmedWriteText(true)); }
-            catch (ApiException exception) when (NewPassword.FieldProblem(exception, "body.password") is { } fieldProblem)
+            catch (AdminUsersReviewRequiredException) { blocked = true; Show(error, ReviewMessage()); }
+            catch (ApiException exception) when (AdminUsersApi.RefusedReadPath(exception) == null && NewPassword.FieldProblem(exception, "body.password") is { } fieldProblem)
             {
                 // A policy that changed since the form opened: the server's rule goes at the field, unless the admin has already changed the password it refused.
-                blocked = _workspace.NeedsReview;
+                blocked = NeedsReview();
                 if (!dialogCompleted && _workspace.IsCurrent(generation))
                 {
                     if (submittedPassword == form.PasswordValue) form.ShowPasswordError(fieldProblem);
@@ -150,15 +152,18 @@ public sealed partial class AdminUsersPage
             {
                 if (_workspace.IsCurrent(generation))
                 {
-                    blocked = _workspace.NeedsReview || _workspace.OutcomeUnknown;
-                    Show(error, blocked ? UnconfirmedWriteText(true) : RefusalText(exception, T("web.admin.users.list.create.saveFailed")));
+                    // The refusal handler hides the editor while evicting the review; let that close proceed.
+                    busy = false;
+                    if (HandlePreflightRefusal(generation, exception)) { blocked = true; return; }
+                    blocked = NeedsReview();
+                    Show(error, blocked ? ReviewMessage() : RefusalText(exception, T("web.admin.users.list.create.saveFailed")));
                 }
             }
             finally
             {
                 content.IsHitTestVisible = true;
                 busy = false;
-                if (!dialogCompleted) { dialog.PrimaryButtonText = AppStrings.Get("common.save", fallback: "Save"); SyncSave(); }
+                if (!dialogCompleted && ReferenceEquals(_dialog, dialog)) { dialog.PrimaryButtonText = AppStrings.Get("common.save", fallback: "Save"); SyncSave(); }
                 deferral.Complete();
             }
         };
@@ -166,16 +171,19 @@ public sealed partial class AdminUsersPage
         try
         {
             await dialog.ShowAsync();
-            if (!_workspace.IsCurrent(generation)) return;
+            if (!ReferenceEquals(_dialog, dialog) || !_workspace.IsCurrent(generation)) return;
             handedOff = true;
             if (result != null) { RequireGeneration(generation); await LoadAsync(_location); }
-            else if (blocked || _workspace.NeedsReview) { RequireGeneration(generation); await ReloadForReviewAsync(created: true); }
         }
         finally
         {
             dialogCompleted = true;
             if (root != null) root.Changed -= Resized;
-            if (ReferenceEquals(_dialog, dialog)) { _dialog = null; _dialogDirty = false; }
+            if (ReferenceEquals(_dialog, dialog))
+            {
+                _dialog = null; _dialogDirty = false;
+                if (CanPublish(generation) && NeedsReview()) RenderAt();
+            }
             if (!handedOff && result != null) await result.DiscardViewAsAsync();
         }
     }
