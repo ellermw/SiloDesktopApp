@@ -397,8 +397,8 @@ public sealed partial class AdminNotificationSettingsTests
     [Fact]
     public void OfficialNestedStatusMessagesAndPluralDestinationsRenderWithoutUnexpandedArguments()
     {
-        Assert.Equal("1 destination", AdminNotificationText.T("web.admin.settings.notifications.serverChannelsCard.destinations", ("count", 1), ("count_text", 1)));
-        Assert.Equal("2 destinations", AdminNotificationText.T("web.admin.settings.notifications.serverChannelsCard.destinations", ("count", 2), ("count_text", 2)));
+        Assert.Equal("1 channel", AdminNotificationText.T("web.admin.settings.notifications.serverChannelsCard.destinations", ("count", 1), ("count_text", 1)));
+        Assert.Equal("2 channels", AdminNotificationText.T("web.admin.settings.notifications.serverChannelsCard.destinations", ("count", 2), ("count_text", 2)));
         Assert.Equal("Test failed (HTTP 503, 9ms)", AdminNotificationText.T("web.admin.settings.notifications.serverChannels.testResult", ("outcome", "failed"), ("status", "503"), ("duration_ms", 9)));
         Assert.Equal("Test succeeded (HTTP 200, 123ms) — Delivered", AdminNotificationText.T("web.admin.settings.notifications.serverChannels.testResultWithMessage", ("outcome", "ok"), ("status", "200"), ("duration_ms", 123), ("message", "Delivered")));
         Assert.Equal("Test failed (9ms)", AdminNotificationText.T("web.admin.settings.notifications.serverChannels.testResult", ("outcome", "failed"), ("status", "none"), ("duration_ms", 9)));

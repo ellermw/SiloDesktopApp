@@ -264,7 +264,7 @@ public static class AdminPluginsText
         ["web.admin.plugins.upload.progress"] = "Plugin upload progress",
         ["web.admin.plugins.upload.submit"] = "Upload",
         ["web.admin.plugins.upload.uploading"] = "Uploading...",
-        ["web.admin.common.connectionCheck.check"] = "Check Connection",
+        ["web.admin.common.connectionCheck.check"] = "Check connection",
         ["web.admin.common.connectionCheck.checking"] = "Checking...",
         ["web.admin.errors.catalogRevisionMissing"] = "Catalog revision unavailable. Reload before editing.",
         ["web.admin.tasks.triggerText.daily"] = "Daily at {time}",

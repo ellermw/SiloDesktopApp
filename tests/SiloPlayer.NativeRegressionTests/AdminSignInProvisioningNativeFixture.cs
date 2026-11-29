@@ -209,8 +209,8 @@ internal static class AdminSignInProvisioningNativeFixture
             server.Gates.Remove("GET /api/v2/admin/plugins/installations"); gate.SetResult();
             await Until(() => Descendants(page).OfType<RadioButtons>().Any() && Descendants(page).OfType<ToggleSwitch>().Any(t => Id(t) == "SignIn_auth.local_password_login" && t.IsEnabled));
             var breakGlass = Descendants(page).OfType<TextBlock>().Single(t => Id(t) == "SignInBreakGlass");
-            Check(breakGlass.Text == "No break-glass admin yet. Turn on Break-glass account on an admin's user page.", "the no-break-glass warning is one sentence in one text element");
-            Check(Descendants(page).OfType<TextBlock>().Count(t => t.Text.Contains("No break-glass admin yet")) == 1 && !Descendants(page).OfType<TextBlock>().Any(t => t.Text == "user page" || t.Text == "."), "the warning's link and full stop are not separate pieces of the layout");
+            Check(breakGlass.Text == "No break-glass admins yet. Turn on Break-glass account for an admin on the Users page.", "the no-break-glass warning is one sentence in one text element");
+            Check(Descendants(page).OfType<TextBlock>().Count(t => t.Text.Contains("No break-glass admins yet")) == 1 && !Descendants(page).OfType<TextBlock>().Any(t => t.Text == "Users page" || t.Text == "."), "the warning's link and full stop are not separate pieces of the layout");
             await Until(() => Descendants(page).OfType<RadioButton>().Count() == 5); // four providers and None; the cards enter the tree one layout pass after their list
             var cards = string.Join(" | ", Descendants(page).OfType<RadioButton>().Select(r => AutomationProperties.GetName(r)));
             Check(cards.Contains("Provisioned OIDC, Off") && cards.Contains("Needs LDAP, Needs setup") && cards.Contains("Pending OIDC, Pending") && cards.Contains("Off Plugin, Plugin turned off") && cards.EndsWith("None"), "each provider state is named on its card: " + cards);
@@ -265,7 +265,7 @@ internal static class AdminSignInProvisioningNativeFixture
             Check(!Buttons(page).Single(b => Id(b) == "SignInBinding_4").IsEnabled, "Turn on waits for the setup");
             await Pick(page, 2);
             Check(Descendants(page).OfType<TextBlock>().Any(t => Id(t) == "SignInState_5" && t.Text == "Pending"), "an enabled binding waiting for the public URL is pending");
-            Check(Descendants(page).OfType<TextBlock>().Any(t => t.Text.Contains("The redirect URI needs the server's public URL")), "a pending provider explains the missing public URL");
+            Check(Descendants(page).OfType<TextBlock>().Any(t => t.Text.Contains("Set your server’s public URL in General settings to generate the redirect URI.")), "a pending provider explains the missing public URL");
             await Pick(page, 3);
             Check(Descendants(page).OfType<TextBlock>().Any(t => t.Text.Contains("The plugin is turned off. Turn it on from its plugin page first.")) && !Buttons(page).Single(b => Id(b) == "SignInBinding_6").IsEnabled, "a provider whose plugin is off says so and cannot be turned on");
             await Pick(page, 4);
@@ -293,7 +293,7 @@ internal static class AdminSignInProvisioningNativeFixture
             using (var body = JsonDocument.Parse(server.Bodies["PUT /api/v2/admin/plugins/installations/5/auth-binding"]))
                 Check(!body.RootElement.GetProperty("enabled").GetBoolean() && body.RootElement.GetProperty("capability_id").GetString() == "cap5" && !body.RootElement.TryGetProperty("callback_mode", out _), "the binding write is the saved row with only the change, and no callback mode");
             await Until(() => !Controller(page).Busy && Controller(page).LastChange != null);
-            Check(Descendants(page).OfType<TextBlock>().Any(t => Id(t) == "SignInDone_5" && t.Text.Contains("is off. Only Silo passwords sign in now.")), "the provider says in its own words that it is off");
+            Check(Descendants(page).OfType<TextBlock>().Any(t => Id(t) == "SignInDone_5" && t.Text.Contains("is off. People can sign in with Silo passwords only.")), "the provider says in its own words that it is off");
 
             // ── The network sign-in: an owned switch is read-only; the other switch asks first and is sent once ──
             var autoNetwork = Descendants(page).OfType<ToggleSwitch>().Single(t => Id(t) == "SignInNetworkAuto_7");

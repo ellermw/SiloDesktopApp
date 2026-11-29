@@ -972,7 +972,7 @@ public sealed class AdminAccessSecurityTests
         Assert.True(Flag(h.Controller, "AccountsKnown"));
         h.SetLocal(false);
         Assert.Equal("true", h.Controller.GetType().GetMethod("Value")!.Invoke(h.Controller, [SignInHarness.Local]));
-        Assert.Contains("break-glass", MessageOf(h.Controller));
+        Assert.Contains("Break-glass account", MessageOf(h.Controller));
         Assert.Empty(h.Writes);
     }
 

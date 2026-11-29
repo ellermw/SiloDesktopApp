@@ -245,13 +245,13 @@ internal static class AdminSecuritySettingsNativeFixture
             Check(names.Distinct(StringComparer.Ordinal).Count() == 32 && names.All(n => n.Length > 0), "every Security control has a distinct accessible name");
             foreach (var (path, name) in new[]
             {
-                (F.Global, "Whole-server limit"), (F.IpPerSecond, "Per address and account Per second"), (F.QuotaBurst, "Quota size Burst"),
+                (F.Global, "Whole-server limit"), (F.IpPerSecond, "Per IP address and account Per second"), (F.QuotaBurst, "Quota size Burst"),
                 (F.Tier("standard", "requests_per_second"), "Standard API keys Per second"), (F.Tier("elevated", "burst"), "Elevated API keys Burst"),
                 (F.Endpoint("login", "requests_per_minute"), "Sign in Per minute"), (F.Endpoint("device_poll", "burst"), "TV sign-in: waiting for approval Burst"),
             })
                 Check(AutomationProperties.GetName(Number(page, path)) == name, $"{path} is named '{name}'");
-            Check(AutomationProperties.GetName(Toggle(page, F.Enabled)) == "Enable rate limiting" && AutomationProperties.GetName(Select(page, F.Backend)) == "Where counters are kept" &&
-                AutomationProperties.GetName(Toggle(page, Local)) == "Local servers for every account" && AutomationProperties.GetName(Select(page, F.QuotaMode)) == "Hourly request quota",
+            Check(AutomationProperties.GetName(Toggle(page, F.Enabled)) == "Enable rate limiting" && AutomationProperties.GetName(Select(page, F.Backend)) == "Counter storage" &&
+                AutomationProperties.GetName(Toggle(page, Local)) == "Allow local media servers for all accounts" && AutomationProperties.GetName(Select(page, F.QuotaMode)) == "Hourly request quota",
                 "toggles and selects carry their row labels");
             Check(!Descendants(page).OfType<Border>().Any(b => AutomationProperties.GetName(b) == "Restart" && b.Visibility == Visibility.Visible) &&
                 !Descendants(page).OfType<Border>().Any(b => b.Width == 6 && b.Height == 6 && b.Visibility == Visibility.Visible),
@@ -272,7 +272,7 @@ internal static class AdminSecuritySettingsNativeFixture
             await Until(() => controller.State.DirtyCount == 1, "local network staged");
             await Task.Delay(100);
             Check(warning.Visibility == Visibility.Visible && localRow.BorderThickness.Bottom == 1 && warning.BorderThickness.Bottom == 0 &&
-                Descendants(warning).OfType<TextBlock>().Any(t => t.Text.StartsWith("Anyone who can sign in", StringComparison.Ordinal) && t.FontSize == 12),
+                Descendants(warning).OfType<TextBlock>().Any(t => t.Text.StartsWith("Any signed-in account", StringComparison.Ordinal) && t.FontSize == 12),
                 "staging local servers shows the 12px warning below a toggle row that keeps its hairline");
             Check(SaveBarText(page) == "1 unsaved change", "the save bar counts the staged local switch");
             await CaptureAsync(outer, "security-local-warning.png");
@@ -391,7 +391,7 @@ internal static class AdminSecuritySettingsNativeFixture
             server.RedisAvailable = false; await controller.ReloadRateAsync(); await Task.Delay(150);
             var redisItem = (ComboBoxItem)backend.Items[1];
             Check(!redisItem.IsEnabled && (FrameworkElementAutomationPeer.CreatePeerForElement(redisItem)?.IsEnabled() == false) &&
-                Descendants(page).OfType<TextBlock>().Any(t => t.Text == "Redis shares counters across servers, after a restart. Set up Redis on the General page first."),
+                Descendants(page).OfType<TextBlock>().Any(t => t.Text == "Set up Redis in General settings to share rate-limit counters across multiple servers. Changes apply after a restart."),
                 "unconfigured Redis disables its option (automation IsEnabled false) and points at General");
             backend.IsDropDownOpen = true; await Task.Delay(300);
             var popup = VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot).FirstOrDefault();
@@ -404,7 +404,7 @@ internal static class AdminSecuritySettingsNativeFixture
             await controller.ReloadRateAsync(); await Task.Delay(150);
             var drift = (Grid)Field(page, "_drift")!;
             Check(drift.Visibility == Visibility.Visible && Descendants(drift).OfType<TextBlock>().Single().Text ==
-                "The running limiter is using in-memory counters, not the saved Redis backend. If a restart does not fix it, check that the saved backend is reachable.",
+                "Rate limiting is using in-memory counters instead of the saved Redis counter storage. If restarting doesn’t fix it, check that the saved counter storage is reachable.",
                 "drift states the running in-memory limiter against the saved Redis backend");
             await SelectItem(backend, 0); await Until(() => controller.State.RateDirty, "draft memory");
             await Task.Delay(100);
@@ -413,7 +413,7 @@ internal static class AdminSecuritySettingsNativeFixture
             server.Active = false; server.ActiveBackend = null; await controller.ReloadRateAsync(); await Task.Delay(150);
             var notRunning = (Grid)Field(page, "_notRunning")!;
             Check(notRunning.Visibility == Visibility.Visible && drift.Visibility == Visibility.Collapsed &&
-                Descendants(notRunning).OfType<TextBlock>().Single().Text.StartsWith("Enabled, but no limiter is running", StringComparison.Ordinal), "an enabled limiter that is not running is reported");
+                Descendants(notRunning).OfType<TextBlock>().Single().Text.StartsWith("Rate limiting is enabled, but isn’t running", StringComparison.Ordinal), "an enabled limiter that is not running is reported");
             await CaptureAsync(outer, "security-hints.png");
             server.Rate["backend"] = "memory"; server.Active = true; server.ActiveBackend = "memory"; server.RateVersion++;
             await controller.ReloadRateAsync(); await Task.Delay(150);

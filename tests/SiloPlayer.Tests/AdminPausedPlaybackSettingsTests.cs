@@ -24,8 +24,8 @@ public sealed class AdminPausedPlaybackSettingsTests
         Assert.Equal("Paused playback", AdminPlaybackAdministrationText.T("web.admin.settings.playback.pausedPlayback.group"));
         Assert.Equal("End paused playback after", AdminPlaybackAdministrationText.T("web.admin.settings.playback." + field.Label));
         Assert.Equal("minutes", AdminPlaybackAdministrationText.T("web.admin.settings.playback.unitMinutes"));
-        Assert.Equal("0 to 1440. Ends a video paused this long in a Silo app, freeing its stream and any transcode; playing it again continues from the same spot. " +
-            "Watch Together, casting and audiobooks are not affected. 0 turns this off.",
+        Assert.Equal("Ends paused video sessions in Silo apps to free streams and transcodes; playback resumes from the same spot. " +
+            "Doesn’t affect Watch Together, casting, or audiobooks. 0–1440 (0 turns this off).",
             AdminPlaybackAdministrationText.T("web.admin.settings.playback." + field.Description));
     }
 

@@ -186,7 +186,7 @@ internal static class AdminLibrarySettingsNativeFixture
             foreach (var heading in new[] { "General", "Scanning", "Maturity limits", "Ratings", "Subtitle sync" })
                 Check(Descendants(page).OfType<TextBlock>().Any(text => text.Text == heading), heading + " group is rendered");
             Check(Descendants(page).OfType<TextBlock>().Any(text => text.Text ==
-                "For profiles with a maximum content rating, which is set on each profile. Changes apply after a restart."),
+                "Applies to profiles with a maturity limit, set on each profile. Changes apply after a restart."),
                 "a restart-all group retains its official description");
             Check(!Descendants(outer).OfType<TextBlock>().Any(text => text.Text.StartsWith("web.", StringComparison.Ordinal) || text.Text.StartsWith("configure.", StringComparison.Ordinal)),
                 "every visible page and shell label resolves through the native catalog");
@@ -208,7 +208,7 @@ internal static class AdminLibrarySettingsNativeFixture
             Check(Descendants(page).OfType<TextBlock>().Any(text => text.Text == "From MDBList"), "rating sources are grouped by their declaring plugin");
             Check(ToggleById(page, "LibrarySettingsRating_rt_critic").IsOn, "a declared selected rating is on");
             Check(ToggleById(page, "LibrarySettingsRating_letterboxd").IsOn &&
-                  Descendants(page).OfType<TextBlock>().Any(text => text.Text == "Not added by an enabled plugin"),
+                  Descendants(page).OfType<TextBlock>().Any(text => text.Text == "No longer provided by an enabled plugin"),
                 "an undeclared saved rating remains visible and can be turned off");
             Check(!Descendants(page).OfType<ToggleSwitch>().Any(toggle => AutomationProperties.GetName(toggle) is "IMDb" or "TMDB"),
                 "always-shown IMDb and TMDB have no switches");
@@ -337,7 +337,7 @@ internal static class AdminLibrarySettingsNativeFixture
             server.RatingsUnsupported = false; server.OnlyAlwaysShownSources = true;
             server.Values[R.ExtraRatingSources] = ""; await controller.ReloadAsync(false);
             await Until(() => controller.State.RatingSourcesLoaded && !controller.State.Loading, "empty ratings");
-            await Until(() => Shown("No metadata plugin adds other ratings."), "empty ratings message");
+            await Until(() => Shown("No enabled metadata plugins provide extra ratings."), "empty ratings message");
             Check(Shown("Ratings"), "an empty rating list keeps the Ratings group with its official empty message");
             await CaptureAsync(outer, "library-settings-ratings-empty.png");
             server.OnlyAlwaysShownSources = false; server.NodeAvailable = true; server.Values[R.ExtraRatingSources] = "rt_critic";

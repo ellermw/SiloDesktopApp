@@ -319,8 +319,8 @@ public sealed class AdminSecuritySettingsTests
         Assert.True(h.Controller.SetRate(F.Backend, "memory"));
         Assert.False(h.Controller.SetRate(F.Backend, "redis"));
         Assert.Equal("memory", h.Controller.State.RateSnapshot!.RunningBackendDrift); // drift follows the saved backend, not the draft
-        Assert.Contains("using in-memory counters, not the saved Redis backend", AdminText.T("web.admin.settings.security.backend.drift", new { running = "memory", saved = "redis" }));
-        Assert.Contains("using Redis counters, not the saved in-memory backend", AdminText.T("web.admin.settings.security.backend.drift", new { running = "redis", saved = "memory" }));
+        Assert.Contains("using in-memory counters instead of the saved Redis counter storage", AdminText.T("web.admin.settings.security.backend.drift", new { running = "memory", saved = "redis" }));
+        Assert.Contains("using Redis counters instead of the saved in-memory counter storage", AdminText.T("web.admin.settings.security.backend.drift", new { running = "redis", saved = "memory" }));
         using var inactive = new Harness { RateStatus = """{"active":false,"redis_available":true}""" };
         await inactive.Controller.OpenAsync();
         Assert.True(inactive.Controller.State.RateSnapshot!.LimiterInactive);

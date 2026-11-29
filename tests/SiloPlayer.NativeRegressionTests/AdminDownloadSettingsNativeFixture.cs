@@ -111,7 +111,7 @@ internal static class AdminDownloadSettingsNativeFixture
     private static readonly string[] AdvancedLabels =
     [
         "Per-user bandwidth", "Downloads at once per user", "Downloads per period", "Period length",
-        "Prepare locally when workers are unavailable", "Keep cached files for",
+        "Prepare on this server when transcode nodes are unavailable", "Keep cached files for",
     ];
 
     internal static async Task RunAsync(Window window)
@@ -174,7 +174,7 @@ internal static class AdminDownloadSettingsNativeFixture
                 "page header carries the official Downloads description");
             Check(Descendants(page).OfType<TextBlock>().Count(t => t.Text == "Downloads") >= 2, "page title and one Downloads group heading are shown");
             var storage = Descendants(page).OfType<HyperlinkButton>().Single(b => AutomationProperties.GetAutomationId(b) == "DownloadsStorageLink");
-            Check(AutomationProperties.GetName(storage) == "See storage on the server and nodes" && !storage.IsEnabled &&
+            Check(AutomationProperties.GetName(storage) == "View download storage" && !storage.IsEnabled &&
                 !AdminShellPage.CreateRegistry().IsRegistered(AdminRoute.PreparedFiles),
                 "the storage link names the official text and is unavailable until its Prepared Files page is registered");
 
@@ -384,7 +384,7 @@ internal static class AdminDownloadSettingsNativeFixture
             await Click(page, "DownloadsDiscard"); await Until(() => controller.State.DirtyKeys.Count == 0, "discard bandwidth regression edits");
             await Task.Delay(120);
             var cacheBox = Box(page, R.CacheHours)!;
-            Check(Descendants(page).OfType<TextBlock>().Any(t => t.Text == "Rolling window each user's count is measured over, e.g. 24h or 168h."), "period length shows its official description");
+            Check(Descendants(page).OfType<TextBlock>().Any(t => t.Text == "Rolling window for the limit above, such as 24h or 168h."), "period length shows its official description");
             Invoke(disclosure); await Until(() => Rail(page).Visibility == Visibility.Collapsed, "manual collapse");
             Check(!preferences.Read("downloads"), "collapsing Advanced persists the choice");
             controller.Set(R.CacheHours, "100");
@@ -649,7 +649,7 @@ internal static class AdminDownloadSettingsNativeFixture
             inner.GoBack(); await Until(() => inner.Content is AdminDownloadSettingsPage { Controller.State.Error: not null }, "Back with a failed first read");
             page = (AdminDownloadSettingsPage)inner.Content; controller = page.Controller!;
             await Until(() => !controller.State.Loading, "failed read settled"); await Task.Delay(150);
-            Check(!controller.State.Loaded && Descendants(page).OfType<TextBlock>().Any(t => t.Text == "Download settings could not be loaded. Retry before editing limits.") &&
+            Check(!controller.State.Loaded && Descendants(page).OfType<TextBlock>().Any(t => t.Text == "Couldn’t load download settings. Retry before editing.") &&
                 Button(page, "DownloadsRetry").Visibility == Visibility.Visible && Button(page, "DownloadsRetry").IsEnabled &&
                 Descendants(page).OfType<Control>().Where(c => AutomationProperties.GetAutomationId(c).StartsWith("Downloads_", StringComparison.Ordinal)).All(c => !IsLaidOut(c)) &&
                 !Descendants(page).OfType<HyperlinkButton>().Any(IsLaidOut),

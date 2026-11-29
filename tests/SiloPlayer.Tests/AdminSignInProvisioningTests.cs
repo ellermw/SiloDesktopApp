@@ -726,7 +726,7 @@ public sealed class AdminSignInProvisioningTests
         await h.Controller.SaveAsync(true);
         Assert.Equal(1, h.Writes.Count(w => w == ConfigWrite)); Assert.Contains("PUT /api/v2/admin/settings", h.Writes);
         Assert.False(h.Controller.ReviewRequired);
-        Assert.DoesNotContain("break-glass", h.Controller.Message ?? "");
+        Assert.DoesNotContain("break-glass", h.Controller.Message ?? "", StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -739,7 +739,7 @@ public sealed class AdminSignInProvisioningTests
         await h.Controller.SaveAsync(true);
         Assert.Equal(1, h.Writes.Count(w => w == ConfigWrite)); Assert.Contains(Secret, h.Bodies[ConfigWrite]); Assert.Contains("PUT /api/v2/admin/settings", h.Writes);
         Assert.False(h.Controller.ReviewRequired);
-        Assert.DoesNotContain("break-glass", h.Controller.Message ?? ""); Assert.DoesNotContain("could not be read", h.Controller.Message ?? "");
+        Assert.DoesNotContain("break-glass", h.Controller.Message ?? "", StringComparison.OrdinalIgnoreCase); Assert.DoesNotContain("could not be read", h.Controller.Message ?? "");
     }
 
     [Fact]

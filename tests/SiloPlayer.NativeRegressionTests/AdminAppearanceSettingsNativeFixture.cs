@@ -332,7 +332,7 @@ internal static class AdminAppearanceSettingsNativeFixture
         await Task.Delay(150);
         AdminAppearanceFixture.Check(controller.State.DirtyKeys.Count == 0 && server.Saves == 0 && server.Writes.Count == 0, "opening the page stages and sends nothing");
         await AdminAppearanceFixture.Until(() => !AdminAppearanceFixture.Texts(page).Any(text => text.StartsWith("web.", StringComparison.Ordinal) || text.StartsWith("settingsManifest.", StringComparison.Ordinal)), "official text keys resolve");
-        await AdminAppearanceFixture.Until(() => AdminAppearanceFixture.Texts(page).Contains("Logos and icons") && AdminAppearanceFixture.Texts(page).Contains("Card overlays")
+        await AdminAppearanceFixture.Until(() => AdminAppearanceFixture.Texts(page).Contains("Logos and icons") && AdminAppearanceFixture.Texts(page).Contains("Poster badges")
             && AdminAppearanceFixture.Texts(page).Contains("Badge images") && AdminAppearanceFixture.Texts(page).Contains("Title pages"), "official groups render");
         await AdminAppearanceFixture.Until(() => !AdminAppearanceFixture.Find<Button>(page, "AppearanceRestoreOverlays").IsEnabled, "Restore defaults is disabled while the stored defaults are built in");
 

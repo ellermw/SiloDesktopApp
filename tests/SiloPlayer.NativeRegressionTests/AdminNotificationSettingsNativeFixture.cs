@@ -151,7 +151,7 @@ internal static class AdminNotificationSettingsNativeFixture
                 && t.Text.StartsWith("This server reports that new content is not being recorded", StringComparison.Ordinal)), "an older server's paused pipeline is reported in a read-only notice");
             await Until(() => Desc(page).OfType<TextBlock>().Any(t => t.Text == "Summary at 08:00" && t.Parent is Border) && Desc(page).OfType<TextBlock>().Any(t => t.Text == "Mail server not set up" && t.Parent is Border), "the email status pills are separate pills as officially");
             // Pills must be drawn without a resize: visible, with a real size.
-            foreach (var pillText in new[] { "Registers on first send", "Mail server not set up", "Summary at 08:00", "Discord app connected", "2 destinations" })
+            foreach (var pillText in new[] { "Registers on first send", "Mail server not set up", "Summary at 08:00", "App configured", "2 channels" })
             {
                 try { await Until(() => PillDrawn(page, pillText), "status pill '" + pillText + "' is drawn at its first layout"); }
                 catch (InvalidOperationException)
@@ -170,7 +170,7 @@ internal static class AdminNotificationSettingsNativeFixture
             Check(badPills.Count == 0, "an empty status pill is collapsed: no width and no automation presence" + (badPills.Count == 0 ? "" : " (" + string.Join("; ", badPills) + ")"));
             Check(PillRowsHaveNoSpareSpace(page), "no pill row reserves space for an empty pill");
             controller.Set("notifications.webhooks.allow_private_destinations", "true");
-            await Until(() => PillDrawn(page, "Private destinations allowed"), "a pill that gets its text later (collapsed before, inside an Expander header) is drawn with a size");
+            await Until(() => PillDrawn(page, "Private addresses allowed"), "a pill that gets its text later (collapsed before, inside an Expander header) is drawn with a size");
             controller.Discard();
             await Until(() => { page.UpdateLayout(); return Desc(page).OfType<TextBlock>().Any(t => AutomationProperties.GetAutomationId(t) == "NotificationsPill_webhooks" && t.Text.Length == 0 && t.Parent is Border { Visibility: Visibility.Collapsed }); }, "the pill is empty again and collapsed (a collapsed element is not laid out and has no automation presence)");
             Check(PillRowsHaveNoSpareSpace(page), "no pill row reserves space after a pill went empty");

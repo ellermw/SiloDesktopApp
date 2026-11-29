@@ -288,8 +288,8 @@ public sealed class AdminStorageRulesTests
         keys.AddRange(["configure.native.storage.transitionUnknown", "configure.native.storage.cancelUnknown", "web.admin.settings.storage.reviewTransition",
             "web.admin.settings.storage.credentialStatusUnavailable", "web.admin.settings.storage.lockStatusUnavailable", "web.admin.settings.storage.dialog.queue"]);
         Assert.All(keys, key => Assert.NotEqual(key, AdminText.T(key)));
-        Assert.Equal("1 object verified", AdminText.T("web.admin.settings.storage.verifiedObjects", AdminText.Count(1)));
-        Assert.Equal("Storage transition queued (job-7).", AdminText.T("web.admin.settings.storage.transitionQueued", new { id = "job-7" }));
+        Assert.Equal("1 file verified", AdminText.T("web.admin.settings.storage.verifiedObjects", AdminText.Count(1)));
+        Assert.Equal("Storage migration queued (job-7).", AdminText.T("web.admin.settings.storage.transitionQueued", new { id = "job-7" }));
         Assert.Equal("Public bucket: media · https://s3.example", AdminText.T("web.admin.settings.storage.target.publicBucket", new { bucket = "media", endpoint = "https://s3.example" }));
     }
 }
