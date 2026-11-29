@@ -9,6 +9,15 @@ public sealed class AdminUserResourceDeviceTests
     private static JsonElement J(string value) => JsonDocument.Parse(value).RootElement.Clone();
     private static readonly DateTimeOffset Now = new(2026, 11, 20, 12, 0, 0, TimeSpan.Zero);
 
+    [Theory]
+    [InlineData("direct", "Direct")]
+    [InlineData("local", "Local network")]
+    [InlineData("remote", "Remote connection")]
+    [InlineData("provider:Example", "Network access: Example")]
+    [InlineData("unknown", "Other connection")]
+    public void ConnectionLabelsUseTheOfficialDirectName(string connection, string label) =>
+        Assert.Equal(label, AdminDevicePresentation.ConnectionLabel(connection));
+
     [Fact]
     public void ANumberControlWritesOnlyARealChangeAtTheStepsPrecision()
     {

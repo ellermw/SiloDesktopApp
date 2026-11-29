@@ -5,6 +5,37 @@ namespace SiloPlayer.Tests;
 
 public sealed class AdminUsersRulesTests
 {
+    [Theory]
+    [InlineData("playback.intro_skip_mode")]
+    [InlineData("playback.auto_skip_intro")]
+    public void RemovingAnIntroSettingDropsBothRowsAtTheExactIdentity(string key)
+    {
+        var identity = new AdminUserSettingIdentity("profile_library", "p1", LibraryId: "7");
+        var selected = identity.ToRow();
+        selected["library_id"] = 7;
+        selected["key"] = "playback.intro_skip_mode";
+        var mirror = identity.ToRow();
+        mirror["key"] = "playback.auto_skip_intro";
+        var otherRows = new List<JsonObject>();
+        foreach (var field in new[] { "scope", "profile_id", "client_family", "device_id", "library_id", "series_id", "key" })
+        {
+            var other = mirror.DeepClone().AsObject();
+            other[field] = "other";
+            otherRows.Add(other);
+        }
+        List<JsonObject> rows = [selected, mirror, .. otherRows];
+        Assert.Equal(2, AdminUserPreferences.RemoveStoredSetting(rows, identity, key));
+        Assert.Equal(otherRows, rows);
+    }
+
+    [Fact]
+    public void ResetShortcutsKeepsItsRowForTheNextRead()
+    {
+        List<JsonObject> rows = [new() { ["scope"] = "account", ["key"] = "nav.shortcuts" }];
+        Assert.Equal(0, AdminUserPreferences.RemoveStoredSetting(rows, new("account"), "nav.shortcuts"));
+        Assert.Single(rows);
+    }
+
     private static JsonObject Account(string id = "2", string role = "user", bool owner = false, bool enabled = true) =>
         new() { ["id"] = id, ["role"] = role, ["is_owner"] = owner, ["enabled"] = enabled };
 

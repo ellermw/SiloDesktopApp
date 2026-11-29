@@ -408,6 +408,12 @@ public sealed partial class AdminUsersPage
         await ConfirmAsync(new(T("web.admin.users.detail.preferences.removal.titleDefault"), T("web.admin.users.detail.preferences.removal.toDefault", ("setting", setting), ("place", place)),
             T("web.admin.users.detail.preferences.removal.confirmDefault")), new(AdminUsersOperation.ResetSetting, Identity: identity, SettingKey: row.Text("key"), Readbacks: baselines), expectedGeneration: generation);
     }
+    private void RemoveResetPreference(AdminUserSettingIdentity identity, string key)
+    {
+        if (_rows.TryGetValue("settings", out var state) && AdminUserPreferences.RemoveStoredSetting(state.Items, identity, key) > 0)
+            RenderAt();
+    }
+
     private async Task SettingJsonAsync(JsonObject row)
     {
         var content = new TextBox { Text = row.ToJsonString(new() { WriteIndented = true }), IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MaxHeight = 580 };
