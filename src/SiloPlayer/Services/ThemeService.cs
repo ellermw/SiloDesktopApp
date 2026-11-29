@@ -394,6 +394,9 @@ public class ThemeService
         SetBrushColor(res, "SystemControlHighlightListAccentMediumBrush", highlight);
         SetBrushColor(res, "ToggleSwitchFillOff", window);
         SetBrushColor(res, "ToggleSwitchFillOffPointerOver", window);
+        SetBrushColor(res, "WebUiPrimaryHoverBrush", highlight);
+        SetToken(res, "AccentHover", highlight);
+        SetToken(res, "AccentPressed", highlight);
         SetBrushColor(res, "SliderTrackFill", grayText);
         // Page backdrops read the background tokens; refresh them with the system ones.
         Helpers.PageBackdrop.RefreshAll();
@@ -538,7 +541,13 @@ public class ThemeService
         CopyBrushColor(resources, "RingBrush", "FocusVisualPrimaryBrush");
         CopyBrushColor(resources, "AccentForegroundBrush", "ToggleSwitchKnobFillOn",
             "ToggleSwitchKnobFillOnPointerOver", "ToggleSwitchKnobFillOnPressed");
-        CopyBrushColor(resources, "AccentBrush", "WebUiPrimaryHoverBrush");
+        var accent = BrushHex(resources, "AccentBrush");
+        var primaryHover = DestructiveTheme.Mix(accent, .9, BrushHex(resources, "AppBackgroundBrush"));
+        if (DestructiveTheme.Contrast(primaryHover, BrushHex(resources, "AccentForegroundBrush")) < 4.5)
+            primaryHover = DestructiveTheme.Mix(accent, .9, DestructiveTheme.ContrastBoost);
+        UpdateBrush(resources, "WebUiPrimaryHoverBrush", primaryHover);
+        SetToken(resources, "AccentHover", ColorFromHex(primaryHover));
+        SetToken(resources, "AccentPressed", ColorFromHex(primaryHover));
         CopyBrushColor(resources, "SecondaryBackgroundBrush", "WebUiSecondaryHoverBrush");
         CopyBrushColor(resources, "DestructiveFillBrush", "WebUiDestructiveHoverBrush", "WebUiDestructivePressedBrush");
         CopyBrushColor(resources, "AccentBackgroundBrush",
@@ -548,6 +557,12 @@ public class ThemeService
         CopyBrushColor(resources, "AppBackgroundBrush", "NavigationViewContentBackground", "ContentDialogBackground",
             "SliderOuterThumbBackground", "SliderThumbBackground", "SliderThumbBackgroundPointerOver", "SliderThumbBackgroundPressed");
         CopyBrushColor(resources, "SurfaceHoverBrush", "NavigationViewItemBackgroundPointerOver");
+    }
+
+    private static string BrushHex(ResourceDictionary resources, string key)
+    {
+        var color = TryFindBrush(resources, key, out var brush) ? brush!.Color : default;
+        return $"#{color.R:X2}{color.G:X2}{color.B:X2}";
     }
 
     private static void CopyBrushColor(ResourceDictionary resources, string sourceKey, params string[] targetKeys)

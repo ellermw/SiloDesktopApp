@@ -13,35 +13,35 @@
     </Style>
     <Style TargetType="TextBlock"><Setter Property="FontFamily" Value="{ThemeResource ThemeFontFamily}" /></Style>
 
-    <!-- ===== Background Colors (cobalt-studio theme) ===== -->
-    <Color x:Key="AppBackgroundColor">#101722</Color>
-    <Color x:Key="SidebarBackgroundColor">#0C131D</Color>
-    <Color x:Key="CardBackgroundColor">#151E2B</Color>
-    <Color x:Key="SurfaceColor">#151E2B</Color>
-    <Color x:Key="SurfaceHoverColor">#1D2A3B</Color>
-    <Color x:Key="SurfaceRaisedColor">#223245</Color>
-    <Color x:Key="BorderColor">#28384D</Color>
+    <!-- ===== Background Colors (Cinema Dark) ===== -->
+    <Color x:Key="AppBackgroundColor">#141417</Color>
+    <Color x:Key="SidebarBackgroundColor">#0F0F12</Color>
+    <Color x:Key="CardBackgroundColor">#1C1C20</Color>
+    <Color x:Key="SurfaceColor">#1C1C20</Color>
+    <Color x:Key="SurfaceHoverColor">#232328</Color>
+    <Color x:Key="SurfaceRaisedColor">#28282E</Color>
+    <Color x:Key="BorderColor">#28282E</Color>
     <Color x:Key="InputColor">#182231</Color>
     <!-- Official #4308 form-field edge (the WebUI input token); ThemeService sets the live value. -->
     <Color x:Key="InputBorderColor">#6A6A74</Color>
-    <Color x:Key="SidebarAccentColor">#172231</Color>
-    <Color x:Key="SidebarBorderColor">#1F2A39</Color>
-    <Color x:Key="SecondaryBackgroundColor">#1B2634</Color>
-    <Color x:Key="AccentBackgroundColor">#203043</Color>
+    <Color x:Key="SidebarAccentColor">#1C1C20</Color>
+    <Color x:Key="SidebarBorderColor">#232328</Color>
+    <Color x:Key="SecondaryBackgroundColor">#232328</Color>
+    <Color x:Key="AccentBackgroundColor">#232328</Color>
 
     <!-- ===== Text Colors ===== -->
-    <Color x:Key="PrimaryTextColor">#F4F8FF</Color>
-    <Color x:Key="SecondaryTextColor">#90A0B5</Color>
+    <Color x:Key="PrimaryTextColor">#E8E8EC</Color>
+    <Color x:Key="SecondaryTextColor">#A4A4AE</Color>
     <Color x:Key="TertiaryTextColor">#6E7681</Color>
     <Color x:Key="DisabledTextColor">#484F58</Color>
-    <Color x:Key="SecondaryForegroundColor">#D7E2F1</Color>
+    <Color x:Key="SecondaryForegroundColor">#D0D0D6</Color>
 
     <!-- ===== Accent Colors ===== -->
-    <Color x:Key="AccentColor">#78AEFC</Color>
-    <Color x:Key="AmbientColor">#78AEFC</Color>
-    <Color x:Key="AccentHoverColor">#8FBDFF</Color>
-    <Color x:Key="AccentPressedColor">#5E9AEB</Color>
-    <Color x:Key="AccentForegroundColor">#0F1722</Color>
+    <Color x:Key="AccentColor">#E8E8EC</Color>
+    <Color x:Key="AmbientColor">#E8E8EC</Color>
+    <Color x:Key="AccentHoverColor">#D3D3D7</Color>
+    <Color x:Key="AccentPressedColor">#D3D3D7</Color>
+    <Color x:Key="AccentForegroundColor">#141417</Color>
 
     <!-- ===== Badge / Tag Colors ===== -->
     <Color x:Key="BadgeBackgroundColor">#331F6FEB</Color>
@@ -57,24 +57,24 @@
     <Color x:Key="ErrorLabelColor">#F37373</Color>
     <Color x:Key="WarningColor">#D29922</Color>
 
-    <!-- ===== New Semantic Color Tokens (cobalt-studio defaults) ===== -->
-    <Color x:Key="PopoverColor">#121A25</Color>
-    <Color x:Key="PopoverForegroundColor">#F4F8FF</Color>
-    <Color x:Key="CardForegroundColor">#F4F8FF</Color>
-    <Color x:Key="ThemeAccentForegroundColor">#F4F8FF</Color>
+    <!-- ===== Semantic Color Tokens (Cinema Dark) ===== -->
+    <Color x:Key="PopoverColor">#18181C</Color>
+    <Color x:Key="PopoverForegroundColor">#E8E8EC</Color>
+    <Color x:Key="CardForegroundColor">#E8E8EC</Color>
+    <Color x:Key="ThemeAccentForegroundColor">#E8E8EC</Color>
     <Color x:Key="DestructiveForegroundColor">#FFFFFF</Color>
-    <Color x:Key="MutedColor">#151E2B</Color>
-    <Color x:Key="RingColor">#78AEFC</Color>
-    <Color x:Key="Chart1Color">#78AEFC</Color>
-    <Color x:Key="Chart2Color">#87D2FF</Color>
-    <Color x:Key="Chart3Color">#6EC7BA</Color>
-    <Color x:Key="Chart4Color">#B9C7FF</Color>
-    <Color x:Key="Chart5Color">#F18D8D</Color>
-    <Color x:Key="SidebarForegroundColor">#F4F8FF</Color>
-    <Color x:Key="SidebarPrimaryColor">#78AEFC</Color>
-    <Color x:Key="SidebarPrimaryForegroundColor">#0F1722</Color>
-    <Color x:Key="SidebarAccentForegroundColor">#F4F8FF</Color>
-    <Color x:Key="SidebarRingColor">#78AEFC</Color>
+    <Color x:Key="MutedColor">#1C1C20</Color>
+    <Color x:Key="RingColor">#E8E8EC</Color>
+    <Color x:Key="Chart1Color">#5F74EE</Color>
+    <Color x:Key="Chart2Color">#169E88</Color>
+    <Color x:Key="Chart3Color">#BF7F22</Color>
+    <Color x:Key="Chart4Color">#C2578F</Color>
+    <Color x:Key="Chart5Color">#3F97CF</Color>
+    <Color x:Key="SidebarForegroundColor">#E8E8EC</Color>
+    <Color x:Key="SidebarPrimaryColor">#E8E8EC</Color>
+    <Color x:Key="SidebarPrimaryForegroundColor">#0F0F12</Color>
+    <Color x:Key="SidebarAccentForegroundColor">#E8E8EC</Color>
+    <Color x:Key="SidebarRingColor">#E8E8EC</Color>
 
     <!-- ===== Brushes: Backgrounds ===== -->
     <SolidColorBrush x:Key="AppBackgroundBrush" Color="{StaticResource AppBackgroundColor}" />
@@ -410,7 +410,7 @@
     <SolidColorBrush x:Key="HyperlinkButtonForegroundPressed" Color="{StaticResource AccentPressedColor}" />
 
     <!-- ===== Button Styles ===== -->
-    <SolidColorBrush x:Key="WebUiPrimaryHoverBrush" Color="{StaticResource AccentColor}" Opacity="0.9" />
+    <SolidColorBrush x:Key="WebUiPrimaryHoverBrush" Color="{StaticResource AccentHoverColor}" />
     <SolidColorBrush x:Key="WebUiSecondaryHoverBrush" Color="{StaticResource SecondaryBackgroundColor}" Opacity="0.8" />
     <!-- Official hover:bg-destructive-fill/90: the fill at 90% over the surface behind the button, so it only darkens.
          Pressed has no official state; it is the same fill at 80%. -->
