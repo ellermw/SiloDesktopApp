@@ -629,9 +629,9 @@ internal static class AdminStorageSettingsNativeFixture
                     invalidatedReview.Hide();
                     await Task.Delay(100);
                     Check(!invalidatedClosed.IsCompleted && ReferenceEquals(page.ReviewDialog, invalidatedReview) &&
-                        invalidatedReview.Content is ScrollViewer { Content: not null }, "user dismissal while queuing keeps the tracked review and content");
+                        AdminStorageSettingsPage.ReviewScroller(invalidatedReview) is { Content: not null }, "user dismissal while queuing keeps the tracked review and content");
                     invalidatedReview.Closing += (_, args) => Check(!args.Cancel && ReferenceEquals(page.ReviewDialog, invalidatedReview) &&
-                        invalidatedReview.Content is ScrollViewer { Content: not null }, "forced closure retains review ownership and content until Closed");
+                        AdminStorageSettingsPage.ReviewScroller(invalidatedReview) is { Content: not null }, "forced closure retains review ownership and content until Closed");
                     if (missingStatus)
                     {
                         server.MissingStatus = true;
@@ -645,7 +645,7 @@ internal static class AdminStorageSettingsNativeFixture
                     await invalidatedClosed.WaitAsync(TimeSpan.FromSeconds(6));
                     Check(controller.State.Queuing && controller.State.Review == null && page.ReviewDialog == null && ReferenceEquals(page.Controller, controller),
                         missingStatus ? "missing status closes the active review before Queue settles" : "commit notification closes the active review before Queue settles");
-                    Check(invalidatedReview.Content is ScrollViewer { Content: null }, "closed invalidated review releases its shared content");
+                    Check(AdminStorageSettingsPage.ReviewScroller(invalidatedReview) is { Content: null }, "closed invalidated review releases its shared content");
                     if (missingStatus)
                     {
                         Check(controller.State.DirtyKeys.Count == 0 && page.RequiresLeaveConfirmation && shell.RequiresLeaveConfirmation,
