@@ -14,6 +14,7 @@ namespace SiloPlayer.Views.Admin;
 public sealed partial class AdminUsersPage
 {
     private const string VerifyReceiptNotice = "The outcome is unknown. Verify it separately before choosing this action again.";
+    private const string VerifyReceiptInWindow = "We couldn't confirm the outcome. Close this window and verify it separately before choosing this action again.";
 
     private bool FormBlocked(AdminUsersOperation operation)
     {
@@ -65,6 +66,11 @@ public sealed partial class AdminUsersPage
         internal Func<string>? SavingLabel { get; init; }
         /// <summary>What the window says when the outcome cannot be confirmed; the account wording by default.</summary>
         internal string? UnconfirmedText { get; init; }
+        /// <summary>A second action beside Save (Delete account offers "Disable instead"): its own write, sent the same guarded way.</summary>
+        internal string? SecondaryText { get; init; }
+        internal Func<AdminUserReview, AdminUsersWrite?>? SecondaryBuild { get; init; }
+        /// <summary>The operation of the write that succeeded: with a second action, the caller must know which of the two was sent.</summary>
+        internal AdminUsersOperation? Completed { get; set; }
         /// <summary>After a successful write: the content that replaces the form (the invitation link), shown under Done; null closes the window as usual.</summary>
         internal Func<AdminUsersDocument, FrameworkElement?>? ShowResult { get; init; }
     }
@@ -114,6 +120,7 @@ public sealed partial class AdminUsersPage
         {
             if (!IsActive() || resultShown) return;
             dialog.IsPrimaryButtonEnabled = !busy && !blocked && (spec.CanSave?.Invoke() ?? true);
+            dialog.IsSecondaryButtonEnabled = !busy && !blocked;
             if (!busy) dialog.PrimaryButtonText = spec.PrimaryLabel?.Invoke() ?? spec.Primary;
             var note = spec.Footnote?.Invoke() ?? "";
             footnote.Text = note; footnote.Visibility = note.Length == 0 || blocked ? Visibility.Collapsed : Visibility.Visible;
@@ -146,14 +153,20 @@ public sealed partial class AdminUsersPage
             catch (Exception) { if (IsActive()) Show(error, T("web.admin.users.detail.access.card.reloadFailed")); }
             finally { busy = false; if (IsActive()) { reloadButton.IsEnabled = true; SyncSave(); } }
         };
-        dialog.PrimaryButtonClick += async (_, args) =>
+        dialog.PrimaryButtonClick += async (_, args) => await Submit(args, spec.Build);
+        if (spec.SecondaryBuild != null)
+        {
+            dialog.SecondaryButtonText = spec.SecondaryText ?? "";
+            dialog.SecondaryButtonClick += async (_, args) => await Submit(args, spec.SecondaryBuild);
+        }
+        async Task Submit(ContentDialogButtonClickEventArgs args, Func<AdminUserReview, AdminUsersWrite?> build)
         {
             if (resultShown) return;
             args.Cancel = true;
             if (!IsActive() || busy || blocked) return;
             Show(error, null);
             AdminUsersWrite? write;
-            try { write = spec.Build(spec.Review); }
+            try { write = build(spec.Review); }
             catch (ArgumentException exception) { Show(error, exception.Message); return; }
             if (write == null) return;
             var account = spec.Review.User.Text("id");
@@ -170,6 +183,7 @@ public sealed partial class AdminUsersPage
                 if (!IsActive()) return;
                 result = await _workspace.WriteAsync(generation, _api, spec.Review, write);
                 if (!IsActive()) { await result.DiscardViewAsAsync(); result = null; return; }
+                spec.Completed = operation;
                 blocked = true;
                 busy = false;
                 if (spec.ShowResult?.Invoke(result) is { } view)
@@ -215,7 +229,8 @@ public sealed partial class AdminUsersPage
                 if (OutcomeUnknown())
                 {
                     blocked = true; needsReload = true;
-                    Show(error, spec.UnconfirmedText ?? UnconfirmedWriteText(spec.Created));
+                    // A lost answer to View as cannot be read back from the account: say so, as the page does.
+                    Show(error, _workspace.ReceiptReview(account, operation) != null ? VerifyReceiptInWindow : spec.UnconfirmedText ?? UnconfirmedWriteText(spec.Created));
                 }
                 else if (NeedsReview())
                 {
@@ -224,7 +239,7 @@ public sealed partial class AdminUsersPage
                 }
                 else Show(error, plain ?? spec.FailureText);
             }
-        };
+        }
         var handedOff = false;
         try
         {
@@ -233,6 +248,8 @@ public sealed partial class AdminUsersPage
             if (!IsActive()) return null;
             handedOff = true;
             if (result == null && needsReload && _workspace.NeedsReloadReview) { RequireGeneration(generation); await LoadAsync(_location); }
+            // An action left blocked by a lost answer is drawn blocked, with the way to clear it.
+            else if (result == null && submittedOperation is { } sent && _workspace.ReceiptReview(spec.Review.User.Text("id"), sent) != null && CanPublish(generation)) RenderAt();
             return result;
         }
         finally

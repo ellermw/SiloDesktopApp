@@ -254,10 +254,20 @@ public partial class HomeViewModel : ObservableObject,
     // _loadedContext with reconnect catch-ups taken out (HomeApi.CaptureContextAndOwner).
     private ApiRequestContext? _loadedOwner;
     private ApiIdentityContext? _loadedIdentityContext;
+
+    private sealed class PendingRealtimeRefresh(CancellationTokenSource cancellation, ApiRequestContext? context,
+        DateTimeOffset due, bool fixedDeadline)
+    {
+        public CancellationTokenSource Cancellation { get; } = cancellation;
+        public ApiRequestContext? Context { get; } = context;
+        public DateTimeOffset Due { get; } = due;
+        public bool FixedDeadline { get; set; } = fixedDeadline;
+        public string? BurstReason;
+        public string? ItemReason;
+    }
+
     private readonly object _realtimeRefreshSync = new();
-    private CancellationTokenSource? _realtimeRefreshCts;
-    private DateTimeOffset _realtimeRefreshDue;
-    private ApiRequestContext? _realtimeRefreshContext;
+    private PendingRealtimeRefresh? _pendingRealtimeRefresh;
     private bool _realtimeRefreshInProgress;
     private bool _realtimeRefreshRequested;
     private bool _isActive;
@@ -298,8 +308,8 @@ public partial class HomeViewModel : ObservableObject,
             _isActive = active;
             if (!active)
             {
-                pending = _realtimeRefreshCts;
-                _realtimeRefreshCts = null;
+                pending = _pendingRealtimeRefresh?.Cancellation;
+                _pendingRealtimeRefresh = null;
             }
         }
         pending?.Cancel();
@@ -322,20 +332,39 @@ public partial class HomeViewModel : ObservableObject,
             var now = DateTimeOffset.UtcNow;
             var delay = _realtimeRefreshGate.GetDelay(reason, now);
             var due = now + delay;
-            previous = _realtimeRefreshCts;
-            if ((HomeRealtimeRefreshGate.IsCatalogBurst(reason) || HomeRealtimeRefreshGate.IsCatalogItemChange(reason))
-                && previous != null && _realtimeRefreshDue <= due
-                && (!_realtimeRefreshContext.HasValue || _realtimeRefreshContext == context))
+            var burstReason = HomeRealtimeRefreshGate.IsCatalogBurst(reason) ? reason : null;
+            var itemReason = HomeRealtimeRefreshGate.IsCatalogItemChange(reason) ? reason : null;
+            var fixedDeadline = burstReason != null || itemReason != null;
+            var existing = _pendingRealtimeRefresh;
+            previous = existing?.Cancellation;
+            if (existing != null)
             {
-                // Catalog events can pull a refresh forward, but never push it back, even
-                // during the initial debounce. A refresh for another context cannot cover this event.
-                return;
+                // Catalog events must not be pushed back, even during the initial debounce.
+                // A pending refresh for a different explicit context cannot cover this event.
+                if ((fixedDeadline || existing.FixedDeadline) && existing.Due <= due
+                    && (!existing.Context.HasValue || existing.Context == context))
+                {
+                    existing.FixedDeadline = true;
+                    existing.BurstReason ??= burstReason;
+                    existing.ItemReason ??= itemReason;
+                    return;
+                }
+
+                if (existing.Context == context)
+                {
+                    // The earlier timer serves both catalog windows; account for both when it fires.
+                    fixedDeadline |= existing.FixedDeadline;
+                    burstReason ??= existing.BurstReason;
+                    itemReason ??= existing.ItemReason;
+                }
             }
 
             var cts = new CancellationTokenSource();
-            _realtimeRefreshCts = cts;
-            _realtimeRefreshDue = due;
-            _realtimeRefreshContext = context;
+            _pendingRealtimeRefresh = new PendingRealtimeRefresh(cts, context, due, fixedDeadline)
+            {
+                BurstReason = burstReason,
+                ItemReason = itemReason,
+            };
             _ = QueueRealtimeRefreshAsync(reason, delay, cts, context);
         }
         previous?.Cancel();
@@ -356,10 +385,13 @@ public partial class HomeViewModel : ObservableObject,
                 if (context.HasValue && (!_homeApi.IsCurrentContext(context.Value) || _loadedContext != context)) return;
                 lock (_realtimeRefreshSync)
                 {
-                    if (!ReferenceEquals(_realtimeRefreshCts, owner) || !_isActive) return;
-                    _realtimeRefreshCts = null;
+                    if (_pendingRealtimeRefresh is not { } pending || !ReferenceEquals(pending.Cancellation, owner) || !_isActive)
+                        return;
+                    _pendingRealtimeRefresh = null;
                     owner.Dispose();
-                    _realtimeRefreshGate.MarkRefreshed(reason, DateTimeOffset.UtcNow);
+                    var now = DateTimeOffset.UtcNow;
+                    if (pending.BurstReason is { } burstReason) _realtimeRefreshGate.MarkRefreshed(burstReason, now);
+                    if (pending.ItemReason is { } itemReason) _realtimeRefreshGate.MarkRefreshed(itemReason, now);
                 }
                 _ = RefreshMountedSectionsAsync(reason);
             }).ConfigureAwait(false);
@@ -372,9 +404,9 @@ public partial class HomeViewModel : ObservableObject,
         {
             lock (_realtimeRefreshSync)
             {
-                if (ReferenceEquals(_realtimeRefreshCts, owner))
+                if (ReferenceEquals(_pendingRealtimeRefresh?.Cancellation, owner))
                 {
-                    _realtimeRefreshCts = null;
+                    _pendingRealtimeRefresh = null;
                     owner.Dispose();
                 }
             }

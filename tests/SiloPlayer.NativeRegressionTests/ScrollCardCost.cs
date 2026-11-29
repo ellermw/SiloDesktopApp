@@ -92,7 +92,6 @@ internal static class ScrollCardHandles
         var afterAgain = await ScrollSmoothnessNativeFixture.HandlesAfterFullGcAsync("one more full collection later");
         return $"{(landscape ? "landscape" : "poster")} card: {(live - before) / (double)Count:0} GC handles per live card; {after - before} handles left after the cards were removed, {afterAgain - before} after one more collection; first card collected={!probe.IsAlive}";
     }
-
     /// <summary>
     /// The full-collection cost of live cards, measured in a clean process (Home's data loaded, Home not opened):
     /// a forced collection's reference-tracker walk and GC work with 150 cards of a kind in the window, and with
@@ -176,7 +175,7 @@ internal static class ScrollCardHandles
         {
             ("code Border, shared brush", 1000, _ => new Border { Width = 10, Height = 10, Background = shared }, null),
             ("code Border, own brush", 1000, _ => new Border { Width = 10, Height = 10, Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Red) }, null),
-            ("code Border with a Loaded handler", 1000, _ => { var b = new Border { Width = 10, Height = 10, Background = shared }; b.Loaded += (_, _) => { }; return b; }, null),
+            ("code Border with a Loaded handler", 1000, _ => { var b = new Border { Width = 10, Height = 10 }; b.Loaded += (_, _) => { }; return b; }, null),
             ("code Button with a FontIcon", 1000, _ => new Button { Content = new FontIcon { Glyph = "\uE712" } }, null),
             ("XAML Border, never touched", 1000, null!, "<Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Width='10' Height='10' Background='Red'/>"),
             ("XAML Button with a FontIcon, never touched", 1000, null!, "<Button xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'><FontIcon Glyph='&#xE712;'/></Button>"),
