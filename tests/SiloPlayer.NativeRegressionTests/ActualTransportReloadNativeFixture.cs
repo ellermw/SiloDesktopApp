@@ -20,6 +20,47 @@ using Windows.Graphics;
 internal static class ActualTransportReloadNativeFixture
 {
     private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
+
+    internal static void VerifyControlSocketReuse()
+    {
+        using var http = new HttpClient(new Wire("http://127.0.0.1:1", "control-reuse"));
+        var api = new SiloApiClient(http);
+        api.SetBaseUrl("https://control-reuse.fixture.invalid");
+        api.SetProfile("first");
+        using var auth = new AuthService(api, new AuthApi(api));
+        var playback = new PlaybackApi(api);
+        var catalog = new CatalogApi(api);
+        using var manager = new PlaybackManager(playback, catalog, auth, api);
+        using var service = new PlayerService(playback, catalog, auth, api,
+            new SettingsService(Program.ResultDirectory), new SettingsApi(api));
+        Set(service, "_playbackManager", manager);
+        try
+        {
+            Set(manager, "_sessionId", "first-session");
+            Call(service, "ConnectWebSocket");
+            var original = Get(service, "_webSocket");
+            Require(original != null, "The first playback load did not create a control socket.");
+            for (var i = 0; i < 5; i++)
+            {
+                Call(service, "ConnectWebSocket");
+                Require(ReferenceEquals(original, Get(service, "_webSocket")), "A same-session reload replaced the control socket.");
+            }
+            api.SetProfile("second");
+            Call(service, "ConnectWebSocket");
+            var rebound = Get(service, "_webSocket");
+            Require(rebound != null && !ReferenceEquals(original, rebound), "The control socket retained the prior profile.");
+            Set(manager, "_sessionId", "second-session");
+            Call(service, "ConnectWebSocket");
+            Require(!ReferenceEquals(rebound, Get(service, "_webSocket")), "The control socket retained the prior session.");
+            Program.Log("PASS: one control socket through five same-session reloads; new socket on profile and session changes.");
+        }
+        finally
+        {
+            Call(service, "DisconnectWebSocket");
+            Set(service, "_playbackManager", null);
+            Set(manager, "_sessionId", null);
+        }
+    }
     internal static async Task RunAsync(Window owner)
     {
         if (owner.AppWindow.Presenter is OverlappedPresenter presenter) presenter.SetBorderAndTitleBar(false, false);

@@ -731,6 +731,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await DetailActionHoverNativeFixture.RunAsync(parent);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "control-socket-reuse")
+            {
+                ActualTransportReloadNativeFixture.VerifyControlSocketReuse();
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "oct24-connection-transport")
             {
                 await ConnectionTransportOct24NativeFixture.RunAsync(parent);
