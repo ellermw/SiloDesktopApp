@@ -185,7 +185,7 @@ internal sealed class PlaybackSubtitleAiDialog
         else await PlaybackDialogHost.ShowContentDialogAsync(dialog, activate);
     }
 
-    internal static bool IsTranslatableSubtitleSource(SubtitleTrackInfo track)
+    private static bool IsTranslatableSubtitleSource(SubtitleTrackInfo track)
     {
         var codec = track.Codec?.Trim().ToLowerInvariant() ?? "";
         if (string.Equals(track.Source, "embedded", StringComparison.OrdinalIgnoreCase))

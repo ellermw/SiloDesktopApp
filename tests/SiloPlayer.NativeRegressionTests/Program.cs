@@ -763,9 +763,9 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
             }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "subtitle-compatibility")
             {
-                await SubtitleIdentityNativeFixture.RunAsync(parent);
-                await SubtitleIdentityNativeFixture.RunAsync(parent, unresolvedOnly: true);
-                await SubtitleIdentityNativeFixture.RunAsync(parent, regionalOnly: true);
+                await SubtitleIdentityNativeFixture.RunAsync(_window, parent);
+                await SubtitleIdentityNativeFixture.RunAsync(_window, parent, unresolvedOnly: true);
+                await SubtitleIdentityNativeFixture.RunAsync(_window, parent, regionalOnly: true);
                 await Oct24SubtitleAdoptionNativeFixture.RunAsync(parent);
                 await BurnedInSubtitleSwitchNativeFixture.RunAsync(parent);
                 await WatchPartyNativeFixture.RunAsync();
@@ -774,17 +774,17 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
             }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "subtitle-regional")
             {
-                await SubtitleIdentityNativeFixture.RunAsync(parent, regionalOnly: true);
+                await SubtitleIdentityNativeFixture.RunAsync(_window, parent, regionalOnly: true);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "subtitle-unresolved")
             {
-                await SubtitleIdentityNativeFixture.RunAsync(parent, unresolvedOnly: true);
+                await SubtitleIdentityNativeFixture.RunAsync(_window, parent, unresolvedOnly: true);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "subtitle-identity")
             {
-                await SubtitleIdentityNativeFixture.RunAsync(parent);
+                await SubtitleIdentityNativeFixture.RunAsync(_window, parent);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "subtitle-cue-authority")
@@ -1000,7 +1000,7 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
             }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "oct20-playback")
             {
-                await Oct20PlaybackNativeFixture.RunAsync(parent);
+                await Oct20PlaybackNativeFixture.RunAsync(_window);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "home-rows-collections")
@@ -1040,7 +1040,7 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
             }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "oct18-quality")
             {
-                await UpstreamOct18QualityNativeFixture.RunAsync(parent);
+                await UpstreamOct18QualityNativeFixture.RunAsync(_window);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "subtitle-preferences")

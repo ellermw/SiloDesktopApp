@@ -1,5 +1,6 @@
 using System.Net;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -272,7 +273,14 @@ internal static class ShellLocalizationNativeFixture
             Apply("ar"); await Settle(root);
             Check(nav.FlowDirection == FlowDirection.RightToLeft, "shell navigation RTL missing");
             Check((string)((NavigationViewItem)root.FindName("HomeNavItem")).Content == AppStrings.Get("web.shell.sidebar.home"), "shell navigation did not switch to Arabic: " + ((NavigationViewItem)root.FindName("HomeNavItem")).Content);
-            Check(((FrameworkElement)root.FindName("PlayerOverlayControl")).FlowDirection == FlowDirection.LeftToRight, "player surface mirrored");
+            using (var video = new MpvVideoWindow())
+            {
+                video.Create(WinRT.Interop.WindowNative.GetWindowHandle(window));
+                const int extendedStyle = -20;
+                const int mirroredLayout = 0x00400000;
+                Check(video.Hwnd != IntPtr.Zero && (GetWindowLongPtrW(video.Hwnd, extendedStyle).ToInt64() & mirroredLayout) == 0,
+                    "native player surface mirrored");
+            }
             Check(auth.SelectedProfile?.Name == "My Profile 日本語", "owner profile name changed");
             var pinType = typeof(MainWindow).GetNestedType("SidebarPinNavTag", BindingFlags.NonPublic)!;
             var pinTag = Activator.CreateInstance(pinType, nonPublic: true)!;
@@ -383,6 +391,9 @@ internal static class ShellLocalizationNativeFixture
         for (var index = 0; index < VisualTreeHelper.GetChildrenCount(root); index++)
             foreach (var child in All<T>(VisualTreeHelper.GetChild(root, index))) yield return child;
     }
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetWindowLongPtrW(IntPtr window, int index);
+
     private static void Apply(string language) => LocaleService.Shared.Apply(LocaleService.Shared.Create(AppLocaleResolution.Resolve(language, ["en-US"], "en-US")));
     private static async Task Settle(FrameworkElement element) { await Task.Delay(120); element.UpdateLayout(); await Task.Delay(60); }
     private sealed class Wire : HttpMessageHandler
