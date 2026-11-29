@@ -158,6 +158,7 @@ internal static class ScrollSmoothnessNativeFixture
             var heroBottom = hero.TransformToVisual(scroller).TransformPoint(new Point(0, hero.ActualHeight)).Y;
             var sectionsTop = sections.TransformToVisual(scroller).TransformPoint(default).Y;
             Check(hero.ActualHeight > 0 && sectionsTop > heroBottom, "Home has a gap between the hero and the first row");
+            CheckWheelHit(scroller, new Point(scroller.ViewportWidth / 2, 4), "Home top padding");
             CheckWheelHit(scroller, new Point(scroller.ViewportWidth / 2, (heroBottom + sectionsTop) / 2), "Home row gap");
             Program.Log($"INFO: scroll home artwork census before measuring: {ScrollArtworkCensus.Format(ScrollArtworkCensus.Take(root))}");
             Program.Log($"INFO: scroll home artwork reads before measuring={wire.ArtworkReads} extent={scroller.ExtentHeight:0} viewport={scroller.ViewportHeight:0}");

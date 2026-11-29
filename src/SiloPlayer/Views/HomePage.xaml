@@ -143,7 +143,8 @@
             ViewChanged="ContentScrollViewer_ViewChanged"
             Visibility="{x:Bind ViewModel.IsLoading, Mode=OneWay, Converter={StaticResource InverseBoolToVis}}"
             IsScrollInertiaEnabled="True"
-            CanContentRenderOutsideBounds="True">
+            CanContentRenderOutsideBounds="True"
+            HorizontalContentAlignment="Stretch">
 
             <!-- Web: space-y-10 py-2. The transparent background routes wheel input over gaps. -->
             <StackPanel x:Name="ContentPanel" Padding="0,8,0,0" Background="Transparent">

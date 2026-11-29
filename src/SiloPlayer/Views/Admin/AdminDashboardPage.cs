@@ -41,7 +41,7 @@ public sealed partial class AdminDashboardPage : Page, IAdminGutterScrollPage
     private readonly IDashboardLayoutCache _cache;
     private readonly TimeProvider _time;
     private readonly Grid _root = new();
-    private readonly ScrollViewer _scroll = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollMode = ScrollMode.Disabled };
+    private readonly ScrollViewer _scroll = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollMode = ScrollMode.Disabled, HorizontalContentAlignment = HorizontalAlignment.Stretch };
     private readonly StackPanel _content = new();
     private readonly ContentControl _header = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, IsTabStop = false };
     private StackPanel _headerGroup = null!;
