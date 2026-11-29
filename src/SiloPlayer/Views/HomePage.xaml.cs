@@ -416,6 +416,8 @@ public sealed partial class HomePage : Page
             App.RecordUiDiagnostic($"Home scrolled offset={ContentScrollViewer.VerticalOffset:F0} extent={ContentScrollViewer.ExtentHeight:F0} viewport={ContentScrollViewer.ViewportHeight:F0}");
     }
 
+    private async void RetryLayout_Click(object sender, RoutedEventArgs e) => await ViewModel.RetryLayoutAsync();
+
     private void RetryHero_Click(object sender, RoutedEventArgs e)
     {
         if (!string.IsNullOrWhiteSpace(_failedHeroSectionId))

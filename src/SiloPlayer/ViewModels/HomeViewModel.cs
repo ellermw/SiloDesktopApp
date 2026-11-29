@@ -1332,6 +1332,13 @@ public partial class HomeViewModel : ObservableObject,
         return false;
     }
 
+    public Task RetryLayoutAsync()
+    {
+        _settingsApi?.InvalidateRecipeCatalog();
+        InvalidateCache();
+        return LoadCommand.ExecuteAsync(null);
+    }
+
     public void InvalidateCache()
     {
         _lastLoadedAt = DateTime.MinValue;
