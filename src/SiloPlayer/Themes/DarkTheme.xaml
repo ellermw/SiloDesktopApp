@@ -55,7 +55,7 @@
     <Color x:Key="ErrorColor">#EF4444</Color>
     <Color x:Key="DestructiveFillColor">#DC2626</Color>
     <Color x:Key="ErrorLabelColor">#F37373</Color>
-    <Color x:Key="WarningColor">#D29922</Color>
+    <Color x:Key="WarningColor">#EAB532</Color>
 
     <!-- ===== Semantic Color Tokens (Cinema Dark) ===== -->
     <Color x:Key="PopoverColor">#18181C</Color>
@@ -122,9 +122,9 @@
     <!-- Official bg-destructive/10: the tint under an error panel or a label. -->
     <SolidColorBrush x:Key="ErrorTintBrush" Color="{StaticResource ErrorColor}" Opacity="0.1" />
     <SolidColorBrush x:Key="WarningBrush" Color="{StaticResource WarningColor}" />
-    <!-- Semantic: success (green-500), info (blue-400), warning already above -->
-    <SolidColorBrush x:Key="SuccessBrush" Color="#22C55E" />
-    <SolidColorBrush x:Key="InfoBrush" Color="#60A5FA" />
+    <!-- WebUI semantic OKLCH status colors converted to sRGB. -->
+    <SolidColorBrush x:Key="SuccessBrush" Color="#57CB60" />
+    <SolidColorBrush x:Key="InfoBrush" Color="#4BA3F7" />
 
     <!-- ===== Brushes: New Semantic Tokens ===== -->
     <SolidColorBrush x:Key="PopoverBrush" Color="{StaticResource PopoverColor}" />
