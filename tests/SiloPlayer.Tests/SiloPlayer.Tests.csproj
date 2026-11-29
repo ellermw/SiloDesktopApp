@@ -65,6 +65,7 @@
     <Compile Include="..\..\src\SiloPlayer\Helpers\EpisodeRailNavigation.cs" Link="Production\EpisodeRailNavigation.cs" />
     <Compile Include="..\..\src\SiloPlayer\Helpers\BulkObservableCollection.cs" Link="Production\BulkObservableCollection.cs" />
     <Compile Include="..\..\src\SiloPlayer\Helpers\ServerOriginDisplay.cs" Link="Production\ServerOriginDisplay.cs" />
+    <Compile Include="..\..\src\SiloPlayer\Helpers\PersonBiographyText.cs" Link="Production\PersonBiographyText.cs" />
     <Compile Include="..\..\src\SiloPlayer\Helpers\LibraryResultCount.cs" Link="Production\LibraryResultCount.cs" />
     <Compile Include="..\..\src\SiloPlayer\Helpers\KeptPageEntry.cs" Link="Production\KeptPageEntry.cs" />
     <Compile Include="..\..\src\SiloPlayer\Helpers\InviteDeepLink.cs" Link="Production\InviteDeepLink.cs" />
