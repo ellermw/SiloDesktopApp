@@ -55,7 +55,13 @@ internal static class SharedAppearanceNativeFixture
         await vm.SetAccessibilityAsync(textScale: "x-large", textWeight: "strong", highContrast: true);
         await theme.SyncFromServerAsync();
         ColorIs("PrimaryTextBrush", "#FFFFFFFF");
-        ColorIs("BorderBrush", "#FF8091A7");
+        ColorIs("BorderBrush", "#FF717175");
+        ColorIs("SecondaryTextBrush", "#FFE6E6E8");
+        ColorIs("InputBorderBrush", "#FF82828A");
+        ColorIs("SurfaceBrush", "#FF333336");
+        ColorIs("SurfaceHoverBrush", "#FF46464A");
+        ColorIs("SurfaceRaisedBrush", "#FF535358");
+        ColorIs("AccentBackgroundBrush", "#FF424246");
         ColorIs("AccentBrush", "#FF4F46E5");
         ColorIs("FocusVisualPrimaryBrush", "#FFFFFFFF");
         ColorIs("AccentForegroundBrush", "#FFFFFFFF");
