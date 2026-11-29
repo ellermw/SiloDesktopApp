@@ -317,7 +317,7 @@ public sealed partial class AdminCollectionsPage
             if (Controller.Capabilities?.ImportSources.Contains("mdblist") == true) options.Add(("mdblist", "MDBList"));
             if (Controller.Capabilities?.ImportSources.Contains("tmdb_list") == true) options.Add(("tmdb_list", "TMDB list"));
             if (Controller.Capabilities?.ImportSources.Contains("tmdb") == true) options.Add(("tmdb", "TMDB chart"));
-            _contents.Children.Add(Select("CollectionListSource", options, source, value =>
+            _contents.Children.Add(FieldSelect("CollectionListSource", options, source, value =>
             {
                 draft["collection_type"] = value == "mdblist" ? "mdblist" : "tmdb";
                 draft["source_config"] = new JsonObject { ["mode"] = value == "tmdb_list" ? "tmdb_list" : value == "mdblist" ? "mdblist_json" : "tmdb_preset" };
@@ -348,7 +348,7 @@ public sealed partial class AdminCollectionsPage
                 RenderEditor();
             }
             var preset = config["preset"]?.ToString() ?? "trending";
-            _contents.Children.Add(Select("CollectionChart", [("trending", "Trending"), ("popular", "Popular"), ("top_rated", "Top rated"), ("now_playing", "In theaters"), ("upcoming", "Upcoming"), ("airing_today", "Airing today"), ("on_the_air", "On the air")], preset, value => { config["preset"] = value; ChangedChart(); return Task.CompletedTask; }));
+            _contents.Children.Add(FieldSelect("CollectionChart", [("trending", "Trending"), ("popular", "Popular"), ("top_rated", "Top rated"), ("now_playing", "In theaters"), ("upcoming", "Upcoming"), ("airing_today", "Airing today"), ("on_the_air", "On the air")], preset, value => { config["preset"] = value; ChangedChart(); return Task.CompletedTask; }));
             (string, string)[] mediaOptions = preset switch
             {
                 "trending" => new[] { ("movie", "Movies"), ("tv", "TV shows"), ("all", "Both") },
@@ -356,8 +356,8 @@ public sealed partial class AdminCollectionsPage
                 "airing_today" or "on_the_air" => [("tv", "TV shows")],
                 _ => [("movie", "Movies"), ("tv", "TV shows")]
             };
-            _contents.Children.Add(Select("CollectionChartMedia", mediaOptions, config["media_type"]?.ToString() ?? "all", value => { config["media_type"] = value; ChangedChart(); return Task.CompletedTask; }));
-            if (preset == "trending") _contents.Children.Add(Select("CollectionChartWindow", [("day", "Today"), ("week", "This week")], config["time_window"]?.ToString() ?? "day", value => { config["time_window"] = value; ChangedChart(); return Task.CompletedTask; }));
+            _contents.Children.Add(FieldSelect("CollectionChartMedia", mediaOptions, config["media_type"]?.ToString() ?? "all", value => { config["media_type"] = value; ChangedChart(); return Task.CompletedTask; }));
+            if (preset == "trending") _contents.Children.Add(FieldSelect("CollectionChartWindow", [("day", "Today"), ("week", "This week")], config["time_window"]?.ToString() ?? "day", value => { config["time_window"] = value; ChangedChart(); return Task.CompletedTask; }));
         }
         else if (source == "tmdb_collection") Input(_contents, "TMDB collection ID", "CollectionFranchise", config["collection_id"]?.ToString() ?? "", value =>
         {
@@ -372,7 +372,7 @@ public sealed partial class AdminCollectionsPage
             else _invalidFields.Add("list-limit");
         });
         RenderSyncedSort(draft);
-        _contents.Children.Add(Select("CollectionSchedulePreset", [("", "Manual only"), ("0 * * * *", "Every hour"), ("0 */6 * * *", "Every 6 hours"), ("0 3 * * *", "Every day at 3:00 AM"), ("0 3 * * 1", "Every Monday at 3:00 AM"), ("0 3 * * 0", "Every Sunday at 3:00 AM"), ("0 3 1 * *", "Monthly on the 1st at 3:00 AM")], draft["sync_schedule"]?.ToString() ?? "", value => { draft["sync_schedule"] = value; RenderEditor(); return Task.CompletedTask; }));
+        _contents.Children.Add(FieldSelect("CollectionSchedulePreset", [("", "Manual only"), ("0 * * * *", "Every hour"), ("0 */6 * * *", "Every 6 hours"), ("0 3 * * *", "Every day at 3:00 AM"), ("0 3 * * 1", "Every Monday at 3:00 AM"), ("0 3 * * 0", "Every Sunday at 3:00 AM"), ("0 3 1 * *", "Monthly on the 1st at 3:00 AM")], draft["sync_schedule"]?.ToString() ?? "", value => { draft["sync_schedule"] = value; RenderEditor(); return Task.CompletedTask; }));
         Input(_contents, "Custom schedule (server time)", "CollectionSchedule", draft["sync_schedule"]?.ToString() ?? "", value => draft["sync_schedule"] = value);
         if (id != null)
         {
