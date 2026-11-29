@@ -65,7 +65,7 @@ public partial class HomeViewModel : ObservableObject,
 
     private async Task RefreshPreferenceLayoutAsync(ApiRequestContext context)
     {
-        while (_loadInProgress && _homeApi.IsCurrentContext(context)) await Task.Delay(20);
+        if (_layoutLoad is { } loading) await loading.Task;
         if (!_homeApi.IsCurrentContext(context) || _loadedContext != context) return;
         InvalidateCache();
         if (_isActive) await LoadAsync();
@@ -264,7 +264,7 @@ public partial class HomeViewModel : ObservableObject,
     private bool _lastDismissedWasInitial;
 
     private DateTime _lastLoadedAt = DateTime.MinValue;
-    private bool _loadInProgress;
+    private TaskCompletionSource? _layoutLoad;
     private bool _localizedReloadPending;
     private bool _hasLoadedLayout;
     private CancellationTokenSource? _sectionLoadCts;
@@ -596,7 +596,7 @@ public partial class HomeViewModel : ObservableObject,
     [RelayCommand]
     private async Task LoadAsync()
     {
-        if (_loadInProgress) return;
+        if (_layoutLoad != null) return;
 
         var profileId = _authService.SelectedProfileId;
         var (context, owner) = _homeApi.CaptureContextAndOwner();
@@ -638,7 +638,7 @@ public partial class HomeViewModel : ObservableObject,
             return;
         }
 
-        _loadInProgress = true;
+        var load = _layoutLoad = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var hadContent = FeaturedSections.Count + Sections.Count > 0;
         IsLoading = !hadContent;
         SetLocalizedMessage(nameof(ErrorMessage), () => null, value => ErrorMessage = value);
@@ -726,7 +726,8 @@ public partial class HomeViewModel : ObservableObject,
         }
         finally
         {
-            _loadInProgress = false;
+            _layoutLoad = null;
+            load.TrySetResult();
             if (_localizedReloadPending)
             {
                 _localizedReloadPending = false;
@@ -743,27 +744,70 @@ public partial class HomeViewModel : ObservableObject,
         }
     }
 
+    private static readonly TimeSpan SurfaceQuietTime = TimeSpan.FromMilliseconds(150);
+    private readonly object _surfaceMotionGate = new();
     private long _lastSurfaceMotion;
+    private TaskCompletionSource? _surfaceStill;
+    private Timer? _surfaceStillTimer;
+    private int _surfaceWaiters;
 
-    /// <summary>
-    /// The page showing Home reports each movement of its scroller. A realtime refresh applies each
-    /// refreshed row once the page has been still briefly, so cards changing under a moving page never
-    /// add work to its frames.
-    /// </summary>
-    public void NoteSurfaceMotion() => Volatile.Write(ref _lastSurfaceMotion, System.Diagnostics.Stopwatch.GetTimestamp());
-
-    private bool IsSurfaceMoving =>
-        Volatile.Read(ref _lastSurfaceMotion) is var at && at != 0
-        && System.Diagnostics.Stopwatch.GetElapsedTime(at).TotalMilliseconds < 150;
-
-    private static readonly TimeSpan StillSurfacePoll = TimeSpan.FromMilliseconds(100);
-    private const int StillSurfaceMaxPolls = 50;
+    /// <summary>Rearms the quiet deadline while Home is scrolling.</summary>
+    public void NoteSurfaceMotion()
+    {
+        lock (_surfaceMotionGate)
+        {
+            _lastSurfaceMotion = System.Diagnostics.Stopwatch.GetTimestamp();
+            _surfaceStillTimer?.Change(SurfaceQuietTime, Timeout.InfiniteTimeSpan);
+        }
+    }
 
     private async Task WaitForStillSurfaceAsync(CancellationToken ct)
     {
-        // Never hold refreshed content back for more than a few seconds of continuous scrolling.
-        for (var poll = 0; poll < StillSurfaceMaxPolls && IsSurfaceMoving; poll++)
-            await Task.Delay(StillSurfacePoll, ct).ConfigureAwait(false);
+        Task still;
+        lock (_surfaceMotionGate)
+        {
+            var remaining = SurfaceQuietTime - System.Diagnostics.Stopwatch.GetElapsedTime(_lastSurfaceMotion);
+            if (_lastSurfaceMotion == 0 || remaining <= TimeSpan.Zero) return;
+            if (_surfaceStill == null)
+            {
+                _surfaceStill = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _surfaceStillTimer = new Timer(_ => SignalStillSurface(), null, remaining, Timeout.InfiniteTimeSpan);
+            }
+            still = _surfaceStill.Task;
+            _surfaceWaiters++;
+        }
+
+        try { await still.WaitAsync(TimeSpan.FromSeconds(5), ct).ConfigureAwait(false); }
+        catch (TimeoutException) { /* Continuous scrolling must not hold results indefinitely. */ }
+        finally
+        {
+            lock (_surfaceMotionGate)
+            {
+                if (--_surfaceWaiters == 0)
+                {
+                    _surfaceStillTimer?.Dispose();
+                    _surfaceStillTimer = null;
+                    _surfaceStill = null;
+                }
+            }
+        }
+    }
+
+    private void SignalStillSurface()
+    {
+        lock (_surfaceMotionGate)
+        {
+            var remaining = SurfaceQuietTime - System.Diagnostics.Stopwatch.GetElapsedTime(_lastSurfaceMotion);
+            if (remaining > TimeSpan.Zero)
+            {
+                _surfaceStillTimer?.Change(remaining, Timeout.InfiniteTimeSpan);
+                return;
+            }
+            _surfaceStillTimer?.Dispose();
+            _surfaceStillTimer = null;
+            _surfaceStill?.TrySetResult();
+            _surfaceStill = null;
+        }
     }
 
     private static RefreshRows RowsAffectedBy(string type) => type switch
@@ -1392,7 +1436,7 @@ public partial class HomeViewModel : ObservableObject,
 
     public void InvalidateLocalizedReads()
     {
-        _localizedReloadPending |= _loadInProgress;
+        _localizedReloadPending |= _layoutLoad != null;
         _sectionLoadCts?.Cancel();
         _sectionLoadCts?.Dispose();
         _sectionLoadCts = new CancellationTokenSource();

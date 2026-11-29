@@ -239,7 +239,7 @@ public sealed class CurrentHomeParitySourceTests
         Assert.Contains("_renderedSurfaceGeneration != ViewModel.SurfaceGeneration", page);
         Assert.Contains("row.RefreshPresentation();", page);
         Assert.Contains("Math.Clamp(e.NewSize.Height * ratio, 380, 760)", page);
-        Assert.Contains("if (_loadInProgress) return;", viewModel);
+        Assert.Contains("if (_layoutLoad != null) return;", viewModel);
         Assert.Contains("IsLoading = !hadContent;", viewModel);
         Assert.Contains("private int _renderRevision", viewModel);
         Assert.Contains("BumpRenderRevision", viewModel);
