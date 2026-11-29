@@ -32,6 +32,55 @@ public sealed class AdminSettingsFormTests
         Assert.Equal(new[] { "redis.db" }, form.DirtyKeys);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void KeepSavedRedisUrlWithdrawsItsDatabaseAfterARefresh(bool editUrlAgain)
+    {
+        var form = Loaded();
+        form.StageRedisUrl("redis://first");
+        form.Reload(new Dictionary<string, string> { ["redis.db"] = "4" }, "\"v2\"", preserveDraft: true);
+        if (editUrlAgain) form.StageRedisUrl("redis://second");
+        Assert.Equal("3", form.Get("redis.db"));
+        form.KeepSavedRedisUrl();
+        Assert.Empty(form.DirtyKeys);
+        Assert.Equal("4", form.Get("redis.db"));
+    }
+
+    [Theory]
+    [InlineData("before", "5")]
+    [InlineData("after", "5")]
+    [InlineData("reported saved", "5")]
+    [InlineData("changed back", "3")]
+    public void KeepSavedRedisUrlPreservesTheAdminsDatabaseEdit(string sequence, string expected)
+    {
+        var form = Loaded();
+        if (sequence is "before" or "reported saved") form.Set("redis.db", "5");
+        if (sequence == "reported saved")
+            form.Reload(new Dictionary<string, string> { ["redis.db"] = "5" }, "\"v2\"", preserveDraft: true);
+        form.StageRedisUrl("redis://first");
+        if (sequence is "after" or "changed back") form.Set("redis.db", "5");
+        form.Reload(new Dictionary<string, string> { ["redis.db"] = "4" }, "\"v3\"", preserveDraft: true);
+        if (sequence == "changed back") form.Set("redis.db", "3");
+        form.StageRedisUrl("redis://second");
+        form.KeepSavedRedisUrl();
+        Assert.Equal(new[] { "redis.db" }, form.DirtyKeys);
+        Assert.Equal(expected, form.Get("redis.db"));
+    }
+
+    [Fact]
+    public void SettingsAcknowledgementClearsTheDatabaseClaim()
+    {
+        var form = Loaded();
+        form.StageRedisUrl("redis://first");
+        var save = form.CaptureSave();
+        form.StageRedisUrl("redis://second");
+        form.Acknowledge(save, new Dictionary<string, string> { ["redis.db"] = "4" }, "\"v2\"", false);
+        form.KeepSavedRedisUrl();
+        Assert.Equal(new[] { "redis.db" }, form.DirtyKeys);
+        Assert.Equal("3", form.Get("redis.db"));
+    }
+
     [Fact]
     public void SaveAcknowledgementUsesNewValidatorAndPreservesLaterEdits()
     {

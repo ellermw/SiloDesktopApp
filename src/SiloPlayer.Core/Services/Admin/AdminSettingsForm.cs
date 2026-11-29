@@ -35,6 +35,7 @@ public sealed class AdminSettingsForm
     private readonly HashSet<string> _dirty = new(StringComparer.Ordinal);
     private string _etag;
     private AdminSettingsSaveIntent? _pending;
+    private string? _redisDbClaimedByUrl;
     private AdminEnvManagedSettings _environment = AdminEnvManagedSettings.None;
     // The secrets the server reports as set (sensitive-status "configured"); null until a status read has answered.
     private HashSet<string>? _configured;
@@ -109,6 +110,7 @@ public sealed class AdminSettingsForm
     {
         RequireKey(key);
         if (_environment.IsManaged(key) && !(key == "redis.db" && value.Trim().Length == 0)) return;
+        if (key == "redis.db") _redisDbClaimedByUrl = null;
         _values[key] = value;
         _versions[key] = _versions.GetValueOrDefault(key) + 1;
         // Erasing an edit goes back to what is saved: an undone edit leaves nothing staged. A set secret is the exception, where an empty value
@@ -132,6 +134,7 @@ public sealed class AdminSettingsForm
     public void Reset(string key)
     {
         RequireKey(key);
+        if (key == "redis.db") _redisDbClaimedByUrl = null;
         _values[key] = GetPersisted(key);
         _versions[key] = _versions.GetValueOrDefault(key) + 1;
         _dirty.Remove(key);
@@ -145,13 +148,17 @@ public sealed class AdminSettingsForm
         if (_environment.IsManaged("redis.url")) return;
         Set("redis.url", url);
         var db = Get("redis.db");
+        var claimed = db != "" && (db == _redisDbClaimedByUrl || !_dirty.Contains("redis.db"));
         if (db != "") Set("redis.db", db, stage: true);
+        _redisDbClaimedByUrl = claimed && _dirty.Contains("redis.db") ? db : null;
     }
 
     public void KeepSavedRedisUrl()
     {
         Reset("redis.url");
-        if (Get("redis.db") == GetPersisted("redis.db")) Reset("redis.db");
+        var db = Get("redis.db");
+        if (db == _redisDbClaimedByUrl || db == GetPersisted("redis.db")) Reset("redis.db");
+        _redisDbClaimedByUrl = null;
     }
 
     public AdminSettingsSaveIntent CaptureSave(IEnumerable<string>? excludedKeys = null)
@@ -167,6 +174,7 @@ public sealed class AdminSettingsForm
     {
         RequireStrongETag(etag);
         if (!ReferenceEquals(_pending, intent) || _etag != intent.ETag) throw new InvalidOperationException("The settings baseline changed during the save.");
+        _redisDbClaimedByUrl = null;
         foreach (var (key, submitted) in intent.Values)
         {
             RequireKey(key);
