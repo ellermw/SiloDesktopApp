@@ -182,8 +182,9 @@ public sealed partial class MainWindow : Window
         _playerService.StateChanged += OnPlayerStateChanged;
         MiniPlayerBarControl.SizeChanged += (_, args) =>
         {
+            // The audiobook bar sets its own height, which grows when its tools wrap to a second row.
             if (_playerService.State == PlayerState.Minimized && _playerService.IsAudiobook)
-                NavView.Margin = new Thickness(0, 0, 0, Controls.MiniPlayerBar.AudiobookHeightForWidth(args.NewSize.Width));
+                NavView.Margin = new Thickness(0, 0, 0, args.NewSize.Height);
         };
         _authService.LoggedOut += OnAuthLoggedOut;
         _authService.UserChanged += OnAccountAuthorityChanged;
@@ -3162,10 +3163,10 @@ public sealed partial class MainWindow : Window
                 PlayerOverlayControl.Deactivate();
                 PlayerOverlayControl.Visibility = Visibility.Collapsed;
                 if (!IsAdminShellActive) NavView.IsPaneVisible = CanExposeAuthenticatedNavigation;
-                NavView.Margin = new Thickness(0, 0, 0, _playerService.IsAudiobook ? Controls.MiniPlayerBar.AudiobookHeightForWidth(MiniPlayerBarControl.ActualWidth) : 132);
-                ApplyResponsiveShellLayout();
                 MiniPlayerBarControl.Visibility = Visibility.Visible;
                 MiniPlayerBarControl.Activate();
+                NavView.Margin = new Thickness(0, 0, 0, _playerService.IsAudiobook ? MiniPlayerBarControl.Height : 132);
+                ApplyResponsiveShellLayout();
                 break;
         }
         // Every path above settles Now Listening's visibility; the covered shell

@@ -178,6 +178,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await DetailStudioAudioSeasonNativeFixture.RunAsync(parent);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "audiobook-mini-narrow")
+            {
+                await AudiobookMiniBarNarrowNativeFixture.RunAsync(parent);
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "subtitle-upload-reject")
             {
                 await SubtitleUploadRejectNativeFixture.RunAsync(parent);

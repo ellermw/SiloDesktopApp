@@ -9,7 +9,10 @@ namespace SiloPlayer.Controls;
 
 public sealed partial class MiniPlayerBar : UserControl
 {
-    public static double AudiobookHeightForWidth(double width) => width < 640 ? 119 : 121;
+    // Below 640 the tools always take a second row (official #5406); wider bars use one row
+    // unless the tools don't fit beside the transport, which UpdateAudiobookRows measures.
+    public static double AudiobookHeightForWidth(double width) => width < 640 ? 153 : 121;
+    private const double AudiobookChromeHeight = 1 + 8 + 44 + 4 + 8; // top border, padding, seek rail and its gap
     private readonly PlayerService _playerService;
     private readonly SettingsService _settingsService;
     private bool _active;
@@ -59,7 +62,6 @@ public sealed partial class MiniPlayerBar : UserControl
     {
         var width = ActualWidth;
         if (width <= 0) return;
-        if (AudiobookBar.Visibility == Visibility.Visible) Height = AudiobookHeightForWidth(width);
         var chapters = width >= 640 && _playerService.AudiobookChapters.Count > 0;
         AudiobookPreviousChapterButton.Visibility = AudiobookNextChapterButton.Visibility = chapters ? Visibility.Visible : Visibility.Collapsed;
         AudiobookMuteButton.Visibility = AudiobookVolumeSlider.Visibility = width >= 768 ? Visibility.Visible : Visibility.Collapsed;
@@ -80,6 +82,43 @@ public sealed partial class MiniPlayerBar : UserControl
             button.MinWidth = width < 640 ? 22 : 0;
         }
         AudiobookSpeedButton.Padding = width < 640 ? new Thickness(4, 6, 4, 6) : new Thickness(8, 6, 8, 6);
+        UpdateAudiobookRows();
+    }
+
+    // Official #5406: the title and the tools grow equally around the transport, and the tools
+    // never shrink below their content. Below 640, or when the row can't hold title (64/160 px
+    // minimum), transport and tools, the tools take a full second row aligned to the end and the
+    // title grows beside the transport, so nothing is cut or drawn over the transport.
+    private void UpdateAudiobookRows()
+    {
+        var width = ActualWidth;
+        if (width <= 0 || AudiobookBar.Visibility != Visibility.Visible) return;
+        var narrow = width < 640;
+        var spacing = AudiobookControlsRow.ColumnSpacing;
+        var rowWidth = Math.Max(0, width - AudiobookLayout.Padding.Left - AudiobookLayout.Padding.Right);
+        var unbounded = new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity);
+        AudiobookToolsRow.Measure(unbounded);
+        AudiobookTransportRow.Measure(unbounded);
+        var tools = AudiobookToolsRow.DesiredSize;
+        var transport = AudiobookTransportRow.DesiredSize;
+        var titleMinimum = narrow ? 64 : 160;
+        var wrap = narrow || titleMinimum + transport.Width + tools.Width + 2 * spacing > rowWidth;
+        AudiobookTitleColumn.MinWidth = titleMinimum;
+        // On one row the title and tools share what the transport leaves; tools wider than their
+        // share keep their content width and the title takes the rest (min-w-max).
+        var share = (rowWidth - transport.Width - 2 * spacing) / 2;
+        AudiobookToolsColumn.Width = wrap ? GridLength.Auto
+            : tools.Width > share ? new GridLength(tools.Width) : new GridLength(1, GridUnitType.Star);
+        // Wrapped, the transport moves to the last (auto) column and the title spans the empty
+        // middle one, so only one gap separates them.
+        Grid.SetColumnSpan(AudiobookTitleArea, wrap ? 2 : 1);
+        Grid.SetColumn(AudiobookTransportRow, wrap ? 2 : 1);
+        Grid.SetRow(AudiobookToolsRow, wrap ? 1 : 0);
+        Grid.SetColumn(AudiobookToolsRow, wrap ? 0 : 2);
+        Grid.SetColumnSpan(AudiobookToolsRow, wrap ? 3 : 1);
+        AudiobookControlsRow.RowSpacing = wrap ? 4 : 0;
+        var firstRow = Math.Max(AudiobookCoverButton.Height, AudiobookPlayPauseButton.Height);
+        Height = AudiobookChromeHeight + firstRow + (wrap ? 4 + tools.Height : 0);
     }
 
     public void Activate()
@@ -195,6 +234,7 @@ public sealed partial class MiniPlayerBar : UserControl
         _playbackRate = rate;
         AudiobookSpeedButton.Content = AudiobookTransportAppearance.Labels.Rate(rate);
         BuildSpeedFlyout();
+        UpdateAudiobookRows();
     });
 
     private void UpdatePlayPauseIcon()
@@ -335,7 +375,10 @@ public sealed partial class MiniPlayerBar : UserControl
     private void UpdateAudiobookSleepLabel()
     {
         var remaining = _playerService.GetAudiobookSleepRemaining();
-        AudiobookSleepText.Text = AudiobookTransportAppearance.Labels.Sleep(remaining);
+        var label = AudiobookTransportAppearance.Labels.Sleep(remaining);
+        if (AudiobookSleepText.Text == label) return;
+        AudiobookSleepText.Text = label;
+        UpdateAudiobookRows();
     }
 
     private void BuildSettingsFlyout()
@@ -453,10 +496,12 @@ public sealed partial class MiniPlayerBar : UserControl
     private void UpdateAudiobookChapterButtons(AudiobookChapterInfo? chapter)
     {
         var hasChapters = _playerService.AudiobookChapters.Count > 0;
+        var toolsBefore = AudiobookChaptersButton.Visibility;
         AudiobookPreviousChapterButton.Visibility = hasChapters && ActualWidth >= 640 ? Visibility.Visible : Visibility.Collapsed;
         AudiobookNextChapterButton.Visibility = hasChapters && ActualWidth >= 640 ? Visibility.Visible : Visibility.Collapsed;
         AudiobookChaptersButton.Visibility = hasChapters ? Visibility.Visible : Visibility.Collapsed;
         AudiobookNextChapterButton.IsEnabled = chapter != null && chapter.Index + 1 < _playerService.AudiobookChapters.Count;
+        if (AudiobookChaptersButton.Visibility != toolsBefore) UpdateAudiobookRows();
     }
 
     private void UpdateAudiobookSkipButtonLabels(AppSettings settings)

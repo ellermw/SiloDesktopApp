@@ -151,8 +151,8 @@ internal static class MediaParityNativeFixture
             await LayoutAsync(mini, width, 108);
             Invoke(mini, "UpdateResponsiveAudio");
             Invoke(mini, "UpdateAudiobookChapterButtons", new object?[] { null });
-            if (mini.Height != (width < 640 ? 119 : 121))
-                throw new InvalidOperationException("Mini audiobook height clips its 44px seek target and54/56px controls row.");
+            if (mini.Height != (width < 640 ? 153 : 121))
+                throw new InvalidOperationException("Mini audiobook height clips its 44px seek target, 54/56px controls row or the narrow second tools row (official #5406).");
             if (((FrameworkElement)mini.FindName("AudiobookVolumeSlider")).Visibility != (width < 768 ? Visibility.Collapsed : Visibility.Visible)
                 || width < 640 && ((FrameworkElement)mini.FindName("AudiobookPreviousChapterButton")).Visibility != Visibility.Collapsed)
                 throw new InvalidOperationException("Audiobook mini bar timer restores hidden narrow utilities.");
