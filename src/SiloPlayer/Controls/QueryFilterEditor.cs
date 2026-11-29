@@ -36,8 +36,8 @@ public sealed class QueryFilterEditor : UserControl
     }
     private bool _advancedMode;
     private readonly StackPanel _modes = new() { Orientation = Orientation.Horizontal, Spacing = 4 };
-    private readonly Button _guidedButton = new() { Content = "Guided", Height = 24, MinHeight = 0, MinWidth = 0, FontSize = 12, Padding = new(8, 0, 8, 0) };
-    private readonly Button _advancedButton = new() { Content = "Advanced", Height = 24, MinHeight = 0, MinWidth = 0, FontSize = 12, Padding = new(8, 0, 8, 0) };
+    private readonly Button _guidedButton = new() { Content = "Guided", MinHeight = 24, MinWidth = 0, FontSize = 12, Padding = new(8, 0, 8, 0) };
+    private readonly Button _advancedButton = new() { Content = "Advanced", MinHeight = 24, MinWidth = 0, FontSize = 12, Padding = new(8, 0, 8, 0) };
     private readonly TextBlock _guidedUnavailable = new() { Text = GuidedQuerySupport.UnavailableMessage, FontSize = 12, TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
     /// <summary>A guided choice: its wire value and what the interface shows for it.</summary>
     private sealed record GuidedChoice(string Value, string Label) { public override string ToString() => Label; }
