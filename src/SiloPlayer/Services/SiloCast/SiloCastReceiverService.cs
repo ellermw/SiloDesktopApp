@@ -15,6 +15,7 @@ namespace SiloPlayer.Services.SiloCast;
 public sealed class SiloCastReceiverService(SettingsService settings, AuthService localAuth,
     SiloApiClient localApi, PlayerService player, SiloCastHandoff? handoff = null) : IAsyncDisposable
 {
+    private static readonly TimeSpan NetworkCategoryCheckInterval = TimeSpan.FromSeconds(30);
     private readonly SiloCastHandoff _handoff = handoff ?? new();
     private readonly SemaphoreSlim _lifecycle = new(1, 1);
     private readonly SemaphoreSlim _operations = new(1, 1);
@@ -617,9 +618,11 @@ public sealed class SiloCastReceiverService(SettingsService settings, AuthServic
             {
                 if (localApi.BaseUrl != lastServer)
                 { lastServer = localApi.BaseUrl; await EndRemotePlaybackAsync(); await RefreshSafelyAsync(); }
-                if (settings.Load().SiloCastEnabled && DateTimeOffset.UtcNow >= networkCheck)
+                if (localAuth.IsLoggedIn && settings.Load().SiloCastEnabled && DateTimeOffset.UtcNow >= networkCheck)
                 {
-                    networkCheck = DateTimeOffset.UtcNow.AddSeconds(5);
+                    // Address changes already trigger RefreshSafelyAsync. This
+                    // catches category changes that leave the address intact.
+                    networkCheck = DateTimeOffset.UtcNow + NetworkCategoryCheckInterval;
                     var network = string.Join(",", SiloCastNetwork.GetEligibleAddresses().Select(a => a.ToString()).Order());
                     if (lastNetwork != null && network != lastNetwork) await RefreshSafelyAsync();
                     lastNetwork = network;
