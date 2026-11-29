@@ -598,7 +598,9 @@ internal static class AdminSignInProvisioningNativeFixture
             if (!new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast)
                 Check(primary.Background is SolidColorBrush fill && fill.Color == Microsoft.UI.ColorHelper.FromArgb(255, 0xDC, 0x26, 0x26), "password-off destructive button is red");
             var surface = Descendants(dialog).OfType<Border>().Single(b => b.Name == "BackgroundElement");
-            Check(Bounds(cancel).Right <= Bounds(primary).Left, "Cancel precedes the destructive action");
+            var cancelBounds = Bounds(cancel);
+            var primaryBounds = Bounds(primary);
+            Check(cancelBounds.Right <= primaryBounds.Left, $"Cancel precedes the destructive action at {width} ({state}, Cancel ends at {cancelBounds.Right:F1}, confirm starts at {primaryBounds.Left:F1})");
             foreach (var text in Descendants(surface).OfType<TextBlock>().Where(t => t.IsLoaded && t.Visibility == Visibility.Visible && t.ActualWidth > 0))
             {
                 var bounds = Bounds(text);

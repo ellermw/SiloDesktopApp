@@ -71,6 +71,7 @@ public sealed partial class AdminSignInSettingsPage
                 accounts.Children.Add(Linked(usersLink, usersLink, RequestUsers, "SignInPasswordOffUsers", 12));
             }
             dialog.IsPrimaryButtonEnabled = true;
+            ArrangePasswordOffActions(dialog);
             (FrameworkElementAutomationPeer.FromElement(accounts) ?? FrameworkElementAutomationPeer.CreatePeerForElement(accounts))
                 ?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
         };
@@ -86,17 +87,21 @@ public sealed partial class AdminSignInSettingsPage
 
     private static void ArrangePasswordOffActions(ContentDialog dialog)
     {
-        var commands = EditorDialogPresentation.Descendants<Grid>(dialog).FirstOrDefault(grid => grid.Name == "CommandSpace");
-        if (commands?.ColumnDefinitions.Count != 5) return;
-        var cancel = commands.Children.OfType<Button>().FirstOrDefault(button => button.Name == "CloseButton");
-        var confirm = commands.Children.OfType<Button>().FirstOrDefault(button => button.Name == "PrimaryButton");
-        if (cancel == null || confirm == null) return;
-        commands.ColumnDefinitions[2].Width = GridLength.Auto;
-        commands.ColumnDefinitions[4].Width = GridLength.Auto;
-        Grid.SetColumn(cancel, 2);
-        Grid.SetColumn(confirm, 4);
-        cancel.TabIndex = 0;
-        confirm.TabIndex = 1;
+        // Let WinUI finish applying its command visibility state before moving the buttons.
+        dialog.DispatcherQueue.TryEnqueue(() =>
+        {
+            var commands = EditorDialogPresentation.Descendants<Grid>(dialog).FirstOrDefault(grid => grid.Name == "CommandSpace");
+            if (commands?.ColumnDefinitions.Count != 5) return;
+            var cancel = commands.Children.OfType<Button>().FirstOrDefault(button => button.Name == "CloseButton");
+            var confirm = commands.Children.OfType<Button>().FirstOrDefault(button => button.Name == "PrimaryButton");
+            if (cancel == null || confirm == null) return;
+            commands.ColumnDefinitions[2].Width = GridLength.Auto;
+            commands.ColumnDefinitions[4].Width = GridLength.Auto;
+            Grid.SetColumn(cancel, 2);
+            Grid.SetColumn(confirm, 4);
+            cancel.TabIndex = 0;
+            confirm.TabIndex = 1;
+        });
     }
 
     private static FrameworkElement PasswordOffGroup(AdminPasswordOffAccountList group, AdminPasswordOffContext context, CancellationToken ct)
