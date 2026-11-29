@@ -215,6 +215,14 @@ public sealed class AdminGeneralSettingsController : IDisposable
             catch (OperationCanceledException) when (!action.IsCurrent) { }
             catch (AdminSettingsConflictException) { Update(action, () => { _form?.EndSave(intent); _state = _state with { Saving = false, Conflict = true, Error = "Settings changed on the server. Reload and review your changes." }; }); }
             catch (AdminSettingsOutcomeUnknownException) { Update(action, () => { _form?.EndSave(intent); _state = _state with { Saving = false, OutcomeUnknown = true, Error = "The save outcome is unknown. Reload and review before saving again." }; }); }
+            catch (ApiException error) when (error is { StatusCode: 409, ProblemType: "sign_in_provider_required" })
+            {
+                Update(action, () =>
+                {
+                    _form?.EndSave(intent);
+                    _state = _state with { Saving = false, Error = error.Message, ErrorCode = error.ProblemType };
+                });
+            }
             catch (Exception error) { Update(action, () => { _form?.EndSave(intent); _state = _state with { Saving = false, Error = "Failed to update settings.", ErrorCode = (error as ApiException)?.ErrorCode, Failure = AdminFailures.Classify(error, action) }; }); }
             if (savedKeys != null && _lifetime.IsCurrent(action) && Saved is { } handlers)
                 foreach (Action<IReadOnlyCollection<string>> handler in handlers.GetInvocationList())

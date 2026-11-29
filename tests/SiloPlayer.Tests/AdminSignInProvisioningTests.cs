@@ -15,6 +15,7 @@ namespace SiloPlayer.Tests;
 public sealed class AdminSignInProvisioningTests
 {
     private const string Local = "auth.local_password_login";
+    private const string PasswordOffPath = "/api/v2/admin/sign-in/local-password-off/accounts";
 
     /// <summary>One OIDC installation: client secret + issuer + a display name entry, with the deployment owning what a test names.</summary>
     private sealed class Harness : IDisposable
@@ -34,6 +35,9 @@ public sealed class AdminSignInProvisioningTests
         internal int DisplayOrder = 4;
         internal TaskCompletionSource? BindingGate;
         internal string? RefusalBody;
+        internal bool PasswordOffSupported, LocalLogin = true;
+        internal string PublicUrl = "https://fixture.invalid", SignInMode = "oauth", ProviderId = "3";
+        internal Func<string, HttpResponseMessage>? PasswordOffResponse;
         /// <summary>Account ids another session deleted: reading one answers 404 not_found.</summary>
         internal readonly HashSet<string> Gone = [];
         internal Harness()
@@ -56,10 +60,18 @@ public sealed class AdminSignInProvisioningTests
                 if (path.StartsWith("/api/v2/admin/users/") && Gone.Contains(path["/api/v2/admin/users/".Length..])) return AdminMonitorKit.Json("""{"type":"https://siloserver.org/docs/api/v2/problems/not_found","status":404}""", HttpStatusCode.NotFound);
                 return path switch
                 {
-                    "/api/v2/admin/settings/effective" => Reply("""{"auth.local_password_login":"true","auth.email_auto_match":"false","auth.user_api_keys":"false","signup.enabled":"false","password_reset.self_service_enabled":"false","server.public_url":"https://fixture.invalid"}"""),
+                    "/api/v2/admin/settings/effective" => Reply(JsonSerializer.Serialize(new Dictionary<string, string>
+                    {
+                        [Local] = LocalLogin ? "true" : "false", [AdminSignInController.EmailMatch] = "false",
+                        ["auth.user_api_keys"] = "false", ["signup.enabled"] = "false",
+                        ["password_reset.self_service_enabled"] = "false", ["server.public_url"] = PublicUrl,
+                    })),
                     "/api/v2/admin/settings/sensitive-status" => Reply("""{"configured":[],"managed_by_env":[]}"""),
                     "/api/v2/admin/settings/restart-keys" => Reply("""{"keys":[],"prefixes":[]}"""),
-                    "/api/v2/auth/external-sign-in/capabilities" => Reply("""{"available":true,"break_glass":true,"connection_test":true,"live_provider_changes":true}"""),
+                    "/api/v2/auth/external-sign-in/capabilities" => Reply(PasswordOffSupported
+                        ? """{"available":true,"break_glass":true,"connection_test":true,"live_provider_changes":true,"local_password_off_accounts":true}"""
+                        : """{"available":true,"break_glass":true,"connection_test":true,"live_provider_changes":true}"""),
+                    PasswordOffPath => PasswordOffResponse?.Invoke(request.RequestUri.Query) ?? Reply("{}"),
                     "/api/v2/admin/users" => Reply("{\"items\":[{\"id\":\"1\",\"username\":\"fixture\",\"role\":\"admin\",\"enabled\":true,\"is_owner\":true,\"break_glass\":true,\"password_login\":true}" + (SecondAdmin ? ",{\"id\":\"2\",\"username\":\"second\",\"role\":\"admin\",\"enabled\":true,\"is_owner\":false,\"break_glass\":true,\"password_login\":true}" : "") + "],\"page\":{\"has_more\":false}}"),
                     "/api/v2/admin/users/2" => Reply("""{"id":"2","username":"second","role":"admin","enabled":true,"is_owner":false,"break_glass":true,"password_login":true}"""),
                     "/api/v2/admin/users/1" => Reply("{\"id\":\"1\",\"username\":\"fixture\",\"role\":\"admin\",\"enabled\":true,\"is_owner\":true,\"break_glass\":" + (AccountQualifies ? "true" : "false") + ",\"password_login\":true}"),
@@ -71,14 +83,14 @@ public sealed class AdminSignInProvisioningTests
         private static HttpResponseMessage Reply(string body, string tag = "\"fixture-1\"") { var response = AdminMonitorKit.Json(body); response.Headers.TryAddWithoutValidation("ETag", tag); return response; }
         private string Inventory()
         {
-            var capability = new JsonObject { ["id"] = "oidc", ["type"] = "auth_provider.v1", ["sign_in_mode"] = Network ? "network" : "oauth", ["display_name"] = "Fixture OIDC", ["metadata"] = new JsonObject { ["connection_test"] = true, ["connection_test_username_field"] = "oidc.lookup_user" } };
+            var capability = new JsonObject { ["id"] = "oidc", ["type"] = "auth_provider.v1", ["sign_in_mode"] = Network ? "network" : SignInMode, ["display_name"] = "Fixture OIDC", ["metadata"] = new JsonObject { ["connection_test"] = true, ["connection_test_username_field"] = "oidc.lookup_user" } };
             if (CapabilityManaged != null) capability["env_managed"] = JsonNode.Parse(CapabilityManaged);
             var binding = new JsonObject { ["capability_id"] = "oidc", ["enabled"] = BindingEnabled, ["display_order"] = DisplayOrder, ["auto_provision"] = AutoProvision, ["default_login"] = DefaultLogin, ["callback_url"] = "https://fixture.invalid/api/v2/auth/oauth/3/callback", ["post_logout_redirect_url"] = "", ["callback_mode"] = "installation", ["callback_pending"] = Pending };
             if (BindingManaged != null) binding["env_managed"] = JsonNode.Parse(BindingManaged);
             if (OmitDefaultLogin) binding.Remove("default_login");
             var install = new JsonObject
             {
-                ["id"] = "3", ["plugin_id"] = "fixture-oidc", ["enabled"] = true,
+                ["id"] = ProviderId, ["plugin_id"] = "fixture-oidc", ["enabled"] = true,
                 ["capabilities"] = new JsonArray(capability), ["auth_bindings"] = BindingExists ? new JsonArray(binding) : new JsonArray(),
                 ["global_config_schema"] = new JsonArray(new JsonObject
                 {
@@ -465,6 +477,205 @@ public sealed class AdminSignInProvisioningTests
         Assert.Equal("Keep an enabled break-glass administrator with password sign-in before turning off Silo passwords.", h.Controller.Message);
         // The admin turns Silo passwords back on and the page lets them save something else.
         h.Controller.Set(Local, true); Assert.False(h.Controller.Dirty(Local));
+    }
+
+    [Theory]
+    [InlineData("oauth", "", true)]
+    [InlineData("oauth", "  ", true)]
+    [InlineData("oauth", "https://fixture.invalid", false)]
+    [InlineData("credentials", "", false)]
+    public async Task PasswordOffNeedsThePersistedPublicUrlOnlyForOAuth(string mode, string url, bool blocked)
+    {
+        using var h = new Harness { BindingEnabled = true, SignInMode = mode, PublicUrl = url, PasswordOffSupported = true };
+        await h.Open();
+
+        var context = h.Controller.Set(Local, false);
+
+        Assert.Equal(blocked, context == null);
+        Assert.False(h.Controller.Dirty(Local));
+        Assert.Empty(h.Writes);
+        if (blocked) Assert.StartsWith("Set the server's public URL first. Fixture OIDC can't sign anyone in", h.Controller.LocalPasswordError);
+        else Assert.Null(h.Controller.LocalPasswordError);
+    }
+
+    [Theory]
+    [InlineData("sign_in_provider_required", false)]
+    [InlineData("sign_in_provider_required", true)]
+    [InlineData("conflict", false)]
+    public async Task SettingsConflictUsesTheProblemType(string code, bool partialSave)
+    {
+        const string detail = "Keep the current sign-in provider turned on.";
+        using var h = new Harness
+        {
+            BindingEnabled = true, RefusalOnly = "/api/v2/admin/settings", RefusalStatus = 409,
+            RefusalBody = $$"""{"type":"https://siloserver.org/docs/api/v2/problems/{{code}}","detail":"{{detail}}"}""",
+        };
+        await h.Open();
+        h.Controller.Set(Local, false);
+        if (partialSave) Stage(h);
+
+        await h.Controller.SaveAsync(true);
+
+        Assert.Contains("PUT /api/v2/admin/settings", h.Writes);
+        Assert.True(h.Controller.Dirty(Local));
+        Assert.DoesNotContain("break-glass", h.Controller.Message!);
+        if (code == "sign_in_provider_required")
+        {
+            Assert.Equal(detail, h.Controller.LocalPasswordError);
+            Assert.Equal(detail, h.Controller.Message);
+            Assert.False(h.Controller.WritesBlocked);
+            if (partialSave) Assert.Contains(ConfigWrite, h.Writes);
+        }
+        else Assert.True(h.Controller.ReviewRequired);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ProviderTurnOffWithSavedPasswordsOffOrServerRefusalLeavesPageEditable(bool savedOff)
+    {
+        const string detail = "Turn password sign-in back on first.";
+        using var h = new Harness
+        {
+            BindingEnabled = true, LocalLogin = !savedOff, RefusalOnly = "/auth-binding", RefusalStatus = 409,
+            RefusalBody = $$"""{"type":"https://siloserver.org/docs/api/v2/problems/sign_in_provider_required","detail":"{{detail}}"}""",
+        };
+        await h.Open();
+        if (savedOff) h.Controller.Set(Local, true);
+
+        await h.Controller.SetBindingAsync(h.Provider, false, null, true);
+
+        Assert.False(h.Controller.WritesBlocked);
+        Assert.Equal(!savedOff, h.Writes.Contains(BindingWrite));
+        if (savedOff) Assert.Contains(detail.TrimEnd('.'), h.Controller.Message);
+        else Assert.Equal(detail, h.Controller.Message);
+    }
+
+    [Theory]
+    [InlineData("email")]
+    [InlineData("auto")]
+    [InlineData("provider")]
+    public async Task SaveRequiresConfirmationForChangedPasswordOffContext(string changed)
+    {
+        using var h = new Harness { BindingEnabled = true, PasswordOffSupported = true };
+        await h.Open();
+        var owner = h.Controller.Owner!;
+        var initial = Assert.IsType<AdminPasswordOffContext>(h.Controller.Set(Local, false));
+        Assert.Equal("Fixture OIDC", initial.Provider);
+        Assert.True(h.Controller.ConfirmPasswordOff(owner, initial));
+        Assert.Null(h.Controller.PasswordOffConfirmationForSave());
+
+        switch (changed)
+        {
+            case "email": h.Controller.Set(AdminSignInController.EmailMatch, true); break;
+            case "auto": h.Controller.SetAutoProvision(h.Provider, false); break;
+            case "provider": h.ProviderId = "4"; break;
+        }
+        await h.Controller.SaveAsync(true);
+
+        Assert.Empty(h.Writes);
+        var updated = Assert.IsType<AdminPasswordOffContext>(h.Controller.PasswordOffConfirmationForSave());
+        Assert.False(h.Controller.ConfirmPasswordOff(owner, initial));
+        Assert.Equal(changed == "email", updated.EmailMatch);
+        Assert.Equal(changed != "auto", updated.AutoProvision);
+        Assert.Equal(changed == "provider" ? "4" : "3", updated.ProviderId);
+        Assert.True(h.Controller.ConfirmPasswordOff(owner, updated));
+        Assert.Null(h.Controller.PasswordOffConfirmationForSave());
+
+        await h.Controller.SaveAsync(true);
+
+        string[] expected = changed == "auto" ? [BindingWrite, "PUT /api/v2/admin/settings"] : ["PUT /api/v2/admin/settings"];
+        Assert.Equal(expected, h.Writes);
+        Assert.False(h.Controller.Dirty(Local));
+        Assert.Null(h.Controller.Set(Local, true));
+        Assert.Null(h.Controller.PasswordOffConfirmationForSave());
+    }
+
+    [Fact]
+    public async Task AServerWithoutTheAccountsCapabilityStagesPasswordOffWithoutConfirmation()
+    {
+        using var h = new Harness { BindingEnabled = true };
+        await h.Open();
+        Assert.False(h.Controller.Capabilities!.LocalPasswordOffAccounts);
+        Assert.Null(h.Controller.Set(Local, false));
+        Assert.True(h.Controller.Dirty(Local));
+        Assert.Null(h.Controller.PasswordOffConfirmationForSave());
+    }
+
+    [Fact]
+    public async Task PasswordOffReadUsesOpaqueAccountIdsAndEscapesTheCursor()
+    {
+        var queries = new List<string>();
+        using var h = new Harness { PasswordOffResponse = query =>
+        {
+            queries.Add(query);
+            return AdminMonitorKit.Json("""
+                {"items":[{"id":"opaque-17","username":"","email":"","role":"admin","is_owner":true,"reason":"administrator"}],
+                "page":{"has_more":true,"next_cursor":"page+2/="},"email_auto_match":false,"totals":{"email_match":0,"admin_link":5}}
+                """);
+        } };
+        await h.Open();
+        var api = new AdminSignInApi(h.Kit.Client);
+
+        var first = await api.PasswordOffAccountsAsync(h.Controller.Owner!, AdminPasswordOffGroup.AdminLink, false);
+        await Assert.ThrowsAsync<AdminAccessException>(() =>
+            api.PasswordOffAccountsAsync(h.Controller.Owner!, AdminPasswordOffGroup.AdminLink, false, first.Page!.NextCursor));
+
+        Assert.Equal(["?group=admin_link&email_auto_match=false&limit=5", "?group=admin_link&email_auto_match=false&limit=5&cursor=page%2B2%2F%3D"], queries);
+        var row = Assert.Single(first.Items);
+        Assert.Equal("opaque-17", row.Id);
+        Assert.Equal("", row.Username);
+        Assert.True(row.IsOwner);
+        Assert.Equal("administrator", row.Reason);
+        Assert.False(first.EmailAutoMatch);
+        Assert.Equal(5, first.Totals!.AdminLink);
+    }
+
+    [Fact]
+    public async Task PasswordOffPagesKeepEachGroupsLatestCountAndRetryTheSameCursor()
+    {
+        var nextAttempts = 0;
+        using var h = new Harness
+        {
+            BindingEnabled = true, PasswordOffSupported = true,
+            PasswordOffResponse = query =>
+            {
+                Assert.Contains("email_auto_match=true&limit=5", query);
+                if (query.Contains("group=admin_link")) return AdminMonitorKit.Json("""
+                    {"items":[],"page":{"has_more":false},"email_auto_match":true,"totals":{"email_match":10,"admin_link":0}}
+                    """);
+                if (query.EndsWith("&cursor=last") && ++nextAttempts == 1)
+                    return AdminMonitorKit.Json("{}", HttpStatusCode.ServiceUnavailable);
+                var next = query.EndsWith("&cursor=last");
+                var paging = next ? """{"has_more":false}""" : """{"has_more":true,"next_cursor":"last"}""";
+                return AdminMonitorKit.Json($$"""
+                    {"items":[{"id":"{{(next ? "2" : "1")}}","username":"synthetic","email":"person@example.test","role":"user","is_owner":false,"reason":"email_match"}],
+                    "page":{{paging}},"email_auto_match":true,"totals":{"email_match":{{(next ? 2 : 3)}},"admin_link":7}}
+                    """);
+            },
+        };
+        await h.Open();
+        var owner = h.Controller.Owner!;
+        h.Controller.Set(AdminSignInController.EmailMatch, true);
+        var context = Assert.IsType<AdminPasswordOffContext>(h.Controller.Set(Local, false));
+        var match = h.Controller.CreatePasswordOffAccountList(owner, context, AdminPasswordOffGroup.EmailMatch);
+        var link = h.Controller.CreatePasswordOffAccountList(owner, context, AdminPasswordOffGroup.AdminLink);
+
+        await Task.WhenAll(match.LoadNextAsync(), link.LoadNextAsync());
+        Assert.Equal(3, match.Total);
+        Assert.Equal(0, link.Total);
+        Assert.True(match.HasMore);
+        Assert.False(link.HasMore);
+        await match.LoadNextAsync();
+        Assert.True(match.Failed);
+        Assert.True(match.HasMore);
+        Assert.Single(match.Items);
+        await match.LoadNextAsync();
+        Assert.False(match.Failed);
+        Assert.False(match.HasMore);
+        Assert.Equal(2, match.Total);
+        Assert.Equal(["1", "2"], match.Items.Select(a => a.Id));
+        Assert.Equal(2, nextAttempts);
     }
 
     [Fact]

@@ -273,7 +273,8 @@ public sealed class AdminPluginsController : IDisposable
                 // A request that failed its own checks never left this machine.
                 if (error is ArgumentException)
                 { Set(s => s with { Notice = AdminPluginPresentation.Redact(error.Message, 300, secrets), NoticeIsError = true }); return AdminPluginWriteOutcome.NotSent; }
-                if (error is ApiException api && Definite(api))
+                if (error is ApiException api && (Definite(api) || command == AdminPluginCommand.Uninstall &&
+                    api is { StatusCode: 503, ProblemType: "dependency_unavailable", RetryAfterSeconds: not null }))
                 {
                     var conflict = kind == Kind.CatalogSettings && api.StatusCode is 412 or 428;
                     var text = conflict ? AdminPluginsText.T("web.admin.plugins.hooks.plugins.catalogSettings.changed") : RefusalText(api, secrets, UnconfirmedText(kind, command));

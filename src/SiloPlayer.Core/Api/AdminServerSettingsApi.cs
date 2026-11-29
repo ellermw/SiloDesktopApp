@@ -96,6 +96,11 @@ public sealed class AdminServerSettingsApi(SiloApiClient client)
         catch (LoggingSettingsConflictException) { throw new AdminSettingsConflictException(); }
         catch (OperationCanceledException) when (!lease.IsCurrent) { throw; }
         catch (ApiException error) when (error.StatusCode >= 500 || error.StatusCode == 408) { throw new AdminSettingsOutcomeUnknownException(); }
+        catch (ApiException error) when (error is { StatusCode: 409, ProblemType: "sign_in_provider_required" })
+        {
+            throw new ApiException(error.ProblemType, AdminSignInText.ProviderRequiredMessage(error.ProblemDetail ?? error.ProblemTitle), error.StatusCode)
+            { ProblemType = error.ProblemType };
+        }
         catch (ApiException error) { throw keepRefusalDetail ? SanitizeKeepingDetail(error) : Sanitize(error); }
         catch (Exception) { throw new AdminSettingsOutcomeUnknownException(); }
     }
@@ -205,7 +210,7 @@ public sealed class AdminServerSettingsApi(SiloApiClient client)
 
     internal static string SafeCode(string? code) => code is "permission_denied" or "profile_unverified" or "profile_verification_required"
         or "demo_restricted" or "dependency_unavailable" or "validation_failed" or "precondition_required" or "precondition_failed"
-        or "capability_disabled" or "capability_not_configured" or "capability_unsupported" or "rate_limited" or "authentication_required"
+        or "capability_disabled" or "capability_not_configured" or "capability_unsupported" or "rate_limited" or "authentication_required" or "break_glass_required"
         ? code : "unknown";
     internal static ApiException Sanitize(ApiException error) => new(SafeCode(error.ErrorCode), "Settings request failed.", error.StatusCode)
     {

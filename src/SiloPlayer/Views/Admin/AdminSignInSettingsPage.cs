@@ -42,6 +42,7 @@ public sealed partial class AdminSignInSettingsPage : Page, IAdminGutterScrollPa
     private string? _builtProviderError;
     private bool _builtProvidersKnown;
     private TextBlock? _breakGlass;
+    private TextBlock? _localPasswordError;
     private Button? _loadMore;
     private bool _built, _sync;
     private int _formBuilds;
@@ -61,11 +62,7 @@ public sealed partial class AdminSignInSettingsPage : Page, IAdminGutterScrollPa
         _ui.Body.MaxWidth = 1120; _ui.Body.HorizontalAlignment = HorizontalAlignment.Left; _ui.Body.Padding = new(0, 0, 0, 112);
         _ui.Root.Children.Add(_saveBar); SizeChanged += (_, _) => _saveBar.SetAvailableWidth(ActualWidth);
         _saveBar.Discard.Click += (_, _) => Controller.Discard();
-        _saveBar.Save.Click += async (_, _) =>
-        {
-            var owner = Controller.Owner;
-            if (await ConfirmAsync(N("saveTitle"), N("saveBody"), AdminText.T("common.save")) && ReferenceEquals(owner, Controller.Owner)) await Controller.SaveAsync(true);
-        };
+        _saveBar.Save.Click += async (_, _) => await SaveAsync();
         Loaded += async (_, _) => await Controller.OpenAsync(); Unloaded += (_, _) => Close();
     }
     protected override void OnNavigatedFrom(NavigationEventArgs e) { Close(); base.OnNavigatedFrom(e); }
@@ -79,6 +76,22 @@ public sealed partial class AdminSignInSettingsPage : Page, IAdminGutterScrollPa
     }
     private bool PageRtl => FlowDirection == FlowDirection.RightToLeft;
 
+    private async Task SaveAsync()
+    {
+        if (Controller.Owner is not { IsCurrent: true } owner) return;
+        var turningPasswordsOff = Controller.Capabilities?.LocalPasswordOffAccounts == true &&
+            Controller.Dirty(AdminSignInController.Local) && Controller.Value(AdminSignInController.Local) == "false";
+        if (!turningPasswordsOff && !await ConfirmAsync(N("saveTitle"), N("saveBody"), AdminText.T("common.save"))) return;
+        do
+        {
+            if (!ReferenceEquals(owner, Controller.Owner) || !owner.IsCurrent) return;
+            if (Controller.PasswordOffConfirmationForSave() is { } context && !await ConfirmPasswordOffAsync(owner, context)) return;
+            await Controller.SaveAsync(true);
+        }
+        while (ReferenceEquals(owner, Controller.Owner) && !Controller.ReviewRequired && Controller.Message == null &&
+               Controller.PasswordOffConfirmationForSave() != null);
+    }
+
     private void Render()
     {
         if (!Controller.Current) { _built = false; _builtSettingKeys = null; _builtProviders = null; _builtCapabilities = null; _builtProviderError = null; _saveBar.State(0, false, false); return; }
@@ -86,6 +99,13 @@ public sealed partial class AdminSignInSettingsPage : Page, IAdminGutterScrollPa
         // A new account list updates just what depends on it, so a box being typed in is never replaced.
         if (Controller.Loaded && (!_built || !ReferenceEquals(_builtSettingKeys, Controller.SupportedKeys) || !ReferenceEquals(_builtProviders, Controller.Providers) || !ReferenceEquals(_builtCapabilities, Controller.Capabilities) || _builtProviderError != Controller.ProviderError || _builtProvidersKnown != Controller.ProvidersKnown)) Build();
         else if (_built) SyncAccounts();
+        if (_localPasswordError is { } localError)
+        {
+            var message = Controller.LocalPasswordError ?? "";
+            U.UpdateLiveText(localError, message);
+            localError.Visibility = message.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            if (message.Length > 0 && _ui.Feedback.Text == message) _ui.Feedback.Visibility = Visibility.Collapsed;
+        }
         var editable = Controller.Loaded && !Controller.Busy && !Controller.ReviewRequired;
         _saveBar.State(Controller.DirtyCount, Controller.Busy, editable); _saveBar.SetAvailableWidth(ActualWidth);
         _sync = true;
@@ -164,6 +184,9 @@ public sealed partial class AdminSignInSettingsPage : Page, IAdminGutterScrollPa
             invite.Foreground = U.Brush("SecondaryTextBrush"); invite.Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { new TextBlock { Text = T("page.manageInviteCodes"), FontSize = 12 }, WebUiIcon.Create("arrow-right", 12, U.Brush("SecondaryTextBrush")) } };
             invite.Click += (_, _) => AdminShellPage.TryOpenHref("/admin/users?tab=invite-codes"); passwords.SetAction(invite);
             AddSetting(passwords, AdminSignInController.Local, "allowPassword");
+            _localPasswordError = PasswordOffAlert("", "SignInLocalPasswordError");
+            _localPasswordError.Visibility = Visibility.Collapsed;
+            passwords.Add(_localPasswordError);
             AddSetting(passwords, "signup.enabled", "publicSignups"); AddSetting(passwords, "password_reset.self_service_enabled", "passwordReset");
             if (settingKeys.Contains(AdminSignInController.PasswordMinimum)) AddPasswordMinimum(passwords);
             if (settingKeys.Contains(AdminSignInController.PasswordUppercase))
@@ -282,7 +305,13 @@ public sealed partial class AdminSignInSettingsPage : Page, IAdminGutterScrollPa
         _settings[key] = toggle; var row = new AdminSettingsRow(T("page." + label + "Label"), hasDescription ? T("page." + label + "Description") : "", toggle);
         _settingRows[key] = row;
         row.State(Controller.Dirty(key), Controller.RestartKeys.Has(key)); group.Add(row);
-        toggle.Toggled += (_, _) => { if (!_sync) Controller.Set(key, toggle.IsOn); };
+        toggle.Toggled += async (_, _) =>
+        {
+            if (_sync) return;
+            if (Controller.Set(key, toggle.IsOn) is not { } context || Controller.Owner is not { } owner) return;
+            Render();
+            await ConfirmPasswordOffAsync(owner, context);
+        };
     }
 
     // ── Provider choice and the chosen provider's guided setup ──
@@ -368,8 +397,7 @@ public sealed partial class AdminSignInSettingsPage : Page, IAdminGutterScrollPa
     {
         var owner = Controller.Owner; var label = Plain(provider.Name);
         var passwordsOn = Controller.SavedValue(AdminSignInController.Local) != "false";
-        // Turning off the last way people sign in can lock them out: say so, and ask first.
-        if (await ConfirmAsync(T("provider.binding.turnOffTitle", new { name = label }), T(passwordsOn ? "provider.binding.turnOffDescription" : "provider.binding.turnOffDescriptionBreakGlass", new { name = label }), T("provider.binding.turnOffConfirm"), destructive: true)
+        if (await ConfirmAsync(T("provider.binding.turnOffTitle", new { name = label }), T(passwordsOn ? "provider.binding.turnOffDescription" : "provider.binding.turnOffBlocked", new { name = label }), T("provider.binding.turnOffConfirm"), destructive: true, enabled: passwordsOn)
             && ReferenceEquals(owner, Controller.Owner)) await Controller.SetBindingAsync(provider, false, null, true);
     }
 
@@ -760,11 +788,21 @@ public sealed partial class AdminSignInSettingsPage : Page, IAdminGutterScrollPa
     }
 
     /// <summary>A confirmation that holds the page's lease; a destructive one (turning a sign-in method off) uses the official destructive fill.</summary>
-    private async Task<bool> ConfirmAsync(string title, string description, string action, bool destructive = false)
+    private async Task<bool> ConfirmAsync(string title, string description, string action, bool destructive = false, bool enabled = true)
     {
-        var dialog = new ContentDialog { Title = title, Content = U.Text(description), PrimaryButtonText = action, CloseButtonText = AdminText.T("common.cancel"), DefaultButton = ContentDialogButton.Close };
-        if (destructive) AdminSignInDestructiveFill.Apply(dialog);
+        var dialog = CreateConfirmation(title, U.Text(description), action, destructive, enabled);
         return await _ui.ShowAsync(dialog) == ContentDialogResult.Primary;
+    }
+
+    private static ContentDialog CreateConfirmation(string title, FrameworkElement body, string action, bool destructive, bool enabled)
+    {
+        var dialog = new ContentDialog
+        {
+            Title = title, Content = body, PrimaryButtonText = action, CloseButtonText = AdminText.T("common.cancel"),
+            DefaultButton = ContentDialogButton.Close, IsPrimaryButtonEnabled = enabled,
+        };
+        if (destructive) AdminSignInDestructiveFill.Apply(dialog);
+        return dialog;
     }
 
     private static string T(string suffix, object? values = null) => AdminText.T("web.admin.settings.signIn." + suffix, values);

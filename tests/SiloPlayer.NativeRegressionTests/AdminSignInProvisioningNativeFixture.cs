@@ -33,6 +33,8 @@ internal static class AdminSignInProvisioningNativeFixture
     private const string Etag = "\"synthetic-provisioning-1\"";
     private const string Typed = "synthetic-typed-secret-NATIVE-ONLY";
     private const string Evil = "Evil Name Co"; // what the page may show of the saved name below
+    private const string PasswordOffPath = "/api/v2/admin/sign-in/local-password-off/accounts";
+    private enum PasswordOffRead { Empty, Failure, Accounts }
 
     private sealed class Server : HttpMessageHandler
     {
@@ -45,6 +47,10 @@ internal static class AdminSignInProvisioningNativeFixture
         internal bool ConfigRefusalManaged = true, FailInstallations, NoPlugins, Net8Enabled = true, Net8Auto = true;
         internal readonly Dictionary<string, int> Reads = [];
         internal bool NoBreakGlass;
+        internal bool PasswordOffSupported, LocalLogin = true, EmailMatch;
+        internal PasswordOffRead PasswordOffState;
+        internal bool FailPasswordOffContinuation;
+        internal readonly List<string> PasswordOffQueries = [];
         internal int Count(string write) => Writes.Count(w => w == write);
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -58,22 +64,74 @@ internal static class AdminSignInProvisioningNativeFixture
             if (write && path.EndsWith("/config") && ConfigRefusal != 0)
                 return new((HttpStatusCode)ConfigRefusal) { Content = new StringContent("{\"type\":\"https://siloserver.org/docs/api/v2/problems/validation_failed\",\"status\":" + ConfigRefusal + ",\"errors\":[{\"location\":\"body.config.oidc." + (ConfigRefusalManaged ? "issuer\",\"code\":\"managed_by_environment" : "note\",\"code\":\"invalid") + "\",\"detail\":\"synthetic server text\"}]}", Encoding.UTF8, "application/problem+json") };
             if (write && (path.EndsWith("/config") || path.EndsWith("/auth-binding"))) return new(HttpStatusCode.NoContent);
+            if (path == PasswordOffPath) return ReadPasswordOff(request.RequestUri.Query);
+            if (write && path == "/api/v2/admin/settings" && PasswordOffSupported)
+            {
+                using var body = JsonDocument.Parse(Bodies[key]);
+                var values = body.RootElement.GetProperty("values");
+                if (values.TryGetProperty("auth.local_password_login", out var local)) LocalLogin = local.GetString() != "false";
+                if (values.TryGetProperty("auth.email_auto_match", out var matching)) EmailMatch = matching.GetString() == "true";
+                return Reply(new { values, restart_required = false });
+            }
             object data = path switch
             {
-                "/api/v2/auth/external-sign-in/capabilities" => new { available = true, break_glass = true, connection_test = true, live_provider_changes = true },
+                "/api/v2/auth/external-sign-in/capabilities" => new { available = true, break_glass = true, connection_test = true, live_provider_changes = true, local_password_off_accounts = PasswordOffSupported },
                 "/api/v2/admin/plugins/installations" => new { items = NoPlugins ? Array.Empty<object>() : Installations() },
                 "/api/v2/admin/plugins/installations/3/auth-binding/test" => new { ok = false, steps = new[] { new { id = "discovery", label = "Discovery document", ok = true, message = "Synthetic discovery found" }, new { id = "groups", label = "Allowed groups", ok = false, message = "Synthetic group missing" } } },
                 "/api/v2/admin/users" => new { items = new[] { new { id = "1", username = "synthetic-admin", role = "admin", enabled = true, is_owner = true, break_glass = !NoBreakGlass, password_login = true } }, page = new { has_more = false } },
                 "/api/v2/admin/users/1" => new { id = "1", username = "synthetic-admin", role = "admin", enabled = true, is_owner = true, break_glass = !NoBreakGlass, password_login = true },
-                "/api/v2/admin/settings/effective" => new Dictionary<string, string> { ["auth.local_password_login"] = "true", ["signup.enabled"] = "false", ["password_reset.self_service_enabled"] = "false", ["auth.email_auto_match"] = "false", ["auth.user_api_keys"] = "false", ["server.public_url"] = "https://fixture.invalid" },
+                "/api/v2/admin/settings/effective" => new Dictionary<string, string> { ["auth.local_password_login"] = LocalLogin ? "true" : "false", ["signup.enabled"] = "false", ["password_reset.self_service_enabled"] = "false", ["auth.email_auto_match"] = EmailMatch ? "true" : "false", ["auth.user_api_keys"] = "false", ["server.public_url"] = "https://fixture.invalid" },
                 "/api/v2/admin/settings/sensitive-status" => new { configured = Array.Empty<string>(), managed_by_env = Array.Empty<string>() },
                 "/api/v2/admin/settings/restart-keys" => new { keys = Array.Empty<string>(), prefixes = Array.Empty<string>() },
                 "/api/v2/admin/server/status" => new { restart_required = false, restart_mark_count = 0, restart_requested = false },
                 "/api/v2/admin/system/build" => new { display = "synthetic", available = true, build_number = 1 },
                 _ => new { },
             };
-            var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(data), Encoding.UTF8, "application/json") };
+            return Reply(data);
+        }
+
+        private static HttpResponseMessage Reply(object data, HttpStatusCode status = HttpStatusCode.OK)
+        {
+            var response = new HttpResponseMessage(status) { Content = new StringContent(JsonSerializer.Serialize(data), Encoding.UTF8, "application/json") };
             response.Headers.ETag = new(Etag); return response;
+        }
+
+        private HttpResponseMessage ReadPasswordOff(string query)
+        {
+            PasswordOffQueries.Add(query);
+            var matched = query.Contains("group=email_match", StringComparison.Ordinal);
+            var emailMatch = query.Contains("email_auto_match=true", StringComparison.Ordinal);
+            var next = query.Contains("&cursor=", StringComparison.Ordinal);
+            if (PasswordOffState == PasswordOffRead.Failure && !matched || next && FailPasswordOffContinuation)
+                return Reply(new { }, HttpStatusCode.ServiceUnavailable);
+
+            var showRows = PasswordOffState == PasswordOffRead.Accounts && (!matched || emailMatch);
+            var count = !showRows ? 0 : next ? matched ? 2 : 1 : 5;
+            var items = Enumerable.Range(next ? 6 : 1, count).Select(i => new
+            {
+                id = (matched ? "matched-" : "unlinked-") + i,
+                username = (matched ? "matched-" : "unlinked-") + i,
+                email = (matched, i) switch
+                {
+                    (false, 2) => "",
+                    (true, 2) => "averylongsyntheticemailaddressfortestingwrappingandscrollbargutters@example.test",
+                    _ => "person-" + i + "@example.test",
+                },
+                role = !matched && i == 1 ? "admin" : "user",
+                is_owner = false,
+                reason = matched ? "email_match" : i == 1 ? "administrator" : i == 2 || emailMatch ? "no_email" : "email_match_off",
+            }).ToArray();
+            var hasMore = showRows && !next;
+            return Reply(new
+            {
+                items, page = new { has_more = hasMore, next_cursor = hasMore ? matched ? "match-next" : "link-next" : null },
+                email_auto_match = emailMatch,
+                totals = new
+                {
+                    email_match = PasswordOffState == PasswordOffRead.Accounts && emailMatch ? 7 : 0,
+                    admin_link = PasswordOffState == PasswordOffRead.Accounts ? (next && !matched ? 6 : 5) : 0,
+                },
+            });
         }
 
         private static JsonObject FormField(string key, string label, string control, bool required = false, bool secret = false, bool multiline = false, string placeholder = "") =>
@@ -392,6 +450,7 @@ internal static class AdminSignInProvisioningNativeFixture
             Check(Input(page, "SignInUrl_Redirect").FlowDirection == FlowDirection.LeftToRight && Input(page, "SignIn_3_oidc_issuer").FlowDirection == FlowDirection.LeftToRight && Input(page, "SignInLookup_3").FlowDirection == FlowDirection.LeftToRight, "setup values and addresses read left to right on a right-to-left page");
             Check(Descendants(page).OfType<PasswordBox>().Single(p => Id(p) == "SignIn_3_oidc_client_secret").FlowDirection == FlowDirection.LeftToRight, "a masked value reads left to right");
             outer.FlowDirection = FlowDirection.LeftToRight;
+            await PasswordOffDialogs(window, page, server);
             Program.Log("BLOCK end provisioned sign-in providers");
         }
         finally
@@ -401,6 +460,134 @@ internal static class AdminSignInProvisioningNativeFixture
             await Until(() => visited.All(page => !page.IsLoaded));
             if (outer.XamlRoot != null) await Until(() => !VisualTreeHelper.GetOpenPopupsForXamlRoot(outer.XamlRoot).SelectMany(p => Descendants(p.Child)).OfType<ContentDialog>().Any());
             window.Content = priorContent; globals.SetValue(null, priorServices);
+        }
+    }
+
+    private static async Task PasswordOffDialogs(Window window, FrameworkElement page, Server server)
+    {
+        const string localId = "SignIn_auth.local_password_login";
+        const string settingsWrite = "PUT /api/v2/admin/settings";
+        const string bindingWrite = "PUT /api/v2/admin/plugins/installations/5/auth-binding";
+        server.PasswordOffSupported = true;
+        server.NoBreakGlass = false;
+        foreach (var width in new[] { 1440, 560 })
+        {
+            window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(width, 900));
+            server.LocalLogin = server.EmailMatch = true;
+            await Controller(page).OpenAsync();
+            await Until(() => Switch(localId).IsEnabled && Switch(localId).IsOn);
+            Scroll(page, 0);
+            var writes = server.Count(settingsWrite);
+            var gateKey = "GET " + PasswordOffPath;
+            var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            server.Gates[gateKey] = gate;
+            server.PasswordOffState = PasswordOffRead.Failure;
+            var reads = server.Reads.GetValueOrDefault(gateKey);
+            try
+            {
+                var dialog = await Ask();
+                await Until(() => server.Reads.GetValueOrDefault(gateKey) == reads + 2);
+                Check(!dialog.IsPrimaryButtonEnabled && Switch(localId).IsOn, "loads both groups and holds the confirmed switch value");
+                await CaptureState(dialog, "loading", width, enabled: false);
+                server.Gates.Remove(gateKey);
+                gate.TrySetResult();
+                await Until(() => HasText(dialog, "Couldn't check which accounts this affects. You can still turn it off."));
+                await CaptureState(dialog, "failed", width);
+                await Cancel(dialog);
+            }
+            finally { server.Gates.Remove(gateKey); gate.TrySetResult(); }
+
+            server.PasswordOffState = PasswordOffRead.Empty;
+            var empty = await Ask();
+            await Until(() => HasText(empty, "Every account can still sign in after this."));
+            await CaptureState(empty, "empty", width);
+            await Cancel(empty);
+
+            server.PasswordOffState = PasswordOffRead.Accounts;
+            var accounts = await Ask();
+            const string moreMatch = "SignInPasswordOffMoreEmailMatch", moreLink = "SignInPasswordOffMoreAdminLink";
+            await Until(() => Buttons(accounts).Any(b => Id(b) == moreLink));
+            Check(HasText(accounts, "7 accounts connect by email") && HasText(accounts, "5 accounts can't sign in until an admin links them"), "each account group shows its own count");
+            Check(HasTextContaining(accounts, "creates accounts at first sign-in"), "auto-provision note uses the saved provider choice");
+            Check(Buttons(accounts).Single(b => Id(b) == moreMatch).Content as string == "Show 2 more" &&
+                Buttons(accounts).Single(b => Id(b) == moreLink).Content as string == "Show more", "the next cursor controls both Show more buttons");
+            await CaptureState(accounts, "groups-top", width);
+            var listScroll = Descendants(accounts).OfType<ScrollViewer>().Single(s => Id(s) == "SignInPasswordOffAccounts");
+            listScroll.ChangeView(null, listScroll.ScrollableHeight, null, true);
+            await CaptureState(accounts, "groups-bottom", width);
+            listScroll.ChangeView(null, 0, null, true);
+
+            server.FailPasswordOffContinuation = true;
+            Click(accounts, moreMatch);
+            await Until(() => Descendants(accounts).OfType<TextBlock>().Any(t =>
+                Id(t) == "SignInPasswordOffMoreFailedEmailMatch" && t.Visibility == Visibility.Visible) &&
+                Buttons(accounts).Single(b => Id(b) == moreMatch).IsEnabled);
+            Check(HasTextContaining(accounts, "matched-1") && accounts.IsPrimaryButtonEnabled, "pagination failure retains the first page and confirm");
+            await CaptureState(accounts, "more-failed", width);
+            server.FailPasswordOffContinuation = false;
+            Click(accounts, moreMatch);
+            Click(accounts, moreLink);
+            await Until(() => HasTextContaining(accounts, "matched-7") && HasTextContaining(accounts, "unlinked-6"));
+            Check(HasText(accounts, "6 accounts can't sign in until an admin links them"), "a continuation updates its group's heading");
+            Check(server.PasswordOffQueries.Contains("?group=email_match&email_auto_match=true&limit=5&cursor=match-next") &&
+                server.PasswordOffQueries.Contains("?group=admin_link&email_auto_match=true&limit=5&cursor=link-next"), "group paging sends the two opaque cursors");
+
+            Primary(accounts);
+            await Until(() => !Controller(page).Busy && Controller(page).Dirty("auth.local_password_login"));
+            Check(server.Count(settingsWrite) == writes, "confirming the switch stages the change");
+            Switch("SignIn_auth.email_auto_match").IsOn = false;
+            await Until(() => Controller(page).Dirty("auth.email_auto_match"));
+            var recheck = await ClickForDialog(page, "SignInSave");
+            await Until(() => recheck.IsPrimaryButtonEnabled && HasTextContaining(recheck, "Email matching is off"));
+            Check(!HasText(recheck, "7 accounts connect by email") && server.Count(settingsWrite) == writes, "Save rechecks staged email matching before writing");
+            Primary(recheck);
+            await Until(() => !Controller(page).Busy && Controller(page).SavedValue("auth.local_password_login") == "false");
+            Check(server.Count(settingsWrite) == writes + 1, "the second confirmation continues the save");
+
+            // The warning uses saved password sign-in even if its switch has been staged back on.
+            Switch(localId).IsOn = true;
+            await Until(() => Controller(page).Dirty("auth.local_password_login"));
+            await Pick(page, 2);
+            var bindings = server.Count(bindingWrite);
+            var blocked = await ClickForDialog(page, "SignInBinding_5");
+            Check(HasTextContaining(blocked, "Turn password sign-in back on first") && !blocked.IsPrimaryButtonEnabled &&
+                server.Count(bindingWrite) == bindings, "saved passwords off blocks provider turn-off");
+            await CaptureState(blocked, "provider-blocked", width, enabled: false);
+            await Cancel(blocked);
+        }
+
+        ToggleSwitch Switch(string id) => Descendants(page).OfType<ToggleSwitch>().Single(t => Id(t) == id);
+
+        async Task<ContentDialog> Ask()
+        {
+            Switch(localId).IsOn = false;
+            var dialog = await Dialog(page);
+            Check((string)dialog.Title == "Turn off password sign-in?" && dialog.PrimaryButtonText == "Turn off password sign-in" &&
+                dialog.CloseButtonText == "Cancel", "the password-off dialog uses the official title and actions");
+            return dialog;
+        }
+
+        async Task Cancel(ContentDialog dialog)
+        {
+            Decline(dialog);
+            await Until(() => !VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot)
+                .SelectMany(p => Descendants(p.Child)).Contains(dialog));
+        }
+
+        async Task CaptureState(ContentDialog dialog, string state, int width, bool enabled = true)
+        {
+            await Until(() => Buttons(dialog).Any(b => b.Name == "PrimaryButton" && b.IsEnabled == enabled));
+            await Task.Delay(160);
+            var primary = Buttons(dialog).Single(b => b.Name == "PrimaryButton");
+            if (!new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast)
+                Check(primary.Background is SolidColorBrush fill && fill.Color == Microsoft.UI.ColorHelper.FromArgb(255, 0xDC, 0x26, 0x26), "password-off destructive button is red");
+            var surface = Descendants(dialog).OfType<Border>().Single(b => b.Name == "BackgroundElement");
+            foreach (var text in Descendants(surface).OfType<TextBlock>().Where(t => t.IsLoaded && t.Visibility == Visibility.Visible && t.ActualWidth > 0))
+            {
+                var bounds = text.TransformToVisual(surface).TransformBounds(new Windows.Foundation.Rect(0, 0, text.ActualWidth, text.ActualHeight));
+                Check(bounds.Left >= -1 && bounds.Right <= surface.ActualWidth + 1, "dialog text stays inside its horizontal bounds at " + width);
+            }
+            await Capture(surface, "password-off-" + state + "-" + width + ".png");
         }
     }
 
