@@ -266,9 +266,9 @@ public sealed class CurrentHomeParitySourceTests
         Assert.Contains("if (waitForStillSurface) await WaitForStillSurfaceAsync(ct).ConfigureAwait(false);", viewModel);
         // Batch refresh and retry share the read-result helper, which must
         // preserve whole-read projection ownership for expanded rows.
-        Assert.Contains("ApplySectionReadResult(completed, read.Shown, read.Whole, removalRevision)", viewModel);
+        Assert.Contains("ApplySectionReadResult(completed, shown, whole, removalRevision, deferProjection: true)", viewModel);
         Assert.Contains("ApplySectionReadResult(completed, shown, whole, removalRevision)", viewModel);
-        Assert.Contains("ApplyRefreshedSection(completed, whole)", viewModel);
+        Assert.Contains("ApplyRefreshedSection(completed, whole, deferProjection)", viewModel);
         Assert.Contains("message.Persisted.WaitAsync(TimeSpan.FromSeconds(5))", viewModel);
         Assert.Contains("QueueRealtimeRefresh(message.Completed ? \"playback_completed\" : \"playback_progress\", context, RefreshRows.Progress)", viewModel);
     }
