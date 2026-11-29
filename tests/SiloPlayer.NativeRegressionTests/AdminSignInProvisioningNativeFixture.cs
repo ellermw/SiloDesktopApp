@@ -151,8 +151,8 @@ internal static class AdminSignInProvisioningNativeFixture
             server.Gates.Remove("GET /api/v2/admin/plugins/installations"); gate.SetResult();
             await Until(() => Descendants(page).OfType<RadioButtons>().Any() && Descendants(page).OfType<ToggleSwitch>().Any(t => Id(t) == "SignIn_auth.local_password_login" && t.IsEnabled));
             var breakGlass = Descendants(page).OfType<TextBlock>().Single(t => Id(t) == "SignInBreakGlass");
-            Check(breakGlass.Text == "No break-glass admin yet. Turn on Break-glass account on an admin's user page.", "the no-break-glass warning is one sentence in one text element");
-            Check(Descendants(page).OfType<TextBlock>().Count(t => t.Text.Contains("No break-glass admin yet")) == 1 && !Descendants(page).OfType<TextBlock>().Any(t => t.Text == "user page" || t.Text == "."), "the warning's link and full stop are not separate pieces of the layout");
+            Check(breakGlass.Text == "No break-glass admins yet. Turn on Break-glass account for an admin on the Users page.", "the no-break-glass warning is one sentence in one text element");
+            Check(Descendants(page).OfType<TextBlock>().Count(t => t.Text.Contains("No break-glass admins yet")) == 1 && !Descendants(page).OfType<TextBlock>().Any(t => t.Text == "Users page" || t.Text == "."), "the warning's link and full stop are not separate pieces of the layout");
             await Until(() => Descendants(page).OfType<RadioButton>().Count() == 5); // four providers and None; the cards enter the tree one layout pass after their list
             var cards = string.Join(" | ", Descendants(page).OfType<RadioButton>().Select(r => AutomationProperties.GetName(r)));
             Check(cards.Contains("Provisioned OIDC, Off") && cards.Contains("Needs LDAP, Needs setup") && cards.Contains("Pending OIDC, Pending") && cards.Contains("Off Plugin, Plugin turned off") && cards.EndsWith("None"), "each provider state is named on its card: " + cards);
