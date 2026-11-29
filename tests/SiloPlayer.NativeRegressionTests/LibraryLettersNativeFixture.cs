@@ -249,6 +249,7 @@ internal static class LibraryLettersNativeFixture
                 }
                 ((IInvokeProvider)new ButtonAutomationPeer((Button)page.FindName("RecommendedTab")).GetPattern(PatternInterface.Invoke)).Invoke();
                 await Until(() => rail.Visibility == Visibility.Collapsed);
+                if (verifyPolicy && type == "movie") await VerifyRecommendedEventScopeAsync(page, wire);
                 Program.Log($"PASS: actual {type} Library alphabet rail, exact distant jump, bottom selection, availability, accessible counts, visibility, failed-index gutter recovery and bounds at {width}x{height}.");
                 if (verifyImmediateFeedback)
                 {
@@ -1215,6 +1216,34 @@ internal static class LibraryLettersNativeFixture
         page.UpdateLayout();
         await MediaParityNativeFixture.CaptureAsync(page, name);
     }
+    private static async Task VerifyRecommendedEventScopeAsync(LibraryPage page, Wire wire)
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var eventHandler = typeof(LibraryPage).GetMethod("OnRecommendedRealtimeEvent", flags)!;
+        var loading = typeof(LibraryPage).GetField("_recommendationsLoading", flags)!;
+        await Until(() => !(bool)loading.GetValue(page)!);
+
+        async Task SendBurstAsync(int libraryId)
+        {
+            using var data = JsonDocument.Parse(JsonSerializer.Serialize(new { library_id = libraryId }));
+            for (var i = 0; i < 50; i++)
+            {
+                eventHandler.Invoke(page, ["catalog", "catalog.item.changed", data.RootElement]);
+                await Task.Delay(50);
+            }
+        }
+
+        var reads = Volatile.Read(ref wire.RecommendedLayoutReads);
+        await SendBurstAsync(wire.CurrentLibraryId + 100);
+        if (Volatile.Read(ref wire.RecommendedLayoutReads) != reads)
+            throw new InvalidOperationException("A different library's catalog events refreshed Recommended.");
+
+        await SendBurstAsync(wire.CurrentLibraryId);
+        if (Volatile.Read(ref wire.RecommendedLayoutReads) != reads + 1)
+            throw new InvalidOperationException("Recommended did not coalesce its active catalog burst into one read during the first window.");
+        Program.Log("PASS: Recommended ignores a different library's catalog events and refreshes during a sustained matching burst.");
+    }
+
     private static async Task VerifyFailedLibraryFlagsReadAsync(LibraryPage page, Wire wire, CatalogApi catalog)
     {
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
@@ -1338,7 +1367,7 @@ internal static class LibraryLettersNativeFixture
         internal string CurrentType = "movie";
         internal string? LastOrder, LastGenre;
         internal bool FailIndex, OmitWindowTotals, FailLibraries, EmptyCatalog;
-        internal int LibraryReads;
+        internal int LibraryReads, RecommendedLayoutReads;
         internal int ScopeVersion, MPosition = 600;
         internal bool RejectFresh;
         internal string ItemType = "movie";
@@ -1455,6 +1484,7 @@ internal static class LibraryLettersNativeFixture
                     page = new { has_more = offset + count < total, next_cursor = query["library_id"] + ":" + limit + ":" + (offset + count) + ":" + cursorScope } });
                 return CompleteCatalogAsync(held is null ? reply : CompleteCatalogWindowAsync(reply, ct, held), skipTotal, ct);
             }
+            if (path.EndsWith("/layout")) Interlocked.Increment(ref RecommendedLayoutReads);
             if (path.EndsWith("/layout") || path.EndsWith("/sections")) return Reply(new { sections = Array.Empty<object>() });
             if (path.EndsWith("/filters")) return Reply(new { genres = Array.Empty<string>() });
             return Reply(new { status = 404, detail = "No isolated fixture value" }, HttpStatusCode.NotFound);
