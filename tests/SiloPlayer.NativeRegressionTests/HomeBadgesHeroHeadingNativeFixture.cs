@@ -1,4 +1,5 @@
 using Microsoft.UI;
+using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
@@ -123,10 +124,17 @@ internal static class HomeBadgesHeroHeadingNativeFixture
                 new() { ContentId = "rail-second", Type = "movie", Title = "Second title" },
             };
             host.UpdateLayout(); await Task.Delay(250);
-            var rail = (FrameworkElement)hero.FindName("ProgressRailFill");
-            await Task.Delay(2200);
-            var before = rail.Width;
-            if (before < 10) { differences.Add($"the hero rail never filled while shown (width {before}); animations may be off on this machine."); return; }
+            var rail = GetProgressRail(hero);
+            if (rail.TryGetAnimationController("Width") is null)
+            {
+                differences.Add("the hero rail did not animate while shown; animations may be off on this machine.");
+                return;
+            }
+            // TryGetScalar can read the base value rather than the current animation frame.
+            // Mark a mid-cycle width so we can verify both the reset and the new animation.
+            const float before = 77f;
+            rail.StopAnimation("Width");
+            rail.InsertScalar("Width", before);
             if (withTransientHolds)
             {
                 // Simulate navigating away with hover and focus holds set, without relying on input events.
@@ -136,10 +144,12 @@ internal static class HomeBadgesHeroHeadingNativeFixture
             }
             host.Children.Remove(hero); await Task.Delay(400);
             host.Children.Add(hero); host.UpdateLayout(); await Task.Delay(700);
-            var after = rail.Width;
+            var readStatus = rail.TryGetScalar("Width", out var after);
+            var animating = rail.TryGetAnimationController("Width") is not null;
             var scenario = withTransientHolds ? "with hover/focus holds" : "without holds";
-            if (after <= 0 || after >= before - 4) differences.Add($"the hero rail must restart when the hero is shown again ({scenario}): {before:F1} wide before leaving, {after:F1} after 0.7 s back.");
-            Program.Log($"Hero rail ({scenario}): {before:F1} before leaving, {after:F1} 0.7 s after coming back.");
+            if (readStatus != CompositionGetValueStatus.Succeeded || after is < 0 or > 30 || !animating)
+                differences.Add($"the hero rail must reset and animate when shown again ({scenario}): marked {before:F1}, got {after:F1} ({readStatus}, animating {animating}).");
+            Program.Log($"Hero rail ({scenario}): marked {before:F1} before leaving, {after:F1} 0.7 s after coming back (animating {animating}).");
         }
         finally { parent.Children.Remove(host); }
     }
@@ -168,7 +178,7 @@ internal static class HomeBadgesHeroHeadingNativeFixture
             host.UpdateLayout(); await Task.Delay(250);
             // The rail is a composition property set (ProgressRailFill keeps its XAML width), so mark its Width with a
             // sentinel mid-cycle and see whether the next items restart it.
-            var rail = (Microsoft.UI.Composition.CompositionPropertySet)typeof(HeroCarousel).GetField("_progressRail", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(hero)!;
+            var rail = GetProgressRail(hero);
             void Mark() { rail.StopAnimation("Width"); rail.InsertScalar("Width", 77f); }
             float Read() { rail.TryGetScalar("Width", out var value); return value; }
             await Task.Delay(1000);
@@ -187,6 +197,9 @@ internal static class HomeBadgesHeroHeadingNativeFixture
         }
         finally { parent.Children.Remove(host); }
     }
+
+    private static CompositionPropertySet GetProgressRail(HeroCarousel hero)
+        => (CompositionPropertySet)typeof(HeroCarousel).GetField("_progressRail", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(hero)!;
 
     private static Border BuildBadge(string text, string id, string preset, OverlayStyle style)
         => (Border)typeof(SiloPlayer.App).Assembly.GetType("SiloPlayer.Controls.OverlayBadgeRenderer")!

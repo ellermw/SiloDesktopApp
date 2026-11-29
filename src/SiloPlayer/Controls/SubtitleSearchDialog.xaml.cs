@@ -289,6 +289,7 @@ public sealed partial class SubtitleSearchDialog : ContentDialog
     {
         if (!HasCurrentContext || _uploadInProgress) return;
         var selectionVersion = Interlocked.Increment(ref _uploadSelectionVersion);
+        _uploadDetectionCts?.Cancel();
         _uploadFileBytes = null;
         _uploadFileName = null;
         UploadButton.IsEnabled = false;
@@ -323,8 +324,7 @@ public sealed partial class SubtitleSearchDialog : ContentDialog
         catch (Exception ex)
         {
             if (!IsCurrentUploadSelection(selectionVersion)) return;
-            SetUploadStatus(() => $"Could not read subtitle file: {ex.Message}");
-            UploadButton.IsEnabled = false;
+            RejectUploadFile(() => $"Could not read subtitle file: {ex.Message}");
         }
     }
 

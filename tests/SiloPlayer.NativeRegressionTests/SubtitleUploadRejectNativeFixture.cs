@@ -28,7 +28,7 @@ internal static class SubtitleUploadRejectNativeFixture
         var notes = Path.Combine(folder, "notes.txt"); File.WriteAllText(notes, "notes");
         try
         {
-            foreach (var scenario in new[] { "detected", "chosen", "chosen-after-detection", "late", "stale-size", "uploading" })
+            foreach (var scenario in new[] { "detected", "chosen", "chosen-after-detection", "late", "read-error", "stale-size", "uploading" })
             {
                 using var handler = new Handler(scenario);
                 using var http = new HttpClient(handler);
@@ -98,6 +98,23 @@ internal static class SubtitleUploadRejectNativeFixture
                             differences.Add($"{scenario}: a detection finishing after the rejection must change nothing (language {Tag()}, note '{status.Text}', file '{file.Text}', upload {upload.IsEnabled}, browse {browse.IsEnabled}).");
                         await MediaParityNativeFixture.CaptureAsync(root, "subtitle-upload-late-detection-1440.png");
                     }
+                    else if (scenario == "read-error")
+                    {
+                        var replacement = await Windows.Storage.StorageFile.GetFileFromPathAsync(manual);
+                        var pending = LoadAsync(dialog, valid);
+                        await UntilAsync(() => handler.DetectionStarted && !browse.IsEnabled);
+                        var size = new TaskCompletionSource<ulong>(TaskCreationOptions.RunContinuationsAsynchronously);
+                        var replacementLoad = LoadWithSizeAsync(dialog, replacement, () => size.Task);
+                        if (!handler.DetectionToken.IsCancellationRequested)
+                            differences.Add($"{scenario}: a replacement must cancel the earlier detection before reading the new file.");
+                        const string error = "fixture size read failed";
+                        size.SetException(new IOException(error));
+                        await replacementLoad;
+                        handler.FinishDetection();
+                        await pending;
+                        if (Tag() != "en" || status.Text != $"Could not read subtitle file: {error}" || file.Text != "No file selected" || upload.IsEnabled || !browse.IsEnabled || Bytes(dialog) != null)
+                            differences.Add($"{scenario}: the failed replacement must leave only its read error (file '{file.Text}', note '{status.Text}', upload {upload.IsEnabled}, browse {browse.IsEnabled}, language {Tag()}).");
+                    }
                     else if (scenario == "uploading")
                     {
                         // Official #5416: while an upload runs, a newly chosen or dropped file is ignored and the drop zone is dimmed and out of the tab order.
@@ -123,9 +140,7 @@ internal static class SubtitleUploadRejectNativeFixture
                         // Hold the older file's size result until the newer file is already detecting.
                         var older = await Windows.Storage.StorageFile.GetFileFromPathAsync(manual);
                         var size = new TaskCompletionSource<ulong>(TaskCreationOptions.RunContinuationsAsynchronously);
-                        Func<Task<ulong>> readSizeAsync = () => size.Task;
-                        var olderLoad = (Task)typeof(SubtitleSearchDialog).GetMethod("LoadUploadFileWithSizeAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
-                            .Invoke(dialog, [older, readSizeAsync])!;
+                        var olderLoad = LoadWithSizeAsync(dialog, older, () => size.Task);
                         var newerLoad = LoadAsync(dialog, valid);
                         await UntilAsync(() => handler.DetectionStarted && !browse.IsEnabled);
                         var detecting = status.Text;
@@ -157,6 +172,10 @@ internal static class SubtitleUploadRejectNativeFixture
         await (Task)typeof(SubtitleSearchDialog).GetMethod("LoadUploadFileAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(dialog, [file])!;
     }
 
+    private static Task LoadWithSizeAsync(SubtitleSearchDialog dialog, Windows.Storage.StorageFile file, Func<Task<ulong>> getSizeAsync)
+        => (Task)typeof(SubtitleSearchDialog).GetMethod("LoadUploadFileWithSizeAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(dialog, [file, getSizeAsync])!;
+
     private static byte[]? Bytes(SubtitleSearchDialog dialog)
         => (byte[]?)typeof(SubtitleSearchDialog).GetField("_uploadFileBytes", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(dialog);
 
@@ -170,6 +189,7 @@ internal static class SubtitleUploadRejectNativeFixture
     {
         private readonly TaskCompletionSource<HttpResponseMessage> _detection = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal bool DetectionStarted;
+        internal CancellationToken DetectionToken;
         private readonly TaskCompletionSource<HttpResponseMessage> _upload = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal bool UploadStarted;
         internal void FinishUpload() => _upload.TrySetResult(new HttpResponseMessage(HttpStatusCode.UnprocessableEntity) { Content = new StringContent("{\"error\":\"fixture upload failure\"}", Encoding.UTF8, "application/json") });
@@ -180,8 +200,9 @@ internal static class SubtitleUploadRejectNativeFixture
             if (path == "/api/v2/subtitles/providers/status") return Task.FromResult(Json("{\"enabled\":true}"));
             if (path == "/api/v2/subtitles/detect-language")
             {
+                DetectionToken = ct;
                 DetectionStarted = true;
-                if (scenario is "late" or "stale-size") return _detection.Task.WaitAsync(ct);
+                if (scenario is "late" or "read-error" or "stale-size") return _detection.Task.WaitAsync(ct);
                 return Task.FromResult(Json(scenario == "chosen" ? "{\"language\":\"de\",\"source\":\"manual\"}" : "{\"language\":\"fr\",\"source\":\"content\"}"));
             }
             if (path == "/api/v2/subtitles/upload" && scenario == "uploading")
