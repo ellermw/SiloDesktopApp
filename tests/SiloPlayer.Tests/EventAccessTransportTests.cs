@@ -106,10 +106,12 @@ public sealed class EventAccessTransportTests
                 { Content = new StringContent("Synthetic ticket unavailable") });
     }
 
-    [Fact]
-    public async Task ATimedOutTicketMintBacksOffAndRetriesInsteadOfEndingTheLoop()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ACancelledTicketMintBacksOffAndRetriesInsteadOfEndingTheLoop(bool bareCancellation)
     {
-        var handler = new HangingTicketHandler();
+        var handler = new CancellingTicketHandler(bareCancellation);
         // HttpClient.Timeout throws a TaskCanceledException while the loop's own token is live.
         using var http = new HttpClient(handler) { Timeout = TimeSpan.FromMilliseconds(200) };
         var api = new SiloApiClient(http);
@@ -120,19 +122,30 @@ public sealed class EventAccessTransportTests
         auth.SelectProfile("synthetic-profile", "synthetic-proof");
         using var events = new EventChannelClient(api, auth);
         using var subscription = events.Subscribe("notifications");
-        // First mint times out after 0.2 s; the 1 s backoff then mints again.
+        // Either cancellation leaves the run-loop token live. The first
+        // retry must wait through the backoff rather than loop immediately.
         for (var i = 0; i < 1000 && Volatile.Read(ref handler.Tickets) < 2; i++) await Task.Delay(10);
-        Assert.True(Volatile.Read(ref handler.Tickets) >= 2, "A timed-out ticket mint ended the events run loop.");
+        Assert.True(Volatile.Read(ref handler.Tickets) >= 2, "A cancelled ticket mint ended the events run loop.");
+        var gap = await handler.SecondAttemptGap.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.True(gap >= TimeSpan.FromMilliseconds(850), $"The retry bypassed backoff after {gap.TotalMilliseconds:F0} ms.");
         var run = (Task?)typeof(EventChannelClient).GetField("_runTask", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(events);
         Assert.False(run!.IsCompleted);
     }
 
-    private sealed class HangingTicketHandler : HttpMessageHandler
+    private sealed class CancellingTicketHandler(bool bareCancellation) : HttpMessageHandler
     {
         internal int Tickets;
+        internal readonly TaskCompletionSource<TimeSpan> SecondAttemptGap = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private long _firstAttempt;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            if (request.RequestUri?.AbsolutePath == "/api/v2/events/ws-ticket") Interlocked.Increment(ref Tickets);
+            if (request.RequestUri?.AbsolutePath == "/api/v2/events/ws-ticket")
+            {
+                var attempt = Interlocked.Increment(ref Tickets);
+                if (attempt == 1) _firstAttempt = System.Diagnostics.Stopwatch.GetTimestamp();
+                else if (attempt == 2) SecondAttemptGap.TrySetResult(System.Diagnostics.Stopwatch.GetElapsedTime(_firstAttempt));
+                if (bareCancellation) throw new OperationCanceledException("Synthetic bare ticket cancellation.");
+            }
             await Task.Delay(Timeout.Infinite, cancellationToken);
             throw new InvalidOperationException("unreachable");
         }
