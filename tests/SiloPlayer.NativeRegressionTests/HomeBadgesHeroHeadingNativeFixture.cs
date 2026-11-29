@@ -8,7 +8,7 @@ using SiloPlayer.Core.Services;
 using Windows.Foundation;
 
 /// <summary>
-/// Badge text over a see-through fill (official #5226), the hero progress rail restarting when the hero comes back (#5121) and a row heading's long
+/// Badge text over a see-through fill (official #5226), the hero progress rail restarting when the hero comes back (#5121) or its slide count changes (#5452) and a row heading's long
 /// word breaking instead of running under Explore all (#5229), with synthetic data at 1440 and 480 wide. Selector: home-badges-hero-heading.
 /// </summary>
 internal static class HomeBadgesHeroHeadingNativeFixture
@@ -23,6 +23,7 @@ internal static class HomeBadgesHeroHeadingNativeFixture
         }
         await HeroRailAsync(parent, differences, withTransientHolds: false);
         await HeroRailAsync(parent, differences, withTransientHolds: true);
+        await HeroRailCountChangeAsync(parent, differences);
         if (differences.Count > 0) throw new InvalidOperationException(string.Join("\n", differences));
         Program.Log("PASS: HOME_BADGES_HERO_HEADING see-through badge text, the hero rail restart and wrapped row headings.");
     }
@@ -139,6 +140,50 @@ internal static class HomeBadgesHeroHeadingNativeFixture
             var scenario = withTransientHolds ? "with hover/focus holds" : "without holds";
             if (after <= 0 || after >= before - 4) differences.Add($"the hero rail must restart when the hero is shown again ({scenario}): {before:F1} wide before leaving, {after:F1} after 0.7 s back.");
             Program.Log($"Hero rail ({scenario}): {before:F1} before leaving, {after:F1} 0.7 s after coming back.");
+        }
+        finally { parent.Children.Remove(host); }
+    }
+
+    // Selector hero-rail-count: only the #5452 slide-count case.
+    internal static async Task RunHeroRailCountAsync(StackPanel parent)
+    {
+        var differences = new List<string>();
+        await HeroRailCountChangeAsync(parent, differences);
+        if (differences.Count > 0) throw new InvalidOperationException(string.Join(Environment.NewLine, differences));
+        Program.Log("PASS: HERO_RAIL_COUNT the hero rail restarts when the slide count changes.");
+    }
+
+    // Official #5452: when the hero's items refresh to another count with the same visible slide, the timer starts a fresh
+    // 8 s cycle and the rail restarts with it rather than filling early and sitting full.
+    private static async Task HeroRailCountChangeAsync(StackPanel parent, List<string> differences)
+    {
+        var hero = new HeroCarousel { Width = 1000 };
+        var host = new Grid { Width = 1000, Height = 600 }; host.Children.Add(hero);
+        parent.Children.Add(host);
+        try
+        {
+            MediaItem first = new() { ContentId = "rail-first", Type = "movie", Title = "First title", Overview = "A short synthetic overview.", Year = 2026 };
+            MediaItem second = new() { ContentId = "rail-second", Type = "movie", Title = "Second title" };
+            hero.ItemsSource = new List<MediaItem> { first, second };
+            host.UpdateLayout(); await Task.Delay(250);
+            // The rail is a composition property set (ProgressRailFill keeps its XAML width), so mark its Width with a
+            // sentinel mid-cycle and see whether the next items restart it.
+            var rail = (Microsoft.UI.Composition.CompositionPropertySet)typeof(HeroCarousel).GetField("_progressRail", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(hero)!;
+            void Mark() { rail.StopAnimation("Width"); rail.InsertScalar("Width", 77f); }
+            float Read() { rail.TryGetScalar("Width", out var value); return value; }
+            await Task.Delay(1000);
+            Mark();
+            hero.ItemsSource = new List<MediaItem> { first, second };
+            await Task.Delay(150);
+            var sameCount = Read();
+            if (sameCount != 77f) differences.Add($"a refresh with the same slides and count must keep the rail's cycle (width {sameCount}, expected the 77 mark).");
+            Mark();
+            hero.ItemsSource = new List<MediaItem> { first, second, new() { ContentId = "rail-third", Type = "movie", Title = "Third title" } };
+            await Task.Delay(150);
+            var newCount = Read();
+            if (newCount == 77f) differences.Add("the hero rail must restart when the slide count changes, but kept the mid-cycle width.");
+            Program.Log($"Hero rail (count change): same count kept {sameCount}, new count restarted to {newCount}.");
+            await MediaParityNativeFixture.CaptureAsync(host, "hero-rail-count-change-1000.png");
         }
         finally { parent.Children.Remove(host); }
     }

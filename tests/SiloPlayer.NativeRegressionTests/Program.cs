@@ -847,6 +847,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await Oct24UiControlsNativeFixture.RunAsync(parent);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "hero-rail-count")
+            {
+                await HomeBadgesHeroHeadingNativeFixture.RunHeroRailCountAsync(parent);
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "oct24-hero")
             {
                 await HeroContentSizingNativeFixture.RunAsync(_window);
