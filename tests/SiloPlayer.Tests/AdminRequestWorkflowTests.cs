@@ -9,6 +9,17 @@ namespace SiloPlayer.Tests;
 public sealed class AdminRequestWorkflowTests
 {
     [Theory]
+    [InlineData(409, "Disable the server before deleting it.", true, "Disable the server before deleting it.")]
+    [InlineData(409, "Disable the server before deleting it.", false, "The request or its routing changed. Reload and review its current state.")]
+    [InlineData(409, " ", true, "The request or its routing changed. Reload and review its current state.")]
+    [InlineData(412, "Disable the server before deleting it.", true, "This was changed by another admin. Reload to review the current values before saving again.")]
+    public void ServerDeletionUsesConflictDetailOnlyForThatAction(int status, string detail, bool deletingServer, string expected)
+    {
+        var error = new ApiException("conflict", "Generic message", status) { ProblemDetail = detail };
+        Assert.Equal(expected, AdminRequestRules.Error(error, write: true, deletingServer: deletingServer));
+    }
+
+    [Theory]
     [InlineData("pending", "active", "needs_approval", "approve,decline")]
     [InlineData("approved", "active", "in_progress", "cancel")]
     [InlineData("queued", "active", "in_progress", "")]

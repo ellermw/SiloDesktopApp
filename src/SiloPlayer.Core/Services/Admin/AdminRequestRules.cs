@@ -121,11 +121,12 @@ public static class AdminRequestRules
         throw new ArgumentException("Unknown Requests editor.");
     }
 
-    public static string Error(Exception error, bool write = false) => error switch
+    public static string Error(Exception error, bool write = false, bool deletingServer = false) => error switch
     {
         ApiException { StatusCode: 412 } => "This was changed by another admin. Reload to review the current values before saving again.",
         ApiException { StatusCode: 401 } => "Sign in again, then reload.",
         ApiException { StatusCode: 403 } => "Permission to manage requests is required. Reload after access is restored.",
+        ApiException { StatusCode: 409, ProblemDetail: { } detail } when deletingServer && !string.IsNullOrWhiteSpace(detail) => detail,
         ApiException { StatusCode: 409 } => "The request or its routing changed. Reload and review its current state.",
         ApiException { StatusCode: 422 } => "The server rejected one or more values. Review the marked fields before trying again.",
         ApiException { StatusCode: 429 } => "The server asked you to wait. Try again shortly.",
