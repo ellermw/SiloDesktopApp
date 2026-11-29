@@ -6,6 +6,10 @@ namespace SiloPlayer.Core.Services;
 
 public class ImageService : IDisposable
 {
+    private const int MaxArtworkKeys = 4096;
+    private readonly object _artworkKeyGate = new();
+    private readonly Dictionary<(string ContentId, string ImageType, string Url), (string Key, string FileName)> _artworkKeys = new();
+    private bool _artworkKeysDisposed;
     private readonly long _maxMemoryBytes;
     private readonly ArtworkDiskCache _diskCache;
     private readonly int _maxNegativeCacheEntries;
@@ -57,20 +61,19 @@ public class ImageService : IDisposable
     public void ProtectProgressArtwork(string contentId, string imageType, string? url)
     {
         if (!string.IsNullOrWhiteSpace(url) && !NativeApiRetirement.IsRetiredResource(url))
-            _diskCache.Protect(GetDiskFileName(BuildCacheKey(contentId, imageType, url)));
+            _diskCache.Protect(GetArtworkKey(contentId, imageType, url).FileName);
     }
 
     public Task<byte[]?> GetImageAsync(string contentId, string imageType, string url, HttpClient http, CancellationToken ct = default)
     {
         if (NativeApiRetirement.IsRetiredResource(url)) return Task.FromResult<byte[]?>(null);
-        var cacheKey = BuildCacheKey(contentId, imageType, url);
-        var negativeCacheKey = BuildNegativeCacheKey(cacheKey, url);
+        var (cacheKey, fileName) = GetArtworkKey(contentId, imageType, url);
 
         // 1. Memory cache hit — synchronous fast path. No I/O, safe to run
         //    from any thread including the UI thread.
         if (_memoryCache.TryGetValue(cacheKey, out var cached))
         {
-            _diskCache.Touch(GetDiskFileName(cacheKey));
+            _diskCache.Touch(fileName);
             return Task.FromResult<byte[]?>(cached);
         }
 
@@ -79,7 +82,6 @@ public class ImageService : IDisposable
         //      blocks on the filesystem. Under contention (many downloads
         //      completing concurrently), File.Exists alone can take 50-100ms
         //      per call; times N visible cards that's a multi-second freeze.
-        var fileName = GetDiskFileName(cacheKey);
         var use = _diskCache.BeginUse(fileName);
         return Task.Run(async () =>
         {
@@ -96,6 +98,7 @@ public class ImageService : IDisposable
                     }
                 }
 
+                var negativeCacheKey = BuildNegativeCacheKey(cacheKey, url);
                 if (IsNegativeCacheHit(negativeCacheKey))
                     return null;
 
@@ -120,7 +123,7 @@ public class ImageService : IDisposable
     public bool IsKnownUnavailable(string contentId, string imageType, string url)
     {
         if (NativeApiRetirement.IsRetiredResource(url)) return true;
-        var key = BuildNegativeCacheKey(BuildCacheKey(contentId, imageType, url), url);
+        var key = BuildNegativeCacheKey(GetArtworkKey(contentId, imageType, url).Key, url);
         lock (_negativeCacheSync)
             return IsNegativeCacheHit(key) && _missingImages.Contains(key);
     }
@@ -153,13 +156,11 @@ public class ImageService : IDisposable
         HttpClient http, CancellationToken ct, bool waitForSharedDownload, bool allowMemory)
     {
         if (NativeApiRetirement.IsRetiredResource(url)) return Task.FromResult<(string?, byte[]?)>(default);
-        var cacheKey = BuildCacheKey(contentId, imageType, url);
-        var negativeCacheKey = BuildNegativeCacheKey(cacheKey, url);
+        var (cacheKey, fileName) = GetArtworkKey(contentId, imageType, url);
 
         // All sync I/O (File.Exists) goes on the thread pool so the UI thread
         // never blocks on disk ops. Fast-path: if download is already inflight,
         // reuse its Task.
-        var fileName = GetDiskFileName(cacheKey);
         var use = _diskCache.BeginUse(fileName);
         return Task.Run<(string? Path, byte[]? Bytes)>(async () =>
         {
@@ -177,6 +178,7 @@ public class ImageService : IDisposable
                         return (Path.Combine(directory.Path, fileName), null);
                 }
 
+                var negativeCacheKey = BuildNegativeCacheKey(cacheKey, url);
                 if (IsNegativeCacheHit(negativeCacheKey))
                     return default;
 
@@ -474,6 +476,27 @@ public class ImageService : IDisposable
         // If key already exists, don't enqueue again (prevents counter drift on eviction)
     }
 
+    private (string Key, string FileName) GetArtworkKey(string contentId, string imageType, string url)
+    {
+        var identity = (contentId, imageType, url);
+        lock (_artworkKeyGate)
+        {
+            if (_artworkKeys.TryGetValue(identity, out var cached)) return cached;
+        }
+
+        var key = BuildCacheKey(contentId, imageType, url);
+        var result = (key, GetDiskFileName(key));
+        lock (_artworkKeyGate)
+        {
+            if (!_artworkKeysDisposed)
+            {
+                if (_artworkKeys.Count >= MaxArtworkKeys) _artworkKeys.Clear();
+                _artworkKeys.TryAdd(identity, result);
+            }
+        }
+        return result;
+    }
+
     private static string GetDiskFileName(string cacheKey)
         => $"{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(cacheKey)))[..16]}.img";
 
@@ -625,6 +648,11 @@ public class ImageService : IDisposable
 
     public void Dispose()
     {
+        lock (_artworkKeyGate)
+        {
+            _artworkKeysDisposed = true;
+            _artworkKeys.Clear();
+        }
         _diskCache.Dispose();
         _memoryCache.Clear();
         lock (_negativeCacheSync)
