@@ -404,10 +404,10 @@ internal static partial class AdminMonitorShellNativeFixture
 
         main.Suppressed = true;
         await Task.Delay(50);
-        Check(!main.IsTriggerShown, "covered by the full-window player: hidden");
+        Check(!main.IsTriggerShown && Field(main, "_reads") is null, "covered by the full-window player: hidden with no activity read lease");
         main.Suppressed = false;
         await Task.Delay(50);
-        Check(main.IsTriggerShown, "mini player context: shown");
+        Check(main.IsTriggerShown && Field(main, "_reads") is IDisposable, "mini player context: shown with an activity read lease");
 
         realtime.State(WebSocketState.Closed);
         await Task.Delay(3000);
