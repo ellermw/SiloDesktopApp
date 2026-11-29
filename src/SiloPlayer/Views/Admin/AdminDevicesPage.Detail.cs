@@ -734,8 +734,7 @@ public sealed partial class AdminDevicesPage
         panel.Children.Add(Text(C("title"), 14));
         foreach (var connection in connections.Take(100))
         {
-            var name = connection.Text("connection");
-            var title = name == "local" ? C("local") : name == "remote" ? C("remote") : name.StartsWith("provider:", StringComparison.Ordinal) ? C("provider", ("provider", name[9..])) : "Other connection";
+            var title = AdminDevicePresentation.ConnectionLabel(connection.Text("connection"));
             var section = Stack(4); section.Children.Add(Text(title, 13));
             if (connection.Member("probe") is { ValueKind: JsonValueKind.Object } probe)
             {

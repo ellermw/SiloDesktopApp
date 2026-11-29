@@ -20,6 +20,14 @@ public static class AdminDevicePresentation
     private static readonly IReadOnlyList<DeviceSettingDefinition> All = LoadDefinitions();
     private static string T(string key, params (string Name, object? Value)[] args) => AdminUserResourceText.T(key, args);
 
+    public static string ConnectionLabel(string connection) => connection switch
+    {
+        "local" or "remote" or "direct" => T("web.admin.common.deviceConnections." + connection),
+        _ when connection.StartsWith("provider:", StringComparison.Ordinal) =>
+            T("web.admin.common.deviceConnections.provider", ("provider", connection[9..])),
+        _ => "Other connection",
+    };
+
     // The device-scoped, remotely stored settings in manifest order. Only the retired ui.theme is withheld (official ALL_DEVICE_SETTING_KEYS).
     private static IReadOnlyList<DeviceSettingDefinition> LoadDefinitions()
     {
