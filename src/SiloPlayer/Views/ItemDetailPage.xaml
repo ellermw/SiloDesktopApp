@@ -1499,7 +1499,7 @@
 
                     <StackPanel x:Name="BoxSetSection" Visibility="Collapsed" Spacing="12">
                         <Grid><TextBlock x:Name="BoxSetTitle" FontSize="20" TextWrapping="Wrap" Margin="0,0,100,0"/><Button Content="View all" HorizontalAlignment="Right" Click="BoxSetViewAll_Click"/></Grid>
-                        <ScrollViewer x:Name="BoxSetScroller" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" HorizontalScrollMode="Enabled" VerticalScrollMode="Disabled">
+                        <ScrollViewer x:Name="BoxSetScroller" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" HorizontalScrollMode="Enabled" VerticalScrollMode="Disabled" helpers:ScrollbarGutter.Height="16">
                             <StackPanel x:Name="BoxSetMovies" Orientation="Horizontal" Spacing="16"/>
                         </ScrollViewer>
                     </StackPanel>
