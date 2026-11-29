@@ -528,7 +528,8 @@ public class ThemeService
         SetScrollbarThumb(resources, ColorFromHex("#26" + BrushHex(resources, "PrimaryTextBrush")[1..]));
         CopyBrushColor(resources, "SecondaryTextBrush",
             "ButtonForegroundPressed", "TextControlPlaceholderForeground", "TextControlPlaceholderForegroundPointerOver",
-            "TextControlPlaceholderForegroundFocused", "ComboBoxPlaceHolderForeground");
+            "TextControlPlaceholderForegroundFocused", "ComboBoxPlaceHolderForeground", "ComboBoxPlaceHolderForegroundPointerOver",
+            "ComboBoxPlaceHolderForegroundFocused");
         CopyBrushColor(resources, "BorderBrush",
             "ButtonBorderBrush", "ButtonBorderBrushPointerOver", "ButtonBorderBrushPressed",
             "ComboBoxDropDownBorderBrush",
@@ -541,14 +542,13 @@ public class ThemeService
             "TextControlBorderBrush", "TextControlBorderBrushPointerOver", "ComboBoxBorderBrush", "ComboBoxBorderBrushPointerOver",
             "ToggleSwitchFillOff", "ToggleSwitchFillOffPointerOver");
         CopyBrushColor(resources, "AccentBrush",
-            "TextControlBorderBrushFocused",
             "SystemControlHighlightAccentBrush", "NavigationViewItemForegroundSelected",
             "HyperlinkButtonForeground", "HyperlinkButtonForegroundPointerOver", "HyperlinkButtonForegroundPressed",
             "ToggleSwitchFillOn", "ToggleSwitchFillOnPointerOver", "ToggleSwitchFillOnPressed",
             "ToggleSwitchStrokeOn", "ToggleSwitchStrokeOnPointerOver",
             "SliderTrackValueFill", "SliderTrackValueFillPointerOver", "SliderTrackValueFillPressed",
             "SliderThumbBorderBrush", "SliderThumbBorderBrushPointerOver", "SliderThumbBorderBrushPressed");
-        CopyBrushColor(resources, "RingBrush", "FocusVisualPrimaryBrush");
+        CopyBrushColor(resources, "RingBrush", "FocusVisualPrimaryBrush", "TextControlBorderBrushFocused");
         CopyBrushColor(resources, "AccentForegroundBrush", "ToggleSwitchKnobFillOn",
             "ToggleSwitchKnobFillOnPointerOver", "ToggleSwitchKnobFillOnPressed");
         var accent = BrushHex(resources, "AccentBrush");

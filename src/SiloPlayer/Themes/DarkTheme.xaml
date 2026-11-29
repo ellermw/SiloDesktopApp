@@ -293,7 +293,7 @@
     <SolidColorBrush x:Key="TextControlForegroundFocused" Color="{StaticResource PrimaryTextColor}" />
     <SolidColorBrush x:Key="TextControlBorderBrush" Color="{StaticResource InputBorderColor}" />
     <SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="{StaticResource InputBorderColor}" />
-    <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="{StaticResource AccentColor}" />
+    <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="{StaticResource RingColor}" />
     <SolidColorBrush x:Key="TextControlPlaceholderForeground" Color="{StaticResource SecondaryTextColor}" />
     <SolidColorBrush x:Key="TextControlPlaceholderForegroundPointerOver" Color="{StaticResource SecondaryTextColor}" />
     <SolidColorBrush x:Key="TextControlPlaceholderForegroundFocused" Color="{StaticResource SecondaryTextColor}" />
@@ -307,6 +307,8 @@
     <SolidColorBrush x:Key="ComboBoxBorderBrushPointerOver" Color="{StaticResource InputBorderColor}" />
     <SolidColorBrush x:Key="ComboBoxForeground" Color="{StaticResource PrimaryTextColor}" />
     <SolidColorBrush x:Key="ComboBoxPlaceHolderForeground" Color="{StaticResource SecondaryTextColor}" />
+    <SolidColorBrush x:Key="ComboBoxPlaceHolderForegroundPointerOver" Color="{StaticResource SecondaryTextColor}" />
+    <SolidColorBrush x:Key="ComboBoxPlaceHolderForegroundFocused" Color="{StaticResource SecondaryTextColor}" />
     <SolidColorBrush x:Key="ComboBoxDropDownBackground" Color="{StaticResource PopoverColor}" />
     <SolidColorBrush x:Key="ComboBoxDropDownBorderBrush" Color="{StaticResource BorderColor}" />
     <SolidColorBrush x:Key="ComboBoxItemForeground" Color="{StaticResource PrimaryTextColor}" />
