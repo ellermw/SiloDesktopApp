@@ -51,7 +51,7 @@
                             x:Name="ServerNameTitle"
                             Text="{x:Bind ViewModel.ServerName, Mode=OneWay}"
                             FontSize="30"
-                            Height="36" LineHeight="36" LineStackingStrategy="BlockLineHeight"
+                            LineHeight="36" LineStackingStrategy="BlockLineHeight" TextWrapping="Wrap"
                             FontWeight="ExtraBold"
                             Foreground="{StaticResource PrimaryTextBrush}"
                             CharacterSpacing="-40" />
@@ -212,7 +212,7 @@
 
                         <!-- Password -->
                         <StackPanel x:Name="LoginPasswordGroup" Spacing="8">
-                            <TextBlock Text="Password" loc:Localized.Text="web.auth.password" FontSize="14" Height="14" LineHeight="14" LineStackingStrategy="BlockLineHeight" FontWeight="Medium" />
+                            <TextBlock Text="Password" loc:Localized.Text="web.auth.password" FontSize="14" LineHeight="14" LineStackingStrategy="BlockLineHeight" FontWeight="Medium" />
                             <PasswordBox
                                 x:Name="PasswordBox"
                                 Style="{StaticResource DarkPasswordBoxStyle}"
@@ -264,7 +264,7 @@
                         <Border Height="1" Background="{StaticResource BorderBrush}" />
                         <StackPanel Spacing="12">
                         <StackPanel Spacing="4">
-                            <TextBlock Text="Use your phone instead" loc:Localized.Text="web.auth.login.device.title" FontSize="14" Height="20" LineHeight="20" LineStackingStrategy="BlockLineHeight" FontWeight="SemiBold" />
+                            <TextBlock Text="Use your phone instead" loc:Localized.Text="web.auth.login.device.title" FontSize="14" LineHeight="20" LineStackingStrategy="BlockLineHeight" FontWeight="SemiBold" />
                             <TextBlock Text="Scan a code, sign in there, and approve this device." loc:Localized.Text="web.auth.login.device.description"
                                        FontSize="14" LineHeight="20" LineStackingStrategy="BlockLineHeight" Foreground="{StaticResource SecondaryTextBrush}"
                                        TextWrapping="Wrap" />
