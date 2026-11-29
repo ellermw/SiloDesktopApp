@@ -105,6 +105,16 @@ public sealed class CurrentSettingsParitySourceTests
     }
 
     [Fact]
+    public void DeviceSubtitleAppearanceResetTreatsMissingOverrideAsDone()
+    {
+        // Official #5484: a reset whose DELETE answers 404 (the override is already gone) succeeds.
+        var page = ReadRepoFile("src", "SiloPlayer", "Views", "SettingsPage.Account.cs");
+
+        Assert.Matches(new System.Text.RegularExpressions.Regex(
+            @"ResetOverrideAsync = async \(\) =>\s*\{[^}]*DeleteContractSettingValueAsync\(appearanceContext, key, ""profile_device""[\s\S]*?catch \(ApiException ex\) when \(ex\.StatusCode == 404\) \{ \}"), page);
+    }
+
+    [Fact]
     public void CardOverlaySettingsPersistFullCurrentV2Document()
     {
         var service = ReadRepoFile("src", "SiloPlayer", "Services", "CardOverlayService.cs");
