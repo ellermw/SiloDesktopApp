@@ -293,6 +293,8 @@ public partial class HomeViewModel : ObservableObject,
     private RefreshRows _realtimeRefreshRequested;
     private bool _realtimeVisible = true;
     private bool _realtimeDirty;
+    private bool _realtimeFocused = true;
+    private bool _catalogDirty;
     private bool _isActive;
     private static readonly TimeSpan CacheDuration = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan RealtimeRefreshDebounce = TimeSpan.FromMilliseconds(350);
@@ -334,6 +336,7 @@ public partial class HomeViewModel : ObservableObject,
                 pending = _pendingRealtimeRefresh?.Cancellation;
                 _pendingRealtimeRefresh = null;
                 _realtimeDirty = false;
+                _catalogDirty = false;
                 _realtimeRefreshRequested = RefreshRows.None;
             }
         }
@@ -350,7 +353,11 @@ public partial class HomeViewModel : ObservableObject,
             if (_realtimeVisible == visible) return;
             _realtimeVisible = visible;
             refresh = visible && _realtimeDirty && _isActive;
-            if (visible) _realtimeDirty = false;
+            if (visible)
+            {
+                _realtimeDirty = false;
+                if (refresh) _catalogDirty = false;
+            }
             else if (_pendingRealtimeRefresh is { } queued)
             {
                 _realtimeDirty = true;
@@ -361,6 +368,18 @@ public partial class HomeViewModel : ObservableObject,
         pending?.Cancel();
         pending?.Dispose();
         if (refresh) QueueRealtimeRefresh("home_visible");
+    }
+
+    public void SetRealtimeFocus(bool focused)
+    {
+        bool refresh;
+        lock (_realtimeRefreshSync)
+        {
+            _realtimeFocused = focused;
+            refresh = focused && _realtimeVisible && _isActive && _catalogDirty;
+            if (refresh) _catalogDirty = false;
+        }
+        if (refresh) QueueRealtimeRefresh("catalog:home_focus");
     }
 
     public void QueueUserStateRefresh(string eventName, string? change) =>
@@ -396,6 +415,11 @@ public partial class HomeViewModel : ObservableObject,
             var burstReason = HomeRealtimeRefreshGate.IsCatalogBurst(reason) ? reason : null;
             var itemReason = HomeRealtimeRefreshGate.IsCatalogItemChange(reason) ? reason : null;
             var fixedDeadline = burstReason != null || itemReason != null;
+            if (fixedDeadline && !_realtimeFocused)
+            {
+                _catalogDirty = true;
+                return;
+            }
             var existing = _pendingRealtimeRefresh;
             previous = existing?.Cancellation;
             if (existing != null)
@@ -455,6 +479,11 @@ public partial class HomeViewModel : ObservableObject,
                     _pendingRealtimeRefresh = null;
                     rows = pending.Rows;
                     owner.Dispose();
+                    if (pending.FixedDeadline && !_realtimeFocused)
+                    {
+                        _catalogDirty = true;
+                        return;
+                    }
                     var now = DateTimeOffset.UtcNow;
                     if (pending.BurstReason is { } burstReason) _realtimeRefreshGate.MarkRefreshed(burstReason, now);
                     if (pending.ItemReason is { } itemReason) _realtimeRefreshGate.MarkRefreshed(itemReason, now);

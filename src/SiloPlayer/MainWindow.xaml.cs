@@ -270,6 +270,7 @@ public sealed partial class MainWindow : Window
     private void OnWindowActivated(object sender, WindowActivatedEventArgs args)
     {
         _isWindowActive = args.WindowActivationState != WindowActivationState.Deactivated;
+        SyncHomeRealtimeActivity();
         if (_isWindowActive && CanExposeAuthenticatedNavigation && _hydratedShellKey is {} profileShellKey)
             _ = RunShellWorkAsync("profile_limits_focus", () => UpdateProfileDisplayAsync(profileShellKey, _shellHydrationCts?.Token ?? CancellationToken.None));
         if (_isWindowActive && CanExposeAuthenticatedNavigation)
@@ -531,8 +532,9 @@ public sealed partial class MainWindow : Window
 
     internal void SyncHomeRealtimeActivity()
     {
-        if (ContentFrame.Content is HomePage home)
-            home.ViewModel.SetRealtimeVisibility(IsHomeVisible);
+        if (ContentFrame.Content is not HomePage home) return;
+        home.ViewModel.SetRealtimeFocus(_isWindowActive);
+        home.ViewModel.SetRealtimeVisibility(IsHomeVisible);
     }
 
     private void OnAppWindowChanged(Microsoft.UI.Windowing.AppWindow sender, Microsoft.UI.Windowing.AppWindowChangedEventArgs args)

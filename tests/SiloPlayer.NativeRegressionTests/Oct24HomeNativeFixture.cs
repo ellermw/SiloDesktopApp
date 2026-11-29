@@ -360,6 +360,14 @@ internal static class Oct24HomeNativeFixture
         const string burst = "catalog:metadata.updated";
         const string item = "catalog:library.changed:content_changed";
         var reads = Volatile.Read(ref wire.SectionReads);
+        vm.SetRealtimeFocus(false);
+        for (var i = 0; i < 1000; i++) vm.QueueRealtimeRefresh(item);
+        await Task.Delay(450);
+        Require(Volatile.Read(ref wire.SectionReads) == reads, "An unfocused Home issued catalog section reads.");
+        vm.SetRealtimeFocus(true);
+        await WaitUntil(() => Volatile.Read(ref wire.SectionReads) >= reads + 8, "Focus did not refresh dirty Home rows.");
+        Program.Log("PASS: 1,000 unfocused catalog events cause one Home refresh on focus.");
+        reads = Volatile.Read(ref wire.SectionReads);
         vm.QueueRealtimeRefresh(burst);
         await WaitUntil(() => Volatile.Read(ref wire.SectionReads) >= reads + 8, "The first catalog burst did not refresh Home.");
         reads = Volatile.Read(ref wire.SectionReads);
