@@ -701,8 +701,7 @@
 
     <!-- ===== Destructive Button Style (delete/revoke confirmations) ===== -->
 <Style x:Key="WebUiLineTabStyle" TargetType="Button" BasedOn="{StaticResource GhostButtonStyle}">
-            <Setter Property="Height" Value="29" />
-            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="MinHeight" Value="29" />
             <Setter Property="Padding" Value="12,4" />
             <Setter Property="FontSize" Value="14" />
             <Setter Property="CornerRadius" Value="0" />
