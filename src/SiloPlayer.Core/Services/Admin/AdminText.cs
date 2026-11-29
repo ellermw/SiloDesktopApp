@@ -928,6 +928,7 @@ public static class AdminText
         ["web.admin.settings.security.endpoint.devicePoll"] = "TV sign-in: waiting for approval",
         ["web.admin.settings.security.endpoint.deviceStart"] = "TV sign-in: start",
         ["web.admin.settings.security.endpoint.login"] = "Sign in",
+        ["web.admin.settings.security.endpoint.oauthStart"] = "Single sign-on: start",
         ["web.admin.settings.security.endpoint.passwordChange"] = "Change password",
         ["web.admin.settings.security.endpoint.setup"] = "First-run setup",
         ["web.admin.settings.security.endpoint.signup"] = "Sign up",
@@ -1861,6 +1862,7 @@ public static class AdminText
         ["web.admin.sessions.playback.toast.terminateSent"] = "Terminate command sent",
         ["web.admin.sessions.playback.unsupportedControl"] = "This session does not support live pause, resume, or messages. Stop and Terminate can still end playback.",
         // Official Silo c59798116 (web/src/locales/en.json, compiled catalog rendered back to ICU): Insights navigation, window titles and the live Activity layout toggle.
+        ["web.admin.sessions.playback.toast.messageUnconfirmed"] = "The player didn’t confirm the message. It may show up late or not at all.",
         ["web.admin.activity.view.cards"] = "Cards",
         ["web.admin.activity.view.label"] = "Layout",
         ["web.admin.activity.view.table"] = "Table",

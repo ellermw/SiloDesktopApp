@@ -145,8 +145,8 @@
             IsScrollInertiaEnabled="True"
             CanContentRenderOutsideBounds="True">
 
-            <!-- Web: space-y-10 py-2 -->
-            <StackPanel x:Name="ContentPanel" Padding="0,8,0,0">
+            <!-- Web: space-y-10 py-2. The transparent background routes wheel input over gaps. -->
+            <StackPanel x:Name="ContentPanel" Padding="0,8,0,0" Background="Transparent">
                 <!-- Featured slot has distinct loading, error, ready, and empty
                      states just like renderHeroSlot() in the current WebUI. -->
                 <controls:SkeletonBackdrop x:Name="HeroLoadingSkeleton" Height="380" Margin="0,0,0,40" CornerRadius="30" Visibility="Collapsed" />

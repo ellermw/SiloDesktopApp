@@ -15,6 +15,7 @@ using SiloPlayer.Helpers;
 using SiloPlayer.Services;
 using SiloPlayer.ViewModels;
 using SiloPlayer.Views;
+using Windows.Foundation;
 using Windows.Graphics.Imaging;
 using Windows.Storage;
 using Windows.Storage.Streams;
@@ -152,6 +153,12 @@ internal static class ScrollSmoothnessNativeFixture
             Check(vm.Sections.Count == HomeWire.RowCount, $"Home mounted {vm.Sections.Count} rows of {HomeWire.RowCount} (+ hero {vm.FeaturedSections.Count})");
             await WaitLoadedAsync(scroller);
             await Task.Delay(1500);
+            var hero = (SiloPlayer.Controls.HeroCarousel)page.FindName("HeroCarouselControl");
+            var sections = (StackPanel)page.FindName("SectionsPanel");
+            var heroBottom = hero.TransformToVisual(scroller).TransformPoint(new Point(0, hero.ActualHeight)).Y;
+            var sectionsTop = sections.TransformToVisual(scroller).TransformPoint(default).Y;
+            Check(hero.ActualHeight > 0 && sectionsTop > heroBottom, "Home has a gap between the hero and the first row");
+            CheckWheelHit(scroller, new Point(scroller.ViewportWidth / 2, (heroBottom + sectionsTop) / 2), "Home row gap");
             Program.Log($"INFO: scroll home artwork census before measuring: {ScrollArtworkCensus.Format(ScrollArtworkCensus.Take(root))}");
             Program.Log($"INFO: scroll home artwork reads before measuring={wire.ArtworkReads} extent={scroller.ExtentHeight:0} viewport={scroller.ViewportHeight:0}");
             await MeasurePageAsync(scroller, "home", root);
@@ -160,10 +167,10 @@ internal static class ScrollSmoothnessNativeFixture
             if (Environment.GetEnvironmentVariable("SILO_SCROLL_VARIANTS") != "0")
             {
                 // Isolation: the hero as it is while the pointer rests on it (rail fill paused, no auto-advance).
-                var hero = (SiloPlayer.Controls.HeroCarousel)page.FindName("HeroCarouselControl");
                 const BindingFlags Private = BindingFlags.NonPublic | BindingFlags.Instance;
                 // Builds before the compositor rail ran it as a Storyboard; later ones pause and restart it.
                 var rail = typeof(SiloPlayer.Controls.HeroCarousel).GetField("_progressStoryboard", Private)?.GetValue(hero) as Microsoft.UI.Xaml.Media.Animation.Storyboard;
+                Program.Log($"INFO: scroll home hero rail storyboard={(rail == null ? "none" : rail.GetCurrentState().ToString())}");
                 typeof(SiloPlayer.Controls.HeroCarousel).GetMethod("StopAutoAdvance", Private)!.Invoke(hero, null);
                 rail?.Pause();
                 typeof(SiloPlayer.Controls.HeroCarousel).GetMethod("PauseProgressRail", Private)?.Invoke(hero, null);
@@ -697,6 +704,26 @@ internal static class ScrollSmoothnessNativeFixture
     }
 
     // ---------------------------------------------------------------- helpers
+
+    internal static void CheckWheelHit(ScrollViewer scroller, Point point, string area)
+    {
+        // Use the topmost XAML hit and its bubble path. The off-screen fixture cannot inject
+        // a real mouse wheel event without sending input to the user's desktop.
+        var reachesContent = false;
+        if (scroller.XamlRoot?.Content is { } root && scroller.Content is UIElement content
+            && point.X > 0 && point.X < scroller.ViewportWidth && point.Y > 0 && point.Y < scroller.ViewportHeight)
+        {
+            var hostPoint = scroller.TransformToVisual(null).TransformPoint(point);
+            var hit = VisualTreeHelper.FindElementsInHostCoordinates(hostPoint, root, false).FirstOrDefault();
+            for (DependencyObject? element = hit; element != null && element is not ScrollViewer; element = VisualTreeHelper.GetParent(element))
+            {
+                if (!ReferenceEquals(element, content)) continue;
+                reachesContent = true;
+                break;
+            }
+        }
+        Check(reachesContent, $"{area} hit-tests on the wheel handler's route before any ScrollViewer");
+    }
 
     internal static async Task WaitLoadedAsync(FrameworkElement element)
     {
