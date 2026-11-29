@@ -13,14 +13,56 @@ public partial class PlayerService
     private string _castVideoGravity = "fit";
     private string _castSubtitlePosition = "bottom";
     private int _castSubtitleSyncMs;
+    private sealed record CastSubtitleRows(
+        MpvPlayer? Player, PlaybackStartResponse Session, long File, long NativeTracks, long Sidecars,
+        bool Native, bool BurnedIn, string? SelectedTrackId, int? SelectedTrackIndex,
+        NativeSubtitleIdentity[] Inventory, JsonArray Rows);
+    private sealed record CastRows<T>(IReadOnlyList<T>? Source, JsonArray Rows);
+    private CastSubtitleRows? _castSubtitleRows;
+    private CastRows<AudioTrackInfo>? _castAudioRows;
+    private CastRows<PlaybackQualityV3>? _castQualityRows;
+
+    private JsonArray CaptureCastSubtitleRows(MpvPlayer? player, PlaybackStartResponse session)
+    {
+        var file = Volatile.Read(ref _fileLoadGeneration);
+        var nativeTracks = player?.TrackListRevision ?? 0;
+        var sidecars = CurrentSubtitleSidecarGeneration();
+        var native = CanUseNativeEmbeddedSubtitleTrack();
+        var inventory = session.SubtitleUrls;
+        if (_castSubtitleRows is { } cached && ReferenceEquals(player, cached.Player) &&
+            ReferenceEquals(session, cached.Session) && cached.File == file && cached.NativeTracks == nativeTracks &&
+            cached.Sidecars == sidecars && cached.Native == native && cached.BurnedIn == session.IsSubtitleBurnedIn &&
+            cached.SelectedTrackId == session.SelectedSubtitleTrackId && cached.SelectedTrackIndex == session.SelectedSubtitleTrackIndex &&
+            NativeSubtitleInventoryMatches(inventory, cached.Inventory))
+            return (JsonArray)cached.Rows.DeepClone();
+
+        var routes = CaptureSubtitleSelectionRoutes(inventory);
+        var rows = new JsonArray();
+        foreach (var track in inventory.Where(track => HasSubtitleSelectionRoute(track, routes)))
+            rows.Add(new JsonObject { ["kind"] = "subtitle", ["trackId"] = track.Index + 1,
+                ["title"] = track.Label ?? track.Language ?? $"Subtitle {track.Index + 1}", ["detail"] = track.Codec });
+        // Keep the serialized array lazy; each snapshot needs a distinct node
+        // parent, but it need not rebuild or materialize every row on a poll.
+        var frozenRows = JsonNode.Parse(rows.ToJsonString())!.AsArray();
+        _castSubtitleRows = new(player, session, file, nativeTracks, sidecars, native, session.IsSubtitleBurnedIn,
+            session.SelectedSubtitleTrackId, session.SelectedSubtitleTrackIndex,
+            inventory.Select(CaptureNativeSubtitleIdentity).ToArray(), frozenRows);
+        return (JsonArray)frozenRows.DeepClone();
+    }
 
     // Wire IDs are stable choices from the server inventory; mpv IDs can change on reload.
     public JsonObject CaptureSiloCastState()
     {
-        var audio = new JsonArray();
-        foreach (var (t, index) in (ActiveVersion?.AudioTracks ?? []).Select((t, i) => (t, i)))
-            audio.Add(new JsonObject { ["kind"] = "audio", ["trackId"] = index + 1,
-                ["title"] = t.Title ?? t.Language ?? $"Audio {index + 1}", ["detail"] = t.Codec });
+        var audioTracks = ActiveVersion?.AudioTracks;
+        var audio = _castAudioRows;
+        if (audio == null || !ReferenceEquals(audio.Source, audioTracks))
+        {
+            var rows = new JsonArray();
+            foreach (var (track, index) in (audioTracks ?? []).Select((track, index) => (track, index)))
+                rows.Add(new JsonObject { ["kind"] = "audio", ["trackId"] = index + 1,
+                    ["title"] = track.Title ?? track.Language ?? $"Audio {index + 1}", ["detail"] = track.Codec });
+            audio = _castAudioRows = new(audioTracks, JsonNode.Parse(rows.ToJsonString())!.AsArray());
+        }
         var subtitles = new JsonArray();
         var mpv = _mpv;
         int? selectedSubtitleTrackId = null;
@@ -29,23 +71,26 @@ public partial class PlayerService
         {
             lock (manager.SubtitleInventorySyncRoot)
             {
-                var subtitleInventory = manager.CurrentSession?.SubtitleUrls ?? [];
-                var routes = CaptureSubtitleSelectionRoutes(subtitleInventory);
-                // Apply the same route checks as control execution, even before
-                // native initialization; sidecar routes do not require mpv.
-                var advertisedSubtitles = subtitleInventory.Where(t => HasSubtitleSelectionRoute(t, routes));
-                foreach (var t in advertisedSubtitles)
-                    subtitles.Add(new JsonObject { ["kind"] = "subtitle", ["trackId"] = t.Index + 1,
-                        ["title"] = t.Label ?? t.Language ?? $"Subtitle {t.Index + 1}", ["detail"] = t.Codec });
-                selectedSubtitleTrackId = State == PlayerState.Idle || _activeSubtitleServerIndex < 0
-                    ? null : _activeSubtitleServerIndex + 1;
+                if (manager.CurrentSession is { } current)
+                {
+                    subtitles = CaptureCastSubtitleRows(mpv, current);
+                    selectedSubtitleTrackId = State == PlayerState.Idle || _activeSubtitleServerIndex < 0
+                        ? null : _activeSubtitleServerIndex + 1;
+                }
             }
         }
-        var qualities = new JsonArray();
-        foreach (var q in AvailableQualities)
-            qualities.Add(new JsonObject { ["id"] = q.Label, ["label"] = q.DisplayName ?? q.Label });
-        var volume = mpv?.GetPropertyDouble("volume") ?? Volume;
-        var speed = mpv?.GetPropertyDouble("speed") ?? 1;
+        if (manager?.CurrentSession == null) _castSubtitleRows = null;
+        var qualityOptions = manager?.CurrentSession?.AvailableQualities;
+        var qualities = _castQualityRows;
+        if (qualities == null || !ReferenceEquals(qualities.Source, qualityOptions))
+        {
+            var rows = new JsonArray();
+            foreach (var quality in AvailableQualities)
+                rows.Add(new JsonObject { ["id"] = quality.Label, ["label"] = quality.DisplayName ?? quality.Label });
+            qualities = _castQualityRows = new(qualityOptions, JsonNode.Parse(rows.ToJsonString())!.AsArray());
+        }
+        var volume = mpv?.ObservedVolume ?? Volume;
+        var speed = mpv?.ObservedSpeed ?? 1;
         return new JsonObject
         {
             ["contentId"] = ContentId, ["sessionId"] = _playbackManager?.SessionId,
@@ -53,10 +98,10 @@ public partial class PlayerService
             ["isPlaying"] = State != PlayerState.Idle && !IsPaused && !IsLoading,
             ["isLoading"] = IsLoading, ["isBuffering"] = IsBufferingForCache,
             ["currentTime"] = CurrentMediaPosition, ["duration"] = CurrentMediaDuration,
-            ["audioTracks"] = audio, ["subtitleTracks"] = subtitles,
+            ["audioTracks"] = audio.Rows.DeepClone(), ["subtitleTracks"] = subtitles,
             ["selectedAudioTrackId"] = _playbackManager?.CurrentSession is { } session ? session.AudioTrackIndex + 1 : null,
             ["selectedSubtitleTrackId"] = selectedSubtitleTrackId,
-            ["qualityOptions"] = qualities, ["activeQualityId"] = SelectedQualityMenuId,
+            ["qualityOptions"] = qualities.Rows.DeepClone(), ["activeQualityId"] = SelectedQualityMenuId,
             ["isQualitySwitching"] = IsQualitySwitchActive, ["playbackSpeed"] = speed > 0 ? speed : 1,
             ["videoGravity"] = _castVideoGravity, ["hdrEnabled"] = ActiveVersion?.Hdr ?? false,
             ["supportsVideoGravity"] = State != PlayerState.Idle, ["supportsHDRToggle"] = false,
