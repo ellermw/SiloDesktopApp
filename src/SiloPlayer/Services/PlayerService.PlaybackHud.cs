@@ -88,6 +88,21 @@ public partial class PlayerService
     // Interface text for playback chrome; raw server metadata never enters it.
     private static string HudText(string key, string fallback) => AppStrings.Get(key, fallback: fallback);
 
+    private void OnOscTextWeightChanged()
+    {
+        if (_closing || _mpv is not { } mpv) return;
+        try { PublishOscTextWeight(mpv); }
+        catch (ObjectDisposedException) { /* The next OSC receives the saved weight when it starts. */ }
+    }
+
+    private void PublishOscTextWeight(SiloPlayer.Player.MpvPlayer mpv)
+    {
+        string? preference;
+        try { preference = _settingsService.Load().UiTextWeight; }
+        catch { preference = null; }
+        mpv.SendScriptMessage("osc-set-text-weight", AppearancePreferenceValues.TextWeight(preference));
+    }
+
     private void PublishPlaybackHudPreferences(SiloPlayer.Player.MpvPlayer mpv)
     {
         // The explicit profile clock wins; "auto" follows the display culture.
@@ -98,6 +113,7 @@ public partial class PlayerService
         PublishOscLocalization(mpv);
         PublishCreditsAutoPlay(mpv);
         mpv.SendScriptMessage("osc-set-end-time-format", clock, EndTimeLabelTemplate(), padHour ? "true" : "false");
+        PublishOscTextWeight(mpv);
         mpv.SendScriptMessage("osc-set-hud-wait-labels",
             HudText("web.player.connection.reconnecting", "Reconnecting…"), HudText("web.player.room.catchingUp", "Catching up to the party"));
         mpv.SendScriptMessage("osc-set-autoplay-gate", IsStillWatchingGated ? "true" : "false");

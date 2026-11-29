@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
+using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Player;
 using SiloPlayer.Services;
@@ -32,6 +33,12 @@ internal static class PlaybackHudNov12NativeFixture
         video.Create(WinRT.Interop.WindowNative.GetWindowHandle(owner)); video.Show();
         player.InitializeWithWindow(video.Hwnd); video.SetMpv(player);
         player.SetProperty("ao", "null"); player.SetProperty("loop-file", "inf");
+        var fonts = Path.Combine(Program.AppDirectory, "Assets", "Fonts");
+        Require(File.Exists(Path.Combine(fonts, "PlusJakartaSans-VariableFont_wght.ttf")) &&
+            File.Exists(Path.Combine(fonts, "PlusJakartaSans-Bold.ttf")), "Published OSC fonts are missing.");
+        player.SetProperty("osd-fonts-dir", fonts);
+        player.SetProperty("osd-font", "Plus Jakarta Sans");
+        player.SetProperty("dither-depth", "no");
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var pending = new ConcurrentDictionary<string, TaskCompletionSource<JsonElement>>();
         var intents = new ConcurrentQueue<string>();
@@ -60,13 +67,24 @@ internal static class PlaybackHudNov12NativeFixture
                         rects[name] = {x=r.x or 0, y=r.y or 0, w=r.w, h=r.h, label=r.label or ''}
                     end
                 end
-                local text = ((state.osc_overlay and state.osc_overlay.data) or ''):gsub('{[^}]*}', '')
+                local ass = (state.osc_overlay and state.osc_overlay.data) or ''
+                local text = ass:gsub('{[^}]*}', '')
+                local function weight(needle)
+                    for line in ass:gmatch('[^\n]+') do
+                        if line:find('\\fs', 1, true) and line:gsub('{[^}]*}', ''):find(needle, 1, true) then
+                            return tonumber(line:match('\\b(%d+)')) or 0
+                        end
+                    end
+                    return -1
+                end
                 mp.commandv('script-message', 'silo-hud-nov12', request, require('mp.utils').format_json({
                     rects=rects, text=text, compact=state.layout.compact == true,
                     dividers=state.layout.rail_dividers or {}, volume=state.layout.volume_bar ~= nil,
                     countdown=state.next_ep_countdown_active == true, cover=state.loading_backdrop_shown ~= nil,
                     still=state.next_ep_still_shown ~= nil, still_rect=state.next_ep_still_rect or {}, segments=state.seek_segments or {},
-                    focus=state.controller_focus_name or '', alpha=state.current_alpha, width=state.osd_width, height=state.osd_height}))
+                    focus=state.controller_focus_name or '', alpha=state.current_alpha, width=state.osd_width, height=state.osd_height,
+                    strong=state.strong_text, title_weight=weight('Synthetic Show'), meta_weight=weight('S1:E2'),
+                    time_weight=weight('Ends '), label_weight=weight('4K'), badge_weight=weight('1.5')}))
             end)
             local wall_date = os.date
             mp.register_script_message('osc-hud-nov12-finish-at-0457', function()
@@ -108,6 +126,23 @@ internal static class PlaybackHudNov12NativeFixture
             """);
         Command(player, "load-script", observer);
         await ready.Task.WaitAsync(TimeSpan.FromSeconds(8));
+
+        using var http = new HttpClient();
+        var client = new SiloApiClient(http);
+        using var auth = new AuthService(client, new AuthApi(client));
+        var preferences = new SettingsService(Path.Combine(Program.ResultDirectory, "hud-preferences"));
+        var saved = preferences.Load();
+        saved.UiTextWeight = "strong";
+        preferences.Save(saved);
+        var settingsApi = new SettingsApi(client);
+        using var service = new PlayerService(new PlaybackApi(client), new CatalogApi(client), auth, client, preferences, settingsApi);
+        var accessibility = new AccessibilityService(preferences, new ThemeService(preferences, settingsApi));
+        typeof(PlayerService).GetMethod("PublishOscTextWeight", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(service, [player]);
+        Require((await Query()).GetProperty("strong").GetBoolean(), "The prewarm publisher did not send the saved Bolder weight.");
+        ApplyTextWeight("default");
+        Require(!(await Query()).GetProperty("strong").GetBoolean(), "An idle OSC ignored the weight preference change.");
+        Program.Log("PASS: the prewarm publisher sent saved Bolder weight and the idle OSC adopted a preference change.");
 
         var clip = Path.Combine(Program.ResultDirectory, "hud-nov12-clip.y4m");
         GenerateClip(clip, 160, 300);
@@ -189,7 +224,20 @@ internal static class PlaybackHudNov12NativeFixture
         Require(gearText.Contains("4K", StringComparison.Ordinal) && !gearText.Contains("Quality", StringComparison.Ordinal),
             "The gear did not name the 4K preference: " + gearText);
         Require(gearText.Contains("1.5", StringComparison.Ordinal), "A changed speed is not shown on the gear.");
-        await Capture("hud-settings-1920.png");
+        var defaultWeight = await Capture("hud-settings-1920.png");
+        ApplyTextWeight("strong");
+        await Task.Delay(250);
+        var bolder = await Query();
+        Require(bolder.GetProperty("title_weight").GetInt32() == 750 && bolder.GetProperty("meta_weight").GetInt32() == 600 &&
+            bolder.GetProperty("time_weight").GetInt32() == 700 && bolder.GetProperty("label_weight").GetInt32() == 700 &&
+            bolder.GetProperty("badge_weight").GetInt32() == 800, "Bolder did not apply the role-specific ASS weights.");
+        var bolderWeight = await Capture("hud-settings-bolder-1920.png");
+        Require(bolderWeight.TitleInk() > defaultWeight.TitleInk(), "Bolder did not visibly increase the title-block weight.");
+        ApplyTextWeight("default");
+        await Task.Delay(250);
+        var restoredWeight = await Capture("hud-settings-restored-1920.png");
+        Require(defaultWeight.Pixels.AsSpan().SequenceEqual(restoredWeight.Pixels), "Returning to Default changed the native HUD pixels.");
+        Program.Log("PASS: live Bolder applies role weights and increases title-block ink. Default restores the same pixels.");
         foreach (var (width, height) in new[] { (960, 540), (640, 360) })
         {
             owner.AppWindow.ResizeClient(new SizeInt32(width, height));
@@ -377,6 +425,16 @@ internal static class PlaybackHudNov12NativeFixture
             finally { pending.TryRemove(request, out _); }
         }
 
+        void ApplyTextWeight(string weight)
+        {
+            // The fixture owns the video window. Reuse its initialized player for
+            // the normal accessibility save and notification path.
+            var field = typeof(PlayerService).GetField("_mpv", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            field.SetValue(service, player);
+            try { accessibility.Apply("default", weight, false); }
+            finally { field.SetValue(service, null); }
+        }
+
         async Task<Frame> Capture(string name)
         {
             var path = Path.Combine(Program.ResultDirectory, name);
@@ -400,6 +458,15 @@ internal static class PlaybackHudNov12NativeFixture
 
     private sealed record Frame(string Path, int Width, int Height, byte[] Pixels)
     {
+        internal long TitleInk()
+        {
+            long ink = 0;
+            for (var y = (int)(Height * .91); y < (int)(Height * .98); y++)
+            for (var x = (int)(Width * .012); x < (int)(Width * .20); x++)
+                ink += Pixels[(y * Width + x) * 4];
+            return ink;
+        }
+
         internal Pixel At(double fx, double fy)
         {
             var x = Math.Clamp((int)(fx * Width), 0, Width - 1);
