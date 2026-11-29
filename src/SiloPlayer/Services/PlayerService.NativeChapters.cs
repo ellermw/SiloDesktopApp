@@ -32,7 +32,7 @@ public partial class PlayerService
         var closed = false;
         var selected = false;
         var chapters = Snapshot();
-        var active = ActiveChapter();
+        var active = ActiveChapter(chapters, Position);
         var previewCache = new Dictionary<(int Index, string Url), BitmapImage>();
         var previewOrder = new Queue<(int Index, string Url)>();
         bool CanSeek() => !IsWatchTogetherPlayback ||
@@ -49,8 +49,12 @@ public partial class PlayerService
                 string.IsNullOrWhiteSpace(chapter.Title) ? AppStrings.Get("web.audiobooks.chapter.fallbackTitle",
                     new Dictionary<string, object?> { ["number"] = chapter.Index + 1 }, fallback: $"Chapter {chapter.Index + 1}") : chapter.Title,
                 chapter.StartSeconds, chapter.EndSeconds, chapter.ThumbnailUrl)).ToArray();
-        int ActiveChapter() => Array.FindIndex(chapters,
-            chapter => Position >= chapter.Start && Position < chapter.End);
+        static int ActiveChapter(NativeChapterChoice[] snapshot, double position)
+        {
+            for (var i = 0; i < snapshot.Length; i++)
+                if (position >= snapshot[i].Start && position < snapshot[i].End) return i;
+            return -1;
+        }
         IReadOnlyList<PlaybackMenuChoice> Choices()
         {
             var pictures = chapters.Any(chapter => !string.IsNullOrWhiteSpace(chapter.ThumbnailUrl));
@@ -71,8 +75,8 @@ public partial class PlayerService
             void Apply()
             {
                 if (!Current() || menu == null) return;
-                chapters = Snapshot();
-                active = ActiveChapter();
+                Volatile.Write(ref chapters, Snapshot());
+                Volatile.Write(ref active, ActiveChapter(chapters, Position));
                 menu.UpdateChoices(Choices());
             }
             if (dispatcher?.HasThreadAccess == true) Apply();
@@ -80,12 +84,14 @@ public partial class PlayerService
         }
         void PositionUpdated(double position)
         {
+            var snapshot = Volatile.Read(ref chapters);
+            if (ActiveChapter(snapshot, position) == Volatile.Read(ref active)) return;
             void Apply()
             {
                 if (!Current() || menu == null) return;
-                var next = ActiveChapter();
+                var next = ActiveChapter(chapters, Position);
                 if (next == active) return;
-                active = next;
+                Volatile.Write(ref active, next);
                 menu.UpdateChoices(Choices());
             }
             if (dispatcher?.HasThreadAccess == true) Apply();
@@ -202,7 +208,12 @@ public partial class PlayerService
                 Invoke, Closed, root => App.Services.GetService<AccessibilityService>()?.ApplySaved(root),
                 leadingContent: Preview, allowDisabledTraversal: true);
             // Untitled chapter names and room reasons follow the interface language.
-            menu.Localize(() => HudText("web.player.chaptersMenu.heading", "Chapters"), () => { chapters = Snapshot(); return Choices(); });
+            menu.Localize(() => HudText("web.player.chaptersMenu.heading", "Chapters"), () =>
+            {
+                Volatile.Write(ref chapters, Snapshot());
+                Volatile.Write(ref active, ActiveChapter(chapters, Position));
+                return Choices();
+            });
             ChaptersChanged += Refresh;
             PositionChanged += PositionUpdated;
             return menu;
