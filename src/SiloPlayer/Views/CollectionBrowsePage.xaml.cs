@@ -1,6 +1,5 @@
 using System.Text.Json;
 using System.Collections.ObjectModel;
-using System.Globalization;
 using CommunityToolkit.Mvvm.Messaging;
 using SiloPlayer.Messaging;
 using SiloPlayer.Core.Services;
@@ -595,29 +594,6 @@ public sealed partial class CollectionBrowsePage : Page, IKeptForBack
         await LoadFirstPageAsync();
     }
 
-    private List<QueryRule> BuildExtraRules()
-    {
-        var rules = GenresBox.Text
-            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Select(genre => new QueryRule { Field = "genre", Op = "is", Value = genre })
-            .ToList();
-        if (TryReadMinimumRating(out var minimumRating))
-        {
-            rules.Add(new QueryRule { Field = "rating_imdb", Op = "gte", Value = minimumRating });
-        }
-        AddTextRule("original_language", "is", OriginalLanguageBox.Text);
-        if (FourKToggle.IsChecked == true) rules.Add(new QueryRule { Field = "resolution", Op = "is", Value = "4k" });
-        if (HdrToggle.IsChecked == true) rules.Add(new QueryRule { Field = "hdr", Op = "is", Value = true });
-        if (DolbyVisionToggle.IsChecked == true) rules.Add(new QueryRule { Field = "dolby_vision", Op = "is", Value = true });
-        return rules;
-
-        void AddTextRule(string field, string op, string value)
-        {
-            if (!string.IsNullOrWhiteSpace(value))
-                rules.Add(new QueryRule { Field = field, Op = op, Value = value.Trim() });
-        }
-    }
-
     private void UpdateActiveFilterBadge()
     {
         ActiveFiltersPanel.Children.Clear();
@@ -631,47 +607,6 @@ public sealed partial class CollectionBrowsePage : Page, IKeptForBack
         ActiveFilterCountBadge.Visibility = activeCount > 0 ? Visibility.Visible : Visibility.Collapsed;
         ActiveFiltersPanel.Visibility = ActiveFiltersPanel.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
-
-    private List<FilterBadge> BuildActiveFilterBadges()
-    {
-        var badges = GenresBox.Text
-            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Select(genre => new FilterBadge($"Genre: {genre}", new FilterToken("genre", genre)))
-            .ToList();
-
-        AddText("Year from", "year_min", YearMinBox.Text);
-        AddText("Year to", "year_max", YearMaxBox.Text);
-        if (TryReadMinimumRating(out var minimumRating))
-        {
-            badges.Add(new FilterBadge(
-                $"IMDb: {minimumRating.ToString("0.##", CultureInfo.InvariantCulture)}",
-                new FilterToken("rating_imdb", null)));
-        }
-        AddText("Rating", "content_rating", ContentRatingBox.Text);
-        AddText("Language", "original_language", OriginalLanguageBox.Text);
-        AddText("Studio", "studio", StudioBox.Text);
-        AddText("Country", "country", CountryBox.Text);
-        if (FourKToggle.IsChecked == true) badges.Add(new FilterBadge("4K", new FilterToken("4k", null)));
-        if (HdrToggle.IsChecked == true) badges.Add(new FilterBadge("HDR", new FilterToken("hdr", null)));
-        if (DolbyVisionToggle.IsChecked == true) badges.Add(new FilterBadge("Dolby Vision", new FilterToken("dolby_vision", null)));
-        return badges;
-
-        void AddText(string label, string kind, string value)
-        {
-            if (!string.IsNullOrWhiteSpace(value))
-                badges.Add(new FilterBadge($"{label}: {value.Trim()}", new FilterToken(kind, null)));
-        }
-    }
-
-    private bool TryReadMinimumRating(out double minimumRating)
-        => double.TryParse(
-            MinimumRatingBox.Text,
-            NumberStyles.Float,
-            CultureInfo.InvariantCulture,
-            out minimumRating);
-
-    private sealed record FilterToken(string Kind, string? Value);
-    private sealed record FilterBadge(string Label, FilterToken Token);
 
     private void CollectionBrowsePage_SizeChanged(object sender, SizeChangedEventArgs e)
     {
