@@ -755,26 +755,26 @@ public sealed partial class SearchPage : Page
 
         // Match the current WebUI's 100ms live-search navigation debounce.
         _searchDebounce?.Stop();
-        _searchDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
-        _searchDebounce.Tick += async (_, _) =>
+        if (_searchDebounce == null)
         {
-            _searchDebounce?.Stop();
-
-            var querySnapshot = ViewModel.Query.Trim();
-            if (!_isNavigated || !string.Equals(querySnapshot, ViewModel.Query.Trim(), StringComparison.Ordinal))
-                return;
-
-            _resultsScrollUserScrolled = false;
-            // A new search starts on the overview (official buildCatalogQueryUpdateHref drops the view).
-            _view = SearchView.Overview;
-            ResultsScroll.ChangeView(null, 0, null, disableAnimation: true);
-
-            ShowResultsShellForCurrentQuery();
-
-            await ViewModel.SearchCommand.ExecuteAsync(null);
-            RefreshOpenSearchFilters();
-        };
+            _searchDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
+            _searchDebounce.Tick += RunTypingSearch;
+        }
         _searchDebounce.Start();
+    }
+
+    private async void RunTypingSearch(object? sender, object e)
+    {
+        _searchDebounce?.Stop();
+        if (!_isNavigated || string.IsNullOrWhiteSpace(ViewModel.Query)) return;
+
+        _resultsScrollUserScrolled = false;
+        // A new search starts on the overview (official buildCatalogQueryUpdateHref drops the view).
+        _view = SearchView.Overview;
+        ResultsScroll.ChangeView(null, 0, null, disableAnimation: true);
+        ShowResultsShellForCurrentQuery();
+        await ViewModel.SearchCommand.ExecuteAsync(true);
+        RefreshOpenSearchFilters();
     }
 
     private void ShowResultsShellForCurrentQuery()

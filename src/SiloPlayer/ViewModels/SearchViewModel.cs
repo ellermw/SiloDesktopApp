@@ -338,7 +338,7 @@ public partial class SearchViewModel : ObservableObject
     }
 
     [RelayCommand(AllowConcurrentExecutions = true)]
-    private async Task SearchAsync()
+    private async Task SearchAsync(bool? liveTyping = null)
     {
         _boxSetSearchActive = true;
         var querySnapshot = Query.Trim();
@@ -383,6 +383,9 @@ public partial class SearchViewModel : ObservableObject
             TotalCount = 0;
         }
 
+        // SearchPage has already waited 100 ms. Defer optional reads until
+        // the query survives another 200 ms, without delaying local results.
+        var companionDelay = liveTyping == true ? Task.Delay(TimeSpan.FromMilliseconds(200), ct) : Task.CompletedTask;
         try
         {
             // Local catalog results own the primary search surface. Optional
@@ -390,8 +393,7 @@ public partial class SearchViewModel : ObservableObject
             // a slow plugin or network timeout.
             var catalogTask = FetchCatalogPageAsync(0, null, ct, querySnapshot);
             _peopleSearchPending = true; OnPropertyChanged(nameof(IsPeopleSearching));
-            _ = PublishPeopleAsync(SearchPeopleAsync(querySnapshot, ct), querySnapshot, searchCts);
-            _ = RefreshBoxSetSearchAsync(false);
+            _ = SearchCompanionsAsync(querySnapshot, searchCts, ct, companionDelay);
 
             var primaryTimer = Stopwatch.StartNew();
             var response = await catalogTask;
@@ -410,7 +412,7 @@ public partial class SearchViewModel : ObservableObject
             // Match the WebUI's secondary discovery cadence without allowing
             // provider/plugin work to compete with the local catalog request.
             // Local results are already visible before this task begins.
-            StartOutsideSearchIfNeeded();
+            _ = StartOutsideSearchAfterDelayAsync(querySnapshot, searchCts, companionDelay);
         }
         catch (OperationCanceledException)
         {
@@ -426,7 +428,7 @@ public partial class SearchViewModel : ObservableObject
                 $"catalog_failed | query_length={querySnapshot.Length} | type={ex.GetType().Name} | message={ex.Message}");
             // Official #4450: a failed library search shows no titles, so the request
             // results are still the answer; discovery does not wait on the library.
-            StartOutsideSearchIfNeeded();
+            _ = StartOutsideSearchAfterDelayAsync(querySnapshot, searchCts, companionDelay);
         }
         finally
         {
@@ -497,6 +499,22 @@ public partial class SearchViewModel : ObservableObject
         return false;
     }
 
+    private async Task SearchCompanionsAsync(string query, CancellationTokenSource owner, CancellationToken ct, Task delay)
+    {
+        try { await delay; }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+        if (!IsCurrentSearchOwner(owner, query)) return;
+        _ = PublishPeopleAsync(SearchPeopleAsync(query, ct), query, owner);
+        _ = RefreshBoxSetSearchAsync(false);
+    }
+
+    private async Task StartOutsideSearchAfterDelayAsync(string query, CancellationTokenSource owner, Task delay)
+    {
+        try { await delay; }
+        catch (OperationCanceledException) when (owner.IsCancellationRequested) { return; }
+        if (IsCurrentSearchOwner(owner, query)) StartOutsideSearchIfNeeded();
+    }
+
     private void StartOutsideSearchIfNeeded()
     {
         if (_outsideSearchStarted) return;
@@ -549,14 +567,16 @@ public partial class SearchViewModel : ObservableObject
     private void ResumeCancelledCompanionReads()
     {
         if (string.IsNullOrWhiteSpace(Query)) return;
-        if (_peopleSearchPending && _searchCts == null)
+        var wasSuspended = _searchCts == null;
+        if (_peopleSearchPending && wasSuspended)
         {
             var owner = new CancellationTokenSource();
             _searchCts = owner;
             var query = Query.Trim();
             _ = PublishPeopleAsync(SearchPeopleAsync(query, owner.Token), query, owner);
         }
-        if (_outsideSearchStarted && RequestsDeciding && !IsOutsideLoading) _ = SetOutsidePageAsync(OutsideRequestedPage);
+        if (!_outsideSearchStarted && LibraryResultsKnown && wasSuspended) StartOutsideSearchIfNeeded();
+        else if (_outsideSearchStarted && RequestsDeciding && !IsOutsideLoading) _ = SetOutsidePageAsync(OutsideRequestedPage);
     }
 
     private void CancelPendingFilters()

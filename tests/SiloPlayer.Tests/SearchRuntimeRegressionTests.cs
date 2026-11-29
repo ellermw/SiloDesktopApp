@@ -48,7 +48,7 @@ public sealed class SearchRuntimeRegressionTests
         Assert.Contains("ShowResultsShellForCurrentQuery();", handler);
         Assert.Contains("RestoreSearchFocus(focusState);", handler);
         var restoreFocus = handler.IndexOf("RestoreSearchFocus(focusState);", StringComparison.Ordinal);
-        var executeSearch = handler.IndexOf("await ViewModel.SearchCommand.ExecuteAsync", StringComparison.Ordinal);
+        var executeSearch = handler.IndexOf("await ViewModel.SearchCommand.ExecuteAsync(true)", StringComparison.Ordinal);
         Assert.True(restoreFocus >= 0 && executeSearch > restoreFocus);
 
         var positionHelper = Slice(code, "private void PositionSearchSurface", "private async void SearchBox_KeyDown");
