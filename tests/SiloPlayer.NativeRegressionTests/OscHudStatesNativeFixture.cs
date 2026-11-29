@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using SiloPlayer.Player;
@@ -18,6 +19,82 @@ using Windows.Storage;
 
 internal static class OscHudStatesNativeFixture
 {
+    internal static async Task VerifyInputBindingsAsync(Window owner)
+    {
+        using var video = new MpvVideoWindow();
+        using var player = new MpvPlayer();
+        video.Create(WinRT.Interop.WindowNative.GetWindowHandle(owner));
+        player.InitializeWithWindow(video.Hwnd);
+        video.SetMpv(player);
+        var bindings = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var intents = new ConcurrentQueue<string>();
+        player.ScriptMessageReceived += message =>
+        {
+            if (message.Length == 2 && message[0] == "silo-input-bindings") bindings.TrySetResult(message[1]);
+            else if (message.Length > 0) intents.Enqueue(message[0]);
+        };
+        var script = Path.Combine(Program.AppDirectory, "libs", "mpv", "scripts", "silo-osc.lua");
+        var observer = Path.Combine(Program.ResultDirectory, "osc-input-bindings.lua");
+        await File.WriteAllTextAsync(observer, await File.ReadAllTextAsync(script) + """
+
+            mp.commandv('script-message', 'silo-input-bindings',
+                require('mp.utils').format_json(mp.get_property_native('input-bindings')))
+            """);
+        Command(player, "load-script", observer);
+        using var inventory = JsonDocument.Parse(await bindings.Task.WaitAsync(TimeSpan.FromSeconds(8)));
+        // WinUI handles the audiobook accelerators (Space/K, arrows, M/N/P/E,
+        // Escape) before the popup path. The popup additionally maps controller
+        // A and directions to script messages and B to the OSC Escape binding.
+        string[] oscKeys = ["n", "N", "i", "I", "z", "x", "m", "M", "k", "K", "c", "C", "j", "J", "f", "F", "p", "P",
+            "LEFT", "RIGHT", "UP", "DOWN", "HOME", "END", "ENTER", "TAB", "ESC", "SPACE",
+            "MOUSE_MOVE", "MOUSE_ENTER", "MOUSE_LEAVE", "MBTN_LEFT_DBL", "MBTN_RIGHT", "WHEEL_UP", "WHEEL_DOWN"];
+        var registered = inventory.RootElement.EnumerateArray()
+            .Where(binding => binding.GetProperty("cmd").GetString()!.Contains("osc_input_bindings/silo-", StringComparison.Ordinal))
+            .Select(binding => binding.GetProperty("key").GetString()).ToHashSet();
+        Require(oscKeys.All(registered.Contains), "Missing OSC bindings: " + string.Join(", ", oscKeys.Where(key => !registered.Contains(key))));
+        Program.Log($"PASS: all {oscKeys.Length} OSC keyboard and mouse bindings are registered.");
+        var clip = Path.Combine(Program.ResultDirectory, "input-bindings.y4m");
+        GenerateClip(clip, 48, 300);
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        player.PlaybackRestarted += () => ready.TrySetResult();
+        Command(player, "loadfile", clip);
+        await ready.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        void Key(int vk) => SendMessageW(video.Hwnd, 0x0100 /* WM_KEYDOWN */, new IntPtr(vk), IntPtr.Zero);
+        var brightness = player.GetPropertyDouble("contrast");
+        var volume = player.GetPropertyDouble("volume");
+        var subtitleVisibility = player.GetPropertyFlag("sub-visibility");
+        foreach (var key in new[] { (int)'1', '9', 'L', 'V', 'Q', 0x22 }) Key(key);
+        await Task.Delay(500);
+        var eventThread = (Thread)typeof(MpvPlayer).GetField("_eventThread", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(player)!;
+        Require(eventThread.IsAlive, "Q sent through the video window shut down the mpv event pump.");
+        Require(player.GetPropertyDouble("contrast") == brightness && player.GetPropertyDouble("volume") == volume &&
+            player.GetPropertyFlag("sub-visibility") == subtitleVisibility, "A built-in key changed playback state.");
+        Program.Log("PASS: Q, number keys, loop, subtitle visibility and Page Down leave the embedded player in control.");
+        foreach (var (vk, intent) in new[] { (0x20, "silo-pause-toggle"), ((int)'K', "silo-pause-toggle"),
+                     ((int)'N', "silo-minimize"), ((int)'J', "silo-subtitle-cycle"),
+                     ((int)'F', "silo-fullscreen-toggle"), ((int)'P', "silo-pip-toggle"), (0x1b, "silo-escape-unhandled") })
+        {
+            var previous = intents.Count(message => message == intent);
+            Key(vk);
+            await Until(() => intents.Count(message => message == intent) > previous);
+        }
+        Program.Log("PASS: native popup transport, minimize, subtitle-cycle, fullscreen, PiP and Escape keys dispatch OSC actions.");
+
+        var service = SiloPlayer.App.Services.GetRequiredService<PlayerService>();
+        const BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
+        var servicePlayer = typeof(PlayerService).GetField("_mpv", instance)!;
+        servicePlayer.SetValue(service, player);
+        typeof(PlayerService).GetField("_videoWindow", instance)!.SetValue(service, video);
+        typeof(PlayerService).GetMethod("WireMpvEvents", instance)!.Invoke(service, null);
+        Command(player, "quit");
+        await Until(() => servicePlayer.GetValue(service) == null);
+        Program.Log("PASS: explicit native shutdown retires the service's dead player.");
+    }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SendMessageW(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
+
     internal static async Task RunAsync(Window owner, string? reviewCase = null, bool introOnly = false)
     {
         if (reviewCase is not (null or "all" or "fit" or "exit" or "minimize"))

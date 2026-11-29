@@ -95,6 +95,7 @@ public sealed partial class MpvPlayer : IDisposable
     /// boundary, which occurs after <see cref="FileLoaded"/>.
     /// </summary>
     public event Action? PlaybackRestarted;
+    public event Action? Shutdown;
 
     /// <summary>Fired when a file fails to load or a playback error occurs (END_FILE with reason=error).</summary>
     public event Action<string>? PlaybackError;
@@ -344,6 +345,8 @@ public sealed partial class MpvPlayer : IDisposable
             SetOption("scripts", oscPath);
 
         // Enable mpv's input handling (keyboard + mouse forwarded from WndProc)
+        // Retain script bindings, including the OSC's non-forced bindings.
+        SetOption("input-builtin-bindings", "no");
         SetOption("input-default-bindings", "yes");
         SetOption("input-vo-keyboard", "yes");
         SetOption("input-cursor", "yes");
@@ -1052,7 +1055,8 @@ public sealed partial class MpvPlayer : IDisposable
                         break;
 
                     case MPV_EVENT_SHUTDOWN:
-                        return; // Exit the event loop
+                        if (!_disposed) InvokeSafely(Shutdown, nameof(Shutdown));
+                        return;
                 }
                 UpdateUpscaling();
             }
@@ -1356,6 +1360,7 @@ public sealed partial class MpvPlayer : IDisposable
         PauseChanged = null;
         PlaybackEnded = null;
         PlaybackRestarted = null;
+        Shutdown = null;
         PlaybackError = null;
         DirectStreamError = null;
         EofReached = null;

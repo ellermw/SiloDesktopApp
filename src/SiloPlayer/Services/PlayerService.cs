@@ -233,6 +233,7 @@ public partial class PlayerService : IDisposable
     private Action<bool>? _mpvBufferingHandler;
     private Action? _mpvFileLoadedHandler;
     private Action? _mpvPlaybackRestartedHandler;
+    private Action? _mpvShutdownHandler;
     private Action? _mpvEofReachedHandler;
     private Action? _mpvPlaybackEndedHandler;
     private Action<string>? _mpvPlaybackErrorHandler;
@@ -5448,6 +5449,7 @@ public partial class PlayerService : IDisposable
         if (_mpvBufferingHandler != null) _mpv.BufferingChanged -= _mpvBufferingHandler;
         if (_mpvFileLoadedHandler != null) _mpv.FileLoaded -= _mpvFileLoadedHandler;
         if (_mpvPlaybackRestartedHandler != null) _mpv.PlaybackRestarted -= _mpvPlaybackRestartedHandler;
+        if (_mpvShutdownHandler != null) _mpv.Shutdown -= _mpvShutdownHandler;
         if (_mpvEofReachedHandler != null) _mpv.EofReached -= _mpvEofReachedHandler;
         if (_mpvPlaybackEndedHandler != null) _mpv.PlaybackEnded -= _mpvPlaybackEndedHandler;
         if (_mpvPlaybackErrorHandler != null) _mpv.PlaybackError -= _mpvPlaybackErrorHandler;
@@ -5680,6 +5682,23 @@ public partial class PlayerService : IDisposable
     {
         if (_mpv == null) return;
         UnwireMpvEvents();
+
+        var player = _mpv;
+        var dispatcher = App.MainWindowInstance?.DispatcherQueue ??
+            Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
+        _mpvShutdownHandler = () => dispatcher?.TryEnqueue(async () =>
+        {
+            if (!ReferenceEquals(player, _mpv)) return;
+            LogToFile("state_trace.txt", "Native player shut down unexpectedly");
+            if (State == PlayerState.Fullscreen) ExitAnyFullscreen();
+            ResetFailedMpvInitialization();
+            if (State != PlayerState.Idle || _playbackCts != null)
+            {
+                try { await CloseAsync(); }
+                catch (Exception ex) { LogToFile("state_trace.txt", $"Native shutdown cleanup failed: {ex.Message}"); }
+            }
+        });
+        player.Shutdown += _mpvShutdownHandler;
 
         _mpvPositionHandler = (pos) =>
         {
