@@ -243,6 +243,15 @@ public sealed partial class SubtitleSearchDialog : ContentDialog
 
     private void UploadDropTarget_DragOver(object sender, DragEventArgs e)
     {
+        // The running upload sends the file chosen before it started, so a drop
+        // now would name a file that never reaches the server.
+        if (_uploadInProgress)
+        {
+            e.AcceptedOperation = Windows.ApplicationModel.DataTransfer.DataPackageOperation.None;
+            e.Handled = true;
+            return;
+        }
+
         if (!e.DataView.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.StorageItems))
             return;
 
@@ -256,6 +265,7 @@ public sealed partial class SubtitleSearchDialog : ContentDialog
     {
         try
         {
+            if (_uploadInProgress) return;
             if (!e.DataView.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.StorageItems))
                 return;
 
@@ -277,7 +287,7 @@ public sealed partial class SubtitleSearchDialog : ContentDialog
 
     private async Task LoadUploadFileWithSizeAsync(Windows.Storage.StorageFile file, Func<Task<ulong>> getSizeAsync)
     {
-        if (!HasCurrentContext) return;
+        if (!HasCurrentContext || _uploadInProgress) return;
         var selectionVersion = Interlocked.Increment(ref _uploadSelectionVersion);
         _uploadFileBytes = null;
         _uploadFileName = null;
@@ -391,6 +401,14 @@ public sealed partial class SubtitleSearchDialog : ContentDialog
         }
     }
 
+    // The drop zone is the Browse button: while an upload runs it is dimmed and
+    // leaves the tab order, matching the web form's aria-disabled drop zone.
+    private void SetUploadDropZoneEnabled(bool enabled)
+    {
+        BrowseUploadButton.Opacity = enabled ? 1.0 : 0.5;
+        BrowseUploadButton.IsTabStop = enabled;
+    }
+
     private static bool IsAcceptedSubtitleExtension(string? extension)
         => extension?.ToLowerInvariant() is ".srt" or ".vtt" or ".ass" or ".ssa" or ".sub";
 
@@ -404,6 +422,7 @@ public sealed partial class SubtitleSearchDialog : ContentDialog
         ClearMessages();
         UploadButton.IsEnabled = false;
         BrowseUploadButton.IsEnabled = false;
+        SetUploadDropZoneEnabled(false);
         ResultsList.IsEnabled = false;
         SetUploadStatus(() => T("web.subtitles.upload.uploading", "Uploading…"));
         try
@@ -451,6 +470,7 @@ public sealed partial class SubtitleSearchDialog : ContentDialog
             if (HasCurrentContext)
             {
                 BrowseUploadButton.IsEnabled = true;
+                SetUploadDropZoneEnabled(true);
                 UploadButton.IsEnabled = _uploadFileBytes != null;
                 ResultsList.IsEnabled = true;
             }
