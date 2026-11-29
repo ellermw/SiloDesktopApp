@@ -10,12 +10,14 @@ using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin;
 using SiloPlayer.Core.Services.Admin.Users;
+using SiloPlayer.Services;
 
 namespace SiloPlayer.Views.Admin;
 
 public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdminPageSuspension, IAdminGutterScrollPage
 {
     private readonly AdminUsersApi _api;
+    private readonly AccessibilityService? _accessibility;
     private AdminUsersWorkspace _workspace;
     private bool _workspaceDisposed;
     private bool _activePage;
@@ -87,13 +89,22 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
     {
         InitializeComponent();
         _api = App.Services.GetRequiredService<AdminUsersApi>();
+        _accessibility = App.Services.GetService<AccessibilityService>();
         _workspace = CreateWorkspace();
         _notice.Visibility = Visibility.Collapsed;
         _notice.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) => _notice.Visibility = string.IsNullOrEmpty(_notice.Text) ? Visibility.Collapsed : Visibility.Visible);
         Content = new ScrollViewer { Content = _body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
-        Unloaded += (_, _) => { SuspendAdminPage(); _workspace.Dispose(); _workspaceDisposed = true; };
+        Unloaded += (_, _) =>
+        {
+            if (_accessibility != null) _accessibility.TextScaleChanged -= ApplyWidth;
+            SuspendAdminPage(); _workspace.Dispose(); _workspaceDisposed = true;
+        };
         SizeChanged += (_, _) => ApplyWidth();
-        Loaded += (_, _) => ApplyWidth();
+        Loaded += (_, _) =>
+        {
+            if (_accessibility != null) _accessibility.TextScaleChanged += ApplyWidth;
+            ApplyWidth();
+        };
     }
     private AdminUsersWorkspace CreateWorkspace()
     {
@@ -525,7 +536,8 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
     {
         var width = XamlRoot?.Size.Width ?? ActualWidth;
         if (width <= 0) return false;
-        var wide = width >= 1024; var phone = width < 640; var tight = width < 1200; var wideTable = width >= 1280;
+        var scale = _accessibility?.TextScaleFactor ?? 1;
+        var wide = width >= 1024 * scale; var phone = width < 640; var tight = width < 1200; var wideTable = width >= 1280 * scale;
         if (wide == _wide && phone == _phone && tight == _tight && wideTable == _wideTable) return false;
         _wide = wide; _phone = phone; _tight = tight; _wideTable = wideTable;
         return true;

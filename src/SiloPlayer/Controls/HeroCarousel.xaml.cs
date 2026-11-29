@@ -141,9 +141,16 @@ public sealed partial class HeroCarousel : UserControl
             carousel.BuildDots();
             carousel.ShowCurrentItem();
             var currentContentId = nextItems is { Count: > 0 } ? nextItems[carousel._currentIndex].ContentId : null;
-            if (carousel.IsLoaded && (previousCount != (nextItems?.Count ?? 0)
+            var countChanged = previousCount != (nextItems?.Count ?? 0);
+            if (carousel.IsLoaded && (countChanged
                 || !string.Equals(previousContentId, currentContentId, StringComparison.Ordinal)))
+            {
                 carousel.StartAutoAdvance();
+                // The same visible slide keeps its rail in ShowCurrentItem, but a new
+                // slide count starts a fresh 8 s timer, so the rail restarts with it
+                // (official #5452) instead of filling early and sitting full.
+                if (countChanged) carousel.AnimateProgressRail();
+            }
         }
     }
 

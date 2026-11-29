@@ -80,7 +80,8 @@ internal static class AdminCollectionsNativeFixture
         /// <summary>Returns a response to answer a request itself (a failure, a lost reply, a malformed body), or null to let the server answer.</summary>
         public Func<string, string, Task<HttpResponseMessage?>>? Intercept;
         public TaskCompletionSource? Hold;
-        public bool EmptyList, MdbListSearch = true, JobTerminal, ServeActiveJob;
+        public bool EmptyList, MdbListSearch = true, JobTerminal, ServeActiveJob, AccountLists, AccountListsFail;
+        public string AccountListsJson = """{"configured":true,"items":[{"name":"Weekend picks","url":"https://mdblist.com/lists/owner/weekend","media_types":["movie"],"items":42,"private":true,"dynamic":false,"owned":true},{"name":"Shows the owner liked from somebody else, a public list whose name keeps going well past one line","url":"https://mdblist.com/lists/someone/shows","media_types":["show"],"items":7,"private":false,"dynamic":true,"owned":false}]}""";
         /// <summary>Collections no row shows: their rows read is empty.</summary>
         public readonly HashSet<string> NoRows = [];
         /// <summary>Stands in for per-collection validators: while set, deleting one collection does not move the others' validator.</summary>
@@ -121,7 +122,7 @@ internal static class AdminCollectionsNativeFixture
             {
                 if (Hold != null) { var hold = Hold; Hold = null; await hold.Task; }
                 var capabilities = JsonNode.Parse("""{"state":"available","groups":true,"imports":true,"import_sources":["mdblist","tmdb","tmdb_list"],"artwork":true,"item_reorder":true,"section_references":true,"template_summaries":true,"mdblist_search":false}""")!.AsObject();
-                capabilities["mdblist_search"] = MdbListSearch; return Reply(capabilities);
+                capabilities["mdblist_search"] = MdbListSearch; capabilities["mdblist_account_lists"] = AccountLists; return Reply(capabilities);
             }
             if (path == "/api/v2/admin/collections")
             {
@@ -148,6 +149,8 @@ internal static class AdminCollectionsNativeFixture
             // Recent starter-pack jobs: answered only while a step wants a still-running job to be rediscovered.
             if (path == "/api/v2/admin/jobs" && ServeActiveJob)
                 return Reply(new() { ["items"] = new JsonArray(new JsonObject { ["id"] = "job1", ["state"] = JobTerminal ? "succeeded" : "running", ["terminal"] = JobTerminal }) });
+            if (path == "/api/v2/admin/collections/mdblist/lists")
+                return AccountListsFail ? Reply(new() { ["title"] = "MDBList unavailable", ["status"] = 502, ["detail"] = "MDBList did not answer." }, HttpStatusCode.BadGateway) : Reply(JsonNode.Parse(AccountListsJson)!.AsObject());
             if (path == "/api/v2/collections/import/mdblist/search")
                 return Reply(JsonNode.Parse("""{"configured":true,"items":[{"id":"12","user_id":"3","user_name":"someone","name":"Top watched fixture","slug":"top","description":"Synthetic list","media_type":"movie","items":100,"likes":9,"url":"https://mdblist.com/lists/someone/top"}],"page":{"has_more":false}}""")!.AsObject());
             if (path == "/api/v2/admin/collections/templates")
@@ -1013,6 +1016,86 @@ internal static class AdminCollectionsNativeFixture
                 await Until(() => inner.Content is AdminCollectionsPage p && p != page && Find<Button>(p, "CollectionsNew") != null, "back to list");
                 page = Current();
             });
+            // Official MDBListBrowser, server scope (silo-server 5d0006f6b, #5534/#5535): the server key account's own lists.
+            await Step("synced list editor: Your lists from the server key's MDBList account", async () =>
+            {
+                async Task OpenSynced(string label)
+                {
+                    Check(AdminShellPage.Open(AdminRouteRequest.CollectionNew().WithQuery("libraryId", "1").WithQuery("type", "synced").WithQuery("source", "mdblist")), label + " opens");
+                    await Until(() => inner.Content is AdminCollectionsPage p && p != page && Find<TextBox>(p, "CollectionListUrl") != null, label);
+                    page = Current();
+                }
+                async Task Leave()
+                {
+                    page!.Controller.Discard(); await Click(Find<Button>(page, "CollectionEditorBack"));
+                    await Until(() => inner.Content is AdminCollectionsPage p && p != page && Find<Button>(p, "CollectionsNew") != null, "back to list");
+                    page = Current();
+                }
+                async Task Shot(string name)
+                {
+                    (Find<FrameworkElement>(page!, "CollectionMdbListViews") ?? Find<FrameworkElement>(page!, "CollectionMdbListSearch") ?? Find<FrameworkElement>(page!, "CollectionListUrl"))!
+                        .StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = 0, VerticalOffset = 120, AnimationDesired = false });
+                    await Task.Delay(300); await CaptureAsync(shell, name);
+                }
+                void Inside(string what, int width)
+                {
+                    var frame = Find<Border>(page!, "CollectionMdbListOwnLists"); if (frame == null) { Check(false, what + ": own lists box is shown"); return; }
+                    var bounds = frame.TransformToVisual(shell).TransformBounds(new(0, 0, frame.ActualWidth, frame.ActualHeight));
+                    Check(bounds.Left >= 0 && bounds.Right <= width + .5, $"{what}/{width}: the lists box stays inside the window (right edge {bounds.Right:0.#})");
+                    // The rows' and heading's own text; the scroll bar's arrow glyphs sit at the edge by design.
+                    foreach (var text in Tree(frame).OfType<TextBlock>().Where(text => text.ActualWidth > 0 && !Ancestors(text).OfType<Microsoft.UI.Xaml.Controls.Primitives.ScrollBar>().Any()))
+                    {
+                        var line = text.TransformToVisual(shell).TransformBounds(new(0, 0, text.ActualWidth, text.ActualHeight));
+                        if (line.Right > bounds.Right - 8) Check(false, $"{what}/{width}: '{text.Text}' reaches the box edge ({line.Right:0.#} of {bounds.Right:0.#})");
+                    }
+                }
+                server.AccountLists = true;
+                foreach (var width in new[] { 1440, 560 })
+                {
+                    window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(width, 900)); await Task.Delay(250);
+                    server.AccountListsFail = false;
+                    await OpenSynced($"Your lists editor {width}");
+                    await Until(() => Find<RadioButton>(page!, "CollectionMdbListOwnPick_https://mdblist.com/lists/owner/weekend") != null, "own lists");
+                    Check(server.Requests.Contains("GET /api/v2/admin/collections/mdblist/lists"), "own lists are read as the acting admin from the server route");
+                    Check(Find<Button>(page!, "CollectionMdbListViewOwn") != null && Find<Button>(page!, "CollectionMdbListViewBrowse") != null && Find<TextBox>(page!, "CollectionMdbListSearch") == null, "Your lists is offered first and browsing waits behind its switch");
+                    Check(Find<TextBox>(page!, "CollectionMdbListOwnSearch")?.PlaceholderText == "Search your lists", "own lists filter has the official placeholder");
+                    Check(Texts(page!).Any(t => t == "Your MDBList lists From the account that owns the server's MDBList API key, private ones too") || Tree(page!).OfType<TextBlock>().Any(t => string.Concat(t.Inlines.OfType<Microsoft.UI.Xaml.Documents.Run>().Select(r => r.Text)) == "Your MDBList lists From the account that owns the server's MDBList API key, private ones too"), "own lists heading names the server key's account");
+                    var weekend = Find<RadioButton>(page!, "CollectionMdbListOwnPick_https://mdblist.com/lists/owner/weekend")!;
+                    var liked = Find<RadioButton>(page!, "CollectionMdbListOwnPick_https://mdblist.com/lists/someone/shows")!;
+                    Check(Texts(weekend).Contains("PRIVATE") && Texts(weekend).Contains("Movies · 42 titles") && Tree(weekend).OfType<Viewbox>().Any(), "a private list shows its tag, lock and meta");
+                    Check(!Texts(liked).Contains("PRIVATE") && Texts(liked).Contains("Liked · TV · 7 titles"), "a liked list says Liked, its kind and count");
+                    Check(Texts(page!).Contains("Private lists work too if the server's MDBList API key belongs to the account that owns them."), "the pasted link says when a private list works");
+                    Inside("own lists", width);
+                    await Shot($"admin-collections-own-lists-{width}.png");
+                    await SetText(Find<TextBox>(page!, "CollectionMdbListOwnSearch")!, "zzz");
+                    Check(Texts(page!).Contains("None of your lists match \u201Czzz\u201D.") && Find<RadioButton>(page!, "CollectionMdbListOwnPick_https://mdblist.com/lists/owner/weekend") == null, "the filter says when none of the lists match");
+                    Check(!server.Requests.Any(r => r.Contains("/mdblist/search?q=zzz")), "filtering own lists never searches MDBList");
+                    await Shot($"admin-collections-own-lists-nomatch-{width}.png");
+                    await SetText(Find<TextBox>(page!, "CollectionMdbListOwnSearch")!, "week");
+                    weekend = Find<RadioButton>(page!, "CollectionMdbListOwnPick_https://mdblist.com/lists/owner/weekend")!;
+                    (FrameworkElementAutomationPeer.CreatePeerForElement(weekend) as ISelectionItemProvider)!.Select();
+                    await Until(() => Find<TextBox>(page!, "CollectionListUrl")?.Text == "https://mdblist.com/lists/owner/weekend/json", "own pick fills the list's JSON feed");
+                    Check(Find<TextBox>(page!, "CollectionName")!.Text == "Weekend picks" && Find<Button>(page!, "CollectionMdbListViewOwn") != null && Find<TextBox>(page!, "CollectionMdbListSearch") == null, "own pick fills the name and stays on Your lists");
+                    await Click(Find<Button>(page!, "CollectionMdbListViewBrowse"));
+                    await Until(() => Find<TextBox>(page!, "CollectionMdbListSearch") != null, "browse view");
+                    Check(Find<TextBox>(page!, "CollectionMdbListOwnSearch") == null, "browsing hides the own lists");
+                    await Shot($"admin-collections-own-lists-browse-{width}.png");
+                    await Leave();
+                    server.AccountListsFail = true;
+                    await OpenSynced($"failed lists editor {width}");
+                    await Until(() => Texts(page!).Any(t => t.StartsWith("Couldn't load your MDBList lists.")), "own lists failure");
+                    Check(Find<Button>(page!, "CollectionMdbListViewOwn") != null, "a failed read keeps Your lists with its error");
+                    await Shot($"admin-collections-own-lists-failed-{width}.png");
+                    await Leave();
+                }
+                server.AccountListsFail = false; var lists = server.AccountListsJson; server.AccountListsJson = """{"configured":true,"items":[]}""";
+                await OpenSynced("empty account editor");
+                await Until(() => Find<TextBox>(page!, "CollectionMdbListSearch") != null, "an account without lists browses");
+                Check(Find<Button>(page!, "CollectionMdbListViewOwn") == null, "an account without lists is not offered Your lists");
+                await Leave();
+                server.AccountListsJson = lists; server.AccountLists = false;
+                window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1440, 900)); await Task.Delay(250);
+            });
 
             // ── Rows dialogs and responsive capture ─────────────────────────────
             await Step("rows that show it and add as a row", async () =>
@@ -1280,6 +1363,10 @@ internal static class AdminCollectionsNativeFixture
     {
         yield return root;
         for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++) foreach (var child in Tree(VisualTreeHelper.GetChild(root, i))) yield return child;
+    }
+    private static IEnumerable<DependencyObject> Ancestors(DependencyObject element)
+    {
+        for (var parent = VisualTreeHelper.GetParent(element); parent != null; parent = VisualTreeHelper.GetParent(parent)) yield return parent;
     }
     private static T? Find<T>(DependencyObject root, string id) where T : DependencyObject => Tree(root).OfType<T>().FirstOrDefault(v => AutomationProperties.GetAutomationId(v) == id);
     private static List<string> Texts(DependencyObject root) => Tree(root).OfType<TextBlock>().Select(t => t.Text).ToList();

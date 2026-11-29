@@ -42,6 +42,7 @@ public sealed partial class AdminSignInSettingsPage : Page, IAdminGutterScrollPa
     private string? _builtProviderError;
     private bool _builtProvidersKnown;
     private TextBlock? _breakGlass;
+    private TextBlock? _localPasswordError;
     private Button? _loadMore;
     private bool _built, _sync;
     private int _formBuilds;
@@ -61,11 +62,7 @@ public sealed partial class AdminSignInSettingsPage : Page, IAdminGutterScrollPa
         _ui.Body.MaxWidth = 1120; _ui.Body.HorizontalAlignment = HorizontalAlignment.Left; _ui.Body.Padding = new(0, 0, 0, 112);
         _ui.Root.Children.Add(_saveBar); SizeChanged += (_, _) => _saveBar.SetAvailableWidth(ActualWidth);
         _saveBar.Discard.Click += (_, _) => Controller.Discard();
-        _saveBar.Save.Click += async (_, _) =>
-        {
-            var owner = Controller.Owner;
-            if (await ConfirmAsync(N("saveTitle"), N("saveBody"), AdminText.T("common.save")) && ReferenceEquals(owner, Controller.Owner)) await Controller.SaveAsync(true);
-        };
+        _saveBar.Save.Click += async (_, _) => await SaveAsync();
         Loaded += async (_, _) => await Controller.OpenAsync(); Unloaded += (_, _) => Close();
     }
     protected override void OnNavigatedFrom(NavigationEventArgs e) { Close(); base.OnNavigatedFrom(e); }
@@ -79,6 +76,22 @@ public sealed partial class AdminSignInSettingsPage : Page, IAdminGutterScrollPa
     }
     private bool PageRtl => FlowDirection == FlowDirection.RightToLeft;
 
+    private async Task SaveAsync()
+    {
+        if (Controller.Owner is not { IsCurrent: true } owner) return;
+        var changingPasswordSignIn = Controller.Capabilities?.LocalPasswordOffAccounts == true &&
+            Controller.Dirty(AdminSignInController.Local);
+        if (!changingPasswordSignIn && !await ConfirmAsync(N("saveTitle"), N("saveBody"), AdminText.T("common.save"))) return;
+        do
+        {
+            if (!ReferenceEquals(owner, Controller.Owner) || !owner.IsCurrent) return;
+            if (Controller.PasswordOffConfirmationForSave() is { } context && !await ConfirmPasswordOffAsync(owner, context)) return;
+            await Controller.SaveAsync(true);
+        }
+        while (ReferenceEquals(owner, Controller.Owner) && !Controller.ReviewRequired && Controller.Message == null &&
+               Controller.PasswordOffConfirmationForSave() != null);
+    }
+
     private void Render()
     {
         if (!Controller.Current) { _built = false; _builtSettingKeys = null; _builtProviders = null; _builtCapabilities = null; _builtProviderError = null; _saveBar.State(0, false, false); return; }
@@ -86,6 +99,13 @@ public sealed partial class AdminSignInSettingsPage : Page, IAdminGutterScrollPa
         // A new account list updates just what depends on it, so a box being typed in is never replaced.
         if (Controller.Loaded && (!_built || !ReferenceEquals(_builtSettingKeys, Controller.SupportedKeys) || !ReferenceEquals(_builtProviders, Controller.Providers) || !ReferenceEquals(_builtCapabilities, Controller.Capabilities) || _builtProviderError != Controller.ProviderError || _builtProvidersKnown != Controller.ProvidersKnown)) Build();
         else if (_built) SyncAccounts();
+        if (_localPasswordError is { } localError)
+        {
+            var message = Controller.LocalPasswordError ?? "";
+            U.UpdateLiveText(localError, message);
+            localError.Visibility = message.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            if (message.Length > 0 && _ui.Feedback.Text == message) _ui.Feedback.Visibility = Visibility.Collapsed;
+        }
         var editable = Controller.Loaded && !Controller.Busy && !Controller.ReviewRequired;
         _saveBar.State(Controller.DirtyCount, Controller.Busy, editable); _saveBar.SetAvailableWidth(ActualWidth);
         _sync = true;
@@ -164,6 +184,9 @@ public sealed partial class AdminSignInSettingsPage : Page, IAdminGutterScrollPa
             invite.Foreground = U.Brush("SecondaryTextBrush"); invite.Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { new TextBlock { Text = T("page.manageInviteCodes"), FontSize = 12 }, WebUiIcon.Create("arrow-right", 12, U.Brush("SecondaryTextBrush")) } };
             invite.Click += (_, _) => AdminShellPage.TryOpenHref("/admin/users?tab=invite-codes"); passwords.SetAction(invite);
             AddSetting(passwords, AdminSignInController.Local, "allowPassword");
+            _localPasswordError = PasswordOffAlert("", "SignInLocalPasswordError");
+            _localPasswordError.Visibility = Visibility.Collapsed;
+            passwords.Add(_localPasswordError);
             AddSetting(passwords, "signup.enabled", "publicSignups"); AddSetting(passwords, "password_reset.self_service_enabled", "passwordReset");
             if (settingKeys.Contains(AdminSignInController.PasswordMinimum)) AddPasswordMinimum(passwords);
             if (settingKeys.Contains(AdminSignInController.PasswordUppercase))
@@ -282,7 +305,13 @@ public sealed partial class AdminSignInSettingsPage : Page, IAdminGutterScrollPa
         _settings[key] = toggle; var row = new AdminSettingsRow(T("page." + label + "Label"), hasDescription ? T("page." + label + "Description") : "", toggle);
         _settingRows[key] = row;
         row.State(Controller.Dirty(key), Controller.RestartKeys.Has(key)); group.Add(row);
-        toggle.Toggled += (_, _) => { if (!_sync) Controller.Set(key, toggle.IsOn); };
+        toggle.Toggled += async (_, _) =>
+        {
+            if (_sync) return;
+            if (Controller.Set(key, toggle.IsOn) is not { } context || Controller.Owner is not { } owner) return;
+            Render();
+            await ConfirmPasswordOffAsync(owner, context);
+        };
     }
 
     // ── Provider choice and the chosen provider's guided setup ──
@@ -368,9 +397,21 @@ public sealed partial class AdminSignInSettingsPage : Page, IAdminGutterScrollPa
     {
         var owner = Controller.Owner; var label = Plain(provider.Name);
         var passwordsOn = Controller.SavedValue(AdminSignInController.Local) != "false";
-        // Turning off the last way people sign in can lock them out: say so, and ask first.
-        if (await ConfirmAsync(T("provider.binding.turnOffTitle", new { name = label }), T(passwordsOn ? "provider.binding.turnOffDescription" : "provider.binding.turnOffDescriptionBreakGlass", new { name = label }), T("provider.binding.turnOffConfirm"), destructive: true)
-            && ReferenceEquals(owner, Controller.Owner)) await Controller.SetBindingAsync(provider, false, null, true);
+        var title = T("provider.binding.turnOffTitle", new { name = label });
+        var description = T(passwordsOn ? "provider.binding.turnOffDescription" : "provider.binding.turnOffBlocked", new { name = label });
+        var action = T("provider.binding.turnOffConfirm");
+        if (!passwordsOn)
+        {
+            if (XamlRoot is not { } root) return;
+            var dialog = new ContentDialog { Title = title };
+            var content = new Grid { RowSpacing = 12 };
+            AddConfirmationRow(content, U.Text(description), GridLength.Auto);
+            _ = new PasswordOffConfirmation(dialog, content, root, action, enabled: false);
+            await _ui.ShowAsync(dialog);
+            return;
+        }
+        if (await ConfirmAsync(title, description, action, destructive: true) && ReferenceEquals(owner, Controller.Owner))
+            await Controller.SetBindingAsync(provider, false, null, true);
     }
 
     private FrameworkElement ProviderPanel(AdminSignInProvider provider, AdminSignInProvider[] primary, string? otherActive)
@@ -762,7 +803,11 @@ public sealed partial class AdminSignInSettingsPage : Page, IAdminGutterScrollPa
     /// <summary>A confirmation that holds the page's lease; a destructive one (turning a sign-in method off) uses the official destructive fill.</summary>
     private async Task<bool> ConfirmAsync(string title, string description, string action, bool destructive = false)
     {
-        var dialog = new ContentDialog { Title = title, Content = U.Text(description), PrimaryButtonText = action, CloseButtonText = AdminText.T("common.cancel"), DefaultButton = ContentDialogButton.Close };
+        var dialog = new ContentDialog
+        {
+            Title = title, Content = U.Text(description), PrimaryButtonText = action, CloseButtonText = AdminText.T("common.cancel"),
+            DefaultButton = ContentDialogButton.Close,
+        };
         if (destructive) AdminSignInDestructiveFill.Apply(dialog);
         return await _ui.ShowAsync(dialog) == ContentDialogResult.Primary;
     }
@@ -785,15 +830,15 @@ public sealed partial class AdminSignInSettingsPage : Page, IAdminGutterScrollPa
 internal static class AdminSignInDestructiveFill
 {
     private static readonly Color Fill = Color.FromArgb(255, 0xDC, 0x26, 0x26);
-    internal static void Apply(ContentDialog dialog)
+    internal static void Apply(ContentDialog dialog, Button? action = null)
     {
-        Update(dialog);
+        Update(dialog, action);
         AccessibilitySettings? settings = null;
-        void Changed(AccessibilitySettings changed, object _) => dialog.DispatcherQueue.TryEnqueue(() => Update(dialog));
+        void Changed(AccessibilitySettings changed, object _) => dialog.DispatcherQueue.TryEnqueue(() => Update(dialog, action));
         // Following a contrast change needs the system's settings object; without one (no shell attached) the dialog keeps the colors it opened with.
         try { settings = new AccessibilitySettings(); settings.HighContrastChanged += Changed; } catch { settings = null; }
         dialog.Closed += (_, _) => { try { if (settings != null) settings.HighContrastChanged -= Changed; } catch { } };
-        dialog.Opened += (_, _) => Update(dialog);
+        dialog.Opened += (_, _) => Update(dialog, action);
     }
     internal static bool HighContrast() { try { return new AccessibilitySettings().HighContrast; } catch { return false; } }
     internal static Color Blend(Color top, Color bottom, double opacity) => Color.FromArgb(255, (byte)Math.Round(top.R * opacity + bottom.R * (1 - opacity)), (byte)Math.Round(top.G * opacity + bottom.G * (1 - opacity)), (byte)Math.Round(top.B * opacity + bottom.B * (1 - opacity)));
@@ -805,7 +850,7 @@ internal static class AdminSignInDestructiveFill
         }
         return (Fill, Microsoft.UI.Colors.White);
     }
-    private static void Update(ContentDialog dialog)
+    private static void Update(ContentDialog dialog, Button? action)
     {
         var highContrast = HighContrast(); var (fill, text) = Palette(highContrast);
         // Official: the fill at 90% on hover (Blend over the dialog's surface), 80% pressed; a contrast theme keeps the one system color in every state.
@@ -839,6 +884,7 @@ internal static class AdminSignInDestructiveFill
         style.Setters.Add(new Setter(FrameworkElement.MinHeightProperty, 36d));
         style.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(16, 8, 16, 8)));
         style.Setters.Add(new Setter(Control.UseSystemFocusVisualsProperty, true));
-        dialog.PrimaryButtonStyle = style;
+        if (action == null) dialog.PrimaryButtonStyle = style;
+        else action.Style = style;
     }
 }

@@ -9,13 +9,14 @@ public sealed class AdminDirectConnectionsOutcomeUnknownException() : Exception(
 
 /// <summary>
 /// Configure › Network access › Direct connections wire operations (official <c>internal/apiv2/direct_connections.go</c>).
-/// Both requests are bound to a captured admin lease, have a finite deadline and a response-size bound, and are sent once:
+/// Requests are bound to a captured admin lease, have a finite deadline and a response-size bound, and are sent once:
 /// there is no authentication replay and no automatic retry. Responses are validated before any of their data is used and an
 /// over-long list is reported, never silently trimmed. Server text is bounded and shown as plain text only.
 /// </summary>
 public sealed class AdminDirectConnectionsApi(SiloApiClient client)
 {
     public const string StatusPath = "/api/v2/admin/direct-connections/status";
+    public const string PeersPath = "/api/v2/admin/direct-connections/peers";
     public const int MaxHosts = 16, MaxFeatures = 64, MaxListeners = 16, MaxKnobs = 32, MaxAllowed = 32;
     public const int MaxResponseBytes = 1024 * 1024;
     private const int MaxIdLength = 256, MaxLabelLength = 200, MaxDetailLength = 1000;
@@ -35,6 +36,41 @@ public sealed class AdminDirectConnectionsApi(SiloApiClient client)
         // Out of time while the owner is still current: a transport failure, not a user cancellation.
         catch (OperationCanceledException) { throw new OperationCanceledException("The direct connection status read timed out.", new TimeoutException()); }
         return Validate(body);
+    }
+
+    public async Task<IReadOnlyList<AdminDirectConnectionPeer>> GetPeersAsync(MonitorAuthorityLease lease, CancellationToken ct = default)
+    {
+        lease.ThrowIfRetired();
+        using var timeout = Timeout(lease, ct, ReadDeadline);
+        PeersWire body;
+        try
+        {
+            body = (await client.MonitorLogsSendAsync<PeersWire>(lease, HttpMethod.Get, PeersPath, null, ct: timeout.Token,
+                maxBytes: MaxResponseBytes).ConfigureAwait(false)).Body;
+        }
+        catch (ApiException error) { throw Sanitize(error, keepDetail: true); }
+        if (body.Items is not { } items) throw new InvalidDataException("Invalid direct connections peer list.");
+        var peers = new List<AdminDirectConnectionPeer>(items.Length);
+        var seen = new HashSet<(string UserId, string DeviceId)>();
+        foreach (var peer in items)
+        {
+            if (peer?.DeviceId is not { Length: > 0 and <= MaxIdLength } deviceId ||
+                peer.UserId is not { Length: > 0 and <= MaxIdLength } userId ||
+                peer.PeerEndpoint is not { Length: > 0 and <= MaxLabelLength } endpoint ||
+                peer.LocalPort is < 1 or > 65535 || peer.ConnectedAt == default ||
+                peer.AddressFamily is not ("ipv4" or "ipv6") ||
+                peer.Host?.Id is not { Length: > 0 and <= MaxIdLength } hostId ||
+                !seen.Add((userId, deviceId)))
+                throw new InvalidDataException("Invalid direct connections peer.");
+            peers.Add(peer with
+            {
+                DeviceName = Bound(peer.DeviceName, MaxLabelLength),
+                Username = Bound(peer.Username, MaxLabelLength) ?? "",
+                Class = "direct",
+                Host = new(hostId, Bound(peer.Host.Role, MaxLabelLength) ?? "", Bound(peer.Host.Name, MaxLabelLength) ?? ""),
+            });
+        }
+        return peers.AsReadOnly();
     }
 
     /// <summary>
@@ -141,6 +177,7 @@ public sealed class AdminDirectConnectionsApi(SiloApiClient client)
     }
 
     private sealed record StatusWire { public bool? Enabled { get; init; } public HostWire?[]? Hosts { get; init; } }
+    private sealed record PeersWire { public AdminDirectConnectionPeer?[]? Items { get; init; } }
     private sealed record HostRefWire { public string? Id { get; init; } public string? Role { get; init; } public string? Name { get; init; } }
     private sealed record HostWire
     {

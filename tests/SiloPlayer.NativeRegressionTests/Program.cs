@@ -178,6 +178,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await DetailStudioAudioSeasonNativeFixture.RunAsync(parent);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "audiobook-mini-narrow")
+            {
+                await AudiobookMiniBarNarrowNativeFixture.RunAsync(parent);
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "subtitle-upload-reject")
             {
                 await SubtitleUploadRejectNativeFixture.RunAsync(parent);
@@ -326,7 +331,7 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await PlaybackAudioMenuNativeFixture.RunPartyAsync(_window, Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY")![13..]);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
-            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") is "synced-sort-direction" or "collections-title-search")
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") is "synced-sort-direction" or "collections-title-search" or "collections-mdblist-own")
             {
                 await CollectionsAcceptanceNativeFixture.RunAsync(parent);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
@@ -845,6 +850,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "oct24-ui")
             {
                 await Oct24UiControlsNativeFixture.RunAsync(parent);
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "hero-rail-count")
+            {
+                await HomeBadgesHeroHeadingNativeFixture.RunHeroRailCountAsync(parent);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "oct24-hero")

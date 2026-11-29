@@ -5,6 +5,14 @@ namespace SiloPlayer.Tests;
 public sealed class NavigationAccessibilityCostTests
 {
     [Theory]
+    [InlineData(null, 1)]
+    [InlineData("default", 1)]
+    [InlineData("large", 1.125)]
+    [InlineData("x-large", 1.25)]
+    public void ScaleFactorMatchesTheWebTypography(string? preference, double factor) =>
+        Assert.Equal(factor, AccessibilityTypographyPolicy.ScaleFactor(preference));
+
+    [Theory]
     [InlineData("default", "default", false, false)]
     [InlineData(null, null, false, false)]
     [InlineData("large", "default", false, true)]

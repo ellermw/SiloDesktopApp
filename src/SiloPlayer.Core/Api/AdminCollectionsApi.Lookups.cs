@@ -1,5 +1,7 @@
 using System.Text.Json.Nodes;
+using System.Text.Json;
 using SiloPlayer.Core.Models.Admin;
+using SiloPlayer.Core.Models.Collections;
 using SiloPlayer.Core.Services;
 
 namespace SiloPlayer.Core.Api;
@@ -48,6 +50,12 @@ public sealed partial class AdminCollectionsApi
         if (text.Length == 0 || text.Length > 256) throw new ArgumentException("Enter a search for MDBList.");
         var body = (await ReadAsync(lease, "/api/v2/collections/import/mdblist/search?q=" + Uri.EscapeDataString(text), ct: ct).ConfigureAwait(false)).Value;
         return ParseMdbListSearch(body);
+    }
+    /// <summary>The lists of the account that owns the server's MDBList API key, private ones included, as the acting admin. Asked only when the capabilities report mdblist_account_lists.</summary>
+    public async Task<MDBListAccountListsResponse> MdbListAccountListsAsync(MonitorAuthorityLease lease, CancellationToken ct)
+    {
+        var body = (await ReadAsync(lease, Root + "/mdblist/lists", ct: ct).ConfigureAwait(false)).Value;
+        return MDBListAccountLists.Parse(JsonSerializer.SerializeToElement(body), Json);
     }
     /// <summary>The discovery envelope: { configured, items: [{ id, user_id, user_name, name, slug, description, media_type, items, likes, url }], page? }.</summary>
     public static AdminMdbListSearch ParseMdbListSearch(JsonObject body)

@@ -31,11 +31,7 @@ public static class AdminDirectConnectionsRules
     /// <summary>The longest STUN list the server accepts, counted before it drops duplicates.</summary>
     public const int MaxStunServers = 8;
 
-    /// <summary>
-    /// The section exists only while the saved value is <c>"true"</c>, or while any of its three keys has an unsaved edit so the
-    /// draft can still be saved or discarded. Official: <c>getPersistedValue(ENABLED) !== "true" &amp;&amp; dirtyCount === 0</c> renders nothing.
-    /// </summary>
-    public static bool SectionVisible(string? savedEnabled, int dirtyCount) => savedEnabled == "true" || dirtyCount > 0;
+    public static bool DiagnosticsVisible(string? savedEnabled) => savedEnabled == "true";
 
     /// <summary>The advanced disclosure is forced open while either advanced key is dirty (a hidden field must never block Save).</summary>
     public static bool AdvancedForcedOpen(IEnumerable<string> dirtyKeys) => dirtyKeys.Any(AdvancedKeys.Contains);

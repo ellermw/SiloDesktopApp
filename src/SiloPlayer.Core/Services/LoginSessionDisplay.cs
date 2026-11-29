@@ -13,6 +13,22 @@ public static class LoginSessionDisplay
             session.LastSeenAt is null && !string.IsNullOrEmpty(current.CreatedAt) && !string.IsNullOrEmpty(current.ExpiresAt) &&
             session.CreatedAt == current.CreatedAt && session.ExpiresAt == current.ExpiresAt;
 
+    /// <summary>
+    /// Judges each item of one listSessions page against that page's own current session (official #5417):
+    /// each page repeats its own current_session's times in its reduced items, and a token refresh between
+    /// pages moves expires_at. An id a later page brings in full is no longer reduced.
+    /// </summary>
+    public static void MarkReduced(ISet<string> reducedIds, AuthSession? pageCurrent, IEnumerable<AuthSession> pageSessions)
+    {
+        var sessions = pageSessions as IReadOnlyCollection<AuthSession> ?? pageSessions.ToList();
+        var current = pageCurrent ?? sessions.FirstOrDefault(session => session.IsCurrent);
+        foreach (var session in sessions)
+        {
+            if (HasRedactedDetails(session, current)) reducedIds.Add(session.Id);
+            else reducedIds.Remove(session.Id);
+        }
+    }
+
     public static string Name(AuthSession session)
     {
         var raw = session.DeviceName?.Trim() ?? "";

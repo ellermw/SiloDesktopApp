@@ -10,7 +10,36 @@ public sealed class AdminSignInCapabilities
     public bool BreakGlass { get; set; }
     public bool ConnectionTest { get; set; }
     public bool LiveProviderChanges { get; set; }
+    public bool LocalPasswordOffAccounts { get; set; }
 }
+
+public enum AdminPasswordOffGroup { EmailMatch, AdminLink }
+
+public sealed class AdminPasswordOffAccount
+{
+    [JsonRequired] public string Id { get; set; } = "";
+    [JsonRequired] public string Username { get; set; } = "";
+    [JsonRequired] public string Email { get; set; } = "";
+    [JsonRequired] public string Role { get; set; } = "";
+    [JsonRequired] public bool IsOwner { get; set; }
+    [JsonRequired] public string Reason { get; set; } = "";
+    public override string ToString() => nameof(AdminPasswordOffAccount);
+}
+
+public sealed class AdminPasswordOffAccounts
+{
+    [JsonRequired] public List<AdminPasswordOffAccount> Items { get; set; } = [];
+    [JsonRequired] public AdminAccessContinuation? Page { get; set; }
+    [JsonRequired] public bool EmailAutoMatch { get; set; }
+    [JsonRequired] public AdminPasswordOffTotals? Totals { get; set; }
+}
+
+public sealed class AdminPasswordOffTotals
+{
+    [JsonRequired] public int EmailMatch { get; set; }
+    [JsonRequired] public int AdminLink { get; set; }
+}
+
 public sealed class AdminSignInProvider
 {
     public string Id { get; set; } = "";

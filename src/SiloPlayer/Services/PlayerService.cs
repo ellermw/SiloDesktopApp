@@ -250,6 +250,7 @@ public partial class PlayerService : IDisposable
         _localAuthority = new PlaybackAuthorityScope(apiClient, authService, playbackApi, catalogApi, settingsApi);
         _activeAuthority = _localAuthority;
         _settingsService = settingsService;
+        _settingsService.TextWeightChanged += OnOscTextWeightChanged;
         _userStateRevision = DetailCacheInvalidation.AttachUserStateRevision(
             isCurrentIdentity: _localAuthority.ApiClient.IsCurrentIdentityContext);
         _watchDetailFreshness = new(_userStateRevision, finalSaveBarrier: TimeSpan.FromSeconds(5),
@@ -5378,6 +5379,7 @@ public partial class PlayerService : IDisposable
         _videoWindow.SetMpv(_mpv);
         WireMpvEvents();
         SendThemeToOsc();
+        PublishOscTextWeight(_mpv);
 
         // Restore the persisted volume + mute on this fresh mpv instance so
         // the first track obeys the saved level instead of mpv's default.
@@ -9222,6 +9224,7 @@ public partial class PlayerService : IDisposable
 
     public void Dispose()
     {
+        _settingsService.TextWeightChanged -= OnOscTextWeightChanged;
         DetachPlaybackLocalization();
         RetirePendingSubtitleReadyRefresh();
         RetireNativeMenus();

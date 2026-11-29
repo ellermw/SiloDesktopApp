@@ -9,26 +9,9 @@ internal static class CollectionPickRow
 {
     internal static RadioButton Create(CollectionTemplate template, bool selected, string group)
     {
-        var columns = new Grid { ColumnSpacing = 12 };
-        columns.ColumnDefinitions.Add(new() { Width = new(30) }); columns.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
-        var poster = new Border { Width = 30, Height = 45, CornerRadius = new(5), Background = (Brush)Application.Current.Resources["MutedBrush"] };
         var posterUrl = Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<SiloPlayer.Core.Api.SiloApiClient>(App.Services).ResolveServerUrl(template.PosterPath);
-        poster.Child = string.IsNullOrWhiteSpace(posterUrl) ? new TextBlock { Text = template.Icon, FontSize = 16, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } : new Image { Stretch = Stretch.UniformToFill, Source = (ImageSource)new SiloPlayer.Converters.UrlToImageSourceConverter().Convert(posterUrl, typeof(ImageSource), null!, "") };
-        poster.Loaded += (_, _) => ClipPoster(poster);
-        var copy = new StackPanel { Spacing = 2 };
-        var heading = new Grid { ColumnSpacing = 8 };
-        heading.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); heading.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        var title = new TextBlock { Text = template.Title, FontSize = 14.5, LineHeight = 21.75, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
-        heading.Children.Add(title);
+        FrameworkElement posterChild = string.IsNullOrWhiteSpace(posterUrl) ? new TextBlock { Text = template.Icon, FontSize = 16, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } : new Image { Stretch = Stretch.UniformToFill, Source = (ImageSource)new SiloPlayer.Converters.UrlToImageSourceConverter().Convert(posterUrl, typeof(ImageSource), null!, "") };
         var tag = template.Source switch { "mdblist" => "MDBLIST", "tmdb" or "tmdb_list" => "TMDB", _ => null };
-        if (tag != null)
-        {
-            var badge = new Border { Padding = new(6, 1, 6, 1), CornerRadius = new(4), Background = (Brush)Application.Current.Resources["MutedBrush"], VerticalAlignment = VerticalAlignment.Center,
-                Child = new TextBlock { Text = tag, FontSize = 10.5, FontWeight = FontWeights.SemiBold, CharacterSpacing = 25, Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"] } };
-            Grid.SetColumn(badge, 1); heading.Children.Add(badge);
-            heading.SizeChanged += (_, _) => title.MaxWidth = Math.Max(0, heading.ActualWidth - badge.ActualWidth - 8 + LayoutTolerance.Fit);
-        }
-        copy.Children.Add(heading);
         var media = template.MediaKind switch
         {
             "movie" => SiloPlayer.Helpers.CollectionText.Get("web.collections.templates.mediaKind.movie", "Movies"),
@@ -37,6 +20,53 @@ internal static class CollectionPickRow
             _ => "",
         };
         var meta = string.Join(" · ", new[] { media, template.DefaultLimit > 0 ? SiloPlayer.Helpers.CollectionText.Titles(template.DefaultLimit) : "", string.IsNullOrWhiteSpace(template.DefaultSyncSchedule) ? "" : Schedule(template.DefaultSyncSchedule) }.Where(value => value.Length > 0));
+        return Row(template.Title, tag, posterChild, meta, selected, group);
+    }
+
+    /// <summary>
+    /// One of the MDBList account's own or liked lists (official MDBListBrowser): a Private tag and a lock poster for a
+    /// private list, and Liked · kind · title count beneath. Shared by the personal and the server collection editors.
+    /// </summary>
+    internal static RadioButton Create(MDBListAccountList list, bool selected, string group)
+    {
+        FrameworkElement? posterChild = null;
+        if (list.Private)
+        {
+            posterChild = WebUiIcon.Create("lock", 14, (Brush)Application.Current.Resources["SecondaryTextBrush"]);
+            posterChild.HorizontalAlignment = HorizontalAlignment.Center; posterChild.VerticalAlignment = VerticalAlignment.Center;
+        }
+        var tag = list.Private ? SiloPlayer.Core.Localization.AppStrings.Uppercase(SiloPlayer.Helpers.CollectionText.Get("web.collections.templateGallery.listPrivate", "Private")) : null;
+        return Row(list.Name, tag, posterChild, AccountListMeta(list), selected, group);
+    }
+
+    /// <summary>"Liked" for a list the account only liked, the kind when it holds one, and its title count.</summary>
+    internal static string AccountListMeta(MDBListAccountList list) => string.Join(" · ", new[]
+    {
+        list.Owned ? "" : SiloPlayer.Helpers.CollectionText.Get("web.collections.templateGallery.listLiked", "Liked"),
+        list.MediaTypes is [var only] ? SiloPlayer.Helpers.CollectionText.Get("web.collections.templateGallery.listKind", only == "movie" ? "Movies" : "TV", ("kind", only)) : "",
+        SiloPlayer.Helpers.CollectionText.Titles(list.Items),
+    }.Where(value => value.Length > 0));
+
+    private static RadioButton Row(string titleText, string? tag, FrameworkElement? posterChild, string meta, bool selected, string group)
+    {
+        var columns = new Grid { ColumnSpacing = 12 };
+        columns.ColumnDefinitions.Add(new() { Width = new(30) }); columns.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        var poster = new Border { Width = 30, Height = 45, CornerRadius = new(5), Background = (Brush)Application.Current.Resources["MutedBrush"], Child = posterChild };
+        poster.Loaded += (_, _) => ClipPoster(poster);
+        var copy = new StackPanel { Spacing = 2 };
+        // Left-aligned with a star name column: the name takes only what it needs, the tag sits right after it, and a long
+        // name is measured against the row width and ends in an ellipsis (official truncate + shrink-0 tag).
+        var heading = new Grid { ColumnSpacing = 8, HorizontalAlignment = HorizontalAlignment.Left };
+        heading.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); heading.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        var title = new TextBlock { Text = titleText, FontSize = 14.5, LineHeight = 21.75, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, TextReadingOrder = TextReadingOrder.DetectFromContent };
+        heading.Children.Add(title);
+        if (tag != null)
+        {
+            var badge = new Border { Padding = new(6, 1, 6, 1), CornerRadius = new(4), Background = (Brush)Application.Current.Resources["MutedBrush"], VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock { Text = tag, FontSize = 10.5, FontWeight = FontWeights.SemiBold, CharacterSpacing = 25, Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"] } };
+            Grid.SetColumn(badge, 1); heading.Children.Add(badge);
+        }
+        copy.Children.Add(heading);
         copy.Children.Add(new TextBlock { Text = meta, FontSize = 12.5, LineHeight = 18.75, Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"], TextTrimming = TextTrimming.CharacterEllipsis });
         Grid.SetColumn(copy, 1); columns.Children.Add(poster); columns.Children.Add(copy);
         var row = new RadioButton { Content = columns, IsChecked = selected, GroupName = group, Padding = new(14, 10, 14, 10), HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch };
@@ -69,7 +99,7 @@ internal static class CollectionPickRow
               </Grid>
             </ControlTemplate>
             """);
-        AutomationProperties.SetName(row, template.Title); AutomationProperties.SetHelpText(row, string.Join(" · ", new[] { tag, meta }.Where(value => !string.IsNullOrEmpty(value)))); return row;
+        AutomationProperties.SetName(row, titleText); AutomationProperties.SetHelpText(row, string.Join(" · ", new[] { tag, meta }.Where(value => !string.IsNullOrEmpty(value)))); return row;
     }
     private static string Schedule(string cron)
     {

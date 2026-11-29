@@ -144,6 +144,7 @@ public sealed class AdminDirectConnectionsRulesTests
 
     [Theory]
     [InlineData("off", "replica_lease_held", "Off", "Another API server hosts direct connections")]
+    [InlineData("off", "state_store_unavailable", "Off", "Direct connection state is unavailable")]
     [InlineData("on", "replica_census_unavailable", "On", "Could not check for other API servers")]
     public void SuppliedEngineShowsItsStateAndReason(string state, string reason, string text, string detail)
     {
@@ -258,14 +259,12 @@ public sealed class AdminDirectConnectionsRulesTests
     // ── section visibility, polling order and the advanced disclosure ─────
 
     [Theory]
-    [InlineData("true", 0, true)]
-    [InlineData("false", 0, false)]
-    [InlineData("", 0, false)]
-    [InlineData(null, 0, false)]
-    [InlineData("false", 1, true)]
-    [InlineData("", 2, true)]
-    [InlineData("TRUE", 0, false)]
-    public void TheSectionExistsOnlyWhenSavedOnOrAnythingIsStaged(string? saved, int dirty, bool visible) => Assert.Equal(visible, R.SectionVisible(saved, dirty));
+    [InlineData("true", true)]
+    [InlineData("false", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    [InlineData("TRUE", false)]
+    public void DiagnosticsOnlyShowWhileSavedOn(string? saved, bool visible) => Assert.Equal(visible, R.DiagnosticsVisible(saved));
 
     [Fact]
     public void ThePollIsOlderThanTheCacheOnlyWhenARefreshWasPublishedAfterItStarted()
@@ -394,6 +393,29 @@ public sealed class AdminDirectConnectionsRulesTests
             Assert.Equal("1024", host.Features[0].Granted);
             Assert.Equal(20, host.Listeners[0].SendBuffer.Granted);
             Assert.Equal(["bbr", "off"], host.Knobs[0].Allowed);
+        }
+    }
+
+    [Fact]
+    public async Task PeersUseTheOfficialPathAndFormatTheirNamesAddressesAndTime()
+    {
+        var (api, kit, authority) = await ApiAsync(_ => AdminMonitorKit.Json("""
+            {"items":[{"host":{"id":"api","role":"api","name":"API"},"user_id":"7","username":"","device_id":"room-tv",
+            "class":"future","address_family":"ipv6","peer_endpoint":"[2001:db8::1]:41641","local_port":8094,"connected_at":"2026-11-22T10:00:00Z"}]}
+            """));
+        using (kit) using (authority)
+        {
+            using var lease = authority.Capture();
+            var peer = Assert.Single(await api.GetPeersAsync(lease));
+            Assert.Equal(["GET /api/v2/admin/direct-connections/peers"], kit.Http.Requests);
+            Assert.Equal("direct", peer.Class);
+            Assert.Equal("api", peer.Host.Id);
+            var now = peer.ConnectedAt.AddMinutes(5);
+            Assert.Equal(("room-tv", "7", "[2001:db8::1]:41641 to port 8094", "5m ago"),
+                AdminDirectConnectionsPresentation.PresentPeer(peer, now, _ => "date"));
+            var named = peer with { DeviceName = "Living room", Username = "Viewer" };
+            Assert.Equal(("Living room", "Viewer", "[2001:db8::1]:41641 to port 8094", "date"),
+                AdminDirectConnectionsPresentation.PresentPeer(named, now.AddDays(32), _ => "date"));
         }
     }
 

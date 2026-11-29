@@ -51,6 +51,7 @@ internal static class AdminDirectConnectionsNativeFixture
         internal bool SettingsFail, StatusFails;
         internal string[] Managed = [];
         internal string Put = "ok", Refresh = "ok", Marker = "first";
+        internal string Peers = "populated";
         internal TaskCompletionSource? StatusGate, RefreshGate;
         internal int Count(string request) => Requests.Count(r => r == request);
 
@@ -106,6 +107,18 @@ internal static class AdminDirectConnectionsNativeFixture
                     }
                     if (StatusGate is { } statusGate) await statusGate.Task.WaitAsync(cancellationToken);
                     return StatusFails ? Json(new { title = "Unavailable", status = 503 }, HttpStatusCode.ServiceUnavailable) : Json(Status(Marker));
+                case "/api/v2/admin/direct-connections/peers":
+                    if (Peers == "error") return Problem(HttpStatusCode.ServiceUnavailable, "dependency_unavailable", "The direct connections service is temporarily unavailable.");
+                    if (Peers == "empty") return Json(new { items = Array.Empty<object>() });
+                    var host = new { id = "api", role = "api", name = "API" };
+                    var now = DateTimeOffset.UtcNow;
+                    return Json(new { items = new object[]
+                    {
+                        new { host, device_id = "living-room", device_name = "Living room television", user_id = "7", username = "Viewer",
+                            peer_endpoint = "192.0.2.10:41641", local_port = 8094, connected_at = now.AddMinutes(-5), address_family = "ipv4", @class = "direct" },
+                        new { host, device_id = "travel-tablet", user_id = "8", username = "", peer_endpoint = "[2001:db8:ffff:ffff:ffff:ffff:ffff:ffff]:41642",
+                            local_port = 8094, connected_at = now.AddHours(-2), address_family = "ipv6", @class = "direct" },
+                    } });
                 case "/api/v2/admin/server/status": return Json(new { restart_required = false, restart_mark_count = 0, restart_requested = false });
                 case "/api/v2/admin/system/build": return Json(new { display = "synthetic", available = true, build_number = 1 });
                 default: return Json(new { });
@@ -227,20 +240,56 @@ internal static class AdminDirectConnectionsNativeFixture
             }
             AdminDirectConnectionsController Controller() => page.DirectController!;
             void Poll() => typeof(AdminDirectConnectionsController).GetMethod("OnPoll", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(Controller(), null);
+            async Task CaptureStateAsync(string name, string targetId)
+            {
+                foreach (var width in new[] { 1440, 560 })
+                {
+                    window.AppWindow.ResizeClient(new(width, 900));
+                    await Task.Delay(300);
+                    outer.UpdateLayout();
+                    var scroller = Field<ScrollViewer>(page, "_scroller");
+                    var target = Descendants(page).OfType<FrameworkElement>().Single(control => AutomationProperties.GetAutomationId(control) == targetId);
+                    var top = target.TransformToVisual(scroller).TransformPoint(new(0, 0)).Y;
+                    scroller.ChangeView(null, Math.Clamp(scroller.VerticalOffset + top - 20, 0, scroller.ScrollableHeight), null, true);
+                    await Task.Delay(150);
+                    if (name == "peers")
+                    {
+                        var mode = width == 1440 ? "NetworkAccessDirectPeersTable" : "NetworkAccessDirectPeersCards";
+                        Check(Present(target, mode), $"connected devices uses the expected layout at {width}");
+                        var rows = Descendants(target).OfType<StackPanel>().Single(control => AutomationProperties.GetAutomationId(control) == mode);
+                        foreach (var row in rows.Children.OfType<Border>())
+                        {
+                            var rowEdge = row.TransformToVisual(scroller).TransformPoint(new(0, 0)).X + row.ActualWidth;
+                            Check(rowEdge <= scroller.ActualWidth - 8, $"connected devices row clears the scrollbar at {width}");
+                            Check(Descendants(row).OfType<TextBlock>().All(text =>
+                            {
+                                var x = text.TransformToVisual(row).TransformPoint(new(0, 0)).X;
+                                return x >= 0 && x + text.ActualWidth <= row.ActualWidth + 1 && !text.IsTextTrimmed;
+                            }), $"all connected-device cells fit their row at {width}");
+                        }
+                    }
+                    await CaptureAsync(outer, $"direct-{name}-{width}.png");
+                    scroller.ChangeView(null, 0, null, true);
+                }
+                window.AppWindow.ResizeClient(new(1440, 900));
+                await Task.Delay(250);
+            }
 
             // ── Existence: saved off and nothing staged ──────────────────
             await Until(() => Controller().State.Loaded, "settings loaded");
             await Task.Delay(200);
-            Check(!Present(page, "NetworkAccessDirectGroup"), "the section does not exist while saved off and nothing is staged");
-            Check(server.Count("GET /api/v2/admin/direct-connections/status") == 0, "no status request is made while the section does not exist");
-            Check(Controller().State.Polling, "the page is polling-ready but reads nothing");
-            await CaptureAsync(outer, "direct-absent-1440.png");
+            Check(Present(page, "NetworkAccessDirectGroup") && Toggle(page, "NetworkAccessDirectEnabled").IsEnabled, "the group and Enable are visible when saved off");
+            Check(!Present(page, "NetworkAccessDirectRunCheck") && !Present(page, "NetworkAccessDirectPeers") &&
+                !Present(page, "NetworkAccessDirectAdvanced"), "diagnostics, peers and clean Advanced are hidden when saved off");
+            Check(server.Count("GET /api/v2/admin/direct-connections/status") == 0 &&
+                server.Count("GET /api/v2/admin/direct-connections/peers") == 0 && !Controller().State.Polling, "no diagnostics or peer read is started while saved off");
+            await CaptureStateAsync("off", "NetworkAccessDirectGroup");
 
             // ── Loading, then the full status ────────────────────────────
             server.Enabled = "true"; server.StatusGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
             page = await Reopen();
             await Until(() => Present(page, "NetworkAccessDirectGroup") && Descendants(page).OfType<StackPanel>().Any(p => AutomationProperties.GetName(p) == "Loading direct connection status" && p.Visibility == Visibility.Visible), "status skeleton");
-            Check(Texts(page).Contains("Direct connections") && Texts(page).Contains("Let devices connect directly to this server over UDP and check network readiness."), "group title and description are the official text");
+            Check(Texts(page).Contains("Direct connections") && Texts(page).Contains("Let devices connect directly to this server over UDP. The UDP port is set by SILO_NET_DIRECT_UDP_PORT and can’t be changed here."), "group title and description are the official text");
             Check(Texts(page).Contains("Turning this on opens a UDP port for direct connections and asks your router to forward it when Port mapping is on. Run check only inspects current status.") && Button(page, "NetworkAccessDirectRunCheck").IsEnabled, "the readiness note and an enabled Run check show while loading");
             await CaptureAsync(outer, "direct-loading-1440.png");
             server.StatusGate.SetResult(); server.StatusGate = null;
@@ -263,10 +312,28 @@ internal static class AdminDirectConnectionsNativeFixture
             Check(Value(page, "Knob_SILO_NET_TCP_CONGESTION") == "Active: BBR" && Lines(page, "Knob_SILO_NET_TCP_CONGESTION").SequenceEqual(["Default: BBR", "Allowed: BBR, Off"]), "an algorithm reads in capitals");
             Check(Value(page, "Knob_SILO_NET_TCP_SEND_BUFFER") == "Active: Off" && Lines(page, "Knob_SILO_NET_TCP_SEND_BUFFER").SequenceEqual(["Default: 32.0 MB", "Requested: lots", "Invalid value; turned off"]), "off reads Off, a size reads as a size, an unparsed request stays as sent");
             Check(Texts(page).Contains("SILO_NET_FUTURE_KNOB_WITH_A_VERY_LONG_NAME_THAT_MUST_WRAP_INSIDE_THE_ROW"), "a variable with no plain name shows by its name alone");
+            await Until(() => Present(page, "NetworkAccessDirectPeersTable"), "connected-device table");
+            Check(server.Count("GET /api/v2/admin/direct-connections/status") == 1 && server.Count("GET /api/v2/admin/direct-connections/status?refresh=true") == 0, "opening reads the status once, without a refresh");
+            Check(new[] { "Connected devices", "Device", "Account", "Remote address", "Direct since", "Living room television", "Viewer",
+                "travel-tablet", "8", "192.0.2.10:41641 to port 8094", "5m ago", "2h ago" }.All(text => Texts(page).Contains(text)),
+                "connected devices uses official column wording, names, fallbacks, address and time");
+            await CaptureStateAsync("peers", "NetworkAccessDirectPeers");
+            server.Peers = "empty";
+            Poll();
+            await Until(() => Present(page, "NetworkAccessDirectPeersEmpty"), "empty connected devices");
+            Check(Text(page, "NetworkAccessDirectPeersEmpty").Text == "No device is connected directly to this server.", "empty peer list uses the official replica-local wording");
+            await CaptureStateAsync("peers-empty", "NetworkAccessDirectPeers");
+            server.Peers = "error";
+            Poll();
+            await Until(() => Present(page, "NetworkAccessDirectPeersError"), "connected devices error");
+            Check(Text(page, "NetworkAccessDirectPeersError").Text == "The direct connections service is temporarily unavailable.", "peer error shows the server's detail");
+            await CaptureStateAsync("peers-error", "NetworkAccessDirectPeers");
+            server.Peers = "populated";
+            Poll();
+            await Until(() => Present(page, "NetworkAccessDirectPeersTable"), "connected devices recovers");
             Check(!Texts(page).Any(t => t.StartsWith("web.", StringComparison.Ordinal) || t.StartsWith("configure.", StringComparison.Ordinal)), "no catalog key shows as text");
             Check(!Descendants(page).OfType<TextBlock>().Where(Visible).Any(t => t.FlowDirection != FlowDirection.LeftToRight && Descendants(page).OfType<Grid>().Any(g => AutomationProperties.GetAutomationId(g).StartsWith("NetworkAccessDirect", StringComparison.Ordinal) && IsInside(t, g))),
                 "server text is shown left to right");
-            Check(server.Count("GET /api/v2/admin/direct-connections/status") == 1 && server.Count("GET /api/v2/admin/direct-connections/status?refresh=true") == 0, "opening reads the status once, without a refresh");
             Check(CornerShapeChecks.OvalCorners(page).Count == 0, "no element of the loaded section has oval corners: " + string.Join("; ", CornerShapeChecks.OvalCorners(page)));
             await CaptureAsync(outer, "direct-loaded-1440.png");
             Check(Value(page, "Feature_engine") == "Off" && Lines(page, "Feature_engine").SequenceEqual(["Another API server hosts direct connections"]), "the supplied engine stays visible when another API holds the lease");
@@ -433,26 +500,35 @@ internal static class AdminDirectConnectionsNativeFixture
             Check(!Toggle(page, "NetworkAccessDirectEnabled").IsEnabled && Texts(page).Contains("Set by SILO_FIXTURE_ENABLED in the server’s environment."), "a setting the environment sets is read-only and says which variable sets it");
             server.Managed = [];
 
-            // Saving off removes the section and stops the reads.
+            // Saving off keeps the section and stops both reads.
             page = await Reopen();
             await Until(() => Controller().State.Status != null, "section before switching off");
             Toggle(page, "NetworkAccessDirectEnabled").IsOn = false;
             await Until(() => Controller().State.DirtyKeys.Count == 1, "enabled staged off"); await Task.Delay(250);
             Check(Present(page, "NetworkAccessDirectGroup") && Visible(Button(page, "NetworkAccessDirectRunCheck")), "the section stays while the unsaved draft exists");
             Invoke(Button(page, "NetworkAccessSave"));
-            await Until(() => !Controller().State.SectionVisible, "section removed");
+            await Until(() => !Controller().State.DiagnosticsVisible, "diagnostics removed");
             var after = server.Count("GET /api/v2/admin/direct-connections/status");
+            var peersAfter = server.Count("GET /api/v2/admin/direct-connections/peers");
+            Poll();
             await Task.Delay(300);
-            Check(!Visible(Descendants(page).OfType<FrameworkElement>().Single(e => AutomationProperties.GetAutomationId(e) == "NetworkAccessDirectGroup")) && server.Count("GET /api/v2/admin/direct-connections/status") == after,
-                "saving the switch off removes the section and stops reading");
+            Check(Present(page, "NetworkAccessDirectGroup") && !Present(page, "NetworkAccessDirectPeers") &&
+                server.Count("GET /api/v2/admin/direct-connections/status") == after && server.Count("GET /api/v2/admin/direct-connections/peers") == peersAfter,
+                "saving off keeps the section and stops both reads");
 
-            // ── A failed FIRST settings read shows nothing, as official: the feature is hidden until an administrator enables it ──
+            // A failed first settings read leaves the group and Retry visible.
             server.SettingsFail = true;
             page = await Reopen();
             await Until(() => Controller().State.LoadFailure != null, "settings failure");
             await Task.Delay(200);
-            Check(!Present(page, "NetworkAccessDirectLoadError") && !Present(page, "NetworkAccessDirectGroup"),
-                "a failed first settings read shows neither the section nor an error naming a feature the admin may never have turned on");
+            Check(Present(page, "NetworkAccessDirectGroup") && !Toggle(page, "NetworkAccessDirectEnabled").IsEnabled &&
+                Text(page, "NetworkAccessDirectLoadError").Text == "Could not load the direct connection settings. Retry before editing." &&
+                Button(page, "NetworkAccessDirectLoadReload").IsEnabled,
+                "initial settings failure leaves Enable disabled and shows the official message and Retry");
+            await CaptureStateAsync("load-failed", "NetworkAccessDirectGroup");
+            server.SettingsFail = false;
+            Invoke(Button(page, "NetworkAccessDirectLoadReload"));
+            await Until(() => Controller().State.Loaded && Toggle(page, "NetworkAccessDirectEnabled").IsEnabled, "initial settings Retry recovers");
 
             // ── A failed re-read, with the section on screen, is visible and has a reload ───────
             server.SettingsFail = false; server.Enabled = "true";

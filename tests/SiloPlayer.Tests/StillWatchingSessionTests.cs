@@ -251,6 +251,23 @@ public sealed class PlaybackEndTimeClockTests
         Assert.Equal(expected, PlaybackEndTime.ResolveClock("auto", culture));
     }
 
+    [Theory]
+    [InlineData("auto", "HH:mm", true)]
+    [InlineData("auto", "H:mm", false)]
+    [InlineData("auto", "'HH' H:mm", false)]
+    [InlineData("auto", "'h' HH':'mm", true)]
+    [InlineData("auto", "\\H H:mm", false)]
+    [InlineData("auto", "HH 'h' mm", true)]
+    [InlineData("24h", "H:mm", true)]
+    [InlineData("12h", "HH:mm", false)]
+    public void HourPaddingFollowsShortTimePatternOnlyForAutomaticClock(string preference, string pattern, bool expected)
+    {
+        var culture = (CultureInfo)CultureInfo.InvariantCulture.Clone();
+        culture.DateTimeFormat.ShortTimePattern = pattern;
+        PlaybackEndTime.ResolveClock(preference, culture, out var padHour);
+        Assert.Equal(expected, padHour);
+    }
+
     [Fact]
     public void EnglishFallbackTemplateNamesTheTimeArgument()
     {

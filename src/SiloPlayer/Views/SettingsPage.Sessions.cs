@@ -11,6 +11,8 @@ public sealed partial class SettingsPage
 {
     private readonly List<AuthSession> _loginSessions = [];
     private readonly HashSet<string> _loginSessionCursors = [];
+    // Ids the server reduced to their id, each judged against the page it arrived on (official #5417).
+    private readonly HashSet<string> _loginSessionReducedIds = [];
     private AuthSession? _currentLoginSession;
     private string? _loginSessionNextCursor;
     private ApiRequestContext _loginSessionContext;
@@ -46,6 +48,7 @@ public sealed partial class SettingsPage
             if (!sameContext) ClearLoginSessionRows();
         }
         RebuildSessionCards();
+        var restartFromFirstPage = false;
         bool Current() => revision == _loginSessionRevision && client.IsCurrentContext(context) && SessionsPanel.Visibility == Visibility.Visible;
         try
         {
@@ -72,17 +75,25 @@ public sealed partial class SettingsPage
                 var old = _loginSessions.FindIndex(row => row.Id == session.Id);
                 if (old >= 0) _loginSessions[old] = session; else _loginSessions.Add(session);
             }
+            LoginSessionDisplay.MarkReduced(_loginSessionReducedIds, page.CurrentSession, page.Sessions);
             _currentLoginSession = page.CurrentSession ?? _currentLoginSession ?? _loginSessions.FirstOrDefault(row => row.IsCurrent);
             _loginSessionNextCursor = next;
             _loginSessionTimer ??= CreateLoginSessionTimer();
             _loginSessionTimer.Start();
         }
         catch (OperationCanceledException) { }
+        // A reduced listing's cursor is scoped to the kind of caller, so a later page can answer invalid_cursor:
+        // reload from the first page once instead of showing an error.
+        catch (ApiException ex) when (append && ex.StatusCode == 400 && (ex.ErrorCode == "invalid_cursor" || ex.ProblemType == "invalid_cursor") && Current())
+        {
+            restartFromFirstPage = true;
+        }
         catch (Exception ex) { if (Current()) _loginSessionError = ex.DisplayMessage(); }
         finally
         {
             if (Current()) { _loginSessionLoading = false; RebuildSessionCards(); }
         }
+        if (restartFromFirstPage && Current()) await LoadSessionsAsync();
     }
 
     private void ClearLoginSessionRows()
@@ -90,6 +101,7 @@ public sealed partial class SettingsPage
         _loginSessions.Clear();
         _currentLoginSession = null;
         _loginSessionCursors.Clear();
+        _loginSessionReducedIds.Clear();
         _loginSessionNextCursor = null;
     }
 
@@ -151,7 +163,7 @@ public sealed partial class SettingsPage
         stack.Children.Add(new TextBlock { Text = name, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
         var current = IsCurrentLoginSession(session);
         if (current) stack.Children.Add(SecondaryText("This app"));
-        var redacted = LoginSessionDisplay.HasRedactedDetails(session, _currentLoginSession);
+        var redacted = _loginSessionReducedIds.Contains(session.Id);
         if (!redacted)
         {
             var lastSeen = LoginSessionDisplay.LastSeen(session.LastSeenAt, DateTimeOffset.UtcNow);

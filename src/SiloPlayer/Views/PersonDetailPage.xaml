@@ -155,19 +155,27 @@
                             </Border>
                         </controls:WrapPanel>
 
-                        <!-- Bio -->
-                        <TextBlock
-                            x:Name="BioText"
-                            Style="{StaticResource BodyTextStyle}"
-                            Foreground="{StaticResource SecondaryTextBrush}"
-                            TextWrapping="Wrap"
+                        <!-- Bio: one line per TextBlock (BioLineStyle), so each line
+                             and paragraph keeps its own reading direction while
+                             aligning with the page, as the WebUI's dir="auto"
+                             pre-line paragraph does. -->
+                        <StackPanel
+                            x:Name="BioPanel"
                             MaxWidth="672"
                             HorizontalAlignment="Left"
-                            LineHeight="22.75"
-                            LineStackingStrategy="BlockLineHeight"
-                            FontSize="14"
-                            MaxLines="0"
-                            Margin="0" />
+                            Visibility="Collapsed">
+                            <StackPanel.Resources>
+                                <Style x:Key="BioLineStyle" TargetType="TextBlock" BasedOn="{StaticResource BodyTextStyle}">
+                                    <Setter Property="Foreground" Value="{StaticResource SecondaryTextBrush}" />
+                                    <Setter Property="TextWrapping" Value="Wrap" />
+                                    <Setter Property="TextReadingOrder" Value="DetectFromContent" />
+                                    <Setter Property="LineHeight" Value="22.75" />
+                                    <Setter Property="LineStackingStrategy" Value="BlockLineHeight" />
+                                    <Setter Property="FontSize" Value="14" />
+                                    <Setter Property="MaxLines" Value="0" />
+                                </Style>
+                            </StackPanel.Resources>
+                        </StackPanel>
 
                         <!-- Show more toggle -->
                         <Button

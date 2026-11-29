@@ -892,8 +892,16 @@ public sealed partial class SettingsPage
                     await api.SetContractSettingValueAsync(appearanceContext, key, "profile_device", document.RootElement.Clone(),
                         device.DeviceId, device.ProfileId);
                 },
-                ResetOverrideAsync = () => api.DeleteContractSettingValueAsync(appearanceContext, key, "profile_device",
-                    device.DeviceId, device.ProfileId),
+                ResetOverrideAsync = async () =>
+                {
+                    // Official #5484: an override already gone (404) means the reset is done.
+                    try
+                    {
+                        await api.DeleteContractSettingValueAsync(appearanceContext, key, "profile_device",
+                            device.DeviceId, device.ProfileId);
+                    }
+                    catch (ApiException ex) when (ex.StatusCode == 404) { }
+                },
             };
             await dialog.ShowAsync();
             if (DevicesContentHost.Visibility == Visibility.Visible || DevicesPanel.Visibility == Visibility.Visible)

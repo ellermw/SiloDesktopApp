@@ -181,7 +181,7 @@ public sealed partial class CollectionEditorPage : Page
     }
 
     protected override void OnNavigatedFrom(NavigationEventArgs e)
-    { _editorActive = false; ++_editorLoadGeneration; _smartPreviewDelay.Stop(); ViewModel.InvalidateEditorLoads(); _usageCancellation?.Cancel(); _listSearchDebounce?.Cancel(); _manualSearchDelay.Stop(); ViewModel.CancelItemSearch(); base.OnNavigatedFrom(e); }
+    { _editorActive = false; ++_editorLoadGeneration; _smartPreviewDelay.Stop(); ViewModel.InvalidateEditorLoads(); _usageCancellation?.Cancel(); _listSearchDebounce?.Cancel(); _manualSearchDelay.Stop(); ViewModel.CancelItemSearch(); DetachWatchProviderSignal(); base.OnNavigatedFrom(e); }
 
     private async Task LoadEditorAsync(string collectionId)
     {

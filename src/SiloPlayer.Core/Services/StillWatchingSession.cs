@@ -173,25 +173,37 @@ public static class PlaybackEndTime
 
     /// <summary>"12h" or "24h": the profile's explicit choice, else the display culture.</summary>
     public static string ResolveClock(string? preference, CultureInfo culture)
+        => ResolveClock(preference, culture, out _);
+
+    public static string ResolveClock(string? preference, CultureInfo culture, out bool padHour)
     {
+        padHour = false;
         if (string.Equals(preference, "12h", StringComparison.OrdinalIgnoreCase)) return "12h";
-        if (string.Equals(preference, "24h", StringComparison.OrdinalIgnoreCase)) return "24h";
-        return HasTwelveHourSpecifier(culture.DateTimeFormat.ShortTimePattern) ? "12h" : "24h";
+        if (string.Equals(preference, "24h", StringComparison.OrdinalIgnoreCase))
+        {
+            padHour = true;
+            return "24h";
+        }
+
+        var pattern = culture.DateTimeFormat.ShortTimePattern;
+        var hour = FindHourSpecifier(pattern);
+        if (hour >= 0 && pattern[hour] == 'h') return "12h";
+        padHour = hour >= 0 && hour + 1 < pattern.Length && pattern[hour + 1] == 'H';
+        return "24h";
     }
 
-    // Only an unquoted, unescaped "h" is the 12-hour specifier: fr-CA's 24-hour
-    // "HH 'h' mm" carries a literal one.
-    private static bool HasTwelveHourSpecifier(string pattern)
+    // A pattern can quote or escape a literal hour letter, as in fr-CA's "HH 'h' mm".
+    private static int FindHourSpecifier(string pattern)
     {
         var quote = '\0';
         for (var i = 0; i < pattern.Length; i++)
         {
             var c = pattern[i];
-            if (quote != '\0') { if (c == quote) quote = '\0'; }
+            if (c == '\\') i++;
+            else if (quote != '\0') { if (c == quote) quote = '\0'; }
             else if (c is '\'' or '"') quote = c;
-            else if (c == '\\') i++;
-            else if (c == 'h') return true;
+            else if (c is 'h' or 'H') return i;
         }
-        return false;
+        return -1;
     }
 }

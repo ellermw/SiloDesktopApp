@@ -204,6 +204,28 @@ internal static class AccountLatestNativeFixture
         Check(Read(page, "_loginSessionDialog") is null && wire.SessionDeletes == 0, "Direct handler cannot revoke another session");
         await CaptureWidths("sess-device-code", sessions, large: false);
 
+        // Official #5417: each reduced row is judged against its own page's current session, so a refresh between pages
+        // does not give the first page's reduced row the caller's times and Details.
+        wire.RefreshBetweenSessionPages = true;
+        await Call(page, "LoadSessionsAsync", false);
+        var readsBeforeMore = wire.SessionReads;
+        Click(Buttons(sessions).Single(button => Equals(button.Content, "Load more sessions")));
+        await Until(() => wire.SessionReads == readsBeforeMore + 1 && !(bool)Read(page, "_loginSessionLoading")!);
+        Check(All<TextBlock>(sessions).Count(text => text.Text == "Unknown device") == 2 && All<Expander>(sessions).Count() == 1 &&
+            !All<TextBlock>(sessions).Any(text => text.Text.Contains("Signed in", StringComparison.Ordinal) && ((StackPanel)text.Parent).Children.OfType<TextBlock>().Any(name => name.Text == "Unknown device")),
+            "Reduced rows from two pages stay reduced after the current session's expiry moved between pages");
+        // A later page answering invalid_cursor reloads the list from its first page once instead of showing an error.
+        await Call(page, "LoadSessionsAsync", false);
+        wire.InvalidSessionCursorOnce = true;
+        readsBeforeMore = wire.SessionReads;
+        Click(Buttons(sessions).Single(button => Equals(button.Content, "Load more sessions")));
+        await Until(() => wire.SessionReads == readsBeforeMore + 2 && !(bool)Read(page, "_loginSessionLoading")!);
+        Check(Read(page, "_loginSessionError") is null && !All<TextBlock>(sessions).Any(text => text.Text.StartsWith("Couldn't load sessions", StringComparison.Ordinal)) &&
+            Buttons(sessions).Any(button => Equals(button.Content, "Load more sessions")) && All<TextBlock>(sessions).Count(text => text.Text == "Unknown device") == 1,
+            "An invalid_cursor on a later sessions page restarts from the first page without an error");
+        await CaptureWidths("sess-reduced-pages", sessions, large: false);
+        wire.RefreshBetweenSessionPages = false;
+
         wire.RedactOtherSessions = false;
         await Call(page, "LoadSessionsAsync", false);
         Check(All<TextBlock>(sessions).Any(text => text.Text == "Chrome on Windows") &&
@@ -543,7 +565,7 @@ internal static class AccountLatestNativeFixture
         internal TaskCompletionSource<HttpResponseMessage>? RenamePending;
         internal bool Batched = true, CanUnlink = true;
         internal bool? CanLink, RevokeOtherSessions;
-        internal bool RedactOtherSessions;
+        internal bool RedactOtherSessions, RefreshBetweenSessionPages, InvalidSessionCursorOnce;
         internal bool? DeviceTitle = false, ProfileTitle;
         internal string[] ShownRatings = ["imdb", "tmdb", "rt_critic", "rt_audience"];
         internal List<(string Method, string Scope, bool? Value, string? Device)> TitleWrites = [];
@@ -605,6 +627,19 @@ internal static class AccountLatestNativeFixture
             {
                 ++SessionReads;
                 var first = !request.RequestUri.Query.Contains("cursor=");
+                if (!first && InvalidSessionCursorOnce)
+                {
+                    InvalidSessionCursorOnce = false;
+                    return new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new StringContent("{\"type\":\"about:blank\",\"title\":\"Invalid cursor\",\"status\":400,\"code\":\"invalid_cursor\"}", System.Text.Encoding.UTF8, "application/problem+json") };
+                }
+                if (RefreshBetweenSessionPages)
+                {
+                    // Each reduced page repeats its own current session's times; a token refresh between pages moves expires_at.
+                    var expires = first ? "2026-12-09T00:00:00Z" : "2026-12-10T00:00:00Z";
+                    var own = new { id = "current", current = true, device_name = "Silo Windows", device_platform = "Windows", created_at = "2026-10-09T00:00:00Z", expires_at = expires };
+                    var visitor = new { id = first ? "visitor-a" : "visitor-b", current = false, device_name = "", ip_address = "", last_seen_at = (string?)null, created_at = own.created_at, expires_at = expires };
+                    return Reply(new { current_session = own, items = new[] { visitor }, page = new { has_more = first, next_cursor = first ? "reduced+next" : null } });
+                }
                 var current = new { id = "current", current = true, device_name = "Silo Windows", device_platform = "Windows", created_at = "2026-10-09T00:00:00Z", expires_at = "2026-12-09T00:00:00Z" };
                 object chrome = RedactOtherSessions
                     ? new { id = "chrome", current = false, device_name = "", ip_address = "", last_seen_at = (string?)null, created_at = current.created_at, expires_at = current.expires_at }

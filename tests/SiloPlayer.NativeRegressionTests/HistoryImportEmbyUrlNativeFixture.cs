@@ -87,6 +87,20 @@ internal static class HistoryImportEmbyUrlNativeFixture
             var texts = Descendants(panel).OfType<TextBlock>().Select(text => text.Text).ToArray();
             Check(texts.Contains("Emby Server URL") && texts.Contains("Emby Username") && texts.Contains("Emby Password")
                 && texts.Contains("Enter the base URL for the Emby server you want to import from."), "the form uses the official labels and help text");
+            // Official #5367: every History Import field is labelled by the text shown beside it.
+            foreach (var (labelledField, label) in new[]
+            {
+                ("EmbyConnectUsernameBox", "Email or Username"), ("EmbyConnectPasswordBox", "Password"), ("EmbyConnectServerCombo", "Server"),
+                ("EmbyServerUrlBox", "Emby Server URL"), ("EmbyDirectUsernameBox", "Emby Username"), ("EmbyDirectPasswordBox", "Emby Password"),
+                ("EmbySavedSourceCombo", "Saved Server"), ("EmbySavedUsernameBox", "Emby Username"), ("EmbySavedPasswordBox", "Emby Password"),
+                ("PlexOAuthServerCombo", "Server"), ("PlexSavedSourceCombo", "Saved Server"), ("PlexSavedTokenBox", "Plex Auth Token"),
+                ("JellyfinServerUrlBox", "Jellyfin Server URL"), ("JellyfinUsernameBox", "Jellyfin Username"), ("JellyfinPasswordBox", "Jellyfin Password"),
+                ("ImportProfileCombo", "Import into profile"),
+            })
+            {
+                var labelledBy = Microsoft.UI.Xaml.Automation.AutomationProperties.GetLabeledBy((UIElement)page.FindName(labelledField)) as TextBlock;
+                Check(labelledBy?.Text == label, $"{labelledField} is labelled by '{label}', not '{labelledBy?.Text}'");
+            }
             Check(!start.IsEnabled, "Start waits for an address and a username");
             url.Text = "  https://emby.example.com/emby  "; await Task.Delay(50);
             Check(!start.IsEnabled, "an address alone does not start an import");

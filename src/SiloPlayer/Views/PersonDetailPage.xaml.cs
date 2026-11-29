@@ -231,7 +231,8 @@ public sealed partial class PersonDetailPage : Page, IKeptForBack
                 Interlocked.Exchange(ref _photoCts, null)?.Cancel();
                 _photoUrl = _photoPersonId = null;
                 PersonPhotoBorder.Child = InitialsText;
-                PersonName.Text = BioText.Text = InitialsText.Text = "";
+                PersonName.Text = InitialsText.Text = "";
+                SetBiography(null);
                 AgeText.Text = BirthDateText.Text = DeathDateText.Text = BirthplaceText.Text = "";
                 if (App.MainWindowInstance is MainWindow window) window.SetDynamicTitle("");
             }
@@ -270,20 +271,8 @@ public sealed partial class PersonDetailPage : Page, IKeptForBack
 
         UpdateMetadataBadges();
 
-        // Bio
-        if (!string.IsNullOrEmpty(person.Bio))
-        {
-            // CSS white-space:normal collapses ASCII whitespace in the WebUI
-            // biography. Preserve nonbreaking spaces and all meaningful text.
-            BioText.Text = System.Text.RegularExpressions.Regex.Replace(person.Bio, "[ \\t\\r\\n\\f]+", " ").Trim();
-            // Show "Show more" if bio is long enough to be truncated
-            ShowMoreBioButton.Visibility = Visibility.Collapsed;
-        }
-        else
-        {
-            BioText.Text = "";
-            ShowMoreBioButton.Visibility = Visibility.Collapsed;
-        }
+        SetBiography(person.Bio);
+        ShowMoreBioButton.Visibility = Visibility.Collapsed;
 
         // Initials fallback for photo
         InitialsText.Text = GetInitials(person.Name);
@@ -495,10 +484,31 @@ public sealed partial class PersonDetailPage : Page, IKeptForBack
         UpdateFilmographyState();
     }
 
+    // The WebUI renders the trimmed bio once with white-space: pre-line and
+    // dir="auto" (#5505, #5548): breaks stay, and each paragraph takes its own
+    // text direction while lining up with the page. A blank line keeps one
+    // line of height, as pre-line does.
+    private void SetBiography(string? bio)
+    {
+        var lines = PersonBiographyText.Lines(bio);
+        if (!lines.SequenceEqual(BioPanel.Children.OfType<TextBlock>().Select(text => text.Text)))
+        {
+            BioPanel.Children.Clear();
+            var style = (Style)BioPanel.Resources["BioLineStyle"];
+            foreach (var line in lines)
+            {
+                var text = new TextBlock { Style = style, Text = line };
+                if (line.Length == 0) text.Height = text.LineHeight;
+                BioPanel.Children.Add(text);
+            }
+        }
+        BioPanel.Visibility = BioPanel.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
     private void ShowMoreBio_Click(object sender, RoutedEventArgs e)
     {
         _bioExpanded = !_bioExpanded;
-        BioText.MaxLines = _bioExpanded ? 0 : 8;
+        foreach (var line in BioPanel.Children.OfType<TextBlock>()) line.MaxLines = _bioExpanded ? 0 : 8;
         ShowMoreBioText.Text = _bioExpanded ? "Show less" : "Show more";
     }
 

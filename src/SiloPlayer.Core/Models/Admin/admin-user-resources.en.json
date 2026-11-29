@@ -167,6 +167,7 @@
   "web.admin.common.deviceConnections.clearLimit": "Clear limit",
   "web.admin.common.deviceConnections.latestPlayback": "Latest playback: {summary}",
   "web.admin.common.deviceConnections.learnedLimit": "Limited to {rate} after buffering · until {until}",
+  "web.admin.common.deviceConnections.direct": "Direct",
   "web.admin.common.deviceConnections.local": "Local network",
   "web.admin.common.deviceConnections.playbackSample": "Faster than {rate} · seen during playback {seen}",
   "web.admin.common.deviceConnections.probe": "{lower_bound, select, yes {Faster than {rate} on {transport} · measured {measured}} other {{rate} on {transport} · measured {measured}}}",

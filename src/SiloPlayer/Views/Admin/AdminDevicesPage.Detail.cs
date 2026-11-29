@@ -560,9 +560,19 @@ public sealed partial class AdminDevicesPage
     {
         var owner = Session.Owner; var revision = _detailRevision; if (profile != _profile || profile == UnknownProfile) return;
         var user = _device.Text("user_id"); var device = _device.Text("device_id");
-        var ok = await Session.WriteAsync(lease => _api.SetDeviceSettingAsync(lease, user, profile, device, key, value));
+        JsonElement stored = default;
+        var ok = await Session.WriteAsync(async lease =>
+        {
+            stored = await _api.SetDeviceSettingAsync(lease, user, profile, device, key, value);
+        });
         if (!Session.IsCurrent(owner)) return;
-        if (ok) await RefreshAfterWriteAsync(owner); else if (revision == _detailRevision) RenderTabsAndRows();
+        if (ok)
+        {
+            // Rebuild after the write releases the controls so the edited row can regain focus.
+            ApplyOverrideChange(owner, user, rows => AdminDevicePresentation.UpsertOverride(rows, stored));
+            if (revision == _detailRevision) await RefreshAfterWriteAsync(owner);
+        }
+        else if (revision == _detailRevision) RenderTabsAndRows();
     }
     private async Task ResetOneAsync(string profile, string key)
     {
@@ -591,7 +601,8 @@ public sealed partial class AdminDevicesPage
         });
         if (!Session.IsCurrent(owner) || revision != _detailRevision) return;
         if (ok) { await RefreshAfterWriteAsync(owner); return; }
-        var stopped = T("web.admin.common.users.resetAllStopped", ("count", keys.Length), ("count_text", keys.Length), ("completed", completed), ("reason", Session.Error ?? ""));
+        var total = AdminDevicePresentation.OverrideResetKeys(keys).Count();
+        var stopped = T("web.admin.common.users.resetAllStopped", ("count", total), ("count_text", total), ("completed", completed), ("reason", Session.Error ?? ""));
         void ShowStopped() { if (_device.ValueKind == JsonValueKind.Object && Tabs().Count > 0) _rowsHost.Children.Insert(0, Padded(Text(stopped, 12), 16, 8)); }
         // Reconcile partial progress after a definite refusal and retain the notice.
         if (completed > 0 && !unknown) { await RefreshAfterWriteAsync(owner, ShowStopped); return; }
@@ -734,8 +745,7 @@ public sealed partial class AdminDevicesPage
         panel.Children.Add(Text(C("title"), 14));
         foreach (var connection in connections.Take(100))
         {
-            var name = connection.Text("connection");
-            var title = name == "local" ? C("local") : name == "remote" ? C("remote") : name.StartsWith("provider:", StringComparison.Ordinal) ? C("provider", ("provider", name[9..])) : "Other connection";
+            var title = AdminDevicePresentation.ConnectionLabel(connection.Text("connection"));
             var section = Stack(4); section.Children.Add(Text(title, 13));
             if (connection.Member("probe") is { ValueKind: JsonValueKind.Object } probe)
             {

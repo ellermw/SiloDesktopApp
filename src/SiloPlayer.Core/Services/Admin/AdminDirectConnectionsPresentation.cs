@@ -37,7 +37,7 @@ public static class AdminDirectConnectionsPresentation
         "probe_failed", "not_available", "no_gateway", "gateway_unsupported", "mapping_varies", "not_measured", "module_missing", "module_not_loaded",
         "overridden", "kernel_error", "not_allowed", "limits_unknown", "no_net_admin", "helper_unavailable", "granted_below_request", "not_needed", "invalid",
         "invalid_default", "clamped", "multiple_api_replicas", "replica_census_unavailable", "replica_lease_pending", "replica_lease_held",
-        "udp_port_invalid", "udp_port_bind_failed", "engine_start_failed",
+        "udp_port_invalid", "udp_port_bind_failed", "engine_start_failed", "state_store_unavailable",
     ];
     // A catalog key, or a name that stays as written (a protocol or product name).
     private static readonly Dictionary<string, string> FeatureLabels = new(StringComparer.Ordinal)
@@ -71,6 +71,13 @@ public static class AdminDirectConnectionsPresentation
     public static string StateLabel(string state) => Array.IndexOf(StateNames, state) >= 0 ? T.T(Prefix + "state." + state) : Readable(state);
 
     public static string ReasonLabel(string reason) => Array.IndexOf(ReasonNames, reason) >= 0 ? T.T(Prefix + "reason." + reason) : Readable(reason);
+
+    public static (string Device, string Account, string RemoteAddress, string Since) PresentPeer(
+        AdminDirectConnectionPeer peer, DateTimeOffset now, Func<DateTimeOffset, string> absoluteDate) =>
+        (string.IsNullOrEmpty(peer.DeviceName) ? peer.DeviceId : peer.DeviceName,
+         string.IsNullOrEmpty(peer.Username) ? peer.UserId : peer.Username,
+         peer.PeerEndpoint + " " + T.T(Prefix + "connected.toPort", new { port = peer.LocalPort }),
+         now - peer.ConnectedAt >= TimeSpan.FromDays(30) ? absoluteDate(peer.ConnectedAt) : DashboardFormat.RelativeTime(peer.ConnectedAt, now)!);
 
     private static string Readable(string value) => value.Replace('_', ' ');
 

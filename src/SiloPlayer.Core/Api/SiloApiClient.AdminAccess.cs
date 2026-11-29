@@ -9,13 +9,13 @@ public partial class SiloApiClient
 {
     private static readonly HttpRequestOptionsKey<bool> AdminAccessSensitiveOption = new("Silo.AdminAccessSensitive");
     // The security pages never use the ordinary diagnostic/problem-detail path: a hostile server
-    // can echo submitted credentials in it. Only a known problem identifier crosses this boundary.
+    // can echo submitted credentials in it. Only known problem identifiers and the sign-in provider refusal cross this boundary.
     internal async Task<ApiResponse<T>> AdminAccessSendAsync<T>(MonitorAuthorityLease owner, HttpMethod method, string path,
-        object? body = null, string? etag = null, HttpStatusCode expected = HttpStatusCode.OK)
+        object? body = null, string? etag = null, HttpStatusCode expected = HttpStatusCode.OK, CancellationToken ct = default)
     {
         owner.ThrowIfRetired();
         if (etag != null) AdminValidators.RequireStrong(etag);
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(owner.Token); deadline.CancelAfter(TimeSpan.FromSeconds(20));
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(owner.Token, ct); deadline.CancelAfter(TimeSpan.FromSeconds(20));
         using var request = CreateContextBoundRequest(owner.Context, method, path, body,
             etag == null ? null : new Dictionary<string, string> { ["If-Match"] = etag });
         request.Options.Set(AdminAccessSensitiveOption, true);
@@ -27,6 +27,7 @@ public partial class SiloApiClient
             if (!response.IsSuccessStatusCode)
             {
                 string code = "request_failed";
+                string? detail = null;
                 try
                 {
                     using var problem = JsonDocument.Parse(bytes);
@@ -36,13 +37,22 @@ public partial class SiloApiClient
                         if (name is "precondition_failed" or "precondition_required" or "permission_denied" or "authentication_required" or
                             "profile_verification_required" or "break_glass_required" or "provider_already_enabled" or "validation_failed" or "conflict" or
                             "not_found" or "dependency_unavailable" or "invalid_cursor" or "rate_limited") code = name;
+                        if (name == "sign_in_provider_required" && response.StatusCode == HttpStatusCode.Conflict &&
+                            method == HttpMethod.Put && path.EndsWith("/auth-binding", StringComparison.Ordinal))
+                        {
+                            code = name;
+                            if (problem.RootElement.TryGetProperty("detail", out var text) && text.ValueKind == JsonValueKind.String)
+                                detail = text.GetString();
+                            if (string.IsNullOrWhiteSpace(detail) && problem.RootElement.TryGetProperty("title", out text) && text.ValueKind == JsonValueKind.String)
+                                detail = text.GetString();
+                        }
                     }
                     // A change to a plugin field the deployment owns is a 422 validation problem whose error entry carries the code managed_by_environment. Only that identifier is read; no server text crosses.
                     if (code == "validation_failed" && problem.RootElement.TryGetProperty("errors", out var entries) && entries.ValueKind == JsonValueKind.Array
                         && entries.EnumerateArray().Any(e => e.ValueKind == JsonValueKind.Object && e.TryGetProperty("code", out var entryCode) && entryCode.ValueKind == JsonValueKind.String && entryCode.GetString() == "managed_by_environment")) code = "managed_by_environment";
                 }
                 catch (JsonException) { }
-                throw new AdminAccessException(code, (int)response.StatusCode, uncertain: method != HttpMethod.Get && ((int)response.StatusCode >= 500 || response.StatusCode == HttpStatusCode.RequestTimeout));
+                throw new AdminAccessException(code, (int)response.StatusCode, uncertain: method != HttpMethod.Get && ((int)response.StatusCode >= 500 || response.StatusCode == HttpStatusCode.RequestTimeout), detail: detail);
             }
             if (response.StatusCode != expected) throw new AdminAccessException("invalid_response", uncertain: method != HttpMethod.Get);
             if (expected == HttpStatusCode.NoContent)
@@ -57,22 +67,22 @@ public partial class SiloApiClient
             }
             catch (JsonException) { throw new AdminAccessException("invalid_response", uncertain: method != HttpMethod.Get); }
         }
-        catch (OperationCanceledException) when (!owner.IsCurrent) { throw; }
+        catch (OperationCanceledException) when (!owner.IsCurrent || ct.IsCancellationRequested) { throw; }
         catch (AdminAccessException) { throw; }
         catch (Exception) { throw new AdminAccessException("unreachable", uncertain: method != HttpMethod.Get); }
         finally { owner.ThrowIfRetired(); }
     }
 }
 
-public sealed class AdminAccessException(string code, int status = 0, bool uncertain = false)
-    : Exception(MessageFor(code, status, uncertain))
+public sealed class AdminAccessException(string code, int status = 0, bool uncertain = false, string? detail = null)
+    : Exception(MessageFor(code, status, uncertain, detail))
 {
     public string Code { get; } = code;
     public int Status { get; } = status;
     public bool Uncertain { get; } = uncertain;
     /// <summary>A definite answer that changed nothing and leaves the screen valid (for example 409 conflict): the admin may correct the cause and try again without a reload.</summary>
     public bool Refusal => !Uncertain && Code is "conflict" or "policy_domain_enabled";
-    private static string MessageFor(string code, int status, bool uncertain) => uncertain
+    private static string MessageFor(string code, int status, bool uncertain, string? detail) => uncertain
         ? "The outcome is unknown. Reload and review the server state before making another change. This request was not resent."
         : code switch
         {
@@ -80,6 +90,7 @@ public sealed class AdminAccessException(string code, int status = 0, bool uncer
             "break_glass_required" => "Keep an enabled break-glass administrator with password sign-in before turning off Silo passwords.",
             "provider_already_enabled" => AdminText.T("web.admin.settings.lib.externalSignIn.problem.providerAlreadyEnabled"),
             "provider_required" => AdminText.T("web.admin.settings.signIn.page.noProviderError"),
+            "sign_in_provider_required" => AdminSignInText.ProviderRequiredMessage(detail),
             // The server's own sentence for this refusal (updateAdminPluginAuthBinding / updateAdminPluginInstallationConfig).
             "managed_by_environment" => "Set by the environment. Change it there and restart the affected service.",
             "policy_domain_enabled" => "Another override is already enabled for this domain. Disable it first.",
