@@ -75,20 +75,13 @@ public sealed partial class AdminUserResourcesApi
     {
         if (keys.Count > 200 || keys.Distinct(StringComparer.Ordinal).Count() != keys.Count) throw new ArgumentException("Invalid override set.");
         var completed = 0;
-        string? clearedCompanion = null;
-        foreach (var key in keys)
+        foreach (var key in AdminDevicePresentation.OverrideResetKeys(keys))
         {
             owner.ThrowIfRetired();
-            if (key == clearedCompanion) continue;
             try { await DeleteDeviceSettingAsync(owner, userId, profileId, deviceId, key, ct).ConfigureAwait(confirmedDelete != null); }
             catch (AdminResourceOutcomeUnknownException) { return new(completed, true); }
             catch (ApiException error) { return new(completed, false, error.StatusCode); }
             completed++;
-            if (AdminDevicePresentation.IntroSkipCompanion(key) is { } companion && keys.Contains(companion, StringComparer.Ordinal))
-            {
-                completed++;
-                clearedCompanion = companion;
-            }
             confirmedDelete?.Invoke(key);
         }
         return new(completed, false);

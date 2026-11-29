@@ -238,7 +238,7 @@ public sealed class AdminUserResourcesTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task ResetProfileCountsBothIntroRowsAndProceedsDirectlyToTheNextOverride(bool laterFails)
+    public async Task ResetProfileCountsTheIntroPairOnceAndProceedsDirectlyToTheNextOverride(bool laterFails)
     {
         const string first = "playback.intro_skip_mode", companion = "playback.auto_skip_intro", later = "playback.autoplay";
         using var kit = AdminMonitorKit.Create(); using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth); using var lease = authority.Capture();
@@ -248,10 +248,28 @@ public sealed class AdminUserResourcesTests
             : Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent));
         var confirmed = new List<string>();
         var result = await api.ResetDeviceProfileAsync(lease, "7", "p1", "desk", [first, companion, later], confirmedDelete: confirmed.Add);
-        Assert.Equal(laterFails ? 2 : 3, result.Completed);
+        Assert.Equal(laterFails ? 1 : 2, result.Completed);
         Assert.Equal(laterFails, result.OutcomeUnknown);
         Assert.Equal(laterFails ? new[] { first } : [first, later], confirmed);
         Assert.Equal(new[] { first, later }.Select(key => $"DELETE /api/v2/admin/users/7/settings/values/{key}?scope=profile_device&profile_id=p1&device_id=desk"), kit.Http.Requests);
+    }
+
+    [Theory]
+    [InlineData("intro_skip_mode", "\"always\"", "auto_skip_intro", "true")]
+    [InlineData("intro_skip_mode", "\"ask\"", "auto_skip_intro", "false")]
+    [InlineData("intro_skip_mode", "\"never\"", "auto_skip_intro", "false")]
+    [InlineData("auto_skip_intro", "true", "intro_skip_mode", "\"always\"")]
+    [InlineData("auto_skip_intro", "false", "intro_skip_mode", "\"ask\"")]
+    public void OverrideSaveUpsertsTheStoredRowAndItsMirrorAtTheSameDevice(string key, string value, string companion, string mirrored)
+    {
+        var stored = J($$"""{"key":"playback.{{key}}","scope":"profile_device","profile_id":"p1","device_id":"desk","value":{{value}},"updated_at":"now"}""");
+        var existing = J($$"""{"key":"playback.{{companion}}","scope":"profile_device","profile_id":"p1","device_id":"desk","value":null}""");
+        var otherDevice = J($$"""{"key":"playback.{{companion}}","scope":"profile_device","profile_id":"p1","device_id":"phone","value":null}""");
+        var rows = AdminDevicePresentation.UpsertOverride([existing, otherDevice], stored);
+        Assert.Collection(rows,
+            mirror => { Assert.Equal(mirrored, mirror.GetProperty("value").GetRawText()); Assert.Equal("now", mirror.GetProperty("updated_at").GetString()); },
+            row => Assert.Equal(otherDevice, row),
+            row => Assert.Equal(stored, row));
     }
 
     [Theory]

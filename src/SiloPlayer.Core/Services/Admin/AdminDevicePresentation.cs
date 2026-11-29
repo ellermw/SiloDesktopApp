@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using SiloPlayer.Core.Models.Admin;
 
@@ -268,16 +269,41 @@ public static class AdminDevicePresentation
         var device = stored.Text("device_id");
         var key = stored.Text("key");
         var next = rows.ToList();
-        var index = next.FindIndex(row => MatchesOverride(row, profile, device) && row.Text("key") == key);
-        if (index < 0) next.Add(stored);
-        else next[index] = stored;
+        Upsert(key, stored);
+        if (IntroSkipCompanion(key) is { } companion)
+        {
+            var mirror = JsonNode.Parse(stored.GetRawText())!.AsObject();
+            mirror["key"] = companion;
+            mirror["value"] = key == "playback.intro_skip_mode"
+                ? JsonValue.Create(stored.Text("value") == "always")
+                : JsonValue.Create(stored.Flag("value") ? "always" : "ask");
+            Upsert(companion, JsonSerializer.SerializeToElement(mirror));
+        }
         return next;
+
+        void Upsert(string rowKey, JsonElement value)
+        {
+            var index = next.FindIndex(row => MatchesOverride(row, profile, device) && row.Text("key") == rowKey);
+            if (index < 0) next.Add(value);
+            else next[index] = value;
+        }
     }
 
     internal static string? IntroSkipCompanion(string key)
     {
         const string autoSkip = "playback.auto_skip_intro", skipMode = "playback.intro_skip_mode";
         return key switch { autoSkip => skipMode, skipMode => autoSkip, _ => null };
+    }
+
+    public static IEnumerable<string> OverrideResetKeys(IEnumerable<string> keys)
+    {
+        var cleared = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var key in keys)
+        {
+            if (!cleared.Add(key)) continue;
+            if (IntroSkipCompanion(key) is { } companion) cleared.Add(companion);
+            yield return key;
+        }
     }
 
     public static IReadOnlyList<JsonElement> RemoveOverride(IReadOnlyList<JsonElement> rows, string profile, string device, string key)
