@@ -42,18 +42,48 @@ internal static class ScrollSmoothnessNativeFixture
     internal const int ClientWidth = 3440, ClientHeight = 1440;
     private static readonly List<string> Failures = [];
 
+    /// <summary>The runtime's GC events for the whole run (SILO_SCROLL_GC=0 turns it off).</summary>
+    internal static readonly ScrollGcProbe? Gc = Environment.GetEnvironmentVariable("SILO_SCROLL_GC") == "0" ? null : new ScrollGcProbe();
+
+    /// <summary>Working set and managed heap now.</summary>
+    internal static void LogMemory(string when)
+    {
+        var info = GC.GetGCMemoryInfo();
+        Program.Log($"INFO: scroll memory {when}: working set {Environment.WorkingSet / 1048576} MB, managed heap {GC.GetTotalMemory(false) / 1048576} MB (after last GC {info.HeapSizeBytes / 1048576} MB, committed {info.TotalCommittedBytes / 1048576} MB), gc gen0/1/2 {GC.CollectionCount(0)}/{GC.CollectionCount(1)}/{GC.CollectionCount(2)}");
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+
+    /// <summary>GC handles after full collections (outside any measured segment): what stays alive, in wrappers.</summary>
+    internal static async Task<long> HandlesAfterFullGcAsync(string when)
+    {
+        if (Gc == null || Environment.GetEnvironmentVariable("SILO_SCROLL_FORCED") == "0") return -1;
+        ScrollProcessMemory.Mark($"before the fixture's full collections ({when})");
+        GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+        ScrollProcessMemory.Mark($"after the fixture's full collections ({when})");
+        var gc = GC.CollectionCount(2);
+        for (var waited = 0; waited < 4000 && Gc.LastHandles.Gc < gc; waited += 100) await Task.Delay(100);
+        Program.Log($"INFO: scroll gc handles {when}: {Gc.LastHandles.Count} after full collections (managed heap {GC.GetTotalMemory(false) / 1048576} MB); that collection: {Gc.PauseOf(Gc.LastHandles.Gc)}");
+        return Gc.LastHandles.Count;
+    }
+
     internal static async Task RunAsync(Window window, string scenario)
     {
         Failures.Clear();
+        ScrollGcProbe.UiThread = GetCurrentThreadId();
         var previousContent = window.Content;
         window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(ClientWidth, ClientHeight));
         try
         {
             if (scenario is "plain" or "all") await PlainAsync(window);
+            if (Environment.GetEnvironmentVariable("SILO_SCROLL_WALKPROOF") == "1") { if (window.Content is not Panel { } plainRoot) { await PlainAsync(window); plainRoot = (Panel)window.Content; } await ScrollRenderWalkProof.RunAsync(plainRoot); }
+            if (Environment.GetEnvironmentVariable("SILO_SCROLL_OFFSCREEN") == "1") await ScrollOffscreenImages.RunAsync(window, ClientHeight);
             if (scenario is "home" or "all") await HomeAsync(window);
             if (scenario is "dashboard" or "all") await AdminDashboardNativeFixture.ScrollSmoothnessAsync(window);
         }
         finally { window.Content = previousContent; }
+        LogMemory("at the end");
+        if (Gc != null) Program.Log("INFO: scroll gc pauses over the whole run: " + Gc.PauseStatistics());
         if (Failures.Count > 0) throw new InvalidOperationException("Scroll smoothness: " + string.Join("; ", Failures));
     }
 
@@ -92,6 +122,9 @@ internal static class ScrollSmoothnessNativeFixture
     {
         var wire = new HomeWire();
         Program.Log("INFO: scroll home artwork " + await wire.PrepareArtworkAsync());
+        LogMemory("before Home opens");
+        await HandlesAfterFullGcAsync("before Home opens");
+        ScrollHeapCensus.Take("before Home opens");
         using var http = new HttpClient(wire);
         var client = new SiloApiClient(http); client.SetBaseUrl(HomeWire.Base);
         using var auth = new AuthService(client, new AuthApi(client));
@@ -109,8 +142,25 @@ internal static class ScrollSmoothnessNativeFixture
             [typeof(ImageService)] = new ImageService(Path.Combine(Program.ResultDirectory, "scroll-home-images")),
             [typeof(NavigationService)] = new NavigationService { Frame = new Frame(), NavigationRequestHandler = (_, _) => true },
         }));
+        if (Environment.GetEnvironmentVariable("SILO_SCROLL_NOBADGES") == "1")
+        {
+            // Measurement only: Home without card badges, to see what badges cost a full collection.
+            var overlays = (CardOverlayService)((IServiceProvider)field.GetValue(null)!).GetService(typeof(CardOverlayService))!;
+            typeof(CardOverlayService).GetField("_enabled", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(overlays, false);
+        }
+        // Measurement only: Home under another GC latency mode (process-wide), e.g. SILO_SCROLL_LATENCY=LowLatency.
+        var latency = System.Runtime.GCSettings.LatencyMode;
+        if (Enum.TryParse<System.Runtime.GCLatencyMode>(Environment.GetEnvironmentVariable("SILO_SCROLL_LATENCY"), out var mode))
+        {
+            System.Runtime.GCSettings.LatencyMode = mode;
+            Program.Log($"INFO: scroll GC latency mode {System.Runtime.GCSettings.LatencyMode} for Home");
+        }
         try
         {
+            if (Environment.GetEnvironmentVariable("SILO_SCROLL_CARDGC") == "1") { await ScrollCardHandles.CostPerCardAsync(window, vm); return; }
+            if (Environment.GetEnvironmentVariable("SILO_SCROLL_CARDGC") == "elements") { await ScrollCardHandles.ElementCostAsync(window); return; }
+            if (Environment.GetEnvironmentVariable("SILO_SCROLL_CARDGC") == "variants") { await ScrollCardHandles.CardVariantCostAsync(window, vm); return; }
+            if (Environment.GetEnvironmentVariable("SILO_SCROLL_CARDGC") == "traversal") { await ScrollCardHandles.TraversalCostAsync(window, vm); return; }
             var opened = Stopwatch.StartNew();
             var page = new HomePage();
             var root = new Grid { Background = (Brush)Application.Current.Resources["AppBackgroundBrush"], Children = { page } };
@@ -124,6 +174,7 @@ internal static class ScrollSmoothnessNativeFixture
             await Until(InViewShown, 20000, 50);
             var inViewArtwork = opened.ElapsedMilliseconds;
             Program.Log($"INFO: scroll home time to first content: first row cards {firstCards} ms, all in-window artwork shown {inViewArtwork} ms");
+            LogMemory("at first Home content");
             Check(InViewShown(), "Home shows the artwork of every card inside the window");
             // After first content: how long until every row has the cards it shows built, and what the frames cost meanwhile.
             var gcBefore = (GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2), GC.GetTotalPauseDuration());
@@ -133,7 +184,7 @@ internal static class ScrollSmoothnessNativeFixture
             {
                 await load.SegmentAsync("home-load", async () =>
                 {
-                    await Until(() => ScrollArtworkCensus.Rows(root) is { Count: HomeWire.RowCount } all && (sectionRows = all) != null, 10000, 100);
+                    await Until(() => ScrollArtworkCensus.Rows(root) is var all && all.Count == HomeWire.RowCount && (sectionRows = all) != null, 10000, 100);
                     await Until(() => ScrollArtworkCensus.RealizedCards(sectionRows).All(cards => cards >= 16), 10000, 100);
                 }, 0);
                 allRows = opened.ElapsedMilliseconds;
@@ -142,6 +193,7 @@ internal static class ScrollSmoothnessNativeFixture
                 foreach (var line in load.Summary) Program.Log(line);
             }
             Program.Log($"INFO: scroll home load GC gen0/1/2 +{GC.CollectionCount(0) - gcBefore.Item1}/+{GC.CollectionCount(1) - gcBefore.Item2}/+{GC.CollectionCount(2) - gcBefore.Item3} pause +{(GC.GetTotalPauseDuration() - gcBefore.Item4).TotalMilliseconds:0} ms; heap {GC.GetTotalMemory(false) / 1048576} MB");
+            LogMemory("after Home built its rows");
             var builtAhead = typeof(SiloPlayer.App).Assembly.GetType("SiloPlayer.Controls.SectionRowLayout")?
                 .GetProperty("BuiltAhead", BindingFlags.NonPublic | BindingFlags.Static)?.GetValue(null);
             Check(ScrollArtworkCensus.RealizedCards(sectionRows).All(cards => cards >= 16), "every Home row is built before it is scrolled to ("
@@ -162,7 +214,12 @@ internal static class ScrollSmoothnessNativeFixture
             CheckWheelHit(scroller, new Point(scroller.ViewportWidth / 2, (heroBottom + sectionsTop) / 2), "Home row gap");
             Program.Log($"INFO: scroll home artwork census before measuring: {ScrollArtworkCensus.Format(ScrollArtworkCensus.Take(root))}");
             Program.Log($"INFO: scroll home artwork reads before measuring={wire.ArtworkReads} extent={scroller.ExtentHeight:0} viewport={scroller.ViewportHeight:0}");
+            LogMemory("before the Home scroll");
+            if (Environment.GetEnvironmentVariable("SILO_SCROLL_WALKPROOF") == "1") await ScrollRenderWalkProof.CostOnAsync(root, "Home");
             await MeasurePageAsync(scroller, "home", root);
+            LogMemory("after the Home scroll");
+            await HandlesAfterFullGcAsync("after the first Home scroll (Home built, nothing else alive)");
+            ScrollHeapCensus.Take("after the first Home scroll");
             Program.Log($"INFO: scroll home artwork reads after measuring={wire.ArtworkReads}");
             Program.Log($"INFO: scroll home artwork census after measuring: {ScrollArtworkCensus.Format(ScrollArtworkCensus.Take(root))}");
             if (Environment.GetEnvironmentVariable("SILO_SCROLL_VARIANTS") != "0")
@@ -183,7 +240,10 @@ internal static class ScrollSmoothnessNativeFixture
                 scroller.ChangeView(null, 0, null, true);
                 await Task.Delay(400);
                 typeof(SiloPlayer.Controls.HeroCarousel).GetMethod("StopAutoAdvance", Private)!.Invoke(hero, null);
-                var (railIdentical, railSummary) = await ScrollHeroRailPixels.CompareAsync(window, hero);
+                ScrollProcessMemory.Mark("before the hero rail pixel captures");
+                var (railIdentical, railSummary) = Captures ? await ScrollHeroRailPixels.CompareAsync(window, hero) : ((bool?)null, "not taken (SILO_SCROLL_CAPTURES=0)");
+                if (Captures) await SettleCaptureMemoryAsync(root);
+                ScrollProcessMemory.Mark("after the hero rail pixel captures");
                 Program.Log("INFO: scroll hero rail pixels: " + railSummary);
                 if (railIdentical is bool same) Check(same, "the hero rail's compositor fill draws exactly as a fill that wide, at every width (window pixels)");
                 pointerOver.SetValue(hero, false);
@@ -202,9 +262,9 @@ internal static class ScrollSmoothnessNativeFixture
                 vm.QueueRealtimeRefresh("catalog:library.item_added");
             });
             Program.Log($"INFO: scroll home-live section reads during measurement={wire.SectionReads - readsBefore} generation={wire.Generation}");
-            // One catalog event a second, as a scanning server sends them: Home re-reads its 14 sections at most once per
+            // One catalog event a second, as a scanning server sends them: Home re-reads its sections at most once per
             // 2 s window (WebUI realtimeCatalogInvalidation.ts), not once per event.
-            Check(wire.SectionReads - readsBefore <= (wire.Generation / 2 + 2) * 14,
+            Check(wire.SectionReads - readsBefore <= (wire.Generation / 2 + 2) * (HomeWire.RowCount + 1),
                 $"catalog events refresh Home once per 2 s window ({wire.SectionReads - readsBefore} section reads for {wire.Generation} events)");
             if (Environment.GetEnvironmentVariable("SILO_SCROLL_BADGES") == "1")
             {
@@ -232,12 +292,26 @@ internal static class ScrollSmoothnessNativeFixture
                 Program.Log("INFO: scroll card cost " + await ScrollCardCost.MeasureAsync(root, vm.Sections[2].Items, "poster"));
                 Program.Log("INFO: scroll card cost " + await ScrollCardCost.MeasureAsync(root, vm.Sections[4].Items, "landscape"));
             }
+            if (Environment.GetEnvironmentVariable("SILO_SCROLL_REFRESH_GC") == "1")
+            {
+                // Measurement only: what the live refreshes leave for full collections, before a second Home page exists.
+                await HandlesAfterFullGcAsync("after the live refreshes");
+                await HandlesAfterFullGcAsync("after the live refreshes, again");
+            }
             await CatalogRefreshDeadlinesAsync(vm, wire);
             await AwayWhileBuildingAsync(window, root);
+            if (Gc != null)
+            {
+                await HandlesAfterFullGcAsync("after the live refreshes and a second Home page");
+                ScrollHeapCensus.Take("after the live refreshes and a second Home page", Environment.GetEnvironmentVariable("SILO_SCROLL_ROOTS"));
+                Program.Log("INFO: scroll gc " + await ScrollCardHandles.MeasureAsync(root, vm.Sections[2].Items, landscape: false));
+                Program.Log("INFO: scroll gc " + await ScrollCardHandles.MeasureAsync(root, vm.Sections[4].Items, landscape: true));
+            }
             await CollapseWhileBuildingAsync(window, root);
         }
         finally
         {
+            System.Runtime.GCSettings.LatencyMode = latency;
             window.Content = new Grid();
             // A card's Unloaded, raised up to a second or more after its page leaves the window, reads the
             // app's services: every Home card has run it before the services go back.
@@ -357,7 +431,9 @@ internal static class ScrollSmoothnessNativeFixture
     private sealed class HomeWire : HttpMessageHandler
     {
         internal const string Base = "https://scroll-fixture.invalid";
-        internal const int RowCount = 13, CardsPerRow = 24;
+        // SILO_SCROLL_ROWS sets the row count for measurements that scale it (13 by default, as the owner's Home).
+        internal static readonly int RowCount = int.TryParse(Environment.GetEnvironmentVariable("SILO_SCROLL_ROWS"), out var rows) && rows > 0 ? rows : 13;
+        internal const int CardsPerRow = 24;
         private static readonly string[] RowTypes = ["continue_watching", "recently_added", "trending_on_server", "recommended_for_you"];
         private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Task<byte[]>> _art = new();
         private int _artworkReads, _sectionReads, _featuredReads;
@@ -435,7 +511,7 @@ internal static class ScrollSmoothnessNativeFixture
                         backdrop_url = $"{Base}/art/{(hero ? "backdrop" : "landscape")}/{id}-item{i}.jpg",
                         progress_updated_at = type == "continue_watching" ? "2026-11-01T00:00:00Z" : null,
                         // Real library items carry these, so the default card badges (resolution, HDR, audio) show.
-                        overlay_summary = new { resolution = i % 3 == 0 ? "2160p" : "1080p", hdr = i % 2 == 0 ? "DV HDR10" : "", audio = i % 4 == 0 ? "TrueHD Atmos" : "EAC3" },
+                        overlay_summary = new { resolution = i % 3 == 0 ? "2160p" : "1080p", hdr = i % 4 == 0 ? "DV HDR10" : "", audio = i % 2 == 0 ? "TrueHD Atmos" : "EAC3" },
                     }),
                 }));
             }
@@ -488,13 +564,16 @@ internal static class ScrollSmoothnessNativeFixture
         Program.Log("INFO: scroll adapters " + ScrollLoadProbe.AdapterSummary);
         Program.Log($"INFO: scroll {page} client={ClientWidth}x{ClientHeight} scale={scale:0.##} viewport={scroller.ViewportWidth:0}x{scroller.ViewportHeight:0} extent={scroller.ExtentHeight:0} scrollable={scroller.ScrollableHeight:0}");
         Check(scroller.ScrollableHeight >= 1200, $"{page} has at least 1200px to scroll ({scroller.ScrollableHeight:0})");
+        ScrollProcessMemory.Mark($"{page} before the top capture");
         await CaptureAsync(root, $"scroll-{page}-top.png");
+        ScrollProcessMemory.Mark($"{page} after the top capture");
 
         var viewChanged = 0; var intermediate = 0;
         void Counted(object? sender, ScrollViewerViewChangedEventArgs e) { viewChanged++; if (e.IsIntermediate) intermediate++; }
         scroller.ViewChanged += Counted;
         scroller.ChangeView(null, 0, null, true);
         await Task.Delay(800);
+        ScrollProcessMemory.Mark($"{page} before its segments");
 
         var wheel = new Wheel(scroller);
         // Live variants: the page's own data refreshes keep arriving once a second while the user scrolls.
@@ -539,11 +618,13 @@ internal static class ScrollSmoothnessNativeFixture
             }
         }
         live?.Stop();
+        ScrollProcessMemory.Mark($"{page} after its segments");
         scroller.ViewChanged -= Counted;
         Program.Log($"INFO: scroll {page} wheel path={wheel.Path} ViewChanged={viewChanged} intermediate={intermediate}");
         scroller.ChangeView(null, 0, null, true);
         await Task.Delay(500);
         await CaptureAsync(root, $"scroll-{page}-after.png");
+        ScrollProcessMemory.Mark($"{page} after the closing capture");
     }
 
     /// <summary>
@@ -582,8 +663,8 @@ internal static class ScrollSmoothnessNativeFixture
         private readonly ScrollViewer _scroller;
         private readonly FrameworkElement _root;
         // Allocated once, before anything is measured: recording a frame allocates nothing.
-        private readonly List<(long Ticks, double Offset, int Layouts, int Prepared, long LayoutEnd, int Art, double GcMs)> _frames = new(65536);
-        private readonly List<(string Name, int Notches, int Start, int End, string Load)> _recorded = new(32);
+        private readonly List<(long Ticks, double Offset, int Layouts, int Prepared, long LayoutEnd, int Art, double GcMs, long Alloc, long Ws, long Priv)> _frames = new(65536);
+        private readonly List<(string Name, int Notches, int Start, int End, string Load, DateTime From, DateTime To)> _recorded = new(32);
         private int _layouts, _prepared, _art;
         private readonly List<(Image Image, long Token)> _images = new();
         private long _layoutEnd;
@@ -614,7 +695,11 @@ internal static class ScrollSmoothnessNativeFixture
 
         private void OnPrepared(ItemsRepeater sender, ItemsRepeaterElementPreparedEventArgs args) => _prepared++;
         private void OnLayout(object? sender, object e) { _layouts++; _layoutEnd = Stopwatch.GetTimestamp(); }
-        private void OnRendering(object? sender, object e) => _frames.Add((Stopwatch.GetTimestamp(), _scroller.VerticalOffset, _layouts, _prepared, _layoutEnd, _art, GC.GetTotalPauseDuration().TotalMilliseconds));
+        private void OnRendering(object? sender, object e)
+        {
+            var (ws, priv) = ScrollProcessMemory.Read();
+            _frames.Add((Stopwatch.GetTimestamp(), _scroller.VerticalOffset, _layouts, _prepared, _layoutEnd, _art, GC.GetTotalPauseDuration().TotalMilliseconds, GC.GetAllocatedBytesForCurrentThread(), ws, priv));
+        }
 
         public void Dispose()
         {
@@ -623,14 +708,21 @@ internal static class ScrollSmoothnessNativeFixture
             foreach (var (image, token) in _images) { image.ImageOpened -= OnArt; image.UnregisterPropertyChangedCallback(Image.SourceProperty, token); }
         }
 
+        // The app's still-page memory check (MemoryCheckWhileStill), when the build has one: intervals drawn, and how many ended in a collection.
+        private static readonly Type? StillCheck = typeof(SiloPlayer.App).Assembly.GetType("SiloPlayer.Helpers.MemoryCheckWhileStill");
+        internal static (int Intervals, int Collected) StillChecks() => StillCheck == null ? (-1, -1)
+            : ((int)StillCheck.GetProperty("Intervals", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!, (int)StillCheck.GetProperty("Collected", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!);
+
         /// <summary>Runs the input, then keeps recording until the offset has been still for 400 ms (at most 4 s).</summary>
         public async Task SegmentAsync(string name, Func<Task> input, int notches)
         {
             var start = _frames.Count;
+            var fromUtc = DateTime.UtcNow;
             var gc = (GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2), GC.GetTotalPauseDuration());
             var blocking = GC.GetGCMemoryInfo(GCKind.FullBlocking).Index;
             var allocated = GC.GetTotalAllocatedBytes();
             var background = GC.GetGCMemoryInfo(GCKind.Background).Index;
+            var still = StillChecks();
             _load.Begin();
             await input();
             var settleStart = Stopwatch.GetTimestamp();
@@ -643,22 +735,39 @@ internal static class ScrollSmoothnessNativeFixture
             }
             var fullBlocking = GC.GetGCMemoryInfo(GCKind.FullBlocking);
             var load = _load.End() + $" gc gen0/1/2 +{GC.CollectionCount(0) - gc.Item1}/+{GC.CollectionCount(1) - gc.Item2}/+{GC.CollectionCount(2) - gc.Item3} pause {(GC.GetTotalPauseDuration() - gc.Item4).TotalMilliseconds:0}ms"
-                + $" allocated {(GC.GetTotalAllocatedBytes() - allocated) / 1048576.0:0.0}MB fullBlocking +{(fullBlocking.Index > blocking ? 1 : 0)}{(fullBlocking.Index > blocking ? $"(compacted={fullBlocking.Compacted}, pause {fullBlocking.PauseDurations[0].TotalMilliseconds:0}ms, heap {fullBlocking.HeapSizeBytes / 1048576}MB)" : "")} background +{(GC.GetGCMemoryInfo(GCKind.Background).Index > background ? 1 : 0)}";
+                + $" allocated {(GC.GetTotalAllocatedBytes() - allocated) / 1048576.0:0.0}MB fullBlocking +{(fullBlocking.Index > blocking ? 1 : 0)}{(fullBlocking.Index > blocking ? $"(compacted={fullBlocking.Compacted}, pause {fullBlocking.PauseDurations[0].TotalMilliseconds:0}ms, heap {fullBlocking.HeapSizeBytes / 1048576}MB)" : "")} background +{(GC.GetGCMemoryInfo(GCKind.Background).Index > background ? 1 : 0)}"
+                + (still.Intervals < 0 ? "" : $" stillChecks +{StillChecks().Intervals - still.Intervals}(collected +{StillChecks().Collected - still.Collected})");
             // Analysis allocates (lists, text): it runs after the last segment (Analyze), never between segments,
             // so the fixture's own garbage cannot make a collection due inside the next measured segment.
-            _recorded.Add((name, notches, start, _frames.Count, load));
+            _recorded.Add((name, notches, start, _frames.Count, load, fromUtc, DateTime.UtcNow));
         }
 
         /// <summary>Turns the recorded segments into Segments and Summary lines and writes the per-frame tables.</summary>
         public void Analyze()
         {
             foreach (var recorded in _recorded) AnalyzeSegment(recorded.Name, recorded.Notches, recorded.Start, recorded.End, recorded.Load);
+            if (Gc != null)
+            {
+                // The runtime delivers its events a little after they happen.
+                Thread.Sleep(1500);
+                var detail = new StringBuilder();
+                foreach (var recorded in _recorded)
+                {
+                    var (summary, text, _) = Gc.Describe(recorded.Name, recorded.From, recorded.To);
+                    Summary.Add($"INFO: scroll {recorded.Name} gc: {summary}");
+                    detail.Append(text);
+                }
+                File.AppendAllText(Path.Combine(Program.ResultDirectory, "scroll-gc.txt"), detail.ToString());
+            }
             _recorded.Clear();
         }
 
         private void AnalyzeSegment(string name, int notches, int start, int end, string load)
         {
             var frames = _frames.Skip(start).Take(end - start).ToList();
+            // Bytes the UI thread allocated per frame (Rendering to Rendering).
+            var uiAlloc = frames.Zip(frames.Skip(1), (a, b) => b.Alloc - a.Alloc).ToList();
+            if (uiAlloc.Count > 0) Summary.Add($"INFO: scroll {name} UI-thread allocation per frame: avg {uiAlloc.Average() / 1024:0.0}KB, p95 {uiAlloc.OrderBy(v => v).ElementAt((int)(uiAlloc.Count * 0.95)) / 1024:0.0}KB, max {uiAlloc.Max() / 1024:0.0}KB, total {uiAlloc.Sum() / 1048576.0:0.00}MB over {uiAlloc.Count} frames");
             var intervals = frames.Zip(frames.Skip(1), (a, b) => (b.Ticks - a.Ticks) * 1000.0 / Stopwatch.Frequency).ToList();
             LastIntervals = intervals;
             // Motion window: first to last frame whose offset differs from the previous frame.
@@ -689,17 +798,29 @@ internal static class ScrollSmoothnessNativeFixture
             var longFrames = Enumerable.Range(1, Math.Max(0, frames.Count - 1)).Where(i => intervals[i - 1] > 33.3)
                 .Select(i => $"{intervals[i - 1]:0}ms(layout {Math.Min(LayoutMs(i), intervals[i - 1]):0}, cards {frames[i].Prepared - frames[i - 1].Prepared}, art {frames[i].Art - frames[i - 1].Art}, gc {frames[i].GcMs - frames[i - 1].GcMs:0})").ToList();
             if (longFrames.Count > 0) Summary.Add($"INFO: scroll {name} long frames: " + string.Join(" ", longFrames));
+            if (frames.Count > 1)
+            {
+                // WinUI's trigger compares the working set with its baseline (which follows the working set down at each check):
+                // the working set over the segment, and around every frame that took a collection pause.
+                static string Mb(long bytes) => (bytes / 1048576.0).ToString("0");
+                var gcFrames = Enumerable.Range(1, frames.Count - 1).Where(i => frames[i].GcMs - frames[i - 1].GcMs > 10)
+                    .Select(i => $"frame {i} gc {frames[i].GcMs - frames[i - 1].GcMs:0}ms ws {Mb(frames[i - 1].Ws)}->{Mb(frames[i].Ws)} (lowest before it in the segment {Mb(frames.Take(i).Min(f => f.Ws))})").ToList();
+                Summary.Add($"INFO: scroll {name} memory: working set start {Mb(frames[0].Ws)} min {Mb(frames.Min(f => f.Ws))} max {Mb(frames.Max(f => f.Ws))} end {Mb(frames[^1].Ws)} MB; private start {Mb(frames[0].Priv)} end {Mb(frames[^1].Priv)} MB"
+                    + (gcFrames.Count > 0 ? "; collections: " + string.Join("; ", gcFrames) : ""));
+            }
             Summary.Add($"INFO: scroll {name} frames={segment.Frames} avg={segment.Average:0.0}ms p95={segment.P95:0.0}ms worst={segment.Worst:0.0}ms over16.7={segment.Over16} over33.3={segment.Over33} layoutPasses={layouts}"
                 + (notches == 0 ? "" : $" | notches={notches} travel={segment.Travel:0}px motion={motionMs:0}ms movingFrames={moved}/{motionFrames}"
                 + $" ({(motionMs > 0 ? moved * 1000 / motionMs : 0):0} position updates/s) stalledFrames={motionFrames - moved} largestStep={segment.LargestStep:0.#}px largestSpeedJump={segment.LargestJump:0.#}px judderRms={judder:0.0}px") + " | " + load);
-            var table = new StringBuilder("frame,t_ms,interval_ms,offset,step,layout_passes,layout_ms,cards_prepared\n");
+            var table = new StringBuilder("frame,t_ms,interval_ms,offset,step,layout_passes,layout_ms,cards_prepared,ws_mb,private_mb,gc_ms\n");
             for (var i = 0; i < frames.Count; i++)
                 table.Append(i).Append(',').Append(((frames[i].Ticks - frames[0].Ticks) * 1000.0 / Stopwatch.Frequency).ToString("0.00"))
                     .Append(',').Append(i == 0 ? "" : intervals[i - 1].ToString("0.00")).Append(',').Append(frames[i].Offset.ToString("0.00"))
                     .Append(',').Append(i == 0 ? "" : steps[i - 1].ToString("0.00"))
                     .Append(',').Append(i == 0 ? 0 : frames[i].Layouts - frames[i - 1].Layouts)
                     .Append(',').Append(i == 0 ? "" : Math.Min(LayoutMs(i), intervals[i - 1]).ToString("0.00"))
-                    .Append(',').Append(i == 0 ? 0 : frames[i].Prepared - frames[i - 1].Prepared).Append('\n');
+                    .Append(',').Append(i == 0 ? 0 : frames[i].Prepared - frames[i - 1].Prepared)
+                    .Append(',').Append((frames[i].Ws / 1048576.0).ToString("0.0")).Append(',').Append((frames[i].Priv / 1048576.0).ToString("0.0"))
+                    .Append(',').Append(i == 0 ? "" : (frames[i].GcMs - frames[i - 1].GcMs).ToString("0.0")).Append('\n');
             File.WriteAllText(Path.Combine(Program.ResultDirectory, $"scroll-{name}.txt"), table.ToString());
         }
     }
@@ -738,8 +859,12 @@ internal static class ScrollSmoothnessNativeFixture
         for (var waited = 0; waited < milliseconds && !condition(); waited += poll) await Task.Delay(poll);
     }
 
+    /// <summary>Measurement only: SILO_SCROLL_CAPTURES=0 takes no captures (each whole-page capture adds 60-140 MB of working set for a while).</summary>
+    internal static readonly bool Captures = Environment.GetEnvironmentVariable("SILO_SCROLL_CAPTURES") != "0";
+
     internal static async Task CaptureAsync(FrameworkElement element, string name)
     {
+        if (!Captures) return;
         element.UpdateLayout();
         await Task.Delay(150);
         var bitmap = new RenderTargetBitmap();
@@ -755,5 +880,35 @@ internal static class ScrollSmoothnessNativeFixture
         // A capture copies tens of MB of pixels onto the large-object heap. Collect them here so they do not
         // make a full collection due inside the next measured segment (the app never captures itself).
         GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+        await SettleCaptureMemoryAsync(element);
+    }
+
+    /// <summary>
+    /// The capture's native pixel buffers stay in the working set (60-140 MB on Home) until WinUI's own memory check
+    /// collects, and that check only runs on frames that draw: left alone it fires in the first frames of the next
+    /// measured scroll. One interval of frames drawn here (a 1x1 element swapping between two fully transparent
+    /// brushes) lets it fire now, inside the capture step. Off with SILO_SCROLL_SETTLE=0.
+    /// </summary>
+    private static async Task SettleCaptureMemoryAsync(FrameworkElement element)
+    {
+        if (Environment.GetEnvironmentVariable("SILO_SCROLL_SETTLE") == "0" || (element as Panel ?? element.XamlRoot?.Content as Panel) is not { } host) return;
+        var probe = new Border { Width = 1, Height = 1, IsHitTestVisible = false, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
+        var clear1 = new SolidColorBrush(Windows.UI.Color.FromArgb(0, 0, 0, 0)); var clear2 = new SolidColorBrush(Windows.UI.Color.FromArgb(0, 255, 255, 255));
+        host.Children.Add(probe);
+        var blocking = GC.GetGCMemoryInfo(GCKind.FullBlocking).Index;
+        var frames = 0;
+        var done = new TaskCompletionSource();
+        void OnRendering(object? sender, object e)
+        {
+            probe.Background = (++frames & 1) == 0 ? clear1 : clear2;
+            if (frames < 52 && GC.GetGCMemoryInfo(GCKind.FullBlocking).Index == blocking) return;
+            CompositionTarget.Rendering -= OnRendering;
+            done.TrySetResult();
+        }
+        CompositionTarget.Rendering += OnRendering;
+        await done.Task;
+        host.Children.Remove(probe);
+        await Task.Delay(100);
+        Program.Log($"INFO: scroll capture settle: {frames} frames drawn, WinUI collection {(GC.GetGCMemoryInfo(GCKind.FullBlocking).Index != blocking ? "ran" : "not due")}");
     }
 }
