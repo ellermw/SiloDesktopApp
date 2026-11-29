@@ -74,6 +74,7 @@ public partial class App : Application
             args.Handled = true;
             // The process can still end after this handler; queued lines would be lost.
             using var writeThrough = LocalLog.BeginWriteThrough();
+            PlayerService.FlushLogs();
             LocalLog.AppendLines("crash.txt", new[]
             {
                 $"utc={DateTime.UtcNow:O} version={typeof(App).Assembly.GetName().Version}",
@@ -89,6 +90,7 @@ public partial class App : Application
         AppDomain.CurrentDomain.UnhandledException += (_, args) =>
         {
             using var writeThrough = LocalLog.BeginWriteThrough();
+            PlayerService.FlushLogs();
             LocalLog.AppendLines("crash.txt", new[]
             {
                 $"utc={DateTime.UtcNow:O} version={typeof(App).Assembly.GetName().Version} terminating={args.IsTerminating}",
@@ -118,6 +120,7 @@ public partial class App : Application
         StartActivationPipeListener();
         _window.Closed += (_, _) =>
         {
+            PlayerService.FlushLogs();
             images.Dispose();
             _activationPipeCts?.Cancel();
             _activationPipeCts?.Dispose();

@@ -19,6 +19,23 @@ public sealed class PlayerServiceSourceTests
     }
 
     [Fact]
+    public void QueuedPlayerLogsFlushOnBothUnhandledExceptionPathsAndWindowClose()
+    {
+        var app = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "SiloPlayer", "App.xaml.cs"));
+        var uiHandler = app.IndexOf("this.UnhandledException +=", StringComparison.Ordinal);
+        var domainHandler = app.IndexOf("AppDomain.CurrentDomain.UnhandledException +=", StringComparison.Ordinal);
+        var nextHandler = app.IndexOf("TaskScheduler.UnobservedTaskException +=", StringComparison.Ordinal);
+        var close = app.IndexOf("_window.Closed +=", StringComparison.Ordinal);
+        var afterLaunch = app.IndexOf("private void ForwardActivationToPrimary", StringComparison.Ordinal);
+        Assert.Contains("PlayerService.FlushLogs();", app[uiHandler..domainHandler]);
+        Assert.Contains("PlayerService.FlushLogs();", app[domainHandler..nextHandler]);
+        Assert.Contains("PlayerService.FlushLogs();", app[close..afterLaunch]);
+
+        var player = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "SiloPlayer", "Services", "PlayerService.cs"));
+        Assert.Contains("Timer _logFlushTimer = new(_ => _queuedLog.TryFlush()", player);
+    }
+
+    [Fact]
     public void LocalCaptionCycleRecordsExplicitIntentWithoutSavingPreferences()
     {
         var source = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "SiloPlayer", "Services", "PlayerService.cs"));

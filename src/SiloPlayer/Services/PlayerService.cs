@@ -10621,7 +10621,7 @@ public partial class PlayerService : IDisposable
     private static readonly QueuedLocalLog _queuedLog = new();
     private static readonly Timer _logFlushTimer = new(_ => _queuedLog.TryFlush(), null, 100, 200);
 
-    private static void FlushLogs() => _queuedLog.Flush();
+    internal static void FlushLogs() => _queuedLog.Flush();
 
     private static void InvokeSubscribersSafely(Action? handlers, string eventName)
     {
