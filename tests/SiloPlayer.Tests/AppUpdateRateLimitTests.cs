@@ -61,7 +61,7 @@ public sealed class AppUpdateRateLimitTests
         using var stop = new CancellationTokenSource(); var loop = service.RunAutomaticChecksAsync(stop.Token);
         try
         {
-            (await clock.NextAsync()).Fire(); var next = await clock.NextAsync();
+            var next = await clock.NextAsync();
             Assert.Equal(TimeSpan.FromMinutes(minutes), next.Due);
             Assert.Contains("limiting update checks", service.State.Error);
         }
@@ -98,7 +98,6 @@ public sealed class AppUpdateRateLimitTests
         using var stop = new CancellationTokenSource(); var loop = service.RunAutomaticChecksAsync(stop.Token);
         try
         {
-            (await clock.NextAsync()).Fire();
             var next = await clock.NextAsync();
             Assert.Equal(TimeSpan.FromMinutes(invalidDigest ? 5 : 15), next.Due);
             Assert.Null(service.State.Release);
@@ -157,14 +156,15 @@ public sealed class AppUpdateRateLimitTests
         using var stop = new CancellationTokenSource(); var loop = service.RunAutomaticChecksAsync(stop.Token);
         try
         {
-            var startup = await clock.NextAsync();
+            // The launch check has already run; this is the wait for the next automatic one.
+            var tick = await clock.NextAsync(); Assert.Equal(1, wire.Checks);
             wire.Limited = true; wire.Hold = true;
             var manual = service.CheckAsync(); await wire.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            startup.Fire();
+            tick.Fire();
             wire.Release.TrySetResult(); await manual;
             var next = await clock.NextAsync();
             Assert.Equal(TimeSpan.FromMinutes(45), next.Due);
-            Assert.Equal(1, wire.Checks);
+            Assert.Equal(2, wire.Checks);
         }
         finally { wire.Release.TrySetResult(); stop.Cancel(); await loop.WaitAsync(TimeSpan.FromSeconds(5)); }
     }
@@ -180,7 +180,6 @@ public sealed class AppUpdateRateLimitTests
         using var stop = new CancellationTokenSource(); var loop = service.RunAutomaticChecksAsync(stop.Token);
         try
         {
-            (await clock.NextAsync()).Fire();
             var regular = await clock.NextAsync(); Assert.Equal(TimeSpan.FromMinutes(15), regular.Due);
             wire.Limited = true; await service.CheckAsync(); Assert.Equal(2, wire.Checks);
             if (download)

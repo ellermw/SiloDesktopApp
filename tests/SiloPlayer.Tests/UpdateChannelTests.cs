@@ -659,6 +659,32 @@ public sealed class UpdateChannelTests : IDisposable
         Assert.DoesNotContain(wire.Requests, r => r.Url.Contains("/repositories/"));
     }
 
+    [Fact]
+    public async Task BetaChecksAskForLatestAndTheFirstCatalogPageTogether()
+    {
+        using var wire = new Wire { Catalog = [Release("1.2.518-beta.12")] };
+        var catalogAsked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Latest answers only once the catalog has been asked for: a check that waits for
+        // Latest first never gets there.
+        wire.BeforeLatest = _ => catalogAsked.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        wire.BeforeCatalog = _ => { catalogAsked.TrySetResult(); return Task.CompletedTask; };
+        using var http = new HttpClient(wire); var service = Create(http);
+        await service.SetChannelAsync(AppUpdateChannel.Beta); await service.CheckAsync();
+        Assert.Null(service.State.Error); Assert.Null(service.State.ChannelNotice);
+        Assert.Equal("1.2.518-beta.12", service.State.Release?.DisplayVersion);
+        Assert.Equal(2, wire.Requests.Count);
+    }
+
+    [Fact]
+    public async Task AFailedLatestCheckStillFailsWhenTheCatalogAnswered()
+    {
+        using var wire = new Wire { Catalog = [Release("1.2.518-beta.12")] };
+        wire.BeforeLatest = _ => throw new HttpRequestException("Synthetic Latest failure");
+        using var http = new HttpClient(wire); var service = Create(http);
+        await service.SetChannelAsync(AppUpdateChannel.Beta); await service.CheckAsync();
+        Assert.NotNull(service.State.Error); Assert.Null(service.State.Release);
+    }
+
     internal static JsonObject Release(string version)
     {
         var tag = "v" + version;
@@ -674,7 +700,7 @@ public sealed class UpdateChannelTests : IDisposable
         public JsonObject[] Catalog = [], SecondPage = [];
         public bool Conditional, BadLink, Limited, ForceStableNotModified, MorePages;
         public string? NextLink;
-        public Func<CancellationToken, Task>? BeforeCatalog, BeforeAsset;
+        public Func<CancellationToken, Task>? BeforeCatalog, BeforeAsset, BeforeLatest;
         public List<(string Url, string? ETag)> Requests = [];
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -687,6 +713,7 @@ public sealed class UpdateChannelTests : IDisposable
             if (latest && ForceStableNotModified) return new(HttpStatusCode.NotModified);
             if (Conditional && etag == validator) return new(HttpStatusCode.NotModified);
             if (!latest && BeforeCatalog is not null) await BeforeCatalog(ct);
+            if (latest && BeforeLatest is not null) await BeforeLatest(ct);
             var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(latest ? Stable.ToJsonString() : JsonSerializer.Serialize(second ? SecondPage : Catalog), Encoding.UTF8, "application/json") };
             response.Headers.ETag = new EntityTagHeaderValue(validator);
             if (!latest && !second && (SecondPage.Length != 0 || BadLink)) response.Headers.TryAddWithoutValidation("Link", BadLink

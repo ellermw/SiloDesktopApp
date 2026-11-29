@@ -47,6 +47,7 @@ internal sealed partial class GitHubReleaseReader(HttpClient http, TimeProvider?
         request.Headers.UserAgent.ParseAdd("SiloDesktopApp/" + installed);
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
         request.Headers.Add("X-GitHub-Api-Version", "2026-03-10");
+        request.Headers.AcceptEncoding.Add(new StringWithQualityHeaderValue("gzip"));
         if (previous?.ETag is { } etag) request.Headers.TryAddWithoutValidation("If-None-Match", etag);
         using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         if (response.RequestMessage?.RequestUri is { } final && final != request.RequestUri) throw new InvalidDataException("Release authority redirected.");
@@ -56,18 +57,31 @@ internal sealed partial class GitHubReleaseReader(HttpClient http, TimeProvider?
             throw new UpdateCheckRateLimitedException(response.StatusCode, RetryDelay(response));
         if (!response.IsSuccessStatusCode)
             throw new HttpRequestException($"GitHub returned HTTP {(int)response.StatusCode}.", null, response.StatusCode);
-        if (response.Content.Headers.ContentLength is > MaximumMetadataBytes)
-            throw new InvalidDataException("Update metadata is too large.");
-        await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        var bytes = await ReadMetadataAsync(response, MaximumMetadataBytes, "Update metadata is too large.", ct).ConfigureAwait(false);
+        return new ReleaseCheck(Parse(bytes, installed), response.Headers.ETag?.ToString());
+    }
+
+    // Release metadata compresses about tenfold, and the first check after a launch has no
+    // validator to answer with 304. The updater's client leaves the body as sent, so it is
+    // inflated here and the limit applies to the inflated bytes.
+    private static async Task<byte[]> ReadMetadataAsync(HttpResponseMessage response, int maximum, string tooLarge, CancellationToken ct)
+    {
+        if (response.Content.Headers.ContentLength > maximum) throw new InvalidDataException(tooLarge);
+        var encodings = response.Content.Headers.ContentEncoding;
+        var gzip = encodings.Count == 1 && encodings.First().Equals("gzip", StringComparison.OrdinalIgnoreCase);
+        if (!gzip && encodings.Any(encoding => !encoding.Equals("identity", StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidDataException("Update metadata uses an unsupported encoding.");
+        await using var body = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        await using var content = gzip ? new System.IO.Compression.GZipStream(body, System.IO.Compression.CompressionMode.Decompress) : body;
         using var bytes = new MemoryStream();
-        var buffer = new byte[8192];
+        var buffer = new byte[65536];
         int read;
-        while ((read = await stream.ReadAsync(buffer, ct).ConfigureAwait(false)) != 0)
+        while ((read = await content.ReadAsync(buffer, ct).ConfigureAwait(false)) != 0)
         {
-            if (bytes.Length + read > MaximumMetadataBytes) throw new InvalidDataException("Update metadata is too large.");
+            if (bytes.Length + read > maximum) throw new InvalidDataException(tooLarge);
             bytes.Write(buffer, 0, read);
         }
-        return new ReleaseCheck(Parse(bytes.ToArray(), installed), response.Headers.ETag?.ToString());
+        return bytes.ToArray();
     }
 
     private static bool IsRateLimited(HttpResponseMessage response)

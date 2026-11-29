@@ -39,18 +39,30 @@ internal sealed partial class GitHubReleaseReader
         if (channel != AppUpdateChannel.Beta) return await ReadAsync(installed, previousStable, ct).ConfigureAwait(false);
         // Only GitHub Latest is approved stable authority. A non-Latest stable
         // catalog entry cannot bypass the separate orchestrator's promotion gate.
-        var stable = await ReadAsync(installed, previousStable, ct).ConfigureAwait(false);
+        using var catalogDeadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        catalogDeadline.CancelAfter(TimeSpan.FromSeconds(6));
+        // The first catalog page does not depend on the Latest answer, so both are asked at once.
+        // Latest stays the authority: its failure fails the check whatever the catalog returned.
+        var stableRead = ReadAsync(installed, previousStable, ct);
+        var firstPage = ReadCatalogPageAsync(1, previous?.Pages.ElementAtOrDefault(0), catalogDeadline.Token);
+        ReleaseCheck stable;
+        try { stable = await stableRead.ConfigureAwait(false); }
+        catch
+        {
+            catalogDeadline.Cancel();
+            _ = firstPage.ContinueWith(static abandoned => _ = abandoned.Exception, CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            throw;
+        }
         var current = semanticInstalled ?? ReleaseVersion.Parse($"{installed.Major}.{installed.Minor}.{Math.Max(0, installed.Build)}");
         var pages = new List<ReleaseCatalogPage>();
         AppRelease? best = stable.Release;
-        using var catalogDeadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        catalogDeadline.CancelAfter(TimeSpan.FromSeconds(6));
         try
         {
         for (var page = 1; page <= MaximumCatalogPages; page++)
         {
-            var cached = previous?.Pages.ElementAtOrDefault(page - 1);
-            var catalog = await ReadCatalogPageAsync(page, cached, catalogDeadline.Token).ConfigureAwait(false);
+            var catalog = await (page == 1 ? firstPage
+                : ReadCatalogPageAsync(page, previous?.Pages.ElementAtOrDefault(page - 1), catalogDeadline.Token)).ConfigureAwait(false);
             pages.Add(catalog);
             using var document = JsonDocument.Parse(catalog.Metadata, new JsonDocumentOptions { MaxDepth = 24 });
             if (document.RootElement.ValueKind != JsonValueKind.Array || document.RootElement.GetArrayLength() > 100)
@@ -99,15 +111,14 @@ internal sealed partial class GitHubReleaseReader
         request.Headers.UserAgent.ParseAdd("SiloDesktopApp-Updater");
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
         request.Headers.Add("X-GitHub-Api-Version", "2026-03-10");
+        request.Headers.AcceptEncoding.Add(new StringWithQualityHeaderValue("gzip"));
         if (previous?.ETag is { } etag) request.Headers.TryAddWithoutValidation("If-None-Match", etag);
         using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         if (response.RequestMessage?.RequestUri is { } final && final != uri) throw new InvalidDataException("Release catalog redirected.");
         if (response.StatusCode == HttpStatusCode.NotModified && previous?.ETag is not null) return previous;
         ThrowIfRateLimited(response);
         if (response.StatusCode != HttpStatusCode.OK) throw new HttpRequestException("Could not read the release catalog.", null, response.StatusCode);
-        if (response.Content.Headers.ContentLength > MaximumCatalogPageBytes) throw new InvalidDataException("Release catalog is too large.");
-        await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-        var bytes = await UpdateManifestValidation.ReadBoundedAsync(stream, MaximumCatalogPageBytes, ct).ConfigureAwait(false);
+        var bytes = await ReadMetadataAsync(response, MaximumCatalogPageBytes, "Release catalog is too large.", ct).ConfigureAwait(false);
         var hasNext = false;
         if (response.Headers.TryGetValues("Link", out var links))
         {
