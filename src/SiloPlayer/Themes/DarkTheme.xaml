@@ -284,27 +284,28 @@
     <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="{StaticResource BorderColor}" />
 
     <!-- ── TextBox / PasswordBox / NumberBox ── -->
-    <SolidColorBrush x:Key="TextControlBackground" Color="{StaticResource InputColor}" />
-    <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="{StaticResource SurfaceHoverColor}" />
-    <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="{StaticResource InputColor}" />
+    <SolidColorBrush x:Key="TextControlBackground" Color="{StaticResource AppBackgroundColor}" />
+    <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="{StaticResource AppBackgroundColor}" />
+    <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="{StaticResource AppBackgroundColor}" />
     <SolidColorBrush x:Key="TextControlForeground" Color="{StaticResource PrimaryTextColor}" />
     <SolidColorBrush x:Key="TextControlForegroundPointerOver" Color="{StaticResource PrimaryTextColor}" />
     <SolidColorBrush x:Key="TextControlForegroundFocused" Color="{StaticResource PrimaryTextColor}" />
     <SolidColorBrush x:Key="TextControlBorderBrush" Color="{StaticResource InputBorderColor}" />
-    <SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="{StaticResource AccentColor}" />
+    <SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="{StaticResource InputBorderColor}" />
     <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="{StaticResource AccentColor}" />
-    <SolidColorBrush x:Key="TextControlPlaceholderForeground" Color="{StaticResource TertiaryTextColor}" />
-    <SolidColorBrush x:Key="TextControlPlaceholderForegroundPointerOver" Color="{StaticResource TertiaryTextColor}" />
-    <SolidColorBrush x:Key="TextControlPlaceholderForegroundFocused" Color="{StaticResource TertiaryTextColor}" />
+    <SolidColorBrush x:Key="TextControlPlaceholderForeground" Color="{StaticResource SecondaryTextColor}" />
+    <SolidColorBrush x:Key="TextControlPlaceholderForegroundPointerOver" Color="{StaticResource SecondaryTextColor}" />
+    <SolidColorBrush x:Key="TextControlPlaceholderForegroundFocused" Color="{StaticResource SecondaryTextColor}" />
 
     <!-- ── ComboBox ── -->
-    <SolidColorBrush x:Key="ComboBoxBackground" Color="{StaticResource InputColor}" />
-    <SolidColorBrush x:Key="ComboBoxBackgroundPointerOver" Color="{StaticResource SurfaceHoverColor}" />
+    <SolidColorBrush x:Key="ComboBoxBackground" Color="{StaticResource AppBackgroundColor}" />
+    <SolidColorBrush x:Key="ComboBoxBackgroundPointerOver" Color="{StaticResource AccentBackgroundColor}" />
     <SolidColorBrush x:Key="ComboBoxBackgroundPressed" Color="{StaticResource SurfaceRaisedColor}" />
-    <SolidColorBrush x:Key="ComboBoxBackgroundFocused" Color="{StaticResource InputColor}" />
+    <SolidColorBrush x:Key="ComboBoxBackgroundFocused" Color="{StaticResource AppBackgroundColor}" />
     <SolidColorBrush x:Key="ComboBoxBorderBrush" Color="{StaticResource InputBorderColor}" />
-    <SolidColorBrush x:Key="ComboBoxBorderBrushPointerOver" Color="{StaticResource AccentColor}" />
+    <SolidColorBrush x:Key="ComboBoxBorderBrushPointerOver" Color="{StaticResource InputBorderColor}" />
     <SolidColorBrush x:Key="ComboBoxForeground" Color="{StaticResource PrimaryTextColor}" />
+    <SolidColorBrush x:Key="ComboBoxPlaceHolderForeground" Color="{StaticResource SecondaryTextColor}" />
     <SolidColorBrush x:Key="ComboBoxDropDownBackground" Color="{StaticResource PopoverColor}" />
     <SolidColorBrush x:Key="ComboBoxDropDownBorderBrush" Color="{StaticResource BorderColor}" />
     <SolidColorBrush x:Key="ComboBoxItemForeground" Color="{StaticResource PrimaryTextColor}" />

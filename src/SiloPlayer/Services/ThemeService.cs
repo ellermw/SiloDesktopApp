@@ -499,14 +499,14 @@ public class ThemeService
         CopyBrushColor(resources, "SurfaceBrush",
             "ButtonBackground", "ButtonBackgroundDisabled");
         CopyBrushColor(resources, "SurfaceHoverBrush",
-            "ButtonBackgroundPointerOver", "TextControlBackgroundPointerOver",
-            "ComboBoxBackgroundPointerOver", "MenuFlyoutItemBackgroundPointerOver");
+            "ButtonBackgroundPointerOver", "MenuFlyoutItemBackgroundPointerOver");
         CopyBrushColor(resources, "SurfaceRaisedBrush",
             "ButtonBackgroundPressed", "ComboBoxBackgroundPressed",
             "MenuFlyoutItemBackgroundPressed", "SliderTrackFill");
-        CopyBrushColor(resources, "InputBrush",
-            "TextControlBackground", "TextControlBackgroundFocused",
+        CopyBrushColor(resources, "AppBackgroundBrush",
+            "TextControlBackground", "TextControlBackgroundPointerOver", "TextControlBackgroundFocused",
             "ComboBoxBackground", "ComboBoxBackgroundFocused");
+        CopyBrushColor(resources, "AccentBackgroundBrush", "ComboBoxBackgroundPointerOver");
         CopyBrushColor(resources, "PrimaryTextBrush",
             "ButtonForeground", "ButtonForegroundPointerOver",
             "TextControlForeground", "TextControlForegroundPointerOver", "TextControlForegroundFocused",
@@ -515,10 +515,8 @@ public class ThemeService
             "NavigationViewItemForeground", "NavigationViewItemForegroundPointerOver",
             "ToggleSwitchKnobFillOff", "ToggleSwitchKnobFillOffPointerOver");
         CopyBrushColor(resources, "SecondaryTextBrush",
-            "ButtonForegroundPressed");
-        CopyBrushColor(resources, "TertiaryTextBrush",
-            "TextControlPlaceholderForeground", "TextControlPlaceholderForegroundPointerOver",
-            "TextControlPlaceholderForegroundFocused");
+            "ButtonForegroundPressed", "TextControlPlaceholderForeground", "TextControlPlaceholderForegroundPointerOver",
+            "TextControlPlaceholderForegroundFocused", "ComboBoxPlaceHolderForeground");
         CopyBrushColor(resources, "BorderBrush",
             "ButtonBorderBrush", "ButtonBorderBrushPointerOver", "ButtonBorderBrushPressed",
             "ComboBoxDropDownBorderBrush",
@@ -527,11 +525,10 @@ public class ThemeService
         // Official #4308: a field's only edge, and the unchecked switch track
         // (bg-input), use the 3:1 input border instead of the hairline.
         CopyBrushColor(resources, "InputBorderBrush",
-            "TextControlBorderBrush", "ComboBoxBorderBrush",
+            "TextControlBorderBrush", "TextControlBorderBrushPointerOver", "ComboBoxBorderBrush", "ComboBoxBorderBrushPointerOver",
             "ToggleSwitchFillOff", "ToggleSwitchFillOffPointerOver");
         CopyBrushColor(resources, "AccentBrush",
-            "TextControlBorderBrushPointerOver", "TextControlBorderBrushFocused",
-            "ComboBoxBorderBrushPointerOver",
+            "TextControlBorderBrushFocused",
             "SystemControlHighlightAccentBrush", "NavigationViewItemForegroundSelected",
             "HyperlinkButtonForeground", "HyperlinkButtonForegroundPointerOver", "HyperlinkButtonForegroundPressed",
             "ToggleSwitchFillOn", "ToggleSwitchFillOnPointerOver", "ToggleSwitchFillOnPressed",
