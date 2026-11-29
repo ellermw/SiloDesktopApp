@@ -45,9 +45,29 @@ internal static class AdminSettingsUi
         text.CharacterSpacing = -35;
         text.LineHeight = 36.8;
         AutomationProperties.SetHeadingLevel(text, AutomationHeadingLevel.Level1);
-        text.Loaded += (_, _) => Resize();
-        text.SizeChanged += (_, _) => Resize();
-        void Resize() { text.FontSize = (text.XamlRoot?.Size.Width ?? 1000) < 640 ? 28 : 32; text.LineHeight = text.FontSize * 1.15; }
+        XamlRoot? root = null;
+        bool? narrow = null;
+        text.Loaded += (_, _) =>
+        {
+            root = text.XamlRoot;
+            if (root is null) return;
+            root.Changed += Resize;
+            UpdateWidth(root.Size.Width);
+        };
+        text.Unloaded += (_, _) =>
+        {
+            if (root is not null) root.Changed -= Resize;
+            root = null;
+        };
+        void Resize(XamlRoot sender, XamlRootChangedEventArgs _) => UpdateWidth(sender.Size.Width);
+        void UpdateWidth(double width)
+        {
+            var next = width < 640;
+            if (narrow == next) return;
+            narrow = next;
+            text.FontSize = next ? 28 : 32;
+            text.LineHeight = text.FontSize * 1.15;
+        }
         return text;
     }
 
