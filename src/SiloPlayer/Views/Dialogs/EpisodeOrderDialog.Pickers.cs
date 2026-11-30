@@ -293,7 +293,7 @@ internal sealed partial class EpisodeOrderDialog
             {
                 if (selected || !radio.IsEnabled) return;
                 if (segment) label.Foreground = Brush("PrimaryTextBrush");
-                else radio.Background = Tinted("PrimaryTextBrush", .08);
+                else radio.Background = Tinted("SurfaceRaisedBrush", .50);
             };
             radio.PointerExited += (_, _) =>
             {
@@ -317,8 +317,9 @@ internal sealed partial class EpisodeOrderDialog
     {
         var button = new Button
         {
-            Content = body, Style = (Style)Application.Current.Resources["SecondaryButtonStyle"], CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(12, 8, 12, 8), MinWidth = 0, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Content = body, Style = (Style)Application.Current.Resources["SecondaryButtonStyle"], CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(12, 6, 12, 6), MinWidth = 0, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            BorderThickness = new Thickness(1), BorderBrush = Brush("BorderBrush"), Background = Brush("SurfaceBrush"),
         };
         AutomationProperties.SetAutomationId(button, id);
         return button;
@@ -342,7 +343,7 @@ internal sealed partial class EpisodeOrderDialog
     private void FillPickerValue(StackPanel target, string caption, string value, EpisodeOrderFitBadge? badge = null, string? titles = null)
     {
         target.Children.Clear();
-        target.Children.Add(Caption(caption));
+        target.Children.Add(Caption(caption, 10));
         var line = new Grid { ColumnSpacing = 8 };
         line.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
         line.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
@@ -372,7 +373,7 @@ internal sealed partial class EpisodeOrderDialog
         }
     }
 
-    private TextBlock Caption(string label) => Text(Core.Localization.AppStrings.Uppercase(label), 11, muted: true, bold: true);
+    private TextBlock Caption(string label, double size = 11) => Text(Core.Localization.AppStrings.Uppercase(label), size, muted: true, bold: true);
 
     private Border Badge(EpisodeOrderFitBadge badge)
     {
