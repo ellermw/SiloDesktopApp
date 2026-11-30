@@ -100,7 +100,7 @@ internal static class IssuesListNativeFixture
                 Require(loadMore.Visibility == Visibility.Visible && Text(page, "LoadMoreText") == "Load more", "Load more shows while the server has more");
                 RequireCard(page, rows);
                 RequireUnclipped(page, width, "list");
-                RequireScroller(page, width);
+                await RequireScroller(page, width);
                 await Capture(frame, $"issues-list-{width}.png");
 
                 // --- Load more: Loading…, then the last page --------------------------------------------------------
@@ -164,7 +164,7 @@ internal static class IssuesListNativeFixture
                 Require(Rows(page).All(row => Descendants(row).OfType<TextBlock>().First().FontSize >= 17.4), "row titles are scaled to Extra Large");
                 RequireUnclipped(page, width, "extra large");
                 RequireCard(page, Rows(page));
-                RequireScroller(page, width);
+                await RequireScroller(page, width);
                 await Capture(frame, $"issues-list-xl-{width}.png");
                 prefs = settings.Load(); prefs.UiTextScale = "default"; settings.Save(prefs);
                 accessibility.ApplySaved(page);
@@ -282,7 +282,7 @@ internal static class IssuesListNativeFixture
     }
 
     /// <summary>The list spans the page; its column keeps the WebUI's max-w-4xl and gutters; the expanded scrollbar sits past the rows.</summary>
-    private static void RequireScroller(IssuesPage page, int width)
+    private static async Task RequireScroller(IssuesPage page, int width)
     {
         var list = (ListView)page.FindName("IssuesList"); var header = (FrameworkElement)page.FindName("ListHeader");
         var column = Math.Min(page.ActualWidth, 896d); var gutter = width >= 640 ? 24d : 16d;
@@ -294,7 +294,7 @@ internal static class IssuesListNativeFixture
         Require(rowsRight <= page.ActualWidth - gutter + 1, $"rows end {gutter}px short of the window edge: {rowsRight:0} of {page.ActualWidth:0}");
         var scroller = Descendants(list).OfType<ScrollViewer>().First();
         Require(scroller.ScrollableHeight > 0, "25 rows make the list scroll");
-        VisualStateManager.GoToState(scroller, "MouseIndicator", false);
+        VisualStateManager.GoToState(scroller, "MouseIndicator", false); await Task.Delay(250);
         var bar = Descendants(scroller).OfType<ScrollBar>().First(candidate => candidate.Orientation == Orientation.Vertical);
         bar.UpdateLayout();
         var barLeft = bar.TransformToVisual(page).TransformPoint(new()).X;
