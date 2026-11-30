@@ -1,6 +1,7 @@
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Documents;
+using Microsoft.UI.Xaml.Markup;
 using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Services;
@@ -22,6 +23,20 @@ internal sealed partial class EpisodeOrderDialog
     private Flyout _orderFlyout = null!, _fileFlyout = null!;
     private ScrollViewer _orderScroll = null!, _fileScroll = null!;
     private bool _orderFlyoutOpen, _fileFlyoutOpen;
+    private ControlTemplate? _plainRadio;
+
+    private ControlTemplate PlainRadio => _plainRadio ??= (ControlTemplate)XamlReader.Load("""
+        <ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" TargetType="RadioButton">
+            <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{TemplateBinding CornerRadius}"
+                    Padding="{TemplateBinding Padding}">
+                <ContentPresenter x:Name="ChoiceContent" Content="{TemplateBinding Content}"
+                                  HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                  VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
+            </Border>
+        </ControlTemplate>
+        """);
 
     private void InitializePickers()
     {
@@ -70,6 +85,7 @@ internal sealed partial class EpisodeOrderDialog
         _orderTrigger.IsEnabled = _fileTrigger.IsEnabled = _compact.IsEnabled = !_saving;
         _orderTrigger.MaxWidth = _narrow ? double.PositiveInfinity : 425;
         _fileTrigger.MaxWidth = _narrow ? double.PositiveInfinity : 375;
+        _orderTrigger.MinWidth = _fileTrigger.MinWidth = _narrow ? 0 : 240;
         _compact.Visibility = state.ShowFiles ? Visibility.Collapsed : Visibility.Visible;
         _fileTrigger.Visibility = state.ShowFiles ? Visibility.Visible : Visibility.Collapsed;
         var compact = (TextBlock)_compact.Content;
@@ -123,10 +139,10 @@ internal sealed partial class EpisodeOrderDialog
         var focused = FocusedChoice(_layoutOptions);
         _layoutOptions.Children.Clear();
         _layoutOptions.RowDefinitions.Clear();
-        _layoutOptions.ColumnDefinitions.Clear();
-        _layoutOptions.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+        var choices = new Grid { ColumnSpacing = 2, RowSpacing = 6 };
+        choices.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
         if (!_narrow)
-            for (var index = 0; index < 2; index++) _layoutOptions.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+            for (var index = 0; index < 2; index++) choices.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
         _layoutOptions.MaxWidth = _narrow ? double.PositiveInfinity : 590;
         _layoutOptions.HorizontalAlignment = _narrow ? HorizontalAlignment.Stretch : HorizontalAlignment.Left;
         AutomationProperties.SetName(_layoutOptions, T("layout.label"));
@@ -136,17 +152,21 @@ internal sealed partial class EpisodeOrderDialog
         {
             var layout = option.Value;
             var item = Radio(option, "episode-order-layout", state.Draft.Layout == layout, _narrow, () => Edit(s => s.ChooseLayout(layout)));
-            if (_narrow) _layoutOptions.RowDefinitions.Add(new() { Height = GridLength.Auto });
+            if (_narrow) choices.RowDefinitions.Add(new() { Height = GridLength.Auto });
             Grid.SetRow(item, _narrow ? indexInLayout : 0);
             Grid.SetColumn(item, _narrow ? 0 : indexInLayout);
-            _layoutOptions.Children.Add(item);
+            choices.Children.Add(item);
             indexInLayout++;
         }
-        if (!_narrow)
+        if (_narrow) _layoutOptions.Children.Add(choices);
+        else
         {
+            var pill = new Border { Child = choices, Padding = new Thickness(4), CornerRadius = new CornerRadius(12),
+                BorderThickness = new Thickness(1), BorderBrush = Brush("BorderBrush"), Background = Brush("SurfaceBrush") };
+            AutomationProperties.SetAutomationId(pill, "episode-order-layout-pill");
+            _layoutOptions.Children.Add(pill);
             var help = Text(state.Layouts.First(option => option.Value == state.Draft.Layout).Help ?? "", 12, muted: true);
             _layoutOptions.RowDefinitions.Add(new() { Height = GridLength.Auto });
-            Grid.SetColumnSpan(help, 3);
             Grid.SetRow(help, 1);
             _layoutOptions.Children.Add(help);
         }
@@ -218,20 +238,74 @@ internal sealed partial class EpisodeOrderDialog
     private RadioButton Radio(EpisodeOrderPickerOption option, string group, bool selected, bool withHelp,
         Action choose, EpisodeOrderFitBadge? badge = null)
     {
-        var content = new StackPanel { Spacing = 3 };
-        content.Children.Add(Text(option.Label, 13, bold: true));
+        var segment = group == "episode-order-layout" && !_narrow;
+        var phoneLayout = group == "episode-order-layout" && _narrow;
+        var source = group == "episode-order-source";
+        var order = group == "episode-order-option";
+        var content = new StackPanel { Spacing = 2 };
+        var label = Text(option.Label, 14, bold: true);
+        content.Children.Add(label);
         if (withHelp && option.Help != null) content.Children.Add(Text(option.Help, 12, muted: true));
-        if (badge != null) content.Children.Add(Badge(badge));
+        FrameworkElement body = content;
+        if (badge != null || selected && (order || group == "episode-order-file-option"))
+        {
+            var line = new Grid { ColumnSpacing = 8 };
+            line.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+            line.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+            line.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+            line.Children.Add(content);
+            if (badge != null)
+            {
+                var fit = Badge(badge);
+                Grid.SetColumn(fit, 1);
+                fit.VerticalAlignment = VerticalAlignment.Center;
+                line.Children.Add(fit);
+            }
+            if (selected)
+            {
+                var check = WebUiIcon.Create("check", 16, Brush("PrimaryTextBrush"));
+                AutomationProperties.SetAutomationId(check, group + "-indicator");
+                Grid.SetColumn(check, 2);
+                line.Children.Add(check);
+            }
+            body = line;
+        }
+        var normal = selected
+            ? segment ? Brush("PrimaryTextBrush") : source ? Tinted("PrimaryTextBrush", .10) : Brush("SurfaceRaisedBrush")
+            : Tinted("PrimaryTextBrush", 0);
         var radio = new RadioButton
         {
-            GroupName = group, Content = content, IsChecked = selected, IsEnabled = option.Enabled && !_saving,
+            GroupName = group, Content = body, IsChecked = selected, IsEnabled = option.Enabled && !_saving,
             Opacity = option.Enabled ? 1 : .55,
             HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            Padding = new Thickness(9, 6, 9, 6), MinWidth = 0, MinHeight = 32,
-            CornerRadius = new CornerRadius(9), BorderThickness = new Thickness(1),
-            BorderBrush = Brush(selected ? "AccentBrush" : "BorderBrush"),
-            Background = Brush(selected ? "SurfaceRaisedBrush" : "SurfaceBrush"),
+            Padding = new Thickness(12, segment ? 4 : 8, 12, segment ? 4 : 8), MinWidth = 0, MinHeight = segment ? 36 : 32,
+            CornerRadius = new CornerRadius(phoneLayout ? 12 : 8), BorderThickness = new Thickness(phoneLayout || source ? 1 : 0),
+            BorderBrush = phoneLayout ? selected ? Tinted("PrimaryTextBrush", .70) : Brush("BorderBrush")
+                : Tinted("PrimaryTextBrush", selected ? .30 : 0),
+            Background = phoneLayout && !selected ? Brush("SurfaceBrush") : normal,
+            VerticalContentAlignment = VerticalAlignment.Center,
         };
+        if (!phoneLayout)
+        {
+            radio.Template = PlainRadio;
+            radio.UseSystemFocusVisuals = true;
+            radio.PointerEntered += (_, _) =>
+            {
+                if (selected || !radio.IsEnabled) return;
+                if (segment) label.Foreground = Brush("PrimaryTextBrush");
+                else radio.Background = Tinted("PrimaryTextBrush", .08);
+            };
+            radio.PointerExited += (_, _) =>
+            {
+                radio.Background = normal;
+                if (segment && !selected) label.Foreground = Brush("SecondaryTextBrush");
+            };
+        }
+        if (segment)
+        {
+            label.TextAlignment = TextAlignment.Center;
+            label.Foreground = Brush(selected ? "SurfaceBrush" : "SecondaryTextBrush");
+        }
         AutomationProperties.SetName(radio, option.Label);
         AutomationProperties.SetAutomationId(radio, group + "-" + option.Value);
         if (option.Help != null) AutomationProperties.SetHelpText(radio, option.Help);
@@ -272,13 +346,26 @@ internal sealed partial class EpisodeOrderDialog
         var line = new Grid { ColumnSpacing = 8 };
         line.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
         line.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        line.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         line.Children.Add(Text(value, 14, bold: true));
-        var caret = WebUiIcon.Create("chevron-down", 14, Brush("SecondaryTextBrush"));
-        Grid.SetColumn(caret, 1);
+        if (badge != null)
+        {
+            var fit = Badge(badge);
+            fit.MaxWidth = 114 * _textScale;
+            fit.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(fit, 1);
+            line.Children.Add(fit);
+        }
+        var caret = WebUiIcon.Create("chevron-down", 16, Brush("SecondaryTextBrush"));
+        Grid.SetColumn(caret, 2);
         line.Children.Add(caret);
         target.Children.Add(line);
-        if (badge != null) target.Children.Add(Badge(badge));
-        if (titles != null) target.Children.Add(Text(titles, 11, muted: true));
+        if (ReferenceEquals(target, _orderValue))
+        {
+            var match = Text(titles ?? "", 11, muted: true);
+            match.MinHeight = 16;
+            target.Children.Add(match);
+        }
     }
 
     private TextBlock Caption(string label) => Text(Core.Localization.AppStrings.Uppercase(label), 11, muted: true, bold: true);

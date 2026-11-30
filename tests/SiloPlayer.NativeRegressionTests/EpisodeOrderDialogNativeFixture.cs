@@ -104,9 +104,12 @@ internal static class EpisodeOrderDialogNativeFixture
             var dialog = await OpenAsync(page, fromMenu: true);
             Check(!Primary(dialog).IsEnabled && !Radio(dialog, "episode-order-layout-custom").IsEnabled, "Untouched or deferred layout permits Apply.");
             await CaptureDialogAsync(dialog, "episode-order-wide");
+            CheckLayoutSwitch(dialog, wide: true);
             var popup = await OpenPickerAsync(dialog, "episode-order-picker", "episode-order-source-library");
             Check(!Radio(popup, "episode-order-option-dvd").IsEnabled && !Radio(popup, "episode-order-source-tmdb").IsEnabled,
                 "Library order or absent provider is selectable.");
+            CheckPlainChoice(Radio(popup, "episode-order-source-library"));
+            CheckPlainChoice(Radio(popup, "episode-order-option-dvd"));
             await MediaParityNativeFixture.CaptureAsync(popup, "episode-order-source-wide.png");
             Select(Radio(popup, "episode-order-source-tvdb"));
             await Until(() => Find<RadioButton>(popup, "episode-order-option-dvd")?.IsEnabled == true, "DVD option");
@@ -115,6 +118,8 @@ internal static class EpisodeOrderDialogNativeFixture
                 HasText(dialog, "TMDB aired order") && Primary(dialog).IsEnabled, "automatic title-matching file naming");
             popup = await OpenPickerAsync(dialog, "episode-order-files", "episode-order-file-option-order");
             Check(HasText(popup, "Every file placed") && HasText(popup, "How Silo reads file names:"), "File picker omits fits or its explanation.");
+            CheckPlainChoice(Radio(popup, "episode-order-file-option-tmdb"));
+            Check(Find<FrameworkElement>(popup, "episode-order-file-option-indicator") != null, "File picker lacks the selected check.");
             await MediaParityNativeFixture.CaptureAsync(popup, "episode-order-files-wide.png");
             Select(Radio(popup, "episode-order-file-option-tvdb"));
             await Until(() => HasText(dialog, "TVDB aired order"), "explicit file naming");
@@ -136,6 +141,7 @@ internal static class EpisodeOrderDialogNativeFixture
             await Until(() => root.XamlRoot.Size.Width < 500, "narrow viewport");
             dialog = await OpenAsync(page);
             await CaptureDialogAsync(dialog, "episode-order-narrow");
+            CheckLayoutSwitch(dialog, wide: false);
             dialog.Hide();
             await Until(() => PopupDialog(root) == null, "narrow editor closed");
             var style = settings.Load(); style.UiTextScale = "large"; settings.Save(style);
@@ -151,7 +157,7 @@ internal static class EpisodeOrderDialogNativeFixture
             popup = await OpenPickerAsync(dialog, "episode-order-picker", "episode-order-source-library");
             await MediaParityNativeFixture.CaptureAsync(popup, "episode-order-source-extra-large.png");
             var sourceText = Desc<TextBlock>(popup).First(t => t.Text == "Library default · TVDB");
-            Check(Math.Abs(sourceText.FontSize - 16.25) < .1, "The picker label has the wrong Extra Large size.");
+            Check(Math.Abs(sourceText.FontSize - 17.5) < .1, "The picker label has the wrong Extra Large size.");
             ((Flyout)Find<Button>(dialog, "episode-order-picker")!.Flyout).Hide();
             Click(Find<Button>(dialog, "episode-order-files-compact")!);
             await Until(() => Find<Button>(dialog, "episode-order-files")?.Visibility == Visibility.Visible
@@ -390,9 +396,36 @@ internal static class EpisodeOrderDialogNativeFixture
     {
         var heading = Desc<TextBlock>(dialog).First(text => text.Text == "Episode order");
         var layoutText = Desc<TextBlock>(Radio(dialog, "episode-order-layout-seasons")).First(text => text.Text == "Provider seasons");
-        Check(Math.Abs(heading.FontSize - 15 * factor) < .1 && Math.Abs(layoutText.FontSize - 13 * factor) < .1
+        Check(Math.Abs(heading.FontSize - 15 * factor) < .1 && Math.Abs(layoutText.FontSize - 14 * factor) < .1
             && Math.Abs(Primary(dialog).FontSize - 14) < .1 && Math.Abs(Command(dialog, "CloseButton").FontSize - 14) < .1,
             "Text scaling changed a template-owned command or reapplied the scale.");
+    }
+
+    private static void CheckPlainChoice(RadioButton choice)
+    {
+        Check(choice != null && Desc<ContentPresenter>(choice).Any(presenter => presenter.Name == "ChoiceContent") &&
+            !Desc<Microsoft.UI.Xaml.Shapes.Ellipse>(choice).Any(), "Choice displays a native radio glyph.");
+    }
+
+    private static void CheckLayoutSwitch(ContentDialog dialog, bool wide)
+    {
+        var cards = new[] { "seasons", "absolute", "custom" }.Select(key => Radio(dialog, "episode-order-layout-" + key)).ToArray();
+        if (!wide)
+        {
+            Check(Find<Border>(dialog, "episode-order-layout-pill") == null && cards.All(card =>
+                Desc<Microsoft.UI.Xaml.Shapes.Ellipse>(card).Any()), "Phone layout must show radio dots on its cards.");
+            return;
+        }
+        var pill = Find<Border>(dialog, "episode-order-layout-pill");
+        Check(pill != null && cards.All(card => Math.Abs(card.ActualWidth - cards[0].ActualWidth) <= 1 &&
+            ArrangerChoiceInside(card, pill)), "Wide layout does not use three equal pill segments.");
+        foreach (var card in cards) CheckPlainChoice(card);
+
+        static bool ArrangerChoiceInside(FrameworkElement choice, FrameworkElement pill)
+        {
+            var point = choice.TransformToVisual(pill).TransformPoint(new Windows.Foundation.Point());
+            return point.X >= 0 && point.X + choice.ActualWidth <= pill.ActualWidth + 1;
+        }
     }
 
     private static bool VisibleIn(FrameworkElement item, FrameworkElement surface)
