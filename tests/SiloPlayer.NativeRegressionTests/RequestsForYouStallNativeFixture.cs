@@ -230,9 +230,21 @@ internal static class RequestsForYouStallNativeFixture
         var verticalWait = Stopwatch.GetElapsedTime(vertical).TotalMilliseconds;
         Program.Log($"PASS: cached slices paused and resumed, arrow keys reached new cards, a new card invoked its real route, and rapid jumps filled the sampled slot in {horizontalWait:F0} ms horizontally and {verticalWait:F0} ms vertically.");
 
-        pageScroll.ChangeView(null, 0, null, true);
-        scroll.ChangeView(0, null, null, true);
-        await UntilAsync(() => pageScroll.VerticalOffset < 1 && scroll.HorizontalOffset < 1 && CardsReady(cards), "return to the initial window");
+        var pageReturn = pageScroll.ChangeView(null, 0, null, true);
+        var railReturn = scroll.ChangeView(0, null, null, true);
+        try
+        {
+            await UntilAsync(() => pageScroll.VerticalOffset < 1 && scroll.HorizontalOffset < 1 && CardsReady(cards), "return to the initial window");
+        }
+        catch (TimeoutException error)
+        {
+            var slots = Enumerable.Range(0, TitlesPerDiscoveryRow).Select(index => cards.TryGetElement(index) is SlicedContent slot
+                ? $"{index}:loaded={slot.IsLoaded},x={slot.TransformToVisual(scroll).TransformPoint(default).X:F1},built={BuiltCard(slot) != null}"
+                : $"{index}:unrealized");
+            throw new TimeoutException($"{error.Message} ChangeView returned page={pageReturn}, rail={railReturn}; " +
+                $"offsets=({pageScroll.VerticalOffset:F1},{scroll.HorizontalOffset:F1}), width={scroll.ViewportWidth:F1}, " +
+                $"extent={scroll.ExtentWidth:F1}, slots=[{string.Join("; ", slots)}]", error);
+        }
         var names = Enumerable.Range(0, 6).Select(index => new ButtonAutomationPeer(DiscoveryButton(cards, index)).GetName()).ToArray();
         Require(names.Select((name, index) => name.EndsWith($"Discovery title {index + 1}", StringComparison.Ordinal)).All(matches => matches) &&
             names.Distinct().Count() == names.Length, "The visible accessibility names must follow the collection order, once each.");
