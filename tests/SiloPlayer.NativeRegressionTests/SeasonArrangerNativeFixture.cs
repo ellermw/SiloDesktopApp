@@ -126,6 +126,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
         await CaptureDialogAsync(dialog, "arranger-discard");
         Click(Command(dialog, "CloseButton"));
         await Until(() => dialog.PrimaryButtonText == "Save seasons", "keep arranger edits");
+        Check(wire.CustomWrites == 0 && wire.Writes == 0, "Canceling a draft decision submitted an order.");
         Program.Log("PASS: stored base, keyboard rename and escape, add, split, moves, clear, Specials, delete, discard and layout retention.");
 
         foreach (var refusal in new[] { "refused409", "refused422", "required428", "failed500", "other-arrangement" })
@@ -213,6 +214,18 @@ internal static partial class EpisodeOrderDialogNativeFixture
         await Until(() => Toast(toasts, Failed) is { } && PopupDialog(root) == null, "arrangement renumbering failure");
         await MediaParityNativeFixture.CaptureAsync(Toast(toasts, Failed)!, "arranger-renumber-failed.png");
         wire.JobFails = false;
+
+        dialog = await open(false);
+        await Until(() => Find<Button>(dialog, "arranger-add") is { ActualWidth: > 0 }, "stored arrangement before discarding work");
+        Click(Find<Button>(dialog, "arranger-add")!);
+        await RenameAsync("Discard this season", VirtualKey.Enter, "Discard this season");
+        var sentCount = wire.CustomWrites;
+        Click(Command(dialog, "CloseButton"));
+        await Until(() => dialog.PrimaryButtonText == "Discard" &&
+            VisibleText(dialog, "The seasons stay as they were when you opened this."), "confirm abandoning an edited arrangement");
+        Click(Primary(dialog));
+        await Until(() => PopupDialog(root) == null, "arrangement discarded");
+        Check(wire.CustomWrites == sentCount, "Discarding an arrangement sent it to the server.");
 
         window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(460, 740));
         await Until(() => root.XamlRoot.Size.Width < 500, "narrow arranger viewport");
