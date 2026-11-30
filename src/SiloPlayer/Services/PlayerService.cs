@@ -6595,9 +6595,14 @@ public partial class PlayerService : IDisposable
                 if (ReferenceEquals(preferenceOwner, _pendingSubtitlePreferenceOwner) &&
                     manager.CaptureLocalSubtitleIntent() == selectionIntent && OwnsSubtitleChoice())
                 {
-                    var initialOwner = CurrentInitialSubtitleOwner();
+                    var previousIntent = preferenceOwner?.PreviousIntent ?? CurrentInitialSubtitleOwner()?.PreviousIntent;
                     RestoreExecutedSubtitleSelection(reapply: false);
-                    if (preferenceOwner?.PreviousIntent == null && initialOwner?.PreviousIntent == null)
+                    // No prior viewer selection is file-independent. The
+                    // generic rollback only restores a matching file, so an
+                    // interrupted first pick otherwise leaks into quality/audio.
+                    if (previousIntent is { HasSelection: false })
+                        manager.RestoreLocalSubtitleIntent(previousIntent);
+                    else if (previousIntent == null)
                         manager.RestoreLocalSubtitleIntent(new(true, _executedSubtitleTrack,
                             session.MediaFileId, selectionIntent.IsAutomatic));
                     _pendingAutomaticSubtitleSelection = null;

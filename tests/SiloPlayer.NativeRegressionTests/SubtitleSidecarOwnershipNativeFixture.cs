@@ -613,10 +613,12 @@ internal static class SubtitleSidecarOwnershipNativeFixture
                     await loaded.Task.WaitAsync(TimeSpan.FromSeconds(6));
                     await Until(() => !service.IsLoading && Get(service, "_loadedMediaInitCts") == null);
                     Require((long)Get(service, "_playbackFileGeneration")! == beforeFile + 1 &&
-                        wire.LastReplanOperation == "quality_change" && wire.ReplanSelections.SequenceEqual(new[] { 2, -1 }) &&
-                        manager.CurrentSession?.IsSubtitleBurnedIn == false && wire.PreferenceWrites == 0 &&
-                        !mpv.GetPropertyFlag("pause"),
-                        "The newer quality choice lost its load, inherited the bitmap selection, or left playback paused.");
+                        wire.LastReplanOperation == "quality_change" && manager.QualityPreference == "480p",
+                        "The newer quality choice did not submit the only replacement load.");
+                    Require(wire.ReplanSelections.SequenceEqual(new[] { 2, -1 }) &&
+                        manager.CurrentSession?.IsSubtitleBurnedIn == false && wire.PreferenceWrites == 0,
+                        "The newer quality choice inherited the retired bitmap selection or saved its preference.");
+                    Require(!mpv.GetPropertyFlag("pause"), "The newer quality choice inherited the bitmap replan's pause.");
                     return;
                 }
                 if (choice == "bitmap-access-refresh")
