@@ -6844,8 +6844,12 @@ public partial class PlayerService : IDisposable
                     {
                         retireTentativeChoice = transportMutationAttempted && !OwnsReplanRevision() &&
                             CurrentOwner(matchFileGeneration: false) &&
+                            (fileGeneration == Volatile.Read(ref _playbackFileGeneration) ||
+                                PriorOwnerSubmittedLoad() && Volatile.Read(ref _fileLoadTimeoutCts) != null) &&
                             manager.CurrentSession?.MediaFileId == session.MediaFileId;
-                        if (busyOwner != null) ReleasePlaybackBusy(busyOwner with { MatchSession = false });
+                        if (busyOwner != null && ReleasePlaybackBusy(busyOwner with { MatchSession = false }) != null &&
+                            pausedForReplan)
+                            _restorePausedAfterLoad = null;
                         // A queued switch can take the busy flags before it
                         // enters the restart gate. This worker still owns its
                         // native pause until a different file/load replaces it.
