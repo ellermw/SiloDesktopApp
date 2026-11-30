@@ -116,6 +116,10 @@ internal static class ShellLocalizationNativeFixture
                 sheet.SheetContent = new TextBlock { Text = "Genres, years and ratings appear here.", TextWrapping = TextWrapping.Wrap };
                 var sheetHost = new Grid { Width = 460, Height = 420, Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AppBackgroundBrush"] };
                 sheetHost.Children.Add(sheet);
+                // A sheet without filter modes keeps its Close button beside the title.
+                var plain = new SiloPlayer.Controls.SlideSheet { Title = "Add to a collection from the Riverside Community Media Library", SheetContent = new TextBlock { Text = "Collections appear here.", TextWrapping = TextWrapping.Wrap } };
+                var plainHost = new Grid { Width = 460, Height = 240, Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AppBackgroundBrush"] };
+                plainHost.Children.Add(plain);
                 var tabStyle = (Style)Application.Current.Resources["WebUiLineTabStyle"];
                 var tabs = new Grid { Width = 460, Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AppBackgroundBrush"] };
                 foreach (var (label, column) in new[] { ("Discover", 0), ("Yours", 1), ("Everyone’s", 2) })
@@ -124,23 +128,24 @@ internal static class ShellLocalizationNativeFixture
                     var tab = new Button { Style = tabStyle, HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Center, Content = new TextBlock { Text = label, FontSize = 14 } };
                     Grid.SetColumn(tab, column); tabs.Children.Add(tab);
                 }
-                var stack = new StackPanel { Spacing = 16 }; stack.Children.Add(tabs); stack.Children.Add(sheetHost);
+                var stack = new StackPanel { Spacing = 16 }; stack.Children.Add(tabs); stack.Children.Add(sheetHost); stack.Children.Add(plainHost);
                 host.Children.Clear(); host.Children.Add(stack);
-                sheet.IsOpen = true; await Settle(stack); await Task.Delay(600); stack.UpdateLayout();
-                var title = (TextBlock)sheet.FindName("TitleText"); var close = (FrameworkElement)sheet.FindName("CloseButton"); var actions = (FrameworkElement)sheet.FindName("HeaderActionsHost");
+                sheet.IsOpen = true; plain.IsOpen = true; await Settle(stack); await Task.Delay(600); stack.UpdateLayout();
+                var title = (TextBlock)sheet.FindName("TitleText"); var actions = (FrameworkElement)sheet.FindName("HeaderActionsHost");
+                var plainTitle = (TextBlock)plain.FindName("TitleText"); var close = (FrameworkElement)plain.FindName("CloseButton");
                 foreach (var size in new[] { "large", "x-large" })
                 {
                     TextClipProbe.TextSize(stack, size); await Settle(stack); await Task.Delay(150);
                     TextClipProbe.NotCut((DependencyObject)sheet.FindName("HeaderBorder"), $"Slide sheet header, {size}");
-                    TextClipProbe.Apart(title, close, sheet, $"Slide sheet title and Close, {size}");
-                    TextClipProbe.Apart(title, actions, sheet, $"Slide sheet title and header actions, {size}");
-                    TextClipProbe.Apart(actions, close, sheet, $"Slide sheet header actions and Close, {size}");
+                    TextClipProbe.Apart(title, actions, sheet, $"Filter sheet title and header actions, {size}");
+                    TextClipProbe.NotCut((DependencyObject)plain.FindName("HeaderBorder"), $"Plain sheet header, {size}");
+                    TextClipProbe.Apart(plainTitle, close, plain, $"Plain sheet title and Close, {size}");
                     TextClipProbe.NotCut(tabs, $"Line-tab strip, {size}");
                     foreach (var tab in tabs.Children.OfType<Button>())
                         Check(tab.ActualHeight + .5 >= ((TextBlock)tab.Content).ActualHeight + tab.Padding.Top + tab.Padding.Bottom, $"Line tab '{((TextBlock)tab.Content).Text}' is shorter than its label at {size}");
                     await MediaParityNativeFixture.CaptureAsync(stack, $"clip-sheet-header-and-tabs-{size}.png");
                 }
-                TextClipProbe.TextSize(stack, "default"); sheet.IsOpen = false; host.Children.Clear();
+                TextClipProbe.TextSize(stack, "default"); sheet.IsOpen = false; plain.IsOpen = false; host.Children.Clear();
             }
             catch (InvalidOperationException error) { Program.Log("FAIL: " + error.Message); Check(false, error.Message); }
             await Show(new SignupPage(), "web.auth.createAccount", page => (string)All<Button>(page).Single(button => Localized.GetContent(button) == "web.auth.createAccount" || Equals(button.Content, "Create account")).Content);
