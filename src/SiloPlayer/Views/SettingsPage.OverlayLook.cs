@@ -154,7 +154,10 @@ public sealed partial class SettingsPage
                 if (reference is null) map.Remove(key); else if (map.Count < 32 || map.ContainsKey(key)) map[key] = reference;
                 UpdateCardOverlayItem(id, current with { ValueImages = map });
             }
-            flyout.Content = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = contents, Width = 280, MaxHeight = 520, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
+            var scroller = new ScrollViewer { Content = contents, Width = 280, MaxHeight = 520, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+            // A combo box asks for its widest image name; the column never asks for more than the room beside the gutter.
+            scroller.RegisterPropertyChangedCallback(Control.PaddingProperty, (_, _) => contents.MaxWidth = Math.Max(0, 280 - scroller.Padding.Left - scroller.Padding.Right));
+            flyout.Content = SiloPlayer.Helpers.ScrollbarGutter.Reserve(scroller);
         };
         return button;
     }

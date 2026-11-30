@@ -20,7 +20,7 @@ internal static partial class AccountAdvancedNativeFixture
         search.Text = "Current workstation"; await Until(() => Buttons(list).Count(button => button.Tag is UserDevice) == 1); await Layout(frame);
         ScrollbarGutterSurfaces.Fits(Devices(), 0, "Settings device list, one device");
         search.Text = ""; await Until(() => Buttons(list).Count(button => button.Tag is UserDevice) >= 14); await Layout(frame);
-        await ScrollbarGutterSurfaces.OverflowAsync(Devices, Devices(), $"Settings device list, {Buttons(list).Count(button => button.Tag is UserDevice)} devices", frame, "gutter-settings-devices");
+        await ScrollbarGutterSurfaces.OverflowAsync(Devices, Devices(), $"Settings device list, {Buttons(list).Count(button => button.Tag is UserDevice)} devices", ScrollbarGutterSurfaces.Ancestor<Grid>(Devices())!, "gutter-settings-devices");
         // The device detail beside the list sits in the page's own vertical stack, which gives it unbounded height: it never scrolls itself.
         Click(Buttons(list).First(button => button.Tag is UserDevice { DeviceId: "current" }));
         await Until(() => All<TextBlock>(list).Any(text => text.Text == "Theme music")); await Layout(frame);
