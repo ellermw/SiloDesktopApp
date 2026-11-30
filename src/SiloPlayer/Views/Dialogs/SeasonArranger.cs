@@ -4,6 +4,7 @@ using Microsoft.UI.Xaml.Input;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Services;
+using SiloPlayer.Helpers;
 using Windows.System;
 
 namespace SiloPlayer.Views.Dialogs;
