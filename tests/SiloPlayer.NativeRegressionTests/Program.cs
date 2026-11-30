@@ -506,6 +506,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await OscHudStatesNativeFixture.VerifyOscTickLifecycleAsync(_window);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "osc-input-bindings")
+            {
+                await OscHudStatesNativeFixture.VerifyInputBindingsAsync(_window);
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "episode-air-date-start-party")
             {
                 await MediaInteractionsNativeFixture.RunAsync(parent);

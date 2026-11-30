@@ -18,6 +18,63 @@ using Windows.Storage;
 
 internal static class OscHudStatesNativeFixture
 {
+    internal static async Task VerifyInputBindingsAsync(Window owner)
+    {
+        using var video = new MpvVideoWindow();
+        using var player = new MpvPlayer();
+        video.Create(WinRT.Interop.WindowNative.GetWindowHandle(owner));
+        player.InitializeWithWindow(video.Hwnd);
+        video.SetMpv(player);
+        var bindings = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var intents = new ConcurrentQueue<string>();
+        player.ScriptMessageReceived += message =>
+        {
+            if (message.Length == 2 && message[0] == "silo-input-bindings") bindings.TrySetResult(message[1]);
+            else if (message.Length > 0) intents.Enqueue(message[0]);
+        };
+        var script = Path.Combine(Program.AppDirectory, "libs", "mpv", "scripts", "silo-osc.lua");
+        var observer = Path.Combine(Program.ResultDirectory, "osc-input-bindings.lua");
+        await File.WriteAllTextAsync(observer, await File.ReadAllTextAsync(script) + """
+
+            mp.flush_keybindings()
+            mp.commandv('script-message', 'silo-input-bindings',
+                require('mp.utils').format_json(mp.get_property_native('input-bindings')))
+            """);
+        Command(player, "load-script", observer);
+        using var inventory = JsonDocument.Parse(await bindings.Task.WaitAsync(TimeSpan.FromSeconds(8)));
+        // WinUI handles the audiobook accelerators (Space/K, arrows, M/N/P/E,
+        // Escape) before the popup path. The popup additionally maps controller
+        // A and directions to script messages and B to the OSC Escape binding.
+        string[] oscKeys = ["n", "N", "i", "I", "z", "x", "m", "M", "k", "K", "c", "C", "j", "J", "f", "F", "p", "P",
+            "LEFT", "RIGHT", "UP", "DOWN", "HOME", "END", "ENTER", "TAB", "ESC", "SPACE",
+            "MOUSE_MOVE", "MOUSE_ENTER", "MOUSE_LEAVE", "MBTN_LEFT_DBL", "MBTN_RIGHT", "WHEEL_UP", "WHEEL_DOWN"];
+        var registered = inventory.RootElement.EnumerateArray()
+            .Where(binding => binding.GetProperty("cmd").GetString()!.Contains("osc_input_bindings/silo-", StringComparison.Ordinal))
+            .Select(binding => binding.GetProperty("key").GetString()).ToHashSet();
+        Require(oscKeys.All(registered.Contains), "Missing OSC bindings: " + string.Join(", ", oscKeys.Where(key => !registered.Contains(key))));
+        Program.Log($"PASS: all {oscKeys.Length} OSC keyboard and mouse bindings are registered.");
+        var clip = Path.Combine(Program.ResultDirectory, "input-bindings.y4m");
+        GenerateClip(clip, 48, 300);
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        player.PlaybackRestarted += () => ready.TrySetResult();
+        Command(player, "loadfile", clip);
+        await ready.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        void Key(int vk) => SendMessageW(video.Hwnd, 0x0100 /* WM_KEYDOWN */, new IntPtr(vk), IntPtr.Zero);
+        foreach (var (vk, intent) in new[] { (0x20, "silo-pause-toggle"), ((int)'K', "silo-pause-toggle"),
+                     ((int)'N', "silo-minimize"), ((int)'J', "silo-subtitle-cycle"),
+                     ((int)'F', "silo-fullscreen-toggle"), ((int)'P', "silo-pip-toggle"), (0x1b, "silo-escape-unhandled") })
+        {
+            var previous = intents.Count(message => message == intent);
+            Key(vk);
+            await Until(() => intents.Count(message => message == intent) > previous);
+        }
+        Program.Log("PASS: native popup transport, minimize, subtitle-cycle, fullscreen, PiP and Escape keys dispatch OSC actions.");
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern IntPtr SendMessageW(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
+
     internal static async Task VerifyOscTickLifecycleAsync(Window owner)
     {
         using var video = new MpvVideoWindow();
