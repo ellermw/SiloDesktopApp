@@ -75,11 +75,17 @@ internal static partial class EpisodeOrderDialogNativeFixture
             if (preview || arranger)
             {
                 wire.CapabilitySupported = true;
-                wire.PreviewFixture = preview;
-                wire.ArrangerFixture = arranger;
+                wire.PreviewFixture = true;
                 var target = await Navigate(Series);
-                if (preview) await RunPreviewAsync(root, window, settings, wire, ready => OpenAsync(target, waitForFit: ready));
-                else await RunArrangerAsync(root, window, settings, wire, target, toasts, ready => OpenAsync(target, waitForFit: ready));
+                Task<ContentDialog> OpenFixtureAsync(bool ready) => OpenAsync(target, waitForFit: ready);
+                if (preview) await RunPreviewAsync(root, window, settings, wire, OpenFixtureAsync);
+                else
+                {
+                    await CheckShortWidePreviewAsync(root, window, settings, OpenFixtureAsync);
+                    wire.PreviewFixture = false;
+                    wire.ArrangerFixture = true;
+                    await RunArrangerAsync(root, window, settings, wire, target, toasts, OpenFixtureAsync);
+                }
                 return;
             }
             var page = await Navigate("series-legacy");

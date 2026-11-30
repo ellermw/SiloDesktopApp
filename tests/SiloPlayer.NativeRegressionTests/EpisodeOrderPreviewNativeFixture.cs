@@ -32,15 +32,15 @@ internal static partial class EpisodeOrderDialogNativeFixture
         Check(frames.Length == 2 && frames.Count(image => image.Source != null) == 1 &&
             HasText(preview, "Placed automatically") && HasText(preview, "No file"), "Episode metadata, artwork, or blank failure frame is wrong.");
         await CaptureDialogAsync(dialog, "preview-provider-wide");
-        var pickers = PickerBounds("provider warnings");
+        var pickers = PickerBounds(dialog, "provider warnings");
         Click(Find<Button>(dialog, "episode-order-preview-files")!);
         await Until(() => HasText(dialog, "Unplaced 01.mkv") && HasText(dialog, "and 4 more"), "expanded unmatched names");
         await CaptureDialogAsync(dialog, "preview-unmatched");
-        CheckUnmoved(pickers, PickerBounds("file list expanded"), "showing unmatched files");
+        CheckUnmoved(pickers, PickerBounds(dialog, "file list expanded"), "showing unmatched files");
         var inner = VisiblePart<ScrollViewer>(dialog, "episode-order-preview-files-scroll")!;
         await ScrollToEndAsync(inner, "unmatched files");
         await CaptureDialogAsync(dialog, "preview-unmatched-tail");
-        CheckUnmoved(pickers, PickerBounds("file list tail"), "scrolling unmatched files");
+        CheckUnmoved(pickers, PickerBounds(dialog, "file list tail"), "scrolling unmatched files");
         Click(Find<Button>(dialog, "episode-order-preview-files")!);
         await Until(() => !HasText(dialog, "Unplaced 01.mkv"), "hidden unmatched names");
         Click(Find<Button>(dialog, "episode-order-preview-read-as-tmdb")!);
@@ -101,23 +101,6 @@ internal static partial class EpisodeOrderDialogNativeFixture
         Program.Log("PASS: initial load, dimmed previous preview, provider error, no provider and fallback.");
 
         var style = settings.Load();
-        style.UiTextScale = "x-large";
-        settings.Save(style);
-        window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(920, 660));
-        await Until(() => root.XamlRoot.Size.Width is >= 680 and < 1000, "short wide Extra Large viewport");
-        wire.PreviewMode = "";
-        dialog = await open(false);
-        await Until(() => VisiblePart<Button>(dialog, "episode-order-preview-files") != null, "wide Extra Large file warnings");
-        var shortWidePickers = PickerBounds("short wide warnings");
-        Click(Find<Button>(dialog, "episode-order-preview-files")!);
-        await Until(() => VisiblePart<ScrollViewer>(dialog, "episode-order-preview-files-scroll") != null
-            && VisiblePart<ScrollViewer>(dialog, "episode-order-preview-details-scroll") is { ScrollableHeight: > 0 },
-            "expanded list scrolls independently from the short wide pickers");
-        await ScrollToEndAsync(VisiblePart<ScrollViewer>(dialog, "episode-order-preview-details-scroll")!, "preview notices");
-        await CaptureDialogAsync(dialog, "preview-unmatched-wide-extra-large");
-        CheckUnmoved(shortWidePickers, PickerBounds("short wide expanded notices"), "scrolling notices at Extra Large");
-        await CloseAsync();
-
         window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(460, 740));
         await Until(() => root.XamlRoot.Size.Width < 500, "narrow preview viewport");
         wire.PreviewMode = "clean";
@@ -147,18 +130,6 @@ internal static partial class EpisodeOrderDialogNativeFixture
         }
         Program.Log("PASS: narrow, Large, and Extra Large navigation and episode rows fit with pinned commands and a clear scroll gutter.");
 
-        Dictionary<string, Windows.Foundation.Rect> PickerBounds(string phase) =>
-            CheckWideChrome(dialog, phase, expectSeasons: true)
-                .Where(part => part.Key != "Seasons heading").ToDictionary();
-
-        static async Task ScrollToEndAsync(ScrollViewer scroll, string subject)
-        {
-            await Until(() => scroll.ScrollableHeight > 0, subject + " has a scroll range");
-            scroll.ChangeView(null, scroll.ScrollableHeight, null, true);
-            await Until(() => Math.Abs(scroll.VerticalOffset - scroll.ScrollableHeight) <= 1, subject + " reaches its end",
-                () => $"offset={scroll.VerticalOffset}, range={scroll.ScrollableHeight}");
-        }
-
         async Task SelectPreviewSeasonAsync(int number)
         {
             var id = "episode-order-preview-season-" + number;
@@ -174,6 +145,55 @@ internal static partial class EpisodeOrderDialogNativeFixture
             await Until(() => PopupDialog(root) == null, "preview dialog closed");
         }
     }
+
+    private static async Task CheckShortWidePreviewAsync(Grid root, Window window, SettingsService settings,
+        Func<bool, Task<ContentDialog>> open)
+    {
+        var style = settings.Load();
+        var originalScale = style.UiTextScale;
+        var originalSize = window.AppWindow.ClientSize;
+        style.UiTextScale = "x-large";
+        settings.Save(style);
+        window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(920, 660));
+        await Until(() => root.XamlRoot.Size.Width is >= 680 and < 1000, "short wide Extra Large viewport");
+        var dialog = await open(false);
+        await Until(() => VisiblePart<Button>(dialog, "episode-order-preview-files") != null
+            && VisiblePart<TextBlock>(dialog, "episode-order-seasons-heading") != null, "wide Extra Large file warnings");
+        CheckTextScale(dialog, 1.25);
+        await CaptureDialogAsync(dialog, "preview-warnings-wide-extra-large");
+        var pickers = PickerBounds(dialog, "short wide warnings");
+        var details = VisiblePart<ScrollViewer>(dialog, "episode-order-preview-details-scroll")!;
+        var originalExtent = details.ExtentHeight;
+        Click(VisiblePart<Button>(dialog, "episode-order-preview-files")!);
+        await Until(() => VisiblePart<Button>(dialog, "episode-order-preview-files") is { } toggle
+            && ReferenceEquals(Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(dialog.XamlRoot), toggle)
+            && VisiblePart<ScrollViewer>(dialog, "episode-order-preview-files-scroll") != null
+            && details.ExtentHeight > originalExtent + 80 && details.ScrollableHeight > 0,
+            "rebuilt Hide files button is focused and the expanded notices have a scroll range",
+            () => $"extent={details.ExtentHeight}, collapsed extent={originalExtent}, range={details.ScrollableHeight}");
+        await ScrollToEndAsync(details, "preview notices");
+        await CaptureDialogAsync(dialog, "preview-unmatched-wide-extra-large");
+        CheckUnmoved(pickers, PickerBounds(dialog, "short wide expanded notices"), "scrolling notices at Extra Large");
+        dialog.Hide();
+        await Until(() => PopupDialog(root) == null, "short wide preview closed");
+        style.UiTextScale = originalScale;
+        settings.Save(style);
+        window.AppWindow.ResizeClient(originalSize);
+        await Until(() => root.XamlRoot.Size.Width >= 1100, "restored wide arranger viewport");
+        Program.Log("PASS: Extra Large wide preview pickers stay fixed while the expanded notices scroll.");
+    }
+
+    private static Dictionary<string, Windows.Foundation.Rect> PickerBounds(ContentDialog dialog, string phase) =>
+        CheckWideChrome(dialog, phase, expectSeasons: true)
+            .Where(part => part.Key != "Seasons heading").ToDictionary();
+
+    private static Task ScrollToEndAsync(ScrollViewer scroll, string subject) => Until(() =>
+    {
+        if (scroll.ScrollableHeight <= 0) return false;
+        if (Math.Abs(scroll.VerticalOffset - scroll.ScrollableHeight) <= 1) return true;
+        scroll.ChangeView(null, scroll.ScrollableHeight, null, true);
+        return false;
+    }, subject + " reaches its end", () => $"offset={scroll.VerticalOffset}, range={scroll.ScrollableHeight}");
 
     private sealed partial class Wire
     {
