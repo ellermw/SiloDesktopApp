@@ -156,6 +156,17 @@ public sealed class AccessibilityMotionParityTests
         Assert.DoesNotContain("ToggleSwitchFillOff", derived.Replace(inputCopy, ""));
     }
 
+    [Fact]
+    public void Admin_rate_and_select_edges_share_the_live_input_border_brush()
+    {
+        var source = ReadRepoFile("src", "SiloPlayer", "Controls", "AdminSettingsUi.cs");
+        var useInputEdge = MethodBody(source, "internal static T UseInputEdge<T>(");
+        Assert.Contains("var edge = Brush(\"InputBorderBrush\");", useInputEdge);
+        Assert.Contains("control.BorderBrush = edge;", useInputEdge);
+        Assert.Contains("control.Resources[key] = edge;", useInputEdge);
+        Assert.DoesNotContain("0x6A", useInputEdge);
+    }
+
     [Theory]
     [InlineData("Background")] // page
     [InlineData("Card")]

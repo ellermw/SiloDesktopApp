@@ -204,14 +204,14 @@ internal static class AdminSettingsUi
     /// The global input token edge (#4308 <c>--input</c>, 3:1 on the page) for controls that, unlike
     /// SettingField/SecretField, use the ordinary Input/SelectTrigger border: Security's RateBox, number
     /// and select controls. Disabled renders the normal chrome at 50% opacity, as the official controls do.
-    /// High-contrast themes keep their system brushes.
+    /// Windows contrast themes keep their system brushes.
     /// </summary>
     internal static T UseInputEdge<T>(T control) where T : Control
     {
         void Dim() => control.Opacity = control.IsEnabled ? 1 : .5;
         control.IsEnabledChanged += (_, _) => Dim(); Dim();
         if (new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast) return control;
-        var edge = new SolidColorBrush(InputEdgeColor);
+        var edge = Brush("InputBorderBrush");
         control.BorderBrush = edge;
         foreach (var key in new[] { "TextControlBorderBrushPointerOver", "TextControlBorderBrushDisabled", "ComboBoxBorderBrushPointerOver",
                      "ComboBoxBorderBrushPressed", "ComboBoxBorderBrushFocused", "ComboBoxBorderBrushDisabled" })
@@ -220,7 +220,6 @@ internal static class AdminSettingsUi
         foreach (var key in new[] { "TextControlForegroundDisabled", "ComboBoxForegroundDisabled" }) control.Resources[key] = Brush("PrimaryTextBrush");
         return control;
     }
-    internal static readonly Color InputEdgeColor = Color.FromArgb(255, 0x6A, 0x6A, 0x74);
     // The app ships only the dark midnight-cinema appearance (ThemeService.IsLightAppearance), so status lines use amber-400.
     private static readonly Color StatusWarn = AdminMonitorUi.Amber400;
 
