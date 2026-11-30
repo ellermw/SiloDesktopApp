@@ -351,20 +351,30 @@ internal static class ShellLocalizationNativeFixture
             PasswordBox Input(string name) => (PasswordBox)typeof(ChoosePasswordPage).GetField(name, flags)!.GetValue(page)!;
             var save = (Button)typeof(ChoosePasswordPage).GetField("_save", flags)!.GetValue(page)!;
             var status = (TextBlock)typeof(ChoosePasswordPage).GetField("_status", flags)!.GetValue(page)!;
+            var fieldError = All<TextBlock>(page).Single(text => AutomationProperties.GetAutomationId(text) == "NewPasswordPolicyError");
             var click = (RoutedEventHandler)typeof(ChoosePasswordPage).GetMethod("Save_Click", flags)!.CreateDelegate(typeof(RoutedEventHandler), page);
-            foreach (var (password, confirmation, key) in new[] {
-                ("short", "short", "web.auth.passwordRules.minLength"),
-                ("long-password", "different-password", "web.auth.passwordRules.mismatch"),
-                ("long-password", "long-password", "web.auth.choosePassword.settleFailed") })
+            foreach (var (password, confirmation, settles) in new[] {
+                ("short", "short", false),
+                ("long-password", "different-password", false),
+                ("long-password", "long-password", true) })
             {
+                Apply("en");
                 Input("_temporary").Password = "temporary"; Input("_password").Password = password; Input("_confirmation").Password = confirmation;
+                // PasswordChanged clears inline validation. Let the typed input settle before pressing Save.
+                await Settle(page);
                 click(save, new RoutedEventArgs());
                 for (var attempt = 0; attempt < 300 && !save.IsEnabled; attempt++) await Task.Delay(20);
                 if (!save.IsEnabled) throw new InvalidOperationException("Required-password fixture did not settle.");
-                foreach (var language in new[] { "de", "ar", "ja" })
+                foreach (var language in new[] { "en", "de", "ar", "ja" })
                 {
                     Apply(language); await Settle(page);
-                    if (status.Text != AppStrings.Get(key)) throw new InvalidOperationException("Required-password outcome did not refresh: " + key);
+                    var expected = settles ? AppStrings.Get("web.auth.choosePassword.settleFailed")
+                        : NewPassword.Problem(password, confirmation, flow.Policy);
+                    var outcome = settles ? status : fieldError;
+                    var unused = settles ? fieldError : status;
+                    if (expected == null || outcome.Visibility != Visibility.Visible || outcome.Text != expected ||
+                        unused.Visibility != Visibility.Collapsed)
+                        throw new InvalidOperationException($"Required-password {(settles ? "settlement failure" : "inline validation")} did not refresh in {language}: visible={outcome.Visibility}, matches={outcome.Text == expected}, other={unused.Visibility}.");
                 }
             }
             if (!flow.PasswordSaved || wire.PasswordWrites != 1) throw new InvalidOperationException("Required-password fixture did not isolate saved-password sign-in failure.");
