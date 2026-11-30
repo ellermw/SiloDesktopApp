@@ -72,6 +72,38 @@ internal static class RequestDetailParityNativeFixture
                 await MediaParityNativeFixture.CaptureAsync(page, $"requests-external-progress-{width:0}.png");
                 parent.Children.Remove(page);
             }
+            // Scrollbar gutter: one recommendation fits the More Like This card rail with no bottom gutter; twelve scroll, and no card
+            // title or control meets the horizontal bar, at default and Extra Large text.
+            {
+                var railPage = new RequestDetailPage { Width = 900, Height = 800 }; pages.Add(railPage); parent.Children.Add(railPage);
+                RequestMediaDetail Rail(int count) => new()
+                {
+                    MediaType = "movie", TmdbId = 41, Title = "An External Title With A Long Name", Request = new() { Requestable = true },
+                    Recommendations = Enumerable.Range(0, count).Select(i => new RequestMediaResult { MediaType = "movie", TmdbId = 100 + i, Title = $"Recommended title number {i + 1}", Request = new() { Requestable = true } }).ToList(),
+                };
+                var panel = (StackPanel)railPage.FindName("RecommendationsPanel");
+                var rail = (ScrollViewer)panel.Parent;
+                var section = (FrameworkElement)railPage.FindName("RecommendationsSection");
+                var one = Rail(1);
+                Set(railPage, "_item", one); Set(railPage, "_features", Features()); Set(railPage, "_contentOwner", SiloPlayer.App.Services.GetRequiredService<RequestsApi>().CaptureDiscoveryOwner()); Invoke(railPage, "Render", one);
+                ((FrameworkElement)railPage.FindName("LoadingLayer")).Visibility = Visibility.Collapsed;
+                await LayoutAsync(railPage, 900, 800);
+                ScrollbarGutterProbe.Fits(rail, false, 0, "More Like This rail, one card at 900px");
+                await MediaParityNativeFixture.CaptureAsync(section, "gutter-request-rail-fits.png");
+                var twelve = Rail(12);
+                Set(railPage, "_item", twelve); Invoke(railPage, "Render", twelve);
+                await LayoutAsync(railPage, 900, 800);
+                foreach (var size in new[] { "default", "x-large" })
+                {
+                    ScrollbarGutterProbe.TextSize(section, size); rail.ChangeView(0, null, null, true); await Task.Delay(200);
+                    await ScrollbarGutterProbe.OverflowAsync(rail, false, $"More Like This rail, twelve cards at 900px, {size}");
+                    rail.ChangeView(rail.ScrollableWidth / 2, null, null, true); await Task.Delay(200);
+                    ScrollbarGutterProbe.ShowBars(rail);
+                    await MediaParityNativeFixture.CaptureAsync(section, $"gutter-request-rail-{size}.png");
+                }
+                ScrollbarGutterProbe.TextSize(section, "default");
+                parent.Children.Remove(railPage);
+            }
             var series = new RequestMediaDetail { MediaType = "series", TmdbId = 42, Title = "Upcoming external series", Availability = "missing", Request = new() { Requestable = true }, Seasons = [new() { SeasonNumber = 1, AirDate = DateTime.UtcNow.AddYears(1).ToString("yyyy-MM-dd"), EpisodeCount = 8 }] };
             handler.Item = series;
             var detail = new RequestDetailPage { Width = 500, Height = 800 }; pages.Add(detail); parent.Children.Add(detail);

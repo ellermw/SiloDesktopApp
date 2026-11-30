@@ -127,7 +127,7 @@ internal static class ShellLocalizationNativeFixture
                 ScrollbarGutterProbe.TextSize(serverPage, "default");
                 serverVm.Servers.Clear(); foreach (var server in saved) serverVm.Servers.Add(server);
             }
-            catch (InvalidOperationException error) { Check(false, error.Message); }
+            catch (InvalidOperationException error) { Program.Log("FAIL: " + error.Message); Check(false, error.Message); }
             var plugin = new PluginRoutePage();
             typeof(PluginRoutePage).GetMethod("ShowError", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(plugin, ["Synthetic native plugin fallback"]);
             host.Children.Clear(); host.Children.Add(plugin); Apply("ar"); await Settle(plugin);
