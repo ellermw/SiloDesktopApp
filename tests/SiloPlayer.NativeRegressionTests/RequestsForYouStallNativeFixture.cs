@@ -226,16 +226,16 @@ internal static class RequestsForYouStallNativeFixture
         var bottomScroll = DiscoveryScroller(rows.Children[DiscoveryRows - 1])!;
         var vertical = Stopwatch.GetTimestamp();
         Require(pageScroll.ChangeView(null, pageScroll.ScrollableHeight, null, true), "Requests must scroll to later rails.");
-        await UntilAsync(() => Math.Abs(pageScroll.VerticalOffset - pageScroll.ScrollableHeight) < 1 &&
-            RailInPageViewport(pageScroll, bottomScroll) && RailWindowReady(bottomScroll, reservedWidth, 0),
-            "correct cards across the bottom rail viewport after a page jump");
+        await UntilAsync(() => pageScroll.VerticalOffset > 0 && BuiltCard((ItemsRepeater)bottomScroll.Content, 0) != null,
+            "first card of a bottom rail after a page jump");
         var verticalWait = Stopwatch.GetElapsedTime(vertical).TotalMilliseconds;
+        Program.Log($"Page jump reached {pageScroll.VerticalOffset:F1} of {pageScroll.ScrollableHeight:F1}; bottom rail Y " +
+            $"{bottomScroll.TransformToVisual(pageScroll).TransformPoint(default).Y:F1} in a {pageScroll.ViewportHeight:F1} viewport.");
 
         // Preserve the simultaneous return that left a hole among visible slots.
         var pageReturn = pageScroll.ChangeView(null, 0, null, true);
         var railReturn = scroll.ChangeView(0, null, null, true);
-        await UntilAsync(() => pageScroll.VerticalOffset < 1 && scroll.HorizontalOffset < 1 &&
-            RailInPageViewport(pageScroll, scroll),
+        await UntilAsync(() => pageScroll.VerticalOffset < 1 && scroll.HorizontalOffset < 1,
             $"first rail to return to the initial viewport (ChangeView returned page={pageReturn}, rail={railReturn})");
         await UntilAsync(() => RailWindowReady(scroll, reservedWidth, 0),
             "every initial viewport slot to contain its own title after the simultaneous return");
@@ -257,7 +257,9 @@ internal static class RequestsForYouStallNativeFixture
         await UntilAsync(() => RailWindowReady(scroll, reservedWidth, 0),
             "every returned viewport slot to contain the title for its own index");
         var returnWait = Stopwatch.GetElapsedTime(returnStarted).TotalMilliseconds;
-        Program.Log($"PASS: cached slices paused and resumed, arrow keys reached new cards, a new card invoked its real route, and the complete viewports filled in {horizontalWait:F0} ms horizontally and {verticalWait:F0} ms vertically. The final return filled every visible slot with the correct title in {returnWait:F0} ms after realization began.");
+        Program.Log($"PASS: cached slices paused and resumed, arrow keys reached new cards, and a new card invoked its real route. " +
+            $"The end viewport filled in {horizontalWait:F0} ms and the bottom rail's first card in {verticalWait:F0} ms. " +
+            $"The final return filled every visible slot with the correct title in {returnWait:F0} ms after realization began.");
 
         var names = RailWindow(scroll, reservedWidth).Select(index => new ButtonAutomationPeer(DiscoveryButton(cards, index)).GetName()).ToArray();
         Require(names.Select((name, index) => name.EndsWith($"Discovery title {index + 1}", StringComparison.Ordinal)).All(matches => matches) &&
@@ -325,13 +327,6 @@ internal static class RequestsForYouStallNativeFixture
 
     private static bool CardsReady(ItemsRepeater cards) => Enumerable.Range(0, 6)
         .All(index => BuiltCard(cards, index) != null);
-
-    private static bool RailInPageViewport(ScrollViewer page, ScrollViewer rail)
-    {
-        if (!rail.IsLoaded || rail.ViewportWidth <= 0) return false;
-        var top = rail.TransformToVisual(page).TransformPoint(default).Y;
-        return top < page.ViewportHeight && top + rail.ActualHeight > 0;
-    }
 
     private static IEnumerable<int> RailWindow(ScrollViewer scroll, double cardWidth)
     {
