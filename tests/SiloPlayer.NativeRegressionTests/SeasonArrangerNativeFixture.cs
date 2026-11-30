@@ -18,6 +18,8 @@ internal static partial class EpisodeOrderDialogNativeFixture
         ItemDetailPage page, ToastContainer toasts, Func<bool, Task<ContentDialog>> open)
     {
         const string conflict = "Someone else changed this series' seasons since you opened them.";
+        const string startOverBody = "Your changes are lost, and the seasons start again from the order.";
+        const string prologueLabel = "Season 1 · Prologue";
         var capturedMovePicker = false;
         wire.StoredGate = Gate();
         var dialog = await open(true);
@@ -126,19 +128,19 @@ internal static partial class EpisodeOrderDialogNativeFixture
         await Until(() => sourceMenu.IsLoaded && Find<RadioButton>(sourceMenu, "episode-order-source-library") is { ActualWidth: > 0 },
             "keyboard opened the source picker");
         await ArrangerKeyAsync(Radio(sourceMenu, "episode-order-source-library"), VirtualKey.Space);
-        await Until(() => dialog.PrimaryButtonText == "Discard" && VisibleText(dialog, "Your changes are lost"), "base change guard");
+        await Until(() => dialog.PrimaryButtonText == "Discard" && VisibleText(dialog, startOverBody), "base change guard");
         await CaptureDialogAsync(dialog, "arranger-base-change-discard");
         await ArrangerKeyAsync(Command(dialog, "CloseButton"), VirtualKey.Space);
-        await Until(() => dialog.PrimaryButtonText == "Save seasons" && VisibleText(dialog, "Prologue"), "base change canceled");
+        await Until(() => dialog.PrimaryButtonText == "Save seasons" && VisibleText(dialog, prologueLabel), "base change canceled");
         await ChooseLayoutAsync("episode-order-layout-absolute");
         await Until(() => dialog.PrimaryButtonText == "Apply order" && Primary(dialog).IsEnabled, "read-only apply available");
         await ArrangerKeyAsync(Primary(dialog), VirtualKey.Space);
-        await Until(() => dialog.PrimaryButtonText == "Discard" && VisibleText(dialog, "Your changes are lost"), "read-only apply guard");
+        await Until(() => dialog.PrimaryButtonText == "Discard" && VisibleText(dialog, startOverBody), "read-only apply guard");
         await CaptureDialogAsync(dialog, "arranger-apply-discard");
         await ArrangerKeyAsync(Command(dialog, "CloseButton"), VirtualKey.Space);
         await Until(() => dialog.PrimaryButtonText == "Apply order", "read-only apply canceled");
         await ChooseLayoutAsync("episode-order-layout-custom");
-        await Until(() => dialog.PrimaryButtonText == "Save seasons" && VisibleText(dialog, "Prologue"), "canceled apply retained the arrangement");
+        await Until(() => dialog.PrimaryButtonText == "Save seasons" && VisibleText(dialog, prologueLabel), "canceled apply retained the arrangement");
         await ArrangerKeyAsync(Command(dialog, "CloseButton"), VirtualKey.Space);
         await Until(() => HasText(dialog, "The seasons stay as they were when you opened this."), "arranger discard confirmation");
         await CaptureDialogAsync(dialog, "arranger-discard");
@@ -184,7 +186,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
         await ClickReadyAsync("arranger-rename-" + SeasonKey(ArrangeSeason("Prologue")));
         await RenameAsync("Revised prologue", VirtualKey.Enter, "Revised prologue");
         await ClickReadyAsync("arranger-start-over");
-        await Until(() => HasText(dialog, "Your changes are lost, and the seasons start again from the order."), "start over confirmation");
+        await Until(() => VisibleText(dialog, startOverBody), "start over confirmation");
         await CaptureDialogAsync(dialog, "arranger-start-over-confirm");
         await ArrangerKeyAsync(Command(dialog, "CloseButton"), VirtualKey.Space);
         await Until(() => HasText(dialog, "Revised prologue") && dialog.PrimaryButtonText == "Save seasons", "start over canceled");
@@ -192,7 +194,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
         await Until(() => dialog.PrimaryButtonText == "Discard", "start over again");
         wire.FreshGate = Gate();
         await ArrangerKeyAsync(Primary(dialog), VirtualKey.Space);
-        await Until(() => dialog.PrimaryButtonText == "Save seasons" && VisibleText(dialog, "Revised prologue")
+        await Until(() => dialog.PrimaryButtonText == "Save seasons" && VisibleText(dialog, "Season 1 · Revised prologue")
             && !Primary(dialog).IsEnabled && Find<Button>(dialog, "arranger-start-over")?.IsEnabled == false,
             "previous arrangement remains disabled while the fresh starting point loads");
         await CaptureDialogAsync(dialog, "arranger-start-over-loading");
