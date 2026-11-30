@@ -206,8 +206,10 @@ internal static class AdminIssueSettingsNativeFixture
             await CaptureWidthsAsync(window, host, Page(), "conflict");
             server.Revision++;
             Click(Page(), "IssuesReload");
+            await Until(() => Page().Controller?.State is { SettingsLoading: false, Conflict: false, Changes: 0, Settings.ETag: "\"settings-2\"" },
+                "controller adopted the reloaded revision");
             await Until(() => !Shown(Page(), "IssuesSave") && !Shown(Page(), "IssuesConflict") && Find<ToggleSwitch>(Page(), "IssuesEnabled")?.IsOn == true,
-                "reload adopts latest settings and clears conflict");
+                "the reloaded draft renders and the conflict and save bar close");
 
             Find<ToggleSwitch>(Page(), "IssuesEnabled")!.IsOn = false;
             picker.SelectedIndex = 0;
@@ -371,7 +373,14 @@ internal static class AdminIssueSettingsNativeFixture
 
     private static void Click(DependencyObject root, string id) => Invoke(Find<Button>(root, id) ?? throw new InvalidOperationException(id + " missing"));
     private static void Invoke(Button button) => ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)).Invoke();
-    private static bool Shown(DependencyObject root, string id) => Find<FrameworkElement>(root, id) is { Visibility: Visibility.Visible, IsLoaded: true, ActualHeight: > 0 };
+    private static bool Shown(DependencyObject root, string id)
+    {
+        var element = Find<FrameworkElement>(root, id);
+        if (element is not { IsLoaded: true, ActualHeight: > 0 }) return false;
+        for (DependencyObject? current = element; current != null; current = VisualTreeHelper.GetParent(current))
+            if (current is UIElement { Visibility: Visibility.Collapsed }) return false;
+        return true;
+    }
     private static T? Find<T>(DependencyObject root, string id) where T : FrameworkElement =>
         Visuals(root).OfType<T>().FirstOrDefault(element => AutomationProperties.GetAutomationId(element) == id);
 
