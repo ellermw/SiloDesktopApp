@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Services;
+using SiloPlayer.Helpers;
 using Windows.Foundation;
 using Windows.System;
 
