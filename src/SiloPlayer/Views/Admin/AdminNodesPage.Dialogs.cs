@@ -91,7 +91,7 @@ public sealed partial class AdminNodesPage
         var proxy = type == "proxy";
         Input("name", "name", editor.Name, value => editor.Name = value, placeholder: T(proxy ? "web.admin.nodes.form.namePlaceholderProxy" : "web.admin.nodes.form.namePlaceholderTranscode"));
         var typeRow = new StackPanel { Spacing = 8 }; typeRow.Children.Add(U.Text(T("web.admin.nodes.form.type")));
-        typeRow.Children.Add(new Border { Child = U.Text(T(proxy ? "web.admin.nodes.form.typeProxy" : "web.admin.nodes.form.typeTranscode"), 14), Padding = new(10, 2, 10, 2), CornerRadius = new(10), Background = U.Brush("SecondaryBrush"), HorizontalAlignment = HorizontalAlignment.Left }); content.Children.Add(typeRow);
+        typeRow.Children.Add(new Border { Child = U.Text(T(proxy ? "web.admin.nodes.form.typeProxy" : "web.admin.nodes.form.typeTranscode"), 14), Padding = new(10, 2, 10, 2), CornerRadius = new(10), Background = U.Brush("SecondaryBackgroundBrush"), HorizontalAlignment = HorizontalAlignment.Left }); content.Children.Add(typeRow);
         Input("url", "url", editor.Url, value => editor.Url = value, proxy ? "urlHelpProxy" : "urlHelpTranscode", placeholder: proxy ? "https://proxy1.example.com" : "http://10.0.0.5:8082", ltr: true);
         if (proxy) Input("publicUrl", "public_url", editor.PublicUrl, value => editor.PublicUrl = value, "publicUrlHelp", placeholder: T("web.admin.nodes.form.publicUrlPlaceholder"), ltrWhenFilled: true);
         Input("group", "group", editor.Group, value => editor.Group = value, "groupHelp", placeholder: T("web.admin.nodes.form.groupPlaceholder"));

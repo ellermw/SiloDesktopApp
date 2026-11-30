@@ -171,6 +171,7 @@ public sealed class DeviceLoginBindingTests
         await setup.StartAsync("Fixture", "Windows");
         var error = await Assert.ThrowsAsync<HttpRequestException>(() => setup.PollAsync("fixture-device"));
         Assert.DoesNotContain("fixture-transport-sensitive-value", error.ToString());
+        TestLogIsolation.Flush(directory);
         var log = File.ReadAllText(Path.Combine(directory, "api_diagnostics.txt"));
         Assert.DoesNotContain("fixture-transport-sensitive-value", log);
     }

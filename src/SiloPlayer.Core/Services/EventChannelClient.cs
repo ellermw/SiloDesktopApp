@@ -485,6 +485,9 @@ public sealed class EventChannelClient : IDisposable
         }
     }
 
+    private sealed class AuthorityChangedException(CancellationToken token)
+        : OperationCanceledException("Event authority changed.", token);
+
     private async Task RunLoop(CancellationToken ct, bool catchUp = false)
     {
         var backoffMs = 1000;
@@ -501,9 +504,16 @@ public sealed class EventChannelClient : IDisposable
                 // back off and retry (catching up) instead of ending the loop for good.
                 Log($"Connection timed out: {ex.Message}");
             }
-            catch (OperationCanceledException)
+            catch (AuthorityChangedException) when (!ct.IsCancellationRequested)
             {
-                { catchUp = false; lock (_lock) _transportCatchUpPending = false; SetPendingTransportCatchUp(ct, false); backoffMs = 1000; continue; }
+                catchUp = false;
+                lock (_lock) _transportCatchUpPending = false;
+                SetPendingTransportCatchUp(ct, false);
+                backoffMs = 1000;
+                continue;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
                 return;
             }
             catch (Exception ex)
@@ -595,7 +605,7 @@ public sealed class EventChannelClient : IDisposable
         StateChanged?.Invoke(WebSocketState.Connecting);
         var connectStartedAt = MonotonicNow();
         var (ticket, lifetimeSeconds) = await MintEventsTicketAsync(ct).ConfigureAwait(false);
-        if (!_apiClient.IsCurrentContext(context)) throw new OperationCanceledException("Event authority changed.", ct);
+        if (!_apiClient.IsCurrentContext(context)) throw new AuthorityChangedException(ct);
 
         var ws = new ClientWebSocket();
         ws.Options.AddSubProtocol("silo.events.v2");
@@ -607,7 +617,7 @@ public sealed class EventChannelClient : IDisposable
             var logUrl = wsUrl.Contains('?') ? wsUrl[..wsUrl.IndexOf('?')] : wsUrl;
             Log($"Connecting to {logUrl} (channels: {string.Join(",", channelsSnapshot)})");
             await ws.ConnectAsync(new Uri(wsUrl), ct);
-            if (!_apiClient.IsCurrentContext(context)) throw new OperationCanceledException("Event authority changed.", ct);
+            if (!_apiClient.IsCurrentContext(context)) throw new AuthorityChangedException(ct);
             onConnected?.Invoke();
             connection = new ConnectionRecord(MonotonicNow(), lifetimeSeconds) { ConnectStartedAt = connectStartedAt };
             var reconnect = false;
@@ -615,7 +625,7 @@ public sealed class EventChannelClient : IDisposable
             {
                 ct.ThrowIfCancellationRequested();
                 if (!ReferenceEquals(_ws, ws) || !_apiClient.IsCurrentContext(context))
-                    throw new OperationCanceledException("Event authority changed.", ct);
+                    throw new AuthorityChangedException(ct);
                 reconnect = _hasConnected && (catchUp || _transportCatchUpPending);
                 if (reconnect)
                 {
@@ -625,7 +635,7 @@ public sealed class EventChannelClient : IDisposable
                 }
                 _pendingTransportCatchUp = false;
                 if (reconnect && !PublishAccessInvalidation(context, out context, transportCatchUp: true))
-                    throw new OperationCanceledException("Event authority changed.", ct);
+                    throw new AuthorityChangedException(ct);
                 _transportCatchUpPending = false;
                 _activeSocketContext = context;
                 _hasConnected = true;
@@ -701,7 +711,7 @@ public sealed class EventChannelClient : IDisposable
             {
                 result = await ws.ReceiveAsync(buffer, ct);
                 if (!_apiClient.IsCurrentContext(context) && !ReferenceEquals(_accessHandledSocket, ws))
-                    throw new OperationCanceledException("Event authority changed.", ct);
+                    throw new AuthorityChangedException(ct);
             }
             catch (OperationCanceledException)
             {

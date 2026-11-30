@@ -219,7 +219,7 @@
                             x:Name="LibrariesCompactDividerIcon"
                             Glyph="&#x2014;"
                             FontSize="18"
-                            Foreground="{StaticResource SidebarBorderBrush}"
+                            Foreground="{StaticResource SidebarSectionDividerBrush}"
                             Visibility="Collapsed" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>

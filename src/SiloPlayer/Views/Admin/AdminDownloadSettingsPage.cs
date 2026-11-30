@@ -178,7 +178,10 @@ public sealed partial class AdminDownloadSettingsPage : Page, IAdminGutterScroll
     {
         // Give the outer frame its viewport width so the 1120px settings column starts at the common gutter.
         var available = _scroller.ActualWidth - _scrollContent.Margin.Left - _scrollContent.Margin.Right;
-        if (available > 0) _scrollContent.Width = Math.Min(_scrollContent.MaxWidth, available);
+        if (available <= 0) return;
+        _scrollContent.Width = Math.Min(_scrollContent.MaxWidth, available);
+        // The left-aligned column must not size to its text: shorter copy would narrow it, stack the rows and keep them stacked.
+        _body.Width = Math.Min(_body.MaxWidth, _scrollContent.Width);
     }
 
     // ------------------------------------------------------------------ row builders

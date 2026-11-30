@@ -52,6 +52,10 @@ public sealed partial class MainWindow
                     // Already refreshes on LocalizedReads.Invalidated. Re-navigation
                     // would retire the visit and cancel accepted playback still preparing in Idle.
                     break;
+                case SearchPage:
+                case CollectionsPage:
+                    // These mounted pages already replace the retired reads in place.
+                    break;
                 case Page:
                     _navigationService.RefreshCurrentEntry();
                     break;
