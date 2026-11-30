@@ -46,7 +46,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
         await Until(() => wire.FitQueries.Any(query => query.Contains("file_order=tmdb"))
             && !HasText(dialog, "different episode's title") && HasText(dialog, "Every file placed"), "read file naming as TMDB");
 
-        Select(Radio(dialog, "episode-order-preview-season-2"));
+        await SelectPreviewSeasonAsync(2);
         await Until(() => HasText(dialog, "Chasm 1"), "long season first episode");
         var longList = Find<ItemsRepeater>(dialog, "episode-order-preview-episodes")!;
         var episodeScroll = Find<ScrollViewer>(dialog, "episode-order-episode-scroll")!;
@@ -62,10 +62,10 @@ internal static partial class EpisodeOrderDialogNativeFixture
             "Scrolling episodes moved the wide layout's header and season navigation.");
         await CaptureDialogAsync(dialog, "preview-long-season-tail");
         outer.ChangeView(null, 0, null, true);
-        Select(Radio(dialog, "episode-order-preview-season-0"));
+        await SelectPreviewSeasonAsync(0);
         await Until(() => HasText(dialog, "Behind the Gate"), "specials episode rows");
         await CaptureDialogAsync(dialog, "preview-specials");
-        Select(Radio(dialog, "episode-order-preview-season-1"));
+        await SelectPreviewSeasonAsync(1);
         Select(Radio(dialog, "episode-order-layout-absolute"));
         await Until(() => HasText(dialog, "522 episodes") && HasText(dialog, "from TVDB S02E04"), "absolute numbering");
         Check(!HasText(dialog, "From TVDB season") && HasText(dialog, "S01E03"), "One season retained provider headings or numbers.");
@@ -77,7 +77,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
         var popup = await OpenPickerAsync(dialog, "episode-order-picker", "episode-order-source-library");
         Select(Radio(popup, "episode-order-source-tvdb"));
         await Until(() => HasText(dialog, "Loading the preview…") && HasText(dialog, "522 episodes")
-            && !Radio(dialog, "episode-order-preview-season-1").IsEnabled, "retained preview dimmed while switching");
+            && Find<RadioButton>(dialog, "episode-order-preview-season-1")?.IsEnabled == false, "retained preview dimmed while switching");
         ((Flyout)Find<Button>(dialog, "episode-order-picker")!.Flyout).Hide();
         await CaptureDialogAsync(dialog, "preview-switching");
         wire.PreviewGate.SetResult();
@@ -129,6 +129,13 @@ internal static partial class EpisodeOrderDialogNativeFixture
         }
         Program.Log("PASS: narrow, Large, and Extra Large navigation and episode rows fit with pinned commands and a clear scroll gutter.");
 
+        async Task SelectPreviewSeasonAsync(int number)
+        {
+            var id = "episode-order-preview-season-" + number;
+            await Until(() => Find<RadioButton>(dialog, id) is { IsLoaded: true, IsEnabled: true, ActualWidth: > 0 }, "season navigation " + number);
+            Select(Radio(dialog, id));
+        }
+
         async Task CloseAsync()
         {
             // The fixture's navigation lifecycle also retires active issuer context.
@@ -160,7 +167,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
                 new("second", "The Wanderer", 1, 4, null, null, false, "/preview-art/broken"),
             ];
             var chasm = Enumerable.Range(1, 520).Select(n => new CustomSeasonEpisode("chasm" + n, "Chasm " + n, 2,
-                n + 3, null, null, false, null)).ToArray();
+                n + 3, null, clean && n <= 54 ? $"The Gate S02E{n + 3:00}.mkv" : null, false, null)).ToArray();
             CustomSeasonEpisode[] specials =
             [
                 new("behind", "Behind the Gate", 0, 1, null, "The Gate - Behind.mkv", false, null),

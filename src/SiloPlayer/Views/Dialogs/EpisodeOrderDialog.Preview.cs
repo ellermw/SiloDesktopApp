@@ -42,6 +42,7 @@ internal sealed partial class EpisodeOrderDialog
         if (!hasCurrentFit)
         {
             var status = Text(T(_fitsFailed ? "preview.failed" : "preview.loading"), 14, muted: true);
+            status.TextAlignment = TextAlignment.Center;
             AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
             var line = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8,
                 HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 18, 0, 12) };
@@ -187,6 +188,7 @@ internal sealed partial class EpisodeOrderDialog
         seasonsScroll.Padding = new Thickness(0, 0, 12, 0);
         panes.Children.Add(seasonsScroll);
         var episodesScroll = Scroll(episodes);
+        episodesScroll.IsTabStop = true;
         episodesScroll.Padding = new Thickness(0, 0, 12, 0);
         AutomationProperties.SetAutomationId(episodesScroll, "episode-order-episode-scroll");
         Grid.SetColumn(episodesScroll, 1);
