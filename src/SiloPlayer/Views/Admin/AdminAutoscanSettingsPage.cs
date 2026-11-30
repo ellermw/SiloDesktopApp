@@ -209,7 +209,7 @@ public sealed partial class AdminAutoscanSettingsPage : Page, IAdminGutterScroll
             var table = new StackPanel { MinWidth = 600 };
             table.Children.Add(ConnectionRow(null, state));
             foreach (var connection in state.Connections) table.Children.Add(ConnectionRow(connection, state));
-            _rows.Children.Add(SiloPlayer.Helpers.ScrollbarGutter.ReserveBottom(new ScrollViewer { Content = table, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled }));
+            _rows.Children.Add(new ScrollViewer { Content = table, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled });
         }
         _renderDialog?.Invoke(state);
     }

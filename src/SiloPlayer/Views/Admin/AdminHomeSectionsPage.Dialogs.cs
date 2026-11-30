@@ -167,7 +167,7 @@ public sealed partial class AdminHomeSectionsPage
             }
             finally { reload.IsEnabled = true; }
         };
-        dialog.Content = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = content, MaxHeight = 560 }); Build();
+        dialog.Content = new ScrollViewer { Content = content, MaxHeight = 560 }; Build();
         KeepOpenWhile(dialog, async _ =>
         {
             error.Visibility = Visibility.Collapsed;
@@ -243,7 +243,7 @@ public sealed partial class AdminHomeSectionsPage
             panel.Children.Add(box);
         }
         panel.Children.Add(U.Text(T(session.Row.Featured ? "web.home.rows.addToOtherLibraries.helpHero" : "web.home.rows.addToOtherLibraries.helpRow"), 13, true));
-        panel.Children.Add(changed); panel.Children.Add(error); dialog.Content = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = panel, MaxHeight = 420 }); Label();
+        panel.Children.Add(changed); panel.Children.Add(error); dialog.Content = new ScrollViewer { Content = panel, MaxHeight = 420 }; Label();
         KeepOpenWhile(dialog, async _ =>
         {
             error.Visibility = Visibility.Collapsed;

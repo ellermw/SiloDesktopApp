@@ -47,7 +47,7 @@ public sealed partial class AdminApiKeysPage : Page, IAdminGutterScrollPage, IAd
             }
             table.Children.Add(Row([key.Label, key.Username, key.KeyPrefix.Length == 0 ? "Unavailable" : key.KeyPrefix + "…", key.Scopes.Count == 0 ? "Full access" : string.Join(", ", key.Scopes), key.RateTier == "elevated" ? "Elevated" : "Standard", Date(key.CreatedAt), key.LastUsedAt == null ? "Never" : Date(key.LastUsedAt)], actions));
         }
-        _ui.Fields.Children.Add(SiloPlayer.Helpers.ScrollbarGutter.ReserveBottom(new ScrollViewer { Content = table, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled }));
+        _ui.Fields.Children.Add(new ScrollViewer { Content = table, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled });
         if (Controller.NextCursor != null)
         {
             var more = U.Action(T("list.loadMore"), "ApiKeysMore"); more.IsEnabled = !Controller.Busy && Controller.Rows.Count < 1000;

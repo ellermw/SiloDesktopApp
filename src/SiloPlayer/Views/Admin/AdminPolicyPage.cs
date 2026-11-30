@@ -297,7 +297,7 @@ public sealed partial class AdminPolicyPage : Page, IAdminGutterScrollPage, IAdm
                 if (detail.Error?.Length > 0) table.Children.Add(U.Text(LocalLog.RedactDiagnosticText(detail.Error), 12));
             }
         }
-        _decisionRows.Children.Add(SiloPlayer.Helpers.ScrollbarGutter.ReserveBottom(new ScrollViewer { Content = table, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled }));
+        _decisionRows.Children.Add(new ScrollViewer { Content = table, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled });
         _decisionRows.Children.Add(Command(T("decisions.previous"), "PolicyPrevious", () => Controller.PageDecisionsAsync(false), !Controller.Busy && Controller.HasPrevious));
         _decisionRows.Children.Add(Command(T("decisions.next"), "PolicyNext", () => Controller.PageDecisionsAsync(true), !Controller.Busy && Controller.NextDecisionCursor != null));
     }

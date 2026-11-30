@@ -416,8 +416,7 @@ public sealed partial class AdminUsersPage
 
     private async Task SettingJsonAsync(JsonObject row)
     {
-        var content = new TextBox { Text = row.ToJsonString(new() { WriteIndented = true }), IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MaxHeight = 580,
-            Padding = new(10, 5, 18, 6) }; // the right padding keeps wrapped JSON clear of the box's scrollbar
+        var content = new TextBox { Text = row.ToJsonString(new() { WriteIndented = true }), IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MaxHeight = 580 };
         var dialog = new ContentDialog { XamlRoot = XamlRoot, Title = T("admin.native.users.prefs.storedTitle", ("key", row.Text("key"))), Content = content, CloseButtonText = T("admin.native.users.prefs.close") };
         _dialog = dialog;
         try { await dialog.ShowAsync(); }

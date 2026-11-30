@@ -329,12 +329,8 @@ public sealed partial class AdminLibrariesPage
             var save = DialogButton(T("web.admin.libraries.rootOverride.save"), "RootOverrideSave", "AccentButtonStyle");
             footer.Children.Add(remove);
             Grid.SetColumn(save, 2); footer.Children.Add(save);
-            // Remove and Save stay pinned below the scrolled fields on a short window.
-            var layout = new Grid { RowSpacing = content.Spacing };
-            layout.RowDefinitions.Add(new() { Height = new(1, GridUnitType.Star) }); layout.RowDefinitions.Add(new() { Height = GridLength.Auto });
-            layout.Children.Add(SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }));
-            Grid.SetRow(footer, 1); layout.Children.Add(footer);
-            var dialog = NewDialog(T("web.admin.libraries.rootOverride.title"), layout, 512);
+            content.Children.Add(footer);
+            var dialog = NewDialog(T("web.admin.libraries.rootOverride.title"), new ScrollViewer { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }, 512);
             var busy = false;
             async Task Run(Func<Task> write, string success, string fallback)
             {

@@ -378,7 +378,7 @@ internal sealed class LogsNativeTable : Grid
         _columns = widths.Length;
         _cellPadding = cellPadding;
         if (useColumnMinimums) _columnMinimums = widths;
-        Children.Add(SiloPlayer.Helpers.ScrollbarGutter.ReserveBottom(new ScrollViewer { Content = _rows, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, HorizontalScrollMode = ScrollMode.Enabled, VerticalScrollMode = ScrollMode.Disabled }));
+        Children.Add(new ScrollViewer { Content = _rows, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, HorizontalScrollMode = ScrollMode.Enabled, VerticalScrollMode = ScrollMode.Disabled });
         var heading = Row(headers.Select(label => (UIElement)LogsNativeUi.Cell(label)).ToArray());
         foreach (var label in heading.Children.OfType<Border>().Select(border => border.Child).OfType<TextBlock>())
         {

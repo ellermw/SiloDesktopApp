@@ -207,7 +207,7 @@ public sealed partial class SettingsPage
         try
         {
             var fileLabel = L("web.home.layout.fileLabel", "Layout file");
-            var source = new TextBox { AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, Height = 200, MinWidth = 360, FontFamily = new FontFamily("Consolas"), FontSize = 12, Padding = new Thickness(10, 5, 18, 6),
+            var source = new TextBox { AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, Height = 200, MinWidth = 360, FontFamily = new FontFamily("Consolas"), FontSize = 12,
                 PlaceholderText = L("web.home.layout.pastePlaceholder", "Or paste the exported JSON here") };
             AutomationProperties.SetName(source, fileLabel);
             var status = new TextBlock { TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };

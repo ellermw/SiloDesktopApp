@@ -26,11 +26,11 @@ internal sealed class AdminInsightsTable : Grid
     internal AdminInsightsTable(int columns)
     {
         _columns = columns;
-        Children.Add(SiloPlayer.Helpers.ScrollbarGutter.ReserveBottom(new ScrollViewer
+        Children.Add(new ScrollViewer
         {
             Content = _rows, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
             HorizontalScrollMode = ScrollMode.Enabled, VerticalScrollMode = ScrollMode.Disabled, IsTabStop = false,
-        }));
+        });
     }
 
     /// <summary>A column's content sits at the start (the default), the end (numbers) or the centre of its cell.</summary>

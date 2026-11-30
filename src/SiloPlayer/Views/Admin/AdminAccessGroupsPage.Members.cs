@@ -161,7 +161,7 @@ public sealed partial class AdminAccessGroupsPage
         }
         void Summarize() => summary.Text = chosen.Count > 0 ? G("addUsers.addSelectedCount", ("count", chosen.Count.ToString())) : "";
         search.TextChanged += (_, _) => { visible = PickerPage; Render(); }; Render();
-        var accepted = await _host.DialogAsync(G("addUsers.title", ("group", Safe(group.Text("name")))), panel, G("addUsers.addSelected"), () => chosen.Count > 0, stillCurrent: () => ReferenceEquals(_editor, editor) && ReferenceEquals(_accounts, accounts) && ReferenceEquals(_groups, groups));
+        var accepted = await _host.DialogAsync(G("addUsers.title", ("group", Safe(group.Text("name")))), new ScrollViewer { Content = panel, MaxHeight = 520 }, G("addUsers.addSelected"), () => chosen.Count > 0, stillCurrent: () => ReferenceEquals(_editor, editor) && ReferenceEquals(_accounts, accounts) && ReferenceEquals(_groups, groups));
         if (!accepted || !Session.IsCurrent(owner)) return;
         await ConfirmMoveAsync(eligible.Where(x => chosen.Contains(x.Text("id"))).ToArray(), groupId, isAdd: true);
     }
@@ -213,7 +213,7 @@ public sealed partial class AdminAccessGroupsPage
             }
             panel.Children.Add(block);
         }
-        var accepted = await _host.DialogAsync(G("moveConfirm.title", ("count", users.Count), ("group", Safe(target.Text("name")))), panel, G("moveConfirm.move"), () => !unresolved && !termsFailed, stillCurrent: () => ReferenceEquals(_editor, editor) && ReferenceEquals(_accounts, accounts) && ReferenceEquals(_groups, groups));
+        var accepted = await _host.DialogAsync(G("moveConfirm.title", ("count", users.Count), ("group", Safe(target.Text("name")))), new ScrollViewer { Content = panel, MaxHeight = 520 }, G("moveConfirm.move"), () => !unresolved && !termsFailed, stillCurrent: () => ReferenceEquals(_editor, editor) && ReferenceEquals(_accounts, accounts) && ReferenceEquals(_groups, groups));
         if (!accepted || !Session.IsCurrent(owner)) return;
         await ApplyMoveAsync(users, targetId, target.Text("name"), isAdd);
     }

@@ -538,12 +538,12 @@ public sealed partial class AdminScheduledTasksPage
     private static ScrollViewer ScrollHistory(Grid table, bool hasErrorText)
     {
         table.ColumnDefinitions[3].MinWidth = hasErrorText ? ErrorMinWidth : 0;
-        var scroller = SiloPlayer.Helpers.ScrollbarGutter.ReserveBottom(new ScrollViewer
+        var scroller = new ScrollViewer
         {
             Content = table,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollMode = ScrollMode.Enabled,
             VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollMode = ScrollMode.Disabled,
-        });
+        };
         scroller.SizeChanged += (_, _) => table.MinWidth = Math.Max(0, scroller.ActualWidth);
         return scroller;
     }

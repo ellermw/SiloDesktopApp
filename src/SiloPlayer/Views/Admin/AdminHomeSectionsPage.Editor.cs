@@ -279,7 +279,7 @@ public sealed partial class AdminHomeSectionsPage
         // The body: a rail of the groups beside the cards (chips above them on a narrow window), each side scrolling on its own.
         var rail = new StackPanel { Spacing = 2, Padding = new(12, 16, 12, 16) }; var railChips = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Padding = new(0, 0, 0, 4) };
         var cards = new StackPanel { Spacing = 24, Padding = _narrow ? new(0, 12, 0, 24) : new(24, 18, 24, 24) };
-        var pane = _kindPane = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = cards, Height = _paneHeight, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
+        var pane = _kindPane = new ScrollViewer { Content = cards, Height = _paneHeight, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
         AutomationProperties.SetAutomationId(pane, "HomeSectionKindPane");
         var sections = new Dictionary<string, FrameworkElement>(StringComparer.Ordinal); string? active = null, refocusGroup = null;
         FrameworkElement Card(AdminHomeRecipe recipe)
@@ -385,7 +385,7 @@ public sealed partial class AdminHomeSectionsPage
         if (_narrow)
         {
             _editorFields.Padding = new(28, 0, 28, 0);
-            _editorFields.Children.Add(SiloPlayer.Helpers.ScrollbarGutter.ReserveBottom(new ScrollViewer { Content = railChips, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollMode = ScrollMode.Disabled }));
+            _editorFields.Children.Add(new ScrollViewer { Content = railChips, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollMode = ScrollMode.Disabled });
             _editorFields.Children.Add(pane);
             if (rows.Count > 0) _editorFields.Children.Add(U.Text(T("web.home.addRow.picker.onPageNote", new { page = PageLabel }), 12, true));
         }
@@ -393,7 +393,7 @@ public sealed partial class AdminHomeSectionsPage
         {
             _editorFields.Padding = new(0);
             var split = new Grid { BorderThickness = new(0, 1, 0, 0), BorderBrush = AdminMonitorUi.Solid(AdminMonitorUi.Border, .9) }; split.ColumnDefinitions.Add(new() { Width = new(232) }); split.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
-            var left = new StackPanel { BorderThickness = new(0, 0, 1, 0), BorderBrush = AdminMonitorUi.Solid(AdminMonitorUi.Border, .9), Height = _paneHeight }; var leftScroll = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = rail, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+            var left = new StackPanel { BorderThickness = new(0, 0, 1, 0), BorderBrush = AdminMonitorUi.Solid(AdminMonitorUi.Border, .9), Height = _paneHeight }; var leftScroll = new ScrollViewer { Content = rail, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
             left.Children.Add(leftScroll);
             if (rows.Count > 0) { var note = U.Text(T("web.home.addRow.picker.onPageNote", new { page = PageLabel }), 13, true); note.Margin = new(20, 4, 12, 12); rail.Children.Add(note); }
             split.Children.Add(left); Grid.SetColumn(pane, 1); split.Children.Add(pane); _editorFields.Children.Add(split);
@@ -506,7 +506,6 @@ public sealed partial class AdminHomeSectionsPage
         if (draft.Featured) { panel.Children.Add(U.Text(T("web.home.addRow.pages.helpHero"), 12, true)); Field(_editorFields, T("web.home.addRow.pages.label"), panel); return; }
         var copies = new ListView { ItemsSource = targets, DisplayMemberPath = "Label", SelectionMode = ListViewSelectionMode.Multiple, IsMultiSelectCheckBoxEnabled = true, MaxHeight = 180 };
         copies.ItemContainerTransitions = new Microsoft.UI.Xaml.Media.Animation.TransitionCollection();
-        SiloPlayer.Helpers.ScrollbarGutter.Reserve(copies); // library names keep clear of the scrollbar while the list scrolls
         AutomationProperties.SetAutomationId(copies, "HomeSectionExtraCopies");
         foreach (var library in targets.Where(library => _extraCopies.Contains(library.Id))) copies.SelectedItems.Add(library);
         copies.SelectionChanged += (_, args) =>
@@ -756,7 +755,7 @@ public sealed partial class AdminHomeSectionsPage
                 finally { if (entered) _posterSlots.Release(); }
             };
         }
-        panel.Children.Add(SiloPlayer.Helpers.ScrollbarGutter.ReserveBottom(new ScrollViewer { Content = rail, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled }));
+        panel.Children.Add(new ScrollViewer { Content = rail, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled });
         return panel;
     }
 }

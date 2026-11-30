@@ -111,7 +111,7 @@ public sealed partial class AdminLibrariesPage
             var current = new StackPanel();
             current.Children.Add(Strong(T("web.admin.common.folderBrowser.currentFolder"), 14));
             var currentPath = Mono("/", 12); currentPath.TextWrapping = TextWrapping.NoWrap; AutomationProperties.SetAutomationId(currentPath, "FolderBrowserCurrent");
-            current.Children.Add(SiloPlayer.Helpers.ScrollbarGutter.ReserveBottom(new ScrollViewer { Content = currentPath, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, HorizontalScrollMode = ScrollMode.Enabled }));
+            current.Children.Add(new ScrollViewer { Content = currentPath, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, HorizontalScrollMode = ScrollMode.Enabled });
             head.Children.Add(current);
             var tools = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
             var up = Action(T("web.admin.common.folderBrowser.up"), "FolderBrowserUp", "arrow-up", "GhostButtonStyle", gap: 10);
@@ -119,7 +119,7 @@ public sealed partial class AdminLibrariesPage
             tools.Children.Add(up); tools.Children.Add(refresh);
             Grid.SetColumn(tools, 1); head.Children.Add(tools);
             var entries = new StackPanel { Padding = new(8), Spacing = 0 };
-            var list = SiloPlayer.Helpers.ScrollbarGutter.Reserve(SiloPlayer.Helpers.ScrollbarGutter.ReserveBottom(new ScrollViewer { Content = entries, Height = 288, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollMode = ScrollMode.Enabled }));
+            var list = new ScrollViewer { Content = entries, Height = 288, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollMode = ScrollMode.Enabled };
             var box = new StackPanel();
             box.Children.Add(head); box.Children.Add(list);
             content.Children.Add(new Border { Child = box, CornerRadius = new(RadiusMd), BorderThickness = new(1), BorderBrush = Tint("BorderBrush", 0.6) });

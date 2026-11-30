@@ -513,6 +513,18 @@ internal static class AdminBackupsNativeFixture
             Invoke(Find<Button>(uploadDialog, "BackupsUploadChooseWhat")!);
             await Until(() => Field(page, "_dialog") is ContentDialog { IsLoaded: true } dialog && !ReferenceEquals(dialog, uploadDialog), "discard confirmation after upload closes");
             var discardDialog = (ContentDialog)Field(page, "_dialog")!;
+            // Scrollbar gutter: the unsaved-changes message fits a full window with no gutter; in a short narrow one it scrolls clear of its bar
+            // with Cancel and Discard pinned below it, at default and Extra Large text.
+            {
+                await Task.Delay(300); discardDialog.UpdateLayout();
+                ScrollViewer Message() => Descendants(discardDialog).OfType<ScrollViewer>().First(viewer => viewer.Content is TextBlock);
+                ScrollbarGutterSurfaces.Fits(Message(), 0, "Unsaved changes, 1440x900");
+                window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(420, 200)); await Task.Delay(400); discardDialog.UpdateLayout();
+                var choices = new List<FrameworkElement> { DialogButton(discardDialog, AdminText.T("common.cancel")), DialogButton(discardDialog, AdminText.T("web.shell.unsavedChanges.discard")) };
+                await ScrollbarGutterSurfaces.OverflowAsync(Message, discardDialog, "Unsaved changes, 420x200", discardDialog, "gutter-unsaved-changes",
+                    (viewer, at) => ScrollbarGutterSurfaces.Reachable(choices, viewer, at));
+                window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1440, 900)); await Task.Delay(300);
+            }
             Check(controller.State.DirtyKeys.Contains("backup.time"), "upload navigation keeps the dirty draft until discard is confirmed");
             Invoke(DialogButton(discardDialog, AdminText.T("web.shell.unsavedChanges.discard")));
             var uploadPage = await WaitForPageAsync(outer, page);

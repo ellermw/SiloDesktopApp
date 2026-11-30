@@ -117,7 +117,7 @@ public sealed partial class AdminNodesPage
             content.Children.Add(devices); RenderDevices();
         }
         content.Children.Add(error);
-        var scroll = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = content, MaxHeight = Math.Max(240, (XamlRoot?.Size.Height ?? 900) - 220), VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
+        var scroll = new ScrollViewer { Content = content, MaxHeight = Math.Max(240, (XamlRoot?.Size.Height ?? 900) - 220), VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot, Title = T(target != null ? "web.admin.nodes.formDialog.editTitle" : proxy ? "web.admin.nodes.formDialog.addProxyTitle" : "web.admin.nodes.formDialog.addTranscodeTitle"),
@@ -282,7 +282,7 @@ public sealed partial class AdminNodesPage
                 catch { }
                 if (!owner.IsCurrent) { issued = null; dialog.Hide(); return; }
                 body.Children.Add(U.Text(T("web.admin.nodes.key.coreUrlLabel"))); body.Children.Add(coreUrl); body.Children.Add(U.Text(T("web.admin.nodes.key.coreUrlHelp"), 13, true));
-                settings = U.Input(T("web.admin.nodes.key.settingsLabel"), "NodeStartSettings"); settings.Width = double.NaN; settings.HorizontalAlignment = HorizontalAlignment.Stretch; settings.IsReadOnly = true; settings.AcceptsReturn = true; settings.Height = 90; settings.TextWrapping = TextWrapping.Wrap; settings.Padding = new(12, 4, 18, 4); settings.FlowDirection = FlowDirection.LeftToRight;
+                settings = U.Input(T("web.admin.nodes.key.settingsLabel"), "NodeStartSettings"); settings.Width = double.NaN; settings.HorizontalAlignment = HorizontalAlignment.Stretch; settings.IsReadOnly = true; settings.AcceptsReturn = true; settings.Height = 90; settings.FlowDirection = FlowDirection.LeftToRight;
                 // The key is shown masked and joins the copied settings only on an explicit Copy settings action, never in page state.
                 var copySettings = U.Action(T("web.admin.nodes.key.copySettings"), "NodeCopySettings"); var settingsHelp = U.Text("", 13, true);
                 void UpdateSettings()

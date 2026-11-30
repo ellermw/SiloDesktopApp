@@ -23,7 +23,7 @@ public sealed partial class AdminBackupsPage
         var dialog = new ContentDialog { XamlRoot = XamlRoot, Title = title };
         dialog.Resources["ContentDialogMaxWidth"] = 560d;
         AutomationProperties.SetAutomationId(dialog, id);
-        dialog.Content = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = build(() => dialog.Hide()), MaxHeight = 640, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        dialog.Content = new ScrollViewer { Content = build(() => dialog.Hide()), MaxHeight = 640, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         _dialog = dialog;
         using var retired = owner?.Token.Register(() => DispatcherQueue.TryEnqueue(() => { if (ReferenceEquals(_dialog, dialog)) dialog.Hide(); }));
         try { await dialog.ShowAsync(); }

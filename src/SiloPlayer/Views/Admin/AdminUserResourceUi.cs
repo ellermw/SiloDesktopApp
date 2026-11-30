@@ -480,7 +480,7 @@ internal sealed class AdminUserResourceHost : IDisposable
         var content = AdminUserResourceUi.Stack(); var message = AdminUserResourceUi.Text(""); message.Foreground = AdminUserResourceUi.Brush("ErrorBrush");
         var reload = AdminUserResourceUi.Button("Reload", "DialogReload", () => { });
         content.Children.Add(fields); content.Children.Add(message); content.Children.Add(reload);
-        var dialog = new ContentDialog { XamlRoot = _page.XamlRoot, Title = title, Content = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = content, MaxHeight = 620 }),
+        var dialog = new ContentDialog { XamlRoot = _page.XamlRoot, Title = title, Content = new ScrollViewer { Content = content, MaxHeight = 620 },
             PrimaryButtonText = confirm, CloseButtonText = AdminUserResourceUi.T("common.cancel"), DefaultButton = ContentDialogButton.Close };
         reload.Click += (_, _) => { dialog.Hide(); _ = ReloadAsync(); };
         void State()
@@ -515,7 +515,7 @@ internal sealed class AdminUserResourceHost : IDisposable
         var message = AdminUserResourceUi.Text(""); message.Foreground = AdminUserResourceUi.Brush("ErrorBrush");
         var reload = AdminUserResourceUi.Button("Reload", "ToolDialogReload", () => { });
         var panel = AdminUserResourceUi.Stack(); panel.Children.Add(content); panel.Children.Add(message); panel.Children.Add(reload);
-        var dialog = new ContentDialog { XamlRoot = _page.XamlRoot, Title = title, Content = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = panel, MaxHeight = 620 }), CloseButtonText = close, DefaultButton = ContentDialogButton.Close };
+        var dialog = new ContentDialog { XamlRoot = _page.XamlRoot, Title = title, Content = new ScrollViewer { Content = panel, MaxHeight = 620 }, CloseButtonText = close, DefaultButton = ContentDialogButton.Close };
         reload.Click += (_, _) => { dialog.Hide(); _ = ReloadAsync(); };
         void State()
         {

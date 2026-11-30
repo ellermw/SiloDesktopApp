@@ -138,14 +138,14 @@ internal static class DashboardViewingHeatmap
             }
         }
 
-        var scroller = SiloPlayer.Helpers.ScrollbarGutter.ReserveBottom(new ScrollViewer
+        var scroller = new ScrollViewer
         {
             Content = content,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollMode = ScrollMode.Auto,
             VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
             VerticalScrollMode = ScrollMode.Disabled,
-        });
+        };
 
         var legend = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, HorizontalAlignment = HorizontalAlignment.Right };
         legend.Children.Add(Text(AdminInsightsText.T("web.admin.insights.activity.heatmap.less"), 11, color: MutedForeground));

@@ -658,7 +658,6 @@ public sealed partial class AdminSignInSettingsPage : Page, IAdminGutterScrollPa
             case AdminSignInEditor.Select: input = U.Select(shownLabel, id, field.Options.Select(o => (o.Value, o.Label))); break;
             case AdminSignInEditor.MultiSelect:
                 var list = new ListView { SelectionMode = ListViewSelectionMode.Multiple, MaxHeight = 180, MinWidth = 200 };
-                SiloPlayer.Helpers.ScrollbarGutter.Reserve(list);
                 foreach (var option in field.Options) list.Items.Add(new ListViewItem { Content = option.Label, Tag = option.Value }); input = list; break;
             case AdminSignInEditor.Multiline: input = AdminAccessPageUi.Multiline(shownLabel, id, "", Math.Clamp(field.Rows, 3, 10) * 24); break;
             default: input = U.Input(shownLabel, id, field.Placeholder, field.Control == "NUMBER"); break;

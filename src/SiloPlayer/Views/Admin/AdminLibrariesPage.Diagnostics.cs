@@ -199,7 +199,7 @@ public sealed partial class AdminLibrariesPage
 
         protected static Border TableFrame(UIElement child) => new()
         {
-            Child = SiloPlayer.Helpers.ScrollbarGutter.ReserveBottom(new ScrollViewer { Content = child, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, HorizontalScrollMode = ScrollMode.Enabled }),
+            Child = new ScrollViewer { Content = child, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, HorizontalScrollMode = ScrollMode.Enabled },
             CornerRadius = new(RadiusXl), BorderThickness = new(1), BorderBrush = Tint("BorderBrush", 0.4), Background = Tint("AppBackgroundBrush", 0.4),
         };
 

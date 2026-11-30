@@ -512,6 +512,18 @@ internal static class AdminStorageSettingsNativeFixture
             Check(Texts(review).Contains("Configure a private S3 bucket to preserve profile avatars."), "unavailable policies explain the missing private bucket");
             Check(!Button(review, "StorageReviewQueue").IsEnabled, "Queue is disabled for an unavailable policy");
             await CaptureAsync(review, "storage-review.png");
+            // Scrollbar gutter (X2): the review body fits a 1440x900 window with no gutter; in a 1440x480 one it scrolls clear of its bar with
+            // Cancel and Queue pinned below it, at default and Extra Large text.
+            {
+                var body = AdminStorageSettingsPage.ReviewScroller(review)!;
+                if (body.ScrollableHeight <= .5) ScrollbarGutterSurfaces.Fits(body, 0, "Storage review, 1440x900");
+                else Program.Log($"TRACE Storage review, 1440x900: the body already overflows by {body.ScrollableHeight:0.#}px; it has no fitting state here.");
+                window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1440, 480)); await Task.Delay(400); review.UpdateLayout();
+                var reviewButtons = new List<FrameworkElement> { Button(review, "StorageReviewCancel"), Button(review, "StorageReviewQueue") };
+                await ScrollbarGutterSurfaces.OverflowAsync(() => AdminStorageSettingsPage.ReviewScroller(review)!, (DependencyObject)body.Content, "Storage review, 1440x480", review, "gutter-storage-review",
+                    (viewer, at) => ScrollbarGutterSurfaces.Reachable(reviewButtons, viewer, at));
+                window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1440, 900)); await Task.Delay(300); review.UpdateLayout();
+            }
             fresh.IsChecked = true;
             await Until(() => controller.State.Review?.Policy == "start_fresh", "policy");
             await Task.Delay(100);

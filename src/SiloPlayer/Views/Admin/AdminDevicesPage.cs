@@ -14,13 +14,10 @@ using static SiloPlayer.Views.Admin.AdminUserResourceUi;
 namespace SiloPlayer.Views.Admin;
 
 /// <summary>Official AdminDevices: fleet pulse, filter rail, grouped device list and the per-device detail with profile tabs. Canonical settings only.</summary>
-public sealed partial class AdminDevicesPage : Page, IAdminPageSuspension, IAdminGutterScrollPage
+public sealed partial class AdminDevicesPage : Page, IAdminPageSuspension
 {
     private readonly AdminUserResourcesApi _api;
     private readonly AdminUserResourceHost _host;
-    FrameworkElement IAdminGutterScrollPage.ScrollContent => _host.Body;
-    // The panes fit the body, not the page: the page spans the shell gutters (IAdminGutterScrollPage).
-    private double ContentWidth => _host.Body.ActualWidth > 0 ? _host.Body.ActualWidth : ActualWidth;
     private AdminRouteRequest _route = new(AdminRoute.Devices);
     private IReadOnlyList<JsonElement> _fleet = [];
     private IReadOnlyDictionary<string, AdminDeviceAnomaly> _anomalies = new Dictionary<string, AdminDeviceAnomaly>();
@@ -44,7 +41,6 @@ public sealed partial class AdminDevicesPage : Page, IAdminPageSuspension, IAdmi
         _host = new(this, new(App.Services.GetRequiredService<AdminMonitorAuthority>()), LoadAsync, Clear);
         BuildPanes();
         SizeChanged += (_, _) => LayoutPanes();
-        _host.Body.SizeChanged += (_, args) => { if (Math.Abs(args.NewSize.Width - args.PreviousSize.Width) > .5) LayoutPanes(); };
     }
     protected override void OnNavigatedTo(NavigationEventArgs e) { base.OnNavigatedTo(e); if (e.Parameter is AdminRouteRequest route) _route = route; _profile = _route.Get("profile") ?? ""; }
     public void SuspendAdminPage() => _host.Suspend();
@@ -52,7 +48,7 @@ public sealed partial class AdminDevicesPage : Page, IAdminPageSuspension, IAdmi
     private void BuildPanes()
     {
         _rail = Stack(14); _list = Stack(0); _detail = Stack(0);
-        _listScroll = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = _list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
+        _listScroll = new ScrollViewer { Content = _list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
         _railPanel = LogsNativeUi.Panel(_rail, 12, 12); _listPanel = LogsNativeUi.Panel(_listScroll, 12, 4); _detailPanel = LogsNativeUi.Panel(_detail, 12, 0);
         _railPanel.VerticalAlignment = _listPanel.VerticalAlignment = _detailPanel.VerticalAlignment = VerticalAlignment.Top; _listScroll.VerticalAlignment = VerticalAlignment.Top; _list.VerticalAlignment = _detail.VerticalAlignment = VerticalAlignment.Top;
     }
@@ -111,10 +107,10 @@ public sealed partial class AdminDevicesPage : Page, IAdminPageSuspension, IAdmi
     private void LayoutPanes()
     {
         if (_panes == null) return; ApplyRowsBound(); _panes.ColumnDefinitions.Clear(); _panes.RowDefinitions.Clear();
-        var width = ContentWidth; var wide = width >= 1050; _listScroll.MaxHeight = wide ? 640 : double.PositiveInfinity; _railPanel.VerticalAlignment = VerticalAlignment.Top; _railPanel.Visibility = Visibility.Visible;
+        var wide = ActualWidth >= 1050; _listScroll.MaxHeight = wide ? 640 : double.PositiveInfinity; _railPanel.VerticalAlignment = VerticalAlignment.Top; _railPanel.Visibility = Visibility.Visible;
         if (wide)
         {
-            _panes.ColumnDefinitions.Add(new() { Width = new(width >= 1440 ? 220 : 200) }); _panes.ColumnDefinitions.Add(new() { Width = new(width >= 1440 ? 360 : 320) }); _panes.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star), MinWidth = 320 });
+            _panes.ColumnDefinitions.Add(new() { Width = new(ActualWidth >= 1440 ? 220 : 200) }); _panes.ColumnDefinitions.Add(new() { Width = new(ActualWidth >= 1440 ? 360 : 320) }); _panes.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star), MinWidth = 320 });
             Grid.SetRow(_railPanel, 0); Grid.SetRow(_listPanel, 0); Grid.SetRow(_detailPanel, 0); Grid.SetColumn(_railPanel, 0); Grid.SetColumn(_listPanel, 1); Grid.SetColumn(_detailPanel, 2);
         }
         else
