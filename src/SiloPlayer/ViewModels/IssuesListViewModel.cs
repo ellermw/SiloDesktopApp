@@ -29,6 +29,7 @@ public sealed partial class IssuesListViewModel : ObservableObject
     private string? _loadedFilter;
     private long _loadedAt;
     private bool _stale = true;
+    private long _loadedRevision = -1;
     private CancellationTokenSource? _load;
 
     public IssuesListViewModel(IssuesApi api, TimeProvider? clock = null, Func<TimeSpan, CancellationToken, Task>? delay = null)
@@ -84,7 +85,8 @@ public sealed partial class IssuesListViewModel : ObservableObject
     {
         var owner = _api.CaptureIdentityContext();
         if (_owner is { } previous && previous != owner) Clear();
-        var fresh = !_stale && _loadedFilter == Filter && _owner == owner && _clock.GetElapsedTime(_loadedAt) < StaleAfter;
+        var fresh = !_stale && _loadedFilter == Filter && _owner == owner && _loadedRevision == _api.ReportsRevision &&
+            _clock.GetElapsedTime(_loadedAt) < StaleAfter;
         if (fresh) return Task.CompletedTask;
         // A read already under way for this viewer and filter answers this visit too.
         if (_reading is { IsCompleted: false } reading && _readingKey == (owner, Filter)) return reading;
@@ -119,6 +121,7 @@ public sealed partial class IssuesListViewModel : ObservableObject
         var ct = _load.Token;
         var owner = _api.CaptureIdentityContext();
         var filter = Filter;
+        var revision = _api.ReportsRevision;
         if (showSkeleton || _owner != owner) Rows.Clear();
         _owner = owner;
         IsLoadingMore = false;
@@ -137,6 +140,7 @@ public sealed partial class IssuesListViewModel : ObservableObject
             _loadedFilter = filter;
             _loadedAt = _clock.GetTimestamp();
             _stale = false;
+            _loadedRevision = revision;
         }
         catch (OperationCanceledException) when (generation != _generation || ct.IsCancellationRequested) { return; }
         catch (Exception error)

@@ -218,6 +218,24 @@ public sealed class IssuesListViewModelTests
     }
 
     [Fact]
+    public async Task AWriteWhileTheListIsOffScreenMakesItStale()
+    {
+        var (h, model, _, _) = Create(request => request.Method == HttpMethod.Post
+            ? IssueWire.Json(IssueFixtures.ResolvedMovieReport)
+            : IssueWire.Json(IssueFixtures.Page(false, null, Report("a"))));
+        using var _h = h;
+        await model.EnsureLoadedAsync();
+        await model.EnsureLoadedAsync();
+        Assert.Single(h.Wire.Calls);
+
+        // The detail page resolves the issue while the retained list is not listening.
+        await h.Api.ResolveAsync("a");
+        await model.EnsureLoadedAsync();
+
+        Assert.Equal(2, h.Wire.Calls.Count(call => call.Method == HttpMethod.Get));
+    }
+
+    [Fact]
     public async Task ARefreshInPlaceKeepsTheRowsUntilTheAnswerAndARefusedOneKeepsThem()
     {
         var fail = false;

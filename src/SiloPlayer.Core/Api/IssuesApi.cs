@@ -43,6 +43,20 @@ public class IssuesApi(SiloApiClient client)
     /// </summary>
     public event Action<IssueReportsChange>? ReportsChanged;
 
+    private long _reportsRevision;
+
+    /// <summary>
+    /// Grows with every write <see cref="ReportsChanged"/> reports, so a list that was not listening (a retained page that
+    /// is off screen) can tell that it is stale.
+    /// </summary>
+    public long ReportsRevision => Interlocked.Read(ref _reportsRevision);
+
+    private void Publish(IssueReportsChange change)
+    {
+        Interlocked.Increment(ref _reportsRevision);
+        ReportsChanged?.Invoke(change);
+    }
+
     /// <summary>A category this client knows, or <c>other</c>.</summary>
     public static string KnownCategory(string? category) =>
         category != null && Categories.Contains(category) ? category : "other";
@@ -113,7 +127,7 @@ public class IssuesApi(SiloApiClient client)
         if (string.IsNullOrWhiteSpace(body.SubmissionId)) throw new ArgumentException("A submission id is required.", nameof(body));
         var report = await client.SendIdentityBoundRequestAsync<IssueReport>(owner ?? CaptureIdentityContext(), HttpMethod.Post,
             "/api/v2/issues", JsonSerializer.SerializeToElement(body, V2Json.Options), ct).ConfigureAwait(false);
-        ReportsChanged?.Invoke(new(report.Id, report, false));
+        Publish(new(report.Id, report, false));
         return report;
     }
 
@@ -141,7 +155,7 @@ public class IssuesApi(SiloApiClient client)
             await client.SendIdentityBoundNoContentAsync(owner ?? CaptureIdentityContext(), HttpMethod.Delete, ReportPath(id), null, ct).ConfigureAwait(false);
             removed = true;
         }
-        finally { ReportsChanged?.Invoke(new(id, null, removed)); }
+        finally { Publish(new(id, null, removed)); }
     }
 
     /// <summary>WebUI <c>issueCreateRefusal</c>: the refusals the report dialog explains itself, or null for any other failure.</summary>
@@ -179,6 +193,6 @@ public class IssuesApi(SiloApiClient client)
             answer = report?.Invoke(result);
             return result;
         }
-        finally { ReportsChanged?.Invoke(new(id, answer, false)); }
+        finally { Publish(new(id, answer, false)); }
     }
 }
