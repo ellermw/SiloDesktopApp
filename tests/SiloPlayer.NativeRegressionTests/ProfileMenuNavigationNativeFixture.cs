@@ -58,7 +58,10 @@ internal static class ProfileMenuNavigationNativeFixture
             .AddSingleton<EpisodeSpoilerPreferences>().AddSingleton<PlayerService>()
             .AddSingleton<SiloPlayer.Services.SiloCast.SiloCastReceiverService>()
             .AddSingleton(new ImageService(Path.Combine(Program.ResultDirectory, "images-" + width)))
-            .AddSingleton<ItemDetailPrefetchCache>();
+            .AddSingleton<ItemDetailPrefetchCache>()
+            // Issues: the shell reads the reporting status for its sidebar entry (issues-list drives the answers).
+            .AddSingleton(_ => new IssuesApi(client)).AddSingleton(sp => new IssueStatusStore(sp.GetRequiredService<IssuesApi>(), client, auth))
+            .AddTransient(sp => new IssuesListViewModel(sp.GetRequiredService<IssuesApi>()));
         if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_UPDATES") == "1")
             AppUpdateNativeFixture.Configure(serviceCollection);
         await using var provider = serviceCollection.BuildServiceProvider();
@@ -93,6 +96,11 @@ internal static class ProfileMenuNavigationNativeFixture
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "sidebar-detached-publication")
             {
                 await SidebarPublicationNativeFixture.RunDetachedAsync(window, provider);
+                return;
+            }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "issues-list")
+            {
+                await IssuesListNativeFixture.RunSidebarAsync(window, provider);
                 return;
             }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "sidebar-publication")
@@ -270,6 +278,8 @@ internal static class ProfileMenuNavigationNativeFixture
                 return SidebarReviewNativeFixture.RespondAsync(request, ct);
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") is "sidebar-publication" or "sidebar-detached-publication")
                 return SidebarPublicationNativeFixture.RespondAsync(request, ct);
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "issues-list" && path.StartsWith("/api/v2/issues", StringComparison.Ordinal))
+                return IssuesListNativeFixture.RespondSidebarAsync(request, ct);
             if (path == "/api/v2/auth/logout") Logouts++;
             var partyProbe = Environment.GetEnvironmentVariable("SILO_NATIVE_WATCH_PARTY_FREEZE") == "1";
             var itemCount = partyProbe ? 100 : 1;

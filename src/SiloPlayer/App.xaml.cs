@@ -481,6 +481,7 @@ public partial class App : Application
         services.AddTransient<DownloadsViewModel>();
         services.AddTransient<RequestsViewModel>();
         services.AddTransient<NotificationsViewModel>();
+        services.AddTransient<IssuesListViewModel>(sp => new IssuesListViewModel(sp.GetRequiredService<IssuesApi>()));
         services.AddTransient<SettingsViewModel>();
         services.AddTransient<WatchTogetherJoinViewModel>();
         services.AddTransient<WatchTogetherRoomViewModel>();

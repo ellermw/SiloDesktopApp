@@ -83,6 +83,8 @@
     <Compile Include="..\..\src\SiloPlayer\ViewModels\WatchlistViewModel.cs" Link="Production\WatchlistViewModel.cs" />
     <Compile Include="..\..\src\SiloPlayer\ViewModels\RequestsViewModel.cs" Link="Production\RequestsViewModel.cs" />
     <Compile Include="..\..\src\SiloPlayer\ViewModels\NotificationsViewModel.cs" Link="Production\NotificationsViewModel.cs" />
+    <Compile Include="..\..\src\SiloPlayer\ViewModels\IssuesListViewModel.cs" Link="Production\IssuesListViewModel.cs" />
+    <Compile Include="..\..\src\SiloPlayer\ViewModels\IssuesPageGate.cs" Link="Production\IssuesPageGate.cs" />
     <Compile Include="..\..\src\SiloPlayer\ViewModels\ProfileSelectViewModel.cs" Link="Production\ProfileSelectViewModel.cs" />
     <Compile Include="..\..\src\SiloPlayer\ViewModels\WatchlistViewModel.Localization.cs" Link="Production\WatchlistViewModel.Localization.cs" />
     <Compile Include="..\..\src\SiloPlayer\ViewModels\SearchViewModel.Localization.cs" Link="Production\SearchViewModel.Localization.cs" />

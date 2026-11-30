@@ -1109,6 +1109,13 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await NotificationsParityNativeFixture.RunAsync(parent, _window);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "issues-list")
+            {
+                // The page on a detached frame, then the sidebar entry in a real shell (one shell per process).
+                await IssuesListNativeFixture.RunAsync(parent, _window);
+                await ProfileMenuNavigationNativeFixture.RunAsync();
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "notification-series")
             {
                 await NotificationSeriesNativeFixture.RunAsync(parent, _window);

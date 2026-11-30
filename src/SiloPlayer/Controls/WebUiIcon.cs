@@ -22,7 +22,7 @@ public static class WebUiIcon
             Source = new Microsoft.UI.Xaml.Media.Imaging.SvgImageSource(new Uri($"ms-appx:///Assets/Icons/{name}.svg")) };
     public static Viewbox Create(string name, double size = 16, Brush? foreground = null, double strokeThickness = 2)
     {
-        if (name is "lock-keyhole" or "lock-keyhole-open" or "x" or "settings" or "circle-user" or "log-out" or "chevron-right" or "chevron-down" or "bell" or "bell-off" or "folder" or "copy" or "hourglass" or "clock" or "external-link")
+        if (name is "lock-keyhole" or "lock-keyhole-open" or "x" or "settings" or "circle-user" or "log-out" or "chevron-right" or "chevron-down" or "bell" or "bell-off" or "folder" or "copy" or "hourglass" or "clock" or "external-link" or "flag" or "arrow-left")
             return new Viewbox { Width = size, Height = size, Child = Navigation(name, 24, foreground), IsHitTestVisible = false };
         var data = name switch
         {
