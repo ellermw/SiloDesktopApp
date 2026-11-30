@@ -3511,6 +3511,7 @@ public sealed partial class MainWindow : Window
         while (removeIndex < NavView.MenuItems.Count &&
                NavView.MenuItems[removeIndex] is not NavigationViewItemHeader)
         {
+            RetainRemovedNavigationItem(NavView.MenuItems[removeIndex]);
             NavView.MenuItems.RemoveAt(removeIndex);
         }
     }
@@ -3664,7 +3665,10 @@ public sealed partial class MainWindow : Window
         var headerIndex = NavView.MenuItems.IndexOf(AppsHeader);
         if (headerIndex < 0) return;
         while (NavView.MenuItems.Count > headerIndex + 1)
+        {
+            RetainRemovedNavigationItem(NavView.MenuItems[headerIndex + 1]);
             NavView.MenuItems.RemoveAt(headerIndex + 1);
+        }
 
         if (!CanExposeAuthenticatedNavigation)
         {
