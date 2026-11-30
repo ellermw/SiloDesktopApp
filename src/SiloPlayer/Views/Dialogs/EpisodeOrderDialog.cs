@@ -31,6 +31,8 @@ internal sealed partial class EpisodeOrderDialog : ContentDialog
     private readonly double _textScale = App.Services.GetService<AccessibilityService>()?.TextScaleFactor ?? 1;
     private readonly ApiIdentityContext _identity;
     private readonly long _access;
+    private readonly long _session;
+    private readonly string? _userId;
     private readonly CancellationTokenSource _lifetime = new();
     private readonly CancellationTokenRegistration _navigation;
     private readonly Grid _root = new();
@@ -65,6 +67,8 @@ internal sealed partial class EpisodeOrderDialog : ContentDialog
         _unsupported = unsupported;
         _identity = _client.CaptureIdentityContext();
         _access = _client.CaptureContext().AccessGeneration;
+        _session = _auth.SessionGeneration;
+        _userId = _auth.CurrentUser?.Id;
         _navigation = navigation.Register(() => DispatcherQueue.TryEnqueue(ForceClose));
 
         _title = Text("", 15, bold: true);
@@ -128,6 +132,9 @@ internal sealed partial class EpisodeOrderDialog : ContentDialog
         {
             if (XamlRoot is { } root) root.Changed += RootChanged;
             _client.ContextInvalidated += OnContextInvalidated;
+            _auth.ProfileChanged += OnContextInvalidated;
+            _auth.UserChanged += OnContextInvalidated;
+            _auth.LoggedOut += OnContextInvalidated;
             EditorDialogPresentation.PlaceCornerClose(this, _heading, _corner);
             Render();
             await LoadAsync();
@@ -137,13 +144,17 @@ internal sealed partial class EpisodeOrderDialog : ContentDialog
             _lifetime.Cancel();
             _navigation.Dispose();
             _client.ContextInvalidated -= OnContextInvalidated;
+            _auth.ProfileChanged -= OnContextInvalidated;
+            _auth.UserChanged -= OnContextInvalidated;
+            _auth.LoggedOut -= OnContextInvalidated;
             if (XamlRoot is { } root) root.Changed -= RootChanged;
         };
         Render();
     }
 
     private bool Current => _client.IsCurrentIdentityContext(_identity)
-        && _client.CaptureContext().AccessGeneration == _access && AuthorizationPolicy.CanCurateMetadata(_auth);
+        && _client.CaptureContext().AccessGeneration == _access && AuthorizationPolicy.CanCurateMetadata(_auth)
+        && _auth.SessionGeneration == _session && _auth.CurrentUser?.Id == _userId;
     private bool Open => !_lifetime.IsCancellationRequested;
 
     private void OnContextInvalidated()
@@ -258,9 +269,14 @@ internal sealed partial class EpisodeOrderDialog : ContentDialog
         }
         void Retire()
         {
-            if (!Current) budget.Cancel();
+            if (Current) return;
+            budget.Cancel();
+            DispatcherQueue.TryEnqueue(() => finishToast?.Invoke(null, ToastContainer.ToastKind.Progress));
         }
         _client.ContextInvalidated += Retire;
+        _auth.ProfileChanged += Retire;
+        _auth.UserChanged += Retire;
+        _auth.LoggedOut += Retire;
         try
         {
             var result = await _api.SaveEpisodeOrderAndWaitAsync(owner, _seriesId, state.ETag!, state.Choice,
@@ -295,6 +311,9 @@ internal sealed partial class EpisodeOrderDialog : ContentDialog
         finally
         {
             _client.ContextInvalidated -= Retire;
+            _auth.ProfileChanged -= Retire;
+            _auth.UserChanged -= Retire;
+            _auth.LoggedOut -= Retire;
             finishToast?.Invoke(null, ToastContainer.ToastKind.Progress);
             _activity.Finish(_identity, _seriesId, orderChanged && Current);
             _saving = false;
@@ -367,7 +386,7 @@ internal sealed partial class EpisodeOrderDialog : ContentDialog
         var refresh = Command(T("refreshSeries"), "episode-order-refresh", "AccentButtonStyle");
         refresh.Click += async (_, _) =>
         {
-            if (!Open || !Current || _saving) return;
+            if (!Open || !Current || _saving || _allowClose) return;
             ForceClose();
             try { await _refreshSeries(); }
             catch (Exception) { if (Current) _toast.Error(AppStrings.Get("web.item.toast.refreshFailed")); }

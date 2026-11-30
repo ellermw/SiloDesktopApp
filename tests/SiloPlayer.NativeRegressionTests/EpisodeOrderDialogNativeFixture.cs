@@ -259,8 +259,8 @@ internal static class EpisodeOrderDialogNativeFixture
             Click(Primary(dialog));
             await Until(() => Toast(toasts, "Renumbering The Gate…") != null, "progress before profile change");
             auth.SelectProfile("other", profile: new() { Id = "other", IsPrimary = true });
-            wire.JobGate.SetResult();
             await Until(() => Toast(toasts, "Renumbering The Gate…") == null, "retired toast cleared");
+            wire.JobGate.SetResult();
             Check(Toast(toasts, "Renumbered The Gate") is not { } completion || ReferenceEquals(earlierCompletion, completion),
                 "A later profile saw the prior renumbering result.");
             Program.Log("PASS: a profile switch dismisses the old progress toast without reporting completion.");
@@ -325,8 +325,9 @@ internal static class EpisodeOrderDialogNativeFixture
         await MediaParityNativeFixture.CaptureAsync(surface, name + ".png");
         foreach (var button in new[] { Primary(dialog), Command(dialog, "CloseButton") })
             Inside(button, surface);
+        var checkAllText = name is "episode-order-large" or "episode-order-extra-large";
         foreach (var text in Desc<TextBlock>(surface).Where(t => t.ActualWidth > 0 && t.ActualHeight > 0 && VisibleIn(t, surface) &&
-            (t.Text.Contains("Watch history, progress") || t.Text.Contains("won't be placed") || t.Text.Contains("Discard your changes")
+            (checkAllText || t.Text.Contains("Watch history, progress") || t.Text.Contains("won't be placed") || t.Text.Contains("Discard your changes")
                 || t.Text.Contains("The series keeps its current episode order."))))
             Inside(text, surface);
         var body = Desc<ScrollViewer>(surface).FirstOrDefault(view => view.ActualHeight > 0 && VisibleIn(view, surface));
