@@ -16,6 +16,7 @@ internal sealed class DirectHttpReader : IDisposable
     private readonly CancellationTokenSource _stop = new();
     private HttpResponseMessage? _response;
     private Stream? _body;
+    private CancellationTokenSource? _bodyDeadline;
     private long _length = -1;
     private long _end;
     private string? _entityTag;
@@ -134,7 +135,7 @@ internal sealed class DirectHttpReader : IDisposable
                 var minimumRate = duration > 0 && _length > 0
                     ? Math.Max(16 * 1024, _length / duration)
                     : 64 * 1024;
-                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
+                var deadline = _bodyDeadline ??= CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
                 deadline.CancelAfter(TimeSpan.FromSeconds(Math.Max(0.001, ProgressWindowSeconds - _readWaitSeconds)));
                 var started = Stopwatch.GetTimestamp();
                 int read;
@@ -154,6 +155,7 @@ internal sealed class DirectHttpReader : IDisposable
                 finally
                 {
                     var waited = Stopwatch.GetElapsedTime(started);
+                    deadline.CancelAfter(Timeout.InfiniteTimeSpan);
                     _readWaitSeconds += waited.TotalSeconds;
                     // A late successful read can satisfy useful progress, but
                     // resetting that budget must not reuse its expired body.
@@ -313,6 +315,8 @@ internal sealed class DirectHttpReader : IDisposable
 
     private void CloseResponse()
     {
+        _bodyDeadline?.Dispose();
+        _bodyDeadline = null;
         _body?.Dispose();
         _body = null;
         _response?.Dispose();

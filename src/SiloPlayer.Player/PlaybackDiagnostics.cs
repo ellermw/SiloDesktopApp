@@ -29,6 +29,9 @@ internal sealed class PlaybackDiagnostics : IDisposable
     private int _queued;
     private bool _disposed;
     private string? _writeError;
+    private (bool Active, long Dropped, string? Error)? _writtenStatus;
+    private bool _sampling = true;
+    private bool _timerRunning = true;
     private const int IncidentRewriteSeconds = 5;
     private string? _incidentWritten;
     private long _incidentWrittenAt;
@@ -74,15 +77,38 @@ internal sealed class PlaybackDiagnostics : IDisposable
                 _after.Clear();
                 _incidentStarted = Stopwatch.GetTimestamp();
                 _incidentFile = $"stall-{DateTime.UtcNow:yyyyMMdd-HHmmssfff}-{_id[..8]}.json";
+                UpdateTimerLocked();
             }
         }
         RequestFlush();
+    }
+
+    public void SetSampling(bool active)
+    {
+        lock (_gate)
+        {
+            if (_disposed || _sampling == active) return;
+            _sampling = active;
+            UpdateTimerLocked();
+        }
+        if (!active) RequestFlush();
+    }
+
+    private void UpdateTimerLocked()
+    {
+        var run = !_disposed && (_sampling || _before != null);
+        if (_disposed || _timerRunning == run) return;
+        _timerRunning = run;
+        if (run) Volatile.Write(ref _previousTick, Stopwatch.GetTimestamp());
+        _timer.Change(run ? 1000 : Timeout.Infinite, run ? 1000 : Timeout.Infinite);
     }
 
     private void Tick()
     {
         try
         {
+            lock (_gate)
+                if (_disposed || !_timerRunning) return;
             var now = Stopwatch.GetTimestamp();
             var interval = Stopwatch.GetElapsedTime(Interlocked.Exchange(ref _previousTick, now), now).TotalMilliseconds;
             Record("sample", new { intervalMs = interval, player = _sample?.Invoke(),
@@ -145,12 +171,26 @@ internal sealed class PlaybackDiagnostics : IDisposable
                         File.Move(path + ".tmp", path, overwrite: true);
                         _incidentWritten = incidentFile;
                         _incidentWrittenAt = Stopwatch.GetTimestamp();
-                        if (complete) lock (_gate) { _before = null; _after.Clear(); _incidentFile = null; }
+                        if (complete)
+                        {
+                            lock (_gate)
+                            {
+                                _before = null;
+                                _after.Clear();
+                                _incidentFile = null;
+                                UpdateTimerLocked();
+                            }
+                        }
                         foreach (var old in new DirectoryInfo(_directory).GetFiles("stall-*.json")
                             .OrderByDescending(file => file.LastWriteTimeUtc).Skip(8)) old.Delete();
                     }
-                    File.WriteAllText(Path.Combine(_directory, "recorder-status.json"), JsonSerializer.Serialize(new {
-                        utc = DateTimeOffset.UtcNow, trace = _id, active = !_disposed, dropped, previousWriteError = _writeError }));
+                    var status = (Active: !_disposed, Dropped: dropped, Error: _writeError);
+                    if (_writtenStatus != status)
+                    {
+                        File.WriteAllText(Path.Combine(_directory, "recorder-status.json"), JsonSerializer.Serialize(new {
+                            utc = DateTimeOffset.UtcNow, trace = _id, active = status.Active, dropped, previousWriteError = status.Error }));
+                        _writtenStatus = status;
+                    }
                     _writeError = null;
                 }
             }

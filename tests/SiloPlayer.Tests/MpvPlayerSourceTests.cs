@@ -3,6 +3,27 @@ namespace SiloPlayer.Tests;
 public sealed class MpvPlayerSourceTests
 {
     [Fact]
+    public void WindowInputSubmitsFireAndForgetCommandsAndOnlyHostHitTestsEmbeddedMotion()
+    {
+        var root = FindRepositoryRoot();
+        var source = File.ReadAllText(Path.Combine(root, "src", "SiloPlayer.Player", "MpvPlayer.cs"));
+        var input = source[source.IndexOf("public void SendMousePos", StringComparison.Ordinal)..
+            source.IndexOf("public void ShowOsdText", StringComparison.Ordinal)];
+        Assert.Contains("SendInputAsync(\"mouse\"", input);
+        Assert.Contains("SendInputAsync(\"keypress\"", input);
+        Assert.Contains("SendInputAsync(\"keydown\"", input);
+        Assert.Contains("SendInputAsync(\"keyup\"", input);
+        Assert.Contains("SendInputAsync(fullArgs)", input);
+        Assert.Contains("mpv_command_async(_mpvHandle, 0, pointers)", input);
+        Assert.DoesNotContain("mpv_command(", input);
+
+        var lua = File.ReadAllText(Path.Combine(root, "libs", "mpv", "scripts", "silo-osc.lua"));
+        var handler = lua[lua.IndexOf("local function handle_mouse_move()", StringComparison.Ordinal)..];
+        Assert.InRange(handler.IndexOf("if state.embedded_pointer then return end", StringComparison.Ordinal),
+            0, handler.IndexOf("get_mouse_pos()", StringComparison.Ordinal) - 1);
+    }
+
+    [Fact]
     public void EscapeAndControllerBackReachOscBeforeNativePlaybackNavigation()
     {
         var window = File.ReadAllText(Path.Combine(

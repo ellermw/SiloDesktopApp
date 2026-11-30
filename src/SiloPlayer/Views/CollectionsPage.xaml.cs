@@ -28,11 +28,13 @@ public sealed partial class CollectionsPage : Page
     private bool _libraryRefreshQueued;
     private bool _libraryRefreshPending;
     private SiloPlayer.Core.Api.CatalogApi? _libraryEvents;
+    private readonly SiloApiClient _client;
     private SiloPlayer.Services.UICustomizationService? _presentationEvents;
 
     public CollectionsPage()
     {
         ViewModel = App.Services.GetRequiredService<CollectionsViewModel>();
+        _client = App.Services.GetRequiredService<SiloApiClient>();
         this.InitializeComponent();
         // Official #4287: Enter or Escape for an IME candidate must not add or cancel the group.
         ImeCompositionGuard.Attach(AddGroupNameBox);
@@ -69,6 +71,8 @@ public sealed partial class CollectionsPage : Page
             // Subscribe through captured instances so Unloaded can always unsubscribe, even after the app's container is gone.
             if (_libraryEvents != null) _libraryEvents.LibraryCacheInvalidated -= CollectionsLibraryInvalidated;
             _libraryEvents = App.Services.GetRequiredService<SiloPlayer.Core.Api.CatalogApi>(); _libraryEvents.LibraryCacheInvalidated += CollectionsLibraryInvalidated;
+            _client.LocalizedReads.Invalidated -= CollectionsLanguageChanged;
+            _client.LocalizedReads.Invalidated += CollectionsLanguageChanged;
             if (_presentationEvents != null) _presentationEvents.Changed -= PosterSizeChanged;
             _presentationEvents = App.Services.GetService<SiloPlayer.Services.UICustomizationService>(); if (_presentationEvents != null) _presentationEvents.Changed += PosterSizeChanged;
         };
@@ -77,14 +81,27 @@ public sealed partial class CollectionsPage : Page
             _wallActive = false;
             ResetWallAdmission();
             if (_libraryEvents != null) _libraryEvents.LibraryCacheInvalidated -= CollectionsLibraryInvalidated; _libraryEvents = null;
+            _client.LocalizedReads.Invalidated -= CollectionsLanguageChanged;
             if (_presentationEvents != null) _presentationEvents.Changed -= PosterSizeChanged; _presentationEvents = null;
             ++_collectionsPageGeneration; _libraryRefreshPending = _libraryRefreshQueued = false;
         };
     }
 
+    private void CollectionsLanguageChanged(long language)
+    {
+        var context = _client.CaptureContext(); var visit = _collectionsPageGeneration;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (!IsLoaded || !_wallActive || visit != _collectionsPageGeneration
+                || language != _client.LocalizedReads.Generation || !_client.IsCurrentContext(context)) return;
+            ResetWallAdmission();
+            _ = ViewModel.RefreshLocalizedCollectionsAsync();
+        });
+    }
+
     private void CollectionsLibraryInvalidated()
     {
-        var client = App.Services.GetRequiredService<SiloPlayer.Core.Api.SiloApiClient>();
+        var client = _client;
         var context = client.CaptureContext(); var generation = _collectionsPageGeneration;
         bool Current() => IsLoaded && generation == _collectionsPageGeneration && client.IsCurrentContext(context);
         DispatcherQueue.TryEnqueue(async () =>
