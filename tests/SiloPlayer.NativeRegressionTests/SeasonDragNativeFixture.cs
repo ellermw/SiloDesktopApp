@@ -323,9 +323,12 @@ internal static partial class EpisodeOrderDialogNativeFixture
                 var choice = Find<RadioButton>(row, "arranger-season-" + key)!;
                 CheckPlainChoice(choice);
                 await ArrangerFocusAsync(footer);
+                MovePointer(header);
                 MovePointer(row);
-                await Wait(() => rename.Opacity == 1 && remove.Opacity == 1 && rename.ActualWidth < 44,
-                    size + " fine hover shows compact season actions");
+                await Until(() => rename.Opacity == 1 && remove.Opacity == 1 && rename.ActualWidth < 44,
+                    size + " fine hover shows compact season actions", () =>
+                    $"rename={rename.ActualWidth}x{rename.ActualHeight}/{rename.Opacity}; delete={remove.ActualWidth}x{remove.ActualHeight}/{remove.Opacity}; " +
+                    $"focus={ControlName(FocusManager.GetFocusedElement(root.XamlRoot))}; pointer=[{string.Join(" | ", pointerTrace)}]");
                 await CaptureDialogAsync(dialog, "arranger-drag-season-actions-hover-" + size);
                 MovePointer(header);
                 await Wait(() => rename.Opacity == 0 && remove.Opacity == 0 && !rename.IsHitTestVisible,
@@ -391,13 +394,8 @@ internal static partial class EpisodeOrderDialogNativeFixture
         void MovePointer(FrameworkElement? target)
         {
             var point = ScreenPoint(target);
-            if (!mouseDown)
-            {
-                Check(DragSetCursorPos(point.X, point.Y), "Could not position the fixture pointer.");
-                return;
-            }
-            // Send movement through Windows' input pipeline while held so
-            // the WinUI island receives the real pointer event and capture.
+            // Inject movement through Windows' input pipeline so WinUI receives
+            // both standalone hover and captured movement in the same way.
             var x = (uint)Math.Clamp(Math.Round((point.X - DragGetSystemMetrics(76)) * 65535d / (DragGetSystemMetrics(78) - 1)), 0, 65535);
             var y = (uint)Math.Clamp(Math.Round((point.Y - DragGetSystemMetrics(77)) * 65535d / (DragGetSystemMetrics(79) - 1)), 0, 65535);
             DragMouseEvent(0xE001, x, y, 0, 0); // move, absolute, virtual desktop, no coalescing
