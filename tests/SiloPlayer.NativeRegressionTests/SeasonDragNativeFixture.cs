@@ -220,7 +220,11 @@ internal static partial class EpisodeOrderDialogNativeFixture
             bool PreviewText(string label) => VisiblePart<Border>(dialog, "arranger-drag-preview") is { } preview && HasText(preview, label);
             bool Highlighted(FrameworkElement? row) => RowBackground(row) is SolidColorBrush brush && Math.Abs(brush.Opacity - .15) < .005;
             Brush? RowBackground(FrameworkElement? row) => row switch { Grid grid => grid.Background, Control control => control.Background, _ => null };
-            double NumberWidth(string key) => Find<TextBlock>(EpisodeRow(key)!, "episode-order-position")!.ActualWidth;
+            double NumberWidth(string key)
+            {
+                var position = Find<TextBlock>(EpisodeRow(key)!, "episode-order-position")!;
+                return ((Grid)position.Parent).ColumnDefinitions[Grid.GetColumn(position)].ActualWidth;
+            }
             Microsoft.UI.Xaml.Shapes.Rectangle Outline(Grid row) =>
                 Find<Microsoft.UI.Xaml.Shapes.Rectangle>(row, "arranger-drop-outline")!;
             void CheckSeasonDropState(Grid target, params Grid[] others)
