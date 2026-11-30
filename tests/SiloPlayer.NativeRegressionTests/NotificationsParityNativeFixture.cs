@@ -59,8 +59,18 @@ internal static class NotificationsParityNativeFixture
                     lines[2] == "Open notification settings to fix it." && lines[3] == "Open notification settings to fix it.", "inbox lines: " + string.Join(" | ", lines));
                 Require(page.FindName("FavoritesToggle") == null && page.FindName("WatchlistToggle") == null && page.FindName("ContinueWatchingToggle") == null && page.FindName("NextUpToggle") != null,
                     "preferences keep only the master switch and Next Up");
+                // The list is the page's scroller. It spans the page, so its scrollbar sits at the window edge and
+                // not at the edge of the centred column, where it covered the timestamps (owner report, 2026-11-30).
+                var list = (ListView)page.FindName("NotificationsList"); var header = (FrameworkElement)page.FindName("InboxHeader");
+                var column = Math.Min(width, 1024d); var gutter = width >= 640 ? 24d : 16d;
+                var headerLeft = header.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point()).X;
+                var rowsRight = rows.Max(row => row.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(row.ActualWidth, 0)).X);
+                Require(Math.Abs(list.ActualWidth - page.ActualWidth) < 1, $"the notifications scroller spans the page: {list.ActualWidth} of {page.ActualWidth}");
+                Require(Math.Abs(header.ActualWidth - (column - 2 * gutter)) < 1 && Math.Abs(headerLeft - ((page.ActualWidth - column) / 2 + gutter)) < 1,
+                    $"the inbox keeps its centred 1024px column and gutters: left {headerLeft}, width {header.ActualWidth}");
+                Require(rowsRight <= page.ActualWidth - gutter + 1, $"rows end {gutter}px short of the scrollbar's edge: {rowsRight} of {page.ActualWidth}");
                 await MediaParityNativeFixture.CaptureAsync(frame, $"notifications-inbox-{width}.png");
-                Program.Log($"PASS: inbox at {width}px shows next episode, watchlist arrival, webhook stopped and destination stopped.");
+                Program.Log($"PASS: inbox at {width}px shows next episode, watchlist arrival, webhook stopped and destination stopped; scroller {list.ActualWidth:0} wide, rows end at {rowsRight:0}.");
                 frame.Navigate(typeof(Page)); await Task.Delay(100);
             }
             wire.EmptyInbox = true;
