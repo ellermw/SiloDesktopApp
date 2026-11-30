@@ -20,7 +20,10 @@ public sealed class SeasonArrangementEditor
         _seasons = seasons.ToList();
         _specials = specials;
         _episodes = data.Seasons.SelectMany(season => season.Episodes).ToDictionary(episode => episode.Key, StringComparer.Ordinal);
-        _providerSeasons = data.Seasons.ToDictionary(season => season.Number);
+        _providerSeasons = data.Seasons
+            .Where(season => season.ProviderTitle.Length > 0 || season.ProviderOverview.Length > 0 ||
+                season.ProviderPosterUrl is { Length: > 0 })
+            .ToDictionary(season => season.Number);
         _fresh = fresh || !data.Saved;
         Basis = data.Choice with { Layout = "custom" };
         Provider = data.StructureProvider;
@@ -44,6 +47,7 @@ public sealed class SeasonArrangementEditor
     public int Number(string id) => id == ArrangeSeasons.Specials ? 0 : Index(id) + 1;
     public CustomSeasonEpisode Episode(string key) => _episodes[key];
     public CustomSeason? ProviderSeason(long number) => _providerSeasons.GetValueOrDefault(number);
+    public ArrangedSeason? Season(string id) => _seasons.Find(season => season.Id == id);
 
     public string Label(string id) => id == ArrangeSeasons.Specials ? ArrangeSeasons.SeasonLabel(0)
         : ArrangeSeasons.SeasonLabel(Number(id), DisplayTitle(id));
@@ -67,11 +71,28 @@ public sealed class SeasonArrangementEditor
     public string Add() => Insert(_seasons.Count, []);
 
     public void Rename(string id, string name)
+        => EditDetails(id, season => season with { Title = name.Trim() });
+
+    public bool SetOverview(string id, string description)
+    {
+        var text = description.Trim();
+        var inherited = ProviderSeason(Number(id))?.ProviderOverview.Trim();
+        return EditDetails(id, season => season with { Overview = text == inherited ? "" : text });
+    }
+
+    public bool SetPoster(string id, CustomSeasonPosterUploaded? poster)
+        => EditDetails(id, season => season with { Poster = poster });
+
+    private bool EditDetails(string id, Func<ArrangedSeason, ArrangedSeason> edit)
     {
         var index = Index(id);
-        if (index < 0) return;
-        _seasons[index] = _seasons[index] with { Title = name.Trim() };
+        if (index < 0) return false;
+        var current = _seasons[index];
+        var next = edit(current);
+        if (next == current) return false;
+        _seasons[index] = next;
         Edited = true;
+        return true;
     }
 
     public string? Heir(string id)

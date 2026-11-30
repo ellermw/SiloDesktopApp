@@ -117,6 +117,7 @@ internal sealed partial class EpisodeOrderDialog
             else UpdateSelection(rebuild: false);
             foreach (var control in EditorDialogPresentation.Descendants<Control>(this))
                 if (control is Button or RadioButton or CheckBox or TextBox) control.IsEnabled = !busy;
+            _details?.UpdateUploadState();
         }
 
         internal void Suspend()

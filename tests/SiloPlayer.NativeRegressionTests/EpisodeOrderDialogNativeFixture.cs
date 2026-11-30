@@ -85,6 +85,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
                     wire.PreviewFixture = false;
                     wire.ArrangerFixture = true;
                     await RunArrangerAsync(root, window, settings, wire, target, toasts, OpenFixtureAsync);
+                    await RunSeasonDetailsAsync(root, window, settings, wire, toasts, OpenFixtureAsync);
                 }
                 return;
             }
@@ -662,6 +663,8 @@ internal static partial class EpisodeOrderDialogNativeFixture
                 return Tagged(Json(new AdminEpisodeOrder(choice, choice.Provider == "" && choice.Layout == "seasons", "tvdb",
                     choice.OrderId == "dvd" ? "DVD Order" : "", providers)));
             }
+            if (ArrangerFixture && path.EndsWith("/custom-seasons/posters"))
+                return await SeasonPosterRouteAsync(request, ct);
             if (path.EndsWith("/custom-seasons"))
             {
                 FitQueries.Enqueue(request.RequestUri.Query);

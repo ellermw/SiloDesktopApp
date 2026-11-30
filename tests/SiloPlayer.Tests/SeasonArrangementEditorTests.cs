@@ -10,11 +10,53 @@ public sealed class SeasonArrangementEditorTests
     {
         static CustomSeasonEpisode Episode(string key, int season, int number) => new(key, key, season, number, null, null, false, null);
         var response = new AdminCustomSeasons(stored, new("tvdb", "dvd", "tmdb", "custom"), "tvdb",
-            [new(1, "Custom title", "Overview", "Provider 1", "", new("hero.webp"), "/uploaded.png", "/provider.png",
+            [new(1, "Custom title", "Overview", "Provider 1", "Provider overview", new("hero.webp"), "/uploaded.png", "/provider.png",
                 [Episode("a", 1, 1), Episode("b", 1, 2), Episode("c", 1, 3)]),
              new(2, "", "", "Provider 2", "", null, null, null, [Episode("d", 2, 1)]),
              new(0, "", "", "", "", null, null, null, [Episode("s", 0, 1)])], 0, 0, [], []);
         return new(new ApiResponse<AdminCustomSeasons>(response, tag), fresh);
+    }
+
+    [Fact]
+    public void SeasonDetailsOnlyMakeActualEditsDirtyAndDoNotSendInheritedValues()
+    {
+        var editor = Editor();
+        var id = editor.Active;
+        var current = editor.Season(id)!;
+        editor.Rename(id, " Custom title ");
+        Assert.False(editor.SetOverview(id, " Overview "));
+        Assert.False(editor.SetPoster(id, current.Poster));
+        Assert.False(editor.Edited);
+        Assert.False(editor.SetOverview(ArrangeSeasons.Specials, "Ignored"));
+        Assert.False(editor.SetPoster("removed-season", current.Poster));
+
+        Assert.True(editor.SetOverview(id, " Provider overview "));
+        Assert.True(editor.SetPoster(id, null));
+        editor.Rename(id, "");
+        var saved = editor.BuildSave().Seasons[0];
+        Assert.Empty(saved.Title);
+        Assert.Empty(saved.Overview);
+        Assert.Null(saved.Poster);
+        Assert.Equal("Provider 1", editor.DisplayTitle(id));
+        Assert.Equal("/provider.png", editor.ProviderSeason(1)!.ProviderPosterUrl);
+        Assert.True(editor.CanSave);
+    }
+
+    [Fact]
+    public void PosterUploadAndDescriptionStayWithTheirSeasonAfterSelectionChanges()
+    {
+        var editor = Editor();
+        var id = editor.Active;
+        var added = editor.Add();
+        Assert.Null(editor.ProviderSeason(editor.Number(added)));
+        var upload = new CustomSeasonPosterUploaded(new("new.webp"), "/new-preview.webp");
+        Assert.True(editor.SetPoster(id, upload));
+        Assert.True(editor.SetOverview(id, " Edited overview "));
+        Assert.Equal(upload, editor.Season(id)!.Poster);
+        Assert.Null(editor.Season(added)!.Poster);
+        var saved = editor.BuildSave().Seasons[0];
+        Assert.Equal("Edited overview", saved.Overview);
+        Assert.Equal(upload.Poster, saved.Poster);
     }
 
     [Theory]

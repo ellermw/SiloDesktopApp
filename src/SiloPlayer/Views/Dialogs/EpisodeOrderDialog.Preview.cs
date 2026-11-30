@@ -255,11 +255,12 @@ internal sealed partial class EpisodeOrderDialog
         return episodesScroll;
     }
 
-    private void Heading(StackPanel panel, string label, double size)
+    private TextBlock Heading(StackPanel panel, string label, double size)
     {
         var heading = Text(label, size, bold: true);
         AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level2);
         panel.Children.Add(heading);
+        return heading;
     }
 
     private static ItemsRepeater EpisodeRows(object source, Func<int, FrameworkElement> realize)

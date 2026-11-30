@@ -73,7 +73,7 @@ internal sealed partial class EpisodeOrderDialog
                         Draw(SeasonId(_model.Active));
                     }
                     if (season.EpisodeKeys.Count == 0) Delete();
-                    else _owner.Confirm(A("deleteTitle", ("season", name)),
+                    else _owner.Confirm(A("deleteTitle", ("season", _model.Label(season.Id))),
                         A("deleteBody", ("count", season.EpisodeKeys.Count), ("heir", _model.Label(heir))),
                         A("deleteConfirm"), AppStrings.Get("common.cancel"), Delete, () => Focus("arranger-delete-" + season.Id));
                 }, "trash-2", iconOnly: true);
@@ -117,12 +117,9 @@ internal sealed partial class EpisodeOrderDialog
         private RadioButton SeasonChoice(string id, string label, string meta, FrameworkElement? artwork = null)
         {
             var special = id == ArrangeSeasons.Specials;
-            var title = _owner.Text(label, 14);
-            title.FontWeight = Microsoft.UI.Text.FontWeights.Medium;
             var choice = new RadioButton
             {
                 GroupName = "arranger-season-navigation", IsChecked = _model.Active == id, IsEnabled = !_busy,
-                Content = ArtworkLine(artwork, 10, title, _owner.Text(meta, 12, muted: true)),
                 Template = _owner.PlainRadio, UseSystemFocusVisuals = true,
                 MinWidth = 0, HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Center,
@@ -130,7 +127,7 @@ internal sealed partial class EpisodeOrderDialog
                 BorderThickness = new Thickness(0), CornerRadius = new CornerRadius(8),
                 Background = Tinted("PrimaryTextBrush", 0),
             };
-            AutomationProperties.SetName(choice, label + " · " + meta);
+            SetSeasonChoiceContent(choice, label, meta, artwork);
             AutomationProperties.SetAutomationId(choice, SeasonId(id));
             _focusTargets[SeasonId(id)] = choice;
             choice.Checked += (_, _) =>
@@ -167,6 +164,14 @@ internal sealed partial class EpisodeOrderDialog
             art.BorderBrush = Tinted("BorderBrush", .60);
             art.Background = Brush("SurfaceBrush");
             return art;
+        }
+
+        private void SetSeasonChoiceContent(RadioButton choice, string label, string meta, FrameworkElement? artwork)
+        {
+            var title = _owner.Text(label, 14);
+            title.FontWeight = Microsoft.UI.Text.FontWeights.Medium;
+            choice.Content = ArtworkLine(artwork, 10, title, _owner.Text(meta, 12, muted: true));
+            AutomationProperties.SetName(choice, label + " · " + meta);
         }
 
         private void BeginRename(string id)
@@ -228,9 +233,11 @@ internal sealed partial class EpisodeOrderDialog
         private StackPanel Episodes()
         {
             var panel = new StackPanel { Spacing = 8 };
-            _owner.Heading(panel, _model.Label(_model.Active), 20);
+            _episodeHeading = _owner.Heading(panel, _model.Label(_model.Active), 20);
             var keys = _model.ActiveEpisodes;
             panel.Children.Add(_owner.Text(A("episodeCount", ("count", keys.Count)), 14, muted: true));
+            _details = _model.Season(_model.Active) is { } season ? new SeasonDetails(this, season) : null;
+            if (_details != null) panel.Children.Add(_details.View);
             if (keys.Count == 0)
             {
                 _rows = null;
