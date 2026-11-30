@@ -120,9 +120,9 @@ public sealed partial class ChoosePasswordPage : Page
     {
         if (_flow == null || !_save.IsEnabled) return;
         _passwordField.ShowError(null);
-        if (!_flow.PasswordSaved && NewPassword.Problem(_password.Password, _confirmation.Password, _flow.Policy) is { } validation)
+        if (!_flow.PasswordSaved && _passwordField.ShowLocalizedError(
+            () => NewPassword.Problem(_password.Password, _confirmation.Password, _flow.Policy)))
         {
-            _passwordField.ShowError(validation);
             _password.Focus(FocusState.Programmatic);
             return;
         }
@@ -138,7 +138,7 @@ public sealed partial class ChoosePasswordPage : Page
         catch (ApiException ex) when (!_flow.PasswordSaved && NewPassword.FieldProblem(ex, "body.new_password") is not null)
         {
             if (_lifetime.IsCancellationRequested) return;
-            _passwordField.ShowError(NewPassword.FieldProblem(ex, "body.new_password"));
+            _passwordField.ShowLocalizedError(() => NewPassword.FieldProblem(ex, "body.new_password"));
             await RefreshPasswordPolicyAsync();
         }
         catch (Exception ex)
