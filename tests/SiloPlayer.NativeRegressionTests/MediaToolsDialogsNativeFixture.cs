@@ -12,6 +12,7 @@ using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Catalog;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Controls;
+using SiloPlayer.Services;
 using SiloPlayer.Views.Dialogs;
 
 internal static class MediaToolsDialogsNativeFixture
@@ -21,9 +22,13 @@ internal static class MediaToolsDialogsNativeFixture
         var slot = typeof(SiloPlayer.App).GetField("_services", BindingFlags.NonPublic | BindingFlags.Static)!; var original = (IServiceProvider)slot.GetValue(null)!;
         using var wire = new Wire(); using var http = new HttpClient(wire); var client = new SiloApiClient(http); client.SetBaseUrl("https://media-tools-fixture.invalid");
         using var auth = new AuthService(client, new AuthApi(client)); auth.SetCurrentUser(new() { Id = "fixture", Role = "admin" });
-        slot.SetValue(null, new Services(original, client, auth));
+        var toast = new ToastService();
+        slot.SetValue(null, new Services(original, client, auth, toast));
         WeakReferenceMessenger.Default.Register<Wire, MediaSurfaceChanged>(wire, static (recipient, message) => recipient.Notices.Add(message));
         var window = new Window { Content = new Grid { Background = (Brush)Application.Current.Resources["AppBackgroundBrush"] } }; var owner = (Grid)window.Content;
+        var toasts = new ToastContainer();
+        owner.Children.Add(toasts);
+        toast.Register(toasts, owner.DispatcherQueue);
         try
         {
             window.AppWindow.Move(new Windows.Graphics.PointInt32(-20000, -20000)); window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1100, 900)); window.AppWindow.Show(false); await Task.Delay(120);
@@ -33,12 +38,15 @@ internal static class MediaToolsDialogsNativeFixture
             await SplitAsync(owner, wire);
             await LargeSplitAsync(owner, wire);
             await GuttersAsync(owner, window, wire, client, auth, slot, original);
+            await ReorderedMetadataAsync(owner, wire, "season", "wide");
+            await ResetRefusalAsync(owner, wire, toasts);
             using (var navigation = new CancellationTokenSource())
             {
                 var abandoned = new MarkerEditorDialog("fixture") { XamlRoot = owner.XamlRoot }; abandoned.BindNavigation(navigation.Token); var abandonedShowing = abandoned.ShowAsync(); await Task.Delay(100); var writesBefore = wire.Writes.Count;
                 navigation.Cancel(); await Until(() => abandonedShowing.Status != Windows.Foundation.AsyncStatus.Started); await abandonedShowing; Check(wire.Writes.Count == writesBefore, "Navigation cancellation writes or retains the old marker editor");
             }
             window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(460, 740)); await Task.Delay(100);
+            await ReorderedMetadataAsync(owner, wire, "episode", "narrow");
             foreach (var dialog in new ItemScopedDialog[] { new MarkerEditorDialog("fixture"), new SeekPreviewsDialog("fixture", new Dictionary<string, string>()), new RedetectMarkersDialog("fixture", true), new SplitVersionsDialog(new MediaItemDetail { ContentId = "fixture", Title = "Fixture movie", Type = "movie" }, 1) })
             {
                 dialog.XamlRoot = owner.XamlRoot; var showing = dialog.ShowAsync(); await Task.Delay(150); dialog.UpdateLayout();
@@ -58,7 +66,7 @@ internal static class MediaToolsDialogsNativeFixture
             Invoke(Descendants<Button>(revoked).Single(button => button.Name == "PrimaryButton")); await Task.Delay(100); Check(wire.Writes.Count == count && wire.Notices.Count == noticesBeforeRevocation, "Revoked marker permission wrote or invalidated remotely"); revoked.Hide(); await revokedShowing;
             Program.Log("PASS: actual media tools load current contracts, gate pending commands, preview before split, invalidate stale plans, and retain visible narrow footers without live API writes.");
         }
-        finally { WeakReferenceMessenger.Default.UnregisterAll(wire); slot.SetValue(null, original); window.Close(); }
+        finally { toast.Unregister(); WeakReferenceMessenger.Default.UnregisterAll(wire); slot.SetValue(null, original); window.Close(); }
     }
     private static async Task MarkersAsync(FrameworkElement owner, Wire wire)
     {
@@ -300,15 +308,123 @@ internal static class MediaToolsDialogsNativeFixture
         private readonly SettingsApi _settings = new(client);
         public object? GetService(Type type) => type == typeof(SiloApiClient) ? client : type == typeof(AuthService) ? auth : type == typeof(CollectionsApi) ? _collections : type == typeof(PlaybackApi) ? _playback : type == typeof(SettingsApi) ? _settings : original.GetService(type);
     }
+    private static async Task ReorderedMetadataAsync(FrameworkElement owner, Wire wire, string type, string size)
+    {
+        const string explanation = "This series uses its own episode order, so Reset to Provider works only on the whole series. To change the order, open the series and choose Manage → Episode Order.";
+        var priorReads = wire.OrderReads.Count;
+        var dialog = MetadataDialog(owner, type, "series-reordered");
+        Check(wire.OrderReads.Count == priorReads, "Episode order was read before the metadata dialog opened");
+        var showing = dialog.ShowAsync();
+        try
+        {
+            await Until(() => Descendants<TextBlock>(dialog).Any(text =>
+                text.Text == explanation && text.Visibility == Visibility.Visible && text.ActualHeight > 0));
+            var reset = ResetButton(dialog);
+            var note = Descendants<TextBlock>(dialog).Single(text => text.Text == explanation);
+            var surface = Descendants<Border>(dialog).Single(border => border.Name == "BackgroundElement");
+            dialog.UpdateLayout();
+            var notePoint = note.TransformToVisual(surface).TransformPoint(new Windows.Foundation.Point());
+            var resetPoint = reset.TransformToVisual(surface).TransformPoint(new Windows.Foundation.Point());
+            Check(!reset.IsEnabled && dialog.IsPrimaryButtonEnabled, "Reordered child must disable Reset while retaining Save");
+            Check(Microsoft.UI.Xaml.Automation.AutomationProperties.GetHelpText(reset) == explanation, "Reset has no accessible explanation");
+            Check(notePoint.Y >= resetPoint.Y + reset.ActualHeight && notePoint.Y + note.ActualHeight <= surface.ActualHeight + 1,
+                "The explanation is not visible below Reset and inside the footer");
+            Check(notePoint.X >= 0 && notePoint.X + note.ActualWidth <= surface.ActualWidth + 1, "The explanation exceeds the dialog width");
+            Check(wire.OrderReads.Count == priorReads + 1 &&
+                wire.OrderReads.Last() == "/api/v2/admin/items/series-reordered/episode-order?orders=false",
+                "The metadata dialog must read the parent series without asking providers for orders");
+            await MediaParityNativeFixture.CaptureAsync(surface, $"edit-metadata-reordered-{type}-{size}.png");
+            Program.Log($"PASS: reordered {type} metadata shows a disabled Reset and a visible explanation in its {size} footer.");
+        }
+        finally { dialog.Hide(); await showing; }
+    }
+
+    private static async Task ResetRefusalAsync(FrameworkElement owner, Wire wire, ToastContainer toasts)
+    {
+        var orderReads = wire.OrderReads.Count;
+        var wholeSeries = MetadataDialog(owner, "series", "series-reordered");
+        var showing = wholeSeries.ShowAsync();
+        try
+        {
+            await Until(() => ResetButton(wholeSeries).IsEnabled);
+            Check(wire.OrderReads.Count == orderReads, "Reset on the whole series unnecessarily reads episode order");
+        }
+        finally { wholeSeries.Hide(); await showing; }
+
+        var olderServer = MetadataDialog(owner, "episode", "series-legacy");
+        showing = olderServer.ShowAsync();
+        try
+        {
+            await Until(() => wire.OrderReads.Count == orderReads + 1 && ResetButton(olderServer).IsEnabled);
+            Check(Microsoft.UI.Xaml.Automation.AutomationProperties.GetHelpText(ResetButton(olderServer)) is "" or null,
+                "An older server incorrectly disables Reset");
+        }
+        finally { olderServer.Hide(); await showing; }
+
+        var dialog = MetadataDialog(owner, "episode", "series-inherited");
+        showing = dialog.ShowAsync();
+        try
+        {
+            await Until(() => wire.OrderReads.Count == orderReads + 2 && ResetButton(dialog).IsEnabled);
+            var reset = ResetButton(dialog);
+            Check(Microsoft.UI.Xaml.Automation.AutomationProperties.GetHelpText(reset) is "" or null,
+                "An inherited series order shows the refusal explanation");
+            reset.Flyout.ShowAt(reset);
+            var confirmation = (StackPanel)((Flyout)reset.Flyout).Content;
+            var confirm = confirmation.Children.OfType<Button>().Single();
+            await Until(() => confirm.IsLoaded);
+            Invoke(confirm);
+            const string expected = "This series uses its own episode order. Reset the whole series instead of one season or episode.";
+            await Until(() => Descendants<TextBlock>(toasts).Any(text => text.Text == expected));
+            var write = wire.Writes.Last();
+            Check(write.Path == "/api/v2/admin/items/episode-metadata/refresh-metadata" &&
+                write.Body.GetProperty("mode").GetString() == "reset" && !dialog.HasSaved,
+                "A reordered_series refusal was not observed on the actual atomic Reset command");
+            Program.Log("PASS: whole-series, inherited and older-server Reset stay available, and a 422 reordered_series shows the catalog message.");
+        }
+        finally { dialog.Hide(); await showing; }
+    }
+
+    private static EditMetadataDialog MetadataDialog(FrameworkElement owner, string type, string seriesId)
+        => new(new MediaItemDetail { ContentId = type + "-metadata", Type = type, SeriesId = seriesId, Title = "The Gate" })
+        {
+            XamlRoot = owner.XamlRoot,
+        };
+
+    private static Button ResetButton(EditMetadataDialog dialog)
+        => (Button)typeof(EditMetadataDialog).GetField("_reset", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(dialog)!;
+
     private static void Check(bool value, string message) { if (!value) throw new InvalidOperationException(message); }
     private static void Invoke(Button button) => ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)).Invoke();
     private static async Task Until(Func<bool> ready) { for (var i = 0; i < 160; i++) { if (ready()) return; await Task.Delay(20); } throw new TimeoutException("Media tools did not settle"); }
     private static IEnumerable<T> Descendants<T>(DependencyObject node) where T : DependencyObject { if (node is T item) yield return item; for (var i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++) foreach (var child in Descendants<T>(VisualTreeHelper.GetChild(node, i))) yield return child; }
-    private sealed class Services(IServiceProvider original, SiloApiClient client, AuthService auth) : IServiceProvider { public object? GetService(Type type) => type == typeof(SiloApiClient) ? client : type == typeof(AuthService) ? auth : original.GetService(type); }
+    private sealed class Services : IServiceProvider
+    {
+        private readonly IServiceProvider _original;
+        private readonly Dictionary<Type, object> _services;
+
+        public Services(IServiceProvider original, SiloApiClient client, AuthService auth, ToastService toast)
+        {
+            _original = original;
+            var maintenance = new MediaMaintenanceApi(client);
+            _services = new()
+            {
+                [typeof(SiloApiClient)] = client,
+                [typeof(AuthService)] = auth,
+                [typeof(MediaMaintenanceApi)] = maintenance,
+                [typeof(EpisodeOrderApi)] = new EpisodeOrderApi(client, maintenance),
+                [typeof(CatalogApi)] = new CatalogApi(client),
+                [typeof(ToastService)] = toast,
+            };
+        }
+
+        public object? GetService(Type type) => _services.TryGetValue(type, out var service) ? service : _original.GetService(type);
+    }
     private record Write(string Path, JsonElement Body);
     private sealed class Wire : HttpMessageHandler
     {
         public List<MediaSurfaceChanged> Notices = [];
+        public List<string> OrderReads = [];
         public List<Write> Writes = []; public TaskCompletionSource? Gate; public bool SeekOff; public int FileCount = 2, HistoryCount = 1, SeekFiles = 1, Candidates, Collections, PlayRows;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -324,9 +440,38 @@ internal static class MediaToolsDialogsNativeFixture
                 return Json(new { items = Enumerable.Range(1, Collections).Select(index => new { id = $"collection-{index}", name = $"Fixture collection {index} with a longer name", collection_type = "manual", creator_profile_id = "fixture" }), groups = Array.Empty<object>() });
             if (path == "/api/v2/admin/playback-history")
                 return Json(new { items = Enumerable.Range(1, PlayRows).Select(index => new { username = "Fixture", profile_name = $"Profile {index}", title = "Fixture movie", started_at = "2026-10-09T16:04:00Z", play_method = "DirectPlay", end_position_seconds = 600 + index }), page = new { has_more = false } });
+            if (path == "/api/v2/libraries/capabilities")
+                return new(HttpStatusCode.OK) { Content = new StringContent("""{"episode_ordering":true}""") };
+            if (path == "/api/v2/admin/catalog/capabilities")
+                return new(HttpStatusCode.OK) { Content = new StringContent("""{"item_metadata_reset":true}""") };
+            if (path.EndsWith("/episode-order"))
+            {
+                OrderReads.Add(request.RequestUri.PathAndQuery);
+                if (path.Contains("/series-legacy/")) return new(HttpStatusCode.NotFound);
+                var inherited = path.Contains("/series-inherited/");
+                var jsonOrder = JsonSerializer.Serialize(new
+                {
+                    inherited, library_provider = "tvdb", order_name = inherited ? "" : "DVD Order", providers = Array.Empty<object>(),
+                    choice = new { provider = inherited ? "" : "tvdb", order_id = inherited ? "" : "dvd", file_order = "", layout = "seasons" },
+                });
+                return new(HttpStatusCode.OK) { Content = new StringContent(jsonOrder) };
+            }
+            if (path == "/api/v2/catalog/items/episode-metadata")
+                return new(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"content_id":"episode-metadata","type":"episode","title":"The Gate","series_id":"series-inherited"}"""),
+                };
             if (path.EndsWith("/files") && FileCount > 2)
                 return new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { items = Enumerable.Range(0, FileCount).Select(index => new { id = index.ToString(), library_id = "1", observed_root_path = "/folder", file_path = $"/folder/{index}.mkv" }), page = new { has_more = false } })) };
             if (isWrite) { body = JsonSerializer.Deserialize<JsonElement>(request.Content == null ? "{}" : await request.Content.ReadAsStringAsync(ct)); Writes.Add(new(path, body)); if (Gate != null) await Gate.Task.WaitAsync(ct); }
+            if (path.EndsWith("/refresh-metadata"))
+                return new(HttpStatusCode.UnprocessableEntity)
+                {
+                    Content = new StringContent("""
+                        {"type":"https://fixture.invalid/docs/api/v2/problems/validation_failed","detail":"Fixture validation refusal",
+                         "errors":[{"location":"body.mode","code":"reordered_series","detail":"Fixture field detail"}]}
+                        """, System.Text.Encoding.UTF8, "application/problem+json"),
+                };
             var json = path.EndsWith("/history") ? "{\"history\":[{\"created_at\":\"2026-10-09T16:04:00Z\",\"username\":\"Fixture\",\"segment\":\"intro\",\"action\":\"set\",\"before\":null,\"after\":{\"start_seconds\":90,\"end_seconds\":110}}]}" : path.EndsWith("/effective") ? "{\"markers.detect_intros\":\"false\",\"markers.detect_credits\":\"true\"}" : path.EndsWith("/trickplay") ? "{\"files\":[{\"file_id\":\"1\",\"state\":\"" + (SeekOff ? "off" : "ready") + "\",\"thumbnail_count\":100,\"thumbnail_width\":320,\"interval_ms\":10000}]}" : path.EndsWith("/regenerate") ? "{\"queued\":1}" : path.EndsWith("/files") ? "{\"items\":[{\"id\":\"1\",\"library_id\":\"1\",\"observed_root_path\":\"/folder\",\"file_path\":\"/folder/A.mkv\"},{\"id\":\"2\",\"library_id\":\"1\",\"observed_root_path\":\"/folder\",\"file_path\":\"/folder/B.mkv\"}],\"page\":{\"has_more\":false}}" : path.EndsWith("/split") ? JsonSerializer.Serialize(new { dry_run = body.GetProperty("dry_run").GetBoolean(), files_moved = 1, target_content_id = "fixture-target", target_created = true, reattribution = new { progress_moved = 1, history_moved = 2, history_ambiguous = 0, downloads = 1 } }) : path.Contains("/markers/items/") ? "{\"intro\":{\"start_seconds\":90.4,\"end_seconds\":110.5}}" : "{}";
             return new(HttpStatusCode.OK) { Content = new StringContent(json) };
         }
