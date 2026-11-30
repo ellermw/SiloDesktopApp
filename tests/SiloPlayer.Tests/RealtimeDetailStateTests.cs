@@ -82,7 +82,10 @@ public sealed class RealtimeDetailStateTests
     public async Task LocalFinalSaveRefreshesTheMountedPlayActionAndLoadedSeasonCounts(
         string type, bool includeTarget, string? nextTarget)
     {
-        using var scope = new Scope(type) { IncludeTarget = includeTarget, FreshTarget = nextTarget };
+        // Receive also queues a separately timed sweep. Hold that timer while
+        // checking the explicit post-playback read and its save barrier.
+        using var scope = new Scope(type, new RealtimeMediaStateRefreshTests.ManualClock())
+            { IncludeTarget = includeTarget, FreshTarget = nextTarget };
         var item = scope.Vm.Item!;
         item.PlayContentId = "finished-episode"; item.PlaySeasonNumber = 1;
         item.UserData!.InProgressCount = 1;
@@ -1623,7 +1626,7 @@ public sealed class RealtimeDetailStateTests
             if (IncludeTarget) { detail.PlayContentId = FreshTarget; detail.PlaySeasonNumber = 2; }
             return detail;
         }
-        internal Scope(string type)
+        internal Scope(string type, TimeProvider? localProgressTimeProvider = null)
         {
             _http = new HttpClient(this, false);
             Client = new SiloApiClient(_http); Client.SetBaseUrl("https://realtime-detail.invalid"); Client.SetProfile("profile");
@@ -1632,7 +1635,7 @@ public sealed class RealtimeDetailStateTests
             var catalog = new CatalogApi(Client);
             _cache = new(catalog, _auth);
             DetailCacheInvalidation.Attach(_cache);
-            Vm = new ItemDetailViewModel(catalog, _cache);
+            Vm = new ItemDetailViewModel(catalog, _cache, localProgressTimeProvider);
             Vm.Item = new() { ContentId = type == "series" ? "series" : "season", SeriesId = type == "season" ? "series" : null,
                 Type = type, EpisodeCount = 4, UserData = new() { UnplayedCount = 4 } };
             Vm.Seasons.Add(new() { ContentId = "season", SeasonNumber = 1, EpisodeCount = 4, UserData = new() { UnplayedCount = 4 } });

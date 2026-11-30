@@ -5,7 +5,7 @@ namespace SiloPlayer.Core.Services;
 /// <summary>Opt-in timings for a local browsing diagnosis; never logs URLs or item data.</summary>
 public static class LibraryPerformanceTrace
 {
-    private static readonly bool Enabled =
+    public static readonly bool Enabled =
         Environment.GetEnvironmentVariable("SILOPLAYER_LIBRARY_DIAGNOSTICS") == "1";
 
     public static Scope Measure(string? operation, double minimumMilliseconds = 0) =>

@@ -718,6 +718,7 @@ public sealed class AdminAccessSecurityTests
         using var kit = AdminMonitorKit.Create(); using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth); using var owner = authority.Capture();
         kit.Http.Respond = (_, _) => throw new HttpRequestException("synthetic-secret-echo");
         await Assert.ThrowsAnyAsync<Exception>(() => Call(Api("AdminApiKeysApi", kit.Client), "CreateAsync", owner, "Fixture", "1", Array.Empty<string>()));
+        TestLogIsolation.Flush(directory);
         var logs = string.Join("\n", Directory.GetFiles(directory).Select(File.ReadAllText));
         Assert.DoesNotContain("synthetic-secret-echo", logs);
         Assert.Contains("admin_access_transport_failed", logs);

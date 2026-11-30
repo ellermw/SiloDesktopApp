@@ -6,6 +6,39 @@ namespace SiloPlayer.Tests;
 
 public sealed class PlaybackDiagnosticsTests
 {
+    [Fact]
+    public async Task IdleRecorderStopsSamplingAndStatusWritesUntilPlaybackReturns()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "silo-flight-idle-" + Guid.NewGuid().ToString("N"));
+        var samples = 0;
+        using var recorder = new PlaybackDiagnostics(() => Interlocked.Increment(ref samples), directory);
+        recorder.SetSampling(false);
+        await recorder.FlushAsync();
+        var trace = Path.Combine(directory, "playback-current.jsonl");
+        var status = Path.Combine(directory, "recorder-status.json");
+        var traceSize = new FileInfo(trace).Length;
+        var statusTime = File.GetLastWriteTimeUtc(status);
+        await Task.Delay(2200);
+        Assert.Equal(0, Volatile.Read(ref samples));
+        Assert.Equal(traceSize, new FileInfo(trace).Length);
+        Assert.Equal(statusTime, File.GetLastWriteTimeUtc(status));
+
+        recorder.SetSampling(true);
+        await Task.Delay(1200);
+        await recorder.FlushAsync();
+        Assert.InRange(Volatile.Read(ref samples), 1, 2);
+        Assert.True(new FileInfo(trace).Length > traceSize);
+        Assert.Equal(statusTime, File.GetLastWriteTimeUtc(status));
+
+        recorder.SetSampling(false);
+        var beforeIncident = Volatile.Read(ref samples);
+        recorder.Incident("fixture_while_idle");
+        await Task.Delay(1200);
+        await recorder.FlushAsync();
+        Assert.True(Volatile.Read(ref samples) > beforeIncident);
+        Assert.Contains("fixture_while_idle", await File.ReadAllTextAsync(Directory.GetFiles(directory, "stall-*.json").Single()));
+    }
+
     [Theory]
     [InlineData("headers", "headers", "progress_deadline")]
     [InlineData("body", "body", "progress_deadline")]

@@ -172,7 +172,7 @@ public sealed class HlsProxy : IDisposable
                 }
 
                 request.Headers.TryGetValue("Range", out var range);
-                await ServeRemoteAsync(stream, remoteUrl, range, headOnly, ct).ConfigureAwait(false);
+                await ServeRemoteAsync(client.Client, stream, remoteUrl, range, headOnly, ct).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
@@ -181,6 +181,7 @@ public sealed class HlsProxy : IDisposable
     }
 
     private async Task ServeRemoteAsync(
+        Socket client,
         NetworkStream stream,
         string rawRemoteUrl,
         string? range,
@@ -189,6 +190,8 @@ public sealed class HlsProxy : IDisposable
     {
         for (var attempt = 0; attempt < 15 && !ct.IsCancellationRequested; attempt++)
         {
+            if (attempt > 0 && IsDownstreamDisconnected(client))
+                return;
             var remoteUrl = ApplyCurrentAuthentication(rawRemoteUrl);
             var responseStarted = false;
             try
@@ -322,31 +325,47 @@ public sealed class HlsProxy : IDisposable
         await WriteResponseAsync(stream, 404, "Not Found", "text/plain", null, headOnly, ct).ConfigureAwait(false);
     }
 
+    private static bool IsDownstreamDisconnected(Socket client)
+    {
+        if (!client.Poll(0, SelectMode.SelectRead))
+            return false;
+
+        // mpv keeps its send side open while waiting for a response. TCP cannot
+        // distinguish its graceful close from a send-side half-close, so EOF
+        // also ends retries on this loopback endpoint.
+        Span<byte> probe = stackalloc byte[1];
+        var received = client.Receive(probe, SocketFlags.Peek, out var error);
+        return (error == SocketError.Success && received == 0)
+            || error is SocketError.ConnectionReset or SocketError.ConnectionAborted
+            or SocketError.NetworkReset or SocketError.NotConnected;
+    }
+
     private static async Task CopyWithIdleTimeoutAsync(
         Stream input,
         Stream output,
         CancellationToken ct)
     {
         var buffer = ArrayPool<byte>.Shared.Rent(CopyBufferSize);
+        using var idleCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         try
         {
             while (true)
             {
                 int read;
-                using (var idleCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                idleCts.CancelAfter(UpstreamIdleTimeout);
+                try
                 {
-                    idleCts.CancelAfter(UpstreamIdleTimeout);
-                    try
-                    {
-                        read = await input.ReadAsync(
-                            buffer.AsMemory(0, CopyBufferSize),
-                            idleCts.Token).ConfigureAwait(false);
-                    }
-                    catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-                    {
-                        throw new TimeoutException(
-                            $"No HLS media data arrived for {UpstreamIdleTimeout.TotalSeconds:0} seconds.");
-                    }
+                    read = await input.ReadAsync(
+                        buffer.AsMemory(0, CopyBufferSize),
+                        idleCts.Token).ConfigureAwait(false);
+                    // A downstream write is not time spent waiting for upstream.
+                    idleCts.CancelAfter(Timeout.InfiniteTimeSpan);
+                    idleCts.Token.ThrowIfCancellationRequested();
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    throw new TimeoutException(
+                        $"No HLS media data arrived for {UpstreamIdleTimeout.TotalSeconds:0} seconds.");
                 }
 
                 if (read == 0)

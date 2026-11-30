@@ -19,13 +19,13 @@ public partial class CollectionsViewModel : ObservableObject
 
     private readonly CollectionsApi _collectionsApi;
     private readonly CatalogApi _catalogApi;
-    private TaskCompletionSource? _loadCompletion;
-    private bool? _reloadPersonalOnly;
+    private CollectionsLoad? _activeLoad;
     private long _loadGeneration;
-    private ApiRequestContext? _loadContext;
+    private long _loadLanguage = -1;
     private ApiRequestContext? _displayContext;
     private DateTimeOffset _serverLoadedAt;
     private long _serverLoadedLanguage;
+    private long _capabilitiesLanguage;
     private static readonly TimeSpan ServerCollectionsFreshness = TimeSpan.FromSeconds(60);
     private Task<CollectionsApi.PersonalOrderSnapshot>? _dragSnapshot;
     [ObservableProperty] private bool _isCollectionMutationPending;
@@ -33,6 +33,15 @@ public partial class CollectionsViewModel : ObservableObject
     private readonly SiloApiClient? _requestClient;
     public ObservableCollection<Profile> Profiles { get; } = [];
     public CollectionCapabilitiesResponse? Capabilities { get; private set; }
+
+    private sealed class CollectionsLoad(ApiRequestContext? context, long language)
+    {
+        public ApiRequestContext? Context { get; } = context;
+        public long Language { get; set; } = language;
+        public TaskCompletionSource Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool? ReloadPersonalOnly { get; set; }
+        public TaskCompletionSource? ReloadCompletion { get; set; }
+    }
 
     public CollectionsViewModel(CollectionsApi collectionsApi, CatalogApi catalogApi, AuthApi? authApi = null, SiloApiClient? requestClient = null)
     {
@@ -188,6 +197,9 @@ public partial class CollectionsViewModel : ObservableObject
     [ObservableProperty]
     private string? _lastImportMessage;
 
+    public Task RefreshLocalizedCollectionsAsync() => _loadLanguage == _catalogApi.LocalizedReadGeneration
+        ? Task.CompletedTask : LoadCollectionsCommand.ExecuteAsync(null);
+
     [RelayCommand(AllowConcurrentExecutions = true)]
     private Task LoadCollectionsAsync() => LoadCollectionsCoreAsync(personalOnly: false);
 
@@ -204,51 +216,69 @@ public partial class CollectionsViewModel : ObservableObject
     private Task LoadCollectionsCoreAsync(bool personalOnly)
     {
         var context = _requestClient?.CaptureContext();
-        if (_loadCompletion is { } running && _loadContext == context)
+        var language = _catalogApi.LocalizedReadGeneration;
+        var running = _activeLoad;
+        if (running != null && running.Context == context && running.Language == language)
         {
-            _reloadPersonalOnly = (_reloadPersonalOnly ?? true) && personalOnly;
-            return running.Task;
+            running.ReloadPersonalOnly = (running.ReloadPersonalOnly ?? true) && personalOnly;
+            running.ReloadCompletion ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+            return running.ReloadCompletion.Task;
         }
 
-        var owner = _loadCompletion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        _loadContext = context;
-        _reloadPersonalOnly = null;
-        _ = RunCollectionsLoadsAsync(owner, context, personalOnly);
-        return owner.Task;
+        var replacement = new CollectionsLoad(context, language);
+        if (running != null && running.Context == context)
+        {
+            // The replacement starts after every queued reload request. Let those callers
+            // await its result even if an obsolete transport read is still settling.
+            replacement.ReloadCompletion = running.ReloadCompletion;
+            running.ReloadCompletion = null;
+        }
+
+        personalOnly &= _loadLanguage == language;
+        _activeLoad = replacement;
+        _loadLanguage = language;
+        _ = RunCollectionsLoadsAsync(replacement, personalOnly);
+        return replacement.Completion.Task;
     }
 
-    private async Task RunCollectionsLoadsAsync(TaskCompletionSource owner, ApiRequestContext? context, bool personalOnly)
+    private async Task RunCollectionsLoadsAsync(CollectionsLoad load, bool personalOnly)
     {
+        var context = load.Context;
         try
         {
             do
             {
-                _reloadPersonalOnly = null;
-                await LoadCollectionsPassAsync(personalOnly, context);
-                if (!ReferenceEquals(_loadCompletion, owner) || _reloadPersonalOnly is not { } repeat ||
+                load.ReloadPersonalOnly = null;
+                await LoadCollectionsPassAsync(personalOnly, context, load.Language);
+                if (!ReferenceEquals(_activeLoad, load) || load.ReloadPersonalOnly is not { } repeat ||
                     (context.HasValue && !_requestClient!.IsCurrentContext(context.Value))) break;
-                personalOnly = repeat;
+
+                var language = _catalogApi.LocalizedReadGeneration;
+                personalOnly = repeat && load.Language == language;
+                _loadLanguage = load.Language = language;
             }
             while (true);
-            owner.TrySetResult();
+            load.Completion.TrySetResult();
+            load.ReloadCompletion?.TrySetResult();
         }
-        catch (Exception ex) { owner.TrySetException(ex); }
+        catch (Exception ex)
+        {
+            load.Completion.TrySetException(ex);
+            load.ReloadCompletion?.TrySetException(ex);
+        }
         finally
         {
-            if (ReferenceEquals(_loadCompletion, owner))
-            {
-                _loadCompletion = null;
-                _reloadPersonalOnly = null;
-            }
+            if (ReferenceEquals(_activeLoad, load)) _activeLoad = null;
         }
     }
 
-    private async Task LoadCollectionsPassAsync(bool personalOnly, ApiRequestContext? context)
+    private async Task LoadCollectionsPassAsync(bool personalOnly, ApiRequestContext? context, long language)
     {
         personalOnly &= _displayContext == context;
         var generation = personalOnly ? _loadGeneration : ++_loadGeneration;
         if (!personalOnly) RetireServerCollectionLoads();
         bool Current() => generation == _loadGeneration && (context == null || _requestClient!.IsCurrentContext(context.Value));
+        bool CurrentRead() => Current() && language == _catalogApi.LocalizedReadGeneration;
         if (_displayContext != context)
         {
             Collections.Clear(); Groups.Clear(); ServerLibraries.Clear(); Profiles.Clear();
@@ -268,8 +298,7 @@ public partial class CollectionsViewModel : ObservableObject
             IsRefreshingServerCollections = true;
             ServerCollectionsErrorMessage = null;
         }
-        var language = _catalogApi.LocalizedReadGeneration;
-        var referenceTask = personalOnly ? Task.CompletedTask : LoadViewerReferencesAsync();
+        var referenceTask = personalOnly ? Task.CompletedTask : LoadViewerReferencesAsync(language, Current, CurrentRead);
         // Both reads start together and settle independently: the server's cards do not wait for the
         // profile's own, and neither one's failure hides the other.
         async Task PersonalAsync()
@@ -277,7 +306,7 @@ public partial class CollectionsViewModel : ObservableObject
             try
             {
                 var response = await _collectionsApi.GetCollectionsAsync();
-                if (Current())
+                if (CurrentRead())
                 {
                     Collections.Clear();
                     foreach (var c in response.Collections) Collections.Add(c);
@@ -287,11 +316,11 @@ public partial class CollectionsViewModel : ObservableObject
                     PersonalLoaded = true;
                 }
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (OperationCanceledException) when (!CurrentRead()) { }
+            catch (Exception ex)
             {
-                if (Current()) ErrorMessage = $"Failed to load collections: {LocalProblem(ex)}";
+                if (CurrentRead()) ErrorMessage = $"Failed to load collections: {LocalProblem(ex)}";
             }
-            catch (OperationCanceledException) { }
             finally
             {
                 if (Current()) IsLoading = false;
@@ -303,7 +332,7 @@ public partial class CollectionsViewModel : ObservableObject
             try
             {
                 var serverResponse = await _collectionsApi.GetServerCollectionsAsync();
-                if (Current())
+                if (CurrentRead())
                 {
                     ServerLibraries.Clear();
                     foreach (var library in serverResponse.Libraries) ServerLibraries.Add(library);
@@ -313,8 +342,8 @@ public partial class CollectionsViewModel : ObservableObject
                     // A library whose total now fits its teaser has no rest: what an earlier read left for it is stale.
                     foreach (var library in ServerLibraries.Where(l => l.TotalCount <= l.Collections.Count))
                     { _serverRest.Remove(library.LibraryId); _requestedServerLibraries.Remove(library.LibraryId); _serverCollectionErrors.Remove(library.LibraryId); }
-                    foreach (var libraryId in requested) { if (!Current()) break; await ReadServerLibraryAsync(libraryId); }
-                    if (Current())
+                    foreach (var libraryId in requested) { if (!CurrentRead()) break; await ReadServerLibraryAsync(libraryId); }
+                    if (CurrentRead())
                     {
                         _serverLoadedAt = DateTimeOffset.UtcNow;
                         _serverLoadedLanguage = language;
@@ -322,12 +351,12 @@ public partial class CollectionsViewModel : ObservableObject
                     }
                 }
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (OperationCanceledException) when (!CurrentRead()) { }
+            catch (Exception ex)
             {
                 // Report this independent failure without hiding the personal cards.
-                if (Current()) ServerCollectionsErrorMessage = $"Couldn't load server collections: {LocalProblem(ex)}";
+                if (CurrentRead()) ServerCollectionsErrorMessage = $"Couldn't load server collections: {LocalProblem(ex)}";
             }
-            catch (OperationCanceledException) { }
             finally
             {
                 if (Current()) IsLoadingServerCollections = false;
@@ -347,25 +376,30 @@ public partial class CollectionsViewModel : ObservableObject
         }
     }
 
-    private async Task LoadViewerReferencesAsync()
+    private async Task LoadViewerReferencesAsync(long language, Func<bool> current, Func<bool> currentRead)
     {
-        var context = _requestClient?.CaptureContext();
-        bool Current() => context == null || _requestClient!.IsCurrentContext(context.Value);
         async Task ProfilesAsync()
         {
             // Without a profiles client no read is pending, so the page never waits for names it cannot get.
             if (ProfilesLoaded) return;
             if (_authApi == null) { ProfilesLoaded = true; return; }
             IsLoadingProfiles = !ProfilesLoaded;
-            try { var response = await _authApi.GetProfilesAsync(); if (!Current()) return; Profiles.Clear(); foreach (var profile in response.Profiles) Profiles.Add(profile); ProfilesLoaded = true; }
+            try { var response = await _authApi.GetProfilesAsync(); if (!current()) return; Profiles.Clear(); foreach (var profile in response.Profiles) Profiles.Add(profile); ProfilesLoaded = true; }
             catch { /* Optional profile names must not hide the collection list. */ }
-            finally { if (Current()) IsLoadingProfiles = false; }
+            finally { if (current()) IsLoadingProfiles = false; }
         }
         async Task CapabilitiesAsync()
         {
-            if (Capabilities != null) return;
-            try { var response = await _collectionsApi.GetCollectionCapabilitiesAsync(); if (!Current()) return; Capabilities = response; OnPropertyChanged(nameof(Capabilities)); }
-            catch { if (Current()) { Capabilities = null; OnPropertyChanged(nameof(Capabilities)); } }
+            if (Capabilities != null && _capabilitiesLanguage == language) return;
+            try
+            {
+                var response = await _collectionsApi.GetCollectionCapabilitiesAsync();
+                if (!currentRead()) return;
+                Capabilities = response;
+                _capabilitiesLanguage = language;
+                OnPropertyChanged(nameof(Capabilities));
+            }
+            catch { if (currentRead()) { Capabilities = null; OnPropertyChanged(nameof(Capabilities)); } }
         }
         await Task.WhenAll(ProfilesAsync(), CapabilitiesAsync());
     }

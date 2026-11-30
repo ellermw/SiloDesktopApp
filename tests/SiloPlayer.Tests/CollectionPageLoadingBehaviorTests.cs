@@ -43,8 +43,8 @@ public sealed class CollectionPageLoadingBehaviorTests
         await vm.LoadCollectionsOnVisitAsync();
         Assert.True(await vm.RenameGroupAsync(new() { Id = "group", Name = "Before" }, "After"));
 
-        Assert.Equal(1, wire.ServerReads);
-        Assert.Equal(3, wire.PersonalReads);
+        Assert.Equal(1, wire.ServerRequests);
+        Assert.Equal(3, wire.PersonalRequests);
         Assert.Same(serverLibrary, Assert.Single(vm.ServerLibraries));
     }
 
@@ -64,49 +64,174 @@ public sealed class CollectionPageLoadingBehaviorTests
         Assert.True(await create);
         await initial;
         Assert.Equal("New group", Assert.Single(vm.Groups).Name);
-        Assert.Equal(2, wire.PersonalReads);
-        Assert.Equal(1, wire.ServerReads);
+        Assert.Equal(2, wire.PersonalRequests);
+        Assert.Equal(1, wire.ServerRequests);
+    }
+
+    [Fact]
+    public async Task LanguageChangeDefersBothCollectionReadsWithoutErrors()
+    {
+        using var wire = new Wire { HangCollectionReads = true }; var client = wire.Client();
+        var vm = new CollectionsViewModel(new CollectionsApi(client), new CatalogApi(client), requestClient: client);
+        var load = vm.LoadCollectionsCommand.ExecuteAsync(null);
+        await Task.WhenAll(wire.PersonalStarted.Task, wire.ServerStarted.Task).WaitAsync(TimeSpan.FromSeconds(5));
+        client.LocalizedReads.NotifySettingChanged("catalog.metadata_language");
+        await load.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Null(vm.ErrorMessage);
+        Assert.Null(vm.ServerCollectionsErrorMessage);
+        Assert.False(vm.PersonalLoaded);
+        Assert.False(vm.ServerLoaded);
+        Assert.False(vm.IsLoading);
+        Assert.False(vm.IsLoadingServerCollections);
+
+        wire.HangCollectionReads = false;
+        await vm.LoadCollectionsCommand.ExecuteAsync(null);
+        Assert.True(vm.PersonalLoaded);
+        Assert.True(vm.ServerLoaded);
+        Assert.Single(vm.ServerLibraries);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MountedCollectionsRefreshDoesNotWaitForRetiredServerRead(bool queueWrite)
+    {
+        using var wire = new Wire { HoldServer = true, HoldCapabilities = true }; var client = wire.Client();
+        var vm = new CollectionsViewModel(new CollectionsApi(client), new CatalogApi(client), requestClient: client);
+        var firstLoad = vm.LoadCollectionsCommand.ExecuteAsync(null);
+        try
+        {
+            await wire.ServerStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var write = queueWrite ? vm.CreateGroupAsync("New group") : null;
+            if (write != null)
+            {
+                await wire.Created.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.False(write.IsCompleted);
+            }
+            wire.HoldServer = false;
+            wire.HoldCapabilities = false;
+            client.LocalizedReads.NotifySettingChanged("catalog.metadata_language");
+
+            // The mounted page dispatches the replacement while the old request is still held.
+            await vm.RefreshLocalizedCollectionsAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            await vm.RefreshLocalizedCollectionsAsync();
+            Assert.True(vm.PersonalLoaded);
+            Assert.True(vm.ServerLoaded);
+            if (write != null)
+            {
+                Assert.True(await write.WaitAsync(TimeSpan.FromSeconds(5)));
+                Assert.Equal("New group", Assert.Single(vm.Groups).Name);
+            }
+        }
+        finally
+        {
+            wire.Server.TrySetResult(Wire.Success("{\"libraries\":[]}"));
+            wire.Capabilities.TrySetResult(Wire.Success("{\"item_reorder\":false}"));
+            await firstLoad.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        Assert.Single(vm.ServerLibraries);
+        Assert.Null(vm.ErrorMessage);
+        Assert.Null(vm.ServerCollectionsErrorMessage);
+        Assert.False(vm.IsLoading);
+        Assert.False(vm.IsLoadingServerCollections);
+        Assert.True(vm.Capabilities?.ItemReorder == true);
+        Assert.Equal(2, wire.PersonalRequests);
+        Assert.Equal(2, wire.ServerRequests);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LanguageChangeRefreshesAFreshServerWall(bool mounted)
+    {
+        using var wire = new Wire();
+        var client = wire.Client();
+        var vm = new CollectionsViewModel(new CollectionsApi(client), new CatalogApi(client), requestClient: client);
+        await vm.LoadCollectionsOnVisitAsync();
+        var original = Assert.Single(vm.ServerLibraries);
+
+        client.LocalizedReads.NotifySettingChanged("catalog.metadata_language");
+        await (mounted ? vm.RefreshLocalizedCollectionsAsync() : vm.LoadCollectionsOnVisitAsync());
+        var refreshed = Assert.Single(vm.ServerLibraries);
+        Assert.NotSame(original, refreshed);
+
+        await vm.LoadCollectionsOnVisitAsync();
+        Assert.Same(refreshed, Assert.Single(vm.ServerLibraries));
+        Assert.Equal(2, wire.ServerRequests);
+        Assert.Equal(3, wire.PersonalRequests);
+    }
+
+    [Fact]
+    public async Task CurrentCollectionReadTimeoutsShowErrors()
+    {
+        using var wire = new Wire { TimeOutCollectionReads = true };
+        var client = wire.Client();
+        var vm = new CollectionsViewModel(new CollectionsApi(client), new CatalogApi(client), requestClient: client);
+        await vm.LoadCollectionsCommand.ExecuteAsync(null);
+
+        Assert.StartsWith("Failed to load collections:", vm.ErrorMessage);
+        Assert.StartsWith("Couldn't load server collections:", vm.ServerCollectionsErrorMessage);
+        Assert.False(vm.PersonalLoaded);
+        Assert.False(vm.ServerLoaded);
     }
 
     private sealed class Wire : HttpMessageHandler
     {
         public const string ServerBody = "{\"libraries\":[{\"library_id\":1,\"library_name\":\"Movies\",\"total_count\":1,\"collections\":[{\"id\":\"one\",\"title\":\"One\"}]}]}";
-        public bool FailServer, HoldServer, HoldPersonal;
+        public bool FailServer, HoldServer, HoldPersonal, HoldCapabilities, HangCollectionReads, TimeOutCollectionReads;
         private bool _created;
-        public TaskCompletionSource PersonalStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Created { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<HttpResponseMessage> Personal { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public int ServerReads, PersonalReads;
+        public int PersonalRequests { get; private set; }
+        public int ServerRequests { get; private set; }
+        public TaskCompletionSource PersonalStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ServerStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<HttpResponseMessage> Server { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<HttpResponseMessage> Capabilities { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public SiloApiClient Client() { var result = new SiloApiClient(new HttpClient(this)); result.SetBaseUrl("https://collection-page.invalid"); return result; }
         public static HttpResponseMessage Success(string body) => new(HttpStatusCode.OK) { Content = new StringContent(body) };
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
-            if (request.RequestUri!.AbsolutePath.EndsWith("/server"))
+            var path = request.RequestUri!.AbsolutePath;
+            var personalRead = path == "/api/v2/collections" && request.Method == HttpMethod.Get;
+            if (personalRead) PersonalRequests++;
+            if (path == "/api/v2/collections/server") ServerRequests++;
+            if (path == "/api/v2/collections/capabilities" && HoldCapabilities) return Capabilities.Task;
+            if (personalRead || path == "/api/v2/collections/server")
             {
-                ServerReads++;
+                if (TimeOutCollectionReads)
+                    return Task.FromException<HttpResponseMessage>(new TaskCanceledException("The request timed out.", new TimeoutException()));
+                if (HangCollectionReads)
+                {
+                    (personalRead ? PersonalStarted : ServerStarted).TrySetResult();
+                    return new TaskCompletionSource<HttpResponseMessage>().Task.WaitAsync(ct);
+                }
+            }
+            if (path.EndsWith("/server"))
+            {
+                var hold = HoldServer;
                 ServerStarted.TrySetResult();
-                if (HoldServer) return Server.Task;
+                if (hold) return Server.Task;
                 if (FailServer) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("{\"message\":\"unavailable\"}") });
                 return Task.FromResult(Success(ServerBody));
             }
-            if (request.RequestUri.AbsolutePath == "/api/v2/collections/groups/group")
+            if (path == "/api/v2/collections/groups/group")
             {
                 var response = Success("""{"id":"group","name":"Before"}""");
                 response.Headers.ETag = new System.Net.Http.Headers.EntityTagHeaderValue("\"group-v1\"");
                 return Task.FromResult(response);
             }
-            if (request.RequestUri.AbsolutePath == "/api/v2/collections/groups" && request.Method == HttpMethod.Post)
+            if (path == "/api/v2/collections/groups" && request.Method == HttpMethod.Post)
             {
                 _created = true;
                 Created.TrySetResult();
                 return Task.FromResult(Success("""{"id":"new","name":"New group"}"""));
             }
-            if (request.RequestUri.AbsolutePath == "/api/v2/collections" && request.Method == HttpMethod.Get)
+            if (personalRead)
             {
-                PersonalReads++;
-                if (HoldPersonal && PersonalReads == 1)
+                if (HoldPersonal && PersonalRequests == 1)
                 {
                     PersonalStarted.TrySetResult();
                     return Personal.Task;
