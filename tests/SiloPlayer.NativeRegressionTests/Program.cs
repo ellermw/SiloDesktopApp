@@ -712,6 +712,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await PluginCutoverNativeFixture.RunAsync(parent);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "trailer-playback")
+            {
+                await TrailerPlaybackNativeFixture.RunAsync(parent);
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "admin-plugin-apps")
             {
                 await AdminPluginAppsNativeFixture.RunAsync(parent);

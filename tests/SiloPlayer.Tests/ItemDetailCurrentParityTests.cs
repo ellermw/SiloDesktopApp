@@ -193,7 +193,9 @@ public sealed class ItemDetailCurrentParityTests
         var page = Read("src", "SiloPlayer", "Views", "ItemDetailPage.xaml.cs");
         var xaml = Read("src", "SiloPlayer", "Views", "ItemDetailPage.xaml");
         Assert.Contains("Trailers &amp; More", xaml);
-        Assert.Contains("www.youtube-nocookie.com/embed", page);
+        Assert.Contains("new TrailerWebPlayer(TrailerWebView)).PlayAsync(video.SiteKey)", page);
+        // Setting Source starts the web view on the default data folder, which the installed app cannot create.
+        Assert.DoesNotContain("TrailerWebView.Source", page);
         Assert.Contains("video.Site.Equals(\"youtube\"", page);
         Assert.Contains("playable.GroupBy(extra => extra.Kind)", page);
         Assert.Contains("await playerService.PlayAsync(contentId, libraryId: ViewModel.LibraryId", page);

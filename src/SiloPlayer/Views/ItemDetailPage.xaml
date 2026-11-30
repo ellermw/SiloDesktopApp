@@ -1564,9 +1564,8 @@
             <Grid.KeyboardAccelerators>
                 <KeyboardAccelerator Key="Escape" Invoked="TrailerEscape_Invoked" />
             </Grid.KeyboardAccelerators>
-            <Button Background="#CC000000" BorderThickness="0" Padding="0"
-                    HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
-                    Click="TrailerBackdrop_Click" AutomationProperties.Name="Close trailer" loc:Localized.Name="web.ui.close" />
+            <!-- A plain surface, not a Button: a Button repaints itself grey under the pointer. -->
+            <Border Background="#CC000000" Tapped="TrailerBackdrop_Tapped" />
             <Border x:Name="TrailerModalSurface" MaxWidth="896" Background="Black"
                     HorizontalAlignment="Center" VerticalAlignment="Center"
                     CornerRadius="8">
