@@ -232,9 +232,15 @@ internal static class IssuesListNativeFixture
         SidebarWire.StatusMode = "available";
         await store.GetFreshAsync();
         await Until(() => item.Visibility == Visibility.Visible);
+        // The new profile may not report: the entry it inherited goes, and the shell's fresh read keeps it gone.
+        SidebarWire.StatusMode = "denied";
         auth.SelectProfile("second", profile: new() { Id = "second", Name = "Second" });
         await Until(() => item.Visibility == Visibility.Collapsed);
-        window.ShowMainNavigation();
+        await store.GetAsync();
+        await Task.Delay(500);
+        Require(item.Visibility == Visibility.Collapsed, "the new profile's status keeps Issues hidden");
+        SidebarWire.StatusMode = "available";
+        await store.GetFreshAsync();
         await Until(() => item.Visibility == Visibility.Visible);
         Require(SidebarWire.StatusProfiles.Contains("second"), "the new profile's status was read");
         Program.Log("PASS: issues sidebar: a profile switch hides it until the new profile's status says it can report.");

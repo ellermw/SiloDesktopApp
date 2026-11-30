@@ -191,8 +191,6 @@ public sealed partial class IssuesPage : Page
         LoadMoreButton.Visibility = open && ViewModel.HasMore && ViewModel.Rows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         LoadMoreButton.IsEnabled = !ViewModel.IsLoadingMore;
         LoadMoreText.Text = AppStrings.Get(ViewModel.IsLoadingMore ? "web.issues.list.loadingMore" : "web.issues.list.loadMore");
-        _accessibility?.ApplySaved(ListHeader);
-        _accessibility?.ApplySaved(LoadMoreButton);
     }
 
     private void Page_SizeChanged(object sender, SizeChangedEventArgs e)
