@@ -7,6 +7,7 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Xaml.Navigation;
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using System.Text.Json;
 using SiloPlayer.Core.Models.Catalog;
 using SiloPlayer.Core.Api;
@@ -904,7 +905,10 @@ public sealed partial class LibraryPage : Page,
         });
     }
 
+    private static readonly TimeSpan RecommendedRefreshDebounce = TimeSpan.FromMilliseconds(350);
     private bool _recommendedReadStarted;
+    private bool _recommendedRefreshAgainCatalog, _recommendedRefreshAgainUser;
+    private long? _lastRecommendedCatalogRead;
 
     private void QueueRecommendedRefresh(bool catalogEvent = false)
     {
@@ -920,7 +924,11 @@ public sealed partial class LibraryPage : Page,
         // Keep the first deadline. Changes during the actual read need one follow-up.
         if (_recommendationsRefreshCts is not null)
         {
-            _recommendedRefreshAgain |= _recommendedReadStarted;
+            if (_recommendedReadStarted)
+            {
+                if (catalogEvent) _recommendedRefreshAgainCatalog = true;
+                else _recommendedRefreshAgainUser = true;
+            }
             return;
         }
 
@@ -933,7 +941,16 @@ public sealed partial class LibraryPage : Page,
     {
         try
         {
-            await Task.Delay(catalogEvent ? HomeRealtimeRefreshGate.DefaultCatalogWindow : TimeSpan.FromMilliseconds(350), owner.Token);
+            var delay = RecommendedRefreshDebounce;
+            if (catalogEvent)
+            {
+                // Batch the first catalog event; pace later batches from the last catalog read's start.
+                var remaining = HomeRealtimeRefreshGate.DefaultCatalogWindow;
+                if (_lastRecommendedCatalogRead is { } last)
+                    remaining -= Stopwatch.GetElapsedTime(last);
+                if (remaining > delay) delay = remaining;
+            }
+            await Task.Delay(delay, owner.Token);
             if (!ReferenceEquals(_recommendationsRefreshCts, owner)
                 || owner.IsCancellationRequested
                 || !_isNavigated
@@ -943,6 +960,7 @@ public sealed partial class LibraryPage : Page,
             }
 
             _recommendedReadStarted = true;
+            if (catalogEvent) _lastRecommendedCatalogRead = Stopwatch.GetTimestamp();
             var succeeded = await RefreshRecommendationsInPlaceAsync(owner.Token);
             if (ReferenceEquals(_recommendationsRefreshCts, owner))
                 _recommendedRefreshGate.Complete(succeeded);
@@ -960,10 +978,12 @@ public sealed partial class LibraryPage : Page,
                     _recommendedRefreshGate.Complete(false);
                 owner.Dispose();
                 _recommendedReadStarted = false;
-                if (_recommendedRefreshAgain)
+                if (_recommendedRefreshAgainCatalog || _recommendedRefreshAgainUser)
                 {
-                    _recommendedRefreshAgain = false;
-                    QueueRecommendedRefresh(catalogEvent);
+                    // A user change takes precedence when both classes are pending.
+                    var followUpCatalog = !_recommendedRefreshAgainUser;
+                    _recommendedRefreshAgainCatalog = _recommendedRefreshAgainUser = false;
+                    QueueRecommendedRefresh(followUpCatalog);
                 }
             }
         }
@@ -972,7 +992,8 @@ public sealed partial class LibraryPage : Page,
     private void CancelRecommendedRefresh()
     {
         _recommendedReadStarted = false;
-        _recommendedRefreshAgain = false;
+        _recommendedRefreshAgainCatalog = _recommendedRefreshAgainUser = false;
+        _lastRecommendedCatalogRead = null;
         var pending = Interlocked.Exchange(ref _recommendationsRefreshCts, null);
         pending?.Cancel();
         pending?.Dispose();

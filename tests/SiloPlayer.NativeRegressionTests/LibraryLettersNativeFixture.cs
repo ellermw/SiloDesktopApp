@@ -1242,6 +1242,37 @@ internal static class LibraryLettersNativeFixture
         if (Volatile.Read(ref wire.RecommendedLayoutReads) != reads + 1)
             throw new InvalidOperationException("Recommended did not coalesce its active catalog burst into one read during the first window.");
         Program.Log("PASS: Recommended ignores a different library's catalog events and refreshes during a sustained matching burst.");
+
+        var refreshOwner = typeof(LibraryPage).GetField("_recommendationsRefreshCts", flags)!;
+        await Until(() => refreshOwner.GetValue(page) is null);
+        reads = Volatile.Read(ref wire.RecommendedLayoutReads);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        wire.RecommendedLayoutGate = release;
+        using var userChange = JsonDocument.Parse("{}");
+        Task burst;
+        try
+        {
+            eventHandler.Invoke(page, ["user_state", "user_state.changed", userChange.RootElement]);
+            await Until(() => Volatile.Read(ref wire.RecommendedLayoutReads) == reads + 1);
+            burst = SendBurstAsync(wire.CurrentLibraryId);
+            // Make sure the first catalog event has reached the UI while the user read is still held.
+            var dispatched = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            page.DispatcherQueue.TryEnqueue(() => dispatched.TrySetResult());
+            await dispatched.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        }
+        finally
+        {
+            wire.RecommendedLayoutGate = null;
+            release.TrySetResult();
+        }
+        await Task.Delay(900);
+        var earlyReads = Volatile.Read(ref wire.RecommendedLayoutReads);
+        await burst;
+        if (earlyReads != reads + 1)
+            throw new InvalidOperationException("A catalog follow-up inherited the short delay of a user-state read.");
+        if (Volatile.Read(ref wire.RecommendedLayoutReads) != reads + 2)
+            throw new InvalidOperationException("The catalog burst after a user-state read did not coalesce into one follow-up.");
+        Program.Log("PASS: a catalog burst during a user-state Recommended read keeps the catalog cadence.");
     }
 
     private static async Task VerifyFailedLibraryFlagsReadAsync(LibraryPage page, Wire wire, CatalogApi catalog)
@@ -1373,7 +1404,7 @@ internal static class LibraryLettersNativeFixture
         internal int ScopeVersion, MPosition = 600;
         internal bool RejectFresh;
         internal string ItemType = "movie";
-        internal TaskCompletionSource? LetterIndexGate, CatalogWindowGate, CountGate, CatalogWindowStarted;
+        internal TaskCompletionSource? LetterIndexGate, CatalogWindowGate, CountGate, CatalogWindowStarted, RecommendedLayoutGate;
         private readonly System.Collections.Concurrent.ConcurrentQueue<WindowReadGate> heldReads = new();
         private readonly List<WindowReadGate> scanGates = [];
         internal Func<long>? ReadScanOwner;
@@ -1486,10 +1517,17 @@ internal static class LibraryLettersNativeFixture
                     page = new { has_more = offset + count < total, next_cursor = query["library_id"] + ":" + limit + ":" + (offset + count) + ":" + cursorScope } });
                 return CompleteCatalogAsync(held is null ? reply : CompleteCatalogWindowAsync(reply, ct, held), skipTotal, ct);
             }
-            if (path.EndsWith("/layout")) Interlocked.Increment(ref RecommendedLayoutReads);
-            if (path.EndsWith("/layout") || path.EndsWith("/sections")) return Reply(new { sections = Array.Empty<object>() });
+            if (path.EndsWith("/layout")) return CompleteRecommendedLayoutAsync(ct);
+            if (path.EndsWith("/sections")) return Reply(new { sections = Array.Empty<object>() });
             if (path.EndsWith("/filters")) return Reply(new { genres = Array.Empty<string>() });
             return Reply(new { status = 404, detail = "No isolated fixture value" }, HttpStatusCode.NotFound);
+        }
+        private async Task<HttpResponseMessage> CompleteRecommendedLayoutAsync(CancellationToken ct)
+        {
+            var gate = RecommendedLayoutGate;
+            Interlocked.Increment(ref RecommendedLayoutReads);
+            if (gate is not null) await gate.Task.WaitAsync(ct);
+            return await Reply(new { sections = Array.Empty<object>() });
         }
         private async Task<HttpResponseMessage> CompleteCatalogAsync(Task<HttpResponseMessage> reply, bool skipTotal, CancellationToken ct)
         {

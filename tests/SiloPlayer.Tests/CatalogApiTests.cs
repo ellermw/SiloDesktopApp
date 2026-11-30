@@ -29,6 +29,25 @@ public sealed class CatalogApiTests
         Assert.NotSame(visible, await catalog.GetLibrariesAsync());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LibraryReadFinishesButIsNotCachedWhenInvalidatedInFlight(bool includeHidden)
+    {
+        using var handler = new CaptureHandler();
+        using var http = new HttpClient(handler);
+        var client = new SiloApiClient(http);
+        client.SetBaseUrl("https://example.test");
+        var catalog = new CatalogApi(client);
+
+        handler.BeforeReply = catalog.InvalidateLibraryCache;
+        var invalidated = await catalog.GetLibrariesAsync(includeHidden: includeHidden);
+
+        var fresh = await catalog.GetLibrariesAsync(includeHidden: includeHidden);
+        Assert.NotSame(invalidated, fresh);
+        Assert.Same(fresh, await catalog.GetLibrariesAsync(includeHidden: includeHidden));
+    }
+
     [Fact]
     public async Task GetCatalogAsync_SendsPersonalSourceAndPaginationSnapshot()
     {
@@ -199,10 +218,14 @@ public sealed class CatalogApiTests
     private sealed class CaptureHandler : HttpMessageHandler
     {
         public Uri? LastUri { get; private set; }
+        public Action? BeforeReply { get; set; }
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             LastUri = request.RequestUri;
+            var beforeReply = BeforeReply;
+            BeforeReply = null;
+            beforeReply?.Invoke();
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent("{\"items\":[],\"total\":0,\"total_exact\":true,\"has_more\":false}")

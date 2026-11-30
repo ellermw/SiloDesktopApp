@@ -83,9 +83,11 @@ public partial class CatalogApi(SiloApiClient client)
         ct.ThrowIfCancellationRequested();
         lock (_librariesGate)
         {
-            if (!client.IsCurrentContext(context) || generation != _libraryCacheGeneration)
+            if (!client.IsCurrentContext(context))
                 throw new OperationCanceledException("Library context changed.", ct);
-            _libraryLists[includeHidden] = (context, DateTime.UtcNow, libraries);
+            // A same-context invalidation clears reusable snapshots, not the caller's read.
+            if (generation == _libraryCacheGeneration)
+                _libraryLists[includeHidden] = (context, DateTime.UtcNow, libraries);
         }
         return libraries;
     }
