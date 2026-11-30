@@ -223,8 +223,10 @@ public sealed class ReportIssueDialog : ContentDialog
             AutomationProperties.SetName(pill, label.Text);
             pill.Click += Pill_Click;
             _categories.Children.Add(pill);
+            // Pills rebuilt after the dialog's one scaling pass (the fresh status read) scale their own label: the label is not
+            // in the visual tree until the pill's template applies, so a pass over the panel would miss it (w05-b).
+            if (_scaledForm) _accessibility?.ApplySaved(label);
         }
-        if (_scaledForm) _accessibility?.ApplySaved(_categories);
         Render();
     }
 
