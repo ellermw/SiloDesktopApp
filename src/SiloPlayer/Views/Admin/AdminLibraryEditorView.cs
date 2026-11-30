@@ -176,25 +176,71 @@ internal sealed class AdminLibraryEditorView : Grid
     internal void Show(Control? opener)
     {
         _opener = opener;
-        // Focus starts inside the dialog: the shown section's first input, else its tab (a control of another section is not in the tree).
-        Ui(() =>
+        // Focus starts inside the dialog: the shown section's first input, else its tab (a control of another section is not in the tree). Opening the editor disables
+        // the page behind it, so the framework has already moved focus to the shell's first control; this puts it inside once the dialog is on screen.
+        FocusAfterLayout(() =>
         {
-            if (_closed) return;
             Control? first = _section switch
             {
                 AdminLibraryEditorSection.General => _name,
                 AdminLibraryEditorSection.Folders => _paths.FirstOrDefault()?.Box,
                 _ => null,
             };
-            if (first?.XamlRoot != null && first.Focus(FocusState.Programmatic)) return;
-            var tab = _tabs.Children.OfType<Button>().FirstOrDefault(button => AutomationProperties.GetItemStatus(button) == "selected");
-            if (tab?.XamlRoot != null) tab.Focus(FocusState.Programmatic);
-        });
+            return first is { IsEnabled: true, Visibility: Visibility.Visible }
+                ? first
+                : _tabs.Children.OfType<Button>().FirstOrDefault(button => AutomationProperties.GetItemStatus(button) == "selected");
+        }, FocusState.Programmatic, onlyFromOutside: true);
+    }
+
+    private (Control Control, RoutedEventHandler Handler)? _pendingFocus;
+
+    /// <summary>
+    /// Focuses a control of this editor once it is on screen. A control that was just added or drawn again (the dialog itself, the section's new content, a path box
+    /// moved into it, a rebuilt tab) joins the live tree only in the next layout pass, and a normal-priority dispatcher turn can run before that pass, so a plain
+    /// Focus() there does nothing, while removing or disabling the focused control has already sent focus to the first control of the shell behind the dialog. The
+    /// layout is brought up to date first, then <paramref name="find"/> resolves the target (a rebuilt control is only in the visual tree then); a control that is
+    /// still not loaded takes focus from its own Loaded event. A newer request replaces a pending one. With <paramref name="onlyFromOutside"/>, focus already inside
+    /// the editor is left where it is.
+    /// </summary>
+    private void FocusAfterLayout(Func<Control?> find, FocusState state, bool onlyFromOutside = false) => Ui(() =>
+    {
+        if (_closed) return;
+        CancelPendingFocus();
+        UpdateLayout();
+        if (_closed || (onlyFromOutside && FocusInside()) || find() is not { } control) return;
+        if (control.IsLoaded && control.XamlRoot != null) { control.Focus(state); return; }
+        RoutedEventHandler? handler = null;
+        handler = (_, _) =>
+        {
+            CancelPendingFocus();
+            if (_closed || (onlyFromOutside && FocusInside())) return;
+            try { control.Focus(state); }
+            catch (Exception ex) { Core.Services.LocalLog.AppendLine("admin_monitor.txt", $"library editor focus failed: {ex.GetType().Name} (0x{ex.HResult:X8})"); }
+        };
+        control.Loaded += handler;
+        _pendingFocus = (control, handler);
+    });
+
+    private void CancelPendingFocus()
+    {
+        if (_pendingFocus is not { } pending) return;
+        pending.Control.Loaded -= pending.Handler;
+        _pendingFocus = null;
+    }
+
+    /// <summary>Keyboard focus is on a control inside this editor.</summary>
+    private bool FocusInside()
+    {
+        if (XamlRoot == null) return false;
+        for (var element = FocusManager.GetFocusedElement(XamlRoot) as DependencyObject; element != null; element = VisualTreeHelper.GetParent(element))
+            if (ReferenceEquals(element, this)) return true;
+        return false;
     }
 
     internal void Detach()
     {
         _closed = true;
+        CancelPendingFocus();
         CloseRequested = null;
         Session.Changed -= OnSessionChanged;
         _retirement.Dispose();
@@ -333,8 +379,9 @@ internal sealed class AdminLibraryEditorView : Grid
                 AdminLibraryEditorSection.Metadata => Metadata(state),
                 _ => Advanced(state),
             };
-            if (focusId.Length > 0 && !keep) Ui(() => AdminLibrariesPage.FindControl(_sectionContent, focusId)?.Focus(FocusState.Programmatic));
-            else if (keep) Ui(() => { if (focused!.XamlRoot != null) focused.Focus(FocusState.Programmatic); });
+            // The new content (and a path box moved into it) is on screen only after the next layout pass.
+            if (focusId.Length > 0 && !keep) FocusAfterLayout(() => AdminLibrariesPage.FindControl(_sectionContent, focusId), FocusState.Programmatic);
+            else if (keep) FocusAfterLayout(() => focused as Control, FocusState.Programmatic);
         }
         _syncing = true;
         try { if (_name.Text != state.Name) _name.Text = state.Name; }
@@ -418,7 +465,7 @@ internal sealed class AdminLibraryEditorView : Grid
                 args.Handled = true;
                 var target = (position + step + visible.Count) % visible.Count;
                 Select(visible[target].Section);
-                Ui(() => { if (target < _tabs.Children.Count) (_tabs.Children[target] as Button)?.Focus(FocusState.Keyboard); });
+                FocusAfterLayout(() => target < _tabs.Children.Count ? _tabs.Children[target] as Button : null, FocusState.Keyboard);
             };
             _tabs.Children.Add(tab);
             if (selected && _broughtIntoView != entry.Section)
@@ -427,7 +474,7 @@ internal sealed class AdminLibraryEditorView : Grid
                 Ui(() => { if (tab.XamlRoot != null && tab.IsLoaded) tab.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false }); });
             }
         }
-        if (focusIndex >= 0 && focusIndex < _tabs.Children.Count) Ui(() => { if (focusIndex < _tabs.Children.Count) (_tabs.Children[focusIndex] as Button)?.Focus(FocusState.Keyboard); });
+        if (focusIndex >= 0 && focusIndex < _tabs.Children.Count) FocusAfterLayout(() => focusIndex < _tabs.Children.Count ? _tabs.Children[focusIndex] as Button : null, FocusState.Keyboard);
     }
 
     private void Select(AdminLibraryEditorSection section)
