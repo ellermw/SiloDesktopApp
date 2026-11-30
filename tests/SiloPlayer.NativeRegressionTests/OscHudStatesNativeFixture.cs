@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using SiloPlayer.Player;
@@ -61,6 +62,16 @@ internal static class OscHudStatesNativeFixture
         await ready.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
         void Key(int vk) => SendMessageW(video.Hwnd, 0x0100 /* WM_KEYDOWN */, new IntPtr(vk), IntPtr.Zero);
+        var contrast = player.GetPropertyDouble("contrast");
+        var volume = player.GetPropertyDouble("volume");
+        var subtitleVisibility = player.GetPropertyFlag("sub-visibility");
+        foreach (var key in new[] { (int)'1', '9', 'L', 'V', 'Q', 0x22 }) Key(key);
+        await Task.Delay(500);
+        var eventThread = (Thread)typeof(MpvPlayer).GetField("_eventThread", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(player)!;
+        Require(eventThread.IsAlive, "Q sent through the video window shut down the mpv event pump.");
+        Require(player.GetPropertyDouble("contrast") == contrast && player.GetPropertyDouble("volume") == volume &&
+            player.GetPropertyFlag("sub-visibility") == subtitleVisibility, "A built-in key changed playback state.");
+        Program.Log("PASS: Q, number keys, loop, subtitle visibility and Page Down leave the embedded player in control.");
         foreach (var (vk, intent) in new[] { (0x20, "silo-pause-toggle"), ((int)'K', "silo-pause-toggle"),
                      ((int)'N', "silo-minimize"), ((int)'J', "silo-subtitle-cycle"),
                      ((int)'F', "silo-fullscreen-toggle"), ((int)'P', "silo-pip-toggle"), (0x1b, "silo-escape-unhandled") })
@@ -70,10 +81,104 @@ internal static class OscHudStatesNativeFixture
             await Until(() => intents.Count(message => message == intent) > previous);
         }
         Program.Log("PASS: native popup transport, minimize, subtitle-cycle, fullscreen, PiP and Escape keys dispatch OSC actions.");
+
+        var service = SiloPlayer.App.Services.GetRequiredService<PlayerService>();
+        const BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
+        var servicePlayer = typeof(PlayerService).GetField("_mpv", instance)!;
+        servicePlayer.SetValue(service, player);
+        typeof(PlayerService).GetField("_videoWindow", instance)!.SetValue(service, video);
+        typeof(PlayerService).GetMethod("WireMpvEvents", instance)!.Invoke(service, null);
+        Command(player, "quit");
+        await Until(() => servicePlayer.GetValue(service) == null);
+        Program.Log("PASS: explicit native shutdown retires the service's dead player.");
     }
 
-    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    [DllImport("user32.dll")]
     private static extern IntPtr SendMessageW(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindow(IntPtr hwnd);
+
+    internal static async Task VerifyDeferredTeardownAsync(Window owner)
+    {
+        using var video = new MpvVideoWindow();
+        using var player = new MpvPlayer();
+        video.Create(WinRT.Interop.WindowNative.GetWindowHandle(owner));
+        player.InitializeWithWindow(video.Hwnd);
+        video.SetMpv(player);
+        var hwnd = video.Hwnd;
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        player.PlaybackRestarted += () =>
+        {
+            ready.TrySetResult();
+            release.Wait(TimeSpan.FromSeconds(10));
+        };
+        var clip = Path.Combine(Program.ResultDirectory, "deferred-teardown.y4m");
+        GenerateClip(clip, 48, 300);
+        Command(player, "loadfile", clip);
+        await ready.Task.WaitAsync(TimeSpan.FromSeconds(8));
+        var service = SiloPlayer.App.Services.GetRequiredService<PlayerService>();
+        const BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
+        typeof(PlayerService).GetField("_mpv", instance)!.SetValue(service, player);
+        typeof(PlayerService).GetField("_videoWindow", instance)!.SetValue(service, video);
+        try
+        {
+            var elapsed = Stopwatch.StartNew();
+            typeof(PlayerService).GetMethod("ResetFailedMpvInitialization", instance)!.Invoke(service, null);
+            Require(elapsed.Elapsed < TimeSpan.FromMilliseconds(500), $"Retiring mpv blocked the dispatcher for {elapsed.ElapsedMilliseconds} ms.");
+            Require(IsWindow(hwnd) && !player.NativeCleanupCompletion.IsCompleted,
+                "The video HWND was destroyed while its native event thread was still active.");
+            Program.Log($"PASS: mpv reset returned in {elapsed.ElapsedMilliseconds} ms with the old HWND intact during native cleanup.");
+        }
+        finally { release.Set(); }
+        await Until(() => !IsWindow(hwnd));
+        Require(player.NativeCleanupCompletion.IsCompletedSuccessfully, "The video HWND was destroyed before native cleanup completed.");
+        Program.Log("PASS: retired video HWND is destroyed on the dispatcher after native cleanup.");
+    }
+
+    internal static async Task VerifyPipelineSnapshotsAsync(Window owner)
+    {
+        using var video = new MpvVideoWindow();
+        using var player = new MpvPlayer();
+        video.Create(WinRT.Interop.WindowNative.GetWindowHandle(owner));
+        player.InitializeWithWindow(video.Hwnd);
+        var clip = Path.Combine(Program.ResultDirectory, "pipeline.y4m");
+        GenerateClip(clip, 48, 300);
+        var restarts = 0;
+        player.PlaybackRestarted += () => Interlocked.Increment(ref restarts);
+        player.Pause();
+        player.LoadFile(clip);
+        await Until(() => Volatile.Read(ref restarts) >= 1);
+        for (var i = 1; i <= 6; i++)
+        {
+            var before = Volatile.Read(ref restarts);
+            player.Seek(i);
+            await Until(() => Volatile.Read(ref restarts) > before);
+        }
+        var replacement = Volatile.Read(ref restarts);
+        player.LoadFile(clip);
+        await Until(() => Volatile.Read(ref restarts) > replacement);
+
+        var path = Path.Combine(Program.ResultDirectory, "diagnostics", "playback-current.jsonl");
+        int snapshots = 0, loggedRestarts = 0;
+        await Until(() =>
+        {
+            if (!File.Exists(path)) return false;
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var reader = new StreamReader(stream);
+            snapshots = loggedRestarts = 0;
+            while (reader.ReadLine() is { } line)
+            {
+                if (line.Contains("\"Event\":\"video_pipeline\"", StringComparison.Ordinal)) snapshots++;
+                if (line.Contains("\"Event\":\"playback_restart\"", StringComparison.Ordinal)) loggedRestarts++;
+            }
+            return loggedRestarts >= replacement + 1;
+        });
+        Require(snapshots == 2, $"Expected one pipeline snapshot per load, measured {snapshots} across {loggedRestarts} restarts.");
+        Program.Log($"PASS: {snapshots} video-pipeline snapshots across two loads and {loggedRestarts} playback restarts.");
+    }
+
 
     internal static async Task VerifyOscTickLifecycleAsync(Window owner)
     {
