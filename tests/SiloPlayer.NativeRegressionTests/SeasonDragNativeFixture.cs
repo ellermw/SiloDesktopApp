@@ -20,20 +20,33 @@ internal static partial class EpisodeOrderDialogNativeFixture
         wire.SeedDragArrangement();
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
         var writes = wire.CustomWrites;
-        window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1240, 830));
-        window.AppWindow.Move(new Windows.Graphics.PointInt32(8, 8));
-        window.AppWindow.Show(true);
-        DragSetForegroundWindow(hwnd);
         var hasCursor = DragGetCursorPos(out var previous);
         Check(hasCursor, "Could not preserve the pointer before the drag fixture.");
         var mouseDown = false;
+        var presenter = window.AppWindow.Presenter as Microsoft.UI.Windowing.OverlappedPresenter;
+        var wasTopmost = presenter?.IsAlwaysOnTop == true;
         try
         {
-            await Until(() => root.XamlRoot.Size.Width >= 1100 && DragOwnsWindow(DragGetForegroundWindow()),
-                "wide visible fixture owns the foreground for native pointer input");
+            if (presenter != null) presenter.IsAlwaysOnTop = true;
+            window.AppWindow.Move(new Windows.Graphics.PointInt32(8, 8));
+            window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1240, 830));
+            window.Activate();
+            await Until(() => root.XamlRoot.Size.Width >= 1100, "wide visible fixture",
+                () => $"client={window.AppWindow.ClientSize}; XAML={root.XamlRoot.Size}");
             var dialog = await open(false);
             await Wait(() => Season("Season 1 · Prologue") != null && Season("Season 2 · Bridge") != null
                 && VisibleText(dialog, "Drag to reorder · drop episodes here"), "stored reorderable seasons and season hint");
+            if (!DragOwnsWindow(DragGetForegroundWindow()))
+            {
+                // Windows can deny a foreground request from a background
+                // process. Clicking our title activates only this fixture.
+                MovePointer(VisiblePart<Grid>(dialog, "episode-order-header"));
+                mouseDown = true;
+                DragMouseEvent(2, 0, 0, 0, 0);
+                Release();
+                await Until(() => DragOwnsWindow(DragGetForegroundWindow()), "owned dialog receives pointer activation",
+                    () => $"foreground owned={DragOwnsWindow(DragGetForegroundWindow())}, cursor owned={CursorOwned()}");
+            }
             var prologue = KeyFor(Season("Season 1 · Prologue")!);
             var bridge = KeyFor(Season("Season 2 · Bridge")!);
             var seasonGrip = Grip("season", prologue);
@@ -201,13 +214,14 @@ internal static partial class EpisodeOrderDialogNativeFixture
                 var max = 0;
                 foreach (var fraction in new[] { .15, .43, .75, 1.0 })
                 {
-                    var offset = scroll.ScrollableHeight * fraction;
-                    scroll.ChangeView(null, offset, null, disableAnimation: true);
                     await Wait(() =>
                     {
                         max = Math.Max(max, Realized().Count());
-                        return fraction == 1 ? EpisodeRow("long-520") != null && Math.Abs(scroll.VerticalOffset - scroll.ScrollableHeight) <= 2
-                            : Math.Abs(scroll.VerticalOffset - scroll.ScrollableHeight * fraction) <= scroll.ViewportHeight;
+                        var target = scroll.ScrollableHeight * fraction;
+                        var arrived = fraction == 1 ? EpisodeRow("long-520") != null && Math.Abs(scroll.VerticalOffset - target) <= 2
+                            : Math.Abs(scroll.VerticalOffset - target) <= scroll.ViewportHeight;
+                        if (!arrived) scroll.ChangeView(null, target, null, disableAnimation: true);
+                        return arrived;
                     }, $"{size} virtualized list scroll {fraction:P0}");
                 }
                 Check(max is > 0 and < 64, $"{size}: realized {max} episode rows for a 520-episode season.");
@@ -224,6 +238,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
             Release();
             window.AppWindow.Hide();
             window.AppWindow.Move(new Windows.Graphics.PointInt32(-20000, -20000));
+            if (presenter != null) presenter.IsAlwaysOnTop = wasTopmost;
             DragSetCursorPos(previous.X, previous.Y);
         }
 
@@ -232,6 +247,8 @@ internal static partial class EpisodeOrderDialogNativeFixture
             ArrangerGetWindowThreadProcessId(windowHandle, out var process);
             return windowHandle != 0 && process == (uint)Environment.ProcessId;
         }
+
+        bool CursorOwned() => DragGetCursorPos(out var location) && DragOwnsWindow(DragWindowFromPoint(location));
 
         async Task BeginAsync(Button grip)
         {
@@ -245,7 +262,8 @@ internal static partial class EpisodeOrderDialogNativeFixture
                 Check(DragOwnsWindow(DragGetForegroundWindow()), "Fixture lost foreground before a pointer press.");
                 mouseDown = true;
                 DragMouseEvent(2, 0, 0, 0, 0);
-                await Until(() => downSeen, "real pointer press reaches " + AutomationProperties.GetAutomationId(grip));
+                await Until(() => downSeen, "real pointer press reaches " + AutomationProperties.GetAutomationId(grip),
+                    () => $"foreground owned={DragOwnsWindow(DragGetForegroundWindow())}, cursor owned={CursorOwned()}");
             }
             finally { grip.RemoveHandler(UIElement.PointerPressedEvent, listener); }
         }
@@ -276,7 +294,6 @@ internal static partial class EpisodeOrderDialogNativeFixture
     [DllImport("user32.dll", EntryPoint = "ClientToScreen")] private static extern bool DragClientToScreen(nint window, ref DragScreenPoint point);
     [DllImport("user32.dll", EntryPoint = "GetCursorPos")] private static extern bool DragGetCursorPos(out DragScreenPoint point);
     [DllImport("user32.dll", EntryPoint = "SetCursorPos")] private static extern bool DragSetCursorPos(int x, int y);
-    [DllImport("user32.dll", EntryPoint = "SetForegroundWindow")] private static extern bool DragSetForegroundWindow(nint window);
     [DllImport("user32.dll", EntryPoint = "GetForegroundWindow")] private static extern nint DragGetForegroundWindow();
     [DllImport("user32.dll", EntryPoint = "WindowFromPoint")] private static extern nint DragWindowFromPoint(DragScreenPoint point);
     [DllImport("user32.dll", EntryPoint = "mouse_event")] private static extern void DragMouseEvent(uint flags, uint x, uint y, uint data, nuint extra);
