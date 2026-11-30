@@ -3,6 +3,7 @@ using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Models.Catalog;
 using SiloPlayer.Core.Services;
+using SiloPlayer.Helpers;
 
 namespace SiloPlayer.Views.Dialogs;
 
@@ -188,6 +189,10 @@ internal sealed partial class EpisodeOrderDialog
                 if (focused.IsLoaded && focused.IsEnabled) focused.Focus(FocusState.Keyboard);
             });
         _decision = new(title, body, accept, cancel, confirmed, canceled);
+        // The editor is about to collapse, including whichever command
+        // opened the confirmation. Keep focus inside the same modal.
+        EditorDialogPresentation.Descendants<Button>(this).FirstOrDefault(button => button.Name == "CloseButton")
+            ?.Focus(FocusState.Keyboard);
         Render();
     }
 

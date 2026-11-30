@@ -21,6 +21,8 @@ internal static partial class EpisodeOrderDialogNativeFixture
     [DllImport("user32.dll", EntryPoint = "SetKeyboardState")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool ArrangerSetKeyboardState(byte[] keys);
+    [DllImport("user32.dll", EntryPoint = "MapVirtualKeyW")]
+    private static extern uint ArrangerMapVirtualKey(uint key, uint mode);
 
     private static nint ArrangerKeyTarget()
     {
@@ -45,7 +47,8 @@ internal static partial class EpisodeOrderDialogNativeFixture
             "keyboard focus on " + Microsoft.UI.Xaml.Automation.AutomationProperties.GetAutomationId(control));
     }
 
-    private static async Task ArrangerKeyAsync(Control control, VirtualKey key, VirtualKey modifier = VirtualKey.None)
+    private static async Task ArrangerKeyAsync(Control control, VirtualKey key, VirtualKey modifier = VirtualKey.None,
+        Func<bool>? handled = null)
     {
         await ArrangerFocusAsync(control);
         var target = ArrangerKeyTarget();
@@ -68,24 +71,38 @@ internal static partial class EpisodeOrderDialogNativeFixture
         control.PreviewKeyDown += Arrived;
         try
         {
-            Check(ArrangerPostMessage(target, systemKey ? 0x0104u : 0x0100u, (nuint)key, systemKey ? 0x20000001 : 1)
-                && ArrangerPostMessage(target, systemKey ? 0x0105u : 0x0101u, (nuint)key,
-                    unchecked((nint)(systemKey ? 0xE0000001u : 0xC0000001u))), "Could not post a key to the fixture window.");
-            await Until(() => delivered || systemKey && Desc<ComboBox>(control.XamlRoot.Content)
-                .Any(combo => combo.IsDropDownOpen), $"native {modifier}+{key} on {Microsoft.UI.Xaml.Automation.AutomationProperties.GetAutomationId(control)}");
+            if (modified) Post(modifier, systemKey, down: true);
+            Post(key, systemKey, down: true);
+            Post(key, systemKey, down: false);
+            await Until(() => delivered || handled?.Invoke() == true,
+                $"native {modifier}+{key} on {Microsoft.UI.Xaml.Automation.AutomationProperties.GetAutomationId(control)}");
             await Task.Delay(30);
         }
         finally
         {
             control.PreviewKeyDown -= Arrived;
-            if (modified) ArrangerSetKeyboardState(original);
+            if (modified)
+            {
+                Post(modifier, systemKey, down: false);
+                ArrangerSetKeyboardState(original);
+            }
+        }
+
+        void Post(VirtualKey value, bool system, bool down)
+        {
+            var message = (system ? 0x0104u : 0x0100u) + (down ? 0u : 1u);
+            var scan = ArrangerMapVirtualKey((uint)value, 4);
+            var flags = 1u | (scan & 0xff) << 16 | (scan > 0xff ? 0x01000000u : 0u)
+                | (system ? 0x20000000u : 0u) | (down ? 0u : 0xC0000000u);
+            Check(ArrangerPostMessage(target, message, (nuint)value, unchecked((nint)flags)),
+                "Could not post a key to the fixture window.");
         }
     }
 
     private static async Task ArrangerTextAsync(TextBox input, string value)
     {
-        await ArrangerKeyAsync(input, VirtualKey.Home);
-        input.SelectAll();
+        await ArrangerKeyAsync(input, VirtualKey.A, VirtualKey.Control, () => input.SelectionLength == input.Text.Length);
+        await Until(() => input.SelectionLength == input.Text.Length, "Ctrl+A selects the current season name");
         var hwnd = ArrangerKeyTarget();
         foreach (var character in value)
             Check(ArrangerPostMessage(hwnd, 0x0102, character, 1), "Could not post text to the owned rename field.");

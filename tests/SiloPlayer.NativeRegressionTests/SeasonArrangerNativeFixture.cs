@@ -215,7 +215,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
         dialog = await open(false);
         await Until(() => HasText(dialog, "Couldn't load the seasons."), "arranger read error");
         await CaptureDialogAsync(dialog, "arranger-read-failed");
-        dialog.Hide();
+        await ArrangerKeyAsync(Command(dialog, "CloseButton"), VirtualKey.Space);
         await Until(() => PopupDialog(root) == null, "arranger error closed");
         wire.StoredReadFails = false;
 
@@ -275,7 +275,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
             Check(Math.Abs(pilot.FontSize - expected) < .1 && Math.Abs(Primary(dialog).FontSize - 14) < .1, "Arranger scaled the template or applied the scale twice.");
             await ToggleAsync("pilot");
             await CaptureDialogAsync(dialog, "arranger-episodes-" + label);
-            dialog.Hide();
+            await ArrangerKeyAsync(Command(dialog, "CloseButton"), VirtualKey.Space);
             await Until(() => PopupDialog(root) == null, "narrow arranger closed");
         }
         Program.Log("PASS: narrow, Large, and Extra Large arranger layout, move toolbar and pinned commands.");
@@ -321,7 +321,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
                 move.Items.OfType<ComboBoxItem>().Any(item => Equals(item.Tag, target)), "realized move destination " + target);
             var combo = Find<ComboBox>(dialog, "arranger-move-to")!;
             var focused = FocusManager.GetFocusedElement(dialog.XamlRoot) as Control ?? combo;
-            await ArrangerKeyAsync(focused, VirtualKey.M, VirtualKey.Menu);
+            await ArrangerKeyAsync(focused, VirtualKey.M, VirtualKey.Menu, () => combo.IsDropDownOpen);
             await Until(() => combo.IsDropDownOpen, "Alt+M opens the destination picker");
             var option = combo.Items.OfType<ComboBoxItem>().Single(item => Equals(item.Tag, target));
             await Until(() => option.IsLoaded, "move destination is realized");

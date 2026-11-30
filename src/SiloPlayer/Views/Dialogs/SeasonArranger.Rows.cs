@@ -98,6 +98,18 @@ internal sealed partial class EpisodeOrderDialog
                 if (!_busy && choice.IsLoaded && ReferenceEquals(_focusTargets.GetValueOrDefault(SeasonId(id)), choice))
                     ActivateSeason(id);
             };
+            choice.PreviewKeyDown += (_, args) =>
+            {
+                if (_busy || args.Key is not (VirtualKey.Up or VirtualKey.Down)) return;
+                var available = _model.Seasons.Select(season => season.Id).Append(ArrangeSeasons.Specials)
+                    .Select(season => _focusTargets.GetValueOrDefault(SeasonId(season)))
+                    .OfType<RadioButton>().Where(radio => radio.IsLoaded && radio.IsEnabled).ToList();
+                var index = available.IndexOf(choice);
+                if (index < 0) return;
+                args.Handled = true;
+                var target = available[Math.Clamp(index + (args.Key == VirtualKey.Down ? 1 : -1), 0, available.Count - 1)];
+                if (target.Focus(FocusState.Keyboard)) target.IsChecked = true;
+            };
             return choice;
         }
 

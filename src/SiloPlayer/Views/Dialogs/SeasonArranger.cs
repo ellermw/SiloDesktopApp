@@ -16,7 +16,8 @@ internal sealed partial class EpisodeOrderDialog
         private readonly EpisodeOrderDialog _owner;
         private readonly SeasonArrangementEditor _model;
         private readonly StackPanel _summary = new() { Spacing = 8 };
-        private readonly Border _panes = new();
+        private readonly ContentControl _panes = new() { IsTabStop = false,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch, UseSystemFocusVisuals = false };
         private readonly Grid _selection = new() { ColumnSpacing = 8, RowSpacing = 6 };
         private readonly TextBlock _live;
         private readonly TextBlock _selected;
@@ -42,6 +43,12 @@ internal sealed partial class EpisodeOrderDialog
             Spacing = 12;
             Children.Add(_summary);
             Children.Add(_panes);
+            _panes.PreviewKeyDown += (_, args) =>
+            {
+                if (_panes.FocusState != FocusState.Unfocused && XamlRoot is { } root &&
+                    ReferenceEquals(FocusManager.GetFocusedElement(root), _panes) &&
+                    args.Key is VirtualKey.Enter or VirtualKey.Space) args.Handled = true;
+            };
             _live = owner.Text("", 12);
             _live.Width = _live.Height = 1;
             _live.Opacity = 0;
@@ -55,10 +62,10 @@ internal sealed partial class EpisodeOrderDialog
             _clear.Click += (_, _) =>
             {
                 if (_busy) return;
+                Focus(SeasonId(_model.Active));
                 _model.Clear();
                 UpdateSelection();
                 _owner.RenderArrangementCommands();
-                Focus(SeasonId(_model.Active));
             };
             _destinations = new ComboBox { MinWidth = 0, HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Stretch };
@@ -112,10 +119,13 @@ internal sealed partial class EpisodeOrderDialog
         private void Draw(string? focus = null)
         {
             if (XamlRoot is { } root && FocusManager.GetFocusedElement(root) is Control current &&
-                EditorDialogPresentation.Descendants<Control>(this).Contains(current))
+                (EditorDialogPresentation.Descendants<Control>(this).Contains(current) ||
+                    current == _destinations || current == _clear || _destinations.Items.Contains(current)))
             {
                 focus ??= AutomationProperties.GetAutomationId(current);
-                _owner._corner.Focus(FocusState.Keyboard);
+                // Hold focus on a stable, non-command element during a structural edit.
+                _panes.IsTabStop = true;
+                _panes.Focus(FocusState.Keyboard);
             }
             _focusTargets.Clear();
             _seasonCards.Clear();
@@ -146,10 +156,10 @@ internal sealed partial class EpisodeOrderDialog
                 HorizontalContentAlignment = HorizontalAlignment.Stretch };
             _owner.PlaceEpisodePanes(panes, SeasonNavigation(), _episodePane);
             _episodeScroll = panes.Children.OfType<ScrollViewer>().LastOrDefault();
-            _panes.Child = panes;
+            _panes.Content = panes;
             UpdateSelection();
             _owner.RenderArrangementCommands();
-            if (focus != null) Focus(focus);
+            if (focus != null) Focus(_focusTargets.ContainsKey(focus) ? focus : SeasonId(_model.Active));
         }
 
         private void ActivateSeason(string id)
@@ -259,20 +269,23 @@ internal sealed partial class EpisodeOrderDialog
         internal void Focus(string id)
         {
             if (!_focusTargets.TryGetValue(id, out var target)) return;
-            void RequestFocus() => DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            void RequestFocus()
             {
                 if (_focusTargets.GetValueOrDefault(id) != target || !target.IsLoaded || !target.IsEnabled
                     || Visibility != Visibility.Visible) return;
-                target.Focus(FocusState.Keyboard);
-                target.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
-            });
+                if (target.Focus(FocusState.Keyboard))
+                {
+                    _panes.IsTabStop = false;
+                    target.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+                }
+            }
             if (target.IsLoaded) RequestFocus();
             else target.Loaded += OnLoaded;
 
             void OnLoaded(object sender, RoutedEventArgs args)
             {
                 target.Loaded -= OnLoaded;
-                RequestFocus();
+                DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, RequestFocus);
             }
         }
 
