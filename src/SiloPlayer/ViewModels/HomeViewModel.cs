@@ -65,7 +65,8 @@ public partial class HomeViewModel : ObservableObject,
 
     private async Task RefreshPreferenceLayoutAsync(ApiRequestContext context)
     {
-        if (_layoutLoad is { } loading) await loading.Task;
+        var loading = _layoutLoad;
+        if (loading != null) await loading.Task;
         if (!_homeApi.IsCurrentContext(context) || _loadedContext != context) return;
         InvalidateCache();
         if (_isActive) await LoadAsync();
