@@ -174,11 +174,27 @@ internal static class RequestsForYouStallNativeFixture
 
         var end = TitlesPerDiscoveryRow - 1;
         Require(cards.TryGetElement(end) == null, "Right must leave the remote end of the rail virtualized.");
-        var pending = (SlicedContent)cards.GetOrCreateElement(end);
-        Require(IsPlaceholder(pending), "A newly realized slot must start as an inaccessible, non-interactive placeholder.");
+        // Observe a slot prepared by scrolling. GetOrCreateElement would set an
+        // explicit layout anchor and change the virtualizing path under test.
+        var prepared = new TaskCompletionSource<SlicedContent>(TaskCreationOptions.RunContinuationsAsynchronously);
+        void CapturePending(ItemsRepeater sender, ItemsRepeaterElementPreparedEventArgs args)
+        {
+            if (args.Index == end && args.Element is SlicedContent slot && IsPlaceholder(slot))
+                prepared.TrySetResult(slot);
+        }
+
+        SlicedContent pending;
+        cards.ElementPrepared += CapturePending;
+        try
+        {
+            Require(scroll.ChangeView(scroll.ScrollableWidth, null, null, true), "Requests must jump to its last title.");
+            pending = await prepared.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Require(IsPlaceholder(pending), "A newly realized slot must still be pending when leaving Requests.");
+            navigation.Navigate<RecommendationsPage>();
+        }
+        finally { cards.ElementPrepared -= CapturePending; }
         var reservedWidth = pending.Width;
         var reservedHeight = pending.MinHeight;
-        navigation.Navigate<RecommendationsPage>();
         await UntilAsync(() => !requests.IsLoaded && recommendations.IsLoaded, "departure with a pending card");
         await Task.Delay(80);
         Require(BuiltCard(pending) == null, "A pending Requests card built after departure.");
@@ -229,8 +245,6 @@ internal static class RequestsForYouStallNativeFixture
         await UntilAsync(() => pageScroll.VerticalOffset > 0 && BuiltCard((ItemsRepeater)bottomScroll.Content, 0) != null,
             "first card of a bottom rail after a page jump");
         var verticalWait = Stopwatch.GetElapsedTime(vertical).TotalMilliseconds;
-        Program.Log($"Page jump reached {pageScroll.VerticalOffset:F1} of {pageScroll.ScrollableHeight:F1}; bottom rail Y " +
-            $"{bottomScroll.TransformToVisual(pageScroll).TransformPoint(default).Y:F1} in a {pageScroll.ViewportHeight:F1} viewport.");
 
         // Preserve the simultaneous return that left a hole among visible slots.
         var pageReturn = pageScroll.ChangeView(null, 0, null, true);
@@ -331,7 +345,7 @@ internal static class RequestsForYouStallNativeFixture
     private static IEnumerable<int> RailWindow(ScrollViewer scroll, double cardWidth)
     {
         var cards = (ItemsRepeater)scroll.Content;
-        var pitch = cardWidth + SectionRowLayout.GetSpacing(cards);
+        var pitch = cardWidth + ((StackLayout)cards.Layout).Spacing;
         return Enumerable.Range(0, cards.ItemsSourceView.Count).Where(index =>
         {
             var left = index * pitch - scroll.HorizontalOffset;
@@ -345,7 +359,7 @@ internal static class RequestsForYouStallNativeFixture
         var cards = (ItemsRepeater)scroll.Content;
         var titles = (IReadOnlyList<RequestMediaResult>)cards.ItemsSource;
         var indices = RailWindow(scroll, cardWidth).ToArray();
-        var pitch = cardWidth + SectionRowLayout.GetSpacing(cards);
+        var pitch = cardWidth + ((StackLayout)cards.Layout).Spacing;
         return indices.Contains(expectedIndex) && indices.All(index =>
             cards.TryGetElement(index) is SlicedContent { IsLoaded: true } slot &&
             BuiltCard(slot) is Grid card && card.Children.OfType<Button>().Any(button =>
