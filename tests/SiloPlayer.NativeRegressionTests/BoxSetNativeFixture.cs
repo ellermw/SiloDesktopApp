@@ -255,6 +255,30 @@ internal static partial class BoxSetNativeFixture
         Check(sections.Children.SequenceEqual(mountedOrder) && ((FrameworkElement)detail.FindName("BoxSetSection")).Visibility == Visibility.Collapsed
             && sections.Children.SequenceEqual(nonMemberSections),
             "clearing membership leaves the original movie layout intact");
+        // Scrollbar gutter: two films fit the rail with no bottom gutter; nine scroll, and nothing in the row meets the horizontal bar,
+        // at default and Extra Large text.
+        {
+            var boxSection = (FrameworkElement)detail.FindName("BoxSetSection");
+            var buildRow = typeof(ItemDetailPage).GetMethod("BuildBoxSetRow", BindingFlags.NonPublic | BindingFlags.Instance)!;
+            detail.Width = 960;
+            var pair = new BoxSetDetail { Id = "8", LibraryId = "12", Title = "Two-film set", MovieCount = 2, Items = [new() { ContentId = "first", Type = "movie", Title = "First" }, new() { ContentId = "second", Type = "movie", Title = "Second" }] };
+            typeof(ItemDetailViewModel).GetProperty("BoxSet")!.SetValue(detail.ViewModel, pair); buildRow.Invoke(detail, null);
+            detail.UpdateLayout(); await Task.Delay(200);
+            ScrollbarGutterProbe.Fits(scroller, false, 0, "Box set rail, two films at 960px");
+            await Capture(boxSection, "gutter-boxset-rail-fits.png");
+            typeof(ItemDetailViewModel).GetProperty("BoxSet")!.SetValue(detail.ViewModel, set); buildRow.Invoke(detail, null);
+            detail.UpdateLayout(); await Task.Delay(200);
+            foreach (var size in new[] { "default", "x-large" })
+            {
+                ScrollbarGutterProbe.TextSize(boxSection, size); scroller.ChangeView(0, null, null, true); await Task.Delay(200);
+                await ScrollbarGutterProbe.OverflowAsync(scroller, false, $"Box set rail, nine films at 960px, {size}");
+                ScrollbarGutterProbe.ShowBars(scroller);
+                await Capture(boxSection, $"gutter-boxset-rail-{size}.png");
+            }
+            ScrollbarGutterProbe.TextSize(boxSection, "default");
+            typeof(ItemDetailViewModel).GetProperty("BoxSet")!.SetValue(detail.ViewModel, null); buildRow.Invoke(detail, null);
+            await Task.Delay(50);
+        }
         var card = new PosterCard { MediaItem = new MediaItem { Type = "box_set", ContentId = "box_set:7", BoxSet = set } }; parent.Children.Add(card); await Task.Delay(80);
         Check(card.Content is BoxSetCard, "shared aggregate renderer dispatch");
         routeType = null; routeArgs = null;

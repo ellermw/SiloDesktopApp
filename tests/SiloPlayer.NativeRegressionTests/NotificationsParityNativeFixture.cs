@@ -79,6 +79,33 @@ internal static class NotificationsParityNativeFixture
             }
             wire.EmptyInbox = false;
 
+            // --- scrollbar gutter: an inbox long enough to scroll, at default and Extra Large text -----------------------
+            wire.ExtraNotes = 20;
+            foreach (var width in new[] { 1440, 800 })
+            {
+                await Resize(frame, window, width); frame.Navigate(typeof(NotificationsPage));
+                var page = (NotificationsPage)frame.Content;
+                await Until(() => page.IsLoaded && !vm.IsLoading); await vm.ReloadAsync();
+                await Until(() => page.IsLoaded && vm.Notifications.Count > 4 && !vm.IsLoading);
+                page.UpdateLayout(); await Task.Delay(300);
+                var list = (ListView)page.FindName("NotificationsList");
+                var scroller = Descendants(list).OfType<ScrollViewer>().First();
+                var content = (FrameworkElement)page.FindName("PageContent"); var header = (FrameworkElement)page.FindName("InboxHeader");
+                var gutter = list.Padding.Right;
+                Require(gutter >= 16 && Math.Abs(list.Padding.Left - gutter) < .5, $"inbox {width}: the side gutters pad the list inside its scroller ({list.Padding.Left}/{gutter})");
+                Require(Math.Abs(header.ActualWidth - (content.ActualWidth - 2 * gutter)) < 1, $"inbox {width}: the inbox is as wide as before, page width less both gutters ({header.ActualWidth:0.#} of {content.ActualWidth:0.#})");
+                foreach (var size in new[] { "default", "x-large" })
+                {
+                    ScrollbarGutterProbe.TextSize(page, size); scroller.ChangeView(null, 0, null, true); await Task.Delay(250);
+                    await ScrollbarGutterProbe.OverflowAsync(scroller, true, $"Notifications inbox {width}px {size}", reservesGutter: false);
+                    scroller.ChangeView(null, scroller.ScrollableHeight / 2, null, true); await Task.Delay(250); ScrollbarGutterProbe.ShowBars(scroller);
+                    await MediaParityNativeFixture.CaptureAsync(frame, $"gutter-notifications-{width}-{size}.png");
+                }
+                ScrollbarGutterProbe.TextSize(page, "default");
+                frame.Navigate(typeof(Page)); await Task.Delay(100);
+            }
+            wire.ExtraNotes = 0;
+
             // --- notified series -------------------------------------------------------------------------------
             foreach (var width in new[] { 1440, 800 })
             {
@@ -215,6 +242,7 @@ internal static class NotificationsParityNativeFixture
     private sealed class Wire : HttpMessageHandler
     {
         internal bool EmptyInbox;
+        internal int ExtraNotes;
         internal string DestinationMode = "three";
         internal readonly List<string> Posts = [];
         internal readonly List<(string Path, string IfMatch)> Deletes = [];
@@ -299,6 +327,8 @@ internal static class NotificationsParityNativeFixture
                     Note("n3", "webhook.auto_disabled", TimeSpan.FromHours(30), new { }),
                     Note("n4", "plugin_destination.auto_disabled", TimeSpan.FromHours(31), new { }, read: true),
                 };
+                if (!EmptyInbox && ExtraNotes > 0)
+                    items = items.Concat(Enumerable.Range(0, ExtraNotes).Select(i => Note($"x{i}", "episode.available", TimeSpan.FromDays(2 + i), new { next_up = true }, $"xs{i}", $"Series {i + 1}", $"xe{i}", $"Episode title {i + 1}", 1, i + 1, read: true))).ToArray();
                 return Json(new { items, page = new { has_more = false }, read_cutoff = "fixture-cutoff" });
             }
             return new HttpResponseMessage(HttpStatusCode.NotFound);

@@ -99,6 +99,35 @@ internal static class ShellLocalizationNativeFixture
             serverVm.IsAddingServer = true; serverVm.NewServerName = "Custom server 日本語"; serverVm.NewServerUrl = "https://custom.invalid";
             await Show(new ServerSelectPage(), "common.cancel", page => (string)All<Button>(page).Single(button => button.Command == serverVm.CancelAddServerCommand).Content);
             Check(serverVm.NewServerName == "Custom server 日本語" && serverVm.NewServerUrl == "https://custom.invalid", "server draft data changed on locale switch");
+            // Scrollbar gutter: the server list fits with two servers (no gutter) and scrolls with nine, at default and Extra Large text.
+            try
+            {
+                var serverPage = host.Children.OfType<ServerSelectPage>().Single();
+                Apply("en"); serverVm.IsAddingServer = false; await Settle(serverPage);
+                var saved = serverVm.Servers.ToArray();
+                var serverList = (ListView)serverPage.FindName("ServerList");
+                ScrollViewer ServerScroller() => All<ScrollViewer>(serverList).First();
+                serverVm.Servers.Clear();
+                serverVm.Servers.Add(new() { Name = "Living room server", Url = "https://living-room.invalid" });
+                serverVm.Servers.Add(new() { Name = "Office", Url = "https://office.invalid" });
+                await Settle(serverPage); await Task.Delay(200);
+                ScrollbarGutterProbe.Fits(ServerScroller(), true, 0, "Server list, two servers");
+                await MediaParityNativeFixture.CaptureAsync(serverPage, "gutter-server-list-fits.png");
+                for (var i = 3; i <= 9; i++)
+                    serverVm.Servers.Add(new() { Name = $"Family server {i} with a long display name", Url = $"https://family-{i}.reverse-proxy.example.invalid:8443" });
+                foreach (var size in new[] { "default", "x-large" })
+                {
+                    ScrollbarGutterProbe.TextSize(serverPage, size); await Settle(serverPage);
+                    ServerScroller().ChangeView(null, 0, null, true); await Task.Delay(200);
+                    await ScrollbarGutterProbe.OverflowAsync(ServerScroller(), true, $"Server list, nine servers, {size}");
+                    ServerScroller().ChangeView(null, ServerScroller().ScrollableHeight / 2, null, true); await Task.Delay(200);
+                    ScrollbarGutterProbe.ShowBars(ServerScroller());
+                    await MediaParityNativeFixture.CaptureAsync(serverPage, $"gutter-server-list-{size}.png");
+                }
+                ScrollbarGutterProbe.TextSize(serverPage, "default");
+                serverVm.Servers.Clear(); foreach (var server in saved) serverVm.Servers.Add(server);
+            }
+            catch (InvalidOperationException error) { Check(false, error.Message); }
             var plugin = new PluginRoutePage();
             typeof(PluginRoutePage).GetMethod("ShowError", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(plugin, ["Synthetic native plugin fallback"]);
             host.Children.Clear(); host.Children.Add(plugin); Apply("ar"); await Settle(plugin);

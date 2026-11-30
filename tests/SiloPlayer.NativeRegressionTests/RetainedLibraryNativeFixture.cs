@@ -111,6 +111,24 @@ internal static partial class RetainedLibraryNativeFixture
             wire.ReadGate.SetResult(); wire.ReadGate = null; await Task.Delay(100);
             if (year.Value != 1999 || !ReferenceEquals(editor, Field<QueryFilterEditor>(page, "_sharedFilterEditor")) || Field<string>(page, "_currentTab") != "Library")
                 throw new InvalidOperationException("Held external refresh overwrote the active native filter draft.");
+            // Scrollbar gutter: the filter drawer fits a tall window with no gutter and scrolls in a short one with its controls
+            // clear of the bar, at default and Extra Large text.
+            {
+                ScrollViewer FilterScroller() => new[] { "GuidedFiltersScroll", "AdvancedFiltersScroll" }.Select(name => (ScrollViewer)page.FindName(name))
+                    .Single(scroller => ScrollbarGutterProbe.Shown(scroller, frame) && scroller.ActualHeight > 0);
+                frame.Height = 2400; frame.UpdateLayout(); await Task.Delay(300);
+                ScrollbarGutterProbe.Fits(FilterScroller(), true, 0, "Library filter drawer, 2400px tall");
+                foreach (var size in new[] { "default", "x-large" })
+                {
+                    frame.Height = 420; ScrollbarGutterProbe.TextSize(frame, size); frame.UpdateLayout(); await Task.Delay(300);
+                    FilterScroller().ChangeView(null, 0, null, true); await Task.Delay(150);
+                    await ScrollbarGutterProbe.OverflowAsync(FilterScroller(), true, $"Library filter drawer, 420px tall, {size}");
+                    FilterScroller().ChangeView(null, FilterScroller().ScrollableHeight / 2, null, true); await Task.Delay(200);
+                    ScrollbarGutterProbe.ShowBars(FilterScroller());
+                    await MediaParityNativeFixture.CaptureAsync(frame, $"gutter-library-filters-{size}.png");
+                }
+                ScrollbarGutterProbe.TextSize(frame, "default"); frame.Height = 700; frame.UpdateLayout(); await Task.Delay(200);
+            }
             ((SlideSheet)page.FindName("FiltersSheet")).IsOpen = false;
             await Settled();
             Program.Log("PASS: newer actual text draft wins before its filter debounce commits.");
