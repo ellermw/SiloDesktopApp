@@ -11,6 +11,7 @@ using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Documents;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using SiloPlayer.Controls;
@@ -28,6 +29,7 @@ internal static class AdminIssuesNativeFixture
 {
     private const string Issues = "/api/v2/admin/issues";
     private const string Settings = "/api/v2/admin/issue-settings";
+    private const string ViewerStatus = "/api/v2/issues/status";
     private static readonly int[] Widths = [1440, 800, 560];
     private static readonly string[] Scales = ["default", "x-large"];
 
@@ -35,7 +37,8 @@ internal static class AdminIssuesNativeFixture
     {
         public readonly ConcurrentQueue<string> Gets = new();
         public bool Enabled, FirstError, MoreError;
-        public TaskCompletionSource? QueueGate, SearchGate;
+        public int SheetStatus;
+        public TaskCompletionSource? QueueGate, SearchGate, SheetGate;
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -43,7 +46,17 @@ internal static class AdminIssuesNativeFixture
             var query = request.RequestUri.Query;
             if (request.Method == HttpMethod.Get) Gets.Enqueue(path + query);
             if (path == Issues + "/counts") return Json(JsonSerializer.Serialize(new { open = 7, resolved = 2, dismissed = 1, enabled = Enabled }));
-            if (path == Settings) return Json(JsonSerializer.Serialize(new { enabled = Enabled, etag = "\"settings\"" }));
+            if (path == Settings)
+            {
+                if (request.Method == HttpMethod.Patch)
+                {
+                    using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+                    Enabled = body.RootElement.GetProperty("enabled").GetBoolean();
+                }
+                return Json(JsonSerializer.Serialize(new { enabled = Enabled, etag = "\"settings\"" }));
+            }
+            if (path == ViewerStatus)
+                return Json(JsonSerializer.Serialize(new { state = Enabled ? "available" : "disabled", allowed = Enabled }));
             if (path == "/api/v2/catalog/items/fallback") return Json("""{"content_id":"fallback","type":"movie","title":"Catalog title"}""");
             if (path.StartsWith("/api/v2/catalog/items/", StringComparison.Ordinal)) return Problem(404, "Catalog title unavailable.");
             if (path is "/api/v2/admin/issue-trackers" or "/api/v2/admin/issue-trackers/available")
@@ -60,6 +73,11 @@ internal static class AdminIssuesNativeFixture
                 var category = query.Contains("category=video", StringComparison.Ordinal) ? "video" : "subtitles";
                 return Page([Row("primary", status, category)], "page-2");
             }
+            if (path == Issues + "/primary")
+            {
+                if (SheetGate is { } sheet) await sheet.Task.WaitAsync(ct);
+                return SheetStatus == 0 ? Json(DetailJson()) : Problem(SheetStatus, "Issue read refused.");
+            }
             return Json("{}");
         }
 
@@ -71,6 +89,32 @@ internal static class AdminIssuesNativeFixture
             tracker = new { state = "failed", last_error = "Tracker unavailable." },
             created_at = "2026-11-29T10:30:00Z", updated_at = "2026-11-30T11:30:00Z",
         };
+
++        private static string DetailJson()
+        {
+            var issue = System.Text.Json.Nodes.JsonNode.Parse(JsonSerializer.Serialize(Row("primary")))!.AsObject();
+            issue["resolution_note"] = "We are checking the source.";
+            issue["tracker"] = System.Text.Json.Nodes.JsonNode.Parse("""
+                {"state":"failed","last_error":"Tracker unavailable.","external_id":"TRACK-18","external_url":"https://tracker.invalid/issues/18",
+                 "synced_at":"2026-11-30T11:00:00Z"}
+                """);
+            issue["reports"] = System.Text.Json.Nodes.JsonNode.Parse("""
+                [{"id":"r1","reporter_name":"Avery","description":"Subtitles lag during the opening scene.","position_ms":64000,
+                  "created_at":"2026-11-29T10:30:00Z","client_observations":{"subtitle_delay_ms":-180,"dropped_frames":8,"decode_engine":"libmpv"},
+                  "playback_context":{"session_id":"sample-session","ended":true,"play_method":"transcode","client_name":"Desktop Player","client_version":"1.2.3",
+                   "device_platform":"Windows","video_decision":"transcode","audio_decision":"copy","target_video_codec":"h264","target_audio_codec":"aac",
+                   "target_resolution":"1080p","target_bitrate_kbps":7600,"output_container":"mpegts","output_protocol":"hls","hardware_accel":"qsv",
+                   "tone_map_mode":"bt2390","audio_track_index":0,"adaptation_reasons":["bandwidth"],"end_reason":"stop","plan_id":"sample-plan",
+                   "subtitle":{"track_id":"track","language":"eng","codec":"subrip","format":"vtt","source":"external","delivery":"sidecar","forced":false,"hearing_impaired":false}}},
+                 {"id":"r2","reporter_name":"Jordan","description":"","created_at":"2026-11-29T11:30:00Z"}]
+                """);
+            issue["activity"] = System.Text.Json.Nodes.JsonNode.Parse("""
+                [{"id":"a1","kind":"comment","audience":"report","author":"reporter","report_id":"r1","body":"Also happens after seeking.","created_at":"2026-11-30T09:00:00Z"},
+                 {"id":"a2","kind":"comment","audience":"reporters","author":"admin","body":"Thanks for the report.","created_at":"2026-11-30T10:00:00Z"},
+                 {"id":"a3","kind":"status","audience":"admins","author":"tracker","status_to":"open","body":"","created_at":"2026-11-30T11:00:00Z"}]
+                """);
+            return issue.ToJsonString();
+        }
 
         private static HttpResponseMessage Page(object[] items, string? next = null) =>
             Json(JsonSerializer.Serialize(new { items, page = new { has_more = next != null, next_cursor = next } }));
@@ -199,6 +243,7 @@ internal static class AdminIssuesNativeFixture
             server.FirstError = false;
             Click(page, "AdminIssuesRetry");
             await Until(() => Find<Button>(page, "AdminIssueRow_primary") != null, "retry restores queue");
+            await VerifySheetAsync(window, host, page, accessibility, server);
 
             Check(AdminShellPage.TryOpenHref("/admin/issues?content_id=fallback")?.OpensRoute == true, "catalog fallback route");
             await Until(() => inner.Content is AdminIssuesPage current && HasText(current, "Issues for Catalog title"), "catalog title fallback");
@@ -206,8 +251,18 @@ internal static class AdminIssuesNativeFixture
 
             await Until(() => Find<Button>(inner.Content as DependencyObject, "AdminIssuesSettings") is { IsEnabled: true }, "queue settings link enabled");
             Click((Page)inner.Content, "AdminIssuesSettings");
-            await Until(() => inner.Content is AdminIssueSettingsPage settingsPage &&
+            await Until(() => inner.Content is AdminIssueSettingsPage { Controller.State.SettingsLoading: false } settingsPage &&
                 Find<Button>(settingsPage, "IssuesOpenQueue") is { IsLoaded: true, IsEnabled: true }, "Settings opens with its queue link enabled");
+            var issueSettings = (AdminIssueSettingsPage)inner.Content;
+            var viewer = services.GetRequiredService<IssueStatusStore>();
+            Check((await viewer.GetAsync()).CanReport, "viewer reporting starts enabled");
+            Find<ToggleSwitch>(issueSettings, "IssuesEnabled")!.IsOn = false;
+            await Until(() => Find<Button>(issueSettings, "IssuesSave") is { IsLoaded: true, IsEnabled: true }, "settings draft can save");
+            Click(issueSettings, "IssuesSave");
+            await Until(() => viewer.Current == null && issueSettings.Controller?.State is { Saving: false, Changes: 0 },
+                "accepted settings save invalidates viewer status and releases navigation");
+            Check(!(await viewer.GetAsync()).CanReport && server.Gets.Count(path => path == ViewerStatus) == 2,
+                "the next viewer status read sees the updated reporting setting");
             Click((Page)inner.Content, "IssuesOpenQueue");
             await Until(() => inner.Content is AdminIssuesPage { Queue: { Loading: false, Filter.ContentId: null } } queuePage &&
                 Find<Button>(queuePage, "AdminIssueRow_primary") is { IsLoaded: true }, "Settings link opens the queue");
@@ -216,6 +271,7 @@ internal static class AdminIssuesNativeFixture
         finally
         {
             gate.TrySetResult();
+            server.SheetGate?.TrySetResult();
             server.SearchGate?.TrySetResult();
             toast.Unregister();
             outer.Content = null;
@@ -224,7 +280,45 @@ internal static class AdminIssuesNativeFixture
         }
     }
 
-    private static async Task Captures(Window window, Grid host, AccessibilityService accessibility, string state, FrameworkElement element)
+    private static async Task VerifySheetAsync(Window window, Grid host, AdminIssuesPage page, AccessibilityService accessibility, Server server)
+    {
+        server.SheetGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Click(page, "AdminIssueRow_primary");
+        await Until(() => Find<FrameworkElement>(host, "AdminIssueSheetLoading") is { IsLoaded: true }, "sheet skeleton");
+        var sheet = Find<FrameworkElement>(host, "AdminIssueSheet")!;
+        await Captures(window, host, accessibility, "sheet-loading", sheet);
+        server.SheetGate.TrySetResult();
+        server.SheetGate = null;
+        await Until(() => HasText(sheet, "TRACK-18") && Find<Expander>(sheet, "AdminIssuePlayback_r1") is { IsLoaded: true }, "sheet facts and reports");
+        await Until(() => FocusManager.GetFocusedElement(host.XamlRoot) is DependencyObject focus &&
+            Visuals(sheet).Contains(focus), "focus stays inside the open issue sheet");
+        Check(HasText(sheet, "We are checking") && HasText(sheet, "Avery") && HasText(sheet, "No description") &&
+            HasText(sheet, "Only Avery") && HasText(sheet, "All reporters") && HasText(sheet, "Admins only"),
+            "sheet includes note, reporters and audience badges");
+        await Captures(window, host, accessibility, "sheet-facts", sheet, offset: 0);
+        Find<Expander>(sheet, "AdminIssuePlayback_r1")!.IsExpanded = true;
+        Find<Expander>(sheet, "AdminIssueClient_r1")!.IsExpanded = true;
+        await Until(() => HasText(sheet, "kbps") && HasText(sheet, "libmpv"), "expanded playback and client details");
+        await Captures(window, host, accessibility, "sheet-playback", sheet, offset: 490);
+        await Captures(window, host, accessibility, "sheet-timeline", sheet, offset: double.PositiveInfinity);
+        Click(sheet, "LogsDetailClose");
+        await Until(() => page.Issue == null && FocusManager.GetFocusedElement(host.XamlRoot) is Button button &&
+            AutomationProperties.GetAutomationId(button) == "AdminIssueRow_primary", "focus returns to the issue row");
+        Check(true, "closing the sheet returns focus to its row");
+
+        foreach (var code in new[] { 404, 503 })
+        {
+            server.SheetStatus = code;
+            Click(page, "AdminIssueRow_primary");
+            await Until(() => HasText(sheet, code == 404 ? "This issue was deleted." : "Issue read refused."), "sheet load error");
+            await Captures(window, host, accessibility, code == 404 ? "sheet-deleted" : "sheet-error", sheet);
+            Click(sheet, "LogsDetailClose");
+            await Until(() => page.Issue == null, "sheet closes after error");
+        }
+        server.SheetStatus = 0;
+    }
+
+    private static async Task Captures(Window window, Grid host, AccessibilityService accessibility, string state, FrameworkElement element, double? offset = null)
     {
         foreach (var scale in Scales)
         {
@@ -232,6 +326,11 @@ internal static class AdminIssuesNativeFixture
             foreach (var width in Widths)
             {
                 await Resize(window, host, width);
+                if (offset is { } requested && Visuals(element).OfType<ScrollViewer>().FirstOrDefault() is { } scroll)
+                {
+                    scroll.ChangeView(null, Math.Min(requested, scroll.ScrollableHeight), null, true);
+                    await Task.Delay(55);
+                }
                 element.UpdateLayout();
                 var bounds = element.TransformToVisual(host).TransformBounds(new(0, 0, element.ActualWidth, element.ActualHeight));
                 Check(bounds.Left >= -1 && bounds.Right <= host.ActualWidth + 1 && bounds.Width > 0,
@@ -264,7 +363,8 @@ internal static class AdminIssuesNativeFixture
     private static bool HasText(DependencyObject root, string text) =>
         Visuals(root).OfType<TextBlock>().Any(block => block.Visibility == Visibility.Visible &&
             (block.Text.Contains(text, StringComparison.Ordinal) ||
-             block.Inlines.OfType<Run>().Any(run => run.Text.Contains(text, StringComparison.Ordinal))));
+             string.Concat(block.Inlines.SelectMany(inline => inline is Span span ? span.Inlines.OfType<Run>() :
+                 inline is Run run ? new[] { run } : Array.Empty<Run>()).Select(run => run.Text)).Contains(text, StringComparison.Ordinal)));
 
     private static IEnumerable<DependencyObject> Visuals(DependencyObject? root)
     {

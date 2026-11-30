@@ -623,7 +623,8 @@ internal sealed class LogsDetailSheet : Grid
         _header.Children.Add(rule);
     }
     internal void Show(string title, string description, UIElement content,
-        FrameworkElement? footer = null, FrameworkElement? headingLead = null, Control? opener = null, FrameworkElement? headingSupplement = null)
+        FrameworkElement? footer = null, FrameworkElement? headingLead = null, Control? opener = null,
+        FrameworkElement? headingSupplement = null, Action? titleAction = null)
     {
         _previousFocus = opener ?? FocusManager.GetFocusedElement(XamlRoot) as Control;
         if (_homeParent == null && Parent is Panel home)
@@ -636,15 +637,16 @@ internal sealed class LogsDetailSheet : Grid
                     shell.MonitorOverlayRoot.Children.Add(this); break;
                 }
         }
-        SetContent(title, description, content, footer, headingLead, headingSupplement);
+        SetContent(title, description, content, footer, headingLead, headingSupplement, titleAction);
         Visibility = Visibility.Visible; _pageBody.IsEnabled = false; _close.Focus(FocusState.Programmatic);
     }
-    internal void Update(string title, string description, UIElement content, FrameworkElement? footer = null, FrameworkElement? headingLead = null, FrameworkElement? headingSupplement = null)
+    internal void Update(string title, string description, UIElement content, FrameworkElement? footer = null,
+        FrameworkElement? headingLead = null, FrameworkElement? headingSupplement = null, Action? titleAction = null)
     {
         var focus = FocusManager.GetFocusedElement(XamlRoot) as Control;
         var focusId = focus == null ? "" : AutomationProperties.GetAutomationId(focus) ?? "";
         var offset = _scroll.VerticalOffset;
-        SetContent(title, description, content, footer, headingLead, headingSupplement);
+        SetContent(title, description, content, footer, headingLead, headingSupplement, titleAction);
         DispatcherQueue.TryEnqueue(() =>
         {
             if (Visibility != Visibility.Visible || !ReferenceEquals(_scroll.Content, content)) return;
@@ -661,9 +663,18 @@ internal sealed class LogsDetailSheet : Grid
             }
         });
     }
-    private void SetContent(string title, string description, UIElement? body, FrameworkElement? footer, FrameworkElement? lead, FrameworkElement? supplement)
+    private void SetContent(string title, string description, UIElement? body, FrameworkElement? footer,
+        FrameworkElement? lead, FrameworkElement? supplement, Action? titleAction = null)
     {
-        _title.Text = title;
+        if (titleAction == null) _title.Text = title;
+        else
+        {
+            _title.Inlines.Clear();
+            var titleLink = new Microsoft.UI.Xaml.Documents.Hyperlink { Foreground = _title.Foreground };
+            titleLink.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = title });
+            titleLink.Click += (_, _) => titleAction();
+            _title.Inlines.Add(titleLink);
+        }
         _description.Text = description;
         _scroll.Content = body;
         if (!ReferenceEquals(_footer.Content, footer)) _footer.Content = footer;
