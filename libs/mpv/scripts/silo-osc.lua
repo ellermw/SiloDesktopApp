@@ -3491,6 +3491,7 @@ show_osc = function()
         state.controller_focus_deadline = mp.get_time() + config.hide_timeout
     end
     arm_osc_hide(config.hide_timeout)
+    request_tick()
 end
 
 local function dismiss_transport_menus_for_fade()
@@ -3562,12 +3563,12 @@ local render_pause_indicator
 local render_playback_wait
 
 local function tick()
-    if not state.should_tick() then
-        state.tick_timer:stop()
-        return
-    end
     if render_buffering_quality then render_buffering_quality() end
     local now = mp.get_time()
+    if state.osc_disabled then
+        state.last_fade_time = now
+        return
+    end
     -- Animate alpha
     local dt = now - state.last_fade_time
     state.last_fade_time = now
@@ -7594,7 +7595,10 @@ local function observe_properties()
 
     mp.observe_property("idle-active", "bool", function(_, val)
         state.idle = val ~= false
-        if not state.should_tick() and state.tick_timer then state.tick_timer:stop() end
+        if not state.should_tick() then
+            if state.tick_timer then state.tick_timer:stop() end
+            if state.hide_timer then state.hide_timer:kill(); state.hide_timer = nil end
+        end
         request_tick()
     end)
 
@@ -8229,9 +8233,13 @@ local function init()
     state.osc_overlay_shown = false
     state.stats_overlay = mp.create_osd_overlay("ass-events")
 
-    -- Main tick timer (60fps target for smooth animation)
-    local tick_interval = 1 / 30  -- 30fps for efficiency, still smooth enough
-    state.tick_timer = mp.add_periodic_timer(tick_interval, tick)
+    state.tick_timer = mp.add_periodic_timer(1 / 30, function()
+        if state.should_tick() then
+            tick()
+        else
+            state.tick_timer:stop()
+        end
+    end)
 
     -- Show OSC briefly on file load
     mp.register_event("file-loaded", function()
@@ -8260,7 +8268,6 @@ local function init()
         render_next_episode_button()
         render_next_episode_countdown()
         show_osc()
-        request_tick()
     end)
 
     -- Clean up all overlays and timers on shutdown
