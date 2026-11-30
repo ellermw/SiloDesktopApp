@@ -188,7 +188,7 @@ internal sealed partial class EpisodeOrderDialog
                 {
                     if (args.Key != VirtualKey.Enter) return;
                     args.Handled = true;
-                    _overview.Focus(FocusState.Keyboard);
+                    FocusOverviewAfterInput();
                 };
                 _fields.Children.Add(Field(A("titleLabel"), _titleCaption, _title));
 
@@ -206,7 +206,7 @@ internal sealed partial class EpisodeOrderDialog
                 _resetOverview.Click += (_, _) =>
                 {
                     if (!CanEdit()) return;
-                    _overview.Focus(FocusState.Keyboard);
+                    FocusOverviewAfterInput();
                     _arranger._model.SetOverview(Id, "");
                     _overview.Text = _inherited?.ProviderOverview ?? "";
                     DescribeOverview();
@@ -232,6 +232,21 @@ internal sealed partial class EpisodeOrderDialog
             }
 
             private bool CanEdit() => _dialog.Open && _dialog.Current && !_arranger._busy;
+
+            private void FocusOverviewAfterInput()
+            {
+                // Keep the activating key's character out of the text field
+                // while the reset button disappears or the title commits.
+                var focusAnchor = _arranger._panes;
+                focusAnchor.IsTabStop = true;
+                focusAnchor.Focus(FocusState.Keyboard);
+                _dialog.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+                {
+                    if (!ReferenceEquals(_arranger._details, this)) return;
+                    if (CanEdit() && _overview.IsLoaded) _overview.Focus(FocusState.Keyboard);
+                    focusAnchor.IsTabStop = false;
+                });
+            }
 
             private string TitleCaption(string title) => title.Length > 0 ? A("custom")
                 : _inherited?.ProviderTitle is { Length: > 0 } ? _from : A("titleDefault");
