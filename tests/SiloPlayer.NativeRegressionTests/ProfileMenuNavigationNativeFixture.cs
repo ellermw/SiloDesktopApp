@@ -160,6 +160,9 @@ internal static class ProfileMenuNavigationNativeFixture
             await Limits(1, null, false, true);
             await Limits(2, null, false, true);
             Program.Log("PASS native shell profile switch: one-slot suppression, PIN escape, several at limit, missing limit and sidebar action.");
+            // The gutter check below moves the menu's content into the window and back for its capture, after which FindName no longer
+            // reaches the flyout's named buttons: the later steps use these references.
+            var switchButton = (Button)root.FindName("ProfileSwitchButton"); var logoutButton = (Button)root.FindName("ProfileLogoutButton");
             // Scrollbar gutter: the profile menu's height follows the window. It fits a full-height window with no gutter and scrolls in a
             // 240px one with its rows clear of the bar, at default and Extra Large text.
             {
@@ -191,13 +194,13 @@ internal static class ProfileMenuNavigationNativeFixture
             await Until(() => navigation.Frame.Content is HomePage home && home.IsLoaded && !home.ViewModel.IsLoading && home.ViewModel.Sections.Any(section => section.Items.Count > 0));
             Program.Log($"PASS: {width}px Settings opened and Library/Home loaded populated data after leaving Settings.");
             await CheckAdminPlaybackCompletion(window, navigation, auth, width, height);
-            await OpenMenu(); Click((Button)root.FindName("ProfileSwitchButton"));
+            await OpenMenu(); Click(switchButton);
             await Until(() => navigation.Frame.Content is ProfileSelectPage profiles && profiles.ViewModel.Profiles.Count == 2 && !profiles.ViewModel.IsLoading);
             var profilesPage = (ProfileSelectPage)navigation.Frame.Content;
             await Until(() => profilesPage.IsLoaded && Descendants<Button>(profilesPage).Any(button => button.Tag is Profile profile && profile.Id == "second"));
             Click(Descendants<Button>(profilesPage).Single(button => button.Tag is Profile profile && profile.Id == "second"));
             await Until(() => auth.SelectedProfileId == "second" && navigation.Frame.Content is HomePage home && home.IsLoaded && !home.ViewModel.IsLoading && home.ViewModel.Sections.Any(section => section.Items.Count > 0));
-            await OpenMenu(); Click((Button)root.FindName("ProfileLogoutButton"));
+            await OpenMenu(); Click(logoutButton);
             await Until(() => navigation.Frame.Content is ServerSelectPage && !auth.IsLoggedIn && wire.Logouts == 1);
             Program.Log($"PASS: {width}px actual profile popup Settings, Library and Home return, Switch Profile/reselection and Logout all reach their destinations.");
         }
