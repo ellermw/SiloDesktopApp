@@ -45,6 +45,7 @@ public sealed partial class RequestsPage : Page
     private bool? _discoveryLoading;
     private string? _discoveryError;
     private RequestDiscoveryOwner? _renderedDiscoveryOwner;
+    private long _discoveryGeneration;
 
     public RequestsPage()
     {
@@ -349,7 +350,10 @@ public sealed partial class RequestsPage : Page
                 _mineNeedsRender = false;
             }
         }
-        LoadingSkeleton.Visibility = busy && !yours ? Visibility.Visible : Visibility.Collapsed;
+        var showDiscoveryLoading = busy && !yours;
+        if (showDiscoveryLoading && LoadingSkeleton.Children.Count == 0)
+            LoadingSkeleton.Children.Add((UIElement)((DataTemplate)Resources["RequestsLoadingTemplate"]).LoadContent());
+        LoadingSkeleton.Visibility = showDiscoveryLoading ? Visibility.Visible : Visibility.Collapsed;
         _mineLoadingSkeleton.Visibility = (busy || ViewModel.IsLoadingMine) && yours ? Visibility.Visible : Visibility.Collapsed;
         MyRequestsSection.Visibility = yours && !busy && !ViewModel.IsLoadingMine ? Visibility.Visible : Visibility.Collapsed;
         DiscoverySection.Visibility = !yours && !busy ? Visibility.Visible : Visibility.Collapsed;
@@ -363,8 +367,6 @@ public sealed partial class RequestsPage : Page
     {
         using var timing = LibraryPerformanceTrace.Measure("requests-render");
         var busy = ViewModel.IsLoading || ViewModel.IsSearching;
-        LoadingSkeleton.Visibility = busy
-            ? Visibility.Visible : Visibility.Collapsed;
         var pageError = !ViewModel.RequestsEnabled ? SiloPlayer.Core.Localization.AppStrings.Get("web.requests.status.reason.requestsDisabled", fallback: "Requests are disabled on this server.")
             : string.IsNullOrWhiteSpace(ViewModel.SearchQuery) ? ViewModel.ErrorMessage ?? "" : "";
         ErrorText.Text = pageError;
@@ -468,6 +470,8 @@ public sealed partial class RequestsPage : Page
         _renderedDiscoveryOwner = ViewModel.DiscoveryOwner;
         _discoveryRows = ViewModel.DiscoveryRows.ToArray();
         _discoverySections = ViewModel.DiscoverySections.ToArray();
+        var generation = ++_discoveryGeneration;
+        bool IsCurrent() => generation == _discoveryGeneration && CanBuildDiscovery();
         foreach (var shell in DiscoveryList.Children.OfType<StackPanel>())
             foreach (var oldRail in shell.Children.OfType<SlicedContent>()) oldRail.Clear();
         DiscoveryList.Children.Clear();
@@ -519,7 +523,7 @@ public sealed partial class RequestsPage : Page
 
             // Reserve the artwork and its two caption lines while this rail waits.
             var rail = new SlicedContent { MinHeight = _requestCardWidth * 1.5 + 53.5 };
-            rail.Prepare(() => CreateDiscoveryRail(section.Results), CanBuildDiscovery);
+            rail.Prepare(() => CreateDiscoveryRail(section.Results, IsCurrent), IsCurrent);
             panel.Children.Add(rail);
 
             DiscoveryList.Children.Add(panel);
@@ -529,7 +533,7 @@ public sealed partial class RequestsPage : Page
     private bool CanBuildDiscovery() => _downloadRefreshOwner != null && IsLoaded && _activeTab == "discover" &&
         DiscoveryContent.Visibility == Visibility.Visible && DiscoverySection.Visibility == Visibility.Visible;
 
-    private CarouselRail CreateDiscoveryRail(IReadOnlyList<RequestMediaResult> items)
+    private CarouselRail CreateDiscoveryRail(IReadOnlyList<RequestMediaResult> items, Func<bool> isCurrent)
     {
         var width = _requestCardWidth;
         var height = width * 1.5 + 53.5;
@@ -546,7 +550,7 @@ public sealed partial class RequestsPage : Page
             var item = items[args.Index];
             slot.Width = width;
             slot.MinHeight = height;
-            slot.Prepare(() => BuildMediaPosterCard(item), CanBuildDiscovery);
+            slot.Prepare(() => BuildMediaPosterCard(item), isCurrent);
         };
         cards.ElementClearing += (_, args) => (args.Element as SlicedContent)?.Clear();
         cards.ItemsSource = items;

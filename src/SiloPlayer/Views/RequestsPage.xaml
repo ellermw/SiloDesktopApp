@@ -14,6 +14,13 @@
 
     <Page.Resources>
         <DataTemplate x:Key="DiscoveryCardTemplate"><controls:SlicedContent /></DataTemplate>
+        <DataTemplate x:Key="RequestsLoadingTemplate">
+            <StackPanel Spacing="34">
+                <StackPanel Spacing="10"><controls:SkeletonText Width="170" Height="20" HorizontalAlignment="Left" /><StackPanel Orientation="Horizontal" Spacing="12"><controls:SkeletonPoster /><controls:SkeletonPoster /><controls:SkeletonPoster /><controls:SkeletonPoster /><controls:SkeletonPoster /><controls:SkeletonPoster /></StackPanel></StackPanel>
+                <StackPanel Spacing="10"><controls:SkeletonText Width="210" Height="20" HorizontalAlignment="Left" /><StackPanel Orientation="Horizontal" Spacing="12"><controls:SkeletonPoster /><controls:SkeletonPoster /><controls:SkeletonPoster /><controls:SkeletonPoster /><controls:SkeletonPoster /><controls:SkeletonPoster /></StackPanel></StackPanel>
+                <StackPanel Spacing="10"><controls:SkeletonText Width="150" Height="20" HorizontalAlignment="Left" /><StackPanel Orientation="Horizontal" Spacing="12"><controls:SkeletonPoster /><controls:SkeletonPoster /><controls:SkeletonPoster /><controls:SkeletonPoster /><controls:SkeletonPoster /><controls:SkeletonPoster /></StackPanel></StackPanel>
+            </StackPanel>
+        </DataTemplate>
         <!-- WebUI: h-10 rounded-xl, white primary button, 45% opacity while disabled. -->
         <Style x:Key="RequestSearchButtonStyle" TargetType="Button">
             <Setter Property="Background" Value="{StaticResource PrimaryTextBrush}" />
@@ -89,11 +96,7 @@
                 </Grid>
             </Grid>
 
-            <StackPanel x:Name="LoadingSkeleton" Spacing="34">
-                <StackPanel Spacing="10"><controls:SkeletonText Width="170" Height="20" HorizontalAlignment="Left" /><StackPanel Orientation="Horizontal" Spacing="12"><controls:SkeletonPoster /><controls:SkeletonPoster /><controls:SkeletonPoster /><controls:SkeletonPoster /><controls:SkeletonPoster /><controls:SkeletonPoster /></StackPanel></StackPanel>
-                <StackPanel Spacing="10"><controls:SkeletonText Width="210" Height="20" HorizontalAlignment="Left" /><StackPanel Orientation="Horizontal" Spacing="12"><controls:SkeletonPoster /><controls:SkeletonPoster /><controls:SkeletonPoster /><controls:SkeletonPoster /><controls:SkeletonPoster /><controls:SkeletonPoster /></StackPanel></StackPanel>
-                <StackPanel Spacing="10"><controls:SkeletonText Width="150" Height="20" HorizontalAlignment="Left" /><StackPanel Orientation="Horizontal" Spacing="12"><controls:SkeletonPoster /><controls:SkeletonPoster /><controls:SkeletonPoster /><controls:SkeletonPoster /><controls:SkeletonPoster /><controls:SkeletonPoster /></StackPanel></StackPanel>
-            </StackPanel>
+            <StackPanel x:Name="LoadingSkeleton" Visibility="Collapsed" />
 
             <StackPanel x:Name="DiscoverySection" Margin="0,8,0,0" Spacing="40" Visibility="Collapsed">
                 <Border x:Name="DiscoveryErrorPanel" Padding="0,64" Visibility="Collapsed">

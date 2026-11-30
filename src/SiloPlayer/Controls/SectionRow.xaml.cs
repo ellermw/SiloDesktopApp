@@ -175,6 +175,7 @@ public sealed partial class SectionRow : UserControl
     }
 
     private Func<bool>? _posterBuildIsCurrent;
+    private bool _preparedFirstPoster;
 
     private void UICustomization_Changed(object? sender, EventArgs e)
     {
@@ -978,15 +979,30 @@ public sealed partial class SectionRow : UserControl
         {
             var item = section.Items[args.Index];
             SizePosterSlot(slot);
-            slot.Prepare(() =>
+            if (!_preparedFirstPoster)
             {
-                var poster = new PosterCard { MediaItem = item };
-                poster.SetCatalogGridLayout(_posterWidth);
-                return poster;
-            }, isCurrent);
+                _preparedFirstPoster = true;
+                // Keep cold template initialization and first data binding on separate turns.
+                slot.Prepare(CreatePoster, isCurrent, element => BindPoster((PosterCard)element, item));
+            }
+            else slot.Prepare(() => BindPoster(CreatePoster(), item), isCurrent);
         }
         else if (args.Element is LandscapeCard landscape)
             landscape.SetCardWidth(landscape.UsePosterAspect ? _posterWidth : _landscapeWidth);
+    }
+
+    private static PosterCard CreatePoster()
+    {
+        using var timing = LibraryPerformanceTrace.Measure("for-you-poster-template", 3);
+        return new PosterCard();
+    }
+
+    private PosterCard BindPoster(PosterCard poster, MediaItem item)
+    {
+        using var timing = LibraryPerformanceTrace.Measure("for-you-poster-binding", 3);
+        poster.SetCatalogGridLayout(_posterWidth);
+        poster.MediaItem = item;
+        return poster;
     }
 
     private static double GetSkeletonWidth(double width) => width < 640 ? 130d

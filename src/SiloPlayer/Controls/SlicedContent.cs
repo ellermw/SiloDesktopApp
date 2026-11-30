@@ -8,6 +8,7 @@ public sealed class SlicedContent : Grid
 {
     [ThreadStatic] private static BuildQueue? s_queue;
     private Func<UIElement>? _build;
+    private Action<UIElement>? _bind;
     private Func<bool>? _isCurrent;
     private bool _inViewport;
 
@@ -25,10 +26,11 @@ public sealed class SlicedContent : Grid
         };
     }
 
-    internal void Prepare(Func<UIElement> build, Func<bool> isCurrent)
+    internal void Prepare(Func<UIElement> build, Func<bool> isCurrent, Action<UIElement>? bind = null)
     {
         Clear();
         _build = build;
+        _bind = bind;
         _isCurrent = isCurrent;
         Enqueue();
     }
@@ -37,6 +39,7 @@ public sealed class SlicedContent : Grid
     {
         s_queue?.Remove(this);
         _build = null;
+        _bind = null;
         _isCurrent = null;
         Children.Clear();
     }
@@ -52,9 +55,17 @@ public sealed class SlicedContent : Grid
     {
         if (!CanBuild || _build is not { } build) return;
         using var timing = LibraryPerformanceTrace.Measure("sliced-content", 4);
+        var content = build();
+        if (_bind is { } bind)
+        {
+            _bind = null;
+            _build = () => { bind(content); return content; };
+            s_queue!.Add(this, next: true);
+            return;
+        }
         _build = null;
         _isCurrent = null;
-        Children.Add(build());
+        Children.Add(content);
     }
 
     private sealed class BuildQueue
@@ -78,9 +89,10 @@ public sealed class SlicedContent : Grid
             };
         }
 
-        internal void Add(SlicedContent content)
+        internal void Add(SlicedContent content, bool next = false)
         {
-            if (!_pending.Contains(content)) _pending.Add(content);
+            if (next) _pending.Insert(0, content);
+            else if (!_pending.Contains(content)) _pending.Add(content);
             Schedule();
         }
 

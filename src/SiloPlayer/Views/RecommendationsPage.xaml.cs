@@ -232,7 +232,7 @@ public sealed partial class RecommendationsPage : Page
             {
                 slot.MinHeight = 0;
                 return CreateRow(row);
-            }, () => _pageActive && IsLoaded);
+            }, () => IsCurrentRow(row));
             RowsPanel.Children.Insert(rowIndex++, slot);
         }
     }
@@ -248,7 +248,7 @@ public sealed partial class RecommendationsPage : Page
     private SectionRow CreateRow(RecommendationRowDisplay row)
     {
         var sectionRow = new SectionRow { Tag = row };
-        sectionRow.SlicePosterCards(() => _pageActive && IsLoaded);
+        sectionRow.SlicePosterCards(() => IsCurrentRow(row));
         if (!string.IsNullOrWhiteSpace(row.SectionKind))
         {
             sectionRow.UseTitleViewLink = true;
@@ -270,6 +270,8 @@ public sealed partial class RecommendationsPage : Page
         };
         return sectionRow;
     }
+
+    private bool IsCurrentRow(RecommendationRowDisplay row) => _pageActive && IsLoaded && ViewModel.Rows.Contains(row);
 
     private void UpdatePageState()
     {
