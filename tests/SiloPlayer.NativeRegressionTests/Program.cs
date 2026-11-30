@@ -487,10 +487,30 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await ActualTransportReloadNativeFixture.RunAsync(_window);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "hls-abandoned-request")
+            {
+                await ActualTransportReloadNativeFixture.VerifyAbandonedHlsRequestAsync();
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "transport-reload-controls")
             {
                 await TransportReloadControlsNativeFixture.RunAsync(_window);
 
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "osc-input-bindings")
+            {
+                await OscHudStatesNativeFixture.VerifyInputBindingsAsync(_window);
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "mpv-pipeline-snapshots")
+            {
+                await OscHudStatesNativeFixture.VerifyPipelineSnapshotsAsync(_window);
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "mpv-teardown-window")
+            {
+                await OscHudStatesNativeFixture.VerifyDeferredTeardownAsync(_window);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "osc-hud-states")
@@ -499,6 +519,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 if (string.IsNullOrEmpty(reviewCase))
                     await OscHudStatesNativeFixture.RunAsync(_window);
                 await OscHudStatesNativeFixture.RunAsync(_window, reviewCase ?? "all");
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "osc-tick-lifecycle")
+            {
+                await OscHudStatesNativeFixture.VerifyOscTickLifecycleAsync(_window);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "episode-air-date-start-party")
@@ -729,6 +754,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "detail-action-hover")
             {
                 await DetailActionHoverNativeFixture.RunAsync(parent);
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "control-socket-reuse")
+            {
+                ActualTransportReloadNativeFixture.VerifyControlSocketReuse();
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "oct24-connection-transport")
@@ -1618,6 +1648,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await ConditionalInspectionNativeFixture.RunAsync(parent);
                 Program.Log("PASS: native regression run completed.");
                 return;
+            }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "theme-music-cache")
+            {
+                await MediaParityNativeFixture.VerifyThemeReadCacheAsync();
+                Program.Log("PASS: native regression run completed."); Exit(); return;
             }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "media-parity")
             {

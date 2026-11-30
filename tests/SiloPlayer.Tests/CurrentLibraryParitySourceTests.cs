@@ -110,8 +110,8 @@ public sealed class CurrentLibraryParitySourceTests
         Assert.Contains("ObservableCollection<EditableQueryGroup> AdvancedGroups", viewModel);
         Assert.Contains("BuildLibraryRuleDraft", page);
         Assert.Contains("AddAdvancedGroup_Click", page);
-        Assert.Contains("type: SelectedType", viewModel);
-        Assert.Contains("queryGroups: BuildAdvancedGroups()", viewModel);
+        Assert.Contains("type: scope.Type", viewModel);
+        Assert.Contains("queryGroups: groups", viewModel);
         Assert.Contains("extraRulesMatch", api);
         Assert.Contains("queryGroupsMatch", api);
     }

@@ -84,7 +84,7 @@ public sealed partial class AdminPolicyPage : Page, IAdminGutterScrollPage, IAdm
         _ui.Fields.Children.Add(_health);
         var pipeline = new StackPanel { Spacing = 8 };
         foreach (var step in new[] { "baseline", "overrides", "log" }) pipeline.Children.Add(AdminAccessPageUi.Stack(U.Text(T("pipeline." + step + ".title"), 14), U.Text(T("pipeline." + step + ".detail"), 12, true)));
-        _ui.Fields.Children.Add(new Border { Child = pipeline, Padding = new(16), CornerRadius = new(16), Background = U.Brush("SecondaryBrush") }); _ui.Fields.Children.Add(_view);
+        _ui.Fields.Children.Add(new Border { Child = pipeline, Padding = new(16), CornerRadius = new(16), Background = U.Brush("SecondaryBackgroundBrush") }); _ui.Fields.Children.Add(_view);
         if (Controller.Tab == "documents" && Controller.Snapshot != null) BuildEditor();
     }
     private void RenderDocuments()
@@ -104,7 +104,7 @@ public sealed partial class AdminPolicyPage : Page, IAdminGutterScrollPage, IAdm
                 rowToggle.IsEnabled = !Controller.Busy && !Controller.WritesBlocked; rowToggle.Click += async (_, _) => await ToggleRowAsync(document.Id);
                 card.Children.Add(AdminAccessPageUi.Stack(open, U.Text(Status(document) + " · " + T("overrides.updated", new { date = FormatDate(document.UpdatedAt) }), 12, true), rowToggle));
             }
-            _view.Children.Add(new Border { Child = card, Padding = new(20), CornerRadius = new(16), Background = U.Brush("SecondaryBrush") });
+            _view.Children.Add(new Border { Child = card, Padding = new(20), CornerRadius = new(16), Background = U.Brush("SecondaryBackgroundBrush") });
         }
         if (Controller.DocumentCursor != null) _view.Children.Add(Command(T("overrides.loadMore"), "PolicyMoreDocuments", Controller.MoreDocumentsAsync, !Controller.Busy && Controller.Documents.Count < 1000));
     }

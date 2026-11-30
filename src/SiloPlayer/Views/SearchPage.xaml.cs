@@ -148,7 +148,7 @@ public sealed partial class SearchPage : Page
         var metadataRevision = MetadataRefreshFlow.GetCatalogRevision(metadataIdentity);
         var metadataChanged = _metadataIdentity != metadataIdentity || _metadataRevision != metadataRevision;
         _catalogApi.LibraryCacheInvalidated += RefreshBoxSetSearch;
-        _localizedReads.Invalidated += BoxSetLanguageChanged;
+        _localizedReads.Invalidated += MetadataLanguageChanged;
         _uiCustomizationService.Changed += UICustomization_Changed;
 
         if (e.NavigationMode == NavigationMode.Back && !string.IsNullOrWhiteSpace(ViewModel.Query))
@@ -473,7 +473,18 @@ public sealed partial class SearchPage : Page
         if (!string.IsNullOrWhiteSpace(ViewModel.Query)) await ViewModel.SearchCommand.ExecuteAsync(null);
     }
 
-    private void BoxSetLanguageChanged(long _) => DispatcherQueue.TryEnqueue(RefreshBoxSetSearch);
+    private void MetadataLanguageChanged(long language)
+    {
+        var visit = _navigationGeneration;
+        var context = _catalogApi.CaptureContext();
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (!_isNavigated || visit != _navigationGeneration || language != _localizedReads.Generation
+                || !_catalogApi.IsCurrentContext(context)) return;
+            _ = ViewModel.RefreshLocalizedSearchAsync();
+            RefreshBoxSetSearch();
+        });
+    }
 
     private void RefreshBoxSetSearch()
     {
@@ -1015,7 +1026,7 @@ public sealed partial class SearchPage : Page
         App.Services.GetRequiredService<SiloPlayer.Core.Services.AuthService>().ProfileChanged -= RequestAuthorityChanged;
         _uiCustomizationService.Changed -= UICustomization_Changed;
         _catalogApi.LibraryCacheInvalidated -= RefreshBoxSetSearch;
-        _localizedReads.Invalidated -= BoxSetLanguageChanged;
+        _localizedReads.Invalidated -= MetadataLanguageChanged;
         _searchDebounce?.Stop();
         CancelPeoplePhotos();
         ViewModel.CancelPendingSearch();

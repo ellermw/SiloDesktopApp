@@ -44,6 +44,8 @@ public sealed class PlaybackWebSocket : IDisposable
     /// </summary>
     public event Action<string, PlaybackSessionEndReason>? SessionEnded;
     public string SessionId => _sessionId;
+    internal bool HasAuthority(SiloApiClient client) =>
+        ReferenceEquals(_apiClient, client) && client.IsCurrentContext(_authority);
 
     public PlaybackWebSocket(SiloApiClient apiClient, PlaybackApi playbackApi, string sessionId)
     {

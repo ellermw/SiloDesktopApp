@@ -62,6 +62,7 @@ public sealed class AdminServerSettingsApiTests
         var error = await Assert.ThrowsAsync<AdminSettingsOutcomeUnknownException>(() => api.PutAsync(lease,
             new Dictionary<string, string> { ["redis.url"] = "fixture-sensitive-echo" }, "\"v1\"", ["redis.url"], ["redis.url"]));
         Assert.DoesNotContain("fixture-sensitive-echo", error.ToString());
+        TestLogIsolation.Flush(directory);
         Assert.DoesNotContain("fixture-sensitive-echo", File.ReadAllText(Path.Combine(directory, "api_diagnostics.txt")));
     }
 

@@ -24,6 +24,7 @@ public sealed class LocalLogTests
             LocalLog.AppendLine("transport.txt", "GET " + relative, dir);
             LocalLog.AppendLines("transport.txt", ["GET /media?%54%4f%4b%45%4e=fixture-encoded-account&part=2"], dir);
             LocalLog.AppendException("transport.txt", new IOException("Failed " + relative), "fetch", logDirectory: dir);
+            TestLogIsolation.Flush(dir);
             var log = File.ReadAllText(Path.Combine(dir, "transport.txt"));
             Assert.DoesNotContain("fixture-encoded-stream", log);
             Assert.DoesNotContain("fixture-encoded-download", log);
@@ -44,6 +45,7 @@ public sealed class LocalLogTests
         {
             LocalLog.AppendLine("transport.txt", "HTTP failure: GET https://node.fixture/stream/transcode/" + SignedFixtureToken + "/master.m3u8?st=fixture-stream&dt=fixture-download&seek=15", dir);
             LocalLog.AppendLines("transport.txt", ["HEAD /downloads/file/%65" + SignedFixtureToken[1..] + "!", "opaque /resources/%65" + SignedFixtureToken[1..] + ")", "normal /media/feature.mkv seek=15 HTTP 502"], dir);
+            TestLogIsolation.Flush(dir);
             var log = File.ReadAllText(Path.Combine(dir, "transport.txt"));
             Assert.DoesNotContain(SignedFixtureToken, log);
             Assert.DoesNotContain(SignedFixtureToken[1..], log);
@@ -63,6 +65,7 @@ public sealed class LocalLogTests
         {
             LocalLog.AppendException("errors.txt", new IOException("relative /downloads/file/" + SignedFixtureToken,
                 new HttpRequestException("st=fixture-stream dt: fixture-download /stream/subtitles/" + SignedFixtureToken + "/0")), "media", logDirectory: dir);
+            TestLogIsolation.Flush(dir);
             var log = File.ReadAllText(Path.Combine(dir, "errors.txt"));
             Assert.DoesNotContain(SignedFixtureToken, log);
             Assert.DoesNotContain("fixture-stream", log);
@@ -86,6 +89,7 @@ public sealed class LocalLogTests
                 new SiloPlayer.Core.Api.ApiException("internal_error", "{\"password\":\"secret-password\"}", 500));
             failure.Data["sensitive"] = "secret-data";
             LocalLog.AppendException("errors.txt", failure, "dismissal", "action-123", dir);
+            TestLogIsolation.Flush(dir);
             var log = File.ReadAllText(Path.Combine(dir, "errors.txt"));
             Assert.Contains("action-123", log);
             Assert.Contains("NullReferenceException", log);
@@ -154,6 +158,7 @@ public sealed class LocalLogTests
 
             LocalLog.AppendLine("state_trace.txt", "next line", dir, maxBytes: 100, archiveCount: 1);
 
+            TestLogIsolation.Flush(dir);
             Assert.True(File.Exists(logPath));
             Assert.True(File.Exists(Path.Combine(dir, "state_trace.txt.1")));
             Assert.Contains("next line", File.ReadAllText(logPath));

@@ -270,6 +270,7 @@ public sealed partial class MainWindow : Window
     private void OnWindowActivated(object sender, WindowActivatedEventArgs args)
     {
         _isWindowActive = args.WindowActivationState != WindowActivationState.Deactivated;
+        SyncHomeRealtimeActivity();
         if (_isWindowActive && CanExposeAuthenticatedNavigation && _hydratedShellKey is {} profileShellKey)
             _ = RunShellWorkAsync("profile_limits_focus", () => UpdateProfileDisplayAsync(profileShellKey, _shellHydrationCts?.Token ?? CancellationToken.None));
         if (_isWindowActive && CanExposeAuthenticatedNavigation)
@@ -522,17 +523,42 @@ public sealed partial class MainWindow : Window
             ? new Microsoft.UI.Xaml.Media.SolidColorBrush(brush.Color) { Opacity = opacity }
             : (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources[resource];
 
+    private bool IsShellWindowVisible => AppWindow.IsVisible &&
+        AppWindow.Presenter is not Microsoft.UI.Windowing.OverlappedPresenter
+            { State: Microsoft.UI.Windowing.OverlappedPresenterState.Minimized };
+
+    private bool IsHomeVisible => IsShellWindowVisible &&
+        _playerService.State is not (PlayerState.Expanded or PlayerState.Fullscreen);
+
+    internal void SyncHomeRealtimeActivity()
+    {
+        if (ContentFrame.Content is not HomePage home) return;
+        home.ViewModel.SetRealtimeFocus(_isWindowActive);
+        home.ViewModel.SetRealtimeVisibility(IsHomeVisible);
+    }
+
+    private bool _playbackOwnerMinimized;
+
     private void OnAppWindowChanged(Microsoft.UI.Windowing.AppWindow sender, Microsoft.UI.Windowing.AppWindowChangedEventArgs args)
     {
         if (args.DidPresenterChange || args.DidSizeChange || args.DidPositionChange)
-        {
             TrackNormalWindowBounds();
-            var p = AppWindow.Presenter as Microsoft.UI.Windowing.OverlappedPresenter;
-            if (p != null)
-            {
-                _playerService.HandleWindowMinimized(p.State == Microsoft.UI.Windowing.OverlappedPresenterState.Minimized);
-            }
+        else if (!args.DidVisibilityChange)
+            return;
+        // An OverlappedPresenter can change state without changing presenter
+        // identity. Handle visibility only when its minimized state changes.
+        var minimized = sender.Presenter is Microsoft.UI.Windowing.OverlappedPresenter
+            { State: Microsoft.UI.Windowing.OverlappedPresenterState.Minimized };
+        if (minimized != _playbackOwnerMinimized)
+        {
+            _playbackOwnerMinimized = minimized;
+            _playerService.HandleWindowMinimized(minimized);
         }
+        else if (!minimized && args.DidPositionChange && !args.DidSizeChange)
+            _playerService.HandleWindowResize();
+
+        SyncHomeRealtimeActivity();
+        ApplyPendingHomeCatchUp();
     }
 
     private async void OnWindowClosing(Microsoft.UI.Windowing.AppWindow sender, Microsoft.UI.Windowing.AppWindowClosingEventArgs args)
@@ -1797,10 +1823,9 @@ public sealed partial class MainWindow : Window
                 // playback. Rebuilding Home for each one recreated every row
                 // and card when the player closed, and full GCs then had to
                 // walk both the new and the retired page.
-                if (_playerService.State is PlayerState.Expanded or PlayerState.Fullscreen)
+                if (!IsHomeVisible)
                 {
-                    // Adopt the same-owner context now so realtime refreshes
-                    // behind the player patch rows instead of resetting Home.
+                    // Adopt the same-owner context while Home is covered.
                     home.ViewModel.AdoptReconnectContext(context);
                     _pendingHomeCatchUp = context;
                     return;
@@ -1840,7 +1865,7 @@ public sealed partial class MainWindow : Window
     private void ApplyPendingHomeCatchUp()
     {
         if (_pendingHomeCatchUp is not { } context || !CanExposeAuthenticatedNavigation || !NavView.IsPaneVisible ||
-            _playerService.State is PlayerState.Expanded or PlayerState.Fullscreen) return;
+            !IsHomeVisible) return;
         _pendingHomeCatchUp = null;
         // A pending access change already remounts the route.
         if (_pendingAccessRefresh) return;
@@ -2135,6 +2160,8 @@ public sealed partial class MainWindow : Window
             NotifyInheritedPreferenceFromRealtime(channel, eventName, data);
             NotifyAppLanguageFromRealtime(channel, eventName, data);
             _playerService.ReceivePlaybackSettingChange(channel, eventName, data);
+            if (channel == "user_settings")
+                App.Services.GetService<ThemeMusicService>()?.ReceiveSettingChange(channel, eventName, data);
         }
         if (_notificationSubscription == null ||
             !string.Equals(channel, "notifications", StringComparison.OrdinalIgnoreCase) ||
@@ -3172,6 +3199,7 @@ public sealed partial class MainWindow : Window
         // Every path above settles Now Listening's visibility; the covered shell
         // is inert exactly while it is shown (open, collapse, stop, PiP, video).
         SyncNowListeningFocusScope(state, nowListeningOpener);
+        SyncHomeRealtimeActivity();
         UpdateAdminChrome();
         ApplyPendingAccessRefresh();
     }

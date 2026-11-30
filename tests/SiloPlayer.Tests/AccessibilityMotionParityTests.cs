@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 using SiloPlayer.Core.Localization;
+using SiloPlayer.Core.Services;
 
 namespace SiloPlayer.Tests;
 
@@ -122,7 +123,9 @@ public sealed class AccessibilityMotionParityTests
         var theme = ReadRepoFile("src", "SiloPlayer", "Themes", "DarkTheme.xaml");
         Assert.Contains("<Color x:Key=\"InputBorderColor\">#6A6A74</Color>", theme);
         Assert.Contains("<SolidColorBrush x:Key=\"InputBorderBrush\" Color=\"{StaticResource InputBorderColor}\" />", theme);
-        foreach (var key in new[] { "TextControlBorderBrush", "ComboBoxBorderBrush", "ToggleSwitchFillOff", "ToggleSwitchFillOffPointerOver" })
+        string[] fields = ["TextControlBorderBrush", "TextControlBorderBrushPointerOver",
+            "ComboBoxBorderBrush", "ComboBoxBorderBrushPointerOver", "ToggleSwitchFillOff", "ToggleSwitchFillOffPointerOver"];
+        foreach (var key in fields)
             Assert.Contains($"<SolidColorBrush x:Key=\"{key}\" Color=\"{{StaticResource InputBorderColor}}\" />", theme);
         foreach (var style in new[] { "DarkTextBoxStyle", "DarkPasswordBoxStyle" })
         {
@@ -137,17 +140,31 @@ public sealed class AccessibilityMotionParityTests
         Assert.Contains("UpdateBrush(res, \"InputBorderBrush\", colors.InputBorder);", service);
         Assert.Contains("UpdateColor(res, \"InputBorderColor\", colors.InputBorder);", service);
         // In-app high contrast: color-mix(#FFF 16%, #6A6A74).
-        Assert.Contains("UpdateBrush(res, \"InputBorderBrush\", \"#82828A\");", service);
-        Assert.Contains("UpdateColor(res, \"InputBorderColor\", \"#82828A\");", service);
+        var apply = MethodBody(service, "public void ApplyTheme(");
+        Assert.Contains("Boost(\"InputBorder\", .16);", apply);
+        Assert.Contains("void Boost(string token, double weight) => SetToken(res, token,", apply);
+        Assert.Contains("DestructiveTheme.Mix(DestructiveTheme.ContrastBoost, weight, BrushHex(res, token + \"Brush\"))", apply);
+        Assert.Equal("#82828A", DestructiveTheme.Mix(DestructiveTheme.ContrastBoost, .16, ThemeHex(service, "InputBorder")));
 
         var derived = MethodBody(service, "private static void RefreshDerivedControlResources(");
-        Assert.Matches(new Regex("CopyBrushColor\\(resources, \"InputBorderBrush\",\\s*\"TextControlBorderBrush\", \"ComboBoxBorderBrush\",\\s*\"ToggleSwitchFillOff\", \"ToggleSwitchFillOffPointerOver\"\\);"), derived);
+        var inputCopy = Regex.Match(derived, "CopyBrushColor\\(resources, \"InputBorderBrush\",[^;]*;").Value;
+        foreach (var key in fields) Assert.Contains($"\"{key}\"", inputCopy);
         // Dividers, buttons and popups keep the hairline border.
         var borderCopy = Regex.Match(derived, "CopyBrushColor\\(resources, \"BorderBrush\",[^;]*;").Value;
         Assert.Contains("\"ButtonBorderBrush\"", borderCopy);
-        Assert.DoesNotContain("\"TextControlBorderBrush\"", borderCopy);
-        Assert.DoesNotContain("\"ComboBoxBorderBrush\"", borderCopy);
-        Assert.DoesNotContain("ToggleSwitchFillOff", derived.Replace(Regex.Match(derived, "CopyBrushColor\\(resources, \"InputBorderBrush\",[^;]*;").Value, ""));
+        foreach (var key in fields) Assert.DoesNotContain($"\"{key}\"", borderCopy);
+        Assert.DoesNotContain("ToggleSwitchFillOff", derived.Replace(inputCopy, ""));
+    }
+
+    [Fact]
+    public void Admin_rate_and_select_edges_share_the_live_input_border_brush()
+    {
+        var source = ReadRepoFile("src", "SiloPlayer", "Controls", "AdminSettingsUi.cs");
+        var useInputEdge = MethodBody(source, "internal static T UseInputEdge<T>(");
+        Assert.Contains("var edge = Brush(\"InputBorderBrush\");", useInputEdge);
+        Assert.Contains("control.BorderBrush = edge;", useInputEdge);
+        Assert.Contains("control.Resources[key] = edge;", useInputEdge);
+        Assert.DoesNotContain("0x6A", useInputEdge);
     }
 
     [Theory]
