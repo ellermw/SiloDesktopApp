@@ -580,9 +580,10 @@ internal static partial class CollectionsPresentationNativeFixture
                 Invoke(primary);
                 await Until(() => !Dialogs(page.XamlRoot).Any() && !Names(page).Contains("Weekend picks 1"), () => string.Join(",", Names(page)));
                 Check(wire.DeleteRequests.Count == 2 && wire.DeleteRequests[1] == "/api/v2/collections/own-1 if-match=\"rev-1\"", "The card delete carried the revision: " + string.Join(",", wire.DeleteRequests));
-                Check(!Names(page).Contains("Included own") && PillCount(page, "Server") == "0"
+                await Until(() => !Names(page).Contains("Included own")
+                    && Pills(page).Any(button => Auto.GetName(button) == "Server") && PillCount(page, "Server") == "0"
                     && page.ViewModel.GetServerCollectionCards().All(card => card.Collection.Id != "own-1"),
-                    "Deleting an included personal collection also removes its server card and count.");
+                    () => "Deleting an included personal collection must also remove its server card and count.");
             }
             finally { foreach (var open in Dialogs(page.XamlRoot).ToList()) open.Hide(); parent.Children.Remove(frame); }
             Log("PASS: Collections card menu Sync now failure text and Delete… confirmation (text, cancel, refusal, confirm) share the hero's policy.");
