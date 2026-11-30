@@ -90,6 +90,11 @@ public sealed partial class AdminIssueSettingsPage : Page, IAdminGutterScrollPag
         _general.Add(_destinationRow);
         _general.Add(_conflict);
         _body.Children.Add(_general);
+        _trackers.SetAction(_addTracker);
+        _addTracker.Click += async (_, _) =>
+        {
+            if (_controller?.State.Owner is { } owner) await OpenTrackerEditorAsync(null, owner);
+        };
         _body.Children.Add(_trackers);
         _body.Children.Add(_spacer);
         _scrollContent.Children.Add(_body);
@@ -214,6 +219,8 @@ public sealed partial class AdminIssueSettingsPage : Page, IAdminGutterScrollPag
 
     private void RenderTrackers(AdminIssueSettingsState state)
     {
+        _addTracker.IsEnabled = state.Owner?.IsCurrent == true && !state.Busy &&
+            !state.SettingsLoading && !state.KindsLoading && state.Kinds.Count > 0;
         var fields = _trackers.Fields;
         var focused = XamlRoot == null ? null : Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(XamlRoot) as FrameworkElement;
         var focusId = focused == null ? "" : AutomationProperties.GetAutomationId(focused);
@@ -298,16 +305,19 @@ public sealed partial class AdminIssueSettingsPage : Page, IAdminGutterScrollPag
         var owner = state.Owner;
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
         var test = RowAction(T("trackers.test"), "IssuesTest_" + row.Id, row.Name);
+        var edit = RowAction(T("trackers.edit"), "IssuesEdit_" + row.Id, row.Name);
         var delete = RowAction(T("trackers.delete"), "IssuesDelete_" + row.Id, row.Name);
         delete.Foreground = AdminMonitorUi.Solid(AdminMonitorUi.Destructive);
-        test.IsEnabled = delete.IsEnabled = owner?.IsCurrent == true && !state.Busy && !state.SettingsLoading;
+        test.IsEnabled = edit.IsEnabled = delete.IsEnabled = owner?.IsCurrent == true && !state.Busy && !state.SettingsLoading;
         test.Click += async (_, _) => { if (owner?.IsCurrent == true && _controller is { } controller) await controller.TestAsync(row.Id, owner); };
+        edit.Click += async (_, _) => { if (owner?.IsCurrent == true) await OpenTrackerEditorAsync(row, owner); };
         delete.Click += async (_, _) => { if (owner?.IsCurrent == true) await ConfirmDeleteAsync(row, owner); };
         actions.Children.Add(test);
+        actions.Children.Add(edit);
         actions.Children.Add(delete);
         Grid.SetColumn(actions, 1);
         grid.Children.Add(actions);
-        foreach (var button in new[] { test, delete })
+        foreach (var button in new[] { test, edit, delete })
             if (focusId.Length > 0 && AutomationProperties.GetAutomationId(button) == focusId)
                 button.Loaded += (_, _) => button.Focus(FocusState.Programmatic);
         return grid;

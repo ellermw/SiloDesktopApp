@@ -154,6 +154,13 @@ public sealed class AdminIssueSettingsController : IDisposable
         return Task.WhenAll(ReadTrackersAsync(before.Owner!), ReadKindsAsync(before.Owner!));
     }
 
+    public async Task RefreshConnectionsAsync(MonitorAuthorityLease owner)
+    {
+        if (!Begin(state => ReferenceEquals(owner, state.Owner) && !state.Busy && !state.SettingsLoading,
+            state => state with { SettingsLoading = true }, out _)) return;
+        await Task.WhenAll(ReadTrackersAsync(owner), ReadSettingsAsync(owner, adopt: false)).ConfigureAwait(false);
+    }
+
     public async Task SaveAsync()
     {
         if (!Begin(state => state.CanSave, state => state with { Saving = true }, out var before)) return;
