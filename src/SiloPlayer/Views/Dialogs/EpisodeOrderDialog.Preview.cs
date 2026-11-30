@@ -277,7 +277,7 @@ internal sealed partial class EpisodeOrderDialog
         return list;
     }
 
-    private FrameworkElement EpisodeSummary(EpisodeOrderPreviewRow row, string provider)
+    private FrameworkElement EpisodeSummary(EpisodeOrderPreviewRow row, string provider, bool arranged = false)
     {
         var episode = row.Episode;
         var code = EpisodeLabels.Code(row.Season, row.Number);
@@ -302,15 +302,26 @@ internal sealed partial class EpisodeOrderDialog
         }
         if (episode.AirDate is { } date)
             label.Inlines.Add(new Run { Text = "  " + date.ToString("yyyy", System.Globalization.CultureInfo.InvariantCulture) });
-        var title = Text(episode.Title, 14, bold: true);
-        var detail = new StackPanel { Spacing = 2, Children = { title } };
+        var title = Text(episode.Title, 14);
+        title.FontWeight = Microsoft.UI.Text.FontWeights.Medium;
+        title.MaxLines = 1;
+        title.TextTrimming = TextTrimming.CharacterEllipsis;
+        var titleLine = new Grid { ColumnSpacing = 8 };
+        titleLine.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+        titleLine.ColumnDefinitions.Add(new() { Width = GridLength.Auto, MaxWidth = 150 * _textScale });
+        titleLine.Children.Add(title);
+        var detail = new StackPanel { Spacing = 1, Children = { titleLine } };
         if (episode.PlacedAutomatically)
         {
             var auto = Text(A("placedAutomatically"), 10, bold: true);
             auto.Foreground = Brush("AccentBrush");
-            detail.Children.Add(new Border { Child = auto, Padding = new Thickness(5, 2, 5, 2),
-                CornerRadius = new CornerRadius(4), HorizontalAlignment = HorizontalAlignment.Left, Background = Tinted("AccentBrush", .15) });
+            var placed = new Border { Child = ArtworkLine(WebUiIcon.Create("sparkles", 12, Brush("AccentBrush")), 4, auto),
+                Padding = new Thickness(6, 2, 6, 2), CornerRadius = new CornerRadius(4), Background = Tinted("AccentBrush", .15) };
+            Grid.SetColumn(placed, 1);
+            titleLine.Children.Add(placed);
         }
+        label.MaxLines = 1;
+        label.TextTrimming = TextTrimming.CharacterEllipsis;
         detail.Children.Add(label);
         var file = Text(episode.File ?? A("noFile"), 12, muted: true);
         if (string.IsNullOrEmpty(episode.File))
@@ -323,18 +334,26 @@ internal sealed partial class EpisodeOrderDialog
         {
             file.FontSize = 11 * _textScale;
             file.FontFamily = new FontFamily("Consolas");
-            detail.Children.Add(IconText("film", file));
+            file.MaxLines = 1;
+            file.TextTrimming = TextTrimming.CharacterEllipsis;
+            var location = IconText("film", file);
+            ToolTipService.SetToolTip(location, episode.File);
+            detail.Children.Add(location);
         }
         var summary = new Grid { ColumnSpacing = 10 };
-        summary.ColumnDefinitions.Add(new() { Width = GridLength.Auto, MinWidth = 24 });
+        summary.ColumnDefinitions.Add(new() { Width = new GridLength(32) });
         summary.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
         var position = Text(row.Number.ToString(AppStrings.FormatCulture), 14, muted: true, bold: true);
         position.VerticalAlignment = VerticalAlignment.Center;
         position.TextAlignment = TextAlignment.Center;
+        position.TextWrapping = TextWrapping.NoWrap;
+        Microsoft.UI.Xaml.Documents.Typography.SetNumeralAlignment(position, FontNumeralAlignment.Tabular);
+        AutomationProperties.SetAutomationId(position, "episode-order-position");
         summary.Children.Add(position);
         var details = ArtworkLine(_narrow ? null : FrameArtwork(episode.StillUrl, 78, 44), 12, detail);
         Grid.SetColumn(details, 1);
         summary.Children.Add(details);
+        if (arranged) return summary;
         return new Border { Child = summary, Padding = new Thickness(10, 8, 8, 8),
             BorderThickness = new Thickness(0, 0, 0, 1), BorderBrush = Brush("BorderBrush") };
     }

@@ -26,6 +26,7 @@ internal sealed partial class EpisodeOrderDialog
         private readonly Button _clear;
         private readonly Dictionary<string, Control> _focusTargets = new(StringComparer.Ordinal);
         private readonly Dictionary<string, Grid> _seasonCards = new(StringComparer.Ordinal);
+        private Grid? _hoveredSeason;
         private ContentControl _episodePane = null!;
         private ScrollViewer? _episodeScroll;
         private ItemsRepeater? _rows;
@@ -136,6 +137,7 @@ internal sealed partial class EpisodeOrderDialog
             }
             _focusTargets.Clear();
             _seasonCards.Clear();
+            _hoveredSeason = null;
             _summary.Children.Clear();
             var summary = string.Join(" · ", A("from", ("order", _order)),
                 A("seasonCount", ("count", _model.Seasons.Count)), A("episodeCount", ("count", _model.EpisodeCount)));
@@ -175,25 +177,11 @@ internal sealed partial class EpisodeOrderDialog
             // Keep the navigation controls mounted. Removing the focused
             // radio from inside Checked interrupts native arrow navigation.
             foreach (var (season, card) in _seasonCards)
-                UpdateSeasonHighlight(card, season == id);
-            if (_focusTargets.GetValueOrDefault(SeasonId(ArrangeSeasons.Specials)) is RadioButton specials)
-                UpdateSeasonHighlight(specials, id == ArrangeSeasons.Specials);
+                PaintSeasonCard(season, card);
             _episodePane.Content = Episodes();
             _episodeScroll?.ChangeView(null, 0, null, disableAnimation: true);
             UpdateSelection();
             _owner.RenderArrangementCommands();
-        }
-
-        private static void UpdateSeasonHighlight(Control choice, bool selected)
-        {
-            choice.BorderBrush = Tinted(selected ? "AccentBrush" : "BorderBrush", selected ? .45 : 0);
-            choice.Background = Tinted(selected ? "AccentBrush" : "SurfaceBrush", selected ? .12 : 0);
-        }
-
-        private static void UpdateSeasonHighlight(Grid card, bool selected)
-        {
-            card.BorderBrush = Tinted(selected ? "AccentBrush" : "BorderBrush", selected ? .45 : 0);
-            card.Background = Tinted(selected ? "AccentBrush" : "SurfaceBrush", selected ? .12 : 0);
         }
 
         private Button Action(string label, string id, Action invoke, string? icon = null, bool iconOnly = false, bool focusTarget = true)
@@ -206,7 +194,11 @@ internal sealed partial class EpisodeOrderDialog
                 command.Content = iconOnly ? graphic : ArtworkLine(graphic, 6, (UIElement)command.Content);
             }
             if (iconOnly) ToolTipService.SetToolTip(command, label);
-            if (iconOnly && _owner._narrow) command.MinWidth = command.MinHeight = 44;
+            if (iconOnly)
+            {
+                command.Padding = new Thickness(6);
+                command.MinWidth = command.MinHeight = 26;
+            }
             command.Click += (_, _) =>
             {
                 if (!_busy && command.IsLoaded &&
@@ -225,7 +217,12 @@ internal sealed partial class EpisodeOrderDialog
             {
                 _syncing = true;
                 foreach (var check in EditorDialogPresentation.Descendants<CheckBox>(_rows))
-                    if (check.Tag is string key) check.IsChecked = _model.Selected.Contains(key);
+                    if (check.Tag is string key)
+                    {
+                        var selected = _model.Selected.Contains(key);
+                        check.IsChecked = selected;
+                        if (check.Parent is Grid row) PaintEpisodeSelection(row, selected);
+                    }
                 _syncing = false;
             }
             if (Toolbar.Visibility == Visibility.Collapsed) return;

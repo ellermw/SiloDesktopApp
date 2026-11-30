@@ -49,6 +49,13 @@ internal static partial class EpisodeOrderDialogNativeFixture
         var first = ArrangeSeason("Stored Arrival");
         var firstId = SeasonKey(first);
         var next = ArrangeSeason("The Chasm");
+        CheckPlainChoice(first);
+        CheckPlainChoice(next);
+        CheckPlainChoice(Radio(dialog, "arranger-season-" + ArrangeSeasons.Specials));
+        var activeCard = Find<Grid>(dialog, "arranger-season-row-" + firstId)!;
+        Check(activeCard.Background is SolidColorBrush fill && Math.Abs(fill.Opacity - .10) < .005
+            && activeCard.BorderBrush is SolidColorBrush border && Math.Abs(border.Opacity - .30) < .005,
+            "The active season is not identified by its card treatment.");
         await ArrangerKeyAsync(first, VirtualKey.Down);
         await Until(() => next.IsChecked == true && ReferenceEquals(FocusManager.GetFocusedElement(dialog.XamlRoot), next),
             "arrow selection keeps the same mounted season radio focused");
@@ -81,6 +88,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
         await ActivateAsync(firstId);
         await Until(() => Find<Button>(dialog, "arranger-split-second") is { ActualWidth: > 0 }, "second episode's split action");
         Check(Find<Button>(dialog, "arranger-split-pilot") == null, "Arranger can split before the first episode.");
+        await CheckEpisodeActionAsync("wide");
         await ClickReadyAsync("arranger-split-second");
         await RenameAsync("Bridge", VirtualKey.Enter, "Bridge");
         var bridge = ArrangeSeason("Bridge");
@@ -347,6 +355,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
             await ScrollForCaptureAsync(scroll, () => LiveSeason(onlySeason), "season navigation");
             await CaptureDialogAsync(dialog, "arranger-seasons-" + label);
             await ScrollForCaptureAsync(scroll, () => Find<CheckBox>(dialog, "arranger-select-pilot"), "Pilot episode action");
+            await CheckEpisodeActionAsync(label);
             var pilot = Desc<TextBlock>(dialog).FirstOrDefault(text => text.Text == "Pilot" && InViewport(text, scroll));
             Check(pilot != null && Math.Abs(pilot.FontSize - expected) < .1 && Math.Abs(Footer("PrimaryButton")!.FontSize - 14) < .1,
                 $"{label}: expected Pilot font {expected} and unscaled footer 14; saw {pilot?.FontSize}/{Footer("PrimaryButton")?.FontSize}. " + Observe());
@@ -359,6 +368,34 @@ internal static partial class EpisodeOrderDialogNativeFixture
             await Wait(() => PopupDialog(root) == null, $"{label} arranger closes without edits");
         }
         Program.Log("PASS: fixed wide chrome, selection shrinks only the panes, and narrow scrollbar gutter and pinned commands at all text sizes.");
+
+        async Task CheckEpisodeActionAsync(string label)
+        {
+            var firstRow = Find<Grid>(dialog, "arranger-episode-row-pilot");
+            var splitRow = Find<Grid>(dialog, "arranger-episode-row-second");
+            if (firstRow == null || splitRow == null) return;
+            var chip = Find<Button>(splitRow, "arranger-split-second")!;
+            await ArrangerFocusAsync(Footer("PrimaryButton")?.IsEnabled == true ? Footer("PrimaryButton")! : Footer("CloseButton")!);
+            await Wait(() => chip.Opacity == 0 && !chip.IsHitTestVisible && firstRow.ActualHeight > 0 && splitRow.ActualHeight > 0,
+                label + " split chip stays hidden until hover or keyboard focus");
+            var idle = splitRow.ActualHeight;
+            Check(Math.Abs(firstRow.ActualHeight - idle) <= 2 && splitRow.BorderThickness == new Thickness(0, 0, 0, 1),
+                $"{label}: rows with and without a split differ in height ({firstRow.ActualHeight}/{idle}) or lack the full divider.");
+            foreach (var row in new[] { firstRow, splitRow })
+            {
+                var position = Find<TextBlock>(row, "episode-order-position")!;
+                Check(Math.Abs(position.ActualWidth - 32) < 1 && position.TextAlignment == TextAlignment.Center &&
+                    Microsoft.UI.Xaml.Documents.Typography.GetNumeralAlignment(position) == FontNumeralAlignment.Tabular,
+                    $"{label}: episode position width is {position.ActualWidth}, expected 32 with centered tabular figures.");
+            }
+            await ArrangerFocusAsync(chip);
+            await Wait(() => chip.Opacity == 1 && chip.IsHitTestVisible, label + " keyboard focus reveals the split chip");
+            var bounds = Bounds(chip, splitRow);
+            Check(Math.Abs(splitRow.ActualHeight - idle) <= 1 && Math.Abs(bounds.Right - (splitRow.ActualWidth - 12)) <= 1
+                && Math.Abs(bounds.Top + bounds.Height / 2 - idle / 2) <= 2,
+                $"{label}: split is not an overlay centered in its own row; chip={bounds}, row height={idle}/{splitRow.ActualHeight}.");
+            await CaptureDialogAsync(dialog, "arranger-row-keyboard-" + label);
+        }
 
         async Task CheckWideSelectionAsync(string state)
         {

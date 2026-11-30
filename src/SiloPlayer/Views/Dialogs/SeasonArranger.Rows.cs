@@ -2,10 +2,12 @@ using Microsoft.UI.Input;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin;
+using Windows.Foundation;
 using Windows.System;
 using Windows.UI.Core;
 
@@ -22,8 +24,9 @@ internal sealed partial class EpisodeOrderDialog
                 navigation.Children.Add(SeasonRow(season));
 
             navigation.Children.Add(Action(A("addSeason"), "arranger-add", () => BeginRename(_model.Add()), "plus"));
-            var specials = SeasonChoice(ArrangeSeasons.Specials, _model.Label(ArrangeSeasons.Specials),
-                A("specialsMeta", ("count", _model.Specials.Count)));
+            var specials = SeasonCard(ArrangeSeasons.Specials);
+            specials.Children.Add(SeasonChoice(ArrangeSeasons.Specials, _model.Label(ArrangeSeasons.Specials),
+                A("specialsMeta", ("count", _model.Specials.Count))));
             navigation.Children.Add(new Border
             {
                 BorderBrush = Brush("BorderBrush"), BorderThickness = new Thickness(0, 1, 0, 0),
@@ -41,12 +44,15 @@ internal sealed partial class EpisodeOrderDialog
         private FrameworkElement SeasonRow(ArrangedSeason season)
         {
             var name = _model.Label(season.Id);
-            if (_renaming == season.Id) return RenameField(season, name);
-            var row = new Grid { ColumnSpacing = 3, Padding = new Thickness(5, 4, 5, 4),
-                BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8) };
-            _seasonCards[season.Id] = row;
-            UpdateSeasonHighlight(row, season.Id == _model.Active);
+            var row = SeasonCard(season.Id);
+            row.ColumnSpacing = 6;
+            row.Padding = new Thickness(6);
             row.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+            if (_renaming == season.Id)
+            {
+                row.Children.Add(RenameField(season, name));
+                return row;
+            }
             row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
             row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
             var poster = season.Poster?.PosterUrl ?? _model.ProviderSeason(_model.Number(season.Id))?.ProviderPosterUrl;
@@ -55,9 +61,10 @@ internal sealed partial class EpisodeOrderDialog
             var rename = Action(A("rename"), "arranger-rename-" + season.Id, () => BeginRename(season.Id), "pencil", iconOnly: true);
             Grid.SetColumn(rename, 1);
             row.Children.Add(rename);
+            Button? remove = null;
             if (_model.Heir(season.Id) is { } heir)
             {
-                var remove = Action(A("delete"), "arranger-delete-" + season.Id, () =>
+                remove = Action(A("delete"), "arranger-delete-" + season.Id, () =>
                 {
                     void Delete()
                     {
@@ -72,22 +79,52 @@ internal sealed partial class EpisodeOrderDialog
                 Grid.SetColumn(remove, 2);
                 row.Children.Add(remove);
             }
+            TrackRowActions(row, rename, remove);
             return row;
+        }
+
+        private Grid SeasonCard(string id)
+        {
+            var row = new Grid { BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8) };
+            AutomationProperties.SetAutomationId(row, "arranger-season-row-" + id);
+            _seasonCards[id] = row;
+            PaintSeasonCard(id, row);
+            row.PointerEntered += (_, args) =>
+            {
+                if (args.Pointer.PointerDeviceType == PointerDeviceType.Touch) return;
+                _hoveredSeason = row;
+                PaintSeasonCard(id, row);
+            };
+            row.PointerExited += (_, _) =>
+            {
+                if (ReferenceEquals(_hoveredSeason, row)) _hoveredSeason = null;
+                PaintSeasonCard(id, row);
+            };
+            return row;
+        }
+
+        private void PaintSeasonCard(string id, Grid row)
+        {
+            var active = _model.Active == id;
+            row.BorderBrush = Tinted("PrimaryTextBrush", active ? .30 : 0);
+            row.Background = Tinted("PrimaryTextBrush", active ? .10 : ReferenceEquals(_hoveredSeason, row) ? .06 : 0);
         }
 
         private RadioButton SeasonChoice(string id, string label, string meta, FrameworkElement? artwork = null)
         {
             var special = id == ArrangeSeasons.Specials;
-            var selected = _model.Active == id;
+            var title = _owner.Text(label, 14);
+            title.FontWeight = Microsoft.UI.Text.FontWeights.Medium;
             var choice = new RadioButton
             {
-                GroupName = "arranger-season-navigation", IsChecked = selected, IsEnabled = !_busy,
-                Content = ArtworkLine(artwork, 9, _owner.Text(label, 14, bold: true), _owner.Text(meta, 12, muted: true)),
+                GroupName = "arranger-season-navigation", IsChecked = _model.Active == id, IsEnabled = !_busy,
+                Content = ArtworkLine(artwork, 10, title, _owner.Text(meta, 12, muted: true)),
+                Template = _owner.PlainRadio, UseSystemFocusVisuals = true,
                 MinWidth = 0, HorizontalAlignment = HorizontalAlignment.Stretch,
-                HorizontalContentAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(5),
-                BorderThickness = new Thickness(special ? 1 : 0), CornerRadius = new CornerRadius(8),
-                BorderBrush = special && selected ? Tinted("AccentBrush", .45) : Tinted("BorderBrush", 0),
-                Background = special && selected ? Tinted("AccentBrush", .12) : Tinted("SurfaceBrush", 0),
+                HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Center,
+                Padding = special ? new Thickness(12, 8, 12, 8) : new Thickness(0),
+                BorderThickness = new Thickness(0), CornerRadius = new CornerRadius(8),
+                Background = Tinted("PrimaryTextBrush", 0),
             };
             AutomationProperties.SetName(choice, label + " · " + meta);
             AutomationProperties.SetAutomationId(choice, SeasonId(id));
@@ -195,7 +232,9 @@ internal sealed partial class EpisodeOrderDialog
         private FrameworkElement ArrangeEpisodeRow(string key, int season, int index)
         {
             var episode = _model.Episode(key);
-            var row = new Grid { ColumnSpacing = 6, RowSpacing = 3 };
+            var row = new Grid { ColumnSpacing = 12, Tag = key, MinHeight = 60, Padding = new Thickness(12, 8, 12, 8),
+                BorderThickness = new Thickness(0, 0, 0, 1), BorderBrush = Tinted("BorderBrush", .40) };
+            AutomationProperties.SetAutomationId(row, "arranger-episode-row-" + key);
             row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
             row.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
             var selected = new CheckBox { IsChecked = _model.Selected.Contains(key), IsEnabled = !_busy, Tag = key,
@@ -213,33 +252,19 @@ internal sealed partial class EpisodeOrderDialog
             selected.Checked += Toggle;
             selected.Unchecked += Toggle;
             row.Children.Add(selected);
-            var detail = _owner.EpisodeSummary(new(episode, season, index + 1), Provider);
+            PaintEpisodeSelection(row, selected.IsChecked == true);
+            var detail = _owner.EpisodeSummary(new(episode, season, index + 1), Provider, arranged: true);
             Grid.SetColumn(detail, 1);
             row.Children.Add(detail);
             Button? split = null;
             if (season != 0 && index > 0)
             {
-                split = Action(A("splitHere"), "arranger-split-" + key, () =>
-                {
-                    if (_model.SplitAt(key) is { } id) BeginRename(id);
-                }, focusTarget: false);
-                ToolTipService.SetToolTip(split, A("splitTitle"));
-                AutomationProperties.SetName(split, A("splitTitle"));
-                split.MaxWidth = 160;
-                split.VerticalAlignment = VerticalAlignment.Center;
-                if (_owner._narrow)
-                {
-                    row.RowDefinitions.Add(new() { Height = GridLength.Auto });
-                    row.RowDefinitions.Add(new() { Height = GridLength.Auto });
-                    Grid.SetColumn(split, 1);
-                    Grid.SetRow(split, 1);
-                }
-                else
-                {
-                    row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-                    Grid.SetColumn(split, 2);
-                }
-                row.Children.Add(split);
+                split = SplitChip(key);
+                var overlay = new EndOverlay();
+                overlay.Children.Add(split);
+                Grid.SetColumnSpan(overlay, row.ColumnDefinitions.Count);
+                row.Children.Add(overlay);
+                TrackRowActions(row, split);
             }
             row.PreviewKeyDown += (_, args) =>
             {
@@ -264,7 +289,7 @@ internal sealed partial class EpisodeOrderDialog
                 if (adjacent < 0 || adjacent >= _model.ActiveEpisodes.Count ||
                     list.GetOrCreateElement(adjacent) is not ContentControl { Content: Grid adjacentRow } holder) return;
                 Control target = backward
-                    ? adjacentRow.Children.OfType<Button>().LastOrDefault() ?? adjacentRow.Children.OfType<Control>().First()
+                    ? EditorDialogPresentation.Descendants<Button>(adjacentRow).LastOrDefault() ?? adjacentRow.Children.OfType<Control>().First()
                     : adjacentRow.Children.OfType<CheckBox>().First();
                 holder.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
                 if (target.Focus(FocusState.Keyboard))
@@ -284,6 +309,82 @@ internal sealed partial class EpisodeOrderDialog
                 }
             };
             return row;
+        }
+
+        private Button SplitChip(string key)
+        {
+            var split = Action(A("splitTitle"), "arranger-split-" + key, () =>
+            {
+                if (_model.SplitAt(key) is { } id) BeginRename(id);
+            }, focusTarget: false);
+            split.Style = (Style)Application.Current.Resources["SecondaryButtonStyle"];
+            split.Background = Brush("SurfaceBrush");
+            split.BorderBrush = Brush("BorderBrush");
+            split.BorderThickness = new Thickness(1);
+            split.CornerRadius = new CornerRadius(6);
+            split.Padding = new Thickness(8, 4, 8, 4);
+            split.MinWidth = split.MinHeight = 0;
+            split.Shadow = new ThemeShadow();
+            split.Translation = new System.Numerics.Vector3(0, 0, 4);
+            var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+            content.Children.Add(WebUiIcon.Create("scissors", 14, Brush("SecondaryTextBrush")));
+            content.Children.Add(_owner.Text(A("splitHere"), 12, muted: true));
+            split.Content = content;
+            ToolTipService.SetToolTip(split, A("splitTitle"));
+            return split;
+        }
+
+        private static void PaintEpisodeSelection(Grid row, bool selected) =>
+            row.Background = Tinted("PrimaryTextBrush", selected ? .08 : 0);
+
+        private void TrackRowActions(Grid row, params Button?[] actions)
+        {
+            var hovered = false;
+            void Update(DependencyObject? focus)
+            {
+                var revealed = hovered || IsWithin(row, focus);
+                foreach (var action in actions)
+                {
+                    if (action == null) continue;
+                    action.Opacity = revealed ? 1 : 0;
+                    action.IsHitTestVisible = revealed;
+                }
+            }
+            DependencyObject? KeyboardFocus() => row.XamlRoot is { } root &&
+                FocusManager.GetFocusedElement(root) is Control { FocusState: FocusState.Keyboard } focused ? focused : null;
+            row.PointerEntered += (_, args) => { hovered = args.Pointer.PointerDeviceType != PointerDeviceType.Touch; Update(KeyboardFocus()); };
+            row.PointerExited += (_, _) => { hovered = false; Update(KeyboardFocus()); };
+            row.GettingFocus += (_, args) => Update(args.FocusState == FocusState.Keyboard ? args.NewFocusedElement : null);
+            row.LosingFocus += (_, args) => Update(args.FocusState == FocusState.Keyboard ? args.NewFocusedElement : null);
+            Update(null);
+
+            static bool IsWithin(Grid row, DependencyObject? focus)
+            {
+                for (var element = focus; element != null; element = VisualTreeHelper.GetParent(element))
+                    if (ReferenceEquals(row, element)) return true;
+                return false;
+            }
+        }
+
+        // A fine-pointer chip is overlaid without contributing to the row's desired size.
+        private sealed class EndOverlay : Panel
+        {
+            protected override Size MeasureOverride(Size availableSize)
+            {
+                foreach (var child in Children) child.Measure(availableSize);
+                return new Size(0, 0);
+            }
+
+            protected override Size ArrangeOverride(Size finalSize)
+            {
+                foreach (var child in Children)
+                {
+                    var width = Math.Min(finalSize.Width, child.DesiredSize.Width);
+                    var height = Math.Min(finalSize.Height, child.DesiredSize.Height);
+                    child.Arrange(new Rect(Math.Max(0, finalSize.Width - width), (finalSize.Height - height) / 2, width, height));
+                }
+                return finalSize;
+            }
         }
     }
 }
