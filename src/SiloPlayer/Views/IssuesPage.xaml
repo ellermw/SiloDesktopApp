@@ -62,7 +62,7 @@
                     </controls:WrapPanel>
 
                     <!-- Gate (RequireIssuesEnabled): "Loading…", or the status load error with Try again. -->
-                    <TextBlock x:Name="GateLoadingText" Text="Loading…" loc:Localized.Text="web.ui.loading" FontSize="14" LineHeight="20"
+                    <TextBlock x:Name="GateLoadingText" Text="Loading..." loc:Localized.Text="web.ui.loading" FontSize="14" LineHeight="20"
                                LineStackingStrategy="BlockLineHeight" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite" />
                     <StackPanel x:Name="GateErrorPanel" Spacing="12" Visibility="Collapsed">
                         <TextBlock x:Name="GateErrorText" FontSize="14" LineHeight="20" LineStackingStrategy="BlockLineHeight" TextWrapping="Wrap"

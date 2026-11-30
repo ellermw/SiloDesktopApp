@@ -64,7 +64,7 @@ internal static class IssuesListNativeFixture
                 page.ViewModel.Clear();
                 await Until(() => page.IsLoaded && Visible(page, "GateLoadingText"));
                 Require(!Visible(page, "TitleRow") && !Visible(page, "FilterGroup"), "the page waits behind the status gate");
-                Require(Text(page, "GateLoadingText") == "Loading…", "gate loading text: " + Text(page, "GateLoadingText"));
+                Require(Text(page, "GateLoadingText") == "Loading...", "gate loading text (web.ui.loading): " + Text(page, "GateLoadingText"));
                 await Capture(frame, $"issues-gate-loading-{width}.png");
                 wire.StatusMode = "fail"; wire.StatusHold.SetResult();
                 await Until(() => Visible(page, "GateErrorPanel"));
