@@ -18,6 +18,8 @@ public class ApiException(string errorCode, string message, int statusCode, stri
     /// <summary>The problem's English <c>title</c> and <c>detail</c> exactly as sent; <see cref="Exception.Message"/> is unchanged.</summary>
     public string? ProblemTitle { get; init; }
     public string? ProblemDetail { get; init; }
+    /// <summary>The server's current ETag on a rejected conditional request, when provided.</summary>
+    public string? CurrentETag { get; init; }
     /// <summary>Every field-level error in order. Display through <c>ApiProblemText</c>; branch only on codes.</summary>
     public IReadOnlyList<ApiFieldError> FieldErrors { get; init; } = [];
 }
@@ -1092,6 +1094,8 @@ public partial class SiloApiClient
                     Services.LocalLog.AppendLine("api_diagnostics.txt", summary + $" stage=transport elapsedMs={elapsed.ElapsedMilliseconds} error=device_bootstrap_transport_failed");
                 else if (path.StartsWith("/api/v2/admin/autoscan", StringComparison.Ordinal))
                     Services.LocalLog.AppendLine("api_diagnostics.txt", summary + $" stage=transport elapsedMs={elapsed.ElapsedMilliseconds} error=autoscan_transport_failed");
+                else if (path.StartsWith("/api/v2/admin/issue", StringComparison.Ordinal))
+                    Services.LocalLog.AppendLine("api_diagnostics.txt", summary + $" stage=transport elapsedMs={elapsed.ElapsedMilliseconds} error=admin_issues_transport_failed");
                 else if (path.StartsWith("/api/v2/admin/storage-transitions", StringComparison.Ordinal))
                     Services.LocalLog.AppendLine("api_diagnostics.txt", summary + $" stage=transport elapsedMs={elapsed.ElapsedMilliseconds} error=storage_transition_transport_failed");
                 else if (path.StartsWith("/api/v2/admin/settings", StringComparison.Ordinal) ||
@@ -1230,6 +1234,7 @@ public partial class SiloApiClient
             ProblemType = problemType,
             ProblemTitle = problemTitle,
             ProblemDetail = problemDetail,
+            CurrentETag = response.StatusCode == System.Net.HttpStatusCode.PreconditionFailed ? response.Headers.ETag?.ToString() : null,
             FieldErrors = fieldErrors,
         };
     }
