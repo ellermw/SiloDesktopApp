@@ -38,8 +38,8 @@ internal static partial class AdminIssueSettingsNativeFixture
                 case "/api/v2/admin/plugins/installations":
                     return Json("""
                         {"items":[
-                          {"id":"installation-1","plugin_id":"tracker-plugin","version":"1.0.0","source_kind":"silo","runtime":{"state":"running"},"signature":{"state":"verified"}},
-                          {"id":"installation-2","plugin_id":"other-plugin","version":"1.0.0","source_kind":"silo","runtime":{"state":"running"},"signature":{"state":"verified"}}
+                          {"id":"101","plugin_id":"tracker-plugin","version":"1.0.0","source_kind":"silo","runtime":{"state":"running"},"signature":{"state":"verified"}},
+                          {"id":"102","plugin_id":"other-plugin","version":"1.0.0","source_kind":"silo","runtime":{"state":"running"},"signature":{"state":"verified"}}
                         ],"page":{"has_more":false}}
                         """);
                 case integrations:
@@ -48,8 +48,8 @@ internal static partial class AdminIssueSettingsNativeFixture
                 case integrations + "/request-2":
                     var matching = path.EndsWith("1", StringComparison.Ordinal);
                     var answer = Json(matching
-                        ? """{"id":"request-1","name":"Matching request server","installation_id":"installation-1"}"""
-                        : """{"id":"request-2","name":"Other request server","installation_id":"installation-2"}""");
+                        ? """{"id":"request-1","name":"Matching request server","installation_id":"101"}"""
+                        : """{"id":"request-2","name":"Other request server","installation_id":"102"}""");
                     answer.Headers.ETag = new("\"request-reviewed\"");
                     return answer;
             }
@@ -152,6 +152,7 @@ internal static partial class AdminIssueSettingsNativeFixture
         TextField(add, SchemaPrefix + "port").Text = "8080";
         var typed = Secret(add, SchemaPrefix + "required_secret");
         typed.Password = DummySchemaSecret;
+        await Until(() => add.IsPrimaryButtonEnabled, "valid borrowed connection enables Save");
         Check(typed.PasswordRevealMode == PasswordRevealMode.Hidden && add.IsPrimaryButtonEnabled &&
             !Shown(add, "IssuesEditorUrl") && !Shown(add, "IssuesEditorApiKey"), "borrowing hides manual connection fields and plugin credentials remain masked");
         await Capture(add, "borrowing");
