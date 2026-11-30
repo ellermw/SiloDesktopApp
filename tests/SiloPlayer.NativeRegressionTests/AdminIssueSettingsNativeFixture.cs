@@ -210,7 +210,7 @@ internal static partial class AdminIssueSettingsNativeFixture
             Check(AdminShellPage.CreateRegistry().IsVisible(request.Route), "the supported Issues Settings leaf is visible");
             var matches = AdminNavigation.SearchGroups("send issues to", AdminShellPage.CreateRegistry().IsVisible);
             Check(matches.SelectMany(group => group.Pages).Any(hit => hit.Route == request.Route), "Issues settings is searchable by the destination label");
-            Check(Find<Button>(Page(), "IssuesOpenQueue")?.IsEnabled == false, "Open queue waits for the queue page registration");
+            Check(Find<Button>(Page(), "IssuesOpenQueue")?.IsEnabled == true, "Open queue is enabled with the queue page registration");
             Check(Find<Button>(Page(), "IssuesAddTracker")?.IsEnabled == true && Find<Button>(Page(), "IssuesEdit_primary")?.IsEnabled == true,
                 "tracker add and edit actions are available with a kind installed");
             Check(HasText(Find<FrameworkElement>(Page(), "IssuesTracker_primary")!, "Active") &&
@@ -390,7 +390,9 @@ internal static partial class AdminIssueSettingsNativeFixture
                     Invoke(Visuals(shell).OfType<Button>().Single(button => AutomationProperties.GetName(button) == label));
                     await Task.Delay(80);
                 }
-                Check(!SidebarHasIssues(shell), $"the unsupported Issues topic is absent from navigation at {width}");
+                Check(SidebarHasIssues(shell) && !Visuals(shell).OfType<Button>().Any(button => button.IsLoaded &&
+                    AutomationProperties.GetName(button) == AdminNavigation.SidebarLabel(AdminRoute.IssueSettings)),
+                    $"the unsupported Settings leaf is absent while Issues Queue remains at {width}");
                 await CaptureAsync(host, $"issues-unavailable-{width}.png");
                 if (width < 1024) shell.TryGoBack();
             }

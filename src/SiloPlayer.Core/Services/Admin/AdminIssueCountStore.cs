@@ -4,7 +4,7 @@ using SiloPlayer.Core.Models.Admin;
 namespace SiloPlayer.Core.Services.Admin;
 
 /// <summary>Shares issue counts under the current admin authority and polls while the sidebar listens.</summary>
-public sealed class AdminIssueCountStore : IDisposable
+public sealed class AdminIssueCountStore : IAdminNavBadgeSource, IDisposable
 {
     private static readonly TimeSpan StaleAfter = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(60);
@@ -19,7 +19,7 @@ public sealed class AdminIssueCountStore : IDisposable
     private AdminIssueCounts? _counts;
     private DateTimeOffset _readAt;
     private long _epoch;
-    private long _announcedCount;
+    private AdminIssueCounts? _announcedCounts;
     private bool _pollBlocked;
     private bool _disposed;
 
@@ -44,6 +44,12 @@ public sealed class AdminIssueCountStore : IDisposable
                     AdminIssuesText.T("web.admin.issues.nav.openBadge", AdminText.Count(open)));
             }
         }
+    }
+
+    public AdminRoute Route => AdminRoute.IssueQueue;
+    public AdminIssueCounts? Snapshot
+    {
+        get { lock (_gate) return CurrentCountsLocked(); }
     }
 
     public event Action? Changed
@@ -139,7 +145,7 @@ public sealed class AdminIssueCountStore : IDisposable
         {
             lock (_gate)
                 if (_epoch == epoch) _read = null;
-            RaiseIfBadgeChanged();
+            RaiseIfCountsChanged();
         }
     }
 
@@ -188,19 +194,20 @@ public sealed class AdminIssueCountStore : IDisposable
             if (_changed != null) StartPollLocked();
         }
         StopPoll(stop);
-        RaiseIfBadgeChanged();
+        RaiseIfCountsChanged();
     }
 
-    private long OpenCountLocked() => !_authority.IsAvailable || _authority.Epoch != _epoch ? 0 : _counts?.Open ?? 0;
+    private AdminIssueCounts? CurrentCountsLocked() => !_authority.IsAvailable || _authority.Epoch != _epoch ? null : _counts;
+    private long OpenCountLocked() => CurrentCountsLocked()?.Open ?? 0;
 
-    private void RaiseIfBadgeChanged()
+    private void RaiseIfCountsChanged()
     {
         Action? handler;
         lock (_gate)
         {
-            var open = OpenCountLocked();
-            if (_announcedCount == open) return;
-            _announcedCount = open;
+            var counts = CurrentCountsLocked();
+            if (_announcedCounts == counts) return;
+            _announcedCounts = counts;
             handler = _changed;
         }
         handler?.Invoke();
