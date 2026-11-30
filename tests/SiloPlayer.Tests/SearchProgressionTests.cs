@@ -95,11 +95,14 @@ public sealed class SearchProgressionTests
     {
         using var wire = new Wire();
         var vm = wire.ViewModel();
+        // Nine keystrokes inside one settle window. The window is two seconds here, so a
+        // busy test machine cannot stretch the typing past it as it could past 200 ms.
+        vm.LiveTypingCompanionDelay = TimeSpan.FromSeconds(2);
         for (var i = 1; i <= 9; i++)
         {
             vm.Query = "stargazer"[..i];
             await vm.SearchCommand.ExecuteAsync(true);
-            if (i < 9) await Task.Delay(150);
+            if (i < 9) await Task.Delay(15);
         }
         await Until(() => !vm.IsPeopleSearching && vm.OutsideSettled);
 

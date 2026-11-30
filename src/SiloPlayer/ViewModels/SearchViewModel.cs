@@ -21,6 +21,9 @@ public partial class SearchViewModel : ObservableObject
     private readonly RequestsApi _requestsApi;
     private readonly SettingsApi _settingsApi;
     private readonly ItemDetailPrefetchCache? _detailPrefetchCache;
+    // How long a typed query must survive before people and discovery are read for it.
+    // Tests lengthen it so their keystroke timing cannot race the real 200 ms.
+    internal TimeSpan LiveTypingCompanionDelay { get; set; } = TimeSpan.FromMilliseconds(200);
     private PendingCatalogWrites _pendingProgressSaves = new();
     private ApiIdentityContext? _progressSaveIdentity;
     private long _cardMutationRevision;
@@ -387,7 +390,7 @@ public partial class SearchViewModel : ObservableObject
         _catalogRead = (searchKey, language);
         // SearchPage has already waited 100 ms. Defer optional reads until
         // the query survives another 200 ms, without delaying local results.
-        var companionDelay = liveTyping == true ? Task.Delay(TimeSpan.FromMilliseconds(200), ct) : Task.CompletedTask;
+        var companionDelay = liveTyping == true ? Task.Delay(LiveTypingCompanionDelay, ct) : Task.CompletedTask;
         try
         {
             // Local catalog results own the primary search surface. Optional
