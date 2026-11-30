@@ -25,6 +25,7 @@ public sealed record AdminLibraryEditorState
     public bool? IntroDetectionChoice { get; init; }
     public IReadOnlyList<string> TrailerKinds { get; init; } = AdminLibraryPresentation.ProviderTrailerKinds;
     public bool RealtimeMonitoring { get; init; } = true;
+    public string EpisodeOrderChoice { get; init; } = "";
 
     public AdminProviderChains? CurrentChain { get; init; }
     public bool CurrentChainFailed { get; init; }
@@ -49,6 +50,7 @@ public sealed record AdminLibraryEditorState
     internal bool SavedBoxSets { get; init; }
     internal int SavedBoxSetMinMovies { get; init; } = AdminLibraryPresentation.DefaultBoxSetMinMovies;
     internal bool SavedBoxSetsInSearch { get; init; } = true;
+    internal string SavedEpisodeOrderProvider { get; init; } = "";
     internal AdminLibraryEditorState? Baseline { get; init; }
 
     public bool IsEditing => Library != null;
@@ -80,6 +82,25 @@ public sealed record AdminLibraryEditorState
 
     public IReadOnlyDictionary<string, IReadOnlyList<AdminProviderChainItem>> RemoteChains => AdminLibraryPresentation.RemoteChains(ActiveChains);
 
+    private IReadOnlyList<AdminProviderChainItem> EpisodeChain => RemoteChains.TryGetValue("episode", out var chain) ? chain : [];
+
+    public string EpisodeOrderProvider => EpisodeOrderChoice.Length > 0
+        ? EpisodeOrderChoice
+        : EpisodeChain.Where(item => item.Enabled).Select(item => item.ProviderSlug.ToLowerInvariant())
+            .FirstOrDefault(slug => slug is "tvdb" or "tmdb") ?? "tvdb";
+    public string EpisodeOrderFallback => EpisodeOrderProvider == "tvdb" ? "tmdb" : "tvdb";
+    public bool EpisodeOrderFallbackEnabled
+    {
+        get
+        {
+            var chain = EpisodeChain;
+            var fallback = EpisodeOrderFallback;
+            return chain.Count == 0 || chain.Any(item =>
+                item.Enabled && string.Equals(item.ProviderSlug, fallback, StringComparison.OrdinalIgnoreCase));
+        }
+    }
+    public bool EpisodeOrderChanged => IsEditing && Support.EpisodeOrder && EpisodeOrderChoice != SavedEpisodeOrderProvider;
+
     /// <summary>Nothing truthful to show until the saved chain (when editing) and the type's defaults have arrived.</summary>
     public bool ChainLoading => !ChainDirty && ((DefaultsType != Type && !DefaultsFailed) || (Library != null && CurrentChain == null && !CurrentChainFailed));
     public bool ChainFailed => !ChainDirty && (DefaultsFailed || (Library != null && CurrentChainFailed));
@@ -100,7 +121,7 @@ public sealed record AdminLibraryEditorState
                    || Enabled != b.Enabled || MetadataLanguage != b.MetadataLanguage || AutoTranslateMetadata != b.AutoTranslateMetadata
                    || ChapterThumbnailsEnabled != b.ChapterThumbnailsEnabled || TrickplayEnabled != b.TrickplayEnabled || BoxSetsEnabled != b.BoxSetsEnabled
                    || BoxSetMinMovies != b.BoxSetMinMovies || BoxSetsInSearch != b.BoxSetsInSearch || IntroDetectionChoice != b.IntroDetectionChoice
-                   || !TrailerKinds.SequenceEqual(b.TrailerKinds) || RealtimeMonitoring != b.RealtimeMonitoring;
+                   || !TrailerKinds.SequenceEqual(b.TrailerKinds) || RealtimeMonitoring != b.RealtimeMonitoring || EpisodeOrderChanged;
         }
     }
 
@@ -179,10 +200,12 @@ public sealed class AdminLibraryEditorSession : IDisposable
             IntroDetectionChoice = library.IntroDetectionEnabled,
             TrailerKinds = library.TrailerKinds.ToArray(),
             RealtimeMonitoring = library.RealtimeMonitoring,
+            EpisodeOrderChoice = library.EpisodeOrderProvider ?? "",
             SavedTrickplay = library.TrickplayEnabled,
             SavedBoxSets = library.BoxSetsEnabled,
             SavedBoxSetMinMovies = library.BoxSetMinMovies is >= 2 and <= 10 ? library.BoxSetMinMovies : AdminLibraryPresentation.DefaultBoxSetMinMovies,
             SavedBoxSetsInSearch = library.BoxSetsInSearch,
+            SavedEpisodeOrderProvider = library.EpisodeOrderProvider ?? "",
         };
         return state with { Baseline = state };
     }
@@ -245,6 +268,12 @@ public sealed class AdminLibraryEditorSession : IDisposable
     public void SetBoxSetsInSearch(bool value) => Edit(state => state with { BoxSetsInSearch = value });
     public void SetIntroDetection(bool value) => Edit(state => state with { IntroDetectionChoice = value });
     public void SetRealtimeMonitoring(bool value) => Edit(state => state with { RealtimeMonitoring = value });
+    public void SetEpisodeOrderProvider(string value)
+    {
+        if (value is not ("tvdb" or "tmdb") || _owner.State.Capabilities?.EpisodeOrdering != true) return;
+        Edit(state => state.IsEditing && state.Support.EpisodeOrder && state.EpisodeOrderChoice != value
+            ? state with { EpisodeOrderChoice = value } : state);
+    }
 
     public void ToggleTrailerKind(string kind) => Edit(state => state with
     {
@@ -341,6 +370,7 @@ public sealed class AdminLibraryEditorSession : IDisposable
             BoxSetsEnabled = boxSets != state.SavedBoxSets ? boxSets : null,
             BoxSetMinMovies = boxSets && state.BoxSetMinMovies != state.SavedBoxSetMinMovies ? state.BoxSetMinMovies : null,
             BoxSetsInSearch = boxSets && state.BoxSetsInSearch != state.SavedBoxSetsInSearch ? state.BoxSetsInSearch : null,
+            EpisodeOrderProvider = state.EpisodeOrderChanged ? state.EpisodeOrderChoice : null,
         };
     }
 
@@ -376,7 +406,8 @@ public sealed class AdminLibraryEditorSession : IDisposable
         }
         catch (Exception error)
         {
-            Failed(error, "web.admin.libraries.toast.saveFailed");
+            Failed(error, "web.admin.libraries.toast.saveFailed",
+                generic: body.EpisodeOrderProvider != null && error is ApiException { StatusCode: 409 });
             return null;
         }
         if (!IsCurrent) return null;
@@ -420,13 +451,15 @@ public sealed class AdminLibraryEditorSession : IDisposable
     {
         Library = saved, SavedTrickplay = saved.TrickplayEnabled, SavedBoxSets = saved.BoxSetsEnabled,
         SavedBoxSetMinMovies = saved.BoxSetMinMovies is >= 2 and <= 10 ? saved.BoxSetMinMovies : s.SavedBoxSetMinMovies, SavedBoxSetsInSearch = saved.BoxSetsInSearch,
+        EpisodeOrderChoice = saved.EpisodeOrderProvider ?? "", SavedEpisodeOrderProvider = saved.EpisodeOrderProvider ?? "",
     });
 
-    private void Failed(Exception error, string fallbackKey)
+    private void Failed(Exception error, string fallbackKey, bool generic = false)
     {
         if (!IsCurrent || AdminFailures.Classify(error, _lease) is AdminFailureKind.Retired) { Update(s => s with { Saving = false, Retired = true }); return; }
         var unknown = AdminLibraryPresentation.IsUnknownOutcome(error);
-        var message = unknown ? AdminLibrariesText.T("admin.native.libraries.outcomeUnknown") : AdminLibraryPresentation.Describe(error, fallbackKey);
+        var message = unknown ? AdminLibrariesText.T("admin.native.libraries.outcomeUnknown")
+            : generic ? AdminLibrariesText.T(fallbackKey) : AdminLibraryPresentation.Describe(error, fallbackKey);
         Update(s => s with { Saving = false, OutcomeUnknown = unknown, Failure = message });
         _owner.Announce(message, true);
         if (unknown) _ = _owner.ReloadAsync();

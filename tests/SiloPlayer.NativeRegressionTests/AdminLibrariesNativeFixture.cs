@@ -10,6 +10,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
@@ -106,7 +107,7 @@ internal static partial class AdminLibrariesNativeFixture
         internal void Silence() { SnapshotReceived?.Invoke("", default); StateChanged?.Invoke(CurrentState); }
     }
 
-    private sealed record Lib(string Id, string Name, string Type, string[] Paths, string? Warning, string? Poster = null);
+    private sealed record Lib(string Id, string Name, string Type, string[] Paths, string? Warning, string? Poster = null, string EpisodeOrderProvider = "");
 
     /// <summary>A queue path whose last segment has no break opportunity: it must wrap inside the table, not widen it (official #5228).</summary>
     private const string LongMatcherPath = "/media/movies/Incoming/Some.Extremely.Long.Release.Name.With.No.Spaces.Anywhere.2024.2160p.UHD.BluRay.REMUX.HDR10Plus.DV.TrueHD.Atmos.7.1.HEVC-GROUPNAMEWITHOUTBREAKS.mkv";
@@ -128,6 +129,8 @@ internal static partial class AdminLibrariesNativeFixture
         public bool TranslationRunning;
         public bool MetadataAiReadFails;
         public bool TranslationJobsReadFails;
+        public bool OmitEpisodeOrderingCapability;
+        public bool EpisodeOrderRefreshRunning;
         public bool UnmatchedReadFails;
         public bool LibrariesReadFails;
         public bool DiagnosticMatchApplied;
@@ -176,7 +179,8 @@ internal static partial class AdminLibrariesNativeFixture
                     return new HttpResponseMessage(HttpStatusCode.NoContent);
                 }
                 case "/api/v2/libraries/capabilities":
-                    return Json("{\"allowed\":true,\"box_sets\":true,\"ignore_unmatched\":true,\"realtime_monitoring\":true,\"revision\":\"r1\",\"state\":\"available\",\"trickplay\":true,\"trickplay_supported\":true}");
+                    return Json("{\"allowed\":true,\"box_sets\":true,\"ignore_unmatched\":true,\"realtime_monitoring\":true,\"revision\":\"r1\",\"state\":\"available\",\"trickplay\":true,\"trickplay_supported\":true" +
+                        (OmitEpisodeOrderingCapability ? "" : ",\"episode_ordering\":true") + "}");
                 case "/api/v2/libraries/realtime-monitoring":
                     return Json("{\"server_enabled\":true,\"libraries\":[{\"library_id\":\"1\",\"enabled\":true,\"state\":\"limit_reached\",\"backend\":\"inotify\",\"detail\":\"inotify watch limit reached\",\"directories\":1200},{\"library_id\":\"2\",\"enabled\":true,\"state\":\"monitoring\",\"backend\":\"inotify\",\"detail\":\"\",\"directories\":12}]}");
                 case "/api/v2/admin/trickplay/libraries":
@@ -261,6 +265,12 @@ internal static partial class AdminLibrariesNativeFixture
                 {
                     using var body = JsonDocument.Parse(Bodies[line]);
                     var updated = library with { Name = body.RootElement.GetProperty("name").GetString()! };
+                    if (body.RootElement.TryGetProperty("episode_order_provider", out var order))
+                    {
+                        if (EpisodeOrderRefreshRunning)
+                            return Json("""{"type":"conflict","title":"Refresh is running.","status":409}""", HttpStatusCode.Conflict);
+                        updated = updated with { EpisodeOrderProvider = order.GetString()! };
+                    }
                     Libraries[Libraries.IndexOf(library)] = updated;
                     return Json(LibraryJson(updated));
                 }
@@ -320,6 +330,7 @@ internal static partial class AdminLibrariesNativeFixture
             "],\"enabled\":" + (library.Id == "3" ? "false" : "true") + ",\"metadata_language\":\"en\",\"auto_translate_metadata\":false,\"chapter_thumbnails_enabled\":false,\"chapter_thumbnails_supported\":true," +
             "\"intro_detection_enabled\":true,\"trickplay_enabled\":false,\"trickplay_supported\":true,\"box_sets_enabled\":false,\"box_set_min_movies\":2,\"box_sets_in_search\":true," +
             "\"trailer_kinds\":[\"trailer\",\"teaser\"],\"realtime_monitoring\":true,\"sort_order\":" + library.Id + ",\"last_scanned_at\":\"2026-11-15T08:00:00Z\"" +
+            ",\"episode_order_provider\":\"" + library.EpisodeOrderProvider + "\"" +
             (library.Poster == null ? "" : ",\"poster_url\":\"" + library.Poster + "\"") +
             (library.Warning == null ? "" : ",\"scan_warning_code\":\"" + library.Warning + "\",\"scan_warning_at\":\"2026-11-15T07:00:00Z\"") + "}";
 
@@ -514,6 +525,11 @@ internal static partial class AdminLibrariesNativeFixture
             Check(page.EditorSession?.State.IsEditing == false, "Add library opens an empty editor");
             Check(Find<Button>(shell, "LibraryEditorTab_Advanced") != null, "a movies library offers the Advanced section");
             await CaptureAsync(outer, "libraries-editor-general-1440x900.png");
+            SelectRadio(Find<RadioButton>(shell, "LibraryEditorType_series")!);
+            await InvokeAsync(Find<Button>(shell, "LibraryEditorTab_Metadata"));
+            Check(Find<FrameworkElement>(shell, "LibraryEditorEpisodeOrder") == null, "a new shows library hides Episode order");
+            await InvokeAsync(Find<Button>(shell, "LibraryEditorTab_General"));
+            SelectRadio(Find<RadioButton>(shell, "LibraryEditorType_movies")!);
             await InvokeAsync(Find<Button>(shell, "LibraryEditorSave"));
             await Until(() => Find<TextBlock>(shell, "LibraryEditorError")?.Text.Length > 0);
             Check(Find<TextBlock>(shell, "LibraryEditorError")?.Text.Contains(AdminLibrariesText.T("web.admin.common.libraryEditor.errors.nameRequired"), StringComparison.Ordinal) == true, "an empty create explains what is required");
@@ -562,6 +578,7 @@ internal static partial class AdminLibrariesNativeFixture
             await InvokeAsync(Find<Button>(shell, "LibraryEditorTab_Metadata"));
             await Until(() => Find<ComboBox>(shell, "LibraryEditorTranslateLanguage") != null, 6000);
             Check(Find<ComboBox>(shell, "LibraryEditorTranslateLanguage") != null, "the translate panel shows while AI translation is available");
+            Check(Find<FrameworkElement>(shell, "LibraryEditorEpisodeOrder") == null, "a movies library hides Episode order");
             var target = Find<ComboBox>(shell, "LibraryEditorTranslateLanguage")!;
             target.SelectedItem = target.Items.Cast<ComboBoxItem>().First(item => (string)item.Tag == "de");
             await InvokeAsync(Find<Button>(shell, "LibraryEditorTranslateStart"));
@@ -582,6 +599,8 @@ internal static partial class AdminLibrariesNativeFixture
             var patch = server.Bodies.GetValueOrDefault("PATCH /api/v2/libraries/1") ?? "";
             Check(patch.Contains("\"name\":\"Movies Renamed\"") && patch.Contains("\"enabled\":true"), "Save changes sends the update body");
             Check(!shell.RequiresLeaveConfirmation, "a confirmed save releases the leave guard");
+
+            await CheckEpisodeOrderAsync(outer, shell, page, server);
 
             // ── Diagnostics ──────────────────────────────────────────────
             await OpenHealthTileAsync(shell, page, "Unmatched");
@@ -710,6 +729,15 @@ internal static partial class AdminLibrariesNativeFixture
             Check(Find<Button>(shell, "LibrariesScanPill_1") != null && Find<FrameworkElement>(shell, "LibrariesSummary") != null, "the seeded scans render as the row pill and the summary strip without any snapshot");
             Check(realtime.SnapshotsSent == snapshotsBefore, "no scans snapshot arrived while the seeded rows rendered");
 
+            server.OmitEpisodeOrderingCapability = true;
+            await page.Controller!.OpenAsync();
+            await Until(() => Find<Button>(shell, "LibrariesEdit_2") is { IsLoaded: true, IsEnabled: true });
+            await InvokeAsync(Find<Button>(shell, "LibrariesEdit_2"));
+            await InvokeAsync(Find<Button>(shell, "LibraryEditorTab_Metadata"));
+            await Until(() => Find<ToggleSwitch>(shell, "LibraryEditorAutoTranslate") is { IsLoaded: true });
+            Check(Find<FrameworkElement>(shell, "LibraryEditorEpisodeOrder") == null, "a server omitting episode_ordering hides Episode order");
+            await InvokeAsync(Find<Button>(shell, "LibraryEditorCancel"));
+
             // ── Retirement ───────────────────────────────────────────────
             await Until(() => Find<Button>(shell, "LibrariesAdd") is { IsLoaded: true, IsEnabled: true });
             await InvokeAsync(Find<Button>(shell, "LibrariesAdd"));
@@ -732,6 +760,61 @@ internal static partial class AdminLibrariesNativeFixture
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────
+
+    private static void SelectRadio(RadioButton radio) =>
+        ((ISelectionItemProvider)new RadioButtonAutomationPeer(radio).GetPattern(PatternInterface.SelectionItem)).Select();
+
+    private static async Task CheckEpisodeOrderAsync(FrameworkElement outer, AdminShellPage shell, AdminLibrariesPage page, Server server)
+    {
+        const string id = "LibraryEditorEpisodeOrder";
+        const string key = "web.admin.common.libraryEditor.metadata.episodeOrder";
+        string? Fallback() => Find<TextBlock>(shell, id + "Fallback")?.Text;
+        var disabled = AdminLibrariesText.T(key + "NoFallback", ("provider", "TMDB"), ("other", "TVDB"));
+        var enabled = AdminLibrariesText.T(key + "Fallback", ("provider", "TVDB"), ("other", "TMDB"));
+        async Task OpenAsync()
+        {
+            await Until(() => Find<Button>(shell, "LibrariesEdit_2") is { IsLoaded: true, IsEnabled: true });
+            await InvokeAsync(Find<Button>(shell, "LibrariesEdit_2"));
+            await InvokeAsync(Find<Button>(shell, "LibraryEditorTab_Metadata"));
+        }
+        async Task CaptureOrderAsync(string name)
+        {
+            var card = Find<FrameworkElement>(shell, id)!;
+            card.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = 0 });
+            await Task.Delay(100);
+            await CaptureAsync(outer, name);
+        }
+
+        await OpenAsync();
+        await Until(() => Find<RadioButton>(shell, id + "_tmdb") is { IsLoaded: true, IsChecked: true } && Fallback() == disabled);
+        Check(Fallback() == disabled, "inherited Episode order selects TMDB and explains that TVDB is turned off");
+        Check(Texts(Find<FrameworkElement>(shell, id)!).Contains(AdminLibrariesText.T(key + "Override")), "Episode order names the per-show override");
+        Check(Find<TextBlock>(shell, id + "Change") == null, "unchanged Episode order hides the renumbering note");
+        await CaptureOrderAsync("libraries-episode-order-inherited.png");
+
+        SelectRadio(Find<RadioButton>(shell, id + "_tvdb")!);
+        await Until(() => Find<TextBlock>(shell, id + "Change") is { IsLoaded: true });
+        Check(Fallback() == enabled, "changing Episode order to TVDB shows the TMDB fallback");
+        Check(Find<TextBlock>(shell, id + "Change")?.Text == AdminLibrariesText.T(key + "Change") && page.EditorSession?.State.IsDirty == true,
+            "changing Episode order shows the renumbering note and marks the draft dirty");
+        await CaptureOrderAsync("libraries-episode-order-changed.png");
+
+        server.EpisodeOrderRefreshRunning = true;
+        await InvokeAsync(Find<Button>(shell, "LibraryEditorSave"));
+        await Until(() => Find<TextBlock>(shell, "LibraryEditorError")?.Text.Length > 0);
+        Check(Find<TextBlock>(shell, "LibraryEditorError")?.Text == AdminLibrariesText.T("web.admin.libraries.toast.saveFailed") &&
+            Find<RadioButton>(shell, id + "_tvdb")?.IsChecked == true, "a running refresh shows the generic save error and keeps the choice");
+        server.EpisodeOrderRefreshRunning = false;
+        await InvokeAsync(Find<Button>(shell, "LibraryEditorSave"));
+        await Until(() => page.EditorSession == null);
+        using var patch = JsonDocument.Parse(server.Bodies["PATCH /api/v2/libraries/2"]);
+        Check(patch.RootElement.GetProperty("episode_order_provider").GetString() == "tvdb", "Save writes the chosen Episode order on PATCH");
+
+        await OpenAsync();
+        await Until(() => Find<RadioButton>(shell, id + "_tvdb") is { IsLoaded: true, IsChecked: true });
+        Check(Find<TextBlock>(shell, id + "Change") == null, "reopening preserves the saved Episode order without a renumbering note");
+        await InvokeAsync(Find<Button>(shell, "LibraryEditorCancel"));
+    }
 
     private static void Resize(Window window, int width, int height)
     {

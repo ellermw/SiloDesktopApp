@@ -367,6 +367,7 @@ internal sealed class AdminLibraryEditorView : Grid
                 owner.Monitoring?.ServerEnabled, MonitoringEntry(state)?.State, MonitoringEntry(state)?.Detail, MonitoringEntry(state)?.Directories),
             AdminLibraryEditorSection.Metadata => string.Join("|", _section, _phone, state.Type, state.MetadataLanguage, state.AutoTranslateMetadata, state.BoxSetsEnabled, state.BoxSetMinMovies,
                 state.BoxSetsInSearch, string.Join(",", state.TrailerKinds), state.ChainLoading, state.ChainFailed, state.ChainDirty, ChainKey(state), state.CanSave,
+                state.IsEditing, owner.Capabilities?.EpisodeOrdering, state.EpisodeOrderChoice, state.EpisodeOrderChanged,
                 translation?.Enabled, translation?.CapabilityLoading, translation?.CapabilityError, translation?.Busy, translation?.Starting, translation?.Cancelling, string.Join(",", translation?.ActiveJobs.Select(job => job.Id + job.Progress + job.ProgressMessage) ?? [])),
             _ => string.Join("|", _section, _phone, state.Type, state.ChapterThumbnailsEnabled, state.TrickplayEnabled, state.IntroDetectionEnabled, state.CanSave, ChapterSupported(state), TrickplaySupported(state)),
         };
@@ -825,6 +826,8 @@ internal sealed class AdminLibraryEditorView : Grid
                 stack.Children.Add(failure);
             }
         }
+        if (state.IsEditing && state.Support.EpisodeOrder && _controller.State.Capabilities?.EpisodeOrdering == true)
+            stack.Children.Add(EpisodeOrder(state));
         if (state.Support.BoxSets) stack.Children.Add(BoxSets(state));
         if (state.Support.Trailers) stack.Children.Add(TrailerKinds(state));
         if (state.ContentLevels.Count > 0) stack.Children.Add(Providers(state));
@@ -917,6 +920,65 @@ internal sealed class AdminLibraryEditorView : Grid
             stack.Children.Add(line);
         }
         return new Border { Child = stack, Padding = new(12), CornerRadius = new(RadiusMd), BorderThickness = new(1), BorderBrush = Brush("BorderBrush"), Background = Tint("MutedBrush", 0.3) };
+    }
+
+    private Border EpisodeOrder(AdminLibraryEditorState state)
+    {
+        const string key = "web.admin.common.libraryEditor.metadata.episodeOrder";
+        var title = T(key);
+        var current = state.EpisodeOrderProvider;
+        var stack = new StackPanel { Spacing = 10 };
+        var heading = new StackPanel { Spacing = 4 };
+        heading.Children.Add(Strong(title, 14));
+        heading.Children.Add(Text(T(key + "Help"), 12, true));
+        stack.Children.Add(heading);
+
+        var pills = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, Padding = new(2) };
+        var frame = new Border
+        {
+            Child = pills, HorizontalAlignment = HorizontalAlignment.Left, CornerRadius = new(_phone ? 25 : 12),
+            BorderThickness = new(1), BorderBrush = Brush("BorderBrush"),
+        };
+        AutomationProperties.SetName(frame, title);
+        foreach (var provider in new[] { "tvdb", "tmdb" })
+        {
+            var selected = current == provider;
+            var label = provider.ToUpperInvariant();
+            var pill = new RadioButton
+            {
+                Content = new TextBlock { Text = label, FontSize = 12, FontWeight = FontWeights.Medium,
+                    Foreground = selected ? Brush("AccentForegroundBrush") : Brush("SecondaryTextBrush") },
+                GroupName = "LibraryEpisodeOrder", IsChecked = selected, IsEnabled = state.CanSave, MinWidth = 64,
+                MinHeight = _phone ? 44 : 0, Padding = new(12, 2, 12, 2), CornerRadius = new(_phone ? 22 : 9),
+                Background = selected ? Solid(Primary) : new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+                BorderThickness = new(0), Template = RadioTileTemplate,
+            };
+            AutomationProperties.SetName(pill, label);
+            AutomationProperties.SetAutomationId(pill, "LibraryEditorEpisodeOrder_" + provider);
+            pill.Checked += (_, _) => Session.SetEpisodeOrderProvider(provider);
+            pill.Click += (_, _) => Session.SetEpisodeOrderProvider(provider);
+            pills.Children.Add(pill);
+        }
+        stack.Children.Add(frame);
+
+        var notes = new StackPanel { Spacing = 4 };
+        var fallback = Text(T(key + (state.EpisodeOrderFallbackEnabled ? "Fallback" : "NoFallback"),
+            ("provider", current.ToUpperInvariant()), ("other", state.EpisodeOrderFallback.ToUpperInvariant())), 12, true);
+        AutomationProperties.SetAutomationId(fallback, "LibraryEditorEpisodeOrderFallback");
+        notes.Children.Add(fallback);
+        notes.Children.Add(Text(T(key + "Override"), 12, true));
+        if (state.EpisodeOrderChanged)
+        {
+            var change = Text(T(key + "Change"), 12);
+            AutomationProperties.SetAutomationId(change, "LibraryEditorEpisodeOrderChange");
+            notes.Children.Add(change);
+        }
+        stack.Children.Add(notes);
+
+        var card = new Border { Child = stack, Padding = new(14), CornerRadius = new(RadiusXl), BorderThickness = new(1),
+            BorderBrush = Brush("BorderBrush"), Background = Tint("SurfaceBrush", 0.9) };
+        AutomationProperties.SetAutomationId(card, "LibraryEditorEpisodeOrder");
+        return card;
     }
 
     private Border BoxSets(AdminLibraryEditorState state)
