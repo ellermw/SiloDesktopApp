@@ -469,7 +469,7 @@ public partial class CardOverlayService
                 .GroupBy(pair => pair.id, StringComparer.Ordinal)
                 .ToDictionary(group => group.Key, group => group.First().index, StringComparer.Ordinal);
             // OrderBy is stable, so unconfigured definitions retain registry order.
-            offered = offered.OrderBy(definition => configuredOrder.GetValueOrDefault(definition.Id, int.MaxValue));
+            offered = offered.OrderBy(definition => configuredOrder.TryGetValue(definition.Id, out var index) ? index : int.MaxValue);
         }
 
         var values = Array.AsReadOnly(offered.ToArray());
