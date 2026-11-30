@@ -236,7 +236,7 @@ internal sealed partial class EpisodeOrderDialog
             _episodeHeading = _owner.Heading(panel, _model.Label(_model.Active), 20);
             var keys = _model.ActiveEpisodes;
             panel.Children.Add(_owner.Text(A("episodeCount", ("count", keys.Count)), 14, muted: true));
-            _details = _model.Season(_model.Active) is { } season ? new SeasonDetails(this, season) : null;
+            _details = _model.Season(_model.Active) is { } detailsSeason ? new SeasonDetails(this, detailsSeason) : null;
             if (_details != null) panel.Children.Add(_details.View);
             if (keys.Count == 0)
             {
