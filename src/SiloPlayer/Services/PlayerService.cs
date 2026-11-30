@@ -6500,8 +6500,10 @@ public partial class PlayerService : IDisposable
         var roomGeneration = Volatile.Read(ref _roomPlaybackGeneration);
         var loadingOwner = _playbackCts;
         var ct = loadingOwner?.Token ?? CancellationToken.None;
-        bool CurrentPlayback(bool matchFileGeneration = true) => !_closing && !ct.IsCancellationRequested &&
-            !authorityToken.IsCancellationRequested && !manager.CurrentSessionEnded &&
+        using var replanCts = CancellationTokenSource.CreateLinkedTokenSource(ct, authorityToken);
+        var replanToken = replanCts.Token;
+        bool CurrentPlayback(bool matchFileGeneration = true) => !_closing && !replanToken.IsCancellationRequested &&
+            !manager.CurrentSessionEnded &&
             ReferenceEquals(authority, _activeAuthority) && authority.ApiClient.IsCurrentIdentityContext(identity) &&
             ReferenceEquals(manager, _playbackManager) && ReferenceEquals(mpv, _mpv) && ReferenceEquals(video, _videoWindow) &&
             ReferenceEquals(loadingOwner, _playbackCts) &&
@@ -6520,11 +6522,11 @@ public partial class PlayerService : IDisposable
         var entryBusyRevision = Volatile.Read(ref _playbackBusyRevision);
         try
         {
-            await CancelAndDrainTransportRestartsAsync(ct);
+            await CancelAndDrainTransportRestartsAsync(replanToken);
             if (!CurrentOwner()) return SubtitleTransportResult.Superseded;
-            await _transportRestartGate.WaitAsync(ct).ConfigureAwait(false);
+            await _transportRestartGate.WaitAsync(replanToken).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) { return SubtitleTransportResult.Superseded; }
+        catch (OperationCanceledException) when (replanToken.IsCancellationRequested) { return SubtitleTransportResult.Superseded; }
         int? requestedIndex = track?.Index ?? postLoadSubtitleIndex;
         var transportMutationAttempted = false;
         var transportPreparationAttempted = false;
@@ -6717,8 +6719,8 @@ public partial class PlayerService : IDisposable
                 // An unmatched newer choice must refuse/recover, not reload
                 // the previously granted (but still unloaded) burn-in plan.
                 var replanned = await manager.ReplanCurrentSubtitleForOwnerAsync(position, CanUseReplanSession,
-                    TryAdoptReplanSession, ct).ConfigureAwait(false);
-                ct.ThrowIfCancellationRequested();
+                    TryAdoptReplanSession, replanToken).ConfigureAwait(false);
+                replanToken.ThrowIfCancellationRequested();
                 Task<PreparedPlaybackTransport> preparation;
                 lock (_playbackBusyLock)
                 lock (_subtitleTrackStateLock)
@@ -6744,18 +6746,19 @@ public partial class PlayerService : IDisposable
                     var streamUrl = manager.StreamUrl
                         ?? throw new InvalidOperationException("No stream URL was returned for the subtitle switch.");
                     transportPreparationAttempted = true;
-                    preparation = PreparePlaybackTransportAsync(replanned, replannedVersion, streamUrl, position, ct);
+                    preparation = PreparePlaybackTransportAsync(replanned, replannedVersion, streamUrl, position, replanToken);
                 }
                 var prepared = await preparation.ConfigureAwait(false);
-                ct.ThrowIfCancellationRequested();
+                replanToken.ThrowIfCancellationRequested();
                 lock (_playbackBusyLock)
                 lock (_subtitleTrackStateLock)
                 {
                     if (!CurrentOwner() || !OwnsReplanRevision() || manager.CurrentSession != replanned)
                         return SubtitleTransportResult.Superseded;
-                    if (!OwnsSubtitleChoice())
+                    var newerChoice = !OwnsSubtitleChoice();
+                    if (newerChoice && !FollowNewerChoice()) return SubtitleTransportResult.Superseded;
+                    if (newerChoice || manager.CaptureLocalSubtitleIntent() != selectionIntent)
                     {
-                        if (!FollowNewerChoice()) return SubtitleTransportResult.Superseded;
                         StopDirectStreamProxy(); StopHlsProxy();
                         continue;
                     }

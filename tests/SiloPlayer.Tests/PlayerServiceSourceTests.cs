@@ -133,7 +133,7 @@ public sealed class PlayerServiceSourceTests
         // The guarded API submits retained identity too, but refuses an
         // unmatched choice instead of reloading the previous burn-in grant.
         Assert.Contains("manager.ReplanCurrentSubtitleForOwnerAsync(position, CanUseReplanSession,", method[loop..]);
-        Assert.Contains("TryAdoptReplanSession, ct)", method[loop..]);
+        Assert.Contains("TryAdoptReplanSession, replanToken)", method[loop..]);
         Assert.DoesNotContain("manager.ReplanCurrentSubtitleAsync(", method[loop..]);
         Assert.DoesNotContain("manager.ReplanRecordedSubtitleSelectionAsync(", method[loop..]);
         Assert.DoesNotContain("manager.TryRecordLocalSubtitleSelection(", method[loop..]);
