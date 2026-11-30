@@ -244,9 +244,14 @@ internal sealed partial class EpisodeOrderDialog
                 var season = _model.Number(_model.Active);
                 _rows = EpisodeRows(keys, index => ArrangeEpisodeRow(keys[index], season, index));
                 AutomationProperties.SetAutomationId(_rows, "arranger-episodes");
-                panel.Children.Add(new Border { Child = _rows, CornerRadius = new CornerRadius(16),
-                    Background = Tinted("SurfaceBrush", .90), BorderThickness = new Thickness(1),
-                    BorderBrush = Tinted("BorderBrush", .72) });
+                var list = new Grid();
+                list.Children.Add(new Border { CornerRadius = new CornerRadius(16), Background = Brush("SurfaceBrush"),
+                    BorderThickness = new Thickness(1), BorderBrush = Tinted("BorderBrush", .72), IsHitTestVisible = false });
+                // A separate surface avoids clipping the row fills through
+                // the list's rounded border in the WinUI compositor.
+                _rows.Margin = new Thickness(1);
+                list.Children.Add(_rows);
+                panel.Children.Add(list);
             }
             return panel;
         }
@@ -255,6 +260,9 @@ internal sealed partial class EpisodeOrderDialog
         {
             var episode = _model.Episode(key);
             var row = new Grid { ColumnSpacing = 12, Tag = key, MinHeight = 60, Padding = new Thickness(12, 8, 12, 8) };
+            var first = index == 0 ? 15 : 0;
+            var last = index == _model.ActiveEpisodes.Count - 1 ? 15 : 0;
+            row.CornerRadius = new CornerRadius(first, first, last, last);
             AutomationProperties.SetAutomationId(row, "arranger-episode-row-" + key);
             row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
             row.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
@@ -361,7 +369,18 @@ internal sealed partial class EpisodeOrderDialog
         }
 
         private static void PaintEpisodeSelection(Grid row, bool selected) =>
-            row.Background = Tinted("PrimaryTextBrush", selected ? .08 : 0);
+            row.Background = selected ? EpisodeRowTint(.08) : Tinted("PrimaryTextBrush", 0);
+
+        private static SolidColorBrush EpisodeRowTint(double strength)
+        {
+            var surface = ((SolidColorBrush)Brush("SurfaceBrush")).Color;
+            var primary = ((SolidColorBrush)Brush("PrimaryTextBrush")).Color;
+            return new SolidColorBrush(Windows.UI.Color.FromArgb(255,
+                Mix(surface.R, primary.R), Mix(surface.G, primary.G), Mix(surface.B, primary.B)));
+
+            byte Mix(byte background, byte foreground) =>
+                (byte)Math.Round(background + (foreground - background) * strength);
+        }
 
         private void TrackRowActions(Grid row, params Button?[] actions)
         {
