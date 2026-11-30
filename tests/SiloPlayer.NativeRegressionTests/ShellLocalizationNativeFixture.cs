@@ -89,6 +89,60 @@ internal static class ShellLocalizationNativeFixture
             Check(login.ErrorMessage == AppStrings.Get("web.auth.login.device.denied"), "phone sign-in denial did not refresh to Arabic");
             login.CancelDeviceLogin();
             Program.Log("TRACE: retained OAuth refusal and phone sign-in denial refresh through actual auth wire.");
+            // Text size: the sign-in page with a long server name at Large and Extra Large text: nothing is cut.
+            try
+            {
+                var loginPage = host.Children.OfType<LoginPage>().Single();
+                Apply("en"); await Settle(loginPage);
+                var serverName = login.ServerName;
+                login.ServerName = "Riverside Community Media Library and Archive";
+                foreach (var size in new[] { "large", "x-large" })
+                {
+                    TextClipProbe.TextSize(loginPage, size); await Settle(loginPage);
+                    TextClipProbe.NotCut(loginPage, $"Sign-in page, {size}");
+                    await MediaParityNativeFixture.CaptureAsync(loginPage, $"clip-sign-in-{size}.png");
+                }
+                TextClipProbe.TextSize(loginPage, "default"); login.ServerName = serverName;
+            }
+            catch (InvalidOperationException error) { Check(false, error.Message); }
+            // Text size: a slide sheet with a long title beside its header actions and Close, and a line-tab strip, at Large and Extra Large.
+            try
+            {
+                Apply("en");
+                var sheet = new SiloPlayer.Controls.SlideSheet { Title = "Filters for the Riverside Community Media Library and Archive" };
+                var modes = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+                modes.Children.Add(new Button { Content = "Guided" }); modes.Children.Add(new Button { Content = "Advanced" });
+                sheet.ConfigureFilterHeader(modes, "Refine your catalog results with the filters below.");
+                sheet.SheetContent = new TextBlock { Text = "Genres, years and ratings appear here.", TextWrapping = TextWrapping.Wrap };
+                var sheetHost = new Grid { Width = 460, Height = 420, Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AppBackgroundBrush"] };
+                sheetHost.Children.Add(sheet);
+                var tabStyle = (Style)Application.Current.Resources["WebUiLineTabStyle"];
+                var tabs = new Grid { Width = 460, Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AppBackgroundBrush"] };
+                foreach (var (label, column) in new[] { ("Discover", 0), ("Yours", 1), ("Everyone’s", 2) })
+                {
+                    tabs.ColumnDefinitions.Add(new ColumnDefinition());
+                    var tab = new Button { Style = tabStyle, HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Center, Content = new TextBlock { Text = label, FontSize = 14 } };
+                    Grid.SetColumn(tab, column); tabs.Children.Add(tab);
+                }
+                var stack = new StackPanel { Spacing = 16 }; stack.Children.Add(tabs); stack.Children.Add(sheetHost);
+                host.Children.Clear(); host.Children.Add(stack);
+                sheet.IsOpen = true; await Settle(stack); await Task.Delay(600); stack.UpdateLayout();
+                var title = (TextBlock)sheet.FindName("TitleText"); var close = (FrameworkElement)sheet.FindName("CloseButton"); var actions = (FrameworkElement)sheet.FindName("HeaderActionsHost");
+                foreach (var size in new[] { "large", "x-large" })
+                {
+                    TextClipProbe.TextSize(stack, size); await Settle(stack); await Task.Delay(150);
+                    TextClipProbe.NotCut((DependencyObject)sheet.FindName("HeaderBorder"), $"Slide sheet header, {size}");
+                    TextClipProbe.Apart(title, close, sheet, $"Slide sheet title and Close, {size}");
+                    TextClipProbe.Apart(title, actions, sheet, $"Slide sheet title and header actions, {size}");
+                    TextClipProbe.Apart(actions, close, sheet, $"Slide sheet header actions and Close, {size}");
+                    TextClipProbe.NotCut(tabs, $"Line-tab strip, {size}");
+                    foreach (var tab in tabs.Children.OfType<Button>())
+                        Check(tab.ActualHeight + .5 >= ((TextBlock)tab.Content).ActualHeight + tab.Padding.Top + tab.Padding.Bottom, $"Line tab '{((TextBlock)tab.Content).Text}' is shorter than its label at {size}");
+                    await MediaParityNativeFixture.CaptureAsync(stack, $"clip-sheet-header-and-tabs-{size}.png");
+                }
+                TextClipProbe.TextSize(stack, "default"); sheet.IsOpen = false; host.Children.Clear();
+            }
+            catch (InvalidOperationException error) { Check(false, error.Message); }
             await Show(new SignupPage(), "web.auth.createAccount", page => (string)All<Button>(page).Single(button => Localized.GetContent(button) == "web.auth.createAccount" || Equals(button.Content, "Create account")).Content);
             var profilePage = new ProfileSelectPage();
             await Show(profilePage, "web.profiles.picker.title", page => ((TextBlock)page.FindName("ProfilePickerTitle")).Text);

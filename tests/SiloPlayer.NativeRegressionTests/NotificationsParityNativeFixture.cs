@@ -179,6 +179,27 @@ internal static class NotificationsParityNativeFixture
                 }
                 parent.Children.Remove(shell); await Task.Delay(100);
             }
+
+            // --- text size: Settings > Notifications rows (email, webhooks, destinations) at 420px, Large and Extra Large ----------
+            wire.Rich = true; wire.DestinationMode = "three"; await ResizeWindow(window, 800);
+            foreach (var size in new[] { "large", "x-large" })
+            {
+                var settings = new NotificationSettingsControl { Width = 372 };
+                var shell = new Border { Width = 420, Padding = new(24, 24, 24, 24), Background = (Brush)Application.Current.Resources["AppBackgroundBrush"], Child = settings };
+                parent.Children.Add(shell);
+                await Until(() => settings.ViewModel.PluginDestinations is { IsLoading: false, Channels.Count: > 0 } && settings.ViewModel.Webhooks.Count == 2 && ((FrameworkElement)settings.FindName("PluginDestinationsGroup")).Visibility == Visibility.Visible);
+                shell.UpdateLayout(); await Task.Delay(400);
+                TextClipProbe.TextSize(shell, size); shell.UpdateLayout(); await Task.Delay(250);
+                var all = string.Join(" | ", Descendants(settings).OfType<TextBlock>().Where(TextClipProbe.Shown).Select(text => text.Text));
+                foreach (var expected in new[] { "Frequency", "Deliver to", "Kitchen display and family room alerts" })
+                    Require(all.Contains(expected, StringComparison.Ordinal), $"narrow settings at {size} show " + expected);
+                TextClipProbe.NotCut(settings, $"Notification settings at 420px, {size}");
+                TextClipProbe.InsideWidth(settings, $"Notification settings rows at 420px, {size}");
+                await MediaParityNativeFixture.CaptureAsync(shell, $"clip-notification-settings-420-{size}.png");
+                TextClipProbe.TextSize(shell, "default");
+                parent.Children.Remove(shell); await Task.Delay(100);
+            }
+            wire.Rich = false;
         }
         finally
         {
@@ -215,6 +236,7 @@ internal static class NotificationsParityNativeFixture
     private sealed class Wire : HttpMessageHandler
     {
         internal bool EmptyInbox;
+        internal bool Rich;
         internal string DestinationMode = "three";
         internal readonly List<string> Posts = [];
         internal readonly List<(string Path, string IfMatch)> Deletes = [];
@@ -280,6 +302,16 @@ internal static class NotificationsParityNativeFixture
                     : new object[] { Row("andor", "Andor", true, false, true), Row("severance", "Severance", false, false, true), Row("horses", "Slow Horses", true, false, false), Row("bear", "The Bear", false, true, true) };
                 return Json(new { items = rows, page = new { has_more = false } });
             }
+            if (Rich && path.EndsWith("/capabilities"))
+                return Json("""{"series":{"available":true,"mute":true,"bulk_mute":true},"plugin_destinations":{"available":true,"max_per_profile":10},"webhooks":{"available":true,"max_per_profile":10,"supported_types":["discord","generic"]},"email":{"available":true,"modes":["off","daily_digest"],"digest_hour":8}}""");
+            if (Rich && path.EndsWith("/email-preferences"))
+                return Json("""{"mode":"daily_digest","custom_email":"household.notifications.for.the.living.room@example.invalid","pending_email":"","can_edit_address":true}""");
+            if (Rich && path.EndsWith("/notifications/webhooks"))
+                return Json(new { items = new object[]
+                {
+                    new { id = "w1", etag = "\"etag-w1\"", name = "Kitchen display and family room alerts", type = "generic", url_host = "hooks.automation.household-network.example.invalid", enabled = true, notify_next_up = true, notify_requests = true, consecutive_failures = 0 },
+                    new { id = "w2", etag = "\"etag-w2\"", name = "Discord", type = "discord", url_host = "discord.com", enabled = false, notify_next_up = true, notify_requests = false, consecutive_failures = 0 },
+                }, page = new { has_more = false } });
             if (path.EndsWith("/capabilities"))
                 return Json("""{"series":{"available":true,"mute":true,"bulk_mute":true},"plugin_destinations":{"available":true,"max_per_profile":MAX},"webhooks":{"available":false}}"""
                     .Replace("MAX", DestinationMode == "limit" ? "3" : "10"));
