@@ -99,7 +99,7 @@ public sealed partial class CollectionEditorPage
         _chartWindow.SelectionChanged += (_, _) => { ApplySyncedChartFields(); RebuildSyncedChart(); UpdateDirtyDock(); };
         ConfigureSyncedChart();
         _syncedBody.Children.Add(_syncedChart);
-        _syncedMatchButton.Flyout = new Flyout { Content = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = _syncedLibraryChoices, MaxHeight = 320, MinWidth = 200, HorizontalScrollMode = ScrollMode.Disabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled }) };
+        _syncedMatchButton.Flyout = new Flyout { Content = LibraryPickerScroller(_syncedLibraryChoices) };
         _syncedBody.Children.Add(SyncedDivider(new StackPanel { Spacing = 8, Children = { _syncedMatchButton } }));
         RefreshSyncedLibraries();
         Detach(ImportedDefaultSortCombo); Detach(_syncedDirection);
@@ -122,6 +122,16 @@ public sealed partial class CollectionEditorPage
     }
     // A library picker keeps the width it opened at; once its list scrolls, its 16px gutter comes out of the rows, so a long library
     // name wraps beside the bar instead of running under it. The check box Content stays the plain name.
+    // The picker's scroller: while it scrolls, its column never asks for more than the room beside the gutter (the flyout does not
+    // widen once open, and its rows keep their measured width otherwise).
+    private static ScrollViewer LibraryPickerScroller(StackPanel choices)
+    {
+        var scroller = new ScrollViewer { Content = choices, MaxHeight = 320, MinWidth = 200, HorizontalScrollMode = ScrollMode.Disabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        scroller.RegisterPropertyChangedCallback(Control.PaddingProperty, (_, _) => choices.MaxWidth = scroller.Padding.Right > 0 && scroller.ActualWidth > 0
+            ? Math.Max(0, scroller.ActualWidth - scroller.Padding.Left - scroller.Padding.Right) : double.PositiveInfinity);
+        return SiloPlayer.Helpers.ScrollbarGutter.Reserve(scroller);
+    }
+
     private static DataTemplate? _wrappingLibraryLabel;
     private static DataTemplate WrappingLibraryLabel => _wrappingLibraryLabel ??= (DataTemplate)Microsoft.UI.Xaml.Markup.XamlReader.Load(
         "<DataTemplate xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\"><TextBlock Text=\"{Binding}\" TextWrapping=\"Wrap\" /></DataTemplate>");
