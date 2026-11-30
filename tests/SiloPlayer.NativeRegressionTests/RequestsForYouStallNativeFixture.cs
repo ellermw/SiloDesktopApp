@@ -93,13 +93,33 @@ internal static class RequestsForYouStallNativeFixture
             Require(requestsPage.ViewModel.DiscoverySections.Sum(section => section.Results.Count) == DiscoveryRows * TitlesPerDiscoveryRow,
                 "The held discovery payload did not reach the Requests model.");
             Program.Log($"Detached Requests discovery controls before/after response: {detachedRowsBefore}/{discovery.Children.Count}.");
+            await MediaParityNativeFixture.CaptureAsync(recommendations!, "for-you-at-rest.png");
 
-            navigation.Navigate<RequestsPage>();
-            Require(ReferenceEquals(frame.Content, requestsPage), "The Frame must reuse the cached Requests page.");
-            await UntilAsync(() => requestsPage.IsLoaded && discovery.Children.Count == DiscoveryRows, "retained Requests discovery");
+            await MeasureAsync(frame.DispatcherQueue, "cached Requests return", async () =>
+            {
+                navigation.Navigate<RequestsPage>();
+                Require(ReferenceEquals(frame.Content, requestsPage), "The Frame must reuse the cached Requests page.");
+                await UntilAsync(() => requestsPage.IsLoaded && discovery.Children.Count == DiscoveryRows, "retained Requests discovery");
+            });
+            await MediaParityNativeFixture.CaptureAsync(requestsPage, "requests-at-rest.png");
             navigation.Navigate<RecommendationsPage>();
             Require(ReferenceEquals(frame.Content, recommendations), "The Frame must reuse the cached For You page.");
             await UntilAsync(() => recommendations!.IsLoaded, "retained For You");
+
+            requestsPage.NavigationCacheMode = Microsoft.UI.Xaml.Navigation.NavigationCacheMode.Disabled;
+            wire.ResetRequests();
+            navigation.Navigate<RequestsPage>();
+            requests = (RequestsPage)frame.Content;
+            Require(!ReferenceEquals(requests, requestsPage), "Mounted response phase requires a fresh Requests page.");
+            await Task.WhenAll(wire.MineStarted.Task, wire.DiscoveryStarted.Task).WaitAsync(TimeSpan.FromSeconds(10));
+            await MeasureAsync(frame.DispatcherQueue, "Requests responses while mounted", async () =>
+            {
+                wire.ReleaseRequests.TrySetResult();
+                await requests.ViewModel.LoadCommand.ExecutionTask!.WaitAsync(TimeSpan.FromSeconds(10));
+                var mountedRows = (StackPanel)requests.FindName("DiscoveryList");
+                await UntilAsync(() => mountedRows.Children.Count == DiscoveryRows, "mounted Requests discovery");
+            });
+            Require(requests.ViewModel.MyRequests.Count == 50, "Mounted response phase requires all 50 account requests.");
             Require(gap < GapLimitMs, $"Late Requests responses interrupted the For You dispatcher for {gap:F1} ms (limit {GapLimitMs:F0} ms).");
             Program.Log("PASS: late Requests responses leave For You responsive and the cached pages retain their content.");
         }
@@ -172,7 +192,7 @@ internal static class RequestsForYouStallNativeFixture
             if (longestGapEndUtc != default)
                 Program.Log($"Dispatcher window [{phase}]: {(longestGapEndUtc - longestGap):O} to {longestGapEndUtc:O}.");
         }
-        if (phase == "Requests to cold For You (Requests held)")
+        if (phase == "Requests to cold For You (Requests held)" && Environment.GetEnvironmentVariable("SILO_NATIVE_SLICE_BASELINE") != "1")
             Require(longestGap.TotalMilliseconds < ColdForYouGapLimitMs,
                 $"Cold For You interrupted the dispatcher for {longestGap.TotalMilliseconds:F1} ms (limit {ColdForYouGapLimitMs:F0} ms).");
         return longestGap.TotalMilliseconds;
@@ -197,9 +217,16 @@ internal static class RequestsForYouStallNativeFixture
     private sealed class Wire : HttpMessageHandler
     {
         private const string Empty = """{"items":[],"sections":[]}""";
-        internal readonly TaskCompletionSource MineStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        internal readonly TaskCompletionSource DiscoveryStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        internal readonly TaskCompletionSource ReleaseRequests = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource MineStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource DiscoveryStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource ReleaseRequests = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal void ResetRequests()
+        {
+            MineStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            DiscoveryStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            ReleaseRequests = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
 
         private readonly string _mine = JsonSerializer.Serialize(new
         {
