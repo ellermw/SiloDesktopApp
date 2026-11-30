@@ -189,10 +189,14 @@ public partial class HomeViewModel : ObservableObject,
 
             BumpRenderRevision();
             var settlement = WaitForProgressWriteAsync(message.Persisted);
-            if (_pendingProgressSave is { } pending && pending.Owner == owner && !pending.Settlement.IsCompleted)
-                settlement = Task.WhenAll(pending.Settlement, settlement);
-            var save = _pendingProgressSave = new PendingProgressSave(owner, settlement);
-            _ = RefreshAfterProgressSaveAsync(message, save);
+            var rows = message.Completed ? RefreshRows.All : RefreshRows.Progress;
+            if (_pendingProgressSave is { } pending && pending.Owner == owner)
+            {
+                if (!ReferenceEquals(_coveredProgressSave, pending)) rows |= pending.Rows;
+                if (!pending.Settlement.IsCompleted) settlement = Task.WhenAll(pending.Settlement, settlement);
+            }
+            var save = _pendingProgressSave = new PendingProgressSave(owner, settlement, rows);
+            _ = RefreshAfterProgressSaveAsync(save);
         });
     }
 
@@ -202,7 +206,7 @@ public partial class HomeViewModel : ObservableObject,
         catch { /* The write owner reports failures. Reconcile after settlement or timeout. */ }
     }
 
-    private async Task RefreshAfterProgressSaveAsync(PlaybackProgressUpdated message, PendingProgressSave save)
+    private async Task RefreshAfterProgressSaveAsync(PendingProgressSave save)
     {
         await save.Settlement.ConfigureAwait(false);
         var owner = save.Owner;
@@ -210,6 +214,7 @@ public partial class HomeViewModel : ObservableObject,
         await RunOnUiThreadAsync(() =>
         {
             if (!_homeApi.IsCurrentIdentityContext(owner) || _loadedIdentityContext != owner) return;
+            // A queued progress pass takes on the settled save's row scope.
             if (!ReferenceEquals(_pendingProgressSave, save) ||
                 ReferenceEquals(_coveredProgressSave, save) ||
                 (_realtimeRefreshRequested & RefreshRows.Progress) != 0) return;
@@ -219,7 +224,7 @@ public partial class HomeViewModel : ObservableObject,
                 if (_pendingRealtimeRefresh is { } pending && pending.Context == context
                     && (pending.Rows & RefreshRows.Progress) != 0) return;
             }
-            QueueRealtimeRefresh(message.Completed ? "playback_completed" : "playback_progress", context, RefreshRows.Progress);
+            QueueRealtimeRefresh(save.Rows == RefreshRows.All ? "playback_completed" : "playback_progress", context, save.Rows);
         }).ConfigureAwait(false);
     }
 
@@ -283,12 +288,13 @@ public partial class HomeViewModel : ObservableObject,
     private bool _hasLoadedLayout;
     private CancellationTokenSource? _sectionLoadCts;
     private int _sectionLoadGeneration;
+    private (int Generation, Task Completion)? _layoutSectionBatch;
     private string? _loadedProfileId;
     private ApiRequestContext? _loadedContext;
     // _loadedContext with reconnect catch-ups taken out (HomeApi.CaptureContextAndOwner).
     private ApiRequestContext? _loadedOwner;
     private ApiIdentityContext? _loadedIdentityContext;
-    private sealed record PendingProgressSave(ApiIdentityContext Owner, Task Settlement);
+    private sealed record PendingProgressSave(ApiIdentityContext Owner, Task Settlement, RefreshRows Rows);
     private PendingProgressSave? _pendingProgressSave;
     private PendingProgressSave? _coveredProgressSave;
 
@@ -404,7 +410,8 @@ public partial class HomeViewModel : ObservableObject,
     public void QueueUserStateRefresh(string eventName, string? change) =>
         QueueRealtimeRefresh($"user_state:{eventName}", null, change switch
         {
-            "progress" or "watched" => RefreshRows.Progress,
+            "progress" => RefreshRows.Progress,
+            "watched" => RefreshRows.All, // Any recipe can hide watched titles.
             "favorite" => RefreshRows.Favorites,
             "watchlist" => RefreshRows.Watchlist,
             "rating" => RefreshRows.Ratings,
@@ -546,21 +553,31 @@ public partial class HomeViewModel : ObservableObject,
                         return;
                     }
                 }
-                // A dirty Home can resume before the local stop write settles.
-                // Keep the accumulated pass queued so it covers the save too.
-                if ((_realtimeRefreshRequested & RefreshRows.Progress) != 0 &&
-                    _pendingProgressSave is { } pending && pending.Owner == _loadedIdentityContext &&
-                    !pending.Settlement.IsCompleted)
-                {
-                    await pending.Settlement;
-                    continue;
-                }
+                // Replacing an unfinished layout batch must cover all its rows,
+                // including cached slots already marked LoadCompleted.
                 var refreshRows = _realtimeRefreshRequested;
-                _realtimeRefreshRequested = RefreshRows.None;
-                if ((refreshRows & RefreshRows.Progress) != 0)
-                    _coveredProgressSave = _pendingProgressSave;
+                if ((_layoutSectionBatch is { } batch && batch.Generation == _sectionLoadGeneration && !batch.Completion.IsCompleted)
+                    || FeaturedSections.Concat(Sections).Any(section => !section.LoadCompleted))
+                    refreshRows = RefreshRows.All;
 
-                // Preserve the mounted visual tree and patch every row from the
+                // A dirty Home can resume before the local stop write settles.
+                // Fold its scope into this pass rather than schedule a second one.
+                if ((refreshRows & RefreshRows.Progress) != 0 &&
+                    _pendingProgressSave is { } pending && pending.Owner == _loadedIdentityContext &&
+                    !ReferenceEquals(_coveredProgressSave, pending))
+                {
+                    if (!pending.Settlement.IsCompleted)
+                    {
+                        _realtimeRefreshRequested |= pending.Rows;
+                        await pending.Settlement;
+                        continue;
+                    }
+                    refreshRows |= pending.Rows;
+                    _coveredProgressSave = pending;
+                }
+                _realtimeRefreshRequested = RefreshRows.None;
+
+                // Preserve the mounted visual tree and patch the affected rows from the
                 // authoritative section endpoints. If the first layout has not
                 // loaded yet, fall back to the ordinary initial-load path.
                 if (!_hasLoadedLayout || FeaturedSections.Count + Sections.Count == 0
@@ -570,15 +587,14 @@ public partial class HomeViewModel : ObservableObject,
                     continue;
                 }
 
-                if (FeaturedSections.Concat(Sections).Any(section => !section.LoadCompleted))
-                    refreshRows = RefreshRows.All;
                 _sectionLoadCts?.Cancel();
                 _sectionLoadCts?.Dispose();
                 _sectionLoadCts = new CancellationTokenSource();
                 var generation = ++_sectionLoadGeneration;
                 LocalLog.AppendLine("home_refresh.txt", $"realtime | reason={reason} | generation={generation}");
                 await FetchSectionItemsInBatchesAsync(generation, _sectionLoadCts.Token, waitForStillSurface: true, refreshRows: refreshRows);
-                if (refreshRows == RefreshRows.All) _lastLoadedAt = DateTime.UtcNow;
+                if (refreshRows == RefreshRows.All && generation == _sectionLoadGeneration)
+                    _lastLoadedAt = DateTime.UtcNow;
             }
         }
         catch (Exception ex)
@@ -741,7 +757,7 @@ public partial class HomeViewModel : ObservableObject,
             _sectionLoadCts = new CancellationTokenSource();
             var generation = ++_sectionLoadGeneration;
             ApplySectionProjection();
-            _ = FetchSectionItemsInBatchesAsync(generation, _sectionLoadCts.Token);
+            _layoutSectionBatch = (generation, FetchSectionItemsInBatchesAsync(generation, _sectionLoadCts.Token));
         }
         catch (Exception ex)
         {
@@ -844,7 +860,8 @@ public partial class HomeViewModel : ObservableObject,
         "favorites" or "forgotten_favorites" => RefreshRows.Favorites,
         "watchlist" => RefreshRows.Watchlist,
         "ratings" or "my_ratings" => RefreshRows.Ratings,
-        _ => RefreshRows.None,
+        // General recipes can show personalized cards or use user state to select them.
+        _ => RefreshRows.All,
     };
 
     private static UiStallLog.Operation MeasureResponseApplication() =>

@@ -270,7 +270,9 @@ public sealed class CurrentHomeParitySourceTests
         Assert.Contains("ApplySectionReadResult(completed, shown, whole, removalRevision)", viewModel);
         Assert.Contains("ApplyRefreshedSection(completed, whole, deferProjection)", viewModel);
         Assert.Contains("persisted.WaitAsync(TimeSpan.FromSeconds(5))", viewModel);
-        Assert.Contains("QueueRealtimeRefresh(message.Completed ? \"playback_completed\" : \"playback_progress\", context, RefreshRows.Progress)", viewModel);
+        Assert.Contains("\"watched\" => RefreshRows.All", viewModel);
+        Assert.Contains("message.Completed ? RefreshRows.All : RefreshRows.Progress", viewModel);
+        Assert.Contains("QueueRealtimeRefresh(save.Rows == RefreshRows.All ? \"playback_completed\" : \"playback_progress\", context, save.Rows)", viewModel);
     }
 
     [Fact]
