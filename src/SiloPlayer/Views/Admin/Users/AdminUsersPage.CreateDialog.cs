@@ -40,7 +40,7 @@ public sealed partial class AdminUsersPage
         var maxHeight = Math.Max(320, (XamlRoot?.Size.Height ?? 800) - 240);
         var dialog = new ContentDialog
         {
-            XamlRoot = XamlRoot, Title = title, Content = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = content, MaxHeight = maxHeight, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Padding = new(0, 0, 12, 0) }),
+            XamlRoot = XamlRoot, Title = title, Content = new ScrollViewer { Content = content, MaxHeight = maxHeight, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Padding = new(0, 0, 12, 0) },
             PrimaryButtonText = primary, CloseButtonText = close, DefaultButton = ContentDialogButton.Primary,
         };
         dialog.Resources["ContentDialogMaxWidth"] = maxWidth;
