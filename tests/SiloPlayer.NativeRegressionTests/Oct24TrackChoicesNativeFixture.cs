@@ -189,8 +189,8 @@ internal static class Oct24TrackChoicesNativeFixture
             foreach (var size in new[] { "large", "x-large" })
             {
                 menu.ShowAt(page); await Task.Delay(300);
-                var presenter = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot).Select(popup => popup.Child)
-                    .SelectMany(child => TextClipProbe.Descendants(child).Prepend(child)).OfType<MenuFlyoutPresenter>().First();
+                var presenter = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot).Select(popup => popup.Child).Where(child => child != null)
+                    .SelectMany(child => TextClipProbe.Descendants(child!).Prepend(child!)).OfType<MenuFlyoutPresenter>().First();
                 TextClipProbe.TextSize(presenter, size); await Task.Delay(150); presenter.UpdateLayout();
                 TextClipProbe.NotCut(presenter, $"Version menu, {size}");
                 foreach (var menuItem in TextClipProbe.Descendants(presenter).OfType<MenuFlyoutItem>())
