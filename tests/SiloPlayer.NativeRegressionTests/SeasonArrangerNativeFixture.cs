@@ -381,8 +381,10 @@ internal static partial class EpisodeOrderDialogNativeFixture
             await Wait(() => chip.Opacity == 0 && !chip.IsHitTestVisible && firstRow.ActualHeight > 0 && splitRow.ActualHeight > 0,
                 label + " split chip stays hidden until hover or keyboard focus");
             var idle = splitRow.ActualHeight;
-            Check(Math.Abs(firstRow.ActualHeight - idle) <= 2 && splitRow.BorderThickness == new Thickness(0, 0, 0, 1),
-                $"{label}: rows with and without a split differ in height ({firstRow.ActualHeight}/{idle}) or lack the full divider.");
+            var divider = Bounds(Find<Microsoft.UI.Xaml.Shapes.Rectangle>(splitRow, "arranger-episode-divider")!, splitRow);
+            Check(Math.Abs(firstRow.ActualHeight - idle) <= 2 && Math.Abs(divider.Left) <= 1
+                && Math.Abs(divider.Width - splitRow.ActualWidth) <= 1 && Math.Abs(divider.Bottom - idle) <= 1,
+                $"{label}: rows with and without a split differ in height ({firstRow.ActualHeight}/{idle}) or lack the full divider ({divider}).");
             foreach (var row in new[] { firstRow, splitRow })
             {
                 var position = Find<TextBlock>(row, "episode-order-position")!;

@@ -92,7 +92,7 @@ internal sealed partial class EpisodeOrderDialog
             PaintSeasonCard(id, row);
             void ShowHover(object sender, PointerRoutedEventArgs args)
             {
-                if (args.Pointer.PointerDeviceType == PointerDeviceType.Touch) return;
+                if (args.Pointer.PointerDeviceType == PointerDeviceType.Touch || ReferenceEquals(_hoveredSeason, row)) return;
                 _hoveredSeason = row;
                 PaintSeasonCard(id, row);
             }
@@ -254,11 +254,15 @@ internal sealed partial class EpisodeOrderDialog
         private FrameworkElement ArrangeEpisodeRow(string key, int season, int index)
         {
             var episode = _model.Episode(key);
-            var row = new Grid { ColumnSpacing = 12, Tag = key, MinHeight = 60, Padding = new Thickness(12, 8, 12, 8),
-                BorderThickness = new Thickness(0, 0, 0, 1), BorderBrush = Tinted("BorderBrush", .40) };
+            var row = new Grid { ColumnSpacing = 12, Tag = key, MinHeight = 60, Padding = new Thickness(12, 8, 12, 8) };
             AutomationProperties.SetAutomationId(row, "arranger-episode-row-" + key);
             row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
             row.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+            var divider = new Microsoft.UI.Xaml.Shapes.Rectangle { Height = 1, VerticalAlignment = VerticalAlignment.Bottom,
+                Margin = new Thickness(-12, 0, -12, -8), Fill = Tinted("BorderBrush", .40), IsHitTestVisible = false };
+            AutomationProperties.SetAutomationId(divider, "arranger-episode-divider");
+            Grid.SetColumnSpan(divider, row.ColumnDefinitions.Count);
+            row.Children.Add(divider);
             var selected = new CheckBox { IsChecked = _model.Selected.Contains(key), IsEnabled = !_busy, Tag = key,
                 MinWidth = 30, Padding = new Thickness(4, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
             AutomationProperties.SetName(selected, A("select", ("title", episode.Title)));
