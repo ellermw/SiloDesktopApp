@@ -38,6 +38,7 @@ internal sealed partial class EpisodeOrderDialog
         var hasCurrentFit = _fitCache.TryGetValue(state.FitBasis, out var data);
         var loading = !hasCurrentFit && !_fitsFailed;
         _previewFeedback.Children.Clear();
+        _previewFeedback.Visibility = hasCurrentFit ? Visibility.Collapsed : Visibility.Visible;
         if (!hasCurrentFit)
         {
             var status = Text(T(_fitsFailed ? "preview.failed" : "preview.loading"), 14, muted: true);
@@ -140,7 +141,6 @@ internal sealed partial class EpisodeOrderDialog
             };
             sidebar.Children.Add(choice);
         }
-        panes.Children.Add(sidebar);
         var episodes = new StackPanel { Spacing = 10 };
         var provider = EpisodeOrderText.ProviderLabel(preview.Provider);
         var metadata = !preview.Absolute && selected.Number != 0;
@@ -164,25 +164,46 @@ internal sealed partial class EpisodeOrderDialog
         var repeater = EpisodeRows(selected.Episodes, index => EpisodeSummary(preview.Row(selected, index), provider));
         AutomationProperties.SetAutomationId(repeater, "episode-order-preview-episodes");
         episodes.Children.Add(repeater);
-        PlaceEpisodePanes(panes, episodes);
+        PlaceEpisodePanes(panes, sidebar, episodes);
         _previewContent.Children.Add(panes);
     }
 
-    private void PlaceEpisodePanes(Grid panes, FrameworkElement episodes)
+    private void PlaceEpisodePanes(Grid panes, FrameworkElement sidebar, FrameworkElement episodes)
     {
         if (_narrow)
         {
+            panes.Height = double.NaN;
             panes.RowDefinitions.Add(new() { Height = GridLength.Auto });
             panes.RowDefinitions.Add(new() { Height = GridLength.Auto });
             Grid.SetRow(episodes, 1);
+            panes.Children.Add(sidebar);
+            panes.Children.Add(episodes);
+            return;
         }
-        else
+
+        panes.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star), MaxWidth = 420 });
+        panes.ColumnDefinitions.Add(new() { Width = new GridLength(2, GridUnitType.Star) });
+        var seasonsScroll = Scroll(sidebar);
+        seasonsScroll.Padding = new Thickness(0, 0, 12, 0);
+        panes.Children.Add(seasonsScroll);
+        var episodesScroll = Scroll(episodes);
+        episodesScroll.Padding = new Thickness(0, 0, 12, 0);
+        AutomationProperties.SetAutomationId(episodesScroll, "episode-order-episode-scroll");
+        Grid.SetColumn(episodesScroll, 1);
+        panes.Children.Add(episodesScroll);
+        // Fit the two wide panes below the dynamically wrapping header and
+        // notices. The outer scroll remains available in a short window.
+        const double minimumPaneHeight = 230;
+        panes.Height = minimumPaneHeight;
+        void FitPanes(object? sender, object args)
         {
-            panes.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star), MaxWidth = 420 });
-            panes.ColumnDefinitions.Add(new() { Width = new GridLength(2, GridUnitType.Star) });
-            Grid.SetColumn(episodes, 1);
+            if (!panes.IsLoaded || panes.Children.Count == 0 || _scroll.ViewportHeight <= 0) return;
+            var top = panes.TransformToVisual(_body).TransformPoint(default).Y;
+            var height = Math.Max(minimumPaneHeight, _scroll.ViewportHeight - top - 2);
+            if (Math.Abs(panes.Height - height) > 1) panes.Height = height;
         }
-        panes.Children.Add(episodes);
+        panes.Loaded += (_, _) => panes.LayoutUpdated += FitPanes;
+        panes.Unloaded += (_, _) => panes.LayoutUpdated -= FitPanes;
     }
 
     private void Heading(StackPanel panel, string label, double size)

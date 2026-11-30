@@ -49,14 +49,17 @@ internal static partial class EpisodeOrderDialogNativeFixture
         Select(Radio(dialog, "episode-order-preview-season-2"));
         await Until(() => HasText(dialog, "Chasm 1"), "long season first episode");
         var longList = Find<ItemsRepeater>(dialog, "episode-order-preview-episodes")!;
+        var episodeScroll = Find<ScrollViewer>(dialog, "episode-order-episode-scroll")!;
         Check(Desc<ContentControl>(longList).Count(row => row.Content != null) < 80, "Long preview pre-built its whole season.");
-        outer.ChangeView(null, outer.ScrollableHeight, null, true);
+        episodeScroll.ChangeView(null, episodeScroll.ScrollableHeight, null, true);
         await Until(() =>
         {
-            outer.ChangeView(null, outer.ScrollableHeight, null, true);
+            episodeScroll.ChangeView(null, episodeScroll.ScrollableHeight, null, true);
             return HasText(longList, "Chasm 520");
         }, "virtualized long season tail");
         Check(Desc<ContentControl>(longList).Count(row => row.Content != null) < 80, "Long preview retained too many episode rows.");
+        Check(outer.VerticalOffset < 24 && Radio(dialog, "episode-order-preview-season-2").IsChecked == true,
+            "Scrolling episodes moved the wide layout's header and season navigation.");
         await CaptureDialogAsync(dialog, "preview-long-season-tail");
         outer.ChangeView(null, 0, null, true);
         Select(Radio(dialog, "episode-order-preview-season-0"));
