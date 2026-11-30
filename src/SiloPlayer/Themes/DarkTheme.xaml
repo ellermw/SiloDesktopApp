@@ -401,15 +401,6 @@
         <Setter Property="Padding" Value="12,8" />
     </Style>
 
-    <Style TargetType="FlyoutPresenter">
-        <Setter Property="Background" Value="{StaticResource PopoverBrush}" />
-        <Setter Property="Foreground" Value="{StaticResource PopoverForegroundBrush}" />
-        <Setter Property="BorderBrush" Value="{StaticResource BorderBrush}" />
-        <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="CornerRadius" Value="{StaticResource RadiusXL}" />
-        <Setter Property="Padding" Value="0" />
-    </Style>
-
     <!-- Keep WinUI's native scroll hit targets and use the WebUI overlay thumb and clear track. -->
     <SolidColorBrush x:Key="ScrollBarThumbBackground" Color="#26E8E8EC" />
     <SolidColorBrush x:Key="ScrollBarPanningThumbBackground" Color="#26E8E8EC" />
