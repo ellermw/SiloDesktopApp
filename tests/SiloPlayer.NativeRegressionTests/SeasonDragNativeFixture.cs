@@ -23,6 +23,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
         var hasCursor = DragGetCursorPos(out var previous);
         Check(hasCursor, "Could not preserve the pointer before the drag fixture.");
         var mouseDown = false;
+        var touchReady = false;
         var pointerTrace = new Queue<string>();
         var presenter = window.AppWindow.Presenter as Microsoft.UI.Windowing.OverlappedPresenter;
         var wasTopmost = presenter?.IsAlwaysOnTop == true;
@@ -50,6 +51,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
             }
             var prologue = KeyFor(Season("Season 1 · Prologue")!);
             var bridge = KeyFor(Season("Season 2 · Bridge")!);
+            await VerifySeasonInputModesAsync(prologue, "wide");
             var seasonGrip = Grip("season", prologue);
             Check(AutomationProperties.GetName(seasonGrip) == "Drag Season 1 · Prologue", "Season handle lacks its accessible name.");
 
@@ -57,6 +59,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
             MovePointer(SeasonRow(bridge));
             await Until(() => Highlighted(SeasonRow(bridge)), "real season drag highlights the other season", () =>
                 $"background opacity={RowBackground(SeasonRow(bridge))?.Opacity:R}; pointer=[{string.Join(" | ", pointerTrace)}]");
+            Check(Math.Abs(SeasonRow(prologue).Opacity - .60) < .005, "The dragged season should be at 60% opacity.");
             await CaptureDialogAsync(dialog, "arranger-drag-season-hover");
             Release();
             await Wait(() => Season("Season 1 · Bridge") != null && Season("Season 2 · Prologue") is { IsChecked: true }
@@ -66,6 +69,9 @@ internal static partial class EpisodeOrderDialogNativeFixture
 
             var scroller = VisiblePart<ScrollViewer>(dialog, "episode-order-episode-scroll")!;
             await ScrollToEndAsync(scroller, "three episode rows under details");
+            await VerifyInputModesAsync("second", "wide", scroller);
+            var singleDigitNumber = NumberWidth("pilot");
+            Check(Math.Abs(singleDigitNumber - 32) < 1, $"The single-digit column was {singleDigitNumber} DIP.");
             var pilot = Grip("episode", "pilot");
             Check(AutomationProperties.GetName(pilot) == "Drag Pilot", "Episode handle lacks its accessible name.");
             await BeginAsync(pilot);
@@ -97,10 +103,14 @@ internal static partial class EpisodeOrderDialogNativeFixture
             await BeginAsync(selectedGrip);
             MovePointer(SeasonRow(bridge));
             await Wait(() => PreviewText("2 episodes") && Highlighted(SeasonRow(bridge)), "real drag of two selected episodes targets a season");
+            CheckSeasonDropState(SeasonRow(bridge), SeasonRow(prologue), SeasonRow(ArrangeSeasons.Specials));
             await CaptureDialogAsync(dialog, "arranger-drag-selected-preview");
             await ArrangerKeyAsync(selectedGrip, VirtualKey.Escape, handled: () => !AnyPreview());
             await Wait(() => !AnyPreview() && PopupDialog(root) == dialog && VisibleText(dialog, "2 selected")
                 && !Highlighted(SeasonRow(bridge)), "Escape cancels only the live drag");
+            Check(Outline(SeasonRow(prologue)).Visibility == Visibility.Collapsed &&
+                Math.Abs(RowBackground(EpisodeRow("second"))!.Opacity - .08) < .005,
+                "Escape did not restore the selected episode appearance or clear the dashed borders.");
             Release();
             await Wait(() => Order("second", "pilot", "other") && wire.CustomWrites == writes && dialog.PrimaryButtonText == "Save seasons",
                 "releasing after Escape keeps episode order and the editor open");
@@ -124,7 +134,8 @@ internal static partial class EpisodeOrderDialogNativeFixture
             await RevealAsync(Grip("episode", "other"), VisiblePart<ScrollViewer>(dialog, "episode-order-episode-scroll")!);
             await BeginAsync(Grip("episode", "other"));
             MovePointer(Season("Specials")!);
-            await Wait(() => PreviewText("The Chasm") && Highlighted(Season("Specials")), "Specials is a live drop target");
+            await Wait(() => PreviewText("The Chasm") && Highlighted(SeasonRow(ArrangeSeasons.Specials)), "Specials is a live drop target");
+            CheckSeasonDropState(SeasonRow(ArrangeSeasons.Specials), SeasonRow(prologue), SeasonRow(bridge));
             await CaptureDialogAsync(dialog, "arranger-drag-specials-hover");
             Release();
             await Wait(() => HasText(dialog, "Moved 1 episode to Specials") && HasText(dialog, "No episodes yet."),
@@ -136,16 +147,28 @@ internal static partial class EpisodeOrderDialogNativeFixture
             await SelectSeasonAsync("Season 3 · Archive");
             CheckWideChrome(dialog, "long drag-ready season", expectArrangement: true);
             await VerifyLongListAsync(VisiblePart<ScrollViewer>(dialog, "episode-order-episode-scroll")!, "wide");
+            Check(Math.Abs(NumberWidth("long-520") - singleDigitNumber) < 1 &&
+                Math.Abs(NumberWidth("long-519") - singleDigitNumber) < 1, "The three-digit position column does not match one digit.");
+            Check(Math.Abs(Bounds(Find<TextBlock>(EpisodeRow("long-519")!, "episode-order-position")!, root).X
+                - Bounds(Find<TextBlock>(EpisodeRow("long-520")!, "episode-order-position")!, root).X) < 1,
+                "The three-digit position columns do not line up.");
 
             window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(460, 740));
             await Wait(() => root.XamlRoot.Size.Width < 500 && VisiblePart<ScrollViewer>(dialog, "episode-order-body-scroll") != null,
                 "narrow arranger uses its single scroll column");
             var outer = VisiblePart<ScrollViewer>(dialog, "episode-order-body-scroll")!;
             await RevealAsync(Grip("season", bridge), outer);
+            await VerifySeasonInputModesAsync(bridge, "narrow");
+            TapHeader(dialog);
+            await Wait(() => Grip("season", bridge).ActualHeight >= 44 &&
+                VisiblePart<Button>(dialog, "arranger-rename-" + bridge)?.Opacity == 1, "touch reveals narrow season actions");
             foreach (var id in new[] { "arranger-drag-season-" + bridge, "arranger-rename-" + bridge, "arranger-delete-" + bridge })
                 CheckTouchSize(VisiblePart<Button>(dialog, id)!, id);
             await CaptureDialogAsync(dialog, "arranger-drag-touch-seasons");
             await VerifyLongListAsync(outer, "narrow");
+            await VerifyInputModesAsync("long-520", "narrow", outer);
+            TapHeader(dialog);
+            await Wait(() => Grip("episode", "long-520").ActualHeight >= 44, "touch keeps narrow episode actions visible");
             foreach (var id in new[] { "arranger-drag-episode-long-520", "arranger-split-long-520" })
                 CheckTouchSize(VisiblePart<Button>(dialog, id)!, id);
             CheckTouchSize(SelectEpisode("long-520"), "archive checkbox");
@@ -161,6 +184,20 @@ internal static partial class EpisodeOrderDialogNativeFixture
                 && saved[1].Episodes.Count == 0 && saved[2].Episodes.Count == 520
                 && saved[3].Episodes.SequenceEqual(["behind", "other"]),
                 "The saved arrangement lost drag order, authored season details, or Specials.");
+
+            window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1240, 830));
+            style.UiTextScale = "x-large";
+            settings.Save(style);
+            await Until(() => root.XamlRoot.Size.Width >= 1100, "Extra Large drag dialog uses a wide host");
+            dialog = await open(false);
+            await Wait(() => Season("Season 1 · Bridge")?.IsChecked == true &&
+                VisiblePart<ScrollViewer>(dialog, "episode-order-episode-scroll") is { ViewportHeight: > 0 }, "Extra Large stored order is laid out");
+            await VerifySeasonInputModesAsync(KeyFor(Season("Season 1 · Bridge")!), "extra-large");
+            var extraScroll = VisiblePart<ScrollViewer>(dialog, "episode-order-episode-scroll")!;
+            await ScrollToEndAsync(extraScroll, "Extra Large episode actions");
+            await VerifyInputModesAsync("pilot", "extra-large", extraScroll);
+            await ArrangerKeyAsync(Command(dialog, "CloseButton"), VirtualKey.Space);
+            await Wait(() => PopupDialog(root) == null, "Extra Large row inspection closes without writes");
             Program.Log("PASS: actual pointer season and episode reordering, multi-selection, Specials, Escape, keyboard grip, virtualization and 44px touch targets.");
 
             Task Wait(Func<bool> ready, string expected) => Until(ready, expected, () =>
@@ -181,8 +218,18 @@ internal static partial class EpisodeOrderDialogNativeFixture
             string NameOfGrip(string kind, string key) => AutomationProperties.GetName(Grip(kind, key));
             bool AnyPreview() => VisiblePart<Border>(dialog, "arranger-drag-preview") != null;
             bool PreviewText(string label) => VisiblePart<Border>(dialog, "arranger-drag-preview") is { } preview && HasText(preview, label);
-            bool Highlighted(FrameworkElement? row) => RowBackground(row) is SolidColorBrush brush && Math.Abs(brush.Opacity - .2) < .005;
+            bool Highlighted(FrameworkElement? row) => RowBackground(row) is SolidColorBrush brush && Math.Abs(brush.Opacity - .15) < .005;
             Brush? RowBackground(FrameworkElement? row) => row switch { Grid grid => grid.Background, Control control => control.Background, _ => null };
+            double NumberWidth(string key) => Find<TextBlock>(EpisodeRow(key)!, "episode-order-position")!.ActualWidth;
+            Microsoft.UI.Xaml.Shapes.Rectangle Outline(Grid row) =>
+                Find<Microsoft.UI.Xaml.Shapes.Rectangle>(row, "arranger-drop-outline")!;
+            void CheckSeasonDropState(Grid target, params Grid[] others)
+            {
+                Check(target.BorderBrush is SolidColorBrush { Opacity: 1 } && Highlighted(target)
+                    && Outline(target).Visibility == Visibility.Collapsed && others.All(row =>
+                        Outline(row) is { Visibility: Visibility.Visible, StrokeDashArray.Count: > 0 }),
+                    "Episode drop targets need a dashed outline and a solid primary border under the pointer.");
+            }
             IEnumerable<Grid> Realized() => Desc<Grid>(VisiblePart<ItemsRepeater>(dialog, "arranger-episodes"))
                 .Where(row => row.Tag is string && row.IsLoaded);
             bool Order(params string[] keys)
@@ -232,6 +279,67 @@ internal static partial class EpisodeOrderDialogNativeFixture
                 await CaptureDialogAsync(dialog, "arranger-drag-long-" + size + "-tail");
             }
 
+            async Task VerifyInputModesAsync(string key, string size, ScrollViewer scroll)
+            {
+                await Wait(() => EpisodeRow(key) != null, size + " split row is realized");
+                var row = EpisodeRow(key)!;
+                var split = Find<Button>(row, "arranger-split-" + key)!;
+                var header = VisiblePart<Grid>(dialog, "episode-order-header")!;
+                var footer = Primary(dialog).IsEnabled ? Primary(dialog) : Command(dialog, "CloseButton");
+                await RevealAsync(row, scroll);
+                await ArrangerFocusAsync(footer);
+                MovePointer(row);
+                await Wait(() => split.Content is StackPanel && split.Opacity == 1 && split.IsHitTestVisible,
+                    size + " mouse hover reveals the scissors-and-text chip");
+                var height = row.ActualHeight;
+                await CaptureDialogAsync(dialog, "arranger-drag-rows-hover-" + size);
+                MovePointer(header);
+                await Wait(() => split.Opacity == 0 && !split.IsHitTestVisible, size + " moving away hides the chip");
+                await ArrangerFocusAsync(split);
+                await Wait(() => split.Opacity == 1 && split.IsHitTestVisible, size + " native keyboard focus reveals the chip");
+                await CaptureDialogAsync(dialog, "arranger-drag-rows-keyboard-" + size);
+                Check(Math.Abs(height - row.ActualHeight) < 1, size + " revealing the split chip changed row height.");
+                await ArrangerFocusAsync(footer);
+                TapHeader(dialog);
+                await Wait(() => split.Content is Viewbox && split.ActualWidth >= 44 && split.ActualHeight >= 44 && split.Opacity == 1,
+                    size + " touch shows the 44 DIP icon-only split action");
+                CheckTouchSize(split, size + " split");
+                await CaptureDialogAsync(dialog, "arranger-drag-rows-touch-" + size);
+                MovePointer(row);
+                await Wait(() => split.Content is StackPanel, size + " the next mouse move restores fine-pointer controls");
+            }
+
+            async Task VerifySeasonInputModesAsync(string key, string size)
+            {
+                var row = SeasonRow(key);
+                var header = VisiblePart<Grid>(dialog, "episode-order-header")!;
+                var footer = Primary(dialog).IsEnabled ? Primary(dialog) : Command(dialog, "CloseButton");
+                var rename = VisiblePart<Button>(dialog, "arranger-rename-" + key)!;
+                var remove = VisiblePart<Button>(dialog, "arranger-delete-" + key)!;
+                var choice = Find<RadioButton>(row, "arranger-season-" + key)!;
+                CheckPlainChoice(choice);
+                await ArrangerFocusAsync(footer);
+                MovePointer(row);
+                await Wait(() => rename.Opacity == 1 && remove.Opacity == 1 && rename.ActualWidth < 44,
+                    size + " fine hover shows compact season actions");
+                await CaptureDialogAsync(dialog, "arranger-drag-season-actions-hover-" + size);
+                MovePointer(header);
+                await Wait(() => rename.Opacity == 0 && remove.Opacity == 0 && !rename.IsHitTestVisible,
+                    size + " fine actions hide after leaving the row");
+                await ArrangerFocusAsync(rename);
+                await Wait(() => rename.Opacity == 1 && remove.Opacity == 1, size + " keyboard focus reveals season actions");
+                await CaptureDialogAsync(dialog, "arranger-drag-season-actions-keyboard-" + size);
+                await ArrangerFocusAsync(footer);
+                TapHeader(dialog);
+                await Wait(() => rename.Opacity == 1 && remove.Opacity == 1 && rename.ActualHeight >= 44,
+                    size + " touch shows season actions without hover");
+                CheckTouchSize(rename, size + " rename");
+                CheckTouchSize(remove, size + " delete");
+                await CaptureDialogAsync(dialog, "arranger-drag-season-actions-touch-" + size);
+                MovePointer(row);
+                await Wait(() => rename.ActualHeight < 44, size + " mouse input restores compact season actions");
+            }
+
             static void CheckTouchSize(FrameworkElement item, string id) =>
                 Check(item.Visibility == Visibility.Visible && item.Opacity > 0 && item.ActualWidth >= 44 && item.ActualHeight >= 44,
                     $"Touch target {id} is {item.ActualWidth}x{item.ActualHeight}, opacity {item.Opacity}.");
@@ -278,14 +386,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
 
         void MovePointer(FrameworkElement? target)
         {
-            Check(target is { IsLoaded: true, ActualWidth: > 0, ActualHeight: > 0 }, "Native drag target is not laid out.");
-            var bounds = Bounds(target!, root);
-            var scale = root.XamlRoot.RasterizationScale;
-            var point = new DragScreenPoint { X = (int)Math.Round((bounds.X + bounds.Width / 2) * scale),
-                Y = (int)Math.Round((bounds.Y + bounds.Height / 2) * scale) };
-            Check(DragClientToScreen(hwnd, ref point) && DragOwnsWindow(DragWindowFromPoint(point)),
-                "Native pointer target is outside the owned fixture window.");
-            Trace($"aim {bounds.X + bounds.Width / 2:0},{bounds.Y + bounds.Height / 2:0}");
+            var point = ScreenPoint(target);
             if (!mouseDown)
             {
                 Check(DragSetCursorPos(point.X, point.Y), "Could not position the fixture pointer.");
@@ -296,6 +397,37 @@ internal static partial class EpisodeOrderDialogNativeFixture
             var x = (uint)Math.Clamp(Math.Round((point.X - DragGetSystemMetrics(76)) * 65535d / (DragGetSystemMetrics(78) - 1)), 0, 65535);
             var y = (uint)Math.Clamp(Math.Round((point.Y - DragGetSystemMetrics(77)) * 65535d / (DragGetSystemMetrics(79) - 1)), 0, 65535);
             DragMouseEvent(0xE001, x, y, 0, 0); // move, absolute, virtual desktop, no coalescing
+        }
+
+        DragScreenPoint ScreenPoint(FrameworkElement? target)
+        {
+            Check(target is { IsLoaded: true, ActualWidth: > 0, ActualHeight: > 0 }, "Native pointer target is not laid out.");
+            var bounds = Bounds(target!, root);
+            var scale = root.XamlRoot.RasterizationScale;
+            var center = new Point(bounds.X + bounds.Width / 2, bounds.Y + bounds.Height / 2);
+            var point = new DragScreenPoint { X = (int)Math.Round(center.X * scale), Y = (int)Math.Round(center.Y * scale) };
+            Check(DragClientToScreen(hwnd, ref point) && DragOwnsWindow(DragWindowFromPoint(point)),
+                "Native pointer target is outside the owned fixture window.");
+            Trace($"aim {center.X:0},{center.Y:0}");
+            return point;
+        }
+
+        void TapHeader(ContentDialog dialog)
+        {
+            if (!touchReady)
+            {
+                Check(InitializeTouchInjection(1, 3), $"Could not initialize Windows touch injection ({Marshal.GetLastWin32Error()}).");
+                touchReady = true;
+            }
+            Check(DragOwnsWindow(DragGetForegroundWindow()), "Fixture lost foreground before touch.");
+            var point = ScreenPoint(VisiblePart<Grid>(dialog, "episode-order-header"));
+            var touch = new DragTouchInfo { Pointer = new DragPointerInfo
+            {
+                Type = 2, Id = 1, Flags = 0x10006, Pixel = point,
+            } };
+            Check(InjectTouchInput(1, [touch]), $"Native touch contact failed ({Marshal.GetLastWin32Error()}).");
+            touch.Pointer.Flags = 0x40000;
+            Check(InjectTouchInput(1, [touch]), $"Native touch release failed ({Marshal.GetLastWin32Error()}).");
         }
 
         void Trace(string line)
@@ -314,6 +446,36 @@ internal static partial class EpisodeOrderDialogNativeFixture
 
     [StructLayout(LayoutKind.Sequential)]
     private struct DragScreenPoint { public int X, Y; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DragPointerInfo
+    {
+        public uint Type, Id, Frame, Flags;
+        public nint Device, Target;
+        public DragScreenPoint Pixel, Himetric, PixelRaw, HimetricRaw;
+        public uint Time, History;
+        public int Input;
+        public uint Keys;
+        public ulong Counter;
+        public uint ButtonChangeType;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DragTouchRect { public int Left, Top, Right, Bottom; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DragTouchInfo
+    {
+        public DragPointerInfo Pointer;
+        public uint Flags, Mask;
+        public DragTouchRect Contact, ContactRaw;
+        public uint Orientation, Pressure;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool InitializeTouchInjection(uint maxCount, uint feedbackMode);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool InjectTouchInput(uint count, [In] DragTouchInfo[] contacts);
 
     [DllImport("user32.dll", EntryPoint = "ClientToScreen")] private static extern bool DragClientToScreen(nint window, ref DragScreenPoint point);
     [DllImport("user32.dll", EntryPoint = "GetCursorPos")] private static extern bool DragGetCursorPos(out DragScreenPoint point);

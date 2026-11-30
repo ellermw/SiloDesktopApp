@@ -115,6 +115,7 @@ internal sealed partial class EpisodeOrderDialog : ContentDialog
         _editor.Children.Add(_footer);
         Content = _root;
         InitializePickers();
+        RegisterArrangerPointerMode();
         PreviewKeyDown += (_, args) =>
         {
             if (args.Key == Windows.System.VirtualKey.Escape && _arrangeView?.CancelDrag() == true)

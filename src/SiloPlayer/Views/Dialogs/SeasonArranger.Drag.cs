@@ -11,6 +11,22 @@ namespace SiloPlayer.Views.Dialogs;
 internal sealed partial class EpisodeOrderDialog
 {
     private readonly Canvas _dragLayer = new() { IsHitTestVisible = false, Visibility = Visibility.Collapsed };
+    private bool _coarsePointer;
+    private event Action<bool>? ArrangerPointerModeChanged;
+
+    private void RegisterArrangerPointerMode()
+    {
+        void Update(object sender, PointerRoutedEventArgs args)
+        {
+            var coarse = args.Pointer.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Touch;
+            if (_coarsePointer == coarse) return;
+            _coarsePointer = coarse;
+            ArrangerPointerModeChanged?.Invoke(coarse);
+        }
+        PointerEntered += Update;
+        AddHandler(PointerMovedEvent, new PointerEventHandler(Update), true);
+        AddHandler(PointerPressedEvent, new PointerEventHandler(Update), true);
+    }
 
     private sealed partial class SeasonArranger
     {
@@ -27,7 +43,6 @@ internal sealed partial class EpisodeOrderDialog
             internal Point Position = origin;
             internal bool Started = pointer == null;
             internal DropTarget? Target;
-            internal Brush? TargetBackground;
             internal Border? Preview;
         }
 
@@ -51,15 +66,29 @@ internal sealed partial class EpisodeOrderDialog
             {
                 Style = (Style)Application.Current.Resources["GhostButtonStyle"],
                 Content = WebUiIcon.Create("grip-vertical", 16, Brush("SecondaryTextBrush")),
-                Padding = new Thickness(0), Width = 44, Height = 44, MinWidth = 44, MinHeight = 44,
+                Padding = new Thickness(0), VerticalAlignment = VerticalAlignment.Center,
                 IsEnabled = !_busy,
             };
+            SetPointerSizing(handle, coarse => handle.Width = handle.Height = handle.MinWidth = handle.MinHeight =
+                coarse ? 44 : season ? 24 : 20);
             AutomationProperties.SetName(handle, name);
             AutomationProperties.SetAutomationId(handle, GripId(key, season));
             ToolTipService.SetToolTip(handle, name);
             if (season) _focusTargets[GripId(key, true)] = handle;
             handle.PreviewKeyDown += (_, args) => DragKey(handle, key, season, args);
             return handle;
+        }
+
+        private void SetPointerSizing(FrameworkElement element, Action<bool> update)
+        {
+            update(_owner._coarsePointer);
+            element.Loaded += (_, _) =>
+            {
+                _owner.ArrangerPointerModeChanged -= update;
+                _owner.ArrangerPointerModeChanged += update;
+                update(_owner._coarsePointer);
+            };
+            element.Unloaded += (_, _) => _owner.ArrangerPointerModeChanged -= update;
         }
 
         private bool BeginPointerDrag(Button handle, string key, bool season, PointerRoutedEventArgs args)
@@ -87,6 +116,7 @@ internal sealed partial class EpisodeOrderDialog
                 if (!drag.Started)
                 {
                     drag.Started = true;
+                    PaintDragRows(drag);
                     ShowDragPreview(drag);
                     StartDragScroll();
                 }
@@ -121,6 +151,7 @@ internal sealed partial class EpisodeOrderDialog
                 var drag = _drag = new(key, season, null, new());
                 drag.Position = handle.TransformToVisual(_owner._root)
                     .TransformPoint(new Point(handle.ActualWidth, handle.ActualHeight / 2));
+                PaintDragRows(drag);
                 ShowDragPreview(drag);
                 PositionPreview(drag);
                 return;
@@ -143,11 +174,8 @@ internal sealed partial class EpisodeOrderDialog
             DropTarget? target = null;
             var seasons = _seasonScroll ?? _owner._scroll;
             foreach (var (key, row) in _seasonCards)
-                if (ContainsPoint(row, position, seasons)) { target = new(key, true, row); break; }
-            if (!drag.Season && target == null &&
-                _focusTargets.GetValueOrDefault(SeasonId(ArrangeSeasons.Specials)) is RadioButton specials &&
-                ContainsPoint(specials, position, seasons))
-                target = new(ArrangeSeasons.Specials, true, specials);
+                if ((!drag.Season || key != ArrangeSeasons.Specials) && ContainsPoint(row, position, seasons))
+                { target = new(key, true, row); break; }
             if (!drag.Season && target == null && _rows != null)
             {
                 var viewport = _episodeScroll ?? _owner._scroll;
@@ -173,20 +201,32 @@ internal sealed partial class EpisodeOrderDialog
         private Rect Bounds(FrameworkElement element) => element.TransformToVisual(_owner._root)
             .TransformBounds(new Rect(0, 0, element.ActualWidth, element.ActualHeight));
 
-        private static void SetDropTarget(Drag drag, DropTarget? target)
+        private void SetDropTarget(Drag drag, DropTarget? target)
         {
             if (target == drag.Target) return;
-            if (drag.Target != null) SetBackground(drag.Target.Row, drag.TargetBackground);
+            var before = drag.Target;
             drag.Target = target;
-            if (target == null) return;
-            drag.TargetBackground = target.Row is Grid grid ? grid.Background : ((Control)target.Row).Background;
-            SetBackground(target.Row, Tinted("AccentBrush", .20));
-
-            static void SetBackground(FrameworkElement row, Brush? brush)
+            Paint(before);
+            Paint(target);
+            void Paint(DropTarget? item)
             {
-                if (row is Grid grid) grid.Background = brush;
-                else if (row is Control control) control.Background = brush;
+                if (item?.Row is not Grid row) return;
+                if (item.Season)
+                {
+                    PaintSeasonCard(item.Key, row);
+                    if (drag.Season && ReferenceEquals(target?.Row, row))
+                        row.Background = Tinted("PrimaryTextBrush", .15);
+                }
+                else PaintEpisodeSelection(row, _model.Selected.Contains(item.Key));
             }
+        }
+
+        private void PaintDragRows(Drag drag)
+        {
+            foreach (var (key, card) in _seasonCards) PaintSeasonCard(key, card);
+            if (!drag.Season && _rows != null)
+                foreach (var row in EditorDialogPresentation.Descendants<Grid>(_rows))
+                    if (Equals(row.Tag, drag.Key)) PaintEpisodeSelection(row, _model.Selected.Contains(drag.Key));
         }
 
         private void ShowDragPreview(Drag drag)
@@ -254,6 +294,7 @@ internal sealed partial class EpisodeOrderDialog
             _drag = null;
             _dragScrollTimer?.Stop();
             SetDropTarget(drag, null);
+            PaintDragRows(drag);
             _owner._dragLayer.Children.Clear();
             _owner._dragLayer.Visibility = Visibility.Collapsed;
             if (drag.Pointer != null) ReleasePointerCapture(drag.Pointer);

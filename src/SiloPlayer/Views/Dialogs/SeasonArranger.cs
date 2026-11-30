@@ -211,8 +211,11 @@ internal sealed partial class EpisodeOrderDialog
             if (iconOnly)
             {
                 command.VerticalAlignment = VerticalAlignment.Center;
-                command.Padding = new Thickness(6);
-                command.MinWidth = command.MinHeight = 26;
+                SetPointerSizing(command, coarse =>
+                {
+                    command.Padding = new Thickness(coarse ? 0 : 6);
+                    command.MinWidth = command.MinHeight = coarse ? 44 : 26;
+                });
             }
             command.Click += (_, _) =>
             {

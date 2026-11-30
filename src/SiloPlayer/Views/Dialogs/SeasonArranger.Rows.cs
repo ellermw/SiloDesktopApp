@@ -48,6 +48,7 @@ internal sealed partial class EpisodeOrderDialog
             var row = SeasonCard(season.Id);
             row.ColumnSpacing = 6;
             row.Padding = new Thickness(6);
+            ((FrameworkElement)row.Children[0]).Margin = new Thickness(-6);
             row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
             row.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
             row.Children.Add(DragHandle(season.Id, name, season: true));
@@ -93,9 +94,17 @@ internal sealed partial class EpisodeOrderDialog
         private Grid SeasonCard(string id)
         {
             var row = new Grid { BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8) };
+            var outline = new Microsoft.UI.Xaml.Shapes.Rectangle
+            {
+                StrokeThickness = 1, StrokeDashArray = new DoubleCollection { 4, 3 }, RadiusX = 7, RadiusY = 7,
+                IsHitTestVisible = false, Visibility = Visibility.Collapsed,
+            };
+            AutomationProperties.SetAutomationId(outline, "arranger-drop-outline");
+            Grid.SetColumnSpan(outline, 4);
+            row.Children.Add(outline);
             AutomationProperties.SetAutomationId(row, "arranger-season-row-" + id);
             _seasonCards[id] = row;
-            PaintSeasonCard(id, row);
+            SetPointerSizing(row, _ => PaintSeasonCard(id, row));
             void ShowHover(object sender, PointerRoutedEventArgs args)
             {
                 if (args.Pointer.PointerDeviceType == PointerDeviceType.Touch || ReferenceEquals(_hoveredSeason, row)) return;
@@ -115,9 +124,15 @@ internal sealed partial class EpisodeOrderDialog
         private void PaintSeasonCard(string id, Grid row)
         {
             var active = _model.Active == id;
-            row.BorderBrush = Tinted("PrimaryTextBrush", active ? .30 : 0);
-            row.Background = active ? Tinted("PrimaryTextBrush", .10)
-                : Tinted("SurfaceRaisedBrush", ReferenceEquals(_hoveredSeason, row) ? .50 : 0);
+            var dropping = _drag is { Started: true, Season: false };
+            var over = dropping && ReferenceEquals(_drag?.Target?.Row, row);
+            row.BorderBrush = Tinted("PrimaryTextBrush", over ? 1 : active && !dropping ? .30 : 0);
+            row.Background = over || active ? Tinted("PrimaryTextBrush", over ? .15 : .10)
+                : Tinted("SurfaceRaisedBrush", !_owner._coarsePointer && ReferenceEquals(_hoveredSeason, row) ? .50 : 0);
+            row.Opacity = _drag is { Started: true, Season: true } drag && drag.Key == id ? .60 : 1;
+            var outline = (Microsoft.UI.Xaml.Shapes.Rectangle)row.Children[0];
+            outline.Stroke = Brush("BorderBrush");
+            outline.Visibility = dropping && !over ? Visibility.Visible : Visibility.Collapsed;
         }
 
         private RadioButton SeasonChoice(string id, string label, string meta, FrameworkElement? artwork = null)
@@ -286,7 +301,8 @@ internal sealed partial class EpisodeOrderDialog
             Grid.SetColumnSpan(divider, row.ColumnDefinitions.Count);
             row.Children.Add(divider);
             var selected = new CheckBox { IsChecked = _model.Selected.Contains(key), IsEnabled = !_busy, Tag = key,
-                MinWidth = 44, MinHeight = 44, Padding = new Thickness(4, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+                Padding = new Thickness(0), VerticalAlignment = VerticalAlignment.Center };
+            SetPointerSizing(selected, coarse => selected.MinWidth = selected.MinHeight = coarse ? 44 : 20);
             AutomationProperties.SetName(selected, A("select", ("title", episode.Title)));
             AutomationProperties.SetAutomationId(selected, "arranger-select-" + key);
             void Toggle(object sender, RoutedEventArgs args)
@@ -316,6 +332,22 @@ internal sealed partial class EpisodeOrderDialog
                 Grid.SetColumnSpan(overlay, row.ColumnDefinitions.Count);
                 row.Children.Add(overlay);
                 TrackRowActions(row, split);
+                var chip = split.Content;
+                var scissors = WebUiIcon.Create("scissors", 16, Brush("SecondaryTextBrush"));
+                var shadow = split.Shadow;
+                SetPointerSizing(split, coarse =>
+                {
+                    detail.Margin = new Thickness(0, 0, coarse ? 56 : 0, 0);
+                    split.Content = coarse ? scissors : chip;
+                    split.Style = (Style)Application.Current.Resources[coarse ? "GhostButtonStyle" : "SecondaryButtonStyle"];
+                    split.Padding = coarse ? new Thickness(0) : new Thickness(8, 4, 8, 4);
+                    split.Width = coarse ? 44 : double.NaN;
+                    split.MinWidth = split.MinHeight = coarse ? 44 : 0;
+                    split.BorderThickness = new Thickness(coarse ? 0 : 1);
+                    split.Background = coarse ? Tinted("PrimaryTextBrush", 0) : Brush("SurfaceBrush");
+                    split.Shadow = coarse ? null : shadow;
+                    split.Translation = new System.Numerics.Vector3(0, 0, coarse ? 0 : 4);
+                });
             }
             row.PreviewKeyDown += (_, args) =>
             {
@@ -383,8 +415,12 @@ internal sealed partial class EpisodeOrderDialog
             return split;
         }
 
-        private static void PaintEpisodeSelection(Grid row, bool selected) =>
-            row.Background = selected ? EpisodeRowTint(.08) : Tinted("PrimaryTextBrush", 0);
+        private void PaintEpisodeSelection(Grid row, bool selected)
+        {
+            row.Background = ReferenceEquals(_drag?.Target?.Row, row) ? EpisodeRowTint(.15) :
+                selected ? EpisodeRowTint(.08) : Tinted("PrimaryTextBrush", 0);
+            row.Opacity = _drag is { Started: true, Season: false } drag && Equals(row.Tag, drag.Key) ? 0 : 1;
+        }
 
         private static SolidColorBrush EpisodeRowTint(double strength)
         {
@@ -402,7 +438,7 @@ internal sealed partial class EpisodeOrderDialog
             var hovered = false;
             void Update(DependencyObject? focus)
             {
-                var revealed = hovered || IsWithin(row, focus);
+                var revealed = _owner._coarsePointer || hovered || IsWithin(row, focus);
                 foreach (var action in actions)
                 {
                     if (action == null) continue;
@@ -424,7 +460,11 @@ internal sealed partial class EpisodeOrderDialog
             row.PointerExited += (_, _) => { hovered = false; Update(KeyboardFocus()); };
             row.GettingFocus += (_, args) => Update(args.FocusState == FocusState.Keyboard ? args.NewFocusedElement : null);
             row.LosingFocus += (_, args) => Update(args.FocusState == FocusState.Keyboard ? args.NewFocusedElement : null);
-            Update(null);
+            SetPointerSizing(row, coarse =>
+            {
+                if (coarse) hovered = false;
+                Update(KeyboardFocus());
+            });
 
             static bool IsWithin(Grid row, DependencyObject? focus)
             {
