@@ -21,7 +21,7 @@ internal static class RequestsForYouStallNativeFixture
     private const int DiscoveryRows = 10;
     private const int TitlesPerDiscoveryRow = 24;
     private const int ForYouRows = 4;
-    private const double ColdForYouGapLimitMs = 180;
+    private const double ForegroundGapLimitMs = 65;
     private const double GapLimitMs = 180;
 
     internal static async Task RunAsync(StackPanel parent)
@@ -54,7 +54,7 @@ internal static class RequestsForYouStallNativeFixture
             var home = (HomePage)frame.Content;
             await UntilAsync(() => home.IsLoaded && !home.ViewModel.LoadCommand.IsRunning, "Home");
 
-            await MeasureAsync(frame.DispatcherQueue, "Home to Requests", async () =>
+            var homeToRequests = await MeasureAsync(frame.DispatcherQueue, "Home to Requests", async () =>
             {
                 navigation.Navigate<RequestsPage>();
                 requests = (RequestsPage)frame.Content;
@@ -65,7 +65,7 @@ internal static class RequestsForYouStallNativeFixture
             var requestsLoad = requestsPage.ViewModel.LoadCommand.ExecutionTask!;
             var discovery = (StackPanel)requestsPage.FindName("DiscoveryList");
             RecommendationsPage? recommendations = null;
-            await MeasureAsync(frame.DispatcherQueue, "Requests to cold For You (Requests held)", async () =>
+            var coldForYou = await MeasureAsync(frame.DispatcherQueue, "Requests to cold For You (Requests held)", async () =>
             {
                 Require(!requestsLoad.IsCompleted && requestsPage.ViewModel.IsLoadingDiscovery && requestsPage.ViewModel.IsLoadingMine,
                     "Requests must still have both reads in flight at departure.");
@@ -76,9 +76,12 @@ internal static class RequestsForYouStallNativeFixture
                     "cold For You recommendation rows");
                 await UntilAsync(() => rows.Visibility == Visibility.Visible && rows.Children.OfType<FrameworkElement>().All(row => row.IsLoaded),
                     "For You rows published");
+                await UntilAsync(() => rows.Children.Cast<SlicedContent>().All(slot => slot.Children.Count == 1) &&
+                    rows.Children.Cast<SlicedContent>().Take(2).All(slot => CardsReady((ItemsRepeater)((SectionRow)slot.Children[0]).FindName("CardsRepeater"))),
+                    "For You viewport cards");
                 Require(((FrameworkElement)recommendations.FindName("LoadingState")).Visibility == Visibility.Collapsed,
                     "For You must replace the loading surface with the completed rows.");
-                Require(rows.Children.Cast<SectionRow>().Select(row => row.Section?.Title)
+                Require(rows.Children.Cast<SlicedContent>().Select(slot => ((SectionRow)slot.Children[0]).Section?.Title)
                     .SequenceEqual(Enumerable.Range(1, ForYouRows).Select(row => $"Recommendations {row}")),
                     "For You must publish every row in server order.");
                 await UntilAsync(() => !requestsPage.IsLoaded, "Requests unload");
@@ -95,13 +98,21 @@ internal static class RequestsForYouStallNativeFixture
             Program.Log($"Detached Requests discovery controls before/after response: {detachedRowsBefore}/{discovery.Children.Count}.");
             await MediaParityNativeFixture.CaptureAsync(recommendations!, "for-you-at-rest.png");
 
-            await MeasureAsync(frame.DispatcherQueue, "cached Requests return", async () =>
+            var cachedRequests = await MeasureAsync(frame.DispatcherQueue, "cached Requests return", async () =>
             {
                 navigation.Navigate<RequestsPage>();
                 Require(ReferenceEquals(frame.Content, requestsPage), "The Frame must reuse the cached Requests page.");
                 await UntilAsync(() => requestsPage.IsLoaded && discovery.Children.Count == DiscoveryRows, "retained Requests discovery");
+                await UntilAsync(() => DiscoveryReady(discovery), "retained Requests viewport cards");
             });
             await MediaParityNativeFixture.CaptureAsync(requestsPage, "requests-at-rest.png");
+            var firstRail = DiscoveryScroller(discovery.Children[0])!;
+            var firstCards = (ItemsRepeater)firstRail.Content;
+            Require(firstCards.ItemsSourceView.Count == TitlesPerDiscoveryRow && firstCards.TryGetElement(TitlesPerDiscoveryRow - 1) == null,
+                "Requests must retain every title and keep its distant cards virtualized.");
+            Require(firstRail.ChangeView(firstRail.ScrollableWidth, null, null, true), "Requests discovery rail must be horizontally scrollable.");
+            await UntilAsync(() => firstCards.TryGetElement(TitlesPerDiscoveryRow - 1) is SlicedContent { Children.Count: 1 },
+                "last discovery card after scrolling");
             navigation.Navigate<RecommendationsPage>();
             Require(ReferenceEquals(frame.Content, recommendations), "The Frame must reuse the cached For You page.");
             await UntilAsync(() => recommendations!.IsLoaded, "retained For You");
@@ -112,14 +123,19 @@ internal static class RequestsForYouStallNativeFixture
             requests = (RequestsPage)frame.Content;
             Require(!ReferenceEquals(requests, requestsPage), "Mounted response phase requires a fresh Requests page.");
             await Task.WhenAll(wire.MineStarted.Task, wire.DiscoveryStarted.Task).WaitAsync(TimeSpan.FromSeconds(10));
-            await MeasureAsync(frame.DispatcherQueue, "Requests responses while mounted", async () =>
+            var mountedRequests = await MeasureAsync(frame.DispatcherQueue, "Requests responses while mounted", async () =>
             {
                 wire.ReleaseRequests.TrySetResult();
                 await requests.ViewModel.LoadCommand.ExecutionTask!.WaitAsync(TimeSpan.FromSeconds(10));
                 var mountedRows = (StackPanel)requests.FindName("DiscoveryList");
                 await UntilAsync(() => mountedRows.Children.Count == DiscoveryRows, "mounted Requests discovery");
+                await UntilAsync(() => DiscoveryReady(mountedRows), "mounted Requests viewport cards");
             });
             Require(requests.ViewModel.MyRequests.Count == 50, "Mounted response phase requires all 50 account requests.");
+            var phases = new[] { ("Home to Requests", homeToRequests), ("cold For You", coldForYou),
+                ("cached Requests", cachedRequests), ("mounted Requests", mountedRequests) };
+            var slowPhases = phases.Where(phase => phase.Item2 >= ForegroundGapLimitMs).Select(phase => $"{phase.Item1} {phase.Item2:F1} ms").ToArray();
+            Require(slowPhases.Length == 0, $"Dispatcher gaps exceeded {ForegroundGapLimitMs:F0} ms: {string.Join(", ", slowPhases)}.");
             Require(gap < GapLimitMs, $"Late Requests responses interrupted the For You dispatcher for {gap:F1} ms (limit {GapLimitMs:F0} ms).");
             Program.Log("PASS: late Requests responses leave For You responsive and the cached pages retain their content.");
         }
@@ -138,6 +154,17 @@ internal static class RequestsForYouStallNativeFixture
             field.SetValue(null, outer);
         }
     }
+
+    private static ScrollViewer? DiscoveryScroller(UIElement shell) =>
+        ((StackPanel)shell).Children.OfType<SlicedContent>().FirstOrDefault()?.Children.OfType<CarouselRail>()
+            .FirstOrDefault()?.Children.OfType<ScrollViewer>().FirstOrDefault();
+
+    private static bool DiscoveryReady(StackPanel list) => list.Children.Count == DiscoveryRows &&
+        list.Children.All(shell => DiscoveryScroller(shell) != null) &&
+        list.Children.Take(2).All(shell => DiscoveryScroller(shell)?.Content is ItemsRepeater cards && CardsReady(cards));
+
+    private static bool CardsReady(ItemsRepeater cards) => Enumerable.Range(0, 6)
+        .All(index => cards.TryGetElement(index) is SlicedContent { Children.Count: 1 });
 
     private static async Task<double> MeasureAsync(DispatcherQueue dispatcher, string phase, Func<Task> exercise)
     {
@@ -192,9 +219,6 @@ internal static class RequestsForYouStallNativeFixture
             if (longestGapEndUtc != default)
                 Program.Log($"Dispatcher window [{phase}]: {(longestGapEndUtc - longestGap):O} to {longestGapEndUtc:O}.");
         }
-        if (phase == "Requests to cold For You (Requests held)" && Environment.GetEnvironmentVariable("SILO_NATIVE_SLICE_BASELINE") != "1")
-            Require(longestGap.TotalMilliseconds < ColdForYouGapLimitMs,
-                $"Cold For You interrupted the dispatcher for {longestGap.TotalMilliseconds:F1} ms (limit {ColdForYouGapLimitMs:F0} ms).");
         return longestGap.TotalMilliseconds;
     }
 

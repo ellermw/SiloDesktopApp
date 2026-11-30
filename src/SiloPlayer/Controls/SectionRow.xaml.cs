@@ -165,6 +165,17 @@ public sealed partial class SectionRow : UserControl
         };
     }
 
+    // For You retains the existing repeater and its layout, with cheap sized
+    // placeholders until each realized poster can be constructed on an idle turn.
+    internal void SlicePosterCards(Func<bool> isCurrent)
+    {
+        _posterBuildIsCurrent = isCurrent;
+        CardsRepeater.HorizontalCacheLength = .25;
+        CardsRepeater.ElementClearing += (_, args) => (args.Element as SlicedContent)?.Clear();
+    }
+
+    private Func<bool>? _posterBuildIsCurrent;
+
     private void UICustomization_Changed(object? sender, EventArgs e)
     {
         var activation = _activationGeneration;
@@ -295,7 +306,7 @@ public sealed partial class SectionRow : UserControl
             ? "AudiobookCardTemplate"
             : allCoverMedia ? "ContinuePosterCardTemplate"
             : useLandscape ? "LandscapeCardTemplate"
-            : "PosterCardTemplate";
+            : _posterBuildIsCurrent != null ? "SlicedPosterCardTemplate" : "PosterCardTemplate";
         if (!isSameSection)
         {
             _completionDemandArmed = false;
@@ -904,12 +915,7 @@ public sealed partial class SectionRow : UserControl
             : width < 1024 ? 24d
             : width < 1280 ? 40d
             : 48d;
-        var posterWidth = _uiCustomizationService.CardPresentation.PosterSize switch
-        {
-            "compact" => width < 640 ? 120d : width < 1024 ? 140d : 160d,
-            "large" => width < 640 ? 170d : width < 1024 ? 195d : 220d,
-            _ => width < 640 ? 140d : width < 1024 ? 160d : 185d,
-        };
+        var posterWidth = PosterWidthForViewport(width, _uiCustomizationService.CardPresentation.PosterSize);
         var landscapeWidth = width < 640 ? 260d : 315d;
 
         var edgeMargin = new Thickness(gutter, 0, gutter, 0);
@@ -934,9 +940,25 @@ public sealed partial class SectionRow : UserControl
         {
             if (CardsRepeater.TryGetElement(i) is PosterCard card)
                 card.SetCatalogGridLayout(_posterWidth);
+            else if (CardsRepeater.TryGetElement(i) is SlicedContent slot)
+                SizePosterSlot(slot);
             else if (CardsRepeater.TryGetElement(i) is LandscapeCard landscape)
                 landscape.SetCardWidth(landscape.UsePosterAspect ? _posterWidth : _landscapeWidth);
         }
+    }
+
+    internal static double PosterWidthForViewport(double width, string? posterSize) => posterSize switch
+        {
+            "compact" => width < 640 ? 120d : width < 1024 ? 140d : 160d,
+            "large" => width < 640 ? 170d : width < 1024 ? 195d : 220d,
+            _ => width < 640 ? 140d : width < 1024 ? 160d : 185d,
+        };
+
+    private void SizePosterSlot(SlicedContent slot)
+    {
+        slot.Width = _posterWidth;
+        slot.Height = _posterWidth * 1.5 + _uiCustomizationService.CardCaptionHeight;
+        if (slot.Children.FirstOrDefault() is PosterCard card) card.SetCatalogGridLayout(_posterWidth);
     }
 
     private void CardsRepeater_ElementPrepared(ItemsRepeater sender, ItemsRepeaterElementPreparedEventArgs args)
@@ -951,6 +973,18 @@ public sealed partial class SectionRow : UserControl
             collection.SetCardWidth(_posterWidth);
         else if (args.Element is PosterCard card)
             card.SetCatalogGridLayout(_posterWidth);
+        else if (args.Element is SlicedContent slot && _posterBuildIsCurrent is { } isCurrent &&
+            Section is { } section && args.Index >= 0 && args.Index < section.Items.Count)
+        {
+            var item = section.Items[args.Index];
+            SizePosterSlot(slot);
+            slot.Prepare(() =>
+            {
+                var poster = new PosterCard { MediaItem = item };
+                poster.SetCatalogGridLayout(_posterWidth);
+                return poster;
+            }, isCurrent);
+        }
         else if (args.Element is LandscapeCard landscape)
             landscape.SetCardWidth(landscape.UsePosterAspect ? _posterWidth : _landscapeWidth);
     }

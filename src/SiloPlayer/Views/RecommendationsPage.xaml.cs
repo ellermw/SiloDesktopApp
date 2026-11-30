@@ -96,14 +96,8 @@ public sealed partial class RecommendationsPage : Page
         {
             _rowsBuildQueued = false;
             if (!_pageActive || !IsLoaded || ViewModel.IsLoading) return;
-            var firstPresentation = RowsPanel.Visibility == Visibility.Collapsed && ViewModel.Rows.Count > 0;
             BuildRows();
-            // Keep the loading surface until the rows are ready. Let input run before
-            // revealing them, which can trigger WinUI's first layout and card realization.
-            if (firstPresentation)
-                DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, PublishRows);
-            else
-                PublishRows();
+            PublishRows();
         })) _rowsBuildQueued = false;
     }
 
@@ -203,8 +197,11 @@ public sealed partial class RecommendationsPage : Page
     private void BuildRows()
     {
         using var timing = LibraryPerformanceTrace.Measure("for-you-build-rows");
-        foreach (var stale in RowsPanel.Children.OfType<SectionRow>().Where(section => section.Tag is not RecommendationRowDisplay row || !ViewModel.Rows.Contains(row)).ToArray())
+        foreach (var stale in RowsPanel.Children.OfType<SlicedContent>().Where(slot => slot.Tag is not RecommendationRowDisplay row || !ViewModel.Rows.Contains(row)).ToArray())
+        {
+            stale.Clear();
             RowsPanel.Children.Remove(stale);
+        }
 
         if (ViewModel.Rows.Count == 0)
             return;
@@ -212,44 +209,66 @@ public sealed partial class RecommendationsPage : Page
         var rowIndex = 0;
         foreach (var row in ViewModel.Rows)
         {
-            var existing = RowsPanel.Children.OfType<SectionRow>().FirstOrDefault(section => ReferenceEquals(section.Tag, row));
+            var existing = RowsPanel.Children.OfType<SlicedContent>().FirstOrDefault(slot => ReferenceEquals(slot.Tag, row));
             if (existing != null)
             {
-                existing.Section!.Title = row.Label;
-                existing.Section.TitleKey = SiloPlayer.Core.Localization.SectionTitles.Normalize(row.TitleKey);
-                existing.Section.TitleArgs = SiloPlayer.Core.Localization.SectionTitles.CopyArguments(row.TitleArgs);
-                existing.Section.KeyedTitle = string.IsNullOrEmpty(row.TitleKey) ? null : row.Label;
-                existing.RefreshPresentation();
+                if (existing.Children.FirstOrDefault() is SectionRow mounted)
+                {
+                    mounted.Section!.Title = row.Label;
+                    mounted.Section.TitleKey = SiloPlayer.Core.Localization.SectionTitles.Normalize(row.TitleKey);
+                    mounted.Section.TitleArgs = SiloPlayer.Core.Localization.SectionTitles.CopyArguments(row.TitleArgs);
+                    mounted.Section.KeyedTitle = string.IsNullOrEmpty(row.TitleKey) ? null : row.Label;
+                    mounted.RefreshPresentation();
+                }
+                else SizeRowSlot(existing);
                 if (RowsPanel.Children.IndexOf(existing) != rowIndex) { RowsPanel.Children.Remove(existing); RowsPanel.Children.Insert(rowIndex, existing); }
                 rowIndex++;
                 continue;
             }
 
-            var section = new HomeSectionWithItems
+            var slot = new SlicedContent { Tag = row };
+            SizeRowSlot(slot);
+            slot.Prepare(() =>
             {
-                Title = row.Label,
-                TitleKey = SiloPlayer.Core.Localization.SectionTitles.Normalize(row.TitleKey),
-                TitleArgs = SiloPlayer.Core.Localization.SectionTitles.CopyArguments(row.TitleArgs),
-                KeyedTitle = string.IsNullOrEmpty(row.TitleKey) ? null : row.Label,
-                SectionType = row.Type,
-                Items = row.Items
-            };
-
-            var sectionRow = new SectionRow { Tag = row };
-            if (!string.IsNullOrWhiteSpace(row.SectionKind))
-            {
-                sectionRow.UseTitleViewLink = true;
-                sectionRow.OnViewAll = () =>
-                {
-                    var nav = App.Services.GetRequiredService<NavigationService>();
-                    nav.Navigate<RecommendationSectionPage>(
-                        new RecommendationSectionNavigationArgs(row.SectionKind, row.SectionKey, row.Label, row.TitleKey, SiloPlayer.Core.Localization.SectionTitles.CopyArguments(row.TitleArgs)));
-                };
-            }
-
-            sectionRow.Section = section;
-            RowsPanel.Children.Insert(rowIndex++, sectionRow);
+                slot.MinHeight = 0;
+                return CreateRow(row);
+            }, () => _pageActive && IsLoaded);
+            RowsPanel.Children.Insert(rowIndex++, slot);
         }
+    }
+
+    private void SizeRowSlot(SlicedContent slot)
+    {
+        var presentation = App.Services.GetRequiredService<SiloPlayer.Services.UICustomizationService>();
+        var width = SectionRow.PosterWidthForViewport(ActualWidth, presentation.CardPresentation.PosterSize);
+        // SectionRow's minimum title, header gutter and bottom margin.
+        slot.MinHeight = 28 + 20 + 40 + width * 1.5 + presentation.CardCaptionHeight;
+    }
+
+    private SectionRow CreateRow(RecommendationRowDisplay row)
+    {
+        var sectionRow = new SectionRow { Tag = row };
+        sectionRow.SlicePosterCards(() => _pageActive && IsLoaded);
+        if (!string.IsNullOrWhiteSpace(row.SectionKind))
+        {
+            sectionRow.UseTitleViewLink = true;
+            sectionRow.OnViewAll = () =>
+            {
+                var nav = App.Services.GetRequiredService<NavigationService>();
+                nav.Navigate<RecommendationSectionPage>(
+                    new RecommendationSectionNavigationArgs(row.SectionKind, row.SectionKey, row.Label, row.TitleKey, SiloPlayer.Core.Localization.SectionTitles.CopyArguments(row.TitleArgs)));
+            };
+        }
+        sectionRow.Section = new HomeSectionWithItems
+        {
+            Title = row.Label,
+            TitleKey = SiloPlayer.Core.Localization.SectionTitles.Normalize(row.TitleKey),
+            TitleArgs = SiloPlayer.Core.Localization.SectionTitles.CopyArguments(row.TitleArgs),
+            KeyedTitle = string.IsNullOrEmpty(row.TitleKey) ? null : row.Label,
+            SectionType = row.Type,
+            Items = row.Items
+        };
+        return sectionRow;
     }
 
     private void UpdatePageState()
@@ -296,5 +315,7 @@ public sealed partial class RecommendationsPage : Page
         TasteProfilePanel.HorizontalAlignment = stackHeader
             ? HorizontalAlignment.Stretch : HorizontalAlignment.Right;
         TasteProfilePanel.MaxWidth = stackHeader ? Math.Max(260, pageWidth - gutter * 2) : 360;
+        foreach (var slot in RowsPanel.Children.OfType<SlicedContent>().Where(slot => slot.Children.Count == 0))
+            SizeRowSlot(slot);
     }
 }
