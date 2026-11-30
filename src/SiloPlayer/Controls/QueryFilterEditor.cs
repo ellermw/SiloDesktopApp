@@ -150,7 +150,7 @@ public sealed class QueryFilterEditor : UserControl
                 CollectionText.Get("web.collections.guidedRules.decadeOption", $"{value * 10}s", ("decade", (value * 10).ToString(System.Globalization.CultureInfo.InvariantCulture)))))).ToArray();
         var from = ReadYear("gte"); var to = ReadYear("lte");
         var matchingDecade = int.TryParse(from, out var firstYear) && int.TryParse(to, out var lastYear) && firstYear % 10 == 0 && lastYear == firstYear + 9 ? Array.FindIndex(decades, choice => choice.Value == firstYear.ToString(System.Globalization.CultureInfo.InvariantCulture)) : 0;
-        var decade = new ComboBox { Header = G("decade", "Decade"), HeaderTemplate = _guidedLabelTemplate, Height = 58, MinHeight = 0, ItemsSource = decades, SelectedIndex = Math.Max(0, matchingDecade), HorizontalAlignment = HorizontalAlignment.Left, MinWidth = 0 };
+        var decade = new ComboBox { Header = G("decade", "Decade"), HeaderTemplate = _guidedLabelTemplate, MinHeight = 58, ItemsSource = decades, SelectedIndex = Math.Max(0, matchingDecade), HorizontalAlignment = HorizontalAlignment.Left, MinWidth = 0 };
         StyleGuidedControl(decade);
         decade.SelectionChanged += (_, _) =>
         {
@@ -211,7 +211,7 @@ public sealed class QueryFilterEditor : UserControl
         }
         foreach (var (label, field, placeholder) in new[] { (G("addedInLast", "Added in the Last"), "added_at", G("addedInLastPlaceholder", "e.g. 30d, 2w, 6m")), (G("releasedInLast", "Released in the Last"), "release_date", G("releasedInLastPlaceholder", "e.g. 90d, 1y")) })
         {
-            var input = new TextBox { Header = label, HeaderTemplate = _guidedLabelTemplate, Height = 58, MinHeight = 0, PlaceholderText = placeholder, Text = Current(field, "in_last") };
+            var input = new TextBox { Header = label, HeaderTemplate = _guidedLabelTemplate, MinHeight = 58, PlaceholderText = placeholder, Text = Current(field, "in_last") };
             StyleGuidedControl(input);
             input.TextChanged += (_, _) => SetRule(field, "in_last", string.IsNullOrWhiteSpace(input.Text) ? null : input.Text.Trim()); _guided.Children.Add(input);
         }
@@ -280,7 +280,7 @@ public sealed class QueryFilterEditor : UserControl
     private void AddChoice(string label, GuidedChoice[] values, string selected, Action<string> update)
     {
         var index = Array.FindIndex(values, value => value.Value.Equals(selected, StringComparison.OrdinalIgnoreCase));
-        var input = new ComboBox { Header = label, HeaderTemplate = _guidedLabelTemplate, Height = 58, MinHeight = 0, MinWidth = 0, ItemsSource = values, SelectedIndex = Math.Max(0, index), HorizontalAlignment = HorizontalAlignment.Left };
+        var input = new ComboBox { Header = label, HeaderTemplate = _guidedLabelTemplate, MinHeight = 58, MinWidth = 0, ItemsSource = values, SelectedIndex = Math.Max(0, index), HorizontalAlignment = HorizontalAlignment.Left };
         StyleGuidedControl(input);
         input.SelectionChanged += (_, _) => update((input.SelectedItem as GuidedChoice)?.Value ?? values[0].Value); _guided.Children.Add(input);
     }
@@ -289,7 +289,7 @@ public sealed class QueryFilterEditor : UserControl
     {
         // WinUI includes the 14px header and its 8px bottom margin in the
         // control's height. Allocate the remaining 36px to the input body.
-        var input = new AutoSuggestBox { Tag = field, Height = 58, MinHeight = 0, Header = new TextBlock { Text = label, FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.Medium, LineHeight = 14, LineStackingStrategy = LineStackingStrategy.BlockLineHeight }, PlaceholderText = placeholder, Text = string.Join(", ", Query.Groups.SelectMany(group => group.Rules).Where(rule => rule.Field == field).Select(rule => QueryRuleValues.Format(rule.Value))) };
+        var input = new AutoSuggestBox { Tag = field, MinHeight = 58, Header = new TextBlock { Text = label, FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.Medium, LineHeight = 14, LineStackingStrategy = LineStackingStrategy.BlockLineHeight }, PlaceholderText = placeholder, Text = string.Join(", ", Query.Groups.SelectMany(group => group.Rules).Where(rule => rule.Field == field).Select(rule => QueryRuleValues.Format(rule.Value))) };
         StyleGuidedControl(input);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(input, label);
         var scope = _scope; var libraryId = _libraryId;
