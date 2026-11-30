@@ -197,7 +197,7 @@ public sealed partial class AdminLibrariesControllerTests
             if (supported)
             {
                 Assert.Equal("tmdb", provider.GetString());
-                Assert.Equal(AdminLibrariesText.T("web.admin.libraries.toast.saveFailed"), session.State.Failure);
+                Assert.Equal("Refresh is running.", session.State.Failure);
                 Assert.True(session.State.IsDirty);
                 Assert.True(session.State.CanSave);
             }

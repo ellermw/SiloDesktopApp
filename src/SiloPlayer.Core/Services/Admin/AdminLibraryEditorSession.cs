@@ -406,8 +406,7 @@ public sealed class AdminLibraryEditorSession : IDisposable
         }
         catch (Exception error)
         {
-            Failed(error, "web.admin.libraries.toast.saveFailed",
-                generic: body.EpisodeOrderProvider != null && error is ApiException { StatusCode: 409 });
+            Failed(error, "web.admin.libraries.toast.saveFailed");
             return null;
         }
         if (!IsCurrent) return null;
@@ -454,12 +453,11 @@ public sealed class AdminLibraryEditorSession : IDisposable
         EpisodeOrderChoice = saved.EpisodeOrderProvider ?? "", SavedEpisodeOrderProvider = saved.EpisodeOrderProvider ?? "",
     });
 
-    private void Failed(Exception error, string fallbackKey, bool generic = false)
+    private void Failed(Exception error, string fallbackKey)
     {
         if (!IsCurrent || AdminFailures.Classify(error, _lease) is AdminFailureKind.Retired) { Update(s => s with { Saving = false, Retired = true }); return; }
         var unknown = AdminLibraryPresentation.IsUnknownOutcome(error);
-        var message = unknown ? AdminLibrariesText.T("admin.native.libraries.outcomeUnknown")
-            : generic ? AdminLibrariesText.T(fallbackKey) : AdminLibraryPresentation.Describe(error, fallbackKey);
+        var message = unknown ? AdminLibrariesText.T("admin.native.libraries.outcomeUnknown") : AdminLibraryPresentation.Describe(error, fallbackKey);
         Update(s => s with { Saving = false, OutcomeUnknown = unknown, Failure = message });
         _owner.Announce(message, true);
         if (unknown) _ = _owner.ReloadAsync();

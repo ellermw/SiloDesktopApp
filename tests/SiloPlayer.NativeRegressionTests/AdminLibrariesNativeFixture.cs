@@ -802,8 +802,8 @@ internal static partial class AdminLibrariesNativeFixture
         server.EpisodeOrderRefreshRunning = true;
         await InvokeAsync(Find<Button>(shell, "LibraryEditorSave"));
         await Until(() => Find<TextBlock>(shell, "LibraryEditorError")?.Text.Length > 0);
-        Check(Find<TextBlock>(shell, "LibraryEditorError")?.Text == AdminLibrariesText.T("web.admin.libraries.toast.saveFailed") &&
-            Find<RadioButton>(shell, id + "_tvdb")?.IsChecked == true, "a running refresh shows the generic save error and keeps the choice");
+        Check(Find<TextBlock>(shell, "LibraryEditorError")?.Text == "Refresh is running." &&
+            Find<RadioButton>(shell, id + "_tvdb")?.IsChecked == true, "a running refresh shows the server's message and keeps the choice");
         server.EpisodeOrderRefreshRunning = false;
         await InvokeAsync(Find<Button>(shell, "LibraryEditorSave"));
         await Until(() => page.EditorSession == null);
