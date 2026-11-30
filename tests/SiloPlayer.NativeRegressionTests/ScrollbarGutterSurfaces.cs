@@ -46,10 +46,11 @@ internal static class ScrollbarGutterSurfaces
     /// <summary>
     /// The scroller overflows at default and Extra Large text (applied to <paramref name="textRoot"/>): nothing meets its bar at either end,
     /// nothing is cut, <paramref name="also"/> holds, and <paramref name="capture"/> is captured mid-range with the bar expanded as
-    /// <paramref name="name"/>-default.png and <paramref name="name"/>-x-large.png.
+    /// <paramref name="name"/>-default.png and <paramref name="name"/>-x-large.png. A list that takes its gutter on its own padding passes
+    /// <paramref name="reservesGutter"/> false.
     /// </summary>
     internal static async Task OverflowAsync(Func<ScrollViewer> scroller, DependencyObject textRoot, string label, FrameworkElement capture, string name,
-        Action<ScrollViewer, string>? also = null)
+        Action<ScrollViewer, string>? also = null, bool reservesGutter = true)
     {
         try
         {
@@ -60,7 +61,7 @@ internal static class ScrollbarGutterSurfaces
                 viewer.UpdateLayout(); await Task.Delay(200); viewer.UpdateLayout();
                 viewer.ChangeView(null, 0, null, true); await Task.Delay(150);
                 var at = $"{label}, {size}";
-                await ScrollbarGutterProbe.OverflowAsync(viewer, true, at);
+                await ScrollbarGutterProbe.OverflowAsync(viewer, true, at, reservesGutter);
                 NotCut(viewer, at);
                 also?.Invoke(viewer, at);
                 viewer.ChangeView(null, viewer.ScrollableHeight / 2, null, true); await Task.Delay(200);
@@ -83,10 +84,12 @@ internal static class ScrollbarGutterSurfaces
         {
             await open(); await Task.Delay(250);
             var viewer = find?.Invoke() ?? (ScrollViewer)flyout.Content;
-            var presenter = Ancestor<FlyoutPresenter>(viewer);
-            var width = presenter?.ActualWidth ?? double.NaN; var padding = presenter?.Padding ?? new Thickness(8);
             var at = $"{label}, {size}";
             ScrollbarGutterProbe.TextSize(viewer, size); viewer.UpdateLayout(); await Task.Delay(200); viewer.UpdateLayout();
+            // The popover's size at this text size, for the surface the capture uses.
+            var presenter = Ancestor<FlyoutPresenter>(viewer);
+            var width = presenter?.ActualWidth ?? double.NaN; var padding = presenter?.Padding ?? new Thickness(8);
+            Program.Log($"TRACE {at}: popover {width:0.#}px wide, scroller {viewer.ActualWidth:0.#}x{viewer.ActualHeight:0.#}.");
             viewer.ChangeView(null, 0, null, true); await Task.Delay(150);
             await ScrollbarGutterProbe.OverflowAsync(viewer, true, at);
             NotCut(viewer, at);
