@@ -167,11 +167,12 @@ public sealed partial class SectionRow : UserControl
 
     // For You retains the existing repeater and its layout, with cheap sized
     // placeholders until each realized poster can be constructed on an idle turn.
-    internal void SlicePosterCards(Func<bool> isCurrent)
+    internal void SlicePosterCards(Func<bool> isCurrent, double viewportWidth)
     {
         _posterBuildIsCurrent = isCurrent;
         CardsRepeater.HorizontalCacheLength = .25;
         CardsRepeater.ElementClearing += (_, args) => (args.Element as SlicedContent)?.Clear();
+        ApplyResponsiveCardWidths(viewportWidth);
     }
 
     private Func<bool>? _posterBuildIsCurrent;

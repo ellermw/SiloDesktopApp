@@ -228,11 +228,11 @@ public sealed partial class RecommendationsPage : Page
 
             var slot = new SlicedContent { Tag = row };
             SizeRowSlot(slot);
-            slot.Prepare(() =>
+            slot.Prepare(() => new SectionRow { Tag = row }, () => IsCurrentRow(row), element =>
             {
+                ConfigureRow((SectionRow)element, row);
                 slot.MinHeight = 0;
-                return CreateRow(row);
-            }, () => IsCurrentRow(row));
+            });
             RowsPanel.Children.Insert(rowIndex++, slot);
         }
     }
@@ -245,10 +245,9 @@ public sealed partial class RecommendationsPage : Page
         slot.MinHeight = 28 + 20 + 40 + width * 1.5 + presentation.CardCaptionHeight;
     }
 
-    private SectionRow CreateRow(RecommendationRowDisplay row)
+    private void ConfigureRow(SectionRow sectionRow, RecommendationRowDisplay row)
     {
-        var sectionRow = new SectionRow { Tag = row };
-        sectionRow.SlicePosterCards(() => IsCurrentRow(row));
+        sectionRow.SlicePosterCards(() => IsCurrentRow(row), ActualWidth);
         if (!string.IsNullOrWhiteSpace(row.SectionKind))
         {
             sectionRow.UseTitleViewLink = true;
@@ -268,7 +267,6 @@ public sealed partial class RecommendationsPage : Page
             SectionType = row.Type,
             Items = row.Items
         };
-        return sectionRow;
     }
 
     private bool IsCurrentRow(RecommendationRowDisplay row) => _pageActive && IsLoaded && ViewModel.Rows.Contains(row);

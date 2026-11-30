@@ -535,6 +535,7 @@ public sealed partial class RequestsPage : Page
 
     private CarouselRail CreateDiscoveryRail(IReadOnlyList<RequestMediaResult> items, Func<bool> isCurrent)
     {
+        using var timing = LibraryPerformanceTrace.Measure("requests-discovery-rail", 4);
         var width = _requestCardWidth;
         var height = width * 1.5 + 53.5;
         var cards = new ItemsRepeater
@@ -571,6 +572,7 @@ public sealed partial class RequestsPage : Page
 
     private FrameworkElement BuildMediaPosterCard(RequestMediaResult result)
     {
+        using var timing = LibraryPerformanceTrace.Measure("requests-discovery-card", 4);
         return SiloPlayer.Controls.ExternalTitleCard.Build(result, _requestCardWidth, discoveryOwner: ViewModel.DiscoveryOwner,
             watchlist: ViewModel.Features.WatchlistTitlesSupported ? async () =>
             {
