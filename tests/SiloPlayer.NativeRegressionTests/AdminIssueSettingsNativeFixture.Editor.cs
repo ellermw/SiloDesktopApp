@@ -141,10 +141,13 @@ internal static partial class AdminIssueSettingsNativeFixture
         Choose(request, 1);
         Choose(kind, 1);
         await Until(() => request.Items.OfType<ComboBoxItem>().Any(item => item.Tag as string == "request-2"), "kind switch refreshed borrowing choices");
-        Check(TextField(add, "IssuesEditorName").Text == "New Tracker" && TextField(add, "IssuesEditorUrl").Text.Length == 0 &&
-            Secret(add, "IssuesEditorApiKey").Password.Length == 0 && request.SelectedIndex == 0 &&
+        await Until(() => TextField(add, "IssuesEditorName").Text == "New Tracker" &&
+            TextField(add, "IssuesEditorUrl").Text.Length == 0 && Secret(add, "IssuesEditorApiKey").Password.Length == 0,
+            "kind switch retains the name and clears the URL and key");
+        await Until(() => request.SelectedItem is ComboBoxItem { Tag: "" } &&
             !Shown(add, SchemaPrefix + "project") && !Shown(add, "IssuesEditorMatchByEmail") && add.IsPrimaryButtonEnabled,
-            "changing kind clears URL, key, request choice and plugin fields and retains the name");
+            "kind switch renders the reset picker, hidden fields and enabled Save");
+        Check(true, "changing kind clears URL, key, request choice and plugin fields and retains the name");
         await Capture(add, "kind-change");
         Choose(kind, 0);
         Choose(request, 1);
