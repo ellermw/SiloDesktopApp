@@ -34,13 +34,31 @@ internal static class ScrollbarGutterSurfaces
         Program.Log($"PASS: {label}: content fits in {scroller.ActualWidth:0.#}x{scroller.ActualHeight:0.#}, keeps its {expected:0}px right padding and its {width:0.#}px width, no gutter.");
     }
 
+    /// <summary>Waits (up to two seconds) until a virtualized list has realized shown content in view after a jump.</summary>
+    internal static async Task Realized(ScrollViewer viewer)
+    {
+        for (var attempt = 0; attempt < 40; attempt++)
+        {
+            viewer.UpdateLayout();
+            if (viewer.Content is UIElement content && ScrollbarGutterProbe.Descendants(content).OfType<FrameworkElement>().Any(element => element is TextBlock or Control
+                && element.ActualWidth > 0 && ScrollbarGutterProbe.Shown(element, viewer) && InView(element, viewer))) return;
+            await Task.Delay(50);
+        }
+        Program.Log($"TRACE {viewer.Name}: no shown content in view after two seconds (offset {viewer.VerticalOffset:0.#} of {viewer.ScrollableHeight:0.#}).");
+        static bool InView(FrameworkElement element, ScrollViewer viewer)
+        {
+            var box = ScrollbarGutterProbe.Bounds(element, viewer);
+            return box.Bottom > 0 && box.Top < viewer.ActualHeight && box.Right > 0 && box.Left < viewer.ActualWidth;
+        }
+    }
+
     /// <summary>The content is no wider than the room inside the scroller's padding: a fixed-width body is not cut by the gutter.</summary>
     internal static void NotCut(ScrollViewer scroller, string label)
     {
         if (scroller.Content is not FrameworkElement content) return;
         var room = scroller.ActualWidth - scroller.Padding.Left - scroller.Padding.Right;
         var used = content.ActualWidth + content.Margin.Left + content.Margin.Right;
-        ScrollbarGutterProbe.Require(used <= room + .5, $"{label}: the {used:0.#}px content fits the {room:0.#}px beside the gutter, nothing is cut");
+        ScrollbarGutterProbe.Require(used <= room + .5, $"{label}: the {used:0.#}px content (desired {content.DesiredSize.Width:0.#}) fits the {room:0.#}px beside the gutter, nothing is cut");
     }
 
     /// <summary>
@@ -59,14 +77,14 @@ internal static class ScrollbarGutterSurfaces
                 ScrollbarGutterProbe.TextSize(textRoot, size);
                 var viewer = scroller();
                 viewer.UpdateLayout(); await Task.Delay(200); viewer.UpdateLayout();
-                viewer.ChangeView(null, 0, null, true); await Task.Delay(150);
+                viewer.ChangeView(null, 0, null, true); await Task.Delay(150); await Realized(viewer);
                 var at = $"{label}, {size}";
                 await ScrollbarGutterProbe.OverflowAsync(viewer, true, at, reservesGutter);
-                NotCut(viewer, at);
                 also?.Invoke(viewer, at);
-                viewer.ChangeView(null, viewer.ScrollableHeight / 2, null, true); await Task.Delay(200);
+                viewer.ChangeView(null, viewer.ScrollableHeight / 2, null, true); await Task.Delay(200); await Realized(viewer);
                 ScrollbarGutterProbe.ShowBars(viewer);
                 await MediaParityNativeFixture.CaptureAsync(capture, $"{name}-{size}.png");
+                NotCut(viewer, at);
             }
         }
         finally { ScrollbarGutterProbe.TextSize(textRoot, "default"); }
