@@ -332,14 +332,19 @@ public sealed class EventAccessTransportTests
         var first = await fixture.NextAsync();
         var invalidations = 0;
         fixture.Events.AccessChanged += _ => Interlocked.Increment(ref invalidations);
-        var closedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+        var closed = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Events.StateChanged += state =>
+        {
+            if (state == WebSocketState.Closed) closed.TrySetResult(System.Diagnostics.Stopwatch.GetTimestamp());
+        };
         await first.CloseOutputAsync((WebSocketCloseStatus)RealtimeCloseCodes.CredentialInvalid, "credential_invalid", CancellationToken.None);
-        await Until(() => fixture.AccountReads == 1);
-        await Task.Delay(TimeSpan.FromSeconds(2));
-        Assert.Equal(1, fixture.Tickets);
-        await fixture.NextAsync(TimeSpan.FromSeconds(10));
-        Assert.True(System.Diagnostics.Stopwatch.GetElapsedTime(closedAt) >= TimeSpan.FromSeconds(2.9),
+        var closedAt = await closed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        // Measure at ticket receipt, not when the test resumes or the next socket opens.
+        var secondTicket = await fixture.SecondTicket.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(1, secondTicket.AccountReads);
+        Assert.True(System.Diagnostics.Stopwatch.GetElapsedTime(closedAt, secondTicket.ReceivedAt) >= TimeSpan.FromSeconds(2.9),
             "The channel minted a new ticket with the invalid credential before its wait.");
+        await fixture.NextAsync(TimeSpan.FromSeconds(10));
         Assert.Equal(0, invalidations);
     }
 
@@ -581,6 +586,7 @@ public sealed class EventAccessTransportTests
         private readonly Channel<WebSocket> _sockets = Channel.CreateUnbounded<WebSocket>();
         private readonly ConcurrentDictionary<WebSocket, Socket> _transportSockets = new();
         internal int Tickets, AccountReads, ProgressReads, PlaybackStarts, PlaybackStops;
+        internal readonly TaskCompletionSource<(long ReceivedAt, int AccountReads)> SecondTicket = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TimeSpan TicketDelay, UpgradeDelay;
         internal int? LifetimeSeconds;
         internal bool EndAtLifetime;
@@ -618,7 +624,13 @@ public sealed class EventAccessTransportTests
                     return;
                 }
                 if (context.Request.Path == "/api/v2/events/ws-ticket")
-                { Interlocked.Increment(ref fixture.Tickets); if (fixture.TicketDelay > TimeSpan.Zero) await Task.Delay(fixture.TicketDelay); await context.Response.WriteAsync("{\"ticket\":\"isolated-fixture\",\"protocol\":\"silo.events.v2\"" + (fixture.LifetimeSeconds is int lifetime ? $",\"max_connection_seconds\":{lifetime}" : "") + "}"); return; }
+                {
+                    if (Interlocked.Increment(ref fixture.Tickets) == 2)
+                        fixture.SecondTicket.TrySetResult((System.Diagnostics.Stopwatch.GetTimestamp(), Volatile.Read(ref fixture.AccountReads)));
+                    if (fixture.TicketDelay > TimeSpan.Zero) await Task.Delay(fixture.TicketDelay);
+                    await context.Response.WriteAsync("{\"ticket\":\"isolated-fixture\",\"protocol\":\"silo.events.v2\"" + (fixture.LifetimeSeconds is int lifetime ? $",\"max_connection_seconds\":{lifetime}" : "") + "}");
+                    return;
+                }
                 if (context.Request.Path == "/api/v2/account/me")
                 { Interlocked.Increment(ref fixture.AccountReads); await context.Response.WriteAsync("{\"id\":\"account\",\"username\":\"Fixture\",\"role\":\"user\"}"); return; }
                 if (context.Request.Path != "/api/v2/events/ws" || !context.WebSockets.IsWebSocketRequest)

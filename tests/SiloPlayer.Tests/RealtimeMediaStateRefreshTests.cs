@@ -354,7 +354,7 @@ public sealed class RealtimeMediaStateRefreshTests
             throw new InvalidOperationException("Realtime batching must not make HTTP requests.");
     }
 
-    private sealed class ManualClock : TimeProvider
+    internal sealed class ManualClock : TimeProvider
     {
         private DateTimeOffset _now = DateTimeOffset.UnixEpoch;
         private readonly List<Timer> _timers = [];
