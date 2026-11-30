@@ -243,7 +243,11 @@ internal static class SharedAppearanceNativeFixture
         var chrome = new StackPanel { Padding = new Thickness(16), Spacing = 10, Width = 440,
             Background = (Brush)resources["SurfaceBrush"], Children = { buttons, field, select, toggle, divider, statuses, scroll } };
         var tooltip = new ToolTip { Content = "Tooltip preview", HorizontalAlignment = HorizontalAlignment.Left };
-        var flyout = new Flyout { Content = new TextBlock { Text = "Flyout preview", Margin = new Thickness(12) } };
+        var flyout = new FlyoutPresenter
+        {
+            Content = new TextBlock { Text = "Flyout preview", Margin = new Thickness(12) },
+            HorizontalAlignment = HorizontalAlignment.Left,
+        };
         parent.Children.Add(chrome);
         try
         {
@@ -256,24 +260,19 @@ internal static class SharedAppearanceNativeFixture
             VisualStateManager.GoToState(scroll, "ExpandedWithoutAnimation", false);
             await CaptureAsync(chrome, "shared-chrome-cinema-dark.png");
 
-            // The fixture host does not deliver pointer hover to an owned tooltip popup.
-            // Mount the native Tooltip template for a deterministic capture of its chrome.
+            // Mount the same native controls used by the popups to capture their chrome without input or placement timing.
             chrome.Children.Add(tooltip);
             chrome.UpdateLayout();
             VisualStateManager.GoToState(tooltip, "Opened", false);
             await CaptureAsync(tooltip, "shared-tooltip.png");
             chrome.Children.Remove(tooltip);
 
-            flyout.ShowAt(outline);
-            await Task.Delay(200);
-            var presenter = VisualTreeHelper.GetOpenPopupsForXamlRoot(chrome.XamlRoot)
-                .Select(popup => popup.Child).OfType<FlyoutPresenter>().Single();
-            await CaptureAsync(presenter, "shared-flyout.png");
+            chrome.Children.Add(flyout);
+            await CaptureAsync(flyout, "shared-flyout.png");
             Program.Log("PASS: Cinema Dark shared chrome, tooltip and flyout captured.");
         }
         finally
         {
-            flyout.Hide();
             parent.Children.Remove(chrome);
         }
     }
