@@ -386,9 +386,10 @@ internal static partial class EpisodeOrderDialogNativeFixture
             foreach (var row in new[] { firstRow, splitRow })
             {
                 var position = Find<TextBlock>(row, "episode-order-position")!;
-                Check(Math.Abs(position.ActualWidth - 32) < 1 && position.TextAlignment == TextAlignment.Center &&
+                var width = ((Grid)position.Parent).ColumnDefinitions[Grid.GetColumn(position)].ActualWidth;
+                Check(Math.Abs(width - 32) < 1 && position.TextAlignment == TextAlignment.Center &&
                     Microsoft.UI.Xaml.Documents.Typography.GetNumeralAlignment(position) == FontNumeralAlignment.Tabular,
-                    $"{label}: episode position width is {position.ActualWidth}, expected 32 with centered tabular figures.");
+                    $"{label}: the laid-out number column is {width}, expected 32 with centered tabular figures.");
             }
             await ArrangerFocusAsync(chip);
             await Wait(() => chip.Opacity == 1 && chip.IsHitTestVisible, label + " keyboard focus reveals the split chip");
