@@ -77,8 +77,8 @@ internal static class MediaParityNativeFixture
                 case "/api/v2/settings/values/effective":
                     SettingsReads++;
                     json = Enabled
-                        ? """{"settings":[{"key":"ui.theme_music_enabled","value":true},{"key":"ui.theme_music_loop","value":false}]}"""
-                        : """{"settings":[{"key":"ui.theme_music_enabled","value":false},{"key":"ui.theme_music_loop","value":false}]}""";
+                        ? """{"items":[{"key":"ui.theme_music_enabled","value":true},{"key":"ui.theme_music_loop","value":false}]}"""
+                        : """{"items":[{"key":"ui.theme_music_enabled","value":false},{"key":"ui.theme_music_loop","value":false}]}""";
                     break;
                 case "/api/v2/catalog/themes/capabilities":
                     CapabilityReads++;
