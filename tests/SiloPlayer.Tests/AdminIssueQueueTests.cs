@@ -67,8 +67,9 @@ public sealed class AdminIssueQueueTests
         Assert.Equal("show", queue.Filter.ContentId);
     }
 
-    private static HttpResponseMessage Page(string id, string? cursor) => AdminMonitorKit.Json($$"""
-        {"items":[{"id":"{{id}}","target":{"kind":"episode","content_id":"ep","series_id":"show","title":"Series"}}],
-         "page":{"has_more":{{(cursor != null ? "true" : "false")}},"next_cursor":{{System.Text.Json.JsonSerializer.Serialize(cursor)}}}}
-        """);
+    private static HttpResponseMessage Page(string id, string? cursor) => AdminMonitorKit.Json(System.Text.Json.JsonSerializer.Serialize(new
+    {
+        items = new[] { new { id, target = new { kind = "episode", content_id = "ep", series_id = "show", title = "Series" } } },
+        page = new { has_more = cursor != null, next_cursor = cursor },
+    }));
 }
