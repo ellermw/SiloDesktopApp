@@ -9,7 +9,8 @@
 
     <Grid>
         <Grid.RowDefinitions>
-            <RowDefinition Height="56" />
+            <!-- 56px, taller only when a narrow toolbar takes its second row. -->
+            <RowDefinition Height="Auto" MinHeight="56" />
             <RowDefinition Height="40" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
