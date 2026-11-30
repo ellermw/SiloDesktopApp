@@ -130,7 +130,8 @@ internal sealed partial class EpisodeOrderDialog
         Grid.SetColumn(_layoutOptions, wide ? 2 : 0);
         Grid.SetRow(_layoutOptions, wide ? 0 : _narrow ? 2 : 1);
         Grid.SetColumnSpan(_layoutOptions, !wide && !_narrow ? 2 : 1);
-        _orderTrigger.HorizontalAlignment = _fileTrigger.HorizontalAlignment = _narrow ? HorizontalAlignment.Stretch : HorizontalAlignment.Left;
+        _orderTrigger.HorizontalAlignment = HorizontalAlignment.Stretch;
+        _fileTrigger.HorizontalAlignment = _narrow ? HorizontalAlignment.Stretch : HorizontalAlignment.Left;
         _orderTrigger.VerticalAlignment = _fileControls.VerticalAlignment = VerticalAlignment.Top;
     }
 
@@ -279,7 +280,8 @@ internal sealed partial class EpisodeOrderDialog
             GroupName = group, Content = body, IsChecked = selected, IsEnabled = option.Enabled && !_saving,
             Opacity = option.Enabled ? 1 : .55,
             HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            Padding = new Thickness(12, segment ? 4 : 8, 12, segment ? 4 : 8), MinWidth = 0, MinHeight = segment ? 36 : 32,
+            Padding = segment ? new Thickness(8, 4, 8, 4) : new Thickness(12, 8, 12, 8),
+            MinWidth = 0, MinHeight = segment ? 36 : 32,
             CornerRadius = new CornerRadius(phoneLayout ? 12 : 8), BorderThickness = new Thickness(phoneLayout || source ? 1 : 0),
             BorderBrush = phoneLayout ? selected ? Tinted("PrimaryTextBrush", .70) : Brush("BorderBrush")
                 : Tinted("PrimaryTextBrush", selected ? .30 : 0),
@@ -304,6 +306,7 @@ internal sealed partial class EpisodeOrderDialog
         }
         if (segment)
         {
+            radio.VerticalAlignment = VerticalAlignment.Stretch;
             label.TextAlignment = TextAlignment.Center;
             label.Foreground = Brush(selected ? "SurfaceBrush" : "SecondaryTextBrush");
         }
