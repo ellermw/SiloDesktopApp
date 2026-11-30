@@ -2667,6 +2667,7 @@ public sealed partial class MainWindow : Window
             var type when type == typeof(CollectionsPage) => FindNavigationItemByStringTag("Collections"),
             var type when type == typeof(DownloadsPage) => FindNavigationItemByStringTag("Downloads"),
             var type when type == typeof(IssuesPage) => FindNavigationItemByStringTag("Issues"),
+            var type when type == typeof(IssueDetailPage) => FindNavigationItemByStringTag("Issues"),
             var type when type == typeof(LibraryPage) => FindLibraryNavigationItem(parameter),
             var type when type == typeof(CollectionBrowsePage) => FindCollectionNavigationItem(parameter),
             var type when type == typeof(PluginRoutePage) => FindPluginNavigationItem(parameter),

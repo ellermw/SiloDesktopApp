@@ -64,9 +64,11 @@ public sealed class IssueTextTests
 
     [Theory]
     [InlineData("you", null, "You")]
-    [InlineData("admin", "Mark", "Admin")]
+    [InlineData("admin", "Mark", "Mark")]
+    [InlineData("admin", null, "Admin")]
+    [InlineData("admin", "", "Admin")]
     [InlineData("system", null, "Server")]
-    [InlineData("tracker", "Linear", "Linear")]
+    [InlineData("tracker", "Linear", "Server")]
     public void TimelineAuthors(string author, string? name, string label)
     {
         using var _ = English();
