@@ -420,7 +420,26 @@ internal static class HomeRowsCollectionsNativeFixture
             await ScrollbarGutterSurfaces.OverflowAsync(() => (ScrollViewer)Results(shown).Parent, Results(shown), "Home row collections chooser, twenty-five collections", shown, "gutter-home-row-collections");
         }
         finally { await CloseAsync(showing, root); RecipeGalleryDialog.CollectionOptionsLoader = loader; }
-        Program.Log("PASS: Home row editor form and collections chooser keep clear of their scrollbars.");
+        // The row gallery's 500px card list: two rows of cards fit, eighteen scroll.
+        foreach (var count in new[] { 2, 18 })
+        {
+            var catalog = new RecipeCatalogResponse { AllowAdminOnlyRecipes = true, Categories = new() { ["hand_picked"] = Enumerable.Range(1, count).Select(index => new RecipeDefinition
+                { Type = "collection", Category = "hand_picked", Presets = [new() { Key = "collection_pick_" + index, DisplayName = $"Fixture row {index}", Icon = "📁", DescriptionShort = "Show one collection, with a description long enough to wrap onto a second line." }] }).ToList() } };
+            var gallery = RecipeGalleryDialog.ShowAsync(parent.XamlRoot, catalog, "Home");
+            ContentDialog? dialog = null;
+            await Until(() => (dialog = Popups(parent.XamlRoot).SelectMany(popup => All<ContentDialog>(popup)).FirstOrDefault()) != null);
+            await Task.Delay(400); dialog!.UpdateLayout();
+            var open = dialog;
+            ScrollViewer Cards() => All<ScrollViewer>(open).First(viewer => viewer.MaxHeight == 500);
+            try
+            {
+                if (count == 2) ScrollbarGutterSurfaces.Fits(Cards(), 0, "Home row gallery, two rows");
+                else await ScrollbarGutterSurfaces.OverflowAsync(Cards, (DependencyObject)Cards().Content, "Home row gallery, eighteen rows", open, "gutter-home-row-gallery",
+                    (viewer, at) => ScrollbarGutterSurfaces.Reachable(ScrollbarGutterSurfaces.Commands(open), viewer, at));
+            }
+            finally { open.Hide(); await gallery; }
+        }
+        Program.Log("PASS: Home row editor form, collections chooser and row gallery keep clear of their scrollbars.");
     }
 
     private static HomeRowCollectionLoad ManyCollections()
