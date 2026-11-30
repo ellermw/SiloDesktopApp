@@ -6526,8 +6526,6 @@ public partial class PlayerService : IDisposable
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { return SubtitleTransportResult.Superseded; }
         int? requestedIndex = track?.Index ?? postLoadSubtitleIndex;
-        var requestedTrack = track ?? postLoadTrack ?? (requestedIndex.HasValue
-            ? session.SubtitleUrls.FirstOrDefault(candidate => candidate.Index == requestedIndex) : null);
         var transportMutationAttempted = false;
         var transportPreparationAttempted = false;
         var subtitlePlanAdopted = false;
@@ -6682,6 +6680,8 @@ public partial class PlayerService : IDisposable
                     _activeSubtitleServerIndex != (requestedIndex ?? -1) ||
                     track != null && !session.SubtitleUrls.Contains(track))
                     return RefuseOrRecoverSubtitleSelection(SubtitleTransportResult.Superseded);
+                var requestedTrack = track ?? postLoadTrack ?? (requestedIndex.HasValue
+                    ? session.SubtitleUrls.FirstOrDefault(candidate => candidate.Index == requestedIndex) : null);
                 // Admit the initial file-local choice exactly once. Subsequent
                 // grants can change files and must reuse this retained identity.
                 if (requestedIndex.HasValue && requestedTrack == null ||
@@ -6774,6 +6774,7 @@ public partial class PlayerService : IDisposable
                         (selectionIntent.Track == null ? resolvedIndex < 0 : resolvedTracks.Length == 1))
                     {
                         _pendingSubtitlePreferenceOwner = pendingOwner with { MediaFileId = replanned.MediaFileId };
+                        preferenceOwner = _pendingSubtitlePreferenceOwner;
                         _pendingSubtitlePreferenceIndex = resolvedIndex;
                     }
                     _activeSubtitleServerIndex = resolvedIndex;
@@ -6830,12 +6831,12 @@ public partial class PlayerService : IDisposable
             {
                 lock (_playbackBusyLock)
                 {
+                    var retireTentativeChoice = false;
                     if (!loadStarted && !recoveryScheduled)
                     {
-                        if (transportMutationAttempted && !OwnsReplanRevision() &&
+                        retireTentativeChoice = transportMutationAttempted && !OwnsReplanRevision() &&
                             CurrentOwner(matchFileGeneration: false) &&
-                            manager.CurrentSession?.MediaFileId == session.MediaFileId)
-                            RefuseTentativeSubtitleSelection(showNotice: false);
+                            manager.CurrentSession?.MediaFileId == session.MediaFileId;
                         if (busyOwner != null) ReleasePlaybackBusy(busyOwner with { MatchSession = false });
                         // A queued switch can take the busy flags before it
                         // enters the restart gate. This worker still owns its
@@ -6848,6 +6849,7 @@ public partial class PlayerService : IDisposable
                     }
                     if (transportMutationAttempted) _subtitleReplanPauseIntent = null;
                     if (overlayOwner != null) App.MainWindowInstance?.HideLoadingOverlay(overlayOwner);
+                    if (retireTentativeChoice) RefuseTentativeSubtitleSelection(showNotice: false);
                 }
             }
             finally { _transportRestartGate.Release(); }
