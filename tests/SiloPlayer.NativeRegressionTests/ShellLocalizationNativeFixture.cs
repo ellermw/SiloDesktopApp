@@ -104,7 +104,7 @@ internal static class ShellLocalizationNativeFixture
                 }
                 TextClipProbe.TextSize(loginPage, "default"); login.ServerName = serverName;
             }
-            catch (InvalidOperationException error) { Check(false, error.Message); }
+            catch (InvalidOperationException error) { Program.Log("FAIL: " + error.Message); Check(false, error.Message); }
             // Text size: a slide sheet with a long title beside its header actions and Close, and a line-tab strip, at Large and Extra Large.
             try
             {
@@ -142,7 +142,7 @@ internal static class ShellLocalizationNativeFixture
                 }
                 TextClipProbe.TextSize(stack, "default"); sheet.IsOpen = false; host.Children.Clear();
             }
-            catch (InvalidOperationException error) { Check(false, error.Message); }
+            catch (InvalidOperationException error) { Program.Log("FAIL: " + error.Message); Check(false, error.Message); }
             await Show(new SignupPage(), "web.auth.createAccount", page => (string)All<Button>(page).Single(button => Localized.GetContent(button) == "web.auth.createAccount" || Equals(button.Content, "Create account")).Content);
             var profilePage = new ProfileSelectPage();
             await Show(profilePage, "web.profiles.picker.title", page => ((TextBlock)page.FindName("ProfilePickerTitle")).Text);

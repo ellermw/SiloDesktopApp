@@ -38,8 +38,14 @@ internal static class TextClipProbe
                 LineStackingStrategy = text.LineStackingStrategy, TextWrapping = text.TextWrapping, MaxLines = text.MaxLines,
                 TextLineBounds = text.TextLineBounds, Padding = text.Padding,
             };
-            probe.Measure(new Size(wraps ? text.ActualWidth : double.PositiveInfinity, double.PositiveInfinity));
+            // Text that fits one line within its width (1px allows for layout rounding) needs one line; longer text is measured at its width.
+            probe.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
             var natural = probe.DesiredSize;
+            if (wraps && natural.Width > text.ActualWidth + 1)
+            {
+                probe.Measure(new Size(text.ActualWidth + 1, double.PositiveInfinity));
+                natural = probe.DesiredSize;
+            }
             if (natural.Height > text.ActualHeight + 1)
                 offenders.Add($"'{Short(text.Text)}' needs {natural.Height:0.#}px height, has {text.ActualHeight:0.#} (font {text.FontSize:0.#})");
             else if (!wraps && text.TextTrimming == TextTrimming.None && natural.Width > text.ActualWidth + 1)
