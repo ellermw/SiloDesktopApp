@@ -92,7 +92,9 @@ public sealed partial class SettingsPage
         flyout.Opening += (_, _) =>
         {
             if (_cardOverlayDraft is null || !IsCurrentCardOverlayDraft() || !_cardOverlayService.IsCurrentImageOwner(owner)) return;
-            var contents = new StackPanel { Spacing = 12, Width = 280 };
+            // The scroller holds the 280px width, so the pickers narrow beside its gutter instead of running under the bar
+            // (the flyout does not widen once it is open).
+            var contents = new StackPanel { Spacing = 12 };
             contents.Children.Add(new TextBlock { Text = "Uploaded badge images", FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
             if (_cardOverlayService.Images.Count == 0) contents.Children.Add(new TextBlock { Text = "No uploaded images. Ask your server administrator to add images.", TextWrapping = TextWrapping.Wrap });
             ComboBox Picker(string label, string? selected, Action<string?> changed)
@@ -152,7 +154,7 @@ public sealed partial class SettingsPage
                 if (reference is null) map.Remove(key); else if (map.Count < 32 || map.ContainsKey(key)) map[key] = reference;
                 UpdateCardOverlayItem(id, current with { ValueImages = map });
             }
-            flyout.Content = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = contents, MaxHeight = 520, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+            flyout.Content = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = contents, Width = 280, MaxHeight = 520, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
         };
         return button;
     }

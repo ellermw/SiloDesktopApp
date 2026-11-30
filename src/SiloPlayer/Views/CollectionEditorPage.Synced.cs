@@ -99,7 +99,7 @@ public sealed partial class CollectionEditorPage
         _chartWindow.SelectionChanged += (_, _) => { ApplySyncedChartFields(); RebuildSyncedChart(); UpdateDirtyDock(); };
         ConfigureSyncedChart();
         _syncedBody.Children.Add(_syncedChart);
-        _syncedMatchButton.Flyout = new Flyout { Content = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = _syncedLibraryChoices, MaxHeight = 320, MinWidth = 200, HorizontalScrollMode = ScrollMode.Disabled }) };
+        _syncedMatchButton.Flyout = new Flyout { Content = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = _syncedLibraryChoices, MaxHeight = 320, MinWidth = 200, HorizontalScrollMode = ScrollMode.Disabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled }) };
         _syncedBody.Children.Add(SyncedDivider(new StackPanel { Spacing = 8, Children = { _syncedMatchButton } }));
         RefreshSyncedLibraries();
         Detach(ImportedDefaultSortCombo); Detach(_syncedDirection);
