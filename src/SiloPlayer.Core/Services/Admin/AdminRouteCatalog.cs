@@ -106,11 +106,11 @@ public static class AdminRouteCatalog
             $"web.admin.common.title.tab.{title}", keywords, [], settings ?? [], descendants);
 
     /// <summary>A settings page under a topic: shown as "Settings", searched by its own name.</summary>
-    private static AdminNavLeaf SettingsPage(AdminRoute route, string id, string icon, string[] keywords, string[] settings) =>
+    private static AdminNavLeaf SettingsPage(AdminRoute route, string id, string icon, string[] keywords, string[] settings, bool fullSettingKeys = false) =>
         new(route, "/admin/settings/" + id, false, icon, SettingsLabel, $"web.admin.settings.search.{id}.description",
             "web.admin.common.title.header.settings", "web.admin.common.title.tab.settings",
             ["settings", "configuration", .. keywords], [$"web.admin.settings.search.{id}.label"],
-            settings.Select(key => $"web.admin.settings.search.{id}.setting.{key}").ToArray());
+            fullSettingKeys ? settings : settings.Select(key => $"web.admin.settings.search.{id}.setting.{key}").ToArray());
 
     // Monitor keeps the native shell's recorded keyword lists unchanged.
     private static readonly AdminNavLeaf DashboardLeaf = new(AdminRoute.Dashboard, "/admin", true, "layout-dashboard",
@@ -186,6 +186,15 @@ public static class AdminRouteCatalog
                     ["general", "allowRequests", "approval", "requestLimit", "limitWindow", "requestTitlesAddedToAWatchlist",
                      "alsoRequestA4kVersionOfEveryTitle", "servers", "addServer", "apiKey", "4kServer", "whereRequestsGo", "standard",
                      "advanced", "addRule", "everythingElse", "tryATitle", "requestQueue"]),
+            ]),
+            new AdminNavTopic("issues", "web.admin.shell.nav.topic.issues", "flag",
+            [
+                Page(AdminRoute.IssueQueue, "/admin/issues", "flag", "issues", "web.admin.shell.nav.item.queue", "issues",
+                    ["problem reports", "issues", "playback problems", "report a problem", "seerr"]),
+                SettingsPage(AdminRoute.IssueSettings, "issues", "flag",
+                    ["problem reports", "issues", "issue tracker", "seerr", "jellyseerr", "overseerr", "report a problem"],
+                    ["web.admin.issues.settings.general.label", "web.admin.issues.settings.general.enabled", "web.admin.issues.settings.general.destination",
+                     "web.admin.issues.trackers.label", "web.admin.issues.trackers.add"], fullSettingKeys: true),
             ]),
             new AdminNavTopic("users", "web.admin.shell.nav.topic.users", "users",
             [
@@ -439,7 +448,7 @@ public static class AdminRouteCatalog
     private static readonly string[] SettingsPageIds =
     [
         "general", "appearance", "storage", "logging", "sign-in", "security", "network-access", "library", "search", "autoscan",
-        "playback", "downloads", "requests", "providers", "ai", "email", "notifications", "compatibility",
+        "playback", "downloads", "requests", "issues", "providers", "ai", "email", "notifications", "compatibility",
     ];
 
     private static readonly IReadOnlyDictionary<string, string> LegacySettingsAliases = new Dictionary<string, string>(StringComparer.Ordinal)

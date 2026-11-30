@@ -9,7 +9,7 @@ namespace SiloPlayer.Core.Services.Admin;
 /// activatable WinUI <c>Page</c> that accepts an <see cref="AdminRouteRequest"/>
 /// parameter; the shell verifies the base type.
 /// </summary>
-public sealed record AdminPageRegistration(AdminRoute Route, Type PageType);
+public sealed record AdminPageRegistration(AdminRoute Route, Type PageType, Func<bool?>? Availability = null);
 
 /// <summary>
 /// The admin pages that exist: the shell's built-in Monitor pages plus every
@@ -18,7 +18,7 @@ public sealed record AdminPageRegistration(AdminRoute Route, Type PageType);
 /// </summary>
 public sealed class AdminPageRegistry
 {
-    private readonly Dictionary<AdminRoute, Type> _pages = [];
+    private readonly Dictionary<AdminRoute, AdminPageRegistration> _pages = [];
 
     public AdminPageRegistry(IEnumerable<AdminPageRegistration> builtIn, IEnumerable<AdminPageRegistration>? registrations = null)
     {
@@ -28,7 +28,7 @@ public sealed class AdminPageRegistry
             ArgumentNullException.ThrowIfNull(registration.PageType);
             if (!Enum.IsDefined(registration.Route))
                 throw new ArgumentException($"Unknown admin route {registration.Route}.", nameof(registrations));
-            if (!_pages.TryAdd(registration.Route, registration.PageType))
+            if (!_pages.TryAdd(registration.Route, registration))
                 throw new ArgumentException($"Admin route {registration.Route} is registered more than once.", nameof(registrations));
         }
     }
@@ -36,18 +36,22 @@ public sealed class AdminPageRegistry
     public bool IsRegistered(AdminRoute route) => _pages.ContainsKey(route);
 
     /// <summary>The page type of a registered route; null when the route has no native page.</summary>
-    public Type? PageTypeOf(AdminRoute route) => _pages.TryGetValue(route, out var type) ? type : null;
+    public Type? PageTypeOf(AdminRoute route) => _pages.GetValueOrDefault(route)?.PageType;
+
+    /// <summary>Capability-gated pages appear once checked. A direct link may open while the result is unknown.</summary>
+    public bool IsVisible(AdminRoute route) => _pages.TryGetValue(route, out var page) &&
+        (page.Availability == null || page.Availability() == true);
 
     /// <summary>Whether a location can be opened: its route is registered and its descendant path is valid.</summary>
     public bool CanOpen(AdminRouteRequest? request)
     {
         if (request == null) return false;
         request = AdminRouteCatalog.RedirectLegacyActivity(request);
-        return IsRegistered(request.Route) && AdminRouteCatalog.IsValid(request);
+        return _pages.TryGetValue(request.Route, out var page) && page.Availability?.Invoke() != false && AdminRouteCatalog.IsValid(request);
     }
 
     /// <summary>Whether a sidebar topic has at least one page to show.</summary>
-    public bool HasAny(AdminNavTopic topic) => topic.Leaves.Any(leaf => IsRegistered(leaf.Route));
+    public bool HasAny(AdminNavTopic topic) => topic.Leaves.Any(leaf => IsVisible(leaf.Route));
 
     public IReadOnlyCollection<AdminRoute> Routes => _pages.Keys;
 }

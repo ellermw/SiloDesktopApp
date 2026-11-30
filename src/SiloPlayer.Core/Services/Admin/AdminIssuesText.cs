@@ -170,6 +170,8 @@ public static class AdminIssuesText
         ["web.admin.issues.trackers.toast.testPassed"] = "Connected",
     };
 
+    internal static string? Pattern(string key) => English.GetValueOrDefault(key);
+
     public static string T(string key, object? arguments = null)
     {
         var values = AdminText.ToDictionary(arguments);

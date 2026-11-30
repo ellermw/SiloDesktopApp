@@ -408,6 +408,7 @@ public partial class App : Application
         services.AddAdminHomeSections();
         services.AddAdminUserResources();
         services.AddAdminRequests();
+        services.AddAdminIssues();
 
         services.AddSingleton<LogsStreamClient>();
         services.AddSingleton(sp => new ServerActivityStore(
