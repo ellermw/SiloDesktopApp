@@ -324,11 +324,13 @@ internal sealed partial class EpisodeOrderDialog
         label.TextTrimming = TextTrimming.CharacterEllipsis;
         detail.Children.Add(label);
         var file = Text(episode.File ?? A("noFile"), 12, muted: true);
+        var fileLine = new Grid { MinHeight = Math.Ceiling(18 * _textScale) };
+        file.VerticalAlignment = VerticalAlignment.Center;
         if (string.IsNullOrEmpty(episode.File))
         {
             file.Text = A("noFile");
             file.FontStyle = Windows.UI.Text.FontStyle.Italic;
-            detail.Children.Add(file);
+            fileLine.Children.Add(file);
         }
         else
         {
@@ -337,9 +339,11 @@ internal sealed partial class EpisodeOrderDialog
             file.MaxLines = 1;
             file.TextTrimming = TextTrimming.CharacterEllipsis;
             var location = IconText("film", file);
+            location.VerticalAlignment = VerticalAlignment.Center;
             ToolTipService.SetToolTip(location, episode.File);
-            detail.Children.Add(location);
+            fileLine.Children.Add(location);
         }
+        detail.Children.Add(fileLine);
         var summary = new Grid { ColumnSpacing = 10 };
         const double positionWidth = 32;
         summary.ColumnDefinitions.Add(new() { Width = new GridLength(positionWidth) });
