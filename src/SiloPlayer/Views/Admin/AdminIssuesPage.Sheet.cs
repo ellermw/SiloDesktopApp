@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Documents;
 using SiloPlayer.Controls;
@@ -191,8 +192,9 @@ public sealed partial class AdminIssuesPage
             for (var index = 0; index < grid.Children.Count; index++)
             {
                 if (index % columns == 0) grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
-                Grid.SetColumn(grid.Children[index], index % columns);
-                Grid.SetRow(grid.Children[index], index / columns);
+                var fact = (FrameworkElement)grid.Children[index];
+                Grid.SetColumn(fact, index % columns);
+                Grid.SetRow(fact, index / columns);
             }
         }
         Layout(0);
