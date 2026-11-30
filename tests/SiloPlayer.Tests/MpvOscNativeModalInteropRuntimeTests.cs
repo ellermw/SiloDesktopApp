@@ -120,6 +120,7 @@ public sealed partial class MpvOscRuntimeTests
         var output = CaptureStats(1920, 1080, 1920, 1080, false, setup: $$"""
             native_probe_time=10
             local s=osc_test_state
+            s.idle=false
             s.osc_disabled,s.playback_loading,s.pause=false,false,false
             s.visible,s.current_alpha,s.target_alpha=true,1,1
             s.mouse_x,s.mouse_y,s.mouse_in_window,s.mouse_in_bar=-1,-1,false,false
