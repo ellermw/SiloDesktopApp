@@ -162,6 +162,7 @@ internal static class AdminIssueSettingsNativeFixture
             window.Content = host;
             navigation.Frame = outer;
             toast.Register(toasts, host.DispatcherQueue);
+            Program.Log("TRACE: opening /admin/settings/issues through the production shell.");
             Check(AdminShellPage.TryOpenHref("/admin/settings?tab=issues")?.Kind == AdminRouteResolutionKind.Route,
                 "Issues opens through the Settings redirect and production registration");
             await Until(() => outer.Content is AdminShellPage, "Admin shell");

@@ -84,8 +84,7 @@ public sealed record AdminRouteResolution(
 /// The admin sidebar and route table (WebUI <c>lib/adminNavigation.ts</c>
 /// <c>ADMIN_NAV_SECTIONS</c>, <c>App.tsx</c> admin routes,
 /// <c>lib/documentTitle.ts</c>), pinned to official Silo
-/// c11b0a968f0d5980b7005579fb95acc2d11d8321. Manage has six topics and
-/// twenty-one leaves; Configure has three topics and nineteen leaves.
+/// c11b0a968f0d5980b7005579fb95acc2d11d8321, with the Issues topic from bc17dc056.
 /// This table only states identity: whether a leaf is shown
 
 /// or reachable is decided by <see cref="AdminPageRegistry"/>, so a leaf without

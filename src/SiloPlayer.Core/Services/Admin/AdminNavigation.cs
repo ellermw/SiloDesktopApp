@@ -6,9 +6,8 @@ namespace SiloPlayer.Core.Services.Admin;
 
 /// <summary>
 /// Stable admin route identities (WebUI <c>ADMIN_NAV_SECTIONS</c>): the five
-/// Monitor pages, Manage's twenty-one and Configure's nineteen sidebar leaves. A route is an
-
-/// identity, not a promise of a page: the shell shows and opens only routes
+/// Monitor pages, Manage and Configure sidebar leaves. A route is an
+/// identity: the shell shows and opens routes
 /// with an <see cref="AdminPageRegistration"/>, so no dead navigation ships.
 /// Values are appended only; never renumber.
 /// </summary>

@@ -156,6 +156,7 @@
     "src/SiloPlayer.Core/Services/Admin/AdminIssuesText.cs",
     "src/SiloPlayer.Core/Services/Admin/AdminIssueSettingsController.cs",
     "src/SiloPlayer/Views/Admin/AdminIssueSettingsPage.cs",
+    "src/SiloPlayer/Views/Admin/AdminIssueSettingsPage.xaml",
     "src/SiloPlayer/Views/Admin/AdminIssuesRegistration.cs",
     "src/SiloPlayer.Core/Api/SiloApiClient.AdminRequests.cs",
     "src/SiloPlayer.Core/Services/Admin/AdminRequestCountStore.cs",

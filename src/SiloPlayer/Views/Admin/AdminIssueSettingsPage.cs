@@ -14,7 +14,7 @@ using U = SiloPlayer.Controls.AdminSettingsUi;
 namespace SiloPlayer.Views.Admin;
 
 /// <summary>Settings → Issues, pinned to the WebUI at bc17dc056.</summary>
-public sealed class AdminIssueSettingsPage : Page, IAdminGutterScrollPage, IAdminNavigationGuard, IAdminPageSuspension
+public sealed partial class AdminIssueSettingsPage : Page, IAdminGutterScrollPage, IAdminNavigationGuard, IAdminPageSuspension
 {
     private readonly ScrollViewer _scroll = new()
     {
@@ -51,6 +51,7 @@ public sealed class AdminIssueSettingsPage : Page, IAdminGutterScrollPage, IAdmi
 
     public AdminIssueSettingsPage()
     {
+        InitializeComponent();
         NavigationCacheMode = NavigationCacheMode.Disabled;
         AutomationProperties.SetAutomationId(this, "AdminIssueSettingsPage");
         AutomationProperties.SetAutomationId(_body, "IssuesBody");
