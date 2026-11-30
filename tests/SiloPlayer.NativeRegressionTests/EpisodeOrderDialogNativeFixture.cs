@@ -418,7 +418,8 @@ internal static class EpisodeOrderDialogNativeFixture
         }
         var pill = Find<Border>(dialog, "episode-order-layout-pill");
         Check(pill != null && cards.All(card => Math.Abs(card.ActualWidth - cards[0].ActualWidth) <= 1 &&
-            ArrangerChoiceInside(card, pill)), "Wide layout does not use three equal pill segments.");
+            ArrangerChoiceInside(card, pill)), "Wide layout does not use three equal pill segments. " +
+            $"Pill={pill?.ActualWidth}; widths={string.Join(", ", cards.Select(card => card.ActualWidth))}.");
         foreach (var card in cards) CheckPlainChoice(card);
 
         static bool ArrangerChoiceInside(FrameworkElement choice, FrameworkElement pill)

@@ -144,7 +144,7 @@ internal sealed partial class EpisodeOrderDialog
         if (!_narrow)
             for (var index = 0; index < 2; index++) choices.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
         _layoutOptions.MaxWidth = _narrow ? double.PositiveInfinity : 590;
-        _layoutOptions.HorizontalAlignment = _narrow ? HorizontalAlignment.Stretch : HorizontalAlignment.Left;
+        _layoutOptions.HorizontalAlignment = HorizontalAlignment.Stretch;
         AutomationProperties.SetName(_layoutOptions, T("layout.label"));
         _layoutOptions.RowDefinitions.Add(new() { Height = GridLength.Auto });
         var indexInLayout = 0;
@@ -347,7 +347,11 @@ internal sealed partial class EpisodeOrderDialog
         line.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
         line.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         line.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        line.Children.Add(Text(value, 14, bold: true));
+        var valueText = Text(value, 14, bold: true);
+        valueText.MaxLines = 1;
+        valueText.TextTrimming = TextTrimming.CharacterEllipsis;
+        ToolTipService.SetToolTip(valueText, value);
+        line.Children.Add(valueText);
         if (badge != null)
         {
             var fit = Badge(badge);
