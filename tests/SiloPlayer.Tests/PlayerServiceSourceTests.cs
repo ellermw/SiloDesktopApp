@@ -27,9 +27,14 @@ public sealed class PlayerServiceSourceTests
         var nextHandler = app.IndexOf("TaskScheduler.UnobservedTaskException +=", StringComparison.Ordinal);
         var close = app.IndexOf("_window.Closed +=", StringComparison.Ordinal);
         var afterLaunch = app.IndexOf("private void ForwardActivationToPrimary", StringComparison.Ordinal);
-        Assert.Contains("PlayerService.FlushLogs();", app[uiHandler..domainHandler]);
-        Assert.Contains("PlayerService.FlushLogs();", app[domainHandler..nextHandler]);
-        Assert.Contains("PlayerService.FlushLogs();", app[close..afterLaunch]);
+        const string flushLogs = "PlayerService.FlushLogs();";
+        foreach (var handler in new[] { app[uiHandler..domainHandler], app[domainHandler..nextHandler] })
+        {
+            var flush = handler.IndexOf(flushLogs, StringComparison.Ordinal);
+            var lastCrashWrite = handler.LastIndexOf("\"crash.txt\"", StringComparison.Ordinal);
+            Assert.True(lastCrashWrite >= 0 && flush > lastCrashWrite);
+        }
+        Assert.Contains(flushLogs, app[close..afterLaunch]);
 
         var player = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "SiloPlayer", "Services", "PlayerService.cs"));
         Assert.Contains("Timer _logFlushTimer = new(_ => _queuedLog.TryFlush()", player);

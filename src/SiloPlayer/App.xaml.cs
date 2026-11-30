@@ -74,7 +74,6 @@ public partial class App : Application
             args.Handled = true;
             // The process can still end after this handler; queued lines would be lost.
             using var writeThrough = LocalLog.BeginWriteThrough();
-            PlayerService.FlushLogs();
             LocalLog.AppendLines("crash.txt", new[]
             {
                 $"utc={DateTime.UtcNow:O} version={typeof(App).Assembly.GetName().Version}",
@@ -84,13 +83,16 @@ public partial class App : Application
             LocalLog.AppendLines("crash.txt", GetUiDiagnosticSnapshot());
             if (args.Exception != null)
                 LocalLog.AppendException("crash.txt", args.Exception, "App.UnhandledException");
+
+            // Write the crash record before a queue flush can stall.
+            try { PlayerService.FlushLogs(); }
+            catch { /* Best-effort trace flush. */ }
         };
 
         // Exceptions on worker threads bypass Application.UnhandledException and end the process.
         AppDomain.CurrentDomain.UnhandledException += (_, args) =>
         {
             using var writeThrough = LocalLog.BeginWriteThrough();
-            PlayerService.FlushLogs();
             LocalLog.AppendLines("crash.txt", new[]
             {
                 $"utc={DateTime.UtcNow:O} version={typeof(App).Assembly.GetName().Version} terminating={args.IsTerminating}",
@@ -98,6 +100,9 @@ public partial class App : Application
             });
             if (args.ExceptionObject is Exception exception)
                 LocalLog.AppendException("crash.txt", exception, "AppDomain.UnhandledException");
+
+            try { PlayerService.FlushLogs(); }
+            catch { /* Best-effort trace flush. */ }
         };
 
         TaskScheduler.UnobservedTaskException += (_, args) =>
