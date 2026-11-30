@@ -19,6 +19,79 @@ using Windows.Storage;
 
 internal static class MediaParityNativeFixture
 {
+    internal static async Task VerifyThemeReadCacheAsync()
+    {
+        using var wire = new ThemeCacheWire();
+        using var http = new HttpClient(wire);
+        var client = new SiloApiClient(http);
+        client.SetBaseUrl("https://theme-cache.fixture.invalid");
+        using var auth = new SiloPlayer.Core.Services.AuthService(client, new AuthApi(client));
+        auth.SetTokens("fixture-access", "fixture-refresh", 86400);
+        auth.SetCurrentUser(new() { Id = "fixture", Username = "Fixture", Role = "user" });
+        auth.SelectProfile("profile-a");
+        var settings = new SettingsApi(client);
+        using var themes = new ThemeMusicService(client, settings, auth, SiloPlayer.App.Services.GetRequiredService<PlayerService>());
+        for (var i = 0; i < 5; i++) await Select("item-" + i);
+        Check(1, 1, "five pages with the same authority");
+        Program.Log("PASS: five detail opens use one settings read and one capability read.");
+
+        settings.NotifyLocalizedSettingChanged("ui.theme_music_loop");
+        await Select("changed-locally");
+        Check(2, 2, "local setting write");
+        using var other = JsonDocument.Parse("""{"key":"ui.theme_music_enabled","profile_id":"other-profile"}""");
+        using var matching = JsonDocument.Parse("""{"key":"ui.theme_music_enabled","profile_id":"profile-a"}""");
+        Invoke(themes, "ReceiveSettingChange", "user_settings", "user_settings.changed", other.RootElement);
+        await Select("unrelated-event");
+        Check(2, 2, "another profile's setting event");
+        wire.Enabled = false;
+        Invoke(themes, "ReceiveSettingChange", "user_settings", "user_settings.changed", matching.RootElement);
+        await Select("changed-remotely");
+        Check(3, 2, "current profile's remote disable");
+        wire.Enabled = true;
+        auth.SelectProfile("profile-b");
+        await Select("changed-profile");
+        Check(4, 3, "profile replacement");
+        Program.Log("PASS: local and realtime changes invalidate the owning profile's cache; changing profile fetches its own settings and capability.");
+
+        Task Select(string id) => themes.SelectAsync(new MediaItemDetail
+        {
+            ContentId = id, Themes = new() { OwnerId = id },
+        }, CancellationToken.None);
+        void Check(int settingsReads, int capabilityReads, string stage)
+        {
+            if (wire.SettingsReads != settingsReads || wire.CapabilityReads != capabilityReads)
+                throw new InvalidOperationException($"Unexpected theme reads after {stage}: settings={wire.SettingsReads}, capability={wire.CapabilityReads}.");
+        }
+    }
+
+    private sealed class ThemeCacheWire : HttpMessageHandler
+    {
+        public bool Enabled = true;
+        public int SettingsReads, CapabilityReads;
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            string json;
+            switch (request.RequestUri?.AbsolutePath)
+            {
+                case "/api/v2/settings/values/effective":
+                    SettingsReads++;
+                    json = Enabled
+                        ? """{"items":[{"key":"ui.theme_music_enabled","value":true},{"key":"ui.theme_music_loop","value":false}]}"""
+                        : """{"items":[{"key":"ui.theme_music_enabled","value":false},{"key":"ui.theme_music_loop","value":false}]}""";
+                    break;
+                case "/api/v2/catalog/themes/capabilities":
+                    CapabilityReads++;
+                    json = """{"state":"unavailable","allowed":false}""";
+                    break;
+                default:
+                    throw new InvalidOperationException("Unexpected theme cache fixture request.");
+            }
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                { Content = new StringContent(json, Encoding.UTF8, "application/json") });
+        }
+    }
+
     internal static IServiceCollection AddMediaParityFixture(this IServiceCollection services)
         => services; // Compatibility for the shared runner; dependencies are scoped below.
     internal static async Task RunAsync(StackPanel parent)

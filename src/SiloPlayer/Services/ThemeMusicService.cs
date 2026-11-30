@@ -2,6 +2,7 @@ using Microsoft.UI.Dispatching;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Catalog;
 using SiloPlayer.Core.Services;
+using System.Text.Json;
 using Windows.Media.Core;
 using Windows.Media.Playback;
 
@@ -9,6 +10,11 @@ namespace SiloPlayer.Services;
 
 public sealed class ThemeMusicService : IThemeAudioSink, IDisposable
 {
+    private const string EnabledKey = "ui.theme_music_enabled";
+    private const string LoopKey = "ui.theme_music_loop";
+    // Match the WebUI's effective-settings and theme capability freshness.
+    private const long SettingsFreshMs = 5 * 60 * 1000;
+    private const long CapabilityFreshMs = 60 * 1000;
     private readonly SiloApiClient _client;
     private readonly SettingsApi _settings;
     private readonly AuthService _auth;
@@ -21,16 +27,37 @@ public sealed class ThemeMusicService : IThemeAudioSink, IDisposable
     private long _generation;
     private string? _detailOwner, _suppressedOwner;
     private (long Session, string Server, string? Profile) _authority;
+    private long _settingsRevision;
+    private sealed record ThemeSettings(ApiRequestContext Context, long Revision, long ReadAt, bool Enabled, bool Loop);
+    private sealed record ThemeCapability(ApiRequestContext Context, long Revision, long ReadAt, Capability Value);
+    private ThemeSettings? _cachedSettings;
+    private ThemeCapability? _cachedCapability;
     public ThemeMusicService(SiloApiClient client, SettingsApi settings, AuthService auth, PlayerService playback)
     {
         _client = client; _settings = settings; _auth = auth; _playback = playback;
         _session = new(AuthorizeAsync, this); _authority = Authority();
         auth.UserChanged += AccountChanged; auth.LoggedOut += Stop;
+        settings.LocalProfileSettingChanged += OnSettingChanged;
         playback.StateChanged += PlaybackChanged;
     }
     private (long, string, string?) Authority() => (_auth.SessionGeneration, _client.BaseUrl, _auth.SelectedProfileId);
     private void AccountChanged() { if (_authority != Authority()) { _authority = Authority(); Stop(); _session.ResetAuthority(); _detailOwner = _suppressedOwner = null; } }
     private void PlaybackChanged(PlayerState state) { if (state != PlayerState.Idle) Interrupt(); }
+    private void OnSettingChanged(string key)
+    {
+        if (key is EnabledKey or LoopKey) Interlocked.Increment(ref _settingsRevision);
+    }
+
+    internal void ReceiveSettingChange(string channel, string eventName, JsonElement data)
+    {
+        if (channel != "user_settings" || eventName != "user_settings.changed" ||
+            data.ValueKind != JsonValueKind.Object || !data.TryGetProperty("key", out var key) ||
+            key.ValueKind != JsonValueKind.String) return;
+        if (data.TryGetProperty("profile_id", out var profile) && profile.ValueKind != JsonValueKind.Null &&
+            (profile.ValueKind != JsonValueKind.String || profile.GetString() != _auth.SelectedProfileId)) return;
+        OnSettingChanged(key.GetString()!);
+    }
+
     public async Task SelectAsync(MediaItemDetail item, CancellationToken ct)
     {
         _dispatcher ??= DispatcherQueue.GetForCurrentThread();
@@ -39,16 +66,38 @@ public sealed class ThemeMusicService : IThemeAudioSink, IDisposable
         if (_detailOwner != _suppressedOwner) _suppressedOwner = null;
         if (_detailOwner != null && _detailOwner == _suppressedOwner) return;
         var generation = ++_generation; var authority = Authority();
+        if (_playback.State != PlayerState.Idle || item.Themes == null || string.IsNullOrEmpty(authority.Item3)) { Stop(); return; }
+        var context = _client.CaptureContext();
+        var revision = Volatile.Read(ref _settingsRevision);
+        bool Current() => generation == _generation && authority == Authority() &&
+            _client.IsCurrentContext(context) && revision == Volatile.Read(ref _settingsRevision) &&
+            !ct.IsCancellationRequested;
         try
         {
-            var prefs = await _settings.GetEffectiveSettingsAsync(["ui.theme_music_enabled", "ui.theme_music_loop"], ct);
-            if (generation != _generation || authority != Authority() || ct.IsCancellationRequested) return;
-            if (prefs.Settings.FirstOrDefault(s => s.Key == "ui.theme_music_enabled")?.EffectiveValue != "true" ||
-                _playback.State != PlayerState.Idle || item.Themes == null || string.IsNullOrEmpty(authority.Item3)) { Stop(); return; }
-            var capability = await _client.GetAsync<Capability>("/api/v2/catalog/themes/capabilities", ct);
-            if (generation != _generation || authority != Authority() || ct.IsCancellationRequested) return;
-            if (capability.State != "available" || capability.Allowed == false) { Stop(); return; }
-            await _session.SelectAsync(item.Themes, prefs.Settings.FirstOrDefault(s => s.Key == "ui.theme_music_loop")?.EffectiveValue == "true", ct);
+            var prefs = _cachedSettings;
+            if (prefs == null || prefs.Context != context || prefs.Revision != revision ||
+                Environment.TickCount64 - prefs.ReadAt >= SettingsFreshMs)
+            {
+                var response = await _settings.GetEffectiveSettingsAsync(context, [EnabledKey, LoopKey], ct);
+                if (!Current()) return;
+                prefs = _cachedSettings = new(context, revision, Environment.TickCount64,
+                    response.Settings.FirstOrDefault(s => s.Key == EnabledKey)?.EffectiveValue == "true",
+                    response.Settings.FirstOrDefault(s => s.Key == LoopKey)?.EffectiveValue == "true");
+            }
+            if (!Current()) return;
+            if (!prefs.Enabled) { Stop(); return; }
+            var capability = _cachedCapability;
+            if (capability == null || capability.Context != context || capability.Revision != revision ||
+                Environment.TickCount64 - capability.ReadAt >= CapabilityFreshMs)
+            {
+                var response = await _client.SendRequestAsync<Capability>(context, HttpMethod.Get,
+                    "/api/v2/catalog/themes/capabilities", null, ct);
+                if (!Current()) return;
+                capability = _cachedCapability = new(context, revision, Environment.TickCount64, response);
+            }
+            if (!Current()) return;
+            if (capability.Value.State != "available" || capability.Value.Allowed == false) { Stop(); return; }
+            await _session.SelectAsync(item.Themes, prefs.Loop, ct);
         }
         catch (OperationCanceledException) { }
         catch { if (generation == _generation) Stop(); /* Optional audio errors never expose grants or block playback. */ }
@@ -107,6 +156,10 @@ public sealed class ThemeMusicService : IThemeAudioSink, IDisposable
     }
     public void Stop() { ++_generation; _stopImmediately = true; try { _session.Stop(); } finally { _stopImmediately = false; } }
     public void Dispose()
-    { _auth.UserChanged -= AccountChanged; _auth.LoggedOut -= Stop; _playback.StateChanged -= PlaybackChanged; StopAudio(); _session.Dispose(); }
+    {
+        _auth.UserChanged -= AccountChanged; _auth.LoggedOut -= Stop; _playback.StateChanged -= PlaybackChanged;
+        _settings.LocalProfileSettingChanged -= OnSettingChanged;
+        StopAudio(); _session.Dispose();
+    }
     private sealed class Capability { public string State { get; set; } = ""; public bool? Allowed { get; set; } }
 }
