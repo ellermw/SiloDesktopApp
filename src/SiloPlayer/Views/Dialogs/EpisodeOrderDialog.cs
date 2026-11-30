@@ -1,0 +1,508 @@
+using CommunityToolkit.Mvvm.Messaging;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.UI.Text;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
+using SiloPlayer.Controls;
+using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Localization;
+using SiloPlayer.Core.Models.Catalog;
+using SiloPlayer.Core.Services;
+using SiloPlayer.Helpers;
+using SiloPlayer.Messaging;
+using SiloPlayer.Services;
+
+namespace SiloPlayer.Views.Dialogs;
+
+internal sealed partial class EpisodeOrderDialog : ContentDialog
+{
+    private const string Key = "web.item.episodeOrder.";
+    private readonly string _seriesId;
+    private readonly string _seriesTitle;
+    private readonly Func<Task> _refreshSeries;
+    private readonly Action _unsupported;
+    private readonly SiloApiClient _client = App.Services.GetRequiredService<SiloApiClient>();
+    private readonly EpisodeOrderApi _api = App.Services.GetRequiredService<EpisodeOrderApi>();
+    private readonly EpisodeOrderActivity _activity = App.Services.GetRequiredService<EpisodeOrderActivity>();
+    private readonly AuthService _auth = App.Services.GetRequiredService<AuthService>();
+    private readonly ToastService _toast = App.Services.GetRequiredService<ToastService>();
+    private readonly AccessibilityService? _accessibility = App.Services.GetService<AccessibilityService>();
+    private readonly ApiIdentityContext _identity;
+    private readonly long _access;
+    private readonly CancellationTokenSource _lifetime = new();
+    private readonly CancellationTokenRegistration _navigation;
+    private readonly Grid _root = new();
+    private readonly Grid _heading = new();
+    private readonly Grid _editor = new();
+    private readonly Grid _workspace = new();
+    private readonly StackPanel _body = new() { Spacing = 16 };
+    private readonly Grid _footer = new() { ColumnSpacing = 12, RowSpacing = 6 };
+    private readonly StackPanel _confirmation = new() { Spacing = 12, Visibility = Visibility.Collapsed };
+    private readonly Border _notice = new() { Visibility = Visibility.Collapsed };
+    private readonly TextBlock _title;
+    private readonly TextBlock _subtitle;
+    private readonly Button _corner;
+    private readonly TextBlock _history;
+    private readonly TextBlock _unplaced;
+    private readonly ProgressRing _savingRing = new() { Width = 15, Height = 15, IsHitTestVisible = false,
+        HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(9, 0, 0, 0),
+        Visibility = Visibility.Collapsed };
+    private readonly ScrollViewer _scroll;
+    private EpisodeOrderEditorState? _state;
+    private CancellationTokenSource? _fitsRead;
+    private EpisodeOrderChoice? _askedForFits;
+    private readonly Dictionary<EpisodeOrderChoice, AdminCustomSeasons> _fitCache = [];
+    private bool _readFailed, _fitsFailed, _saving, _allowClose, _confirming, _narrow, _readingConflict;
+
+    internal EpisodeOrderDialog(string seriesId, string seriesTitle, CancellationToken navigation,
+        Func<Task> refreshSeries, Action unsupported)
+    {
+        _seriesId = seriesId;
+        _seriesTitle = seriesTitle;
+        _refreshSeries = refreshSeries;
+        _unsupported = unsupported;
+        _identity = _client.CaptureIdentityContext();
+        _access = _client.CaptureContext().AccessGeneration;
+        _navigation = navigation.Register(() => DispatcherQueue.TryEnqueue(ForceClose));
+
+        _title = Text("", 15, bold: true);
+        _subtitle = Text(seriesTitle, 12, muted: true);
+        _corner = EditorDialogPresentation.CornerClose(this);
+        _heading.Padding = new Thickness(20, 14, 54, 12);
+        _heading.Children.Add(new StackPanel { Spacing = 3, Children = { _title, _subtitle } });
+        Title = _heading;
+        AutomationProperties.SetHelpText(this, T("description"));
+        EditorDialogPresentation.Configure(this, 1760, new Thickness(0));
+        Resources["ContentDialogTitleMargin"] = new Thickness(0);
+        Transitions = new TransitionCollection();
+        DefaultButton = ContentDialogButton.Primary;
+
+        _root.Children.Add(_editor);
+        _root.Children.Add(_confirmation);
+        _editor.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });
+        _editor.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        _body.Children.Add(_notice);
+        _body.Children.Add(_workspace);
+        _scroll = Scroll(_body);
+        _scroll.Padding = new Thickness(20, 14, 27, 16);
+        _editor.Children.Add(_scroll);
+        _history = Text(T("footer"), 12, muted: true);
+        _unplaced = Text("", 12, bold: true);
+        _unplaced.Foreground = Brush("WarningBrush");
+        _footer.Padding = new Thickness(20, 12, 20, 0);
+        _footer.Children.Add(IconText("history", _history));
+        _footer.Children.Add(_unplaced);
+        Grid.SetRow(_footer, 1);
+        _editor.Children.Add(_footer);
+        Content = _root;
+        InitializePickers();
+
+        AppLocalization.Register(this, Render);
+        PrimaryButtonClick += (sender, args) =>
+        {
+            if (_confirming) { _allowClose = true; return; }
+            args.Cancel = true;
+            DispatcherQueue.TryEnqueue(() => _ = ApplyAsync());
+        };
+        CloseButtonClick += (sender, args) =>
+        {
+            if (!_confirming) return;
+            args.Cancel = true;
+            _confirming = false;
+            Render();
+        };
+        Closing += (_, args) =>
+        {
+            if (_allowClose) return;
+            if (_saving) { args.Cancel = true; return; }
+            if (_confirming || _state?.Changed == true)
+            {
+                args.Cancel = true;
+                _confirming = !_confirming;
+                Render();
+            }
+        };
+        Opened += async (_, _) =>
+        {
+            if (XamlRoot is { } root) root.Changed += RootChanged;
+            _client.ContextInvalidated += OnContextInvalidated;
+            EditorDialogPresentation.PlaceCornerClose(this, _heading, _corner);
+            Render();
+            await LoadAsync();
+        };
+        Closed += (_, _) =>
+        {
+            _lifetime.Cancel();
+            _navigation.Dispose();
+            _client.ContextInvalidated -= OnContextInvalidated;
+            if (XamlRoot is { } root) root.Changed -= RootChanged;
+        };
+        Render();
+    }
+
+    private bool Current => _client.IsCurrentIdentityContext(_identity)
+        && _client.CaptureContext().AccessGeneration == _access && AuthorizationPolicy.CanCurateMetadata(_auth);
+    private bool Open => !_lifetime.IsCancellationRequested;
+
+    private void OnContextInvalidated()
+    {
+        if (!Current) DispatcherQueue.TryEnqueue(ForceClose);
+    }
+
+    private void ForceClose()
+    {
+        if (!Open) return;
+        _allowClose = true;
+        Hide();
+    }
+
+    private async Task LoadAsync()
+    {
+        if (!Current || !Open) { ForceClose(); return; }
+        try
+        {
+            var read = await _api.GetEpisodeOrderAsync(_client.CaptureContext(), _seriesId, true, _lifetime.Token);
+            if (!Current || !Open) return;
+            if (read == null) { _unsupported(); ForceClose(); return; }
+            _state = new(read);
+            Render();
+            QueueFits();
+        }
+        catch (Exception) when (!Open || !Current) { }
+        catch (Exception)
+        {
+            _readFailed = true;
+            Render();
+        }
+    }
+
+    private void Edit(Action<EpisodeOrderEditorState> edit)
+    {
+        if (_state == null || _saving || !Open || !Current) return;
+        edit(_state);
+        Render();
+        QueueFits();
+    }
+
+    private void QueueFits()
+    {
+        if (!Open || !Current || _state == null || _state.FitBasis == _askedForFits) return;
+        _askedForFits = _state.FitBasis;
+        _fitsRead?.Cancel();
+        _fitsFailed = false;
+        if (_fitCache.TryGetValue(_askedForFits, out var cached))
+        {
+            _state.AcceptFits(_askedForFits, cached);
+            Render();
+            QueueFits();
+            return;
+        }
+        _ = LoadFitsAsync(_askedForFits);
+    }
+
+    private async Task LoadFitsAsync(EpisodeOrderChoice basis)
+    {
+        using var read = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        _fitsRead = read;
+        Render();
+        try
+        {
+            var data = await _api.GetCustomSeasonsAsync(_client.CaptureContext(), _seriesId, basis, read.Token);
+            if (!Current || read.IsCancellationRequested || basis != _state?.FitBasis) return;
+            _fitsFailed = data == null;
+            if (data != null)
+            {
+                // The editor uses only the fit statistics. The later preview
+                // owns the episode lists and their artwork.
+                var fit = data.Body with { Seasons = [] };
+                _fitCache[basis] = fit;
+                _state.AcceptFits(basis, fit);
+            }
+        }
+        catch (Exception) when (read.IsCancellationRequested || !Current) { }
+        catch (Exception) { _fitsFailed = true; }
+        finally
+        {
+            if (ReferenceEquals(_fitsRead, read))
+            {
+                _fitsRead = null;
+                if (Open && Current)
+                {
+                    Render();
+                    QueueFits();
+                }
+            }
+        }
+    }
+
+    private async Task ApplyAsync()
+    {
+        if (!Open || !Current || _saving || _readingConflict || _state is not { CanApply: true } state) return;
+        if (!_activity.TryStart(_identity, _seriesId)) return;
+        var owner = _client.CaptureContext();
+        _saving = true;
+        state.BeginSave();
+        Render();
+        using var budget = new CancellationTokenSource(MaintenanceJobFollower.DefaultMaxWait);
+        Action<string?, ToastContainer.ToastKind>? finishToast = null;
+        var accepted = false;
+        var orderChanged = false;
+        void Accepted()
+        {
+            if (!Current || accepted) return;
+            accepted = true;
+            finishToast = _toast.StartProgress(T("applying", ("title", _seriesTitle)), T("appliedBody"), () => Current);
+            ForceClose();
+        }
+        void Retire()
+        {
+            if (!Current) budget.Cancel();
+        }
+        _client.ContextInvalidated += Retire;
+        try
+        {
+            var result = await _api.SaveEpisodeOrderAndWaitAsync(owner, _seriesId, state.ETag!, state.Choice,
+                _ => DispatcherQueue.TryEnqueue(Accepted), budget.Token);
+            if (!Current) return;
+            orderChanged = result.Outcome is EpisodeOrderSaveOutcome.Applied or EpisodeOrderSaveOutcome.RenumberFailed
+                or EpisodeOrderSaveOutcome.RenumberUnconfirmed or EpisodeOrderSaveOutcome.SavedNotApplied;
+            if (result.Outcome is EpisodeOrderSaveOutcome.Applied or EpisodeOrderSaveOutcome.RenumberFailed
+                or EpisodeOrderSaveOutcome.RenumberUnconfirmed)
+            {
+                Accepted();
+                var applied = result.Outcome == EpisodeOrderSaveOutcome.Applied;
+                finishToast?.Invoke(T(applied ? "appliedDone" : "applyFailed", ("title", _seriesTitle)),
+                    applied ? ToastContainer.ToastKind.Success : ToastContainer.ToastKind.Error);
+                finishToast = null;
+                PublishRenumbering();
+                return;
+            }
+            if (!Open) return;
+            if (result.Outcome == EpisodeOrderSaveOutcome.NotSupported) { _unsupported(); ForceClose(); return; }
+            state.ObserveSave(result);
+            if (result.Outcome == EpisodeOrderSaveOutcome.Conflict)
+            {
+                orderChanged = true;
+                await ReadConflictAsync(state);
+            }
+            else if (EpisodeOrderEditorState.FailureKey(result.Outcome) is { } failure)
+                _toast.Error(AppStrings.Get(failure));
+        }
+        catch (OperationCanceledException) when (!Current) { }
+        catch (Exception) { if (Current && Open) _toast.Error(T("saveFailed")); }
+        finally
+        {
+            _client.ContextInvalidated -= Retire;
+            finishToast?.Invoke(null, ToastContainer.ToastKind.Progress);
+            _activity.Finish(_identity, _seriesId, orderChanged && Current);
+            _saving = false;
+            if (Open && Current) Render();
+        }
+    }
+
+    private async Task ReadConflictAsync(EpisodeOrderEditorState state)
+    {
+        _readingConflict = true;
+        Render();
+        try
+        {
+            var latest = await _api.GetEpisodeOrderAsync(_client.CaptureContext(), _seriesId, true, _lifetime.Token);
+            if (Open && Current && latest != null) state.ObserveConflictOrder(latest);
+        }
+        catch (Exception) { /* The 412 already supplied the current validator. */ }
+        finally { _readingConflict = false; }
+    }
+
+    private void PublishRenumbering()
+    {
+        var context = _client.CaptureContext();
+        WeakReferenceMessenger.Default.Send(new MediaSurfaceChanged(MediaSurfaceChangeKind.ItemMetadataRefreshed,
+            _seriesId, _seriesId, context: context));
+        App.Services.GetService<DetailMetadataChangeHub>()?.NotifyItemChanged(_seriesId, structural: true);
+    }
+
+    private void Render()
+    {
+        _narrow = (XamlRoot?.Size.Width ?? 1100) < 680;
+        _title.Text = _confirming ? AppStrings.Get("web.item.arrangeSeasons.discardTitle") : T("title");
+        AutomationProperties.SetHelpText(this, _confirming ? T("discardBody") : T("description"));
+        _subtitle.Visibility = _confirming ? Visibility.Collapsed : Visibility.Visible;
+        PrimaryButtonText = _confirming ? AppStrings.Get("web.item.arrangeSeasons.discard") : T("apply");
+        CloseButtonText = AppStrings.Get(_confirming ? "web.item.arrangeSeasons.keepEditing" : "common.cancel");
+        IsPrimaryButtonEnabled = _confirming || !_saving && !_readingConflict && _state?.CanApply == true;
+        IsSecondaryButtonEnabled = false;
+        _corner.IsEnabled = !_saving;
+        _editor.Visibility = _confirming ? Visibility.Collapsed : Visibility.Visible;
+        _confirmation.Visibility = _confirming ? Visibility.Visible : Visibility.Collapsed;
+        _confirmation.Padding = new Thickness(20, 10, 20, 12);
+        _confirmation.Children.Clear();
+        if (_confirming) _confirmation.Children.Add(Text(T("discardBody"), 14, muted: true));
+        _history.Text = T("footer");
+        _unplaced.Text = _state is { Unplaced: > 0 } state ? T("unplacedShort", ("count", state.Unplaced)) : "";
+        _unplaced.Visibility = _unplaced.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        RenderNotice();
+        RenderPickers();
+        Reflow();
+    }
+
+    private void RenderNotice()
+    {
+        _notice.Visibility = _state?.Notice == null ? Visibility.Collapsed : Visibility.Visible;
+        if (_state?.Notice == null) return;
+        _notice.CornerRadius = new CornerRadius(12);
+        _notice.Padding = new Thickness(14);
+        _notice.BorderThickness = new Thickness(1);
+        _notice.BorderBrush = Tinted("WarningBrush", .45);
+        _notice.Background = Tinted("WarningBrush", .12);
+        var saved = _state.Notice == EpisodeOrderSaveOutcome.SavedNotApplied;
+        var message = saved ? T("savedNotApplied") : _state.HasConflictOrder
+            ? T("conflictInlineNow", ("order", EpisodeOrderText.EpisodeOrderSummary(_state.Saved))) : T("conflictInline");
+        var label = Text(message, 13, bold: true);
+        AutomationProperties.SetLiveSetting(label, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
+        var row = IconText("warning", label, "WarningBrush");
+        if (!saved) { _notice.Child = row; return; }
+        var refresh = Command(T("refreshSeries"), "episode-order-refresh", "AccentButtonStyle");
+        refresh.Click += async (_, _) =>
+        {
+            if (!Open || !Current || _saving) return;
+            ForceClose();
+            try { await _refreshSeries(); }
+            catch (Exception) { if (Current) _toast.Error(AppStrings.Get("web.item.toast.refreshFailed")); }
+        };
+        var layout = new Grid { RowSpacing = 10, ColumnSpacing = 12 };
+        layout.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+        if (_narrow)
+        {
+            layout.RowDefinitions.Add(new() { Height = GridLength.Auto });
+            layout.RowDefinitions.Add(new() { Height = GridLength.Auto });
+            Grid.SetRow(refresh, 1);
+        }
+        else
+        {
+            layout.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+            Grid.SetColumn(refresh, 1);
+        }
+        layout.Children.Add(row);
+        layout.Children.Add(refresh);
+        _notice.Child = layout;
+    }
+
+    private void RootChanged(XamlRoot root, XamlRootChangedEventArgs args)
+    {
+        var narrow = root.Size.Width < 680;
+        if (narrow != _narrow) Render();
+        else
+        {
+            SetPickerGrid();
+            Reflow();
+        }
+    }
+
+    private void Reflow()
+    {
+        var size = XamlRoot?.Size ?? new Windows.Foundation.Size(1100, 840);
+        _narrow = size.Width < 680;
+        var width = _confirming ? Math.Min(460, size.Width) : Math.Min(1760, size.Width - (_narrow ? 0 : 48));
+        _root.Width = _heading.Width = Math.Max(160, width - 2);
+        CornerRadius = new CornerRadius(_narrow && !_confirming ? 0 : 12);
+        _footer.ColumnDefinitions.Clear();
+        _footer.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+        _footer.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        _footer.RowDefinitions.Clear();
+        _footer.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        _footer.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        Grid.SetColumn(_unplaced, _narrow ? 0 : 1);
+        Grid.SetRow(_unplaced, _narrow ? 1 : 0);
+        _unplaced.HorizontalAlignment = HorizontalAlignment.Right;
+
+        EditorDialogPresentation.ReflowCommands(this, _narrow, new Thickness(20, 12, 20, 14), buttonHeight: 36);
+        if (EditorDialogPresentation.Descendants<Border>(this).FirstOrDefault(border => border.Name == "BackgroundElement") is { } surface)
+            surface.MaxHeight = Math.Max(160, size.Height - (_narrow && !_confirming ? 0 : 48));
+        _accessibility?.ApplySaved(this);
+        _heading.Measure(new Windows.Foundation.Size(_heading.Width, double.PositiveInfinity));
+        var commands = EditorDialogPresentation.Descendants<Grid>(this).FirstOrDefault(grid => grid.Name == "CommandSpace");
+        if (commands?.Children.OfType<Button>().FirstOrDefault(button => button.Name == "PrimaryButton") is { } primary)
+        {
+            if (!commands.Children.Contains(_savingRing)) commands.Children.Add(_savingRing);
+            Grid.SetColumn(_savingRing, Grid.GetColumn(primary));
+            Grid.SetRow(_savingRing, Grid.GetRow(primary));
+            _savingRing.IsActive = _saving;
+            _savingRing.Visibility = _saving ? Visibility.Visible : Visibility.Collapsed;
+            if (_saving) primary.Padding = new Thickness(30, 4, 12, 4);
+            if (commands.Children.OfType<Button>().FirstOrDefault(button => button.Name == "CloseButton") is { } cancel)
+                cancel.IsEnabled = !_saving;
+        }
+        commands?.Measure(new Windows.Foundation.Size(_root.Width, double.PositiveInfinity));
+        var height = _narrow ? size.Height : Math.Min(1080, size.Height - 48);
+        _root.Height = _confirming ? double.NaN : Math.Max(80, height - _heading.DesiredSize.Height
+            - (commands?.DesiredSize.Height ?? 62) - 2);
+    }
+
+    private string? FocusedChoice(FrameworkElement choices)
+    {
+        if (choices.XamlRoot is not { } root || FocusManager.GetFocusedElement(root) is not RadioButton focused
+            || !EditorDialogPresentation.Descendants<RadioButton>(choices).Contains(focused)) return null;
+        return AutomationProperties.GetAutomationId(focused);
+    }
+
+    private void RestoreChoiceFocus(FrameworkElement choices, string? focused)
+    {
+        if (focused == null) return;
+        if (EditorDialogPresentation.Descendants<RadioButton>(choices).FirstOrDefault(radio =>
+                radio.IsEnabled && AutomationProperties.GetAutomationId(radio) == focused) is { } target)
+            DispatcherQueue.TryEnqueue(() => { if (target.IsLoaded) target.Focus(FocusState.Keyboard); });
+    }
+
+    private static string T(string key, params (string Name, object Value)[] args)
+        => AppStrings.Get(Key + key, args.ToDictionary(arg => arg.Name, arg => (object?)arg.Value));
+
+    private static Brush Brush(string key) => (Brush)Application.Current.Resources[key];
+    private static Brush Tinted(string key, double opacity) => new SolidColorBrush(((SolidColorBrush)Brush(key)).Color) { Opacity = opacity };
+
+    private static TextBlock Text(string text, double size, bool muted = false, bool bold = false) => new()
+    {
+        Text = text, FontSize = size, TextWrapping = TextWrapping.Wrap,
+        Foreground = Brush(muted ? "SecondaryTextBrush" : "PrimaryTextBrush"),
+        FontWeight = bold ? FontWeights.SemiBold : FontWeights.Normal,
+    };
+
+    private static Button Command(string text, string id, string style = "GhostButtonStyle")
+    {
+        var button = new Button { Content = Text(text, 13, bold: true), Padding = new Thickness(10, 6, 10, 6),
+            Style = (Style)Application.Current.Resources[style] };
+        AutomationProperties.SetAutomationId(button, id);
+        AutomationProperties.SetName(button, text);
+        return button;
+    }
+
+    private static ScrollViewer Scroll(FrameworkElement content) => new()
+    {
+        Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+        HorizontalScrollMode = ScrollMode.Disabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        HorizontalContentAlignment = HorizontalAlignment.Stretch,
+    };
+
+    private static Grid IconText(string icon, TextBlock text, string brush = "SecondaryTextBrush")
+    {
+        var row = new Grid { ColumnSpacing = 8 };
+        row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+        FrameworkElement graphic = icon switch
+        {
+            "history" => WebUiIcon.Navigation(icon, 14, Brush(brush)),
+            "warning" => new Border
+            {
+                Width = 28, Height = 28, CornerRadius = new CornerRadius(7), Background = Tinted(brush, .15),
+                Child = new FontIcon { Glyph = "\uE7BA", FontSize = 14, Foreground = Brush(brush) },
+            },
+            _ => WebUiIcon.Create(icon, 14, Brush(brush)),
+        };
+        graphic.VerticalAlignment = VerticalAlignment.Top;
+        row.Children.Add(graphic);
+        Grid.SetColumn(text, 1);
+        row.Children.Add(text);
+        return row;
+    }
+}

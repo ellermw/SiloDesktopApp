@@ -1412,6 +1412,8 @@
                         </ScrollViewer>
                     </StackPanel>
 
+                    <ContentControl x:Name="EpisodeOrderSummaryHost" Visibility="Collapsed" HorizontalContentAlignment="Stretch" />
+
                     <!-- Sibling Episodes (shown when viewing an episode — other episodes in same season) -->
                     <StackPanel x:Name="SiblingEpisodesSection" Visibility="Collapsed" Spacing="20">
                         <Grid>

@@ -142,7 +142,7 @@ public sealed partial class ItemDetailPage : Page
         _seasonParentPlaybackRevision = ViewModel.ParentPlaybackRevision;
         _uiCustomizationService = App.Services.GetRequiredService<UICustomizationService>();
         this.InitializeComponent();
-        SiloPlayer.Services.AppLocalization.Register(this, ViewModel.RefreshLocalization);
+        SiloPlayer.Services.AppLocalization.Register(this, () => { ViewModel.RefreshLocalization(); RenderEpisodeOrderSummary(); });
         SimilarCarouselHost.Children.Remove(SimilarScroller);
         SimilarCarouselHost.Children.Add(new CarouselRail(SimilarScroller, webUiEdges: true));
         ComposeHeroLayout();
@@ -1326,6 +1326,7 @@ public sealed partial class ItemDetailPage : Page
             _ = RefreshVersionQualityAsync();
             _ = LoadAdvisoryDisplayAsync(ViewModel.Item, navigationToken);
             _ = LoadMediaActionCapabilitiesAsync(ViewModel.Item, navigationToken);
+            StartEpisodeOrderSummary(ViewModel.Item, navigationToken);
             var music = App.Services.GetService<SiloPlayer.Services.ThemeMusicService>();
             if (music != null) _ = music.SelectAsync(ViewModel.Item, navigationToken);
             _requestSeasonsContentId = null;
@@ -6779,6 +6780,7 @@ public sealed partial class ItemDetailPage : Page
             return Task.CompletedTask;
 
         SeasonsLoadingSkeleton.Visibility = Visibility.Collapsed;
+        RenderEpisodeOrderSummary();
         if (!ViewModel.SeasonsLoadFailed) BuildSeasonCards();
         if (!ViewModel.SeasonsLoadFailed && ViewModel.Seasons.Count == 1)
         {
