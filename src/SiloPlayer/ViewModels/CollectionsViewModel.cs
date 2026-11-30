@@ -21,6 +21,7 @@ public partial class CollectionsViewModel : ObservableObject
     private readonly CatalogApi _catalogApi;
     private bool _loadInProgress;
     private long _loadGeneration;
+    private long _loadLanguage = -1;
     private ApiRequestContext? _loadContext;
     private ApiRequestContext? _displayContext;
     private Task<CollectionsApi.PersonalOrderSnapshot>? _dragSnapshot;
@@ -184,14 +185,20 @@ public partial class CollectionsViewModel : ObservableObject
     [ObservableProperty]
     private string? _lastImportMessage;
 
+    public Task RefreshLocalizedCollectionsAsync() => _loadLanguage == _catalogApi.LocalizedReadGeneration
+        ? Task.CompletedTask : LoadCollectionsCommand.ExecuteAsync(null);
+
     [RelayCommand(AllowConcurrentExecutions = true)]
     private async Task LoadCollectionsAsync()
     {
         var context = _requestClient?.CaptureContext();
-        if (_loadInProgress && _loadContext == context) return;
+        var language = _catalogApi.LocalizedReadGeneration;
+        if (_loadInProgress && _loadContext == context && _loadLanguage == language) return;
         var generation = ++_loadGeneration;
+        _loadLanguage = language;
         RetireServerCollectionLoads();
         bool Current() => generation == _loadGeneration && (context == null || _requestClient!.IsCurrentContext(context.Value));
+        bool CurrentRead() => Current() && language == _catalogApi.LocalizedReadGeneration;
         if (_displayContext != context)
         {
             Collections.Clear(); Groups.Clear(); ServerLibraries.Clear(); Profiles.Clear();
@@ -211,7 +218,7 @@ public partial class CollectionsViewModel : ObservableObject
         IsRefreshingServerCollections = true;
         ErrorMessage = null;
         ServerCollectionsErrorMessage = null;
-        var referenceTask = LoadViewerReferencesAsync();
+        var referenceTask = LoadViewerReferencesAsync(Current, CurrentRead);
         // Both reads start together and settle independently: the server's cards do not wait for the
         // profile's own, and neither one's failure hides the other.
         async Task PersonalAsync()
@@ -219,7 +226,7 @@ public partial class CollectionsViewModel : ObservableObject
             try
             {
                 var response = await _collectionsApi.GetCollectionsAsync();
-                if (Current())
+                if (CurrentRead())
                 {
                     Collections.Clear();
                     foreach (var c in response.Collections) Collections.Add(c);
@@ -229,11 +236,11 @@ public partial class CollectionsViewModel : ObservableObject
                     PersonalLoaded = true;
                 }
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (OperationCanceledException) when (!CurrentRead()) { }
+            catch (Exception ex)
             {
-                if (Current()) ErrorMessage = $"Failed to load collections: {LocalProblem(ex)}";
+                if (CurrentRead()) ErrorMessage = $"Failed to load collections: {LocalProblem(ex)}";
             }
-            catch (OperationCanceledException) { }
             finally
             {
                 if (Current()) IsLoading = false;
@@ -245,7 +252,7 @@ public partial class CollectionsViewModel : ObservableObject
             try
             {
                 var serverResponse = await _collectionsApi.GetServerCollectionsAsync();
-                if (Current())
+                if (CurrentRead())
                 {
                     ServerLibraries.Clear();
                     foreach (var library in serverResponse.Libraries) ServerLibraries.Add(library);
@@ -255,16 +262,16 @@ public partial class CollectionsViewModel : ObservableObject
                     // A library whose total now fits its teaser has no rest: what an earlier read left for it is stale.
                     foreach (var library in ServerLibraries.Where(l => l.TotalCount <= l.Collections.Count))
                     { _serverRest.Remove(library.LibraryId); _requestedServerLibraries.Remove(library.LibraryId); _serverCollectionErrors.Remove(library.LibraryId); }
-                    foreach (var libraryId in requested) { if (!Current()) break; await ReadServerLibraryAsync(libraryId); }
-                    if (Current()) ServerCollectionsChanged();
+                    foreach (var libraryId in requested) { if (!CurrentRead()) break; await ReadServerLibraryAsync(libraryId); }
+                    if (CurrentRead()) ServerCollectionsChanged();
                 }
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (OperationCanceledException) when (!CurrentRead()) { }
+            catch (Exception ex)
             {
                 // Report this independent failure without hiding the personal cards.
-                if (Current()) ServerCollectionsErrorMessage = $"Couldn't load server collections: {LocalProblem(ex)}";
+                if (CurrentRead()) ServerCollectionsErrorMessage = $"Couldn't load server collections: {LocalProblem(ex)}";
             }
-            catch (OperationCanceledException) { }
             finally
             {
                 if (Current()) IsLoadingServerCollections = false;
@@ -286,23 +293,21 @@ public partial class CollectionsViewModel : ObservableObject
         await referenceTask;
     }
 
-    private async Task LoadViewerReferencesAsync()
+    private async Task LoadViewerReferencesAsync(Func<bool> current, Func<bool> currentRead)
     {
-        var context = _requestClient?.CaptureContext();
-        bool Current() => context == null || _requestClient!.IsCurrentContext(context.Value);
         async Task ProfilesAsync()
         {
             // Without a profiles client no read is pending, so the page never waits for names it cannot get.
             if (_authApi == null) { ProfilesLoaded = true; return; }
             IsLoadingProfiles = !ProfilesLoaded;
-            try { var response = await _authApi.GetProfilesAsync(); if (!Current()) return; Profiles.Clear(); foreach (var profile in response.Profiles) Profiles.Add(profile); ProfilesLoaded = true; }
+            try { var response = await _authApi.GetProfilesAsync(); if (!current()) return; Profiles.Clear(); foreach (var profile in response.Profiles) Profiles.Add(profile); ProfilesLoaded = true; }
             catch { /* Optional profile names must not hide the collection list. */ }
-            finally { if (Current()) IsLoadingProfiles = false; }
+            finally { if (current()) IsLoadingProfiles = false; }
         }
         async Task CapabilitiesAsync()
         {
-            try { var response = await _collectionsApi.GetCollectionCapabilitiesAsync(); if (!Current()) return; Capabilities = response; OnPropertyChanged(nameof(Capabilities)); }
-            catch { if (Current()) { Capabilities = null; OnPropertyChanged(nameof(Capabilities)); } }
+            try { var response = await _collectionsApi.GetCollectionCapabilitiesAsync(); if (!currentRead()) return; Capabilities = response; OnPropertyChanged(nameof(Capabilities)); }
+            catch { if (currentRead()) { Capabilities = null; OnPropertyChanged(nameof(Capabilities)); } }
         }
         await Task.WhenAll(ProfilesAsync(), CapabilitiesAsync());
     }

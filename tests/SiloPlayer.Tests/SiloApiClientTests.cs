@@ -41,6 +41,7 @@ public sealed class SiloApiClientTests
             Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent))));
         client.SetAccessToken("diagnostic-secret-token");
         await new HomeApi(client).DismissItemAsync("next_up", "diagnostic-private-item", new { series_id = "diagnostic-private-series" });
+        TestLogIsolation.Flush(directory);
         var path = Path.Combine(directory, "api_diagnostics.txt");
         Assert.True(File.Exists(path), "Dismissal HTTP result was not persisted.");
         var lines = File.ReadAllLines(path).Where(line => line.Contains(action)).ToArray();

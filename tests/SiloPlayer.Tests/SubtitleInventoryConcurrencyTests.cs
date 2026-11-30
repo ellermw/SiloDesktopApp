@@ -7,6 +7,36 @@ namespace SiloPlayer.Tests;
 public sealed class SubtitleInventoryConcurrencyTests
 {
     [Fact]
+    public void OpenNativeMenuRechecksRoutesWhenTracksOrCachedSidecarsBecomeAvailable()
+    {
+        // The WinUI menu isn't constructed in this suite. Guard the path from
+        // an initially empty native inventory to enabled rows on a later tick.
+        var menu = Read("SiloPlayer", "PlayerService.NativeSubtitles.cs");
+        var availability = Between(menu, "bool RefreshAvailability()", "RefreshAvailability();");
+        var gate = availability.IndexOf("nextInventory != previousInventory", StringComparison.Ordinal);
+        var scan = availability.IndexOf("GetEmbeddedSubtitleTracks()", StringComparison.Ordinal);
+        var caches = availability.IndexOf("CachedSubtitleSidecarIndices()", StringComparison.Ordinal);
+        Assert.True(gate >= 0 && scan > gate && caches > scan);
+        Assert.Contains("CanUseNativeEmbeddedSubtitleTrack()", availability[..gate]);
+        Assert.Contains("owner.Mpv.TrackListRevision", availability[..gate]);
+        Assert.Contains("nativeAvailable.Contains(track) || sidecarIndices.Contains(track.Index)", availability[caches..]);
+        Assert.Contains("availableTracks.Add(track) : availableTracks.Remove(track)", availability[caches..]);
+
+        var refresh = Between(menu, "void Refresh()", "void Closed(");
+        var recheck = refresh.IndexOf("availabilityChanged = RefreshAvailability()", StringComparison.Ordinal);
+        var changed = refresh.IndexOf("if (availabilityChanged || nextState != choiceState)", StringComparison.Ordinal);
+        Assert.True(recheck >= 0 && changed > recheck);
+        Assert.Contains("UpdateChoices(Choices(choiceState))", refresh[changed..]);
+        Assert.Contains("timer.Tick += (_, _) => Refresh();", menu);
+        Assert.Contains("IsEnabled: available", menu);
+
+        var mpv = File.ReadAllText(Path.Combine(TestRepository.Root, "src", "SiloPlayer.Player", "MpvPlayer.cs"));
+        Assert.Contains("UD_TRACK_LIST, \"track-list\", MPV_FORMAT_NONE", mpv);
+        foreach (var caseLabel in new[] { "case UD_TRACK_LIST:", "case MPV_EVENT_FILE_LOADED:" })
+            Assert.Contains("Interlocked.Increment(ref _trackListRevision);", Between(mpv, caseLabel, "break;"));
+    }
+
+    [Fact]
     public void CaptureCycleAndAutoReadNativeInventoryOnceNotOncePerRow()
     {
         // PlayerService requires WinUI/libmpv. Guard the call graph here: one

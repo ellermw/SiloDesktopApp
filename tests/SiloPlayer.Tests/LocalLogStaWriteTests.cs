@@ -14,13 +14,9 @@ public sealed class LocalLogStaWriteTests
     {
         var directory = Path.Combine(Path.GetTempPath(), "silo-sta-log-" + Guid.NewGuid().ToString("N"));
         var gate = typeof(LocalLog).GetField("s_gate", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
-        var seam = typeof(LocalLog).GetField("s_avoidBlockingWait", BindingFlags.Static | BindingFlags.NonPublic)!;
-        var original = seam.GetValue(null);
-        var uiThreadId = -1;
         Thread? uiThread = null;
         var goFirst = new ManualResetEventSlim();
         var goLater = new ManualResetEventSlim();
-        seam.SetValue(null, new Func<bool>(() => Environment.CurrentManagedThreadId == Volatile.Read(ref uiThreadId)));
         try
         {
             // Not disposed: on failure the worker may still be signalling them.
@@ -28,7 +24,6 @@ public sealed class LocalLogStaWriteTests
             var laterWritten = new ManualResetEventSlim();
             uiThread = new Thread(() =>
             {
-                Volatile.Write(ref uiThreadId, Environment.CurrentManagedThreadId);
                 goFirst.Wait();
                 LocalLog.AppendLine("ui.txt", "first", directory);
                 LocalLog.AppendLines("ui.txt", ["second"], directory);
@@ -63,7 +58,6 @@ public sealed class LocalLogStaWriteTests
             goFirst.Set();
             goLater.Set();
             uiThread?.Join(TimeSpan.FromSeconds(5));
-            seam.SetValue(null, original);
             WaitForDeferredDrain();
             try { if (Directory.Exists(directory)) Directory.Delete(directory, true); } catch (IOException) { }
         }
@@ -75,19 +69,13 @@ public sealed class LocalLogStaWriteTests
         var directory = Path.Combine(Path.GetTempPath(), "silo-inflight-log-" + Guid.NewGuid().ToString("N"));
         var flags = BindingFlags.Static | BindingFlags.NonPublic;
         var gate = typeof(LocalLog).GetField("s_gate", flags)!.GetValue(null)!;
-        var seam = typeof(LocalLog).GetField("s_avoidBlockingWait", flags)!;
-        var original = seam.GetValue(null);
-        var uiThreadId = -1;
-        seam.SetValue(null, new Func<bool>(() => Environment.CurrentManagedThreadId == Volatile.Read(ref uiThreadId)));
         try
         {
             Monitor.Enter(gate);
             try
             {
-                // Only this caller gets the UI behavior; unrelated test workers remain synchronous.
                 var first = new Thread(() =>
                 {
-                    Volatile.Write(ref uiThreadId, Environment.CurrentManagedThreadId);
                     LocalLog.AppendLine("order.txt", "first", directory);
                 }) { IsBackground = true };
                 first.Start();
@@ -99,7 +87,6 @@ public sealed class LocalLogStaWriteTests
 
                 // Reentrant ownership exposes the empty-queue bypass deterministically:
                 // the earlier writer is waiting on this gate, while this caller can enter it.
-                Volatile.Write(ref uiThreadId, Environment.CurrentManagedThreadId);
                 LocalLog.AppendLine("order.txt", "second", directory);
                 Assert.False(File.Exists(Path.Combine(directory, "order.txt")),
                     "A later UI write overtook the earlier in-flight line.");
@@ -112,7 +99,6 @@ public sealed class LocalLogStaWriteTests
         }
         finally
         {
-            seam.SetValue(null, original);
             WaitForDeferredDrain();
             if (Directory.Exists(directory)) Directory.Delete(directory, true);
         }
@@ -224,16 +210,11 @@ public sealed class LocalLogStaWriteTests
         var directory = Path.Combine(Path.GetTempPath(), "silo-crash-log-" + Guid.NewGuid().ToString("N"));
         var flags = BindingFlags.Static | BindingFlags.NonPublic;
         var gate = typeof(LocalLog).GetField("s_gate", flags)!.GetValue(null)!;
-        var seam = typeof(LocalLog).GetField("s_avoidBlockingWait", flags)!;
-        var original = seam.GetValue(null);
-        var uiThreadId = -1;
-        seam.SetValue(null, new Func<bool>(() => Environment.CurrentManagedThreadId == Volatile.Read(ref uiThreadId)));
         try
         {
             string[]? crashSeenByHandler = null;
             var ui = new Thread(() =>
             {
-                Volatile.Write(ref uiThreadId, Environment.CurrentManagedThreadId);
                 using (LocalLog.BeginWriteThrough())
                 {
                     LocalLog.AppendLine("crash.txt", "fatal /media?token=fixture-secret", directory);
@@ -265,7 +246,6 @@ public sealed class LocalLogStaWriteTests
         }
         finally
         {
-            seam.SetValue(null, original);
             WaitForDeferredDrain();
             if (Directory.Exists(directory)) Directory.Delete(directory, true);
         }
@@ -302,14 +282,29 @@ public sealed class LocalLogStaWriteTests
     }
 
     [Fact]
-    public void OtherThreadsStillWriteBeforeReturning()
+    public async Task PoolThreadAppendsReturnWhileWriterIsBlocked()
     {
-        var directory = Path.Combine(Path.GetTempPath(), "silo-sta-log-" + Guid.NewGuid().ToString("N"));
+        var directory = Path.Combine(Path.GetTempPath(), "silo-worker-log-" + Guid.NewGuid().ToString("N"));
+        var gate = typeof(LocalLog).GetField("s_gate", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+        Task writers = Task.CompletedTask;
         try
         {
-            LocalLog.AppendLine("worker.txt", "immediate", directory);
-            Assert.EndsWith("immediate", Assert.Single(File.ReadAllLines(Path.Combine(directory, "worker.txt"))));
+            lock (gate)
+            {
+                writers = Task.WhenAll(Enumerable.Range(0, 64).Select(i =>
+                    Task.Run(() => LocalLog.AppendLine("worker.txt", $"entry {i}", directory))));
+                Assert.True(writers.Wait(TimeSpan.FromSeconds(5)), "An append waited on the disk writer.");
+                Assert.False(File.Exists(Path.Combine(directory, "worker.txt")));
+                Assert.False(LocalLog.Flush(TimeSpan.Zero));
+            }
+            Assert.True(LocalLog.Flush(TimeSpan.FromSeconds(5)));
+            Assert.Equal(64, File.ReadAllLines(Path.Combine(directory, "worker.txt")).Length);
         }
-        finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
+        finally
+        {
+            await writers;
+            TestLogIsolation.Flush(directory);
+            Directory.Delete(directory, true);
+        }
     }
 }

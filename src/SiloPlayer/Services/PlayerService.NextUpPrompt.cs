@@ -22,9 +22,10 @@ public partial class PlayerService
     /// <summary>Whether Next Up opens early at <paramref name="mediaPosition"/> of the file now playing.</summary>
     private bool IsNextUpPromptDue(double mediaPosition)
     {
+        if (!NextUpPromptTiming.IsInWindow(mediaPosition, CurrentMediaDuration, NextUpPromptSeconds))
+            return false;
         var part = PlaybackPartSequence.PartOf(WatchDetail, ActiveMediaFileId);
-        return NextUpPromptTiming.IsDue(NextUpPromptSeconds, CurrentMediaDuration, mediaPosition,
-            part?.Index ?? 0, part?.Count ?? 1);
+        return !NextUpPromptTiming.HoldsForLaterPart(part?.Index ?? 0, part?.Count ?? 1);
     }
 
     /// <summary>

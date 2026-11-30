@@ -3,6 +3,18 @@ namespace SiloPlayer.Tests;
 public sealed class PlayerServiceSourceTests
 {
     [Fact]
+    public void NextUpChecksTheTimeWindowBeforeLookingUpTheFilePart()
+    {
+        var source = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "SiloPlayer",
+            "Services", "PlayerService.NextUpPrompt.cs"));
+        var window = source.IndexOf("if (!NextUpPromptTiming.IsInWindow(", StringComparison.Ordinal);
+        var part = source.IndexOf("PlaybackPartSequence.PartOf(", StringComparison.Ordinal);
+        Assert.True(window >= 0 && part > window);
+        Assert.Contains("return false;", source[window..part]);
+        Assert.Contains("!NextUpPromptTiming.HoldsForLaterPart(", source[part..]);
+    }
+
+    [Fact]
     public void PlaybackRequestDoesNotReadItsDisposableTokenSourceAfterPublication()
     {
         // CancelPendingPlayRequest may dispose the published source while
@@ -16,6 +28,28 @@ public sealed class PlayerServiceSourceTests
         Assert.True(publication >= 0);
         Assert.InRange(request.IndexOf("ownerCts.Token", StringComparison.Ordinal), 0, publication - 1);
         Assert.DoesNotContain("ownerCts.Token", request[publication..]);
+    }
+
+    [Fact]
+    public void QueuedPlayerLogsFlushOnBothUnhandledExceptionPathsAndWindowClose()
+    {
+        var app = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "SiloPlayer", "App.xaml.cs"));
+        var uiHandler = app.IndexOf("this.UnhandledException +=", StringComparison.Ordinal);
+        var domainHandler = app.IndexOf("AppDomain.CurrentDomain.UnhandledException +=", StringComparison.Ordinal);
+        var nextHandler = app.IndexOf("TaskScheduler.UnobservedTaskException +=", StringComparison.Ordinal);
+        var close = app.IndexOf("_window.Closed +=", StringComparison.Ordinal);
+        var afterLaunch = app.IndexOf("private void ForwardActivationToPrimary", StringComparison.Ordinal);
+        const string flushLogs = "PlayerService.FlushLogs();";
+        foreach (var handler in new[] { app[uiHandler..domainHandler], app[domainHandler..nextHandler] })
+        {
+            var flush = handler.IndexOf(flushLogs, StringComparison.Ordinal);
+            var lastCrashWrite = handler.LastIndexOf("\"crash.txt\"", StringComparison.Ordinal);
+            Assert.True(lastCrashWrite >= 0 && flush > lastCrashWrite);
+        }
+        Assert.Contains(flushLogs, app[close..afterLaunch]);
+
+        var player = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "SiloPlayer", "Services", "PlayerService.cs"));
+        Assert.Contains("Timer _logFlushTimer = new(_ => _queuedLog.TryFlush()", player);
     }
 
     [Fact]
@@ -885,7 +919,10 @@ public sealed class PlayerServiceSourceTests
         Assert.Contains("ws.Options.AddSubProtocol(\"silo.ticket.\" + ticket.Ticket)", websocket);
         Assert.DoesNotContain("AppendToken", websocket);
         Assert.Contains("_seenCommandIds", websocket);
-        Assert.Contains("new PlaybackWebSocket(_apiClient, _playbackApi, sessionId)", playerService);
+        // PB-08: the socket is built from the authority captured for this playback and kept across same-session reloads.
+        Assert.Contains("var authority = _activeAuthority;", playerService);
+        Assert.Contains("new PlaybackWebSocket(client, authority.PlaybackApi, sessionId)", playerService);
+        Assert.Contains("current.SessionId == sessionId && current.HasAuthority(client)", playerService);
     }
 
     [Fact]
