@@ -95,7 +95,7 @@ public sealed class ReportIssueDialog : ContentDialog
         AutomationProperties.SetLabeledBy(_note, _noteLabel);
         _form.Children.Add(new StackPanel { Spacing = 8, Children = { _noteLabel, _note, _noteTooLong, _noteHint } });
         _form.Children.Add(_playback);
-        AutomationProperties.SetLiveSetting(_error, AutomationLiveSetting.Assertive);
+        AutomationProperties.SetLiveSetting(_error, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Assertive);
         _form.Children.Add(_error);
 
         _statusRetry = new Button
@@ -103,7 +103,7 @@ public sealed class ReportIssueDialog : ContentDialog
             Content = _statusRetryText, Style = (Style)Application.Current.Resources["OutlineButtonStyle"], MinHeight = 32, Height = 32, Padding = new Thickness(12, 0, 12, 0),
         };
         _statusRetry.Click += async (_, _) => await _model.OpenAsync(_lifetime.Token);
-        AutomationProperties.SetLiveSetting(_statusErrorText, AutomationLiveSetting.Assertive);
+        AutomationProperties.SetLiveSetting(_statusErrorText, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Assertive);
         _statusError.Children.Add(_statusErrorText);
         _statusError.Children.Add(_statusRetry);
         _form.Children.Add(_statusError);
