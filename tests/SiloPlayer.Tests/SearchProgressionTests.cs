@@ -97,7 +97,7 @@ public sealed class SearchProgressionTests
         var vm = wire.ViewModel();
         for (var i = 1; i <= 9; i++)
         {
-            vm.Query = "star trek"[..i];
+            vm.Query = "stargazer"[..i];
             await vm.SearchCommand.ExecuteAsync(true);
             if (i < 9) await Task.Delay(150);
         }
