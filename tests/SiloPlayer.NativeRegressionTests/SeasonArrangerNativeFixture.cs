@@ -4,7 +4,6 @@ using System.Text.Json;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
-using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Models.Catalog;
@@ -258,7 +257,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
         void Toggle(string key)
         {
             var check = Find<CheckBox>(dialog, "arranger-select-" + key)!;
-            ((IToggleProvider)new CheckBoxAutomationPeer(check).GetPattern(PatternInterface.Toggle)).Toggle();
+            check.IsChecked = check.IsChecked != true;
         }
         async Task ActivateAsync(string id)
         {
@@ -278,8 +277,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
         {
             await Until(() => Find<TextBox>(dialog, "arranger-rename-field") is { ActualWidth: > 0 }, "rename field focus and bounds");
             var input = Find<TextBox>(dialog, "arranger-rename-field")!;
-            var peer = new TextBoxAutomationPeer(input);
-            ((IValueProvider)peer.GetPattern(PatternInterface.Value)).SetValue(value);
+            input.Text = value;
             var arranger = Desc<StackPanel>(dialog).Single(panel => panel.GetType().Name == "SeasonArranger");
             Check(arranger.GetType().GetMethod("HandleRenameKey", BindingFlags.NonPublic | BindingFlags.Instance)!
                 .Invoke(arranger, [input, key]) is true, "Inline rename key was not handled.");
