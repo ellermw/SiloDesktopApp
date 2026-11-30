@@ -307,7 +307,7 @@ public sealed class MpvVideoWindow : IDisposable
     public IntPtr Hwnd => _hwnd;
     internal bool CoversShell => !_isMiniBar && !_isPictureInPicture;
 
-    public void SetMpv(SiloPlayer.Player.MpvPlayer mpv) => _mpv = mpv;
+    public void SetMpv(SiloPlayer.Player.MpvPlayer? mpv) => _mpv = mpv;
 
     /// <summary>
     /// Toggle the Win32 cursor over the mpv video window. The Lua OSC

@@ -95,6 +95,7 @@ public sealed partial class MpvPlayer : IDisposable
     /// boundary, which occurs after <see cref="FileLoaded"/>.
     /// </summary>
     public event Action? PlaybackRestarted;
+    public event Action? Shutdown;
 
     /// <summary>Fired when a file fails to load or a playback error occurs (END_FILE with reason=error).</summary>
     public event Action<string>? PlaybackError;
@@ -344,6 +345,8 @@ public sealed partial class MpvPlayer : IDisposable
             SetOption("scripts", oscPath);
 
         // Enable mpv's input handling (keyboard + mouse forwarded from WndProc)
+        // Retain script bindings, including the OSC's non-forced bindings.
+        SetOption("input-builtin-bindings", "no");
         SetOption("input-default-bindings", "yes");
         SetOption("input-vo-keyboard", "yes");
         SetOption("input-cursor", "yes");
@@ -974,6 +977,7 @@ public sealed partial class MpvPlayer : IDisposable
 
     private void EventLoop()
     {
+        var pipelineSnapshotPending = false;
         while (!_disposed)
         {
             IntPtr evPtr = mpv_wait_event(_mpvHandle, 0.5);
@@ -1001,6 +1005,7 @@ public sealed partial class MpvPlayer : IDisposable
 
                     case MPV_EVENT_FILE_LOADED:
                         _diagnostics?.Record("file_loaded", new { position = Position, duration = Duration });
+                        pipelineSnapshotPending = true;
                         lock (_upscalingLock) _upscalingFileLoaded = true;
                         InvokeSafely(FileLoaded, nameof(FileLoaded));
                         break;
@@ -1011,11 +1016,16 @@ public sealed partial class MpvPlayer : IDisposable
 
                     case MPV_EVENT_PLAYBACK_RESTART:
                         _diagnostics?.Record("playback_restart", new { position = Position });
-                        _diagnostics?.Record("video_pipeline", GetVideoPipelineSnapshot());
+                        if (pipelineSnapshotPending)
+                        {
+                            pipelineSnapshotPending = false;
+                            _diagnostics?.Record("video_pipeline", GetVideoPipelineSnapshot());
+                        }
                         InvokeSafely(PlaybackRestarted, nameof(PlaybackRestarted));
                         break;
 
                     case MPV_EVENT_END_FILE:
+                        pipelineSnapshotPending = false;
                         lock (_upscalingLock) _upscalingFileLoaded = false;
                         if (ev.Data != IntPtr.Zero)
                         {
@@ -1052,7 +1062,8 @@ public sealed partial class MpvPlayer : IDisposable
                         break;
 
                     case MPV_EVENT_SHUTDOWN:
-                        return; // Exit the event loop
+                        if (!_disposed) InvokeSafely(Shutdown, nameof(Shutdown));
+                        return;
                 }
                 UpdateUpscaling();
             }
@@ -1292,6 +1303,8 @@ public sealed partial class MpvPlayer : IDisposable
     // handle only after in-flight calls have returned.
     private const int NativeTeardownFlag = 1 << 30;
     private int _nativeLeases;
+    private readonly TaskCompletionSource _nativeCleanupCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public Task NativeCleanupCompletion => _nativeCleanupCompletion.Task;
 
     private readonly struct NativeLease(MpvPlayer? owner) : IDisposable
     {
@@ -1356,6 +1369,7 @@ public sealed partial class MpvPlayer : IDisposable
         PauseChanged = null;
         PlaybackEnded = null;
         PlaybackRestarted = null;
+        Shutdown = null;
         PlaybackError = null;
         DirectStreamError = null;
         EofReached = null;
@@ -1453,5 +1467,6 @@ public sealed partial class MpvPlayer : IDisposable
             _apiTypePin.Free();
 
         _frameUpdateEvent.Dispose();
+        _nativeCleanupCompletion.TrySetResult();
     }
 }

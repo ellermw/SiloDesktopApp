@@ -233,6 +233,7 @@ public partial class PlayerService : IDisposable
     private Action<bool>? _mpvBufferingHandler;
     private Action? _mpvFileLoadedHandler;
     private Action? _mpvPlaybackRestartedHandler;
+    private Action? _mpvShutdownHandler;
     private Action? _mpvEofReachedHandler;
     private Action? _mpvPlaybackEndedHandler;
     private Action<string>? _mpvPlaybackErrorHandler;
@@ -5432,11 +5433,33 @@ public partial class PlayerService : IDisposable
     private void ResetFailedMpvInitialization()
     {
         try { UnwireMpvEvents(); } catch { }
-        try { _mpv?.Dispose(); } catch { }
+        var player = _mpv;
+        var video = _videoWindow;
         _mpv = null;
         RetireNativeMenus();
-        try { _videoWindow?.Dispose(); } catch { }
         _videoWindow = null;
+        video?.SetMpv(null);
+        video?.Hide();
+        if (player == null)
+        {
+            video?.Dispose();
+            return;
+        }
+        _ = DisposeRetiredMpvAsync(player, video, Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread());
+    }
+
+    private static async Task DisposeRetiredMpvAsync(MpvPlayer player, MpvVideoWindow? video,
+        Microsoft.UI.Dispatching.DispatcherQueue? dispatcher)
+    {
+        try
+        {
+            await Task.Run(player.Dispose).ConfigureAwait(false);
+            // Dispose can hand exceptional slow cleanup to another thread.
+            // Keep the HWND valid until libmpv has stopped drawing into it.
+            await player.NativeCleanupCompletion.ConfigureAwait(false);
+            if (video != null) dispatcher?.TryEnqueue(video.Dispose);
+        }
+        catch (Exception ex) { LogToFile("state_trace.txt", $"Retired player cleanup failed: {ex.Message}"); }
     }
 
     private void UnwireMpvEvents()
@@ -5448,6 +5471,7 @@ public partial class PlayerService : IDisposable
         if (_mpvBufferingHandler != null) _mpv.BufferingChanged -= _mpvBufferingHandler;
         if (_mpvFileLoadedHandler != null) _mpv.FileLoaded -= _mpvFileLoadedHandler;
         if (_mpvPlaybackRestartedHandler != null) _mpv.PlaybackRestarted -= _mpvPlaybackRestartedHandler;
+        if (_mpvShutdownHandler != null) _mpv.Shutdown -= _mpvShutdownHandler;
         if (_mpvEofReachedHandler != null) _mpv.EofReached -= _mpvEofReachedHandler;
         if (_mpvPlaybackEndedHandler != null) _mpv.PlaybackEnded -= _mpvPlaybackEndedHandler;
         if (_mpvPlaybackErrorHandler != null) _mpv.PlaybackError -= _mpvPlaybackErrorHandler;
@@ -5680,6 +5704,23 @@ public partial class PlayerService : IDisposable
     {
         if (_mpv == null) return;
         UnwireMpvEvents();
+
+        var player = _mpv;
+        var dispatcher = App.MainWindowInstance?.DispatcherQueue ??
+            Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
+        _mpvShutdownHandler = () => dispatcher?.TryEnqueue(async () =>
+        {
+            if (!ReferenceEquals(player, _mpv)) return;
+            LogToFile("state_trace.txt", "Native player shut down unexpectedly");
+            if (State == PlayerState.Fullscreen) ExitAnyFullscreen();
+            ResetFailedMpvInitialization();
+            if (State != PlayerState.Idle || _playbackCts != null)
+            {
+                try { await CloseAsync(); }
+                catch (Exception ex) { LogToFile("state_trace.txt", $"Native shutdown cleanup failed: {ex.Message}"); }
+            }
+        });
+        player.Shutdown += _mpvShutdownHandler;
 
         _mpvPositionHandler = (pos) =>
         {
