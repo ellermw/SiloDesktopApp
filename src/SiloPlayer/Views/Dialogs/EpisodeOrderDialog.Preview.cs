@@ -341,9 +341,11 @@ internal sealed partial class EpisodeOrderDialog
             detail.Children.Add(location);
         }
         var summary = new Grid { ColumnSpacing = 10 };
-        summary.ColumnDefinitions.Add(new() { Width = new GridLength(32) });
+        const double positionWidth = 32;
+        summary.ColumnDefinitions.Add(new() { Width = new GridLength(positionWidth) });
         summary.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
         var position = Text(row.Number.ToString(AppStrings.FormatCulture), 14, muted: true, bold: true);
+        position.Width = positionWidth;
         position.VerticalAlignment = VerticalAlignment.Center;
         position.TextAlignment = TextAlignment.Center;
         position.TextWrapping = TextWrapping.NoWrap;
