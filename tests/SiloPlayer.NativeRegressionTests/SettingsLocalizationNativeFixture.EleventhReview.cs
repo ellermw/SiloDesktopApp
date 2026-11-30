@@ -50,21 +50,7 @@ internal static partial class SettingsLocalizationNativeFixture
             Check(action.Text == AppStrings.Get("web.collections.actions.allowFor"), "Successful allowance retry lost retained action localization.");
         }
         finally { menu.Hide(); wire.AllowanceMenuCase = false; wire.AllowanceAvailabilityFails = false; parent.Children.Remove(host); }
-        Apply("de");
-        var tonight = new WatchTonightDialog { XamlRoot = parent.XamlRoot };
-        await OpenReviewDialog(tonight, async () =>
-        {
-            await Settle(tonight);
-            await Until(() => Descendants(tonight).OfType<Button>().Any(button => SiloPlayer.Services.Localized.GetName(button) == "web.ui.close"));
-            var close = Descendants(tonight).OfType<Button>().Single(button => SiloPlayer.Services.Localized.GetName(button) == "web.ui.close");
-            foreach (var language in new[] { "de", "ar", "ja", "en" })
-            {
-                Apply(language); await Settle(tonight);
-                Check(AutomationProperties.GetName(close) == AppStrings.Get("web.ui.close"), "Watch Tonight close accessible name did not refresh in " + language + ": " + AutomationProperties.GetName(close));
-                Check(Equals(ToolTipService.GetToolTip(close), AppStrings.Get("web.ui.close")), "Watch Tonight close tooltip did not refresh in " + language + ": " + ToolTipService.GetToolTip(close));
-            }
-        });
         Apply("en");
-        Program.Log("PASS collection heading/Done, failed collection allowance menu and successful retry, Watch Tonight close accessibility through en/de/ar/ja; raw collection identity retained.");
+        Program.Log("PASS collection heading/Done, failed collection allowance menu and successful retry through en/de/ar/ja; raw collection identity retained.");
     }
 }

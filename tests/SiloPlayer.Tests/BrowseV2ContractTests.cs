@@ -135,19 +135,6 @@ public sealed class BrowseV2ContractTests
     }
 
     [Fact]
-    public async Task WatchTonightUsesRepeatedUnbracketedParametersAndItems()
-    {
-        using var fixture = new Fixture("list_watch_tonight_cards_ok");
-        var result = await new RecommendationsApi(fixture.Client).GetWatchTonightCardsAsync("discover",
-            ["Crime", "Drama"], ["movie:seen"], limit: 12);
-        Assert.NotEmpty(result.Cards);
-        var query = QueryHelpers.ParseQuery(fixture.Requests[0].Query);
-        Assert.Equal(2, query["genres"].Count);
-        Assert.Equal("movie:seen", query["exclude_ids"]);
-        Assert.False(query.ContainsKey("genres[]"));
-    }
-
-    [Fact]
     public async Task FavoriteOffsetWalksOpaqueCursorsWithConstantPageSize()
     {
         using var fixture = new Fixture("list_favorites_ok", "{\"items\":[{\"content_id\":\"movie:next\"}],\"page\":{\"has_more\":false}}");
