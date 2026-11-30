@@ -23,6 +23,12 @@ internal static class ActualTransportReloadNativeFixture
 
     internal static async Task VerifyAbandonedHlsRequestAsync()
     {
+        await VerifyHlsRetryAsync(abandon: true);
+        await VerifyHlsRetryAsync(abandon: false);
+    }
+
+    private static async Task VerifyHlsRetryAsync(bool abandon)
+    {
         using var web = new TcpListener(IPAddress.Loopback, 0);
         web.Start();
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -37,8 +43,11 @@ internal static class ActualTransportReloadNativeFixture
                 var stream = upstream.GetStream();
                 using var headers = new StreamReader(stream, leaveOpen: true);
                 while (await headers.ReadLineAsync(stop.Token) is { Length: > 0 }) { }
-                Interlocked.Increment(ref requests);
-                await stream.WriteAsync("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray(), stop.Token);
+                var attempt = Interlocked.Increment(ref requests);
+                var response = attempt == 1
+                    ? "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray()
+                    : "HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\n#EXTM3U\n"u8.ToArray();
+                await stream.WriteAsync(response, stop.Token);
                 firstResponse.TrySetResult();
             }
         });
@@ -46,16 +55,30 @@ internal static class ActualTransportReloadNativeFixture
         var relayed = new Uri(proxy.Start());
         try
         {
-            using (var downstream = new TcpClient())
+            using var downstream = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            await downstream.ConnectAsync(IPAddress.Loopback, relayed.Port, stop.Token);
+            using var stream = new NetworkStream(downstream);
+            await stream.WriteAsync(Encoding.ASCII.GetBytes(
+                $"GET {relayed.PathAndQuery} HTTP/1.1\r\nHost: {relayed.Authority}\r\nConnection: close\r\n\r\n"), stop.Token);
+            if (abandon)
             {
-                await downstream.ConnectAsync(relayed.Host, relayed.Port, stop.Token);
-                await downstream.GetStream().WriteAsync(Encoding.ASCII.GetBytes(
-                    $"GET {relayed.PathAndQuery} HTTP/1.1\r\nHost: {relayed.Authority}\r\nConnection: close\r\n\r\n"), stop.Token);
                 await firstResponse.Task.WaitAsync(stop.Token);
+                // An abortive close produces a reset, unlike a send-side half-close.
+                downstream.Close(0);
+                await Task.Delay(TimeSpan.FromMilliseconds(3600), stop.Token);
+                Require(Volatile.Read(ref requests) == 1, "The proxy retried upstream after the loopback peer reset the connection.");
+                Program.Log("PASS: abandoned HLS request issued one upstream GET and no retry after reset.");
             }
-            await Task.Delay(TimeSpan.FromMilliseconds(3600), stop.Token);
-            Require(Volatile.Read(ref requests) == 1, "The proxy retried upstream after the loopback peer disconnected.");
-            Program.Log("PASS: abandoned HLS request issued one upstream GET and no retry after disconnect.");
+            else
+            {
+                downstream.Shutdown(SocketShutdown.Send);
+                using var reader = new StreamReader(stream, leaveOpen: true);
+                var response = await reader.ReadToEndAsync(stop.Token);
+                Require(response.StartsWith("HTTP/1.1 200 OK\r\n", StringComparison.Ordinal) &&
+                    response.Contains("#EXTM3U", StringComparison.Ordinal), "The half-closed HLS request did not receive the retried playlist.");
+                Require(Volatile.Read(ref requests) == 2, "The half-closed HLS request did not retry exactly once.");
+                Program.Log("PASS: half-closed HLS request received its playlist after one retry.");
+            }
         }
         finally
         {

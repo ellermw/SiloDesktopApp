@@ -190,11 +190,7 @@ public sealed class HlsProxy : IDisposable
     {
         for (var attempt = 0; attempt < 15 && !ct.IsCancellationRequested; attempt++)
         {
-            // A readable socket with no buffered bytes has received FIN or reset.
-            // Keep the initial request compatible with clients that half-close
-            // after sending headers, but never start another upstream attempt
-            // once a waiting playback request has lost its downstream peer.
-            if (attempt > 0 && client.Poll(0, SelectMode.SelectRead) && client.Available == 0)
+            if (attempt > 0 && HasDownstreamConnectionError(client))
                 return;
             var remoteUrl = ApplyCurrentAuthentication(rawRemoteUrl);
             var responseStarted = false;
@@ -327,6 +323,19 @@ public sealed class HlsProxy : IDisposable
         }
 
         await WriteResponseAsync(stream, 404, "Not Found", "text/plain", null, headOnly, ct).ConfigureAwait(false);
+    }
+
+    private static bool HasDownstreamConnectionError(Socket client)
+    {
+        if (!client.Poll(0, SelectMode.SelectRead))
+            return false;
+
+        // A FIN only closes the peer's send side. A peek distinguishes EOF
+        // from a socket error without consuming any data.
+        Span<byte> probe = stackalloc byte[1];
+        client.Receive(probe, SocketFlags.Peek, out var error);
+        return error is SocketError.ConnectionReset or SocketError.ConnectionAborted
+            or SocketError.NetworkReset or SocketError.NotConnected;
     }
 
     private static async Task CopyWithIdleTimeoutAsync(
