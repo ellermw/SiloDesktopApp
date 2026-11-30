@@ -29,6 +29,7 @@ internal static class RequestsForYouStallNativeFixture
     private const double MountedRequestsGapLimitMs = 600;
     private const double CachedRequestsGapLimitMs = 400;
     private const double GapLimitMs = 180;
+    private static readonly TimeSpan RailWindowTimeout = TimeSpan.FromSeconds(2);
 
     internal static async Task RunAsync(StackPanel parent)
     {
@@ -173,28 +174,10 @@ internal static class RequestsForYouStallNativeFixture
         await UntilAsync(() => scroll.HorizontalOffset > 200 && BuiltCard(cards, 7) != null, "Right arrow into a previously unrealized card window");
 
         var end = TitlesPerDiscoveryRow - 1;
-        Require(cards.TryGetElement(end) == null, "Right must leave the remote end of the rail virtualized.");
-        // Observe a slot prepared by scrolling. GetOrCreateElement would set an
-        // explicit layout anchor and change the virtualizing path under test.
-        var prepared = new TaskCompletionSource<SlicedContent>(TaskCreationOptions.RunContinuationsAsynchronously);
-        void CapturePending(ItemsRepeater sender, ItemsRepeaterElementPreparedEventArgs args)
-        {
-            if (args.Index == end && args.Element is SlicedContent slot && IsPlaceholder(slot))
-                prepared.TrySetResult(slot);
-        }
-
-        SlicedContent pending;
-        cards.ElementPrepared += CapturePending;
-        try
-        {
-            Require(scroll.ChangeView(scroll.ScrollableWidth, null, null, true), "Requests must jump to its last title.");
-            pending = await prepared.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            Require(IsPlaceholder(pending), "A newly realized slot must still be pending when leaving Requests.");
-            navigation.Navigate<RecommendationsPage>();
-        }
-        finally { cards.ElementPrepared -= CapturePending; }
+        var pending = await JumpToPendingEndAsync(scroll);
         var reservedWidth = pending.Width;
         var reservedHeight = pending.MinHeight;
+        navigation.Navigate<RecommendationsPage>();
         await UntilAsync(() => !requests.IsLoaded && recommendations.IsLoaded, "departure with a pending card");
         await Task.Delay(80);
         Require(BuiltCard(pending) == null, "A pending Requests card built after departure.");
@@ -223,7 +206,8 @@ internal static class RequestsForYouStallNativeFixture
         await UntilAsync(() => requests.IsLoaded && scroll.ScrollableWidth > 1, "cached Requests rail reattached");
         var jump = Stopwatch.GetTimestamp();
         scroll.ChangeView(scroll.ScrollableWidth, null, null, true);
-        await UntilAsync(() => RailWindowReady(scroll, reservedWidth, end), "correct cards across the end viewport after cached return");
+        await UntilAsync(() => RailWindowReady(scroll, reservedWidth, end),
+            "correct cards across the end viewport after cached return", RailWindowTimeout - Stopwatch.GetElapsedTime(jump));
         var horizontalWait = Stopwatch.GetElapsedTime(jump).TotalMilliseconds;
         var endSlot = (SlicedContent)cards.TryGetElement(end)!;
         Require(Math.Abs(endSlot.ActualWidth - reservedWidth) < 1 && Math.Abs(endSlot.ActualHeight - reservedHeight) < 1.5,
@@ -242,23 +226,26 @@ internal static class RequestsForYouStallNativeFixture
         var bottomScroll = DiscoveryScroller(rows.Children[DiscoveryRows - 1])!;
         var vertical = Stopwatch.GetTimestamp();
         Require(pageScroll.ChangeView(null, pageScroll.ScrollableHeight, null, true), "Requests must scroll to later rails.");
-        await UntilAsync(() => pageScroll.VerticalOffset > 0 && BuiltCard((ItemsRepeater)bottomScroll.Content, 0) != null,
-            "first card of a bottom rail after a page jump");
+        await UntilAsync(() => pageScroll.VerticalOffset > 0 && RailWindowReady(bottomScroll, reservedWidth, 0),
+            "correct cards across the bottom rail viewport after a page jump", RailWindowTimeout - Stopwatch.GetElapsedTime(vertical));
         var verticalWait = Stopwatch.GetElapsedTime(vertical).TotalMilliseconds;
 
         // Preserve the simultaneous return that left a hole among visible slots.
+        var simultaneous = Stopwatch.GetTimestamp();
         var pageReturn = pageScroll.ChangeView(null, 0, null, true);
         var railReturn = scroll.ChangeView(0, null, null, true);
-        await UntilAsync(() => pageScroll.VerticalOffset < 1 && scroll.HorizontalOffset < 1,
-            $"first rail to return to the initial viewport (ChangeView returned page={pageReturn}, rail={railReturn})");
-        await UntilAsync(() => RailWindowReady(scroll, reservedWidth, 0),
-            "every initial viewport slot to contain its own title after the simultaneous return");
+        await UntilAsync(() => pageScroll.VerticalOffset < 1 && scroll.HorizontalOffset < 1 && RailWindowReady(scroll, reservedWidth, 0),
+            $"correct cards after the simultaneous return (ChangeView returned page={pageReturn}, rail={railReturn})",
+            RailWindowTimeout - Stopwatch.GetElapsedTime(simultaneous));
+        var simultaneousWait = Stopwatch.GetElapsedTime(simultaneous).TotalMilliseconds;
 
         async Task JumpAsync(double offset, int index, string window)
         {
+            var started = Stopwatch.GetTimestamp();
             var accepted = scroll.ChangeView(offset, null, null, true);
             await UntilAsync(() => Math.Abs(scroll.HorizontalOffset - offset) < 1 && cards.TryGetElement(index) != null,
-                $"{window} viewport to be realized (rail ChangeView returned {accepted})");
+                $"{window} viewport to be realized (rail ChangeView returned {accepted})",
+                RailWindowTimeout - Stopwatch.GetElapsedTime(started));
         }
 
         // Reverse as soon as the repeater realizes the requested window, while
@@ -266,23 +253,22 @@ internal static class RequestsForYouStallNativeFixture
         await JumpAsync(scroll.ScrollableWidth, end, "far");
         await JumpAsync(0, 0, "near");
         await JumpAsync(scroll.ScrollableWidth, end, "far");
-        await JumpAsync(0, 0, "return");
         var returnStarted = Stopwatch.GetTimestamp();
-        await UntilAsync(() => RailWindowReady(scroll, reservedWidth, 0),
-            "every returned viewport slot to contain the title for its own index");
+        var returned = scroll.ChangeView(0, null, null, true);
+        await UntilAsync(() => scroll.HorizontalOffset < 1 && RailWindowReady(scroll, reservedWidth, 0),
+            $"correct cards after the final jump (rail ChangeView returned {returned})",
+            RailWindowTimeout - Stopwatch.GetElapsedTime(returnStarted));
         var returnWait = Stopwatch.GetElapsedTime(returnStarted).TotalMilliseconds;
         Program.Log($"PASS: cached slices paused and resumed, arrow keys reached new cards, and a new card invoked its real route. " +
-            $"The end viewport filled in {horizontalWait:F0} ms and the bottom rail's first card in {verticalWait:F0} ms. " +
-            $"The final return filled every visible slot with the correct title in {returnWait:F0} ms after realization began.");
+            $"Every visible slot showed its own title within 2 seconds after each jump sequence. " +
+            $"End viewport {horizontalWait:F0} ms, bottom viewport {verticalWait:F0} ms, simultaneous return {simultaneousWait:F0} ms, final return {returnWait:F0} ms.");
 
         var names = RailWindow(scroll, reservedWidth).Select(index => new ButtonAutomationPeer(DiscoveryButton(cards, index)).GetName()).ToArray();
         Require(names.Select((name, index) => name.EndsWith($"Discovery title {index + 1}", StringComparison.Ordinal)).All(matches => matches) &&
             names.Distinct().Count() == names.Length, "The visible accessibility names must follow the collection order, once each.");
 
-        var unrealized = Enumerable.Range(0, TitlesPerDiscoveryRow).First(index => cards.TryGetElement(index) == null);
-        var retired = (SlicedContent)cards.GetOrCreateElement(unrealized);
-        Require(IsPlaceholder(retired), "The previous title should be virtualized again outside the initial window.");
         var oldButton = DiscoveryButton(cards, 0);
+        var retired = await JumpToPendingEndAsync(DiscoveryScroller(rows.Children[1])!);
         var routesBefore = routes.Count;
         navigation.NavigationRequestHandler = CaptureRoute;
         try
@@ -324,6 +310,31 @@ internal static class RequestsForYouStallNativeFixture
     private static bool IsPlaceholder(SlicedContent slot) => BuiltCard(slot) == null && slot.Children is { Count: 1 } &&
         slot.Children[0] is Border { IsHitTestVisible: false } placeholder &&
         AutomationProperties.GetAccessibilityView(placeholder) == AccessibilityView.Raw;
+
+    private static async Task<SlicedContent> JumpToPendingEndAsync(ScrollViewer scroll)
+    {
+        var cards = (ItemsRepeater)scroll.Content;
+        var end = cards.ItemsSourceView.Count - 1;
+        Require(cards.TryGetElement(end) == null, "The remote end must be virtualized before scrolling there.");
+        // Observe normal scroll realization. GetOrCreateElement sets a layout
+        // anchor that can survive recycling and leave a hole on return.
+        var prepared = new TaskCompletionSource<SlicedContent>(TaskCreationOptions.RunContinuationsAsynchronously);
+        void CapturePending(ItemsRepeater sender, ItemsRepeaterElementPreparedEventArgs args)
+        {
+            if (args.Index == end && args.Element is SlicedContent slot && IsPlaceholder(slot))
+                prepared.TrySetResult(slot);
+        }
+
+        cards.ElementPrepared += CapturePending;
+        try
+        {
+            Require(scroll.ChangeView(scroll.ScrollableWidth, null, null, true), "Requests must jump to its last title.");
+            var pending = await prepared.Task.WaitAsync(RailWindowTimeout);
+            Require(IsPlaceholder(pending), "The newly realized slot must still be pending.");
+            return pending;
+        }
+        finally { cards.ElementPrepared -= CapturePending; }
+    }
 
     private static FrameworkElement? BuiltCard(ItemsRepeater cards, int index) =>
         cards.TryGetElement(index) is SlicedContent slot ? BuiltCard(slot) : null;
@@ -425,15 +436,16 @@ internal static class RequestsForYouStallNativeFixture
         return longestGap.TotalMilliseconds;
     }
 
-    private static async Task UntilAsync(Func<bool> ready, string state)
+    private static async Task UntilAsync(Func<bool> ready, string state, TimeSpan? timeout = null)
     {
         var started = Stopwatch.GetTimestamp();
-        while (!ready())
+        var limit = timeout ?? TimeSpan.FromSeconds(10);
+        while (Stopwatch.GetElapsedTime(started) <= limit)
         {
-            if (Stopwatch.GetElapsedTime(started) > TimeSpan.FromSeconds(10))
-                throw new TimeoutException($"Timed out waiting for {state}.");
+            if (ready()) return;
             await Task.Delay(10);
         }
+        throw new TimeoutException($"Timed out waiting for {state}.");
     }
 
     private static void Require(bool condition, string message)
