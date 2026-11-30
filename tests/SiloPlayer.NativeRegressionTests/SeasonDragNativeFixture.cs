@@ -109,7 +109,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
             await Wait(() => !AnyPreview() && PopupDialog(root) == dialog && VisibleText(dialog, "2 selected")
                 && !Highlighted(SeasonRow(bridge)), "Escape cancels only the live drag");
             Check(Outline(SeasonRow(prologue)).Visibility == Visibility.Collapsed &&
-                Math.Abs(RowBackground(EpisodeRow("second"))!.Opacity - .08) < .005,
+                EpisodeTint(EpisodeRow("second"), .08),
                 "Escape did not restore the selected episode appearance or clear the dashed borders.");
             Release();
             await Wait(() => Order("second", "pilot", "other") && wire.CustomWrites == writes && dialog.PrimaryButtonText == "Save seasons",
@@ -218,7 +218,19 @@ internal static partial class EpisodeOrderDialogNativeFixture
             string NameOfGrip(string kind, string key) => AutomationProperties.GetName(Grip(kind, key));
             bool AnyPreview() => VisiblePart<Border>(dialog, "arranger-drag-preview") != null;
             bool PreviewText(string label) => VisiblePart<Border>(dialog, "arranger-drag-preview") is { } preview && HasText(preview, label);
-            bool Highlighted(FrameworkElement? row) => RowBackground(row) is SolidColorBrush brush && Math.Abs(brush.Opacity - .15) < .005;
+            bool Highlighted(FrameworkElement? row) => row?.Tag is string ? EpisodeTint(row, .15)
+                : RowBackground(row) is SolidColorBrush brush && Math.Abs(brush.Opacity - .15) < .005;
+            bool EpisodeTint(FrameworkElement? row, double strength)
+            {
+                if (RowBackground(row) is not SolidColorBrush { Opacity: 1 } brush || brush.Color.A != 255) return false;
+                var surface = ((SolidColorBrush)Application.Current.Resources["SurfaceBrush"]).Color;
+                var primary = ((SolidColorBrush)Application.Current.Resources["PrimaryTextBrush"]).Color;
+                return Close(surface.R, primary.R, brush.Color.R) && Close(surface.G, primary.G, brush.Color.G)
+                    && Close(surface.B, primary.B, brush.Color.B);
+
+                bool Close(byte background, byte foreground, byte actual) =>
+                    Math.Abs(background + (foreground - background) * strength - actual) <= 1;
+            }
             Brush? RowBackground(FrameworkElement? row) => row switch { Grid grid => grid.Background, Control control => control.Background, _ => null };
             double NumberWidth(string key)
             {
