@@ -373,15 +373,18 @@ public sealed class ItemDetailPrefetchCache
         ref List<CancellationTokenSource>? cancel)
     {
         var ids = contentIds.Where(id => !string.IsNullOrWhiteSpace(id)).Select(id => id!).ToHashSet(StringComparer.Ordinal);
-        if (ids.Count == 0 || (seriesIds.Count == 0 && ids.Any(id => !IsStandalone(id))))
+        if (ids.Count == 0 || (seriesIds.Count == 0 && ids.Any(id => !IsMovie(id) && !IsBook(id))))
         {
             ClearLocked(ref cancel);
             return;
         }
 
         EnsureCurrentContext(ref cancel);
+        // Book details can embed progress for other books in series and related rails.
+        var booksChanged = ids.Any(IsBook);
         ids.UnionWith(seriesIds);
         foreach (var entry in _entries.Values.Where(entry => ids.Contains(entry.Key.ContentId) ||
+                     (booksChanged && IsBook(entry.Key.ContentId)) ||
                      (seriesIds.Count > 0 && IsInChangedSeries(entry, seriesIds))).ToArray())
         {
             ids.Add(entry.Key.ContentId);
@@ -394,15 +397,17 @@ public sealed class ItemDetailPrefetchCache
     private static bool IsInChangedSeries(Entry entry, IReadOnlyCollection<string> seriesIds)
     {
         var id = entry.Key.ContentId;
-        if (IsStandalone(id)) return false;
+        if (IsMovie(id) || IsBook(id)) return false;
         if (seriesIds.Any(parent => SharesSeriesAnchor(id, parent))) return true;
         if (!entry.Task.IsCompletedSuccessfully) return true;
         var detail = entry.Task.Result;
         return detail.SeriesId is { } parent ? seriesIds.Contains(parent) : detail.Type is "season" or "episode";
     }
 
-    private static bool IsStandalone(string id) =>
-        id.StartsWith("movie-", StringComparison.Ordinal) || id.StartsWith("movie:", StringComparison.Ordinal) ||
+    private static bool IsMovie(string id) =>
+        id.StartsWith("movie-", StringComparison.Ordinal) || id.StartsWith("movie:", StringComparison.Ordinal);
+
+    private static bool IsBook(string id) =>
         id.StartsWith("audiobook-", StringComparison.Ordinal) || id.StartsWith("audiobook:", StringComparison.Ordinal) ||
         id.StartsWith("ebook-", StringComparison.Ordinal) || id.StartsWith("ebook:", StringComparison.Ordinal);
 

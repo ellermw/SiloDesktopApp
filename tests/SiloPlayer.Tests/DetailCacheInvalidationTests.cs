@@ -163,6 +163,40 @@ public sealed class DetailCacheInvalidationTests
     }
 
     [Fact]
+    public async Task AudiobookSaveRefreshesSiblingProgressWithoutDroppingMovies()
+    {
+        const string playedBook = "audiobook-a";
+        const string sibling = "audiobook-b";
+        const string movie = "movie-1";
+        var progress = 0.25;
+        var cache = new ItemDetailPrefetchCache((id, _) => Task.FromResult(new MediaItemDetail
+        {
+            ContentId = id,
+            Audiobook = id == sibling ? new()
+            {
+                Series = new() { Entries = [new() { ContentId = playedBook, ProgressRatio = progress }] }
+            } : null
+        }));
+        var messenger = new WeakReferenceMessenger();
+        DetailCacheInvalidation.Attach(cache, messenger);
+        var save = new TaskCompletionSource();
+        Task<MediaItemDetail> OpenSibling() => cache.GetSnapshotAsync(sibling, null, CancellationToken.None);
+
+        var prefetched = await OpenSibling();
+        var warmMovie = await cache.GetAsync(movie, CancellationToken.None);
+        messenger.Send(new PlaybackProgressUpdated(playedBook, 75, 100, completed: false) { Persisted = save.Task });
+        var beforeSave = await OpenSibling();
+        Assert.NotSame(prefetched, beforeSave);
+        Assert.Equal(0.25, Assert.Single(beforeSave.Audiobook!.Series!.Entries).ProgressRatio);
+
+        progress = 0.75;
+        save.SetResult();
+        await cache.WaitForProgressSettlementAsync(CancellationToken.None, playedBook);
+        Assert.Equal(0.75, Assert.Single((await OpenSibling()).Audiobook!.Series!.Entries).ProgressRatio);
+        Assert.Same(warmMovie, await cache.GetAsync(movie, CancellationToken.None));
+    }
+
+    [Fact]
     public async Task UnrelatedTrafficKeepsTheCacheWarm()
     {
         var (cache, fetches) = CreateCache();
