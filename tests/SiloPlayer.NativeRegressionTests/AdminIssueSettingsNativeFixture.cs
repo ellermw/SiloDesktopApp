@@ -272,7 +272,8 @@ internal static class AdminIssueSettingsNativeFixture
                 await CaptureAsync(dialog, $"issues-delete-{width}.png");
             }
             Invoke(DialogButton(dialog, "Cancel"));
-            await Until(() => Dialog(host) == null, "delete cancelled");
+            await Until(() => Dialog(host) == null && !Page().RequiresLeaveConfirmation,
+                "delete cancelled and dialog ownership released");
             Check(!server.Requests.Contains("DELETE " + Trackers + "/primary"), "Cancel sends no delete");
 
             Click(Page(), "IssuesDelete_primary");
@@ -283,7 +284,8 @@ internal static class AdminIssueSettingsNativeFixture
             Check(Shown(Page(), "IssuesTracker_primary"), "a refused delete keeps the connection listed");
             server.DeleteStatus = 204;
             Invoke(DialogButton(Dialog(host)!, "Delete"));
-            await Until(() => Dialog(host) == null && !Shown(Page(), "IssuesTracker_primary") && HasText(toasts, "Tracker deleted"),
+            await Until(() => Dialog(host) == null && !Page().RequiresLeaveConfirmation &&
+                !Shown(Page(), "IssuesTracker_primary") && HasText(toasts, "Tracker deleted"),
                 "confirmed delete rereads the tracker list");
             Check(server.DeleteTag == "\"primary-listed\"", "delete uses the reviewed row ETag");
 
