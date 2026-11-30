@@ -295,8 +295,9 @@ public sealed class LocalLogStaWriteTests
                     Task.Run(() => LocalLog.AppendLine("worker.txt", $"entry {i}", directory))));
                 Assert.True(writers.Wait(TimeSpan.FromSeconds(5)), "An append waited on the disk writer.");
                 Assert.False(File.Exists(Path.Combine(directory, "worker.txt")));
+                Assert.False(LocalLog.Flush(TimeSpan.Zero));
             }
-            TestLogIsolation.Flush(directory);
+            Assert.True(LocalLog.Flush(TimeSpan.FromSeconds(5)));
             Assert.Equal(64, File.ReadAllLines(Path.Combine(directory, "worker.txt")).Length);
         }
         finally

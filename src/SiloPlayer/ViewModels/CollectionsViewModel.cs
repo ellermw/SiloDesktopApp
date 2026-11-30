@@ -190,8 +190,10 @@ public partial class CollectionsViewModel : ObservableObject
         var context = _requestClient?.CaptureContext();
         if (_loadInProgress && _loadContext == context) return;
         var generation = ++_loadGeneration;
+        var language = _catalogApi.LocalizedReadGeneration;
         RetireServerCollectionLoads();
         bool Current() => generation == _loadGeneration && (context == null || _requestClient!.IsCurrentContext(context.Value));
+        bool CurrentRead() => Current() && language == _catalogApi.LocalizedReadGeneration;
         if (_displayContext != context)
         {
             Collections.Clear(); Groups.Clear(); ServerLibraries.Clear(); Profiles.Clear();
@@ -219,7 +221,7 @@ public partial class CollectionsViewModel : ObservableObject
             try
             {
                 var response = await _collectionsApi.GetCollectionsAsync();
-                if (Current())
+                if (CurrentRead())
                 {
                     Collections.Clear();
                     foreach (var c in response.Collections) Collections.Add(c);
@@ -229,9 +231,10 @@ public partial class CollectionsViewModel : ObservableObject
                     PersonalLoaded = true;
                 }
             }
+            catch (OperationCanceledException) when (!CurrentRead()) { }
             catch (Exception ex)
             {
-                if (Current()) ErrorMessage = $"Failed to load collections: {LocalProblem(ex)}";
+                if (CurrentRead()) ErrorMessage = $"Failed to load collections: {LocalProblem(ex)}";
             }
             finally
             {
@@ -244,7 +247,7 @@ public partial class CollectionsViewModel : ObservableObject
             try
             {
                 var serverResponse = await _collectionsApi.GetServerCollectionsAsync();
-                if (Current())
+                if (CurrentRead())
                 {
                     ServerLibraries.Clear();
                     foreach (var library in serverResponse.Libraries) ServerLibraries.Add(library);
@@ -258,10 +261,11 @@ public partial class CollectionsViewModel : ObservableObject
                     if (Current()) ServerCollectionsChanged();
                 }
             }
+            catch (OperationCanceledException) when (!CurrentRead()) { }
             catch (Exception ex)
             {
                 // Report this independent failure without hiding the personal cards.
-                if (Current()) ServerCollectionsErrorMessage = $"Couldn't load server collections: {LocalProblem(ex)}";
+                if (CurrentRead()) ServerCollectionsErrorMessage = $"Couldn't load server collections: {LocalProblem(ex)}";
             }
             finally
             {

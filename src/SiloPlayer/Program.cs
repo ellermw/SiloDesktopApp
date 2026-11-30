@@ -1,5 +1,6 @@
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
+using SiloPlayer.Core.Services;
 
 namespace SiloPlayer;
 
@@ -16,5 +17,6 @@ public static class Program
                 new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread()));
             new App();
         });
+        LocalLog.Flush(TimeSpan.FromSeconds(2));
     }
 }

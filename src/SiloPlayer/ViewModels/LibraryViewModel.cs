@@ -937,6 +937,7 @@ public partial class LibraryViewModel : ObservableObject
 
         if (pagesToLoad.Count == 0) return;
 
+        var language = _catalogApi.LocalizedReadGeneration;
         IsLoading = true;
         SetLocalizedMessage(nameof(ErrorMessage), () => null, value => ErrorMessage = value);
 
@@ -944,7 +945,7 @@ public partial class LibraryViewModel : ObservableObject
         {
             var tasks = pagesToLoad.Select(async page => (Page: page, Response: await FetchPageAsync(page, includeTotal: false, snapshot: _snapshot, ct: ct)));
             var results = await Task.WhenAll(tasks);
-            if (version != _queryVersion) return;
+            if (version != _queryVersion || language != _catalogApi.LocalizedReadGeneration) return;
 
             foreach (var result in results.OrderBy(r => r.Page))
             {
@@ -959,10 +960,10 @@ public partial class LibraryViewModel : ObservableObject
                 Items.SetPage(result.Page, result.Response.Items);
             PageLoaded?.Invoke();
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested || language != _catalogApi.LocalizedReadGeneration) { }
         catch (Exception ex)
         {
-            if (version == _queryVersion)
+            if (version == _queryVersion && language == _catalogApi.LocalizedReadGeneration)
                 SetLocalizedMessage(nameof(ErrorMessage), () => $"Failed to load catalog: {(ex is SiloPlayer.Core.Api.ApiException problem ? SiloPlayer.Core.Localization.ApiProblemText.Display(problem) : ex.Message)}", value => ErrorMessage = value);
         }
         finally
@@ -1085,6 +1086,7 @@ public partial class LibraryViewModel : ObservableObject
         var trace = SiloPlayer.Core.Services.LibraryPerformanceTrace.Enabled;
         using var operation = trace ? SiloPlayer.Core.Services.LocalLog.BeginOperation("catalog-" + Guid.NewGuid().ToString("N")) : null;
         var context = _catalogApi.CaptureContext();
+        var language = _catalogApi.LocalizedReadGeneration;
         var version = _queryVersion;
         var scope = new WindowQueryScope(Library!.Id, UseAdvancedRules, SelectedSort, SelectedOrder,
             SelectedGenre, SelectedStudio, SelectedContentRating, SelectedCountry, SelectedResolution,
@@ -1135,7 +1137,7 @@ public partial class LibraryViewModel : ObservableObject
         {
             response = await query.Read(startIndex, includeTotal, snapshot, nextCursor, ct);
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested || language != _catalogApi.LocalizedReadGeneration) { throw; }
         catch (Exception ex)
         {
             SiloPlayer.Core.Services.LocalLog.AppendException("catalog_errors.txt", ex,
@@ -1143,7 +1145,8 @@ public partial class LibraryViewModel : ObservableObject
             throw;
         }
         ct.ThrowIfCancellationRequested();
-        if (version != _queryVersion || context != _catalogApi.CaptureContext() || _catalogLibraryScope != LibraryCatalogScope(Library))
+        if (version != _queryVersion || context != _catalogApi.CaptureContext() || language != _catalogApi.LocalizedReadGeneration
+            || _catalogLibraryScope != LibraryCatalogScope(Library))
             throw new OperationCanceledException("Catalog continuation authority changed.", ct);
         if (trace)
             SiloPlayer.Core.Services.LocalLog.AppendLine("catalog_queries.txt",
