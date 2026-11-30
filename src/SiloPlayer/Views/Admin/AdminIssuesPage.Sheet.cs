@@ -63,6 +63,7 @@ public sealed partial class AdminIssuesPage
         _replyTo = null;
         _replyPicker = null;
         _replyInput = null;
+        _replySend = null;
     }
 
     private void RenderIssue()

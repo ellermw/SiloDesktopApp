@@ -20,6 +20,7 @@ public sealed partial class AdminIssuesPage
     private string? _replyTo;
     private ComboBox? _replyPicker;
     private TextBox? _replyInput;
+    private Button? _replySend;
     private ContentDialog? _issueActionDialog;
     public bool IssueActionDialogOpen => _issueActionDialog != null;
 
@@ -78,7 +79,7 @@ public sealed partial class AdminIssuesPage
         panel.Children.Add(reply);
         var validation = WithId(ErrorText(TooLongText()), "AdminIssueReplyValidation");
         panel.Children.Add(validation);
-        var send = Command("reply.send", "AdminIssueSendReply", async () =>
+        var send = _replySend = Command("reply.send", "AdminIssueSendReply", async () =>
         {
             if (!ReferenceEquals(_replyInput, reply)) return;
             var body = _replyDraft = reply.Text;
@@ -87,6 +88,7 @@ public sealed partial class AdminIssuesPage
             {
                 _replyDraft = "";
                 if (_replyInput != null) _replyInput.Text = "";
+                if (_replySend != null) _replySend.IsEnabled = false;
             }
         }, style: "AccentButtonStyle");
         panel.Children.Add(send);

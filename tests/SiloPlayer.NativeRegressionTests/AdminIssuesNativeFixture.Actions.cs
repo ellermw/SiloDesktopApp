@@ -219,7 +219,8 @@ internal static partial class AdminIssuesNativeFixture
         body.Text = "  Can you confirm playback now?  ";
         await SendReply();
         await Until(() => !page.Issue!.Busy && Find<TextBox>(sheet, "AdminIssueReplyBody")?.Text.Length == 0 &&
-            HasText(sheet, "Can you confirm playback now?"), "reply appears in timeline and clears input");
+            Find<Button>(sheet, "AdminIssueSendReply")?.IsEnabled == false &&
+            HasText(sheet, "Can you confirm playback now?"), "accepted reply appears in the timeline and disarms the empty composer");
         Check(server.SentRecipient == "r1" && server.SentReply == "Can you confirm playback now?", "private reply uses the selected reporter");
         await Captures(window, host, accessibility, "actions-reply-one", sheet, offset: double.PositiveInfinity);
         Find<ComboBox>(sheet, "AdminIssueReplyRecipient")!.SelectedIndex = 0;
@@ -231,7 +232,8 @@ internal static partial class AdminIssuesNativeFixture
         await Captures(window, host, accessibility, "actions-reply-refusal", sheet);
         server.WriteStatus = 0;
         await SendReply();
-        await Until(() => !page.Issue!.Busy && Find<TextBox>(sheet, "AdminIssueReplyBody")?.Text.Length == 0 && HasText(sheet, "Playback is ready."),
+        await Until(() => !page.Issue!.Busy && Find<TextBox>(sheet, "AdminIssueReplyBody")?.Text.Length == 0 &&
+            Find<Button>(sheet, "AdminIssueSendReply")?.IsEnabled == false && HasText(sheet, "Playback is ready."),
             "reply to all is appended");
         Check(server.SentRecipient == null && server.SentTag == null, "reply to all omits the recipient");
         await Captures(window, host, accessibility, "actions-reply-all", sheet, offset: double.PositiveInfinity);
