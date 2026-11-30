@@ -156,18 +156,35 @@ public sealed class AdminIssuesApiTests
     public async Task IssueActionsSendOnlyTheirContractMembersAndUseTheCapturedValidator()
     {
         using var h = new Harness();
-        h.Serve(Json(Issue, tag: "\"issue-2\""), "\"dialog-issue\"");
-        Assert.Equal("i1", (await h.Api.UpdateIssueAsync(h.Owner, "i1", "\"dialog-issue\"", new("resolved", "Fixed"))).Id);
+        var updated = JsonNode.Parse(Issue)!.AsObject();
+        updated["etag"] = "\"issue-2\"";
+        h.Serve(Json(updated.ToJsonString(), tag: "\"issue-2\""), "\"dialog-issue\"");
+        var resolved = await h.Api.UpdateIssueAsync(h.Owner, "i1", "\"dialog-issue\"", new("resolved", "Fixed"));
+        Assert.Equal(("i1", "resolved", "\"issue-2\""), (resolved.Id, resolved.Status, resolved.ETag));
         Request(h, "PATCH /api/v2/admin/issues/i1", """{"status":"resolved","note":"Fixed"}""");
-        h.Serve(Json(Issue, tag: "\"issue-2\""), "\"dialog-issue\"");
-        await h.Api.UpdateIssueAsync(h.Owner, "i1", "\"dialog-issue\"", new("open"));
+        updated["etag"] = "\"issue-3\"";
+        updated["status"] = "open";
+        updated["resolved_at"] = null;
+        updated.Remove("resolved_by_user_id");
+        updated.Remove("resolution_note");
+        h.Serve(Json(updated.ToJsonString(), tag: "\"issue-3\""), "\"issue-2\"");
+        var reopened = await h.Api.UpdateIssueAsync(h.Owner, "i1", "\"issue-2\"", new("open"));
+        Assert.Equal(("open", "\"issue-3\""), (reopened.Status, reopened.ETag));
+        Assert.Null(reopened.ResolvedAt);
         Request(h, "PATCH /api/v2/admin/issues/i1", """{"status":"open"}""");
 
-        h.Serve(Json(Activity, HttpStatusCode.Created));
-        Assert.Equal(ExpectedActivity, await h.Api.ReplyAsync(h.Owner, "i1", new("Reply")));
+        const string replyJson = """
+            {"id":"a2","kind":"comment","audience":"reporters","author":"admin","author_name":"Admin","body":"Reply","created_at":"2026-11-30T12:00:00Z"}
+            """;
+        var expected = ExpectedActivity with { Id = "a2", Kind = "comment", Audience = "reporters", Body = "Reply", ReportId = null, StatusFrom = null, StatusTo = null };
+        h.Serve(Json(replyJson, HttpStatusCode.Created));
+        Assert.Equal(expected, await h.Api.ReplyAsync(h.Owner, "i1", new("Reply")));
         Request(h, "POST /api/v2/admin/issues/i1/replies", """{"body":"Reply"}""");
-        h.Serve(Json(Activity, HttpStatusCode.Created));
-        await h.Api.ReplyAsync(h.Owner, "i1", new("Reply", "r1"));
+        var replyToReport = JsonNode.Parse(replyJson)!.AsObject();
+        replyToReport["audience"] = "report";
+        replyToReport["report_id"] = "r1";
+        h.Serve(Json(replyToReport.ToJsonString(), HttpStatusCode.Created));
+        Assert.Equal(expected with { Audience = "report", ReportId = "r1" }, await h.Api.ReplyAsync(h.Owner, "i1", new("Reply", "r1")));
         Request(h, "POST /api/v2/admin/issues/i1/replies", """{"body":"Reply","report_id":"r1"}""");
 
         h.Serve(new HttpResponseMessage(HttpStatusCode.Accepted));
@@ -242,13 +259,14 @@ public sealed class AdminIssuesApiTests
         })).Id);
         Request(h, "POST /api/v2/admin/issue-trackers",
             """{"plugin_id":"plugin-1","capability_id":"tracker","name":"Tracker","base_url":"tracker.local","config":{"project":"demo"},"enabled":true,"match_by_email":false,"request_integration_id":"request-1"}""");
-        h.Serve(Json(Connection, tag: "\"tracker-2\""), "\"opened-tracker\"");
-        await h.Api.UpdateTrackerConnectionAsync(h.Owner, "c1", "\"opened-tracker\"", new AdminIssueTrackerConnectionCreate
+        h.Serve(Json(Connection.Replace("tracker-1", "tracker-2", StringComparison.Ordinal), tag: "\"tracker-2\""), "\"opened-tracker\"");
+        var updated = await h.Api.UpdateTrackerConnectionAsync(h.Owner, "c1", "\"opened-tracker\"", new AdminIssueTrackerConnectionCreate
         {
             PluginId = "plugin-1", CapabilityId = "tracker", ApiKey = "", Enabled = false, RequestIntegrationId = "",
             Config = new Dictionary<string, JsonElement> { ["project"] = JsonSerializer.SerializeToElement<object?>(null) },
             ClearSecrets = ["credential"],
         });
+        Assert.Equal("\"tracker-2\"", updated.ETag);
         Request(h, "PATCH /api/v2/admin/issue-trackers/c1",
             """{"api_key":"","enabled":false,"request_integration_id":"","config":{"project":null},"clear_secrets":["credential"]}""");
 
