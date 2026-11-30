@@ -146,6 +146,13 @@ public sealed class AdminIssueSettingsController : IDisposable
         return ReadSettingsAsync(before.Owner!, adopt: true);
     }
 
+    public Task RetryTrackersAsync()
+    {
+        if (!Begin(state => state.TrackersFailed && !state.Busy && !state.TrackersLoading,
+            state => state with { TrackersLoading = true, KindsLoading = true }, out var before)) return Task.CompletedTask;
+        return Task.WhenAll(ReadTrackersAsync(before.Owner!), ReadKindsAsync(before.Owner!));
+    }
+
     public async Task SaveAsync()
     {
         if (!Begin(state => state.CanSave, state => state with { Saving = true }, out var before)) return;

@@ -210,6 +210,7 @@ internal static class AdminIssueSettingsNativeFixture
                 "controller adopted the reloaded revision");
             await Until(() => !Shown(Page(), "IssuesSave") && !Shown(Page(), "IssuesConflict") && Find<ToggleSwitch>(Page(), "IssuesEnabled")?.IsOn == true,
                 "the reloaded draft renders and the conflict and save bar close");
+            Check(true, "Reload reads the latest settings and renders the reloaded draft");
 
             Find<ToggleSwitch>(Page(), "IssuesEnabled")!.IsOn = false;
             picker.SelectedIndex = 0;
@@ -232,6 +233,7 @@ internal static class AdminIssueSettingsNativeFixture
             Check(server.SaveTag == "\"settings-2\"" && server.SaveBody == """{"enabled":false,"active_tracker_connection_id":""}""",
                 "saving uses the reloaded validator and both settings fields");
             Check(!HasText(Find<FrameworkElement>(Page(), "IssuesTracker_primary")!, "Active"), "Silo only clears the former destination badge");
+            await CaptureWidthsAsync(window, host, Page(), "saved");
 
             Find<ToggleSwitch>(Page(), "IssuesEnabled")!.IsOn = true;
             await Until(() => Shown(Page(), "IssuesDiscard"), "discard button");
@@ -256,6 +258,7 @@ internal static class AdminIssueSettingsNativeFixture
                 await Until(() => HasText(toasts, message) && server.Requests.Count(line => line == "GET " + Trackers) > before &&
                     Find<Button>(Page(), "IssuesTest_primary")?.IsEnabled == true, "tracker test result " + mode);
                 Check(true, "tracker test displayed " + message + " and refreshed the last check");
+                if (mode is 0 or 1) await CaptureWidthsAsync(window, host, Page(), mode == 0 ? "test-passed" : "test-failed");
             }
 
             Click(Page(), "IssuesDelete_primary");
@@ -311,6 +314,13 @@ internal static class AdminIssueSettingsNativeFixture
             var failed = await ReopenAsync();
             Check(Shown(failed, "IssuesSettingsError") && Shown(failed, "IssuesTrackersError"), "settings and tracker read errors have separate messages");
             await CaptureWidthsAsync(window, host, failed, "error");
+            Check(Shown(failed, "IssuesRetrySettings") && Shown(failed, "IssuesRetryTrackers"), "both errors offer Try again");
+            server.SettingsReadStatus = server.TrackersReadStatus = 200;
+            Click(failed, "IssuesRetrySettings");
+            await Until(() => Shown(failed, "IssuesEnabled") && Shown(failed, "IssuesRetryTrackers"), "General retry settled");
+            Click(failed, "IssuesRetryTrackers");
+            await Until(() => Shown(failed, "IssuesEnabled") && Shown(failed, "IssuesNoPlugin"), "successful retry renders settings and trackers");
+            Check(true, "Try again recovers both reads without leaving Issues");
 
             server.SettingsReadStatus = 404;
             AdminShellPage.Open(new(AdminRoute.Dashboard));
@@ -320,8 +330,19 @@ internal static class AdminIssueSettingsNativeFixture
             var registry = AdminShellPage.CreateRegistry();
             Check(!registry.IsVisible(request.Route) && !AdminNavigation.SearchGroups("send issues to", registry.IsVisible).SelectMany(group => group.Pages).Any(),
                 "missing endpoint removes navigation and search");
-            await ResizeAsync(window, host, 1440);
-            Check(!SidebarHasIssues(shell), "the unsupported Issues topic is absent from the sidebar");
+            foreach (var width in Widths)
+            {
+                await ResizeAsync(window, host, width);
+                if (width < 1024)
+                {
+                    var label = AdminText.T("web.admin.shell.mobileHeader.openNavigation");
+                    Invoke(Visuals(shell).OfType<Button>().Single(button => AutomationProperties.GetName(button) == label));
+                    await Task.Delay(80);
+                }
+                Check(!SidebarHasIssues(shell), $"the unsupported Issues topic is absent from navigation at {width}");
+                await CaptureAsync(host, $"issues-unavailable-{width}.png");
+                if (width < 1024) shell.TryGoBack();
+            }
         }
         finally
         {

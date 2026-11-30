@@ -31,7 +31,7 @@ public sealed partial class AdminIssueSettingsPage : Page, IAdminGutterScrollPag
     private readonly ToggleSwitch _enabled = new() { OffContent = "", OnContent = "", MinWidth = 0 };
     private readonly ComboBox _destination = U.Select(T("settings.general.destination"), "IssuesDestination", []);
     private readonly StackPanel _settingsLoading = new() { Spacing = 8, Margin = new(0, 14, 0, 14), Children = { U.Skeleton(36), U.Skeleton(36) } };
-    private readonly TextBlock _settingsError = Failure(T("settings.loadFailed"), "IssuesSettingsError");
+    private readonly StackPanel _settingsError;
     private readonly StackPanel _conflict;
     private readonly Button _reload = U.Action(AdminRequestsText.T("web.admin.common.editorConflict.reload"), "IssuesReload");
     private readonly AdminSettingsRow _enabledRow;
@@ -77,6 +77,8 @@ public sealed partial class AdminIssueSettingsPage : Page, IAdminGutterScrollPag
 
         _enabledRow = new(T("settings.general.enabled"), T("settings.general.enabledDescription"), _enabled);
         _destinationRow = new(T("settings.general.destination"), T("settings.general.destinationDescription"), _destination);
+        _settingsError = RetryPanel(T("settings.loadFailed"), "IssuesSettingsError", "IssuesRetrySettings",
+            controller => controller.ReloadAsync());
         var note = U.Text(AdminRequestsText.T("web.admin.common.editorConflict.message"), 13);
         AutomationProperties.SetLiveSetting(note, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Assertive);
         _conflict = new() { Spacing = 8, Margin = new(0, 14, 0, 14), Children = { note, _reload } };
@@ -166,7 +168,7 @@ public sealed partial class AdminIssueSettingsPage : Page, IAdminGutterScrollPag
         _queue.IsEnabled = AdminShellPage.CanOpen(new AdminRouteRequest(AdminRoute.IssueQueue));
         var draft = state.Owner?.IsCurrent == true ? state.Draft : null;
         _settingsLoading.Visibility = Visible(state.SettingsLoading && draft == null);
-        _settingsError.Visibility = Visible(state.SettingsFailed && draft == null);
+        _settingsError.Visibility = Visible(!state.SettingsLoading && state.SettingsFailed && draft == null);
         _enabledRow.Visibility = _destinationRow.Visibility = Visible(draft != null);
         _conflict.Visibility = Visible(draft != null && state.Conflict);
         _reload.IsEnabled = !state.SettingsLoading && !state.Busy;
@@ -222,7 +224,8 @@ public sealed partial class AdminIssueSettingsPage : Page, IAdminGutterScrollPag
         }
         else if (state.TrackersFailed && state.Trackers.Count == 0)
         {
-            fields.Children.Add(Failure(T("trackers.loadFailed"), "IssuesTrackersError"));
+            fields.Children.Add(RetryPanel(T("trackers.loadFailed"), "IssuesTrackersError", "IssuesRetryTrackers",
+                controller => controller.RetryTrackersAsync()));
         }
         else if (state.Trackers.Count == 0)
         {
@@ -383,12 +386,14 @@ public sealed partial class AdminIssueSettingsPage : Page, IAdminGutterScrollPag
         controller.Dispose();
     }
 
-    private static TextBlock Failure(string message, string id)
+    private StackPanel RetryPanel(string message, string id, string actionId, Func<AdminIssueSettingsController, Task> retry)
     {
-        var text = WithId(U.Text(message, 14), id);
+        var text = U.Text(message, 14);
         text.Foreground = AdminMonitorUi.Solid(AdminMonitorUi.Destructive);
-        text.Margin = new(0, 14, 0, 14);
-        return text;
+        var button = U.Action(SiloPlayer.Core.Localization.AppStrings.Get("common.tryAgain", fallback: "Try again"), actionId);
+        button.HorizontalAlignment = HorizontalAlignment.Left;
+        button.Click += async (_, _) => { if (_controller is { } controller) await retry(controller); };
+        return WithId(new StackPanel { Spacing = 8, Margin = new(0, 14, 0, 14), Children = { text, button } }, id);
     }
 
     private static TElement WithId<TElement>(TElement element, string id) where TElement : FrameworkElement

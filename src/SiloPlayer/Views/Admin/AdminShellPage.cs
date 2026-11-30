@@ -485,7 +485,7 @@ public sealed partial class AdminShellPage : Page
         {
             _drawerPanelHost.Children.Remove(drawer.Root);
             _drawerSidebar = BuildSidebar(embedded: true);
-            _drawerPanelHost.Children.Add(_drawerSidebar.Root);
+            _drawerPanelHost.Children.Insert(0, _drawerSidebar.Root);
         }
         RefreshSidebars();
         _refreshPluginSearch?.Invoke();
