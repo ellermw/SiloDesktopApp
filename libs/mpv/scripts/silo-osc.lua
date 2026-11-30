@@ -3485,6 +3485,7 @@ local function arm_osc_hide(delay)
 end
 
 show_osc = function()
+    if not state.should_tick() then return end
     state.visible = true
     state.target_alpha = 1
     if state.controller_focus_name then
@@ -3562,6 +3563,19 @@ local render_translation_buffering
 local render_pause_indicator
 local render_playback_wait
 
+function state.suspend_idle_osc()
+    -- Settle the HUD once so suspension cannot strand a partial fade.
+    if state.tick_timer then state.tick_timer:stop() end
+    if state.hide_timer then state.hide_timer:kill(); state.hide_timer = nil end
+    dismiss_transport_menus_for_fade()
+    local had_hud = state.current_alpha > 0
+    state.visible = false
+    state.current_alpha, state.target_alpha = 0, 0
+    if had_hud then render_osc() end
+    render_pause_indicator()
+    request_cursor_visibility(true)
+end
+
 local function tick()
     if render_buffering_quality then render_buffering_quality() end
     local now = mp.get_time()
@@ -3621,12 +3635,8 @@ local function tick()
         end
     end
 
-    -- Cursor visibility
-    if state.current_alpha > 0.1 then
-        request_cursor_visibility(true)
-    else
-        request_cursor_visibility(false)
-    end
+    -- The failure card owns the pointer independently of the transport fade.
+    request_cursor_visibility(state.playback_failure_visible or state.current_alpha > 0.1)
 end
 
 --------------------------------------------------------------------------------
@@ -4444,6 +4454,8 @@ local function render_playback_failure()
         return
     end
 
+    -- The card is rendered on demand, even when the idle HUD timer is stopped.
+    request_cursor_visibility(true)
     update_osd_dimensions()
     local ass = assdraw.ass_new()
     local W = state.osd_width
@@ -5503,7 +5515,7 @@ end
 -- Matches the webui player chrome (64x64 circle bg-black/50 + Play icon).
 render_pause_indicator = function()
     -- A continuing reload's spinner owns the centre; its freeze is not a viewer pause.
-    local should_show = state.pause and not state.osc_disabled and not state.translation_buffering
+    local should_show = state.pause and state.should_tick() and not state.translation_buffering
         and not state.transport_reloading
         and state.current_alpha < 0.1 and not (state.touch_input and state.native_menu_request)
 
@@ -6613,7 +6625,7 @@ local function handle_mouse_leave()
     request_tick()
     state.mouse_in_window = false
     state.mouse_in_bar = false
-    if not state.dragging_seek and not state.dragging_volume then
+    if state.should_tick() and not state.dragging_seek and not state.dragging_volume then
         arm_osc_hide(0.5)
     end
 end
@@ -7595,11 +7607,11 @@ local function observe_properties()
 
     mp.observe_property("idle-active", "bool", function(_, val)
         state.idle = val ~= false
-        if not state.should_tick() then
-            if state.tick_timer then state.tick_timer:stop() end
-            if state.hide_timer then state.hide_timer:kill(); state.hide_timer = nil end
+        if state.idle and not state.should_tick() then
+            state.suspend_idle_osc()
+        else
+            request_tick()
         end
-        request_tick()
     end)
 
     mp.observe_property("media-title", "string", function(_, val)
@@ -8248,7 +8260,7 @@ local function init()
         if state.should_tick() then
             tick()
         else
-            state.tick_timer:stop()
+            state.suspend_idle_osc()
         end
     end)
 
