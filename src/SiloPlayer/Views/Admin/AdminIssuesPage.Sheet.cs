@@ -42,9 +42,9 @@ public sealed partial class AdminIssuesPage
     partial void CloseIssueSheet()
     {
         _openIssueId = null;
+        RetireIssue();
         _issueActionDialog?.Hide();
         _sheet?.Close(restoreFocus: false);
-        RetireIssue();
     }
 
     private void RetireIssue()
