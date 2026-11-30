@@ -48,6 +48,12 @@ public sealed class AdminIssueTrackerEditorDraftTests
         draft.MatchByEmail = true;
         draft.Enabled = false;
         Assert.True(draft.CanSave);
+        draft.Name = " ";
+        Assert.False(draft.CanSave);
+        draft.Name = "  New tracker  ";
+        draft.BaseUrl = "";
+        Assert.False(draft.CanSave);
+        draft.BaseUrl = "  https://new.invalid  ";
         var write = draft.Build();
         Assert.Equal("New tracker", write.Name);
         Assert.Equal("https://new.invalid", write.BaseUrl);
@@ -217,6 +223,12 @@ public sealed class AdminIssueTrackerEditorDraftTests
         Assert.Equal("Choose another server.", draft.FieldErrors["request_integration_id"]);
         Assert.Equal("Project not found.", draft.FieldErrors["config.project"]);
         Assert.True(draft.FormError == "Plugin rejected ••••", "The schema secret is hidden from the form error.");
+        draft.RecordFailure(new ApiException("validation_failed", "Invalid", 422)
+        {
+            FieldErrors = [new("body.name", "invalid", "Choose another name.")],
+        });
+        Assert.Null(draft.FormError);
+        Assert.Equal("Choose another name.", Assert.Single(draft.FieldErrors).Value);
     }
 
     [Fact]

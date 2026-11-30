@@ -212,7 +212,7 @@ public sealed partial class AdminIssueSettingsPage
             AutomationProperties.SetName(_key, _keyLabel.Text);
             _schema?.Dispose();
             _schemaHost.Children.Clear();
-            _schema = _draft.Config == null ? null : new AdminPluginConfigView(_draft.Config, expandSections: true);
+            _schema = _draft.Config is { Form: not null } config ? new AdminPluginConfigView(config, expandSections: true) : null;
             if (_schema != null)
             {
                 _schema.DraftChanged += RenderStatus;
