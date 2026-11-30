@@ -6573,8 +6573,8 @@ public partial class PlayerService : IDisposable
         // busy or subtitle lock here would invert the final-load lock order.
         bool CanUseReplanSession(PlaybackStartResponse candidate) =>
             (OwnsSubtitleChoice() || MayFollowNewerChoice()) &&
-            (CurrentOwner() && OwnsReplanRevision() &&
-                (busyOwner == null && currentOwner == null || ReferenceEquals(candidate, replanSession)) ||
+            (CurrentPlayback() && OwnsReplanRevision() &&
+                (currentOwner?.CanUseSession(candidate) ?? (busyOwner == null || ReferenceEquals(candidate, replanSession))) ||
              PriorOwnerSubmittedLoad() && CurrentOwner(matchFileGeneration: false) && currentOwner == null);
         bool TryAdoptReplanSession(PlaybackStartResponse previous, PlaybackStartResponse replacement)
         {
@@ -6842,9 +6842,12 @@ public partial class PlayerService : IDisposable
                         // enters the restart gate. This worker still owns its
                         // native pause until a different file/load replaces it.
                         if (pausedForReplan && !_closing && _playbackTerminalState == null &&
-                            ReferenceEquals(mpv, _mpv) && ReferenceEquals(loadingOwner, _playbackCts) &&
+                            ReferenceEquals(authority, _activeAuthority) && ReferenceEquals(manager, _playbackManager) &&
+                            ReferenceEquals(mpv, _mpv) && ReferenceEquals(video, _videoWindow) &&
+                            ReferenceEquals(loadingOwner, _playbackCts) && content == ContentId &&
                             playGeneration == Volatile.Read(ref _playRequestGeneration) &&
-                            fileGeneration == Volatile.Read(ref _playbackFileGeneration))
+                            fileGeneration == Volatile.Read(ref _playbackFileGeneration) &&
+                            roomGeneration == Volatile.Read(ref _roomPlaybackGeneration))
                             RestorePlaybackStateAfterSubtitleChange(PauseIntent(), position, allowSeek: false);
                     }
                     if (transportMutationAttempted) _subtitleReplanPauseIntent = null;
