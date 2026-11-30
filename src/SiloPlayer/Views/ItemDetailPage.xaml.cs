@@ -142,6 +142,13 @@ public sealed partial class ItemDetailPage : Page
         _seasonParentPlaybackRevision = ViewModel.ParentPlaybackRevision;
         _uiCustomizationService = App.Services.GetRequiredService<UICustomizationService>();
         this.InitializeComponent();
+        MoreFlyout.Opened += (_, _) => DispatcherQueue.TryEnqueue(() =>
+        {
+            var accessibility = App.Services.GetService<AccessibilityService>();
+            if (accessibility == null) return;
+            foreach (var entry in MoreFlyout.Items.OfType<MenuFlyoutItem>())
+                accessibility.ApplySaved(entry);
+        });
         SiloPlayer.Services.AppLocalization.Register(this, () => { ViewModel.RefreshLocalization(); RenderEpisodeOrderSummary(); });
         SimilarCarouselHost.Children.Remove(SimilarScroller);
         SimilarCarouselHost.Children.Add(new CarouselRail(SimilarScroller, webUiEdges: true));
@@ -3481,21 +3488,6 @@ public sealed partial class ItemDetailPage : Page
             hasOverflowActions = true;
         }
 
-        if (_selectedVersion != null)
-        {
-            if (hasOverflowActions)
-                MoreFlyout.Items.Add(new MenuFlyoutSeparator());
-
-            var mediaInfo = SiloPlayer.Controls.MediaItemCardActions.Localize(new MenuFlyoutItem
-            {
-                Text = "Media Info",
-                Icon = new FontIcon { Glyph = "\uE946" },
-            }, text: "web.detail.mediaInfo.title");
-            mediaInfo.Click += async (_, _) => await ShowMediaInfoDialogAsync();
-            MoreFlyout.Items.Add(mediaInfo);
-            hasOverflowActions = true;
-        }
-
         var maintenance = ItemMaintenanceActionPolicy.Resolve(
             AuthorizationPolicy.CanCurateMetadata(
                 App.Services.GetRequiredService<Core.Services.AuthService>()),
@@ -3603,10 +3595,14 @@ public sealed partial class ItemDetailPage : Page
 
     private async Task ShowMediaInfoDialogAsync(int? preferredFileId = null)
     {
-        var versions = (_watchDetail?.Versions ?? ViewModel.Item?.Versions ?? [])
+        // More uses the catalog detail versions, as in the WebUI. The Media Locations
+        // shortcut can also target a version from the watch detail used by that section.
+        var source = preferredFileId.HasValue ? _watchDetail?.Versions : null;
+        var versions = (source ?? ViewModel.Item?.Versions ?? [])
             .OrderByDescending(version => ResolutionRank(version.Resolution))
             .ToList();
-        var initialFileId = preferredFileId ?? _selectedVersion?.FileId ?? versions.FirstOrDefault()?.FileId;
+        var selectedFileId = preferredFileId ?? _selectedVersion?.FileId;
+        var initialFileId = (versions.Find(version => version.FileId == selectedFileId) ?? versions.FirstOrDefault())?.FileId;
 
         // The WebUI caps this sheet at 2xl but lets it contract with the
         // viewport. A fixed 560px native minimum clipped the labels and close
@@ -3615,11 +3611,13 @@ public sealed partial class ItemDetailPage : Page
         var dialogWidth = Math.Clamp(availableWidth, 300, 640);
         var availableHeight = ActualHeight > 0 ? ActualHeight * 0.65 : 680;
         var dialogHeight = Math.Clamp(availableHeight, 280, 680);
+        var accessibility = App.Services.GetService<AccessibilityService>();
+        var textScale = accessibility?.TextScaleFactor ?? 1;
         var body = new StackPanel { Spacing = 14, Width = dialogWidth };
         body.Children.Add(new TextBlock
         {
             Text = ViewModel.Item?.Title ?? _watchDetail?.Title ?? "",
-            FontSize = 12,
+            FontSize = 12 * textScale,
             Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"],
             TextTrimming = TextTrimming.CharacterEllipsis,
         });
@@ -3635,7 +3633,7 @@ public sealed partial class ItemDetailPage : Page
                 Child = SiloPlayer.Controls.MediaItemCardActions.Localize(new TextBlock
                 {
                     Text = "No media files for this item.",
-                    FontSize = 14,
+                    FontSize = 14 * textScale,
                     Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"],
                     HorizontalAlignment = HorizontalAlignment.Center,
                 }, text: "web.detail.mediaInfo.noFiles"),
@@ -3643,7 +3641,7 @@ public sealed partial class ItemDetailPage : Page
         }
         else if (versions.Count == 1)
         {
-            body.Children.Add(BuildMediaInfoSpecSheet(versions[0]));
+            body.Children.Add(BuildMediaInfoSpecSheet(versions[0], textScale));
         }
         else
         {
@@ -3657,14 +3655,15 @@ public sealed partial class ItemDetailPage : Page
                 var sourceHint = ExtractReleaseHint(version.FileName);
                 if (!string.IsNullOrWhiteSpace(sourceHint)) details.Add(sourceHint);
                 var header = new StackPanel { Spacing = 2 };
-                header.Children.Add(new TextBlock { Text = summary, FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
+                header.Children.Add(new TextBlock { Text = summary, FontSize = 13 * textScale, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
                 if (details.Count > 0)
-                    header.Children.Add(new TextBlock { Text = string.Join(" · ", details), FontSize = 11, Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"] });
+                    header.Children.Add(new TextBlock { Text = string.Join(" · ", details), FontSize = 11 * textScale, Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"] });
                 body.Children.Add(new Expander
                 {
                     Header = header,
-                    Content = BuildMediaInfoSpecSheet(version),
+                    Content = BuildMediaInfoSpecSheet(version, textScale),
                     IsExpanded = version.FileId == initialFileId,
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
                     HorizontalContentAlignment = HorizontalAlignment.Stretch,
                 });
             }
@@ -3677,16 +3676,22 @@ public sealed partial class ItemDetailPage : Page
             Content = ScrollbarGutter.Reserve(new ScrollViewer { Content = body, MaxHeight = dialogHeight, HorizontalScrollMode = ScrollMode.Disabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled }),
             CloseButtonText = "Close",
         }, title: "web.detail.mediaInfo.title", closeButton: "web.ui.close");
+        EditorDialogPresentation.Configure(dialog, dialogWidth + 32, new Thickness(16));
+        dialog.Opened += (_, _) =>
+        {
+            foreach (var control in EditorDialogPresentation.Descendants<Control>(dialog).Where(control => control.Name is "Title" or "CloseButton"))
+                accessibility?.ApplySaved(control);
+        };
         await dialog.ShowAsync();
     }
 
-    private StackPanel BuildMediaInfoSpecSheet(FileVersion version)
+    private StackPanel BuildMediaInfoSpecSheet(FileVersion version, double textScale)
     {
         var sheet = new StackPanel { Spacing = 16, Padding = new Thickness(0, 8, 0, 8) };
         void Refresh()
         {
             sheet.Children.Clear();
-            AddMediaInfoSection(sheet, SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.section.general"),
+            AddMediaInfoSection(sheet, textScale, SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.section.general"),
             [
                 (SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.row.container"), version.Container?.ToUpperInvariant()),
                 (SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.row.fileSize"), version.FileSize > 0 ? FormatFileSize(version.FileSize) : null),
@@ -3701,7 +3706,7 @@ public sealed partial class ItemDetailPage : Page
             for (var index = 0; index < videos.Count; index++)
             {
                 var track = videos[index];
-                AddMediaInfoSection(sheet, videos.Count > 1 ? SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.section.videoNumbered", new Dictionary<string, object?> { ["number"] = index + 1 }) : SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.video"),
+                AddMediaInfoSection(sheet, textScale, videos.Count > 1 ? SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.section.videoNumbered", new Dictionary<string, object?> { ["number"] = index + 1 }) : SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.video"),
                 [
                     (SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.row.codec"), track.Codec?.ToUpperInvariant()),
                     (SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.row.profile"), track.Profile),
@@ -3714,7 +3719,6 @@ public sealed partial class ItemDetailPage : Page
                     (SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.row.pixelFormat"), track.PixelFormat),
                     (SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.row.chromaSubsampling"), FormatChromaSubsampling(track.PixelFormat)),
                     (SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.row.dynamicRange"), FormatTrackDynamicRange(track)),
-                    (SiloPlayer.Core.Localization.AppStrings.Get("web.player.info.colorRange"), FormatColorRange(track.ColorRange)),
                     (SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.row.colorPrimaries"), track.ColorPrimaries),
                     (SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.row.colorTransfer"), track.ColorTransfer),
                     (SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.row.colorSpace"), track.ColorSpace),
@@ -3727,7 +3731,7 @@ public sealed partial class ItemDetailPage : Page
             for (var index = 0; index < audioTracks.Count; index++)
             {
                 var track = audioTracks[index];
-                AddMediaInfoSection(sheet, audioTracks.Count > 1 ? SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.section.audioNumbered", new Dictionary<string, object?> { ["number"] = index + 1 }) : SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.audio"),
+                AddMediaInfoSection(sheet, textScale, audioTracks.Count > 1 ? SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.section.audioNumbered", new Dictionary<string, object?> { ["number"] = index + 1 }) : SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.audio"),
                 [
                     (SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.row.titleLabel"), !string.IsNullOrWhiteSpace(track.Title) ? track.Title : track.EmbeddedTitle),
                     (SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.row.language"), string.IsNullOrWhiteSpace(track.Language) ? null : MediaLanguageCatalog.Label(track.Language)),
@@ -3746,7 +3750,7 @@ public sealed partial class ItemDetailPage : Page
             for (var index = 0; index < subtitleTracks.Count; index++)
             {
                 var track = subtitleTracks[index];
-                AddMediaInfoSection(sheet, subtitleTracks.Count > 1 ? SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.section.subtitleNumbered", new Dictionary<string, object?> { ["number"] = index + 1 }) : SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.subtitle"),
+                AddMediaInfoSection(sheet, textScale, subtitleTracks.Count > 1 ? SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.section.subtitleNumbered", new Dictionary<string, object?> { ["number"] = index + 1 }) : SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.subtitle"),
                 [
                     (SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.row.titleLabel"), !string.IsNullOrWhiteSpace(track.Title) ? track.Title : track.EmbeddedTitle),
                     (SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.row.language"), string.IsNullOrWhiteSpace(track.Language) ? null : MediaLanguageCatalog.Label(track.Language)),
@@ -3764,20 +3768,20 @@ public sealed partial class ItemDetailPage : Page
         return sheet;
     }
 
-    private static void AddMediaInfoSection(StackPanel sheet, string title, IEnumerable<(string Label, string? Value)> candidates)
+    private static void AddMediaInfoSection(StackPanel sheet, double textScale, string title, IEnumerable<(string Label, string? Value)> candidates)
     {
         var rows = candidates.Where(row => !string.IsNullOrWhiteSpace(row.Value)).ToList();
         if (rows.Count == 0) return;
         var section = new StackPanel { Spacing = 6 };
-        section.Children.Add(new TextBlock { Text = title.ToUpperInvariant(), FontSize = 10, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, CharacterSpacing = 80, Foreground = (Brush)Application.Current.Resources["TertiaryTextBrush"] });
+        section.Children.Add(new TextBlock { Text = title.ToUpperInvariant(), FontSize = 10 * textScale, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, CharacterSpacing = 80, Foreground = (Brush)Application.Current.Resources["TertiaryTextBrush"] });
         var rowStack = new StackPanel();
         for (var index = 0; index < rows.Count; index++)
         {
             var row = new Grid { ColumnSpacing = 20, Padding = new Thickness(12, 7, 12, 7) };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            row.Children.Add(new TextBlock { Text = rows[index].Label, FontSize = 12, Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"] });
-            var value = new TextBlock { Text = rows[index].Value, FontSize = 12, TextAlignment = TextAlignment.Right, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, HorizontalAlignment = HorizontalAlignment.Right };
+            row.Children.Add(new TextBlock { Text = rows[index].Label, FontSize = 12 * textScale, Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"] });
+            var value = new TextBlock { Text = rows[index].Value, FontSize = 12 * textScale, TextAlignment = TextAlignment.Right, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, HorizontalAlignment = HorizontalAlignment.Right };
             Grid.SetColumn(value, 1);
             row.Children.Add(value);
             if (index < rows.Count - 1)
@@ -3823,17 +3827,6 @@ public sealed partial class ItemDetailPage : Page
         if (value.Contains("411")) return "4:1:1";
         if (value.Contains("410")) return "4:1:0";
         return null;
-    }
-
-    private static string? FormatColorRange(string? value)
-    {
-        return value?.Trim().ToLowerInvariant() switch
-        {
-            "tv" => "Limited (tv)",
-            "pc" => "Full (pc)",
-            "unknown" => "Unknown",
-            _ => null,
-        };
     }
 
     private static string? FormatVideoLevel(string? codec, int? level)

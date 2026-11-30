@@ -48,7 +48,8 @@ internal static class MediaMoreActionsNativeFixture
             if (wire.Writes != 0) throw new InvalidOperationException("An already-created administrator action wrote after role revocation.");
             page.ViewModel.Item.Type = "movie";
             auth.SetCurrentUser(new UserInfo { Id = "42", Role = "user" }); Call(page, "BuildMoreFlyout"); labels = Actions(menu.Items).Select(item => item.Text).ToArray();
-            if (labels.Any(label => label is "Media Info" or "View Play History" or "Edit Markers" or "Edit Metadata")) throw new InvalidOperationException("Regular viewer sees privileged current detail actions.");
+            if (labels.Any(label => label is "View Play History" or "Edit Markers" or "Edit Metadata")) throw new InvalidOperationException("Regular viewer sees privileged current detail actions.");
+            if (labels.Count(label => label == "Media Info") != 1) throw new InvalidOperationException("Regular viewer must see one Media Info action for a movie with versions.");
             auth.SetCurrentUser(new UserInfo { Id = "42", Role = "user", Permissions = ["marker_edit"] }); Call(page, "BuildMoreFlyout"); labels = Actions(menu.Items).Select(item => item.Text).ToArray();
             if (!labels.Contains("Edit Markers") || labels.Contains("View Play History")) throw new InvalidOperationException("Marker permission is conflated with administrator access.");
             Program.Log("PASS: current detail menu exposes assigned marker/history actions in source order and excludes them for unprivileged viewers.");
