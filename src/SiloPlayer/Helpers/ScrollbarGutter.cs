@@ -39,14 +39,31 @@ public static class ScrollbarGutter
     /// <summary>Gives <paramref name="scroller"/> a <paramref name="height"/> gutter under its last row while it scrolls horizontally.</summary>
     public static ScrollViewer ReserveBottom(ScrollViewer scroller, double height = 16) { SetHeight(scroller, height); return scroller; }
 
-    /// <summary>The vertical gutter for a list's own template scroller, found once the list is loaded.</summary>
+    /// <summary>
+    /// The vertical gutter for a list. A list lays its items out across its template scroller's full width whatever that scroller's
+    /// padding, so the gutter goes on the list's own padding (its items area) while the template scroller has something to scroll.
+    /// The list's padding when this is called, or as its code later sets it, stays the minimum.
+    /// </summary>
     public static void Reserve(ListViewBase list, double width = 16)
     {
+        Thickness? written = null; var baseline = list.Padding;
+        void Apply(ScrollViewer scroller)
+        {
+            var padding = list.Padding;
+            if (written is not { } last || !Same(padding, last)) baseline = padding;
+            var right = scroller.ScrollableHeight > .5 ? Math.Max(baseline.Right, width) : baseline.Right;
+            var next = new Thickness(padding.Left, padding.Top, right, padding.Bottom);
+            written = next;
+            if (!Same(padding, next)) list.Padding = next;
+        }
         void Attach(object sender, RoutedEventArgs args)
         {
             if (FindScroller(list) is not { } scroller) return;
             list.Loaded -= Attach;
-            SetWidth(scroller, width);
+            scroller.RegisterPropertyChangedCallback(ScrollViewer.ScrollableHeightProperty, (_, _) => Apply(scroller));
+            scroller.SizeChanged += (_, _) => Apply(scroller);
+            list.RegisterPropertyChangedCallback(Control.PaddingProperty, (_, _) => Apply(scroller));
+            Apply(scroller);
         }
         list.Loaded += Attach;
         if (list.IsLoaded) Attach(list, new RoutedEventArgs());
