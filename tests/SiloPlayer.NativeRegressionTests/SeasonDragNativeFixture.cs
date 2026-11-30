@@ -159,7 +159,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
             var outer = VisiblePart<ScrollViewer>(dialog, "episode-order-body-scroll")!;
             await RevealAsync(Grip("season", bridge), outer);
             await VerifySeasonInputModesAsync(bridge, "narrow");
-            TapHeader(dialog);
+            await TapHeaderAsync(dialog);
             await Wait(() => Grip("season", bridge).ActualHeight >= 44 &&
                 VisiblePart<Button>(dialog, "arranger-rename-" + bridge)?.Opacity == 1, "touch reveals narrow season actions");
             foreach (var id in new[] { "arranger-drag-season-" + bridge, "arranger-rename-" + bridge, "arranger-delete-" + bridge })
@@ -167,7 +167,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
             await CaptureDialogAsync(dialog, "arranger-drag-touch-seasons");
             await VerifyLongListAsync(outer, "narrow");
             await VerifyInputModesAsync("long-520", "narrow", outer);
-            TapHeader(dialog);
+            await TapHeaderAsync(dialog);
             await Wait(() => Grip("episode", "long-520").ActualHeight >= 44, "touch keeps narrow episode actions visible");
             foreach (var id in new[] { "arranger-drag-episode-long-520", "arranger-split-long-520" })
                 CheckTouchSize(VisiblePart<Button>(dialog, id)!, id);
@@ -304,7 +304,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
                 await CaptureDialogAsync(dialog, "arranger-drag-rows-keyboard-" + size);
                 Check(Math.Abs(height - row.ActualHeight) < 1, size + " revealing the split chip changed row height.");
                 await ArrangerFocusAsync(footer);
-                TapHeader(dialog);
+                await TapHeaderAsync(dialog);
                 await Wait(() => split.Content is Viewbox && split.ActualWidth >= 44 && split.ActualHeight >= 44 && split.Opacity == 1,
                     size + " touch shows the 44 DIP icon-only split action");
                 CheckTouchSize(split, size + " split");
@@ -337,7 +337,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
                 await Wait(() => rename.Opacity == 1 && remove.Opacity == 1, size + " keyboard focus reveals season actions");
                 await CaptureDialogAsync(dialog, "arranger-drag-season-actions-keyboard-" + size);
                 await ArrangerFocusAsync(footer);
-                TapHeader(dialog);
+                await TapHeaderAsync(dialog);
                 await Wait(() => rename.Opacity == 1 && remove.Opacity == 1 && rename.ActualHeight >= 44,
                     size + " touch shows season actions without hover");
                 CheckTouchSize(rename, size + " rename");
@@ -414,7 +414,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
             return point;
         }
 
-        void TapHeader(ContentDialog dialog)
+        async Task TapHeaderAsync(ContentDialog dialog)
         {
             if (!touchReady)
             {
@@ -423,13 +423,27 @@ internal static partial class EpisodeOrderDialogNativeFixture
             }
             Check(DragOwnsWindow(DragGetForegroundWindow()), "Fixture lost foreground before touch.");
             var point = ScreenPoint(VisiblePart<Grid>(dialog, "episode-order-header"));
-            var touch = new DragTouchInfo { Pointer = new DragPointerInfo
+            var touch = new DragTouchInfo
             {
-                Type = 2, Id = 1, Flags = 0x10006, Pixel = point,
-            } };
-            Check(InjectTouchInput(1, [touch]), $"Native touch contact failed ({Marshal.GetLastWin32Error()}).");
-            touch.Pointer.Flags = 0x40000;
-            Check(InjectTouchInput(1, [touch]), $"Native touch release failed ({Marshal.GetLastWin32Error()}).");
+                Pointer = new DragPointerInfo { Type = 2, Id = 0, Flags = 0x10006, Pixel = point },
+                Mask = 1,
+                Contact = new DragTouchRect { Left = point.X - 2, Top = point.Y - 2, Right = point.X + 2, Bottom = point.Y + 2 },
+            };
+            await InjectFrameAsync("contact");
+            try { await DrainInputAsync(dialog.DispatcherQueue); }
+            finally
+            {
+                touch.Pointer.Flags = 0x40000;
+                await InjectFrameAsync("release");
+            }
+
+            Task InjectFrameAsync(string phase) => Until(() =>
+            {
+                if (InjectTouchInput(1, in touch)) return true;
+                var error = Marshal.GetLastWin32Error();
+                Check(error == 21, $"Native touch {phase} failed ({error}) at {point.X},{point.Y}.");
+                return false; // Windows asks for the same frame again within the input timestamp's resolution.
+            }, "inject touch " + phase);
         }
 
         void Trace(string line)
@@ -477,7 +491,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool InitializeTouchInjection(uint maxCount, uint feedbackMode);
     [DllImport("user32.dll", SetLastError = true)]
-    private static extern bool InjectTouchInput(uint count, [In] DragTouchInfo[] contacts);
+    private static extern bool InjectTouchInput(uint count, in DragTouchInfo contact);
 
     [DllImport("user32.dll", EntryPoint = "ClientToScreen")] private static extern bool DragClientToScreen(nint window, ref DragScreenPoint point);
     [DllImport("user32.dll", EntryPoint = "GetCursorPos")] private static extern bool DragGetCursorPos(out DragScreenPoint point);
