@@ -225,6 +225,7 @@ internal sealed partial class EpisodeOrderDialog
         var radio = new RadioButton
         {
             GroupName = group, Content = content, IsChecked = selected, IsEnabled = option.Enabled && !_saving,
+            Opacity = option.Enabled ? 1 : .55,
             HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
             Padding = new Thickness(9, 6, 9, 6), MinWidth = 0, MinHeight = 32,
             CornerRadius = new CornerRadius(9), BorderThickness = new Thickness(1),

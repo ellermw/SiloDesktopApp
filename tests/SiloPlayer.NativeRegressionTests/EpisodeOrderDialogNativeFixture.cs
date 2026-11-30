@@ -78,12 +78,12 @@ internal static class EpisodeOrderDialogNativeFixture
             page = await Navigate("series-no-route");
             await Until(() => wire.MissingRouteReads > 0, "old episode-order route");
             Check(Entry(page) == null && !SummaryVisible(page), "An old route shows Episode Order.");
-            await MediaParityNativeFixture.CaptureAsync(page, "episode-order-unsupported.png");
+            await CaptureHiddenSummaryAsync(page, "episode-order-unsupported");
             auth.SetCurrentUser(new() { Id = "viewer", Role = "user" });
             var beforeViewer = wire.OrderReads;
             page = await Navigate("series-viewer");
             Check(Entry(page) == null && !SummaryVisible(page) && wire.OrderReads == beforeViewer, "A viewer sees or requests Episode Order.");
-            await MediaParityNativeFixture.CaptureAsync(page, "episode-order-viewer.png");
+            await CaptureHiddenSummaryAsync(page, "episode-order-viewer");
             auth.SetCurrentUser(new() { Id = "curator", Role = "user", Permissions = ["metadata_curation"] });
             wire.Curator = true;
             page = await Navigate("series-curator");
@@ -205,7 +205,12 @@ internal static class EpisodeOrderDialogNativeFixture
             await MediaParityNativeFixture.CaptureAsync(Toast(toasts, Refused)!, "episode-order-save-refused.png");
             wire.NextWrite = "stored";
             Click(Primary(dialog));
-            await Until(() => HasText(dialog, Saved), "saved without refresh");
+            await Until(() => VisibleText(dialog, Saved) && Find<Button>(dialog, "episode-order-refresh") is { ActualWidth: > 0 }, "saved without refresh");
+            var refreshSeries = Find<Button>(dialog, "episode-order-refresh")!;
+            Check(refreshSeries.Content is TextBlock { Text: "Refresh series" } refreshLabel &&
+                refreshLabel.Foreground is SolidColorBrush foreground &&
+                foreground.Color.Equals(((SolidColorBrush)Application.Current.Resources["AccentForegroundBrush"]).Color),
+                "Refresh series does not have a readable label on the accent background.");
             await CaptureDialogAsync(dialog, "episode-order-saved-not-applied");
             Click(Find<Button>(dialog, "episode-order-refresh")!);
             await Until(() => wire.Refreshes == 1 && PopupDialog(root) == null, "quick series refresh");
@@ -323,8 +328,20 @@ internal static class EpisodeOrderDialogNativeFixture
         dialog.UpdateLayout();
         await Task.Delay(70);
         await MediaParityNativeFixture.CaptureAsync(surface, name + ".png");
-        foreach (var button in new[] { Primary(dialog), Command(dialog, "CloseButton") })
+        var primary = Primary(dialog);
+        var cancel = Command(dialog, "CloseButton");
+        foreach (var button in new[] { primary, cancel })
             Inside(button, surface);
+        var origin = new Windows.Foundation.Point();
+        var primaryPoint = primary.TransformToVisual(surface).TransformPoint(origin);
+        var cancelPoint = cancel.TransformToVisual(surface).TransformPoint(origin);
+        Check(cancelPoint.X < primaryPoint.X && cancelPoint.X >= 12
+            && primaryPoint.X + primary.ActualWidth <= surface.ActualWidth - 12
+            && primaryPoint.Y + primary.ActualHeight <= surface.ActualHeight - 8,
+            "Native command layout replaced the editor's order or padding.");
+        Check(Desc<Button>(surface).Any(button => AutomationProperties.GetName(button) == "Close"
+            && button.ActualWidth > 0 && VisibleIn(button, surface)),
+            "The corner close button is missing from the realized dialog.");
         var checkAllText = name is "episode-order-large" or "episode-order-extra-large";
         foreach (var text in Desc<TextBlock>(surface).Where(t => t.ActualWidth > 0 && t.ActualHeight > 0 && VisibleIn(t, surface) &&
             (checkAllText || t.Text.Contains("Watch history, progress") || t.Text.Contains("won't be placed") || t.Text.Contains("Discard your changes")
@@ -344,15 +361,27 @@ internal static class EpisodeOrderDialogNativeFixture
     {
         var summary = Summary(page);
         var scroll = (ScrollViewer)page.FindName("ContentScroll");
-        var section = (StackPanel)page.FindName(page.ViewModel.Seasons.Count == 1 ? "EpisodesSection" : "SeasonsSection");
+        var section = SeriesSection(page);
         await Until(() => section.Visibility == Visibility.Visible && summary.ActualHeight > 0 && scroll.ViewportHeight > 0, "summary layout");
         Check(section.Children.Contains(summary), "The episode order summary is outside the active seasons or episodes section.");
         double Top() => summary.TransformToVisual(scroll).TransformPoint(new Windows.Foundation.Point()).Y;
-        scroll.ChangeView(null, Math.Clamp(scroll.VerticalOffset + Top() - scroll.ViewportHeight * .70, 0, scroll.ScrollableHeight),
-            null, disableAnimation: true);
-        await Until(() => Top() >= 0 && Top() + summary.ActualHeight <= scroll.ActualHeight + 1, "summary in view");
-        await MediaParityNativeFixture.CaptureAsync(page, name + ".png");
+        var offset = Math.Clamp(scroll.VerticalOffset + Top() - scroll.ViewportHeight * .70, 0, scroll.ScrollableHeight);
+        scroll.ChangeView(null, offset, null, disableAnimation: true);
+        await Until(() => Top() >= 0 && Top() + summary.ActualHeight <= Math.Min(scroll.ActualHeight, scroll.ViewportHeight) + 1, "summary in view");
+        await MediaParityNativeFixture.CaptureAsync(section, name + ".png");
     }
+
+    private static async Task CaptureHiddenSummaryAsync(ItemDetailPage page, string name)
+    {
+        var section = SeriesSection(page);
+        var episodes = (Grid)page.FindName("EpisodesPanel");
+        await Until(() => section.Visibility == Visibility.Visible && episodes.Children.Count > 0, "visible episodes on a series without the summary");
+        Check(!SummaryVisible(page) && Entry(page) == null, "Episode order appeared after the episode cards loaded.");
+        await MediaParityNativeFixture.CaptureAsync(section, name + ".png");
+    }
+
+    private static StackPanel SeriesSection(ItemDetailPage page)
+        => (StackPanel)page.FindName(page.ViewModel.Seasons.Count == 1 ? "EpisodesSection" : "SeasonsSection");
 
     private static bool VisibleText(ContentDialog dialog, string value) =>
         Desc<TextBlock>(dialog).Any(text => text.Text == value && text.ActualHeight > 0 && VisibleIn(text, dialog));
@@ -453,10 +482,13 @@ internal static class EpisodeOrderDialogNativeFixture
                 if (withOrders && OrderLoadFails) return Problem(500);
                 if (withOrders && _revision == 2 && ConflictReadGate != null) await ConflictReadGate.Task.WaitAsync(ct);
                 var choice = path.Contains(Series + "/") ? _choice : new EpisodeOrderChoice();
-                var providers = withOrders ? new[] { new EpisodeOrderProvider("tvdb", ProviderMode != "limited", ProviderMode == "failed", [
+                EpisodeOrderOption[] orders =
+                [
                     new("aired", "Aired", "aired", null, 2, 10, true),
                     new("dvd", "DVD Order", "dvd", null, 2, 10, false),
-                ]) } : [];
+                ];
+                var providers = withOrders ? new[] { new EpisodeOrderProvider("tvdb", ProviderMode != "limited", ProviderMode == "failed",
+                    ProviderMode switch { "failed" => [], "limited" => orders[..1], _ => orders }) } : [];
                 return Tagged(Json(new AdminEpisodeOrder(choice, choice.Provider == "" && choice.Layout == "seasons", "tvdb",
                     choice.OrderId == "dvd" ? "DVD Order" : "", providers)));
             }

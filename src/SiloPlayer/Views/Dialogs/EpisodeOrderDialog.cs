@@ -104,6 +104,7 @@ internal sealed partial class EpisodeOrderDialog : ContentDialog
         InitializePickers();
 
         AppLocalization.Register(this, Render);
+        _root.Loaded += (_, _) => PrepareTemplate();
         PrimaryButtonClick += (sender, args) =>
         {
             if (_confirming) { _allowClose = true; return; }
@@ -135,8 +136,9 @@ internal sealed partial class EpisodeOrderDialog : ContentDialog
             _auth.ProfileChanged += OnContextInvalidated;
             _auth.UserChanged += OnContextInvalidated;
             _auth.LoggedOut += OnContextInvalidated;
-            EditorDialogPresentation.PlaceCornerClose(this, _heading, _corner);
             Render();
+            PrepareTemplate();
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, PrepareTemplate);
             await LoadAsync();
         };
         Closed += (_, _) =>
@@ -350,7 +352,8 @@ internal sealed partial class EpisodeOrderDialog : ContentDialog
         _subtitle.Visibility = _confirming ? Visibility.Collapsed : Visibility.Visible;
         PrimaryButtonText = _confirming ? AppStrings.Get("web.item.arrangeSeasons.discard") : T("apply");
         CloseButtonText = AppStrings.Get(_confirming ? "web.item.arrangeSeasons.keepEditing" : "common.cancel");
-        DefaultButton = _confirming ? ContentDialogButton.Close : ContentDialogButton.Primary;
+        var defaultButton = _confirming ? ContentDialogButton.Close : ContentDialogButton.Primary;
+        if (DefaultButton != defaultButton) DefaultButton = defaultButton;
         IsPrimaryButtonEnabled = _confirming || !_saving && !_readingConflict && _state?.CanApply == true;
         IsSecondaryButtonEnabled = false;
         _corner.IsEnabled = !_saving;
@@ -418,6 +421,13 @@ internal sealed partial class EpisodeOrderDialog : ContentDialog
             SetPickerGrid();
             Reflow();
         }
+    }
+
+    private void PrepareTemplate()
+    {
+        if (!Open) return;
+        EditorDialogPresentation.PlaceCornerClose(this, _heading, _corner);
+        Reflow();
     }
 
     private void Reflow()
@@ -495,7 +505,9 @@ internal sealed partial class EpisodeOrderDialog : ContentDialog
 
     private Button Command(string text, string id, string style = "GhostButtonStyle")
     {
-        var button = new Button { Content = Text(text, 13, bold: true), Padding = new Thickness(10, 6, 10, 6),
+        var label = Text(text, 13, bold: true);
+        if (style == "AccentButtonStyle") label.Foreground = Brush("AccentForegroundBrush");
+        var button = new Button { Content = label, Padding = new Thickness(10, 6, 10, 6),
             Style = (Style)Application.Current.Resources[style] };
         AutomationProperties.SetAutomationId(button, id);
         AutomationProperties.SetName(button, text);
