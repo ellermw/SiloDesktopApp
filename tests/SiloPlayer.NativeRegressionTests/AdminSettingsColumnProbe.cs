@@ -8,7 +8,9 @@ internal static class AdminSettingsColumnProbe
     internal static void CheckLayout(Action<bool, string> check, FrameworkElement scrollContent, string viewport,
         bool sideBySide, params Control[] editors)
     {
-        var column = (FrameworkElement)((StackPanel)scrollContent).Children[0];
+        // The shell also inserts its restart banner into the scroll content.
+        var column = ((StackPanel)scrollContent).Children.OfType<StackPanel>()
+            .Single(panel => panel.HorizontalAlignment == HorizontalAlignment.Left);
         var expectedWidth = Math.Min(1120, scrollContent.ActualWidth);
         check(expectedWidth > 0 && Math.Abs(column.ActualWidth - expectedWidth) < 1.5,
             $"{viewport}: settings column fills the scroll content up to 1120px ({column.ActualWidth:0.0} / {expectedWidth:0.0})");
