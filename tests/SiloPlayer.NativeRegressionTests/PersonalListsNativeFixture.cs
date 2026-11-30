@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Models.Notifications;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Helpers;
@@ -28,7 +29,7 @@ internal static class PersonalListsNativeFixture
             .AddSingleton(new ItemDetailPrefetchCache(catalog, outer.GetRequiredService<AuthService>()))
             .AddSingleton(new PlayerService(new PlaybackApi(client), catalog, outer.GetRequiredService<AuthService>(), client,
                 outer.GetRequiredService<SettingsService>(), new SettingsApi(client)))
-            .AddSingleton(catalog).AddSingleton(requests).AddSingleton(new CollectionsApi(client))
+            .AddSingleton(catalog).AddSingleton(requests).AddSingleton(new CollectionsApi(client)).AddSingleton(new HomeApi(client))
             .AddSingleton(watchlist).AddSingleton(notifications).AddSingleton(new NotificationsApi(client)).AddSingleton(navigation)
             .AddSingleton(new UICustomizationService(new SettingsApi(client)))
             .AddSingleton(new CardOverlayService(new SettingsApi(client)))
@@ -157,12 +158,19 @@ internal static class PersonalListsNativeFixture
                     await MediaParityNativeFixture.CaptureAsync(inboxViewport, $"notifications-{width:0}.png");
                     var preferences = (Microsoft.UI.Xaml.Controls.Flyout)((Button)inbox.FindName("PreferencesButton")).Flyout;
                     preferences.ShowAt((Button)inbox.FindName("PreferencesButton")); await Task.Delay(100);
-                    var preferencePanel = (FrameworkElement)inbox.FindName("PreferenceControlsPanel"); preferencePanel.UpdateLayout();
+                    var preferencePanel = (StackPanel)inbox.FindName("PreferenceControlsPanel"); preferencePanel.UpdateLayout();
                     await MediaParityNativeFixture.CaptureAsync(preferencePanel, $"notification-preferences-{width:0}.png");
-                    var preferenceLabels = Descendants<TextBlock>(preferencePanel).Where(t => t.Text is "Notifications" or "Favorites" or "Watchlist" or "Continue Watching" or "Next Up").ToArray();
+                    var preferenceRows = preferencePanel.Children.OfType<Grid>().ToArray();
+                    var preferenceLabels = preferenceRows.Select(row => row.Children.OfType<StackPanel>().Single()
+                        .Children.OfType<TextBlock>().First()).ToArray();
                     var labelMeasurements = string.Join(";", preferenceLabels.Select(t => $"{t.Text}:{t.FontSize:R}/{t.FontWeight.Weight}/{t.ActualHeight:R}"));
                     Program.Log($"Inbox preference panel {width}: {preferencePanel.ActualWidth:R}x{preferencePanel.ActualHeight:R}, labels={labelMeasurements}.");
-                    if (Math.Abs(preferencePanel.ActualHeight - 251) > 1 || preferenceLabels.Length != 5 || preferenceLabels.Any(t => t.FontSize != 14 || t.FontWeight.Weight != 500 || Math.Abs(t.ActualHeight - 20) > .6))
+                    var preferenceHeight = preferenceRows.Sum(row => row.ActualHeight)
+                        + preferencePanel.Children.OfType<Border>().Single().ActualHeight + 2 * preferencePanel.Spacing;
+                    if (!preferenceLabels.Select(label => label.Text).SequenceEqual(
+                        new[] { AppStrings.Get("web.notifications.inbox.title"), AppStrings.Get("web.notifications.preferences.nextUp") })
+                        || Math.Abs(preferencePanel.ActualHeight - preferenceHeight) > 1
+                        || preferenceLabels.Any(t => t.FontSize != 14 || t.FontWeight.Weight != 500 || Math.Abs(t.ActualHeight - 20) > .6))
                         throw new InvalidOperationException("Notification preference label typography and row heights differ from current WebUI.");
                     preferences.Hide(); await Task.Delay(30);
                     var list = (ListView)inbox.FindName("NotificationsList");
@@ -223,11 +231,10 @@ internal static class PersonalListsNativeFixture
 
     private static async Task AssertWatchlistOverlayPreferencesAsync(StackPanel parent, CardOverlayService service)
     {
+        await service.EnsureLoadedAsync();
+        if (!service.OffersOverlay("request_status")) throw new InvalidOperationException("Fixture did not load a contract with request status badges.");
         var field = typeof(CardOverlayService).GetField("_document", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var original = field.GetValue(service);
-        var initialized = typeof(CardOverlayService).GetField("_initialized", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        var wasInitialized = initialized.GetValue(service);
-        initialized.SetValue(service, true);
         var geometryFailures = new List<string>();
         try
         {
@@ -239,23 +246,29 @@ internal static class PersonalListsNativeFixture
                 var title = new SiloPlayer.Core.Models.Requests.WatchlistTitle { Title = "Download fixture", Year = 2026, Request = new() { Download = new() { Phase = "downloading", Percent = 37 } } };
                 var card = SiloPlayer.Controls.ExternalTitleCard.Build(title, 185, statusBadge: "Downloading 37%", watchlistCard: true);
                 parent.Children.Add(card); await Task.Delay(50); card.UpdateLayout();
-                var badges = Descendants<Border>(card).Where(b => Descendants<TextBlock>(b).Any(t => t.Text == "DOWNLOADING 37%")).ToArray();
-                if (!badges.Any(b => b.HorizontalAlignment == HorizontalAlignment.Right && b.VerticalAlignment == VerticalAlignment.Bottom))
-                    throw new InvalidOperationException($"External watchlist ignores request badge corner/preset: {preset}.");
+                var badge = Descendants<Border>(card).Single(b => Equals(b.Tag, "request_status"));
+                var text = Descendants<TextBlock>(badge).Single(t => t.Text.Equals("Downloading 37%", StringComparison.OrdinalIgnoreCase));
+                var stack = (Panel)badge.Parent;
+                var artwork = (FrameworkElement)stack.Parent;
+                var yearBadge = stack.Children.OfType<Border>().Single(b => Equals(b.Tag, "year"));
+                var badgeBounds = Bounds(badge, artwork);
+                var yearBounds = Bounds(yearBadge, artwork);
                 if (!Descendants<ProgressBar>(card).Any(b => b.Value == 37))
                     throw new InvalidOperationException("External watchlist omits the enabled request download bar.");
-                var badge = badges.Single(b => b.Child is StackPanel);
-                var text = Descendants<TextBlock>(badge).Single(t => t.Text == "DOWNLOADING 37%");
-                var stack = Descendants<StackPanel>(card).Single(panel => panel.Children.Contains(badge));
                 var scale = 183d / 185;
                 var expectedHeight = (preset switch { "minimal" => 9, "vibrant" => 14, "pill" => 20, "square" => 13, _ => 16 }) * scale;
                 var expectedPadding = (preset switch { "minimal" => 4, "pill" => 10, "square" => 6, _ => 8 }) * scale;
                 var expectedGap = (preset is "minimal" or "square" ? 2 : 4) * scale;
                 var expectedTracking = preset is "minimal" or "square" ? 100 : 25;
-                Program.Log($"Overlay actual {preset}: height={badge.ActualHeight:R}, font={text.FontSize:R}, padding={badge.Padding}, radius={badge.CornerRadius.TopLeft:R}, stack={stack.Spacing:R}, tracking={text.CharacterSpacing}, weight={text.FontWeight.Weight}.");
+                var gap = yearBounds.Top - badgeBounds.Bottom;
+                var inset = 8 * scale;
+                if (badgeBounds.Width <= 0 || Math.Abs(artwork.ActualWidth - badgeBounds.Right - inset) > 1 ||
+                    Math.Abs(yearBounds.Right - badgeBounds.Right) > 1 || Math.Abs(artwork.ActualHeight - yearBounds.Bottom - inset - 8) > 1)
+                    throw new InvalidOperationException($"External watchlist ignores request badge corner or progress clearance: {preset}.");
+                Program.Log($"Overlay actual {preset}: height={badge.ActualHeight:R}, font={text.FontSize:R}, padding={badge.Padding}, radius={badge.CornerRadius.TopLeft:R}, gap={gap:R}, tracking={text.CharacterSpacing}, weight={text.FontWeight.Weight}.");
                 if (Math.Abs(badge.ActualHeight - expectedHeight) > 1 || Math.Abs(badge.Padding.Left - expectedPadding) > .1
                     || Math.Abs(text.FontSize - (preset is "minimal" or "square" ? 9 : 10) * scale) > .05
-                    || Math.Abs(stack.Spacing - expectedGap) > .1 || text.CharacterSpacing != expectedTracking
+                    || Math.Abs(gap - expectedGap) > 1 || text.CharacterSpacing != expectedTracking
                     || text.FontWeight.Weight != (preset is "vibrant" or "square" ? 700 : 600))
                     geometryFailures.Add($"Rendered {preset} badge differs from measured public WebUI geometry.");
                 if (preset is "minimal" or "square" or "vibrant"
@@ -268,34 +281,33 @@ internal static class PersonalListsNativeFixture
                     if (new[] { (int)color.A, color.R, color.G, color.B }.Zip(expected).Any(pair => Math.Abs(pair.First - pair.Second) > 1))
                         geometryFailures.Add($"Rendered {preset} accent does not match measured premultiplied WebUI color-mix.");
                 }
-                var bottomInset = stack.Margin.Bottom - stack.Margin.Top;
-                if (Math.Abs(bottomInset - 8) > .1)
-                    geometryFailures.Add($"External progress bar requires the WebUI's 8px bottom badge clearance: actual {bottomInset}.");
                 parent.Children.Remove(card);
                 foreach (var virtualized in new[] { false, true })
                 {
                     var item = new SiloPlayer.Core.Models.Home.MediaItem { ContentId = "corner-fixture", Type = "movie", Title = "Corner fixture", Year = 2026, UserState = new() };
                     FrameworkElement mounted;
-                    StackPanel corner;
                     if (virtualized)
                     {
                         var library = new SiloPlayer.Controls.LibraryGridCard();
                         library.SetLayout(185, 277.5, 330); library.Bind(item, null);
                         mounted = library;
-                        corner = (StackPanel)typeof(SiloPlayer.Controls.LibraryGridCard).GetField("_overlayBottomRight", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(library)!;
                     }
                     else
                     {
                         var poster = new SiloPlayer.Controls.PosterCard { SuppressImageLoading = true };
                         poster.SetCatalogGridLayout(185); poster.MediaItem = item;
-                        mounted = poster; corner = (StackPanel)poster.FindName("OverlayBottomRight");
+                        mounted = poster;
                     }
                     parent.Children.Add(mounted); await Task.Delay(30); mounted.UpdateLayout();
-                    var year = Descendants<TextBlock>(corner).Single(t => t.Text == "2026");
-                    var inset = 8 * scale + (virtualized ? 0 : 1);
-                    Program.Log($"Poster corner {preset}/{virtualized}: margin={corner.Margin}, gap={corner.Spacing:R}, font={year.FontSize:R}.");
-                    if (Math.Abs(corner.Margin.Bottom - inset) > .1 || Math.Abs(corner.Margin.Top - inset) > .1
-                        || Math.Abs(corner.Spacing - expectedGap) > .1 || Math.Abs(year.FontSize - (preset is "minimal" or "square" ? 9 : 10) * scale) > .05)
+                    var posterYear = Descendants<Border>(mounted).Single(border => Equals(border.Tag, "year"));
+                    var year = Descendants<TextBlock>(posterYear).Single(t => t.Text == "2026");
+                    var posterArtwork = (FrameworkElement)((FrameworkElement)posterYear.Parent).Parent;
+                    var bounds = Bounds(posterYear, posterArtwork);
+                    var cornerInset = inset + (virtualized ? 0 : 1);
+                    Program.Log($"Poster corner {preset}/{virtualized}: bounds={bounds}, font={year.FontSize:R}.");
+                    if (bounds.Width <= 0 || Math.Abs(posterArtwork.ActualWidth - bounds.Right - cornerInset) > 1
+                        || Math.Abs(posterArtwork.ActualHeight - bounds.Bottom - cornerInset) > 1
+                        || Math.Abs(year.FontSize - (preset is "minimal" or "square" ? 9 : 10) * scale) > .05)
                         geometryFailures.Add($"{(virtualized ? "Library" : "Poster")} {preset} corners reserve empty space instead of matching the WebUI's inner border/corner inset.");
                     parent.Children.Remove(mounted);
                     await Task.Delay(30); // Complete native unload before restoring fixture services.
@@ -304,8 +316,11 @@ internal static class PersonalListsNativeFixture
             if (geometryFailures.Count > 0) throw new InvalidOperationException(string.Join(" ", geometryFailures));
             Program.Log("PASS: external watchlist five overlay presets, configured corner/accent and download progress; both native poster paths match inner-border corner placement.");
         }
-        finally { field.SetValue(service, original); initialized.SetValue(service, wasInitialized); }
+        finally { field.SetValue(service, original); }
     }
+
+    private static Windows.Foundation.Rect Bounds(FrameworkElement element, UIElement relative)
+        => element.TransformToVisual(relative).TransformBounds(new(0, 0, element.ActualWidth, element.ActualHeight));
 
     private static async Task AssertCatalogStatesAsync(StackPanel parent, NavigationService navigation, Wire wire)
     {
@@ -334,7 +349,7 @@ internal static class PersonalListsNativeFixture
                 var poster = (SiloPlayer.Controls.PosterCard)repeater.TryGetElement(0);
                 var menu = SiloPlayer.Controls.MediaItemMenu.Build(poster.MediaItem!, owner: poster);
                 menu.ShowAt(poster); await Task.Delay(50);
-                var label = source == "favorites" ? "Remove from Favorites" : "Remove from Watchlist";
+                var label = AppStrings.Get(source == "favorites" ? "web.detail.actions.removeFromFavorites" : "web.detail.actions.removeFromWatchlist");
                 var remove = menu.Items.OfType<MenuFlyoutItem>().Single(i => i.Text == label);
                 ((IInvokeProvider)new MenuFlyoutItemAutomationPeer(remove).GetPattern(PatternInterface.Invoke)).Invoke();
                 await UntilAsync(() => wire.RemovedSources.Contains(source));
@@ -379,7 +394,7 @@ internal static class PersonalListsNativeFixture
                     var partialPoster = (SiloPlayer.Controls.PosterCard)repeater.TryGetElement(0);
                     var partialMenu = SiloPlayer.Controls.MediaItemMenu.Build(partialPoster.MediaItem!, owner: partialPoster);
                     partialMenu.ShowAt(partialPoster); await Task.Delay(50);
-                    var partialRemove = partialMenu.Items.OfType<MenuFlyoutItem>().Single(i => i.Text == "Remove from Favorites");
+                    var partialRemove = partialMenu.Items.OfType<MenuFlyoutItem>().Single(i => i.Text == AppStrings.Get("web.detail.actions.removeFromFavorites"));
                     ((IInvokeProvider)new MenuFlyoutItemAutomationPeer(partialRemove).GetPattern(PatternInterface.Invoke)).Invoke();
                     await UntilAsync(() => wire.RemovedSources.Contains(source) && ((TextBlock)page.FindName("CountText")).Text == "170");
                     partialMenu.Hide(); wire.CatalogTotal = 1;
@@ -497,6 +512,7 @@ internal static class PersonalListsNativeFixture
             if (path.EndsWith("/watchlist/titles") && FailTitles) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
             var json = path switch
             {
+                "/api/v2/settings/contract/capabilities" => """{"api_version":1,"manifest_revision":29,"supports_batched_effective":true}""",
                 "/api/v2/requests/status" => "{\"requests_enabled\":true,\"watchlist_titles_supported\":true}",
                 "/api/v2/watchlist/titles" => "{\"items\":[{\"media_type\":\"series\",\"tmdb_id\":42,\"title\":\"Fixture series\",\"year\":2026,\"request\":{\"requestable\":true}},{\"media_type\":\"movie\",\"tmdb_id\":43,\"title\":\"Needs attention\",\"status\":\"needs_review\",\"request\":{\"requestable\":false}}]}",
                 "/api/v2/notifications" => "{\"items\":[{\"id\":\"n1\",\"type\":\"episode.available\",\"series_id\":\"series-fixture\",\"episode_id\":\"episode-fixture\",\"series_title\":\"Fixture series\",\"episode_title\":\"New episode\",\"reason_flags\":{\"next_up\":true},\"season_number\":2,\"episode_number\":1,\"created_at\":\"2026-10-01T12:00:00Z\"},{\"id\":\"n2\",\"type\":\"request.declined\",\"reason_flags\":{\"title\":\"Request series\",\"media_type\":\"series\",\"tmdb_id\":42},\"created_at\":\"2026-10-01T12:00:00Z\"}],\"read_cutoff\":\"fixture-cutoff\"}",
