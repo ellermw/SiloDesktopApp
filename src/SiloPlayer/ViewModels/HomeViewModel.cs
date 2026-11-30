@@ -857,9 +857,10 @@ public partial class HomeViewModel : ObservableObject,
     private static RefreshRows RowsAffectedBy(string type) => type switch
     {
         "continue_watching" or "next_up" or "next_in_series" or "history" or "watch_history" or "profile_activity_feed" => RefreshRows.Progress,
-        "favorites" or "forgotten_favorites" => RefreshRows.Favorites,
-        "watchlist" => RefreshRows.Watchlist,
-        "ratings" or "my_ratings" => RefreshRows.Ratings,
+        // These recipes still serve cards with playback state.
+        "favorites" or "forgotten_favorites" => RefreshRows.Favorites | RefreshRows.Progress,
+        "watchlist" => RefreshRows.Watchlist | RefreshRows.Progress,
+        "ratings" or "my_ratings" => RefreshRows.Ratings | RefreshRows.Progress,
         // General recipes can show personalized cards or use user state to select them.
         _ => RefreshRows.All,
     };
@@ -874,7 +875,6 @@ public partial class HomeViewModel : ObservableObject,
         // Gather all placeholder sections in display order (featured first).
         var targets = FeaturedSections.Concat(Sections).Where(section =>
             refreshRows == RefreshRows.All || (refreshRows & RowsAffectedBy(section.SectionType)) != 0).ToList();
-        if (targets.Count == 0) return;
         if (_loadedContext is not { } owner) return;
         var language = _homeApi.LanguageGeneration;
         var removalRevision = _progressRemovalRevision;
@@ -885,6 +885,13 @@ public partial class HomeViewModel : ObservableObject,
             ConfiguredLimit: WholeItemLimit(section.Id),
             ExpandedLimit: ExpandedItemLimit(section.Id),
             Shown: _rawSections.TryGetValue(section.Id, out var cached) ? HomeSectionDedupe.Snapshot(cached) : null));
+
+        // This generation retired earlier completions. Refetched rows re-arm
+        // demand when their results apply; skipped rows have no such result.
+        if (refreshRows != RefreshRows.All)
+            foreach (var id in _completionWantedSections.Where(id => !reads.ContainsKey(id)).ToArray())
+                _ = CompleteSectionAsync(id, userDemand: false);
+        if (targets.Count == 0) return;
 
         var pending = new List<(HomeSectionWithItems Completed, HomeSectionWithItems? Shown, bool Whole)>();
         Task? pendingProjection = null;

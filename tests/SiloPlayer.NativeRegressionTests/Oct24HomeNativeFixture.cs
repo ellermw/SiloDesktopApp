@@ -391,21 +391,30 @@ internal static class Oct24HomeNativeFixture
 
     private static async Task VerifyUserStateRefreshRowsAsync(HomeViewModel vm, Wire wire)
     {
-        wire.UseFavoriteRow = true;
+        wire.UseUserStateRows = true;
         var baseline = ChangeTitle();
         vm.InvalidateCache();
         await vm.LoadCommand.ExecuteAsync(null);
-        await WaitUntil(() => vm.Sections[^1] is { SectionType: "favorites", LoadCompleted: true }
+        await WaitUntil(() => vm.Sections.All(section => section.LoadCompleted)
+            && vm.Sections[^1] is { SectionType: "favorites", CanComplete: true }
             && FavoriteTitle() == baseline && vm.Sections[0].Items.FirstOrDefault()?.Title == baseline);
 
-        var favoriteReads = Volatile.Read(ref wire.FavoriteReads);
         var title = ChangeTitle();
+        wire.ProgressPositionSeconds = 45;
         vm.QueueUserStateRefresh("user_state.changed", "progress");
         await WaitUntil(() => vm.Sections[0].Items.FirstOrDefault()?.Title == title,
             "A progress event did not update the Recently Added recipe.");
-        Require(Volatile.Read(ref wire.FavoriteReads) == favoriteReads, "An ordinary progress event reread Favorites.");
+        await WaitUntil(() => vm.Sections.Skip(5).All(section => section.Items.FirstOrDefault() is
+            { PositionSeconds: 45, UserState: { IsInProgress: true } }),
+            "A progress event left stale playback state in Favorites, Watchlist or Ratings.");
 
+        var favoriteReads = Volatile.Read(ref wire.FavoriteReads);
         title = ChangeTitle();
+        vm.QueueUserStateRefresh("user_state.changed", "rating");
+        await WaitUntil(() => vm.Sections[6].Items.FirstOrDefault()?.Title == title, "A rating event did not refresh Ratings.");
+        Require(Volatile.Read(ref wire.FavoriteReads) == favoriteReads, "A rating event reread Favorites.");
+
+        // Favorites should catch up to the server title the rating pass skipped.
         vm.QueueUserStateRefresh("user_state.changed", "watched");
         await WaitUntil(() => FavoriteTitle() == title, "A watched event did not refresh Favorites.");
 
@@ -420,7 +429,7 @@ internal static class Oct24HomeNativeFixture
             title = ChangeTitle();
         }
         finally { persisted.TrySetResult(); }
-        await WaitUntil(() => FavoriteTitle() == title, "A queued progress refresh dropped playback completion's all-row scope.");
+        await WaitUntil(() => FavoriteTitle() == title, "A queued progress refresh did not reconcile Favorites after the completion save.");
 
         var heldRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         wire.HoldFavoriteRead = heldRead;
@@ -432,11 +441,28 @@ internal static class Oct24HomeNativeFixture
             await WaitUntil(() => Volatile.Read(ref wire.FavoriteReads) > favoriteReads, "The layout batch did not request Favorites.");
             Require(vm.Sections.All(section => section.LoadCompleted), "The layout reload did not retain its cached slots.");
             title = ChangeTitle();
-            vm.QueueUserStateRefresh("user_state.changed", "progress");
-            await WaitUntil(() => FavoriteTitle() == title, "A narrow progress refresh canceled the layout's Favorites read without replacing it.");
+            vm.QueueUserStateRefresh("user_state.changed", "rating");
+            await WaitUntil(() => FavoriteTitle() == title, "A narrow rating refresh canceled the layout's Favorites read without replacing it.");
+            await WaitUntil(() => vm.Sections[6].Items.FirstOrDefault()?.Title == title, "Ratings did not catch up with the layout refresh.");
         }
         finally { heldRead.TrySetResult(); }
-        Program.Log("PASS: Home refreshes general recipes on progress, all rows on watched or completion, and replaces interrupted layout reads.");
+
+        var heldCompletion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        wire.HoldFavoriteRead = heldCompletion;
+        favoriteReads = Volatile.Read(ref wire.FavoriteReads);
+        var completion = vm.CompleteSectionAsync(vm.Sections[^1].Id);
+        try
+        {
+            await WaitUntil(() => Volatile.Read(ref wire.FavoriteReads) > favoriteReads, "Favorites did not request whole-row completion.");
+            title = ChangeTitle();
+            vm.QueueUserStateRefresh("user_state.changed", "rating");
+            await WaitUntil(() => vm.Sections[6].Items.FirstOrDefault()?.Title == title, "The rating refresh did not run during Favorites completion.");
+        }
+        finally { heldCompletion.TrySetResult(); }
+        await completion.WaitAsync(TimeSpan.FromSeconds(3));
+        await WaitUntil(() => vm.Sections[^1] is { HasReadWhole: true, Items: { Count: 30 } },
+            "A narrow refresh left Favorites truncated after interrupting whole-row completion.");
+        Program.Log("PASS: Home updates progress on user-state cards, scopes rating reads, and recovers interrupted layout and completion reads.");
 
         string? FavoriteTitle() => vm.Sections[^1].Items.FirstOrDefault()?.Title;
         string ChangeTitle() => (wire.ChangeOneTitle = !wire.ChangeOneTitle) ? "Updated title" : "Movie 0";
@@ -563,7 +589,8 @@ internal static class Oct24HomeNativeFixture
     {
         internal bool ContinueWatching, PromoteMovie;
         internal TaskCompletionSource? ProgressRefresh;
-        internal bool ChangeOneTitle, ChangeMetadata, UseFavoriteRow;
+        internal bool ChangeOneTitle, ChangeMetadata, UseUserStateRows;
+        internal int? ProgressPositionSeconds;
         internal int FavoriteReads;
         internal TaskCompletionSource? HoldFavoriteRead;
         internal bool FailLayout, EmptyLayout, FailSection;
@@ -588,8 +615,17 @@ internal static class Oct24HomeNativeFixture
                 return new(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("{\"error\":{\"code\":\"fixture_failure\",\"message\":\"Fixture unavailable\"}}") };
             object value;
             string Title(string id) => profile + (ChangeMetadata && id == "row0" ? " renamed " : " ") + id;
-            string SectionType(string id) => UseFavoriteRow && id == "row7" ? "favorites" : "recently_added";
-            if (ContinueWatching && path == "/api/v2/catalog")
+            string SectionType(string id) => (UseUserStateRows ? id : "") switch
+            {
+                "row5" => "watchlist",
+                "row6" => "ratings",
+                "row7" => "favorites",
+                _ => "recently_added",
+            };
+            int ItemLimit(string id) => SectionType(id) == "favorites" ? 30 : 20;
+            if (UseUserStateRows && path == "/api/v2/home/capabilities")
+                value = new { row_item_limit_max = 20 };
+            else if (ContinueWatching && path == "/api/v2/catalog")
                 value = new { items = new[] { new { content_id = "space-force", type = "series", title = "Space Force" } }, total = 1 };
             else if (ContinueWatching && path == "/api/v2/catalog/items/space-force")
                 value = new { content_id = "space-force", type = "series", title = "Space Force" };
@@ -607,7 +643,7 @@ internal static class Oct24HomeNativeFixture
                         duration_seconds = 1800, position_seconds = PromoteMovie && i == 4 ? 150 : 60,
                         backdrop_url = $"https://home-warm.fixture.invalid/{i}.png" }) };
             }
-            else if (path.EndsWith("/home/layout")) value = new { sections = Enumerable.Range(0, EmptyLayout ? 0 : 8).Select(i => new { id = "row" + i, title = Title("row" + i), section_type = SectionType("row" + i), item_limit = 20 }) };
+            else if (path.EndsWith("/home/layout")) value = new { sections = Enumerable.Range(0, EmptyLayout ? 0 : 8).Select(i => new { id = "row" + i, title = Title("row" + i), section_type = SectionType("row" + i), item_limit = ItemLimit("row" + i) }) };
             else if (path.Contains("/home/sections/"))
             {
                 Interlocked.Increment(ref SectionReads);
@@ -619,7 +655,13 @@ internal static class Oct24HomeNativeFixture
                     Interlocked.Increment(ref FavoriteReads);
                     if (hold != null) await hold.Task.WaitAsync(ct);
                 }
-                value = new { id, title = Title(id), section_type = sectionType, item_limit = 20, items = Enumerable.Range(0, 10).Select(i => new { content_id = "movie" + i, type = "movie", title = ChangeOneTitle && i == 0 ? "Updated title" : "Movie " + i, poster_url = $"https://home-warm.fixture.invalid/{profile}/{i}.png" }) };
+                var bounded = sectionType == "favorites" && request.RequestUri.Query == "?item_limit=20";
+                var count = sectionType == "favorites" ? (bounded ? 20 : 30) : 10;
+                value = new { id, title = Title(id), section_type = sectionType, item_limit = ItemLimit(id), has_more = bounded,
+                    items = Enumerable.Range(0, count).Select(i => new { content_id = "movie" + i, type = "movie",
+                        title = ChangeOneTitle && i == 0 ? "Updated title" : "Movie " + i, poster_url = $"https://home-warm.fixture.invalid/{profile}/{i}.png",
+                        position_seconds = i == 0 ? ProgressPositionSeconds : null,
+                        user_state = i == 0 && ProgressPositionSeconds.HasValue ? new { is_in_progress = ProgressPositionSeconds > 0 } : null }) };
             }
             else value = new { items = Array.Empty<object>() };
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(value)) };
