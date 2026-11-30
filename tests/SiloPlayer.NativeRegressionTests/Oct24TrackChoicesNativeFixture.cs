@@ -185,8 +185,6 @@ internal static class Oct24TrackChoicesNativeFixture
             };
             Call(page, "BuildVersionFlyout", menuVersions, false, null, null);
             var menu = (MenuFlyout)page.FindName("VersionFlyout");
-            // Kept inside the window (a windowed popup cannot be captured); the menu's own layout is unchanged.
-            menu.ShouldConstrainToRootBounds = true;
             Require(menu.Items.OfType<MenuFlyoutItem>().Count() >= 4, "the version menu lists Auto and the files: " + menu.Items.Count);
             foreach (var size in new[] { "large", "x-large" })
             {
@@ -197,8 +195,26 @@ internal static class Oct24TrackChoicesNativeFixture
                 TextClipProbe.NotCut(presenter, $"Version menu, {size}");
                 foreach (var menuItem in TextClipProbe.Descendants(presenter).OfType<MenuFlyoutItem>())
                     Require(menuItem.ActualHeight + .5 >= menuItem.DesiredSize.Height, $"menu item '{menuItem.Text}' is shorter than its content at {size}");
-                await MediaParityNativeFixture.CaptureAsync(presenter, $"clip-version-menu-{size}.png");
                 TextClipProbe.TextSize(presenter, "default"); menu.Hide(); await Task.Delay(200);
+                // A menu opens in a popup window a capture cannot render: the same labels in the app's menu-item style are checked again
+                // and captured on a menu presenter in the app window.
+                var copy = new MenuFlyoutPresenter { HorizontalAlignment = HorizontalAlignment.Left };
+                foreach (var source in menu.Items)
+                    copy.Items.Add(source switch
+                    {
+                        ToggleMenuFlyoutItem toggle => new ToggleMenuFlyoutItem { Text = toggle.Text, IsChecked = toggle.IsChecked },
+                        MenuFlyoutItem item => new MenuFlyoutItem { Text = item.Text },
+                        _ => new MenuFlyoutSeparator(),
+                    });
+                parent.Children.Add(copy);
+                try
+                {
+                    copy.UpdateLayout(); await Task.Delay(200);
+                    TextClipProbe.TextSize(copy, size); await Task.Delay(150); copy.UpdateLayout();
+                    TextClipProbe.NotCut(copy, $"Version menu in the window, {size}");
+                    await MediaParityNativeFixture.CaptureAsync(copy, $"clip-version-menu-{size}.png");
+                }
+                finally { parent.Children.Remove(copy); }
             }
 
             // Text size: Item Detail season and episode headings at 460px with their counts, Large and Extra Large: neither is cut and
