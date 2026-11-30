@@ -12,6 +12,7 @@ using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Auth;
@@ -345,10 +346,14 @@ internal static class AdminPlaybackAuditNativeFixture
             Check(await Until(() => shell.CurrentRequest.Query == null && history.RenderedSessionIds.Count == 50 && search.Text == ""),
                 "Reset clears the route and search and retains page size");
             SelectTag(pageSize, "25");
-            Check(await Until(() => history.RenderedSessionIds.Count == 25), "25 rows can be restored");
+            const string firstSession = "session-0000abcd";
+            Button? FirstDetails() => Find<Button>(history, "AdminHistoryDetails_" + firstSession);
+            Check(await Until(() => history.RenderedSessionIds.Count == 25 &&
+                history.RenderedSessionIds[0] == firstSession && history.Controller?.State.Fetching == false &&
+                FirstDetails() is { IsLoaded: true, IsEnabled: true }), "25 rows and the first row's Details button can be restored");
 
             // Session details use the row already on the page.
-            Invoke(Find<Button>(history, "AdminHistoryDetails_session-0000abcd")!);
+            Invoke(FirstDetails() ?? throw new InvalidOperationException("The first restored row's Details button did not render."));
             var root = (FrameworkElement)window.Content;
             Check(await Until(() => shell.CurrentRequest.Get("session") == "session-0000abcd" && TextShown(root, "Burned in")),
                 "Details opens the transcode sheet at its session route");
@@ -397,15 +402,32 @@ internal static class AdminPlaybackAuditNativeFixture
             await ResizeAsync(window, 1440, 900);
             var currentTable = Descendants(results).OfType<ScrollViewer>().First();
             currentTable.ChangeView(0, null, null, true);
-            ((ScrollViewer)Field(history, "_scroll")!).ChangeView(null, 0, null, true);
-            await Until(() => currentTable.HorizontalOffset < 1);
-            var row = Find<Grid>(history, "AdminHistoryRow_session-0000abcd")!;
+            var historyScroll = (ScrollViewer)Field(history, "_scroll")!;
+            historyScroll.ChangeView(null, 0, null, true);
+            Grid? FirstRow() => Find<Grid>(history, "AdminHistoryRow_" + firstSession);
+            Check(await Until(() => currentTable.HorizontalOffset < 1 && historyScroll.VerticalOffset < 1 &&
+                FirstRow() is { IsLoaded: true, ActualHeight: > 0 }), "the first history row is laid out at the start of both scroll axes");
+            var row = FirstRow()!;
             var meta = Find<TextBlock>(row, null, block => block.Text == "episode · session session-")!;
-            Check(await ClickAsync(window, meta), "a pointer click is sent to the row in the owned fixture window");
-            Check(await Until(() => shell.CurrentRequest.Get("session") == "session-0000abcd" &&
-                row.Background is Microsoft.UI.Xaml.Media.SolidColorBrush { Color.A: > 0 }), "row body opens the sheet and tints the selected row");
-            Invoke(Find<Button>(root, "LogsDetailClose")!);
-            Check(await Until(() => shell.CurrentRequest.Get("session") == null), "row-opened sheet also clears its route on close");
+            var rowPresses = 0;
+            var rowTaps = 0;
+            row.PointerPressed += (_, _) => rowPresses++;
+            row.Tapped += (_, _) => rowTaps++;
+            var click = await ClickAsync(window, meta, row,
+                () => rowTaps > 0 || shell.CurrentRequest.Get("session") == firstSession);
+            if (click.Sent || click.BlockedByThisProcess)
+            {
+                // A window of this process over the row would also take a user's click: that is not the environment, so it fails here.
+                Check(click.Sent, "a pointer click is sent to the row in the owned fixture window" + (click.Sent ? "" : $" ({click.Reason})"));
+                var opened = await Until(() => shell.CurrentRequest.Get("session") == firstSession &&
+                    Find<FrameworkElement>(root, "AdminHistoryDetail")?.Visibility == Visibility.Visible);
+                Check(opened, $"row body opens the sheet (received presses: {rowPresses}, taps: {rowTaps})");
+                Check(opened && await Until(() => FirstRow()?.Background is Microsoft.UI.Xaml.Media.SolidColorBrush { Color.A: > 0 }),
+                    "the current selected history row is tinted");
+                if (Find<Button>(root, "LogsDetailClose") is { } rowSheetClose) Invoke(rowSheetClose);
+                Check(await Until(() => shell.CurrentRequest.Get("session") == null), "row-opened sheet also clears its route on close");
+            }
+            else Program.Log($"NOTE: real pointer input could not reach the fixture window ({click.Reason}); the row-click checks did not run. The sheet's other entry points are covered above.");
 
             // Drilldown uses the real Insights builder and round-trips through the admin route.
             var drilldown = AdminInsightsRules.BuildHistoryDrilldown(new AdminInsightsHistoryDrilldown
@@ -619,30 +641,70 @@ internal static class AdminPlaybackAuditNativeFixture
             PostMessage(target, 0x0100, key, 1) && PostMessage(target, 0x0101, key, unchecked((nint)0xC0000001u));
     }
 
-    private static async Task<bool> ClickAsync(Window window, FrameworkElement target)
+    /// <summary>The outcome of a real pointer click: sent, or why no input was sent (and whether a window of this process was in the way).</summary>
+    private sealed record ClickOutcome(bool Sent, bool BlockedByThisProcess, string Reason);
+
+    private static async Task<ClickOutcome> ClickAsync(Window window, FrameworkElement target, FrameworkElement row, Func<bool> received)
     {
-        // The native runner starts its process hidden. Show and position only this fixture window.
+        // The native runner starts its process hidden. Show and position only this fixture window, and keep it above other applications' windows for the
+        // click only: another application's window over the point would prevent the row from receiving input.
         window.AppWindow.Show(true);
         window.AppWindow.Move(new(8, 8));
+        window.Activate();
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
-        SetForegroundWindow(hwnd);
-        await Task.Delay(150);
-        var root = (FrameworkElement)window.Content;
-        var offset = target.TransformToVisual(root).TransformPoint(new(target.ActualWidth / 2, target.ActualHeight / 2));
-        var scale = root.XamlRoot.RasterizationScale;
-        var point = new ScreenPoint { X = (int)Math.Round(offset.X * scale), Y = (int)Math.Round(offset.Y * scale) };
-        if (!ClientToScreen(hwnd, ref point) || GetAncestor(WindowFromPoint(point), 2) != hwnd || !GetCursorPos(out var previous))
-            return false;
+        var presenter = window.AppWindow.Presenter as Microsoft.UI.Windowing.OverlappedPresenter;
+        var wasOnTop = presenter?.IsAlwaysOnTop ?? false;
+        if (presenter != null) presenter.IsAlwaysOnTop = true;
         try
         {
-            if (!SetCursorPos(point.X, point.Y) || !GetCursorPos(out var placed) ||
-                GetAncestor(WindowFromPoint(placed), 2) != hwnd) return false;
-            mouse_event(2, 0, 0, 0, 0);
-            mouse_event(4, 0, 0, 0, 0);
-            await Task.Delay(75);
-            return true;
+            var outcome = new ClickOutcome(false, false, "no attempt");
+            var sent = false;
+            for (var attempt = 0; attempt < 3; attempt++)
+            {
+                if (sent && received()) return new(true, false, "sent");
+                SetForegroundWindow(hwnd);
+                var root = (FrameworkElement)window.Content;
+                root.UpdateLayout();
+                var offset = target.TransformToVisual(root).TransformPoint(new(Math.Min(16, target.ActualWidth / 2), target.ActualHeight / 2));
+                var scale = root.XamlRoot.RasterizationScale;
+                var point = new ScreenPoint { X = (int)Math.Round(offset.X * scale), Y = (int)Math.Round(offset.Y * scale) };
+                if (!ClientToScreen(hwnd, ref point)) { outcome = new(false, false, "ClientToScreen failed"); continue; }
+                // Wait for the raised window to be the one at the point instead of a fixed delay.
+                for (var waited = 0; waited < 1000 && GetAncestor(WindowFromPoint(point), 2) != hwnd; waited += 25) await Task.Delay(25);
+                if (GetAncestor(WindowFromPoint(point), 2) is var over && over != hwnd) { outcome = Blocked(over); continue; }
+                var hit = VisualTreeHelper.FindElementsInHostCoordinates(offset, root).FirstOrDefault();
+                DependencyObject? node = hit;
+                while (node != null && node != row && node is not ButtonBase) node = VisualTreeHelper.GetParent(node);
+                if (node != row) { outcome = new(false, true, $"the row body did not receive the XAML hit ({hit?.GetType().Name ?? "no element"})"); continue; }
+                if (!GetCursorPos(out var previous)) { outcome = new(false, false, "GetCursorPos failed"); continue; }
+                try
+                {
+                    if (!SetCursorPos(point.X, point.Y) || !GetCursorPos(out var placed) || placed.X != point.X || placed.Y != point.Y)
+                    { outcome = new(false, false, "the pointer could not be placed on the fixture row"); continue; }
+                    if (GetAncestor(WindowFromPoint(placed), 2) is var under && under != hwnd) { outcome = Blocked(under); continue; }
+                    var activating = GetForegroundWindow() != hwnd;
+                    mouse_event(2, 0, 0, 0, 0);
+                    try { await Task.Delay(40); }
+                    finally { mouse_event(4, 0, 0, 0, 0); }
+                    sent = true;
+                    // A click can activate the verified fixture window when Windows refuses
+                    // SetForegroundWindow. Retry only if that click did not reach the row.
+                    if (!activating || await Until(received, 350)) return new(true, false, "sent");
+                }
+                finally { SetCursorPos(previous.X, previous.Y); }
+            }
+            return sent ? new(true, false, "sent") : outcome;
         }
-        finally { SetCursorPos(previous.X, previous.Y); }
+        finally { if (presenter != null) presenter.IsAlwaysOnTop = wasOnTop; }
+
+        static ClickOutcome Blocked(nint cover)
+        {
+            GetWindowThreadProcessId(cover, out var process);
+            var name = new StringBuilder(128);
+            _ = GetClassName(cover, name, name.Capacity);
+            var ours = cover != 0 && process == (uint)Environment.ProcessId;
+            return new(false, ours, $"the point is covered by a {name} window of {(ours ? "this process" : cover == 0 ? "no process" : "another process")}");
+        }
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -652,10 +714,12 @@ internal static class AdminPlaybackAuditNativeFixture
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetCursorPos(out ScreenPoint point);
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetForegroundWindow(nint hwnd);
+    [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
     [DllImport("user32.dll")] private static extern void mouse_event(uint flags, uint dx, uint dy, uint data, nuint extra);
     [DllImport("user32.dll")] private static extern nint WindowFromPoint(ScreenPoint point);
     [DllImport("user32.dll")] private static extern nint GetAncestor(nint window, uint flag);
     [DllImport("user32.dll")] private static extern nint GetFocus();
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(nint window, StringBuilder name, int capacity);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint target, out uint process);
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
