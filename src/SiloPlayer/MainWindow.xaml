@@ -699,10 +699,6 @@
             </StackPanel>
         </Grid>
 
-        <!-- Layer 3: Full-window player overlay (above nav, initially hidden) -->
-        <controls:PlayerOverlay x:Name="PlayerOverlayControl" Visibility="Collapsed"
-                                 HorizontalAlignment="Stretch" VerticalAlignment="Stretch" />
-
         <controls:AudiobookNowListening x:Name="AudiobookNowListeningControl"
                                         Visibility="Collapsed" Canvas.ZIndex="55"
                                         HorizontalAlignment="Stretch" VerticalAlignment="Stretch" />
@@ -718,7 +714,7 @@
 
         <!-- Layer 4: Playing Next cinematic overlay — shown when an episode
              ends naturally and the series has another episode queued. Lives
-             at the MainWindow level (not inside PlayerOverlay) so it stays
+             at the MainWindow level so it stays
              visible regardless of the player chrome state. MainWindow
              subscribes to PlayerService.ShowPlayingNextRequested and flips
              this Grid's visibility + kicks off the countdown timer. -->

@@ -44,6 +44,7 @@ public sealed partial class MainWindow : Window
     private readonly RealtimeMediaStateRefresh _realtimeMediaStateRefresh;
     private bool _windowClosed;
     private readonly PlayerService _playerService;
+    private readonly PlaybackSubtitleAiDialog _subtitleAiDialog;
     private readonly ThemeService _themeService;
     private readonly UICustomizationService _uiCustomizationService;
     private readonly AsyncLoadVersionGate _brandingLoadGate = new();
@@ -179,6 +180,7 @@ public sealed partial class MainWindow : Window
 
         // Listen for player state changes
         _playerService = App.Services.GetRequiredService<PlayerService>();
+        _subtitleAiDialog = new PlaybackSubtitleAiDialog(_playerService, DispatcherQueue);
         _playerService.StateChanged += OnPlayerStateChanged;
         MiniPlayerBarControl.SizeChanged += (_, args) =>
         {
@@ -201,8 +203,7 @@ public sealed partial class MainWindow : Window
         App.Services.GetRequiredService<EpisodeSpoilerPreferences>().Changed += OnEpisodeSpoilerPreferencesChanged;
 
         // Playing Next cinematic overlay — enters during the final 30 seconds
-        // of a series episode and marks true EOF separately. PlayerOverlay used to own this but its
-        // Activate() is never called, so the subscription lives here now.
+        // of a series episode and marks true EOF separately.
         _playerService.ShowPlayingNextRequested += OnShowPlayingNextRequested;
         _playerService.CreditsAutoPlayPreferenceChanged += OnCreditsAutoPlayPreferenceChanged;
         // Every way Playing Next closes retires its finishing artwork with it.
@@ -3138,8 +3139,6 @@ public sealed partial class MainWindow : Window
                 if (_localizedRefreshPending) OnLocalizedReadsInvalidated(_apiClient.LocalizedReads.Generation);
                 StopPlayingNextCountdown();
                 PlayingNextOverlay.Visibility = Visibility.Collapsed;
-                PlayerOverlayControl.Visibility = Visibility.Collapsed;
-                PlayerOverlayControl.Deactivate();
                 AudiobookNowListeningControl.Visibility = Visibility.Collapsed;
                 AudiobookNowListeningControl.Deactivate();
                 MiniPlayerBarControl.Visibility = Visibility.Collapsed;
@@ -3155,8 +3154,6 @@ public sealed partial class MainWindow : Window
             case PlayerState.Fullscreen:
                 MiniPlayerBarControl.Deactivate();
                 MiniPlayerBarControl.Visibility = Visibility.Collapsed;
-                PlayerOverlayControl.Visibility = Visibility.Collapsed;
-                PlayerOverlayControl.Deactivate();
                 if (_playerService.IsAudiobook)
                 {
                     AudiobookNowListeningControl.Visibility = Visibility.Visible;
@@ -3175,8 +3172,6 @@ public sealed partial class MainWindow : Window
             case PlayerState.PictureInPicture:
                 AudiobookNowListeningControl.Visibility = Visibility.Collapsed;
                 AudiobookNowListeningControl.Deactivate();
-                PlayerOverlayControl.Deactivate();
-                PlayerOverlayControl.Visibility = Visibility.Collapsed;
                 MiniPlayerBarControl.Deactivate();
                 MiniPlayerBarControl.Visibility = Visibility.Collapsed;
                 if (!IsAdminShellActive) NavView.IsPaneVisible = CanExposeAuthenticatedNavigation;
@@ -3187,8 +3182,6 @@ public sealed partial class MainWindow : Window
             case PlayerState.Minimized:
                 AudiobookNowListeningControl.Visibility = Visibility.Collapsed;
                 AudiobookNowListeningControl.Deactivate();
-                PlayerOverlayControl.Deactivate();
-                PlayerOverlayControl.Visibility = Visibility.Collapsed;
                 if (!IsAdminShellActive) NavView.IsPaneVisible = CanExposeAuthenticatedNavigation;
                 MiniPlayerBarControl.Visibility = Visibility.Visible;
                 MiniPlayerBarControl.Activate();
@@ -3299,7 +3292,7 @@ public sealed partial class MainWindow : Window
     }
 
     public Task ShowSubtitleAiDialogAsync(XamlRoot? dialogXamlRoot = null, Func<bool>? isCurrent = null, bool activate = true, Func<ContentDialog, Task>? showDialog = null)
-        => PlayerOverlayControl.ShowSubtitleAiDialogAsync(dialogXamlRoot, isCurrent, activate, showDialog);
+        => _subtitleAiDialog.ShowSubtitleAiDialogAsync(dialogXamlRoot ?? RootGrid.XamlRoot, isCurrent, activate, showDialog);
 
     public async void NavigateToHome()
     {

@@ -1,6 +1,7 @@
 using System.Net;
 using System.Reflection;
 using System.Text.Json;
+using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using SiloPlayer.Controls;
@@ -699,7 +700,7 @@ internal static partial class SubtitleIdentityNativeFixture
             (int)owner.GetType().GetField("PreferenceClaimed")!.GetValue(owner)! == 0;
     }
 
-    internal static async Task RunAsync(StackPanel parent, bool unresolvedOnly = false, bool regionalOnly = false)
+    internal static async Task RunAsync(Window window, StackPanel parent, bool unresolvedOnly = false, bool regionalOnly = false)
     {
         var presentation = Environment.GetEnvironmentVariable("SILO_NATIVE_SUBTITLE_IDENTITY_CASE");
         if (presentation is "ambiguous-rebind" or "refresh-reindex" or "refresh-held" or "refresh-removed" or "legacy-preplay")
@@ -794,9 +795,27 @@ internal static partial class SubtitleIdentityNativeFixture
                 "Loaded Matroska subtitle identities do not match the attested demuxer namespace.");
             if (presentationOnly)
             {
-                if (aiCallback || presentation is "presentation-ai-menu" or "presentation-ai-dialog" or "presentation-ai-profile" or "presentation-ai-access")
-                    await VerifyAiPresentationAsync(parent, service, session, mpv, wire, presentation);
-                else await VerifyPresentationAsync(parent, service, session, mpv, wire, presentation!);
+                using var video = presentation is "presentation-flyout" or "presentation-ai-menu" ? new MpvVideoWindow() : null;
+                if (video != null)
+                {
+                    video.Create(WinRT.Interop.WindowNative.GetWindowHandle(window));
+                    video.Show();
+                    Set(service, "_videoWindow", video);
+                }
+                try
+                {
+                    if (aiCallback || presentation is "presentation-ai-menu" or "presentation-ai-dialog" or "presentation-ai-profile" or "presentation-ai-access")
+                        await VerifyAiPresentationAsync(parent, service, session, mpv, wire, presentation);
+                    else await VerifyPresentationAsync(service, session, mpv, wire, presentation!);
+                }
+                finally
+                {
+                    if (video != null)
+                    {
+                        Call(service, "RetireNativeMenus");
+                        Set(service, "_videoWindow", null);
+                    }
+                }
                 return;
             }
             if (regionalOnly)
@@ -1501,7 +1520,7 @@ internal static partial class SubtitleIdentityNativeFixture
         finally { Call(service, "StopSubtitleSync"); Set(service, "_mpv", null); Set(service, "_playbackManager", null); }
     }
 
-    private static async Task VerifyPresentationAsync(StackPanel parent, PlayerService service,
+    private static async Task VerifyPresentationAsync(PlayerService service,
         PlaybackStartResponse session, MpvPlayer mpv, Wire wire, string scenario)
     {
         var unavailable = session.SubtitleUrls.Single(track => track.Index == 3);
@@ -1514,37 +1533,23 @@ internal static partial class SubtitleIdentityNativeFixture
         var beforeIndex = service.ActiveSubtitleServerIndex;
         if (scenario == "presentation-flyout")
         {
-            var servicesField = typeof(SiloPlayer.App).GetField("_services", BindingFlags.Static | BindingFlags.NonPublic)!;
-            var previousServices = (IServiceProvider)servicesField.GetValue(null)!;
-            PlayerOverlay? overlay = null;
-            var mounted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            void OnMounted(object sender, Microsoft.UI.Xaml.RoutedEventArgs args) => mounted.TrySetResult();
+            var menu = await PlaybackMenuFixture.OpenAsync(service, "subtitle");
             try
             {
-                servicesField.SetValue(null, new PresentationServices(previousServices, service));
-                overlay = new PlayerOverlay(); overlay.Loaded += OnMounted;
-                parent.Children.Add(overlay);
-                await mounted.Task.WaitAsync(TimeSpan.FromSeconds(4));
-                Call(overlay, "PopulateSubtitleFlyout");
-                var list = (StackPanel)overlay.FindName("SubtitleListPanel");
-                Button? Row(string label) => list.Children.OfType<Button>().SingleOrDefault(button =>
-                    button.Content is Grid grid && grid.Children.OfType<StackPanel>().Any(descriptor =>
-                        descriptor.Children.OfType<TextBlock>().Any(text => text.Text.Contains(label, StringComparison.Ordinal))));
-                var row = Row(unavailable.Label);
-                Require(row != null && !row.IsEnabled && AutomationProperties.GetHelpText(row) == "Subtitle unavailable",
-                    "The actual native subtitle flyout hides the URL-less unavailable inventory row.");
-                var local = Row("Fixture locally unavailable");
-                Require(local != null && !local.IsEnabled && AutomationProperties.GetHelpText(local) == "Subtitle unavailable",
-                    "The actual native subtitle flyout enables a locally route-less inventory row.");
-                Require(Row("Fixture native available") is { IsEnabled: true } && list.Children.OfType<Button>().First().IsEnabled,
-                    "The actual native subtitle flyout disabled its Off and real playable track controls.");
-                Program.Log("PASS: actual mounted subtitle flyout retains URL-less/unroutable rows disabled and real playable/Off controls enabled.");
+                var rows = PlaybackMenuFixture.List(menu).Items.OfType<ListViewItem>().ToArray();
+                ListViewItem Row(string id, string label) => rows.Single(row => Equals(row.Tag, id) &&
+                    AutomationProperties.GetName(row).Contains(label, StringComparison.Ordinal));
+                var unavailableRow = Row("3", unavailable.Label);
+                Require(!unavailableRow.IsEnabled && AutomationProperties.GetName(unavailableRow).Contains("Subtitle unavailable", StringComparison.Ordinal),
+                    "The native subtitle menu lost the URL-less unavailable row or its explanation.");
+                var local = Row("9", "Fixture locally unavailable");
+                Require(!local.IsEnabled && AutomationProperties.GetName(local).Contains("Subtitle unavailable", StringComparison.Ordinal),
+                    "The native subtitle menu enabled the route-less row or lost its explanation.");
+                Require(Row("2", "Fixture native available").IsEnabled && Row("-1", "Off").IsEnabled,
+                    "The native subtitle menu disabled Off or the playable native track.");
+                Program.Log("PASS: native subtitle menu retains URL-less and route-less rows disabled, with playable and Off choices enabled.");
             }
-            finally
-            {
-                if (overlay != null) { overlay.Loaded -= OnMounted; parent.Children.Remove(overlay); }
-                servicesField.SetValue(null, previousServices);
-            }
+            finally { await PlaybackMenuFixture.CloseAsync(service, menu); }
         }
         else
         {
@@ -1608,38 +1613,39 @@ internal static partial class SubtitleIdentityNativeFixture
         wire.AiTranslateEnabled = true;
         var beforeSid = mpv.GetPropertyDouble("sid");
         var beforeIndex = service.ActiveSubtitleServerIndex;
-        var servicesField = typeof(SiloPlayer.App).GetField("_services", BindingFlags.Static | BindingFlags.NonPublic)!;
-        var previousServices = (IServiceProvider)servicesField.GetValue(null)!;
-        PlayerOverlay? overlay = null;
+        var dialogType = typeof(PlayerService).Assembly.GetType("SiloPlayer.Services.PlaybackSubtitleAiDialog", throwOnError: true)!;
+        var dialogHost = Activator.CreateInstance(dialogType, service, parent.DispatcherQueue)!;
+        Task ShowDialog() => (Task)dialogType.GetMethod("ShowSubtitleAiDialogAsync")!.Invoke(dialogHost, [parent.XamlRoot, null, true, null])!;
         Task? showing = null;
         try
         {
-            servicesField.SetValue(null, new PresentationServices(previousServices, service));
-            overlay = new PlayerOverlay();
-            var mounted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            overlay.Loaded += (_, _) => mounted.TrySetResult();
-            parent.Children.Add(overlay);
-            await mounted.Task.WaitAsync(TimeSpan.FromSeconds(4));
-            await (Task)Call(overlay, "RefreshSubtitleAiCapabilityAsync")!;
             if (callback)
             {
-                await VerifyAiCallbackAsync(parent, overlay, service, session, mpv, wire, scenario);
+                await VerifyAiCallbackAsync(parent, dialogHost, ShowDialog, service, session, mpv, wire, scenario);
                 return;
             }
             if (scenario == "presentation-ai-menu")
             {
-                Call(overlay, "PopulateSubtitleFlyout");
-                var list = (StackPanel)overlay.FindName("SubtitleListPanel");
-                Require((bool)Call(overlay, "CanShowSubtitleAi")! && list.Children.OfType<Button>().Any(button =>
-                    button.Content is StackPanel label && label.Children.OfType<TextBlock>().Any(text => text.Text == "Translate with AI…")),
-                    "Actual native subtitle menu hides AI translation for the only native text source without a delivery URL.");
+                async Task<bool> ShowsAiAsync()
+                {
+                    await (Task)Call(service, "SendSubtitleAiAvailabilityToOscAsync", CancellationToken.None)!;
+                    var menu = await PlaybackMenuFixture.OpenAsync(service, "subtitle");
+                    try
+                    {
+                        var window = (Window)Get(menu, "_window")!;
+                        return PlaybackMenuFixture.Descendants<Button>(window.Content)
+                            .Any(button => AutomationProperties.GetName(button) == "Translate subtitles with AI" &&
+                                Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(button) is UIElement { Visibility: Visibility.Visible });
+                    }
+                    finally { await PlaybackMenuFixture.CloseAsync(service, menu); }
+                }
+                Require(await ShowsAiAsync(), "Native menu hides AI translation for a text source without a delivery URL.");
                 track.Codec = "dvdsub";
-                Require(!(bool)Call(overlay, "CanShowSubtitleAi")!, "Bitmap-only inventory incorrectly enabled subtitle translation.");
+                Require(!await ShowsAiAsync(), "Bitmap-only inventory incorrectly enabled subtitle translation.");
                 track.Codec = "subrip";
                 wire.AiTranslateEnabled = false;
-                await (Task)Call(overlay, "RefreshSubtitleAiCapabilityAsync")!;
-                Require(!(bool)Call(overlay, "CanShowSubtitleAi")!, "Disabled server translation incorrectly enabled its native action.");
-                Program.Log("PASS: actual native AI menu includes URL-less native text and excludes bitmap-only/disabled translation without changing playback.");
+                Require(!await ShowsAiAsync(), "Disabled server translation incorrectly enabled its native action.");
+                Program.Log("PASS: native AI menu includes URL-less text and excludes bitmap-only and disabled translation without changing playback.");
             }
             else
             {
@@ -1647,7 +1653,7 @@ internal static partial class SubtitleIdentityNativeFixture
                 var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 if (scenario is "presentation-ai-profile" or "presentation-ai-access")
                     wire.BeforeAiStatus = () => { started.TrySetResult(); return release.Task; };
-                showing = overlay.ShowSubtitleAiDialogAsync(parent.XamlRoot);
+                showing = ShowDialog();
                 if (wire.BeforeAiStatus != null)
                 {
                     try
@@ -1687,8 +1693,6 @@ internal static partial class SubtitleIdentityNativeFixture
         {
             foreach (var dialog in AiDialogs(parent.XamlRoot)) dialog.Hide();
             if (showing != null) await showing.WaitAsync(TimeSpan.FromSeconds(4));
-            if (overlay != null) { overlay.Deactivate(); parent.Children.Remove(overlay); }
-            servicesField.SetValue(null, previousServices);
         }
     }
 
@@ -1704,7 +1708,7 @@ internal static partial class SubtitleIdentityNativeFixture
         return found;
     }
 
-    private static async Task VerifyAiCallbackAsync(StackPanel parent, PlayerOverlay overlay, PlayerService service,
+    private static async Task VerifyAiCallbackAsync(StackPanel parent, object dialogHost, Func<Task> showDialog, PlayerService service,
         PlaybackStartResponse session, MpvPlayer mpv, Wire wire, string scenario)
     {
         var current = scenario.EndsWith("-current", StringComparison.Ordinal) || scenario.EndsWith("-access", StringComparison.Ordinal);
@@ -1757,7 +1761,7 @@ internal static partial class SubtitleIdentityNativeFixture
             Task? showing = null;
             try
             {
-                showing = overlay.ShowSubtitleAiDialogAsync(parent.XamlRoot);
+                showing = showDialog();
                 var until = DateTime.UtcNow.AddSeconds(4);
                 while (DateTime.UtcNow < until && !AiDialogs(parent.XamlRoot).OfType<SubtitleAiDialog>().Any(dialog => dialog.IsLoaded)) await Task.Delay(20);
                 var dialog = AiDialogs(parent.XamlRoot).OfType<SubtitleAiDialog>().Single(dialog => dialog.IsLoaded);
@@ -1803,10 +1807,9 @@ internal static partial class SubtitleIdentityNativeFixture
             else if (refresh) wire.BeforeAiInventory = () => { entered.TrySetResult(); return release.Task; };
             else wire.BeforeAiJob = () => { entered.TrySetResult(); return release.Task; };
             wire.DownloadedInventory = new() { Subtitles = [new() { Id = 91, Language = "fr", Format = "srt" }] };
-            var monitor = typeof(PlayerOverlay).GetMethod("MonitorSubtitleAiJobAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var monitor = dialogHost.GetType().GetMethod("MonitorSubtitleAiJobAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
             var capturedOwner = typeof(PlayerService).GetMethod("CaptureSubtitleOperationOwner", BindingFlags.Instance | BindingFlags.NonPublic)?.Invoke(service, [session]);
-            var pending = (Task)monitor.Invoke(overlay, monitor.GetParameters().Length == 3
-                ? [authority.PlaybackApi, 77L, 42] : [authority.PlaybackApi, 77L, 42, capturedOwner])!;
+            var pending = (Task)monitor.Invoke(dialogHost, [authority.PlaybackApi, 77L, 42, capturedOwner])!;
             try
             {
                 await entered.Task.WaitAsync(TimeSpan.FromSeconds(4)); Change(); release.TrySetResult();
