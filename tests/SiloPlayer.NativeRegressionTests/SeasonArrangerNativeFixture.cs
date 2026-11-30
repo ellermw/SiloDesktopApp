@@ -206,10 +206,12 @@ internal static partial class EpisodeOrderDialogNativeFixture
         await CaptureDialogAsync(dialog, "arranger-saved-not-applied");
         var refreshes = wire.Refreshes;
         var recoveryDetailReads = wire.DetailReads;
+        var refreshed = AppStrings.Get("web.item.toast.refreshed");
         await ClickReadyAsync("episode-order-refresh");
         await Wait(() => wire.Refreshes == refreshes + 1 && PopupDialog(root) == null
-            && wire.DetailReads > recoveryDetailReads,
-            "Refresh series posts one quick refresh, closes the dialog and reloads the detail");
+            && wire.DetailReads > recoveryDetailReads && ToastReady(refreshed) != null,
+            "Refresh series posts one quick refresh, closes the dialog, reloads the detail and confirms completion");
+        await MediaParityNativeFixture.CaptureAsync(ToastReady(refreshed)!, "arranger-refresh-completed.png");
         Program.Log("PASS: refusal and wrong readback, conflict retry, exact custom seasons payload, and refresh after a verified stored arrangement.");
 
         dialog = await open(false);
@@ -402,7 +404,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
 
         Border? ToastReady(string title) => ((Panel)toasts.FindName("ToastStack")).Children.OfType<Border>()
             .FirstOrDefault(border => border is { IsLoaded: true, ActualWidth: > 0, ActualHeight: > 0 }
-                && Desc<TextBlock>(border).Any(text => text.Text == title));
+                && Desc<TextBlock>(border).Any(text => text.IsLoaded && text.Text == title));
 
         ScrollViewer? ArrangerScroll() => Desc<ScrollViewer>(dialog)
             .FirstOrDefault(scroll => scroll is { IsLoaded: true, Padding.Right: 27, ActualHeight: > 0 } && VisibleIn(scroll, dialog));
