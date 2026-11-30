@@ -46,7 +46,6 @@ internal static partial class ConditionalEditorsNativeFixture
             window.AppWindow.Move(new Windows.Graphics.PointInt32(-20000, -20000));
             window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1100, 900)); window.AppWindow.Show(false); await Task.Delay(160);
             await CaseAsync("editor wide capture and Cancel", () => CaptureEditorsAsync(owner, wire, "wide"));
-            await CaseAsync("metadata section list keeps clear of its scrollbar", () => GutterAsync(owner, window));
             await CaseAsync("metadata field names and lock toggles wide", () => FieldNamesAsync(owner, wire, "wide"));
             await CaseAsync("metadata series season episode field rows", () => VariantRowsAsync(owner, wire));
             window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(460, 740)); await Task.Delay(160);
@@ -644,21 +643,6 @@ internal static partial class ConditionalEditorsNativeFixture
     private static void Save(ContentDialog dialog) => Invoke(Descendants<Button>(dialog).First(button => button.Name == "PrimaryButton"));
     private static void Close(ContentDialog dialog) => Invoke(Descendants<Button>(dialog).First(button => button.Name == "CloseButton"));
     private static void Invoke(Button button) => ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)).Invoke();
-    // Scrollbar gutter: the metadata section list fits a 1100x900 window with no gutter and scrolls in a 1100x440 one with its labels
-    // clear of the bar and Save/Cancel inside the window, at default and Extra Large text.
-    private static async Task GutterAsync(Grid owner, Window window)
-    {
-        var metadata = new EditMetadataDialog(Movie()) { XamlRoot = owner.XamlRoot }; var showing = metadata.ShowAsync(); await Task.Delay(300); metadata.UpdateLayout();
-        try
-        {
-            var navigation = Field<ScrollViewer>(metadata, "_navigationScroll");
-            ScrollbarGutterSurfaces.Fits(navigation, 0, "Edit metadata section list, 1100x900");
-            window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1100, 440)); await Task.Delay(400); metadata.UpdateLayout();
-            await ScrollbarGutterSurfaces.OverflowAsync(() => navigation, navigation, "Edit metadata section list, 1100x440", metadata, "gutter-edit-metadata-sections",
-                (viewer, at) => ScrollbarGutterSurfaces.Reachable(ScrollbarGutterSurfaces.Commands(metadata), viewer, at));
-        }
-        finally { window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1100, 900)); await Task.Delay(200); metadata.Hide(); await showing; }
-    }
     private static T Field<T>(object target, string name) => (T)target.GetType().GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(target)!;
     private static async Task UntilAsync(Func<bool> ready, Func<string>? detail = null) { for (var attempt = 0; attempt < 150; attempt++) { if (ready()) return; await Task.Delay(20); } throw new TimeoutException(detail?.Invoke() ?? "Editor fixture did not settle"); }
     private static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject

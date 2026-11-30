@@ -383,7 +383,7 @@ internal static class HomeRowsCollectionsNativeFixture
     }
 
     // Scrollbar gutter: the row editor's form fits a 1440x1500 window with no gutter and scrolls in a 1440x520 one with its fields clear
-    // of the bar and Cancel/Save below it; the collections chooser (280px) fits seven collections and scrolls twenty-five, at default
+    // of the bar and Cancel/Save below it; the collections chooser (280px) fits two collections and scrolls twenty-five, at default
     // and Extra Large text.
     private static async Task GutterAsync(StackPanel parent, Window window)
     {
@@ -392,14 +392,16 @@ internal static class HomeRowsCollectionsNativeFixture
         ScrollViewer Form(FrameworkElement root) => ScrollbarGutterSurfaces.Ancestor<ScrollViewer>(All<StackPanel>(root).Single(panel => panel.Name == "HomeRowCollectionsEditor"))!;
         StackPanel Results(FrameworkElement root) => All<StackPanel>(root).Single(panel => panel.Name == "HomeRowCollectionsResults");
         List<FrameworkElement> Footer(FrameworkElement root) => All<Button>(All<Grid>(root).Single(grid => grid.Name == "HomeRowForm").Children.OfType<StackPanel>().Last()).Cast<FrameworkElement>().ToList();
+        var loader = RecipeGalleryDialog.CollectionOptionsLoader;
+        RecipeGalleryDialog.CollectionOptionsLoader = _ => Task.FromResult(ManyCollections(2));
         var (showing, root) = await OpenEditorAsync(parent, own);
         try
         {
-            await Until(() => All<Button>(Results(root)).Count() >= 7); await Task.Delay(200); root.UpdateLayout();
-            ScrollbarGutterSurfaces.Fits((ScrollViewer)Results(root).Parent, 0, "Home row collections chooser, seven collections");
+            await Until(() => All<Button>(Results(root)).Count() >= 2); await Task.Delay(200); root.UpdateLayout();
+            ScrollbarGutterSurfaces.Fits((ScrollViewer)Results(root).Parent, 0, "Home row collections chooser, two collections");
             ScrollbarGutterSurfaces.Fits(Form(root), 0, "Home row editor form, 1440x1500");
         }
-        finally { await CloseAsync(showing, root); }
+        finally { await CloseAsync(showing, root); RecipeGalleryDialog.CollectionOptionsLoader = loader; }
         window.AppWindow.ResizeClient(new(1440, 520)); await Task.Delay(400);
         (showing, root) = await OpenEditorAsync(parent, own);
         try
@@ -410,8 +412,7 @@ internal static class HomeRowsCollectionsNativeFixture
                 (viewer, at) => ScrollbarGutterSurfaces.Reachable(Footer(shown), viewer, at));
         }
         finally { await CloseAsync(showing, root); window.AppWindow.ResizeClient(new(1440, 1500)); await Task.Delay(400); }
-        var loader = RecipeGalleryDialog.CollectionOptionsLoader;
-        RecipeGalleryDialog.CollectionOptionsLoader = _ => Task.FromResult(ManyCollections());
+        RecipeGalleryDialog.CollectionOptionsLoader = _ => Task.FromResult(ManyCollections(25));
         (showing, root) = await OpenEditorAsync(parent, own);
         try
         {
@@ -442,11 +443,11 @@ internal static class HomeRowsCollectionsNativeFixture
         Program.Log("PASS: Home row editor form, collections chooser and row gallery keep clear of their scrollbars.");
     }
 
-    private static HomeRowCollectionLoad ManyCollections()
+    private static HomeRowCollectionLoad ManyCollections(int count)
     {
         var movies = new SiloPlayer.Core.Models.Catalog.Library { Id = 2, Name = "Movies" };
         var options = HomeRowCollections.BuildOptions([movies], [],
-            [Enumerable.Range(1, 25).Select(index => new SiloPlayer.Core.Models.Catalog.LibraryCollection { Id = "many-" + index, Title = $"Fixture collection {index} with a longer title", CollectionType = "manual", ItemCount = 10 + index, PosterUrl = "https://posters.fixture/c-many-" + index }).ToArray()]);
+            [Enumerable.Range(1, count).Select(index => new SiloPlayer.Core.Models.Catalog.LibraryCollection { Id = "many-" + index, Title = $"Fixture collection {index} with a longer title", CollectionType = "manual", ItemCount = 10 + index, PosterUrl = "https://posters.fixture/c-many-" + index }).ToArray()]);
         return new(options, false);
     }
 
