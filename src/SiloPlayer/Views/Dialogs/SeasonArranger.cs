@@ -196,6 +196,7 @@ internal sealed partial class EpisodeOrderDialog
             if (iconOnly) ToolTipService.SetToolTip(command, label);
             if (iconOnly)
             {
+                command.VerticalAlignment = VerticalAlignment.Center;
                 command.Padding = new Thickness(6);
                 command.MinWidth = command.MinHeight = 26;
             }

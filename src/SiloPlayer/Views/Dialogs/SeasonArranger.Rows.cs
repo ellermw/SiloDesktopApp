@@ -58,7 +58,7 @@ internal sealed partial class EpisodeOrderDialog
             row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
             var poster = season.Poster?.PosterUrl ?? _model.ProviderSeason(_model.Number(season.Id))?.ProviderPosterUrl;
             row.Children.Add(SeasonChoice(season.Id, name, A("episodeCount", ("count", season.EpisodeKeys.Count)),
-                _owner.FrameArtwork(poster, 32, 48)));
+                SeasonArtwork(poster)));
             var rename = Action(A("rename"), "arranger-rename-" + season.Id, () => BeginRename(season.Id), "pencil", iconOnly: true);
             Grid.SetColumn(rename, 1);
             row.Children.Add(rename);
@@ -158,6 +158,15 @@ internal sealed partial class EpisodeOrderDialog
             return choice;
         }
 
+        private Border SeasonArtwork(string? poster)
+        {
+            var art = _owner.FrameArtwork(poster, 32, 48);
+            art.BorderThickness = new Thickness(1);
+            art.BorderBrush = Tinted("BorderBrush", .60);
+            art.Background = Brush("SurfaceBrush");
+            return art;
+        }
+
         private void BeginRename(string id)
         {
             _renaming = id;
@@ -233,7 +242,9 @@ internal sealed partial class EpisodeOrderDialog
                 var season = _model.Number(_model.Active);
                 _rows = EpisodeRows(keys, index => ArrangeEpisodeRow(keys[index], season, index));
                 AutomationProperties.SetAutomationId(_rows, "arranger-episodes");
-                panel.Children.Add(_rows);
+                panel.Children.Add(new Border { Child = _rows, CornerRadius = new CornerRadius(16),
+                    Background = Tinted("SurfaceBrush", .90), BorderThickness = new Thickness(1),
+                    BorderBrush = Tinted("BorderBrush", .72) });
             }
             return panel;
         }
