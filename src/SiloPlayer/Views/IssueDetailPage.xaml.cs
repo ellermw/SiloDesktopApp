@@ -174,8 +174,15 @@ public sealed partial class IssueDetailPage : Page
 
         var report = open ? ViewModel.Report : null;
         ReportPanel.Visibility = report != null ? Visibility.Visible : Visibility.Collapsed;
-        if (report != null) RenderReport(report);
-        _accessibility?.ApplySaved(Column);
+        if (report != null)
+        {
+            RenderReport(report);
+            // Only the text this page builds itself: the shell scales the page once after navigation, and scaling a button
+            // again after its template appeared would scale its text twice.
+            _accessibility?.ApplySaved(BadgeHost);
+            _accessibility?.ApplySaved(FactsGrid);
+            _accessibility?.ApplySaved(TimelineHost);
+        }
     }
 
     private void RenderReport(IssueReport report)

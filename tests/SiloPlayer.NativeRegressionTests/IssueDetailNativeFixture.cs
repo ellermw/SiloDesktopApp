@@ -186,16 +186,19 @@ internal static class IssueDetailNativeFixture
 
                 // --- Extra Large text --------------------------------------------------------------------------------
                 prefs = settings.Load(); prefs.UiTextScale = "x-large"; settings.Save(prefs);
-                page = await Open(frame, "open-1");
+                // As the shell does: one pass right after navigation, before the issue arrives.
+                page = await Open(frame, "open-1"); accessibility.ApplySaved(page);
                 await Until(() => Visible(page, "ReportPanel")); await Task.Delay(150);
-                accessibility.ApplySaved(page); page.UpdateLayout(); await Task.Delay(300);
+                page.UpdateLayout(); await Task.Delay(300);
                 Require(((TextBlock)page.FindName("DescriptionText")).FontSize >= 17.4, "Extra Large text scales the page");
+                RequireScaledOnce(page, "BackButton"); RequireScaledOnce(page, "WithdrawButton");
                 RequireUnclipped(page, width, "extra large");
                 await RequireScroller(frame, page, width);
                 await Capture(frame, $"issue-detail-xl-{width}.png");
-                page = await Open(frame, "closed-1");
+                page = await Open(frame, "closed-1"); accessibility.ApplySaved(page);
                 await Until(() => Visible(page, "ReportPanel")); await Task.Delay(150);
-                accessibility.ApplySaved(page); page.UpdateLayout(); await Task.Delay(300);
+                page.UpdateLayout(); await Task.Delay(300);
+                RequireScaledOnce(page, "ReopenButton");
                 RequireUnclipped(page, width, "extra large closed");
                 await Capture(frame, $"issue-detail-closed-xl-{width}.png");
                 prefs = settings.Load(); prefs.UiTextScale = "default"; settings.Save(prefs);
@@ -217,6 +220,13 @@ internal static class IssueDetailNativeFixture
             await NotificationFixtureUi.DetachAsync(frame, () => { frame.Navigate(typeof(Page)); parent.Children.Remove(frame); });
             parent.Children.Remove(toasts); toast.Unregister(); navigation.Frame = null; navigation.NavigationRequestHandler = null; field.SetValue(null, previous);
         }
+    }
+
+    /// <summary>A button's text at Extra Large is 14 x 1.25, not scaled a second time once its template appeared.</summary>
+    private static void RequireScaledOnce(IssueDetailPage page, string name)
+    {
+        var sizes = Descendants((DependencyObject)page.FindName(name)).OfType<TextBlock>().Select(text => text.FontSize).ToArray();
+        Require(sizes.Length > 0 && sizes.All(size => Math.Abs(size - 17.5) < 0.1), $"{name} text is scaled once to 17.5: {string.Join(", ", sizes)}");
     }
 
     private static async Task<IssueDetailPage> Open(Frame frame, string id)
