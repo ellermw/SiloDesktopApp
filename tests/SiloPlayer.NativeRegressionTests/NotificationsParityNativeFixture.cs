@@ -70,7 +70,18 @@ internal static class NotificationsParityNativeFixture
                     $"the inbox keeps its centred 1024px column and gutters: left {headerLeft}, width {header.ActualWidth}");
                 Require(rowsRight <= page.ActualWidth - gutter + 1, $"rows end {gutter}px short of the scrollbar's edge: {rowsRight} of {page.ActualWidth}");
                 await MediaParityNativeFixture.CaptureAsync(frame, $"notifications-inbox-{width}.png");
-                Program.Log($"PASS: inbox at {width}px shows next episode, watchlist arrival, webhook stopped and destination stopped; scroller {list.ActualWidth:0} wide, rows end at {rowsRight:0}.");
+                // A short window makes the same inbox scroll; with the bar expanded it must still clear every row.
+                frame.Height = 360; page.UpdateLayout(); await Task.Delay(150);
+                var scroller = Descendants(list).OfType<ScrollViewer>().First();
+                Require(scroller.ScrollableHeight > 0, "a 360px tall window makes the inbox scroll");
+                VisualStateManager.GoToState(scroller, "MouseIndicator", false); await Task.Delay(250);
+                var bar = Descendants(scroller).OfType<Microsoft.UI.Xaml.Controls.Primitives.ScrollBar>().First(candidate => candidate.Orientation == Orientation.Vertical);
+                var barLeft = bar.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point()).X;
+                Require(bar.ActualWidth > 0 && barLeft >= rowsRight - 1 && barLeft + bar.ActualWidth <= page.ActualWidth + 1,
+                    $"the expanded scrollbar ({barLeft:0}..{barLeft + bar.ActualWidth:0}) sits between the rows ({rowsRight:0}) and the window edge ({page.ActualWidth:0})");
+                await MediaParityNativeFixture.CaptureAsync(frame, $"notifications-inbox-scrolling-{width}.png");
+                frame.Height = 900;
+                Program.Log($"PASS: inbox at {width}px shows next episode, watchlist arrival, webhook stopped and destination stopped; scroller {list.ActualWidth:0} wide, rows end at {rowsRight:0}, scrollbar at {barLeft:0}.");
                 frame.Navigate(typeof(Page)); await Task.Delay(100);
             }
             wire.EmptyInbox = true;
