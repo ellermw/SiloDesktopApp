@@ -7595,7 +7595,7 @@ public partial class PlayerService : IDisposable
             {
                 while (true)
                 {
-                    await Task.Delay(50, watchStop.Token).ConfigureAwait(false);
+                    await Task.Delay(250, watchStop.Token).ConfigureAwait(false);
                     if (!CurrentOwner()) { bounded.Cancel(); return; }
                 }
             }

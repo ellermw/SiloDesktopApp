@@ -67,6 +67,10 @@ public sealed partial class MpvPlayer : IDisposable
     /// <summary>Whether a file is loaded and playing (not paused, not ended).</summary>
     public bool IsPlaying => !IsPaused && Duration > 0;
 
+    // Invalidate menu snapshots without fetching the track-list node in the event pump.
+    private long _trackListRevision;
+    internal long TrackListRevision => Volatile.Read(ref _trackListRevision);
+
     // ── Events ───────────────────────────────────────────────────────────
 
     /// <summary>Fired when the playback position changes.</summary>
@@ -119,6 +123,7 @@ public sealed partial class MpvPlayer : IDisposable
     private const ulong UD_PAUSE            = 3;
     private const ulong UD_EOF_REACHED      = 4;
     private const ulong UD_PAUSED_FOR_CACHE = 5;
+    private const ulong UD_TRACK_LIST       = 6;
 
     // ── Initialization ───────────────────────────────────────────────────
 
@@ -236,6 +241,7 @@ public sealed partial class MpvPlayer : IDisposable
         mpv_observe_property(_mpvHandle, UD_PAUSE, "pause", MPV_FORMAT_FLAG);
         mpv_observe_property(_mpvHandle, UD_EOF_REACHED, "eof-reached", MPV_FORMAT_FLAG);
         mpv_observe_property(_mpvHandle, UD_PAUSED_FOR_CACHE, "paused-for-cache", MPV_FORMAT_FLAG);
+        mpv_observe_property(_mpvHandle, UD_TRACK_LIST, "track-list", MPV_FORMAT_NONE);
         ObserveDiagnostics();
 
         // Start background event loop thread
@@ -424,6 +430,7 @@ public sealed partial class MpvPlayer : IDisposable
         mpv_observe_property(_mpvHandle, UD_PAUSE, "pause", MPV_FORMAT_FLAG);
         mpv_observe_property(_mpvHandle, UD_EOF_REACHED, "eof-reached", MPV_FORMAT_FLAG);
         mpv_observe_property(_mpvHandle, UD_PAUSED_FOR_CACHE, "paused-for-cache", MPV_FORMAT_FLAG);
+        mpv_observe_property(_mpvHandle, UD_TRACK_LIST, "track-list", MPV_FORMAT_NONE);
         ObserveDiagnostics();
 
         // Start event loop thread
@@ -1004,6 +1011,8 @@ public sealed partial class MpvPlayer : IDisposable
                         break;
 
                     case MPV_EVENT_FILE_LOADED:
+                        // The demuxer's track ID namespace may only be known once loaded.
+                        Interlocked.Increment(ref _trackListRevision);
                         _diagnostics?.Record("file_loaded", new { position = Position, duration = Duration });
                         pipelineSnapshotPending = true;
                         lock (_upscalingLock) _upscalingFileLoaded = true;
@@ -1085,6 +1094,13 @@ public sealed partial class MpvPlayer : IDisposable
 
         switch (ev.ReplyUserdata)
         {
+            case UD_TRACK_LIST:
+                Interlocked.Increment(ref _trackListRevision);
+                break;
+            case UdDiagnosticIdle:
+                if (prop.Format == MPV_FORMAT_FLAG && prop.Data != IntPtr.Zero)
+                    _diagnostics?.SetSampling(Marshal.ReadInt32(prop.Data) == 0);
+                break;
             case UdDiagnosticCache:
             case UdDiagnosticSpeed:
             case UdDiagnosticDropped:

@@ -152,8 +152,11 @@ public sealed class NextUpPromptTimingTests
     public void ThePlayerOpensNextUpFromTheSettingAndHoldsForLaterPartsAndWaitsForTheSetting()
     {
         var source = Read("src", "SiloPlayer", "Services", "PlayerService.NextUpPrompt.cs");
-        Assert.Contains("NextUpPromptTiming.IsDue(NextUpPromptSeconds, CurrentMediaDuration, mediaPosition", source);
-        Assert.Contains("PlaybackPartSequence.PartOf(WatchDetail, ActiveMediaFileId)", source);
+        var window = source.IndexOf("!NextUpPromptTiming.IsInWindow(mediaPosition, CurrentMediaDuration, NextUpPromptSeconds)", StringComparison.Ordinal);
+        var part = source.IndexOf("PlaybackPartSequence.PartOf(WatchDetail, ActiveMediaFileId)", StringComparison.Ordinal);
+        Assert.True(window >= 0 && part > window);
+        Assert.Contains("return false;", source[window..part]);
+        Assert.Contains("return !NextUpPromptTiming.HoldsForLaterPart(part?.Index ?? 0, part?.Count ?? 1);", source[part..]);
         // Unloaded until the effective read answers; a failed read or a server without the key is the default.
         Assert.Contains("NextUpPromptUnloaded = -1", source);
         Assert.Contains("NextUpPromptTiming.DefaultSeconds", source);
