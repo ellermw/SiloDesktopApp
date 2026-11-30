@@ -5,28 +5,42 @@ using SiloPlayer.Core.Services;
 
 namespace SiloPlayer.Core.Services.Admin;
 
-public sealed partial class AdminIssueSheet(AdminIssuesApi api, MonitorAuthorityLease owner, string id) : IDisposable
+public sealed partial class AdminIssueSheet : IDisposable
 {
+    private readonly AdminIssuesApi _api;
+    private readonly MonitorAuthorityLease _owner;
+    private readonly string _id;
     private CancellationTokenSource? _read;
     private bool _disposed;
     public event Action? Changed;
     public AdminIssueDetail? Detail { get; private set; }
     public string? Error { get; private set; }
     public bool Loading { get; private set; } = true;
-    public bool IsCurrent => !_disposed && owner.IsCurrent;
+    public bool IsCurrent => !_disposed && _owner.IsCurrent;
+
+    public AdminIssueSheet(AdminIssuesApi api, MonitorAuthorityLease owner, string id)
+    {
+        _api = api;
+        _owner = owner;
+        _id = id;
+    }
 
     public async Task RefreshAsync()
     {
         if (!IsCurrent) return;
         _read?.Cancel();
-        using var read = CancellationTokenSource.CreateLinkedTokenSource(owner.Token);
+        using var read = CancellationTokenSource.CreateLinkedTokenSource(_owner.Token);
         _read = read;
         Loading = true;
         Error = null;
         try
         {
-            var issue = await api.GetIssueAsync(owner, id, read.Token);
-            if (IsCurrent && ReferenceEquals(_read, read)) Detail = issue.Id == id ? issue : null;
+            var issue = await _api.GetIssueAsync(_owner, _id, read.Token);
+            if (IsCurrent && ReferenceEquals(_read, read))
+            {
+                Detail = issue.Id == _id ? issue : null;
+                if (Detail == null) Error = T("sheet.loadFailed");
+            }
         }
         catch (Exception error) when (!IsCurrent || !ReferenceEquals(_read, read) || error is OperationCanceledException) { }
         catch (Exception error)

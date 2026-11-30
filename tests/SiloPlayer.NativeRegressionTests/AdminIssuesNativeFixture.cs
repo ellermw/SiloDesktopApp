@@ -45,7 +45,15 @@ internal static class AdminIssuesNativeFixture
             var path = request.RequestUri!.AbsolutePath;
             var query = request.RequestUri.Query;
             if (request.Method == HttpMethod.Get) Gets.Enqueue(path + query);
-            if (path == Issues + "/counts") return Json(JsonSerializer.Serialize(new { open = 7, resolved = 2, dismissed = 1, enabled = Enabled }));
+            var action = await ActionResponseAsync(request, path, ct);
+            if (action != null) return action;
+            if (path == Issues + "/counts") return Json(JsonSerializer.Serialize(new
+            {
+                open = ActionMode && (Deleted || ActionStatus != "open") ? 6 : 7,
+                resolved = ActionMode && !Deleted && ActionStatus == "resolved" ? 3 : 2,
+                dismissed = ActionMode && !Deleted && ActionStatus == "dismissed" ? 2 : 1,
+                enabled = Enabled,
+            }));
             if (path == Settings)
             {
                 if (request.Method == HttpMethod.Patch)
@@ -69,6 +77,7 @@ internal static class AdminIssuesNativeFixture
                 if (query.Contains("cursor=")) return MoreError ? Problem(503, "More rows unavailable.") : Page([Row("more")], "page-2");
                 if (query.Contains("status=dismissed") || query.Contains("q=deferred") || query.Contains("content_id=fallback"))
                     return Page([]);
+                if (ActionMode) return Deleted || !query.Contains("status=" + ActionStatus) ? Page([]) : Page([Row("primary", ActionStatus)]);
                 var status = query.Contains("status=resolved", StringComparison.Ordinal) ? "resolved" : "open";
                 var category = query.Contains("category=video", StringComparison.Ordinal) ? "video" : "subtitles";
                 return Page([Row("primary", status, category)], "page-2");
@@ -76,7 +85,9 @@ internal static class AdminIssuesNativeFixture
             if (path == Issues + "/primary")
             {
                 if (SheetGate is { } sheet) await sheet.Task.WaitAsync(ct);
-                return SheetStatus == 0 ? Json(DetailJson()) : Problem(SheetStatus, "Issue read refused.");
+                if (Deleted) return Problem(404, "Issue was deleted.");
+                if (SheetStatus != 0) return Problem(SheetStatus, "Issue read refused.");
+                return Json(DetailJson());
             }
             return Json("{}");
         }

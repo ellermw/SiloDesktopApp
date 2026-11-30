@@ -281,6 +281,7 @@ public sealed partial class AdminIssuesPage : Page, IAdminPageSuspension, IAdmin
 
     private void RenderQueue()
     {
+        _queueButtons.Clear();
         _results.Children.Clear();
         var queue = _queue;
         RenderTitleFilter(queue);
@@ -367,6 +368,7 @@ public sealed partial class AdminIssuesPage : Page, IAdminPageSuspension, IAdmin
         button.BorderBrush = Brush("BorderBrush");
         AutomationProperties.SetName(button, IssueText.TargetName(target));
         button.Click += (_, _) => OpenIssueSheet(row, button);
+        _queueButtons[row.Id] = button;
         return button;
     }
 

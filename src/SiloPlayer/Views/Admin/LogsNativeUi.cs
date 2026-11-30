@@ -97,7 +97,7 @@ internal static class LogsNativeUi
             "circle-check" => "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0 M8 12l3 3 5-6",
             _ => null
         };
-        if (data == null) return name == "download" ? WebUiIcon.Navigation(name, size) : WebUiIcon.Create(name, size);
+        if (data == null) return name is "download" or "send" ? WebUiIcon.Navigation(name, size, foreground) : WebUiIcon.Create(name, size);
         var path = SiloPlayer.Controls.WebUiIcon.CreatePath(data);
         path.Stroke = foreground ?? Brush("PrimaryTextBrush"); var canvas = new Canvas { Width = 24, Height = 24 }; canvas.Children.Add(path); return new Viewbox { Width = size, Height = size, Child = canvas, IsHitTestVisible = false };
     }

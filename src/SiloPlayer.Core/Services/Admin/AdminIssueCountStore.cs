@@ -101,8 +101,8 @@ public sealed class AdminIssueCountStore : IAdminNavBadgeSource, IDisposable
         return result;
     }
 
-    /// <summary>Reads after an accepted settings write, including when an earlier count read was in flight.</summary>
-    internal async Task RefreshAfterWriteAsync(MonitorAuthorityLease caller)
+    /// <summary>Reads after a write, including when an earlier count read was in flight.</summary>
+    public async Task RefreshAfterWriteAsync(MonitorAuthorityLease caller)
     {
         Task<AdminIssueCounts>? previous;
         lock (_gate) previous = _read;

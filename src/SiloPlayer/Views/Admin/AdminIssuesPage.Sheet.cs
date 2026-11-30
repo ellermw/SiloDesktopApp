@@ -32,6 +32,7 @@ public sealed partial class AdminIssuesPage
     {
         if (_sheet == null || _issue != null || _lifetime?.Owner is not { IsCurrent: true } owner) return;
         var issue = _issue = new(_api, owner, row.Id);
+        _openIssueId = row.Id;
         issue.Changed += RenderIssue;
         _sheet.Show(T("sheet.loadingTitle"), "", SheetPlaceholder(null), opener: opener);
         _accessibility?.ApplySaved(_sheet);
@@ -40,6 +41,8 @@ public sealed partial class AdminIssuesPage
 
     partial void CloseIssueSheet()
     {
+        _openIssueId = null;
+        _issueActionDialog?.Hide();
         _sheet?.Close(restoreFocus: false);
         RetireIssue();
     }
@@ -50,6 +53,16 @@ public sealed partial class AdminIssuesPage
         _issue.Changed -= RenderIssue;
         _issue.Dispose();
         _issue = null;
+        if (_openIssueId is { } id)
+        {
+            var focus = _queueButtons.GetValueOrDefault(id) ?? (Control)_search;
+            focus.Focus(FocusState.Programmatic);
+        }
+        _openIssueId = null;
+        _replyDraft = "";
+        _replyTo = null;
+        _replyPicker = null;
+        _replyInput = null;
     }
 
     private void RenderIssue()
@@ -64,7 +77,7 @@ public sealed partial class AdminIssuesPage
             var body = IssueBody(detail);
             Action? openTitle = target.ContentId.Length == 0 ? null : () =>
                 App.Services.GetService<NavigationService>()?.Navigate<ItemDetailPage>(target.ContentId);
-            _sheet.Update(IssueText.TargetTitle(target), IssueText.TargetDetail(target) ?? "", body,
+            _sheet.Update(IssueText.TargetTitle(target), IssueText.TargetDetail(target) ?? "", body, IssueFooter(issue, detail),
                 headingSupplement: badges, titleAction: openTitle);
             AutomationProperties.SetHelpText(_sheet, IssueText.TargetDetail(target) == null ? IssueText.CategoryLabel(detail.Category) : "");
             _accessibility?.ApplySaved(badges);
@@ -159,7 +172,16 @@ public sealed partial class AdminIssuesPage
         var card = Stack(8);
         var name = Text(report.ReporterName);
         name.FontWeight = FontWeights.Medium;
-        card.Children.Add(name);
+        var head = new LogsWrapPanel { Spacing = 10, RowSpacing = 4 };
+        head.Children.Add(name);
+        var reply = Command("sheet.replyToReport", "AdminIssueReplyTo_" + report.Id, () =>
+        {
+            if (_replyPicker != null) SetSelected(_replyPicker, report.Id);
+            _replyInput?.Focus(FocusState.Keyboard);
+            return Task.CompletedTask;
+        }, style: "GhostButtonStyle");
+        head.Children.Add(reply);
+        card.Children.Add(head);
         var date = IssueUi.MediumDateTime(report.CreatedAt);
         card.Children.Add(Text(report.PositionMs is { } ms
             ? T("sheet.reportedAtPosition", new { date, position = IssueText.Position(ms) }) : date, 12, true));
