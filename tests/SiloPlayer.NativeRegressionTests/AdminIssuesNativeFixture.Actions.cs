@@ -2,6 +2,7 @@ using System.Net;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
@@ -108,7 +109,7 @@ internal static partial class AdminIssuesNativeFixture
 
         ContentDialog? CurrentDialog() => VisualTreeHelper.GetOpenPopupsForXamlRoot(host.XamlRoot)
             .SelectMany(popup => Visuals(popup.Child)).OfType<ContentDialog>()
-            .FirstOrDefault(dialog => Microsoft.UI.Xaml.Automation.AutomationProperties.GetAutomationId(dialog) == "AdminIssueActionDialog");
+            .FirstOrDefault(dialog => AutomationProperties.GetAutomationId(dialog) == "AdminIssueActionDialog");
         async Task<ContentDialog> Prompt(string id)
         {
             await Until(() => !page.IssueActionDialogOpen, "dialog ownership released");
@@ -117,6 +118,14 @@ internal static partial class AdminIssuesNativeFixture
             return CurrentDialog()!;
         }
         async Task Closed() => await Until(() => !page.IssueActionDialogOpen && CurrentDialog() == null, "action dialog closed");
+        bool OpenCountShown(int count) =>
+            Find<Button>(page, "AdminIssuesTab_open") is { } tab && AutomationProperties.GetName(tab) == $"Open {count}" &&
+            Visuals(host).OfType<Border>().Any(badge => AutomationProperties.GetName(badge) == $", {count} open issues");
+        async Task SendReply()
+        {
+            await Until(() => Find<Button>(sheet, "AdminIssueSendReply") is { IsEnabled: true, IsLoaded: true }, "reply draft is ready to send");
+            Click(sheet, "AdminIssueSendReply");
+        }
 
         var resolve = await Prompt("AdminIssueResolve");
         Check(resolve.Title?.ToString() == "Resolve this issue?" && HasText(resolve, "Reporters are notified"), "resolve asks for an optional note");
@@ -129,9 +138,9 @@ internal static partial class AdminIssuesNativeFixture
         server.Revision++;
         var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         server.WriteGate = pending;
-        InvokeDialog(resolve, "Resolve");
         try
         {
+            await InvokeDialogAsync(resolve, "Resolve");
             await Until(() => page.Issue?.Busy == true && !resolve.IsPrimaryButtonEnabled &&
                 Find<Button>(sheet, "AdminIssueDismiss")?.IsEnabled == false, "other commands are disabled during a write");
             await DialogCaptures(window, host, accessibility, resolve, "resolve-pending");
@@ -143,15 +152,16 @@ internal static partial class AdminIssuesNativeFixture
             "412 retains the draft and uses the opening validator");
         await Captures(window, host, accessibility, "actions-resolve-conflict-toast", sheet);
         await DialogCaptures(window, host, accessibility, resolve, "resolve-conflict");
-        InvokeDialog(resolve, "Cancel");
+        await InvokeDialogAsync(resolve, "Cancel");
         await Closed();
 
         resolve = await Prompt("AdminIssueResolve");
         Find<TextBox>(resolve, "AdminIssueStatusNote")!.Text = "  Subtitles repaired.  ";
-        InvokeDialog(resolve, "Resolve");
+        await InvokeDialogAsync(resolve, "Resolve");
         await Closed();
+        await Resize(window, host, 1440);
         await Until(() => Find<Button>(sheet, "AdminIssueReopen") is { IsEnabled: true } &&
-            page.Queue?.Rows.Count == 0 && HasText(page, "6"), "resolve rereads the sheet, queue and badge count");
+            page.Queue?.Rows.Count == 0 && OpenCountShown(6), "resolve rereads the sheet, queue and badge count");
         Check(server.SentNote == "Subtitles repaired." && HasText(sheet, "Subtitles repaired."), "resolve stores the trimmed note");
         await Captures(window, host, accessibility, "actions-resolved", sheet, offset: 0);
         server.WriteStatus = 409;
@@ -160,8 +170,9 @@ internal static partial class AdminIssuesNativeFixture
         await Captures(window, host, accessibility, "actions-reopen-refusal", sheet);
         server.WriteStatus = 0;
         Click(sheet, "AdminIssueReopen");
-        await Until(() => !page.Issue!.Busy && Find<Button>(sheet, "AdminIssueResolve") is { IsEnabled: true }, "reopen returns to open commands");
-        Check(page.Queue?.Rows.Count == 1 && HasText(page, "7"), "reopen restores the queue row and open count");
+        await Resize(window, host, 1440);
+        await Until(() => !page.Issue!.Busy && Find<Button>(sheet, "AdminIssueResolve") is { IsEnabled: true } &&
+            page.Queue?.Rows.Count == 1 && OpenCountShown(7), "reopen restores queue, commands and open count");
         await Captures(window, host, accessibility, "actions-reopened", sheet);
 
         var dismiss = await Prompt("AdminIssueDismiss");
@@ -171,14 +182,14 @@ internal static partial class AdminIssuesNativeFixture
         server.WriteStatus = 422;
         var dismissNote = Find<TextBox>(dismiss, "AdminIssueStatusNote")!;
         dismissNote.Text = "Unconfirmed observation.";
-        InvokeDialog(dismiss, "Dismiss");
+        await InvokeDialogAsync(dismiss, "Dismiss");
         await Until(() => HasText(host, "The resolution note was refused.") && dismiss.IsPrimaryButtonEnabled,
             "dismiss validation refusal keeps its dialog open");
         Check(dismissNote.Text == "Unconfirmed observation." && server.ActionStatus == "open", "dismiss refusal retains the note and status");
         await Captures(window, host, accessibility, "actions-dismiss-refusal-toast", sheet);
         server.WriteStatus = 0;
         dismissNote.Text = "";
-        InvokeDialog(dismiss, "Dismiss");
+        await InvokeDialogAsync(dismiss, "Dismiss");
         await Closed();
         await Until(() => Find<Button>(sheet, "AdminIssueReopen") is { IsEnabled: true } && server.ActionStatus == "dismissed", "dismiss accepted");
         Check(server.SentNote == null, "dismiss omits an empty note");
@@ -204,7 +215,7 @@ internal static partial class AdminIssuesNativeFixture
         Click(sheet, "AdminIssueReplyTo_r1");
         await Until(() => Find<ComboBox>(sheet, "AdminIssueReplyRecipient")?.SelectedItem is ComboBoxItem { Tag: "r1" }, "report Reply selects one reporter");
         body.Text = "  Can you confirm playback now?  ";
-        Click(sheet, "AdminIssueSendReply");
+        await SendReply();
         await Until(() => !page.Issue!.Busy && Find<TextBox>(sheet, "AdminIssueReplyBody")?.Text.Length == 0 &&
             HasText(sheet, "Can you confirm playback now?"), "reply appears in timeline and clears input");
         Check(server.SentRecipient == "r1" && server.SentReply == "Can you confirm playback now?", "private reply uses the selected reporter");
@@ -212,12 +223,12 @@ internal static partial class AdminIssuesNativeFixture
         Find<ComboBox>(sheet, "AdminIssueReplyRecipient")!.SelectedIndex = 0;
         Find<TextBox>(sheet, "AdminIssueReplyBody")!.Text = "Playback is ready.";
         server.WriteStatus = 429;
-        Click(sheet, "AdminIssueSendReply");
+        await SendReply();
         await Until(() => HasText(host, "Reply rate limit reached.") && !page.Issue!.Busy, "reply refusal preserves the draft");
         Check(Find<TextBox>(sheet, "AdminIssueReplyBody")?.Text == "Playback is ready.", "reply text remains after refusal");
         await Captures(window, host, accessibility, "actions-reply-refusal", sheet);
         server.WriteStatus = 0;
-        Click(sheet, "AdminIssueSendReply");
+        await SendReply();
         await Until(() => !page.Issue!.Busy && Find<TextBox>(sheet, "AdminIssueReplyBody")?.Text.Length == 0 && HasText(sheet, "Playback is ready."),
             "reply to all is appended");
         Check(server.SentRecipient == null && server.SentTag == null, "reply to all omits the recipient");
@@ -228,28 +239,31 @@ internal static partial class AdminIssuesNativeFixture
             "delete confirms irreversible removal and explains what stays in the tracker");
         await DialogCaptures(window, host, accessibility, delete, "delete");
         var before = server.Mutations;
-        InvokeDialog(delete, "Cancel");
+        await InvokeDialogAsync(delete, "Cancel");
         await Closed();
         Check(server.Mutations == before, "cancelled delete sends no request");
         delete = await Prompt("AdminIssueDelete");
         server.WriteStatus = 428;
-        InvokeDialog(delete, "Delete");
+        await InvokeDialogAsync(delete, "Delete");
         await Until(() => HasText(host, "Delete requires a current review.") && delete.IsPrimaryButtonEnabled, "delete refusal keeps dialog open");
         await Captures(window, host, accessibility, "actions-delete-refusal-toast", sheet);
         await DialogCaptures(window, host, accessibility, delete, "delete-refusal");
         server.WriteStatus = 0;
         var reviewed = server.ActionTag;
-        InvokeDialog(delete, "Delete");
+        await InvokeDialogAsync(delete, "Delete");
         await Closed();
-        await Until(() => page.Issue == null && page.Queue?.Rows.Count == 0 && HasText(host, "Issue deleted") && HasText(page, "6"),
+        await Resize(window, host, 1440);
+        await Until(() => page.Issue == null && page.Queue?.Rows.Count == 0 && HasText(host, "Issue deleted") && OpenCountShown(6),
             "delete closes sheet, removes row and updates badge");
         Check(server.SentTag == reviewed && server.Deleted, "confirmation sends the reviewed version");
         await Captures(window, host, accessibility, "actions-deleted", Find<FrameworkElement>(page, "AdminIssuesBody")!);
     }
 
-    private static void InvokeDialog(ContentDialog dialog, string label)
+    private static async Task InvokeDialogAsync(ContentDialog dialog, string label)
     {
-        var button = Visuals(dialog).OfType<Button>().First(item => item.Content?.ToString() == label);
+        Button? FindAction() => Visuals(dialog).OfType<Button>().FirstOrDefault(item => item.Content?.ToString() == label);
+        await Until(() => FindAction() is { IsLoaded: true, IsEnabled: true }, label + " dialog action is ready");
+        var button = FindAction()!;
         ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)).Invoke();
     }
 
