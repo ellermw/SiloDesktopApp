@@ -62,7 +62,10 @@ public sealed partial class AdminIssuesPage
         AutomationProperties.SetName(recipient, T("reply.to"));
         if (!detail.Reports.Any(report => report.Id == _replyTo)) _replyTo = null;
         SetSelected(recipient, _replyTo ?? "");
-        recipient.SelectionChanged += (_, _) => _replyTo = AdminIssueQueue.NonEmpty(Selected(recipient));
+        recipient.SelectionChanged += (_, _) =>
+        {
+            if (ReferenceEquals(_replyPicker, recipient)) _replyTo = AdminIssueQueue.NonEmpty(Selected(recipient));
+        };
         var to = new Grid { ColumnSpacing = 8 };
         to.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         to.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
@@ -77,14 +80,22 @@ public sealed partial class AdminIssuesPage
         panel.Children.Add(validation);
         var send = Command("reply.send", "AdminIssueSendReply", async () =>
         {
-            if (await RunIssueActionAsync(model, detail, AdminIssueCommand.Reply, _replyDraft, _replyTo))
+            if (!ReferenceEquals(_replyInput, reply)) return;
+            var body = _replyDraft = reply.Text;
+            var reportId = _replyTo = AdminIssueQueue.NonEmpty(Selected(recipient));
+            if (await RunIssueActionAsync(model, detail, AdminIssueCommand.Reply, body, reportId) && ReferenceEquals(_issue, model))
             {
                 _replyDraft = "";
                 if (_replyInput != null) _replyInput.Text = "";
             }
         }, style: "AccentButtonStyle");
         panel.Children.Add(send);
-        reply.TextChanged += (_, _) => { _replyDraft = reply.Text; Validate(); };
+        reply.TextChanged += (_, _) =>
+        {
+            if (!ReferenceEquals(_replyInput, reply)) return;
+            _replyDraft = reply.Text;
+            Validate();
+        };
         Validate();
         return panel;
 

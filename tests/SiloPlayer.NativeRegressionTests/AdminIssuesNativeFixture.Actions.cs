@@ -124,7 +124,9 @@ internal static partial class AdminIssuesNativeFixture
         async Task SendReply()
         {
             await Until(() => Find<Button>(sheet, "AdminIssueSendReply") is { IsEnabled: true, IsLoaded: true }, "reply draft is ready to send");
+            var sent = server.Mutations;
             Click(sheet, "AdminIssueSendReply");
+            await Until(() => server.Mutations == sent + 1, "one reply request reaches the server");
         }
 
         var resolve = await Prompt("AdminIssueResolve");
