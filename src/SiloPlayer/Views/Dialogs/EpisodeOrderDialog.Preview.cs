@@ -87,7 +87,7 @@ internal sealed partial class EpisodeOrderDialog
             stats.Margin = new Thickness(0);
             while (stats.Children.Count > 0)
             {
-                var stat = stats.Children[0];
+                var stat = (FrameworkElement)stats.Children[0];
                 stats.Children.RemoveAt(0);
                 var column = statsGrid.ColumnDefinitions.Count;
                 statsGrid.ColumnDefinitions.Add(new() { Width = new GridLength(column == 0 ? .6 : 1, GridUnitType.Star) });
