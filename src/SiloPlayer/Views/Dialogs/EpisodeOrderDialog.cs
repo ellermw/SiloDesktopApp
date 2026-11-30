@@ -28,7 +28,7 @@ internal sealed partial class EpisodeOrderDialog : ContentDialog
     private readonly EpisodeOrderActivity _activity = App.Services.GetRequiredService<EpisodeOrderActivity>();
     private readonly AuthService _auth = App.Services.GetRequiredService<AuthService>();
     private readonly ToastService _toast = App.Services.GetRequiredService<ToastService>();
-    private readonly AccessibilityService? _accessibility = App.Services.GetService<AccessibilityService>();
+    private readonly double _textScale = App.Services.GetService<AccessibilityService>()?.TextScaleFactor ?? 1;
     private readonly ApiIdentityContext _identity;
     private readonly long _access;
     private readonly CancellationTokenSource _lifetime = new();
@@ -420,7 +420,6 @@ internal sealed partial class EpisodeOrderDialog : ContentDialog
         EditorDialogPresentation.ReflowCommands(this, _narrow, new Thickness(20, 12, 20, 14), buttonHeight: 36);
         if (EditorDialogPresentation.Descendants<Border>(this).FirstOrDefault(border => border.Name == "BackgroundElement") is { } surface)
             surface.MaxHeight = Math.Max(160, size.Height - (_narrow && !_confirming ? 0 : 48));
-        _accessibility?.ApplySaved(this);
         _heading.Measure(new Windows.Foundation.Size(_heading.Width, double.PositiveInfinity));
         var commands = EditorDialogPresentation.Descendants<Grid>(this).FirstOrDefault(grid => grid.Name == "CommandSpace");
         if (commands?.Children.OfType<Button>().FirstOrDefault(button => button.Name == "PrimaryButton") is { } primary)
@@ -461,14 +460,14 @@ internal sealed partial class EpisodeOrderDialog : ContentDialog
     private static Brush Brush(string key) => (Brush)Application.Current.Resources[key];
     private static Brush Tinted(string key, double opacity) => new SolidColorBrush(((SolidColorBrush)Brush(key)).Color) { Opacity = opacity };
 
-    private static TextBlock Text(string text, double size, bool muted = false, bool bold = false) => new()
+    private TextBlock Text(string text, double size, bool muted = false, bool bold = false) => new()
     {
-        Text = text, FontSize = size, TextWrapping = TextWrapping.Wrap,
+        Text = text, FontSize = size * _textScale, TextWrapping = TextWrapping.Wrap,
         Foreground = Brush(muted ? "SecondaryTextBrush" : "PrimaryTextBrush"),
         FontWeight = bold ? FontWeights.SemiBold : FontWeights.Normal,
     };
 
-    private static Button Command(string text, string id, string style = "GhostButtonStyle")
+    private Button Command(string text, string id, string style = "GhostButtonStyle")
     {
         var button = new Button { Content = Text(text, 13, bold: true), Padding = new Thickness(10, 6, 10, 6),
             Style = (Style)Application.Current.Resources[style] };

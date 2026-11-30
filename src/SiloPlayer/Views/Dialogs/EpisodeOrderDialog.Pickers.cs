@@ -44,10 +44,8 @@ internal sealed partial class EpisodeOrderDialog
         _orderTrigger.Flyout = _orderFlyout;
         _fileTrigger.Flyout = _fileFlyout;
         _orderFlyout.Opening += (_, _) => { _orderFlyoutOpen = true; RenderOrderOptions(); };
-        _orderFlyout.Opened += (_, _) => _accessibility?.ApplySaved(_orderScroll);
         _orderFlyout.Closed += (_, _) => _orderFlyoutOpen = false;
         _fileFlyout.Opening += (_, _) => { _fileFlyoutOpen = true; RenderFileOptions(); };
-        _fileFlyout.Opened += (_, _) => _accessibility?.ApplySaved(_fileScroll);
         _fileFlyout.Closed += (_, _) => _fileFlyoutOpen = false;
     }
 
@@ -186,7 +184,6 @@ internal sealed partial class EpisodeOrderDialog
         Grid.SetColumn(orders, narrow ? 0 : 1);
         _orderOptions.Children.Clear();
         _orderOptions.Children.Add(grid);
-        if (_orderScroll.IsLoaded) _accessibility?.ApplySaved(_orderScroll);
         RestoreChoiceFocus(_orderOptions, focused);
     }
 
@@ -207,7 +204,6 @@ internal sealed partial class EpisodeOrderDialog
             }, state.Badge(files)));
         }
         _fileOptions.Children.Add(Text(T("files.help"), 12, muted: true));
-        if (_fileScroll.IsLoaded) _accessibility?.ApplySaved(_fileScroll);
         RestoreChoiceFocus(_fileOptions, focused);
     }
 
@@ -268,7 +264,7 @@ internal sealed partial class EpisodeOrderDialog
         },
     };
 
-    private static void FillPickerValue(StackPanel target, string caption, string value, EpisodeOrderFitBadge? badge = null, string? titles = null)
+    private void FillPickerValue(StackPanel target, string caption, string value, EpisodeOrderFitBadge? badge = null, string? titles = null)
     {
         target.Children.Clear();
         target.Children.Add(Caption(caption));
@@ -284,9 +280,9 @@ internal sealed partial class EpisodeOrderDialog
         if (titles != null) target.Children.Add(Text(titles, 11, muted: true));
     }
 
-    private static TextBlock Caption(string label) => Text(Core.Localization.AppStrings.Uppercase(label), 11, muted: true, bold: true);
+    private TextBlock Caption(string label) => Text(Core.Localization.AppStrings.Uppercase(label), 11, muted: true, bold: true);
 
-    private static Border Badge(EpisodeOrderFitBadge badge)
+    private Border Badge(EpisodeOrderFitBadge badge)
     {
         var key = badge.Success ? "SuccessBrush" : "WarningBrush";
         var label = Text(badge.Text, 11, bold: true);

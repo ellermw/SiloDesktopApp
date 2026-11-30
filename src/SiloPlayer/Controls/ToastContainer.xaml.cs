@@ -80,7 +80,6 @@ public sealed partial class ToastContainer : UserControl
     {
         var toast = BuildToast(message, ToastKind.Progress, null, null, detail: detail);
         ToastStack.Children.Insert(0, toast);
-        App.Services.GetService<Services.AccessibilityService>()?.ApplySaved(toast);
         ToastsChanged?.Invoke();
         return toast;
     }
@@ -95,7 +94,6 @@ public sealed partial class ToastContainer : UserControl
         else
         {
             BuildToast(message, kind, null, null, toast);
-            App.Services.GetService<Services.AccessibilityService>()?.ApplySaved(toast);
             StartTimer(toast, 4000);
         }
         ToastsChanged?.Invoke();
@@ -174,6 +172,8 @@ public sealed partial class ToastContainer : UserControl
             IsHitTestVisible = true,
         };
         root.BorderBrush = accent;
+        var scale = kind == ToastKind.Progress || existing != null
+            ? App.Services.GetService<Services.AccessibilityService>()?.TextScaleFactor ?? 1 : 1;
 
         // Accent stripe on the left edge.
         var grid = new Grid { ColumnSpacing = 12 };
@@ -197,7 +197,7 @@ public sealed partial class ToastContainer : UserControl
         var text = new TextBlock
         {
             Text = message,
-            FontSize = 13,
+            FontSize = 13 * scale,
             FontWeight = FontWeights.Medium,
             Foreground = (SolidColorBrush)Application.Current.Resources["PrimaryTextBrush"],
             TextWrapping = TextWrapping.Wrap,
@@ -207,7 +207,7 @@ public sealed partial class ToastContainer : UserControl
         var content = new StackPanel { Spacing = 6 };
         content.Children.Add(text);
         if (!string.IsNullOrEmpty(detail))
-            content.Children.Add(new TextBlock { Text = detail, FontSize = 12, TextWrapping = TextWrapping.Wrap,
+            content.Children.Add(new TextBlock { Text = detail, FontSize = 12 * scale, TextWrapping = TextWrapping.Wrap,
                 Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"] });
         if (actionLabel != null && action != null)
         {

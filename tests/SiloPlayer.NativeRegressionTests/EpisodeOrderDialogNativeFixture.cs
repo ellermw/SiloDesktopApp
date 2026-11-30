@@ -78,22 +78,27 @@ internal static class EpisodeOrderDialogNativeFixture
             page = await Navigate("series-no-route");
             await Until(() => wire.MissingRouteReads > 0, "old episode-order route");
             Check(Entry(page) == null && !SummaryVisible(page), "An old route shows Episode Order.");
+            await MediaParityNativeFixture.CaptureAsync(page, "episode-order-unsupported.png");
             auth.SetCurrentUser(new() { Id = "viewer", Role = "user" });
             var beforeViewer = wire.OrderReads;
             page = await Navigate("series-viewer");
             Check(Entry(page) == null && !SummaryVisible(page) && wire.OrderReads == beforeViewer, "A viewer sees or requests Episode Order.");
+            await MediaParityNativeFixture.CaptureAsync(page, "episode-order-viewer.png");
             auth.SetCurrentUser(new() { Id = "curator", Role = "user", Permissions = ["metadata_curation"] });
             wire.Curator = true;
             page = await Navigate("series-curator");
             await Until(() => Entry(page) != null && HasText(Summary(page), LibraryOrder), "curator entry and summary");
             wire.Curator = false;
             auth.SetCurrentUser(new() { Id = "admin", Role = "admin" });
+            page = await Navigate("series-many");
+            await Until(() => page.ViewModel.Seasons.Count == 2 && HasText(Summary(page), LibraryOrder), "multi-season summary");
+            await CaptureSummaryAsync(page, "episode-order-series-summary-multiple");
             page = await Navigate(Series);
             await Until(() => Entry(page) != null && HasText(Summary(page), LibraryOrder), "admin entry and summary");
             var manage = Manage(page);
             var ranked = manage.Items.OfType<MenuFlyoutItem>().Select(AutomationProperties.GetAutomationId).ToList();
             Check(ranked.IndexOf("episode-order") == ranked.IndexOf("split") + 1, "Episode Order is outside its Manage position.");
-            await CaptureSummaryAsync(page, "episode-order-series-summary");
+            await CaptureSummaryAsync(page, "episode-order-series-summary-single");
             Program.Log("PASS: Episode Order is under Manage after Split, visible to admins and curators, hidden from viewers and unsupported servers.");
 
             var dialog = await OpenAsync(page, fromMenu: true);
@@ -114,7 +119,8 @@ internal static class EpisodeOrderDialogNativeFixture
             Select(Radio(popup, "episode-order-file-option-tvdb"));
             await Until(() => HasText(dialog, "TVDB aired order"), "explicit file naming");
             Click(Command(dialog, "CloseButton"));
-            await Until(() => dialog.PrimaryButtonText == "Discard", "discard confirmation");
+            await Until(() => dialog.PrimaryButtonText == "Discard" && VisibleText(dialog, "Discard your changes?")
+                && VisibleText(dialog, "The series keeps its current episode order."), "visible discard confirmation");
             await CaptureDialogAsync(dialog, "episode-order-discard");
             Click(Command(dialog, "CloseButton"));
             await Until(() => dialog.PrimaryButtonText == "Apply order", "keep editing");
@@ -135,16 +141,21 @@ internal static class EpisodeOrderDialogNativeFixture
             var style = settings.Load(); style.UiTextScale = "large"; settings.Save(style);
             dialog = await OpenAsync(page);
             await CaptureDialogAsync(dialog, "episode-order-large");
+            CheckTextScale(dialog, 1.125);
             dialog.Hide();
             await Until(() => PopupDialog(root) == null, "large editor closed");
             style.UiTextScale = "x-large"; settings.Save(style);
             dialog = await OpenAsync(page);
             await CaptureDialogAsync(dialog, "episode-order-extra-large");
-            var scaled = Desc<TextBlock>(dialog).First(t => t.Text == "Episode order");
-            Check(Math.Abs(scaled.FontSize - 18.75) < .5, "Extra Large typography was not applied.");
+            CheckTextScale(dialog, 1.25);
             popup = await OpenPickerAsync(dialog, "episode-order-picker", "episode-order-source-library");
             await MediaParityNativeFixture.CaptureAsync(popup, "episode-order-source-extra-large.png");
+            var sourceText = Desc<TextBlock>(popup).First(t => t.Text == "Library default · TVDB");
+            Check(Math.Abs(sourceText.FontSize - 16.25) < .1, "The picker label has the wrong Extra Large size.");
             ((Flyout)Find<Button>(dialog, "episode-order-picker")!.Flyout).Hide();
+            Click(Find<Button>(dialog, "episode-order-files-compact")!);
+            await Until(() => Find<Button>(dialog, "episode-order-files")?.Visibility == Visibility.Visible, "recomputed Extra Large header");
+            CheckTextScale(dialog, 1.25);
             dialog.Hide();
             await Until(() => PopupDialog(root) == null, "extra-large editor closed");
             style.UiTextScale = "default"; settings.Save(style);
@@ -185,8 +196,10 @@ internal static class EpisodeOrderDialogNativeFixture
             {
                 wire.NextWrite = refusal;
                 var attempts = wire.Writes;
+                var previousToast = Toast(toasts, Refused);
                 Click(Primary(dialog));
-                await Until(() => wire.Writes == attempts + 1 && Primary(dialog).IsEnabled && Toast(toasts, Refused) != null, refusal);
+                await Until(() => wire.Writes == attempts + 1 && Primary(dialog).IsEnabled && Toast(toasts, Refused) is { } fresh
+                    && !ReferenceEquals(fresh, previousToast), refusal);
             }
             await MediaParityNativeFixture.CaptureAsync(Toast(toasts, Refused)!, "episode-order-save-refused.png");
             wire.NextWrite = "stored";
@@ -216,6 +229,19 @@ internal static class EpisodeOrderDialogNativeFixture
             dialog.Hide();
             await Until(() => PopupDialog(root) == null, "load error closed");
             wire.OrderLoadFails = false;
+            foreach (var provider in new[] { (Mode: "failed", Text: "Couldn't load this provider's orders."),
+                         (Mode: "limited", Text: "This provider's plugin offers only its default order.") })
+            {
+                wire.ProviderMode = provider.Mode;
+                dialog = await OpenAsync(page);
+                popup = await OpenPickerAsync(dialog, "episode-order-picker", "episode-order-source-library");
+                Check(HasText(popup, provider.Text), "The provider's status help did not match its response.");
+                await MediaParityNativeFixture.CaptureAsync(popup, "episode-order-provider-" + provider.Mode + ".png");
+                ((Flyout)Find<Button>(dialog, "episode-order-picker")!.Flyout).Hide();
+                dialog.Hide();
+                await Until(() => PopupDialog(root) == null, "provider help closed");
+            }
+            wire.ProviderMode = "";
             wire.JobFails = true;
             dialog = await OpenAsync(page);
             Select(Radio(dialog, "episode-order-layout-absolute"));
@@ -295,6 +321,7 @@ internal static class EpisodeOrderDialogNativeFixture
         var surface = Desc<Border>(dialog).Single(border => border.Name == "BackgroundElement");
         dialog.UpdateLayout();
         await Task.Delay(70);
+        await MediaParityNativeFixture.CaptureAsync(surface, name + ".png");
         foreach (var button in new[] { Primary(dialog), Command(dialog, "CloseButton") })
             Inside(button, surface);
         foreach (var text in Desc<TextBlock>(surface).Where(t => t.ActualWidth > 0 && t.ActualHeight > 0 && VisibleIn(t, surface) &&
@@ -309,15 +336,32 @@ internal static class EpisodeOrderDialogNativeFixture
                 "Apply is inside the scroll area.");
             Check(body.ScrollableWidth < 1, "Dialog scrolls horizontally.");
         }
-        await MediaParityNativeFixture.CaptureAsync(surface, name + ".png");
     }
 
     private static async Task CaptureSummaryAsync(ItemDetailPage page, string name)
     {
         var summary = Summary(page);
-        summary.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = 0.8 });
-        await Until(() => summary.ActualHeight > 0, "summary layout");
-        await MediaParityNativeFixture.CaptureAsync(summary, name + ".png");
+        var scroll = (ScrollViewer)page.FindName("ContentScroll");
+        var section = (StackPanel)page.FindName(page.ViewModel.Seasons.Count == 1 ? "EpisodesSection" : "SeasonsSection");
+        await Until(() => section.Visibility == Visibility.Visible && summary.ActualHeight > 0 && scroll.ViewportHeight > 0, "summary layout");
+        Check(section.Children.Contains(summary), "The episode order summary is outside the active seasons or episodes section.");
+        double Top() => summary.TransformToVisual(scroll).TransformPoint(new Windows.Foundation.Point()).Y;
+        scroll.ChangeView(null, Math.Clamp(scroll.VerticalOffset + Top() - scroll.ViewportHeight * .70, 0, scroll.ScrollableHeight),
+            null, disableAnimation: true);
+        await Until(() => Top() >= 0 && Top() + summary.ActualHeight <= scroll.ActualHeight + 1, "summary in view");
+        await MediaParityNativeFixture.CaptureAsync(page, name + ".png");
+    }
+
+    private static bool VisibleText(ContentDialog dialog, string value) =>
+        Desc<TextBlock>(dialog).Any(text => text.Text == value && text.ActualHeight > 0 && VisibleIn(text, dialog));
+
+    private static void CheckTextScale(ContentDialog dialog, double factor)
+    {
+        var heading = Desc<TextBlock>(dialog).First(text => text.Text == "Episode order");
+        var layoutText = Desc<TextBlock>(Radio(dialog, "episode-order-layout-seasons")).First(text => text.Text == "Provider seasons");
+        Check(Math.Abs(heading.FontSize - 15 * factor) < .1 && Math.Abs(layoutText.FontSize - 13 * factor) < .1
+            && Math.Abs(Primary(dialog).FontSize - 14) < .1 && Math.Abs(Command(dialog, "CloseButton").FontSize - 14) < .1,
+            "Text scaling changed a template-owned command or reapplied the scale.");
     }
 
     private static bool VisibleIn(FrameworkElement item, FrameworkElement surface)
@@ -384,7 +428,7 @@ internal static class EpisodeOrderDialogNativeFixture
         private int _revision = 1;
         internal int CapabilityReads, OrderReads, MissingRouteReads, DetailReads, SeasonReads, EpisodeReads, Refreshes, Writes;
         internal bool CapabilitySupported, Curator, OrderLoadFails, PreviewFails, JobFails;
-        internal string NextWrite = "", LastIfMatch = "";
+        internal string NextWrite = "", LastIfMatch = "", ProviderMode = "";
         internal TaskCompletionSource? JobGate, ConflictReadGate, PreviewGate;
         internal System.Collections.Concurrent.ConcurrentQueue<string> FitQueries = new();
 
@@ -407,7 +451,7 @@ internal static class EpisodeOrderDialogNativeFixture
                 if (withOrders && OrderLoadFails) return Problem(500);
                 if (withOrders && _revision == 2 && ConflictReadGate != null) await ConflictReadGate.Task.WaitAsync(ct);
                 var choice = path.Contains(Series + "/") ? _choice : new EpisodeOrderChoice();
-                var providers = withOrders ? new[] { new EpisodeOrderProvider("tvdb", true, false, [
+                var providers = withOrders ? new[] { new EpisodeOrderProvider("tvdb", ProviderMode != "limited", ProviderMode == "failed", [
                     new("aired", "Aired", "aired", null, 2, 10, true),
                     new("dvd", "DVD Order", "dvd", null, 2, 10, false),
                 ]) } : [];
@@ -443,7 +487,9 @@ internal static class EpisodeOrderDialogNativeFixture
             if (path.EndsWith("/seasons"))
             {
                 SeasonReads++;
-                return Json(new { items = new[] { new { content_id = "season-order", title = "Season 1", season_number = 1, episode_count = 1 } } });
+                var count = path.Contains("/series-many/") ? 2 : 1;
+                return Json(new { items = Enumerable.Range(1, count).Select(n => new
+                    { content_id = n == 1 ? "season-order" : "season-order-2", title = "Season " + n, season_number = n, episode_count = 1 }) });
             }
             if (path.EndsWith("/episodes"))
             {
@@ -453,8 +499,9 @@ internal static class EpisodeOrderDialogNativeFixture
             if (path.StartsWith("/api/v2/catalog/items/") && path.Count(c => c == '/') == 5)
             {
                 DetailReads++;
+                var count = path.EndsWith("/series-many") ? 2 : 1;
                 return Json(new MediaItemDetail { ContentId = path.Split('/').Last(), Type = "series", Title = Title,
-                    Overview = "The series follows its library's provider order.", SeasonCount = 1, EpisodeCount = 1, UserRating = 3,
+                    Overview = "The series follows its library's provider order.", SeasonCount = count, EpisodeCount = count, UserRating = 3,
                     UserState = new(), PlayContentId = "episode-order" });
             }
             if (path.Contains("/settings/")) return Json(new { settings = Array.Empty<object>() });
