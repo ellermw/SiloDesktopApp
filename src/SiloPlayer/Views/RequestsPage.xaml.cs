@@ -471,7 +471,9 @@ public sealed partial class RequestsPage : Page
         _discoveryRows = ViewModel.DiscoveryRows.ToArray();
         _discoverySections = ViewModel.DiscoverySections.ToArray();
         var generation = ++_discoveryGeneration;
-        bool IsCurrent() => generation == _discoveryGeneration && CanBuildDiscovery();
+        var api = App.Services.GetRequiredService<RequestsApi>();
+        var loadedOwner = ViewModel.DiscoveryOwner;
+        var owner = loadedOwner ?? api.CaptureDiscoveryOwner();
         foreach (var shell in DiscoveryList.Children.OfType<StackPanel>())
             foreach (var oldRail in shell.Children.OfType<SlicedContent>()) oldRail.Clear();
         DiscoveryList.Children.Clear();
@@ -503,6 +505,9 @@ public sealed partial class RequestsPage : Page
             }
             var section = ViewModel.DiscoverySections.FirstOrDefault(section => section.Key == row.Key);
             if (section == null || section.Results.Count == 0) continue;
+            bool IsCurrent() => generation == _discoveryGeneration && CanBuildDiscovery() &&
+                loadedOwner == ViewModel.DiscoveryOwner && api.IsCurrentDiscoveryOwner(owner) &&
+                ViewModel.DiscoverySections.Contains(section);
             var panel = new StackPanel { Spacing = 20 };
             var heading = new Grid { ColumnDefinitions = { new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) }, new ColumnDefinition { Width = GridLength.Auto } } };
             heading.Children.Add(SiloPlayer.Controls.MediaItemCardActions.BindText(new TextBlock
@@ -516,14 +521,13 @@ public sealed partial class RequestsPage : Page
                 Height = 24, MinHeight = 0, Padding = new Thickness(0), Foreground = Brush("SecondaryTextBrush"),
                 Style = (Style)Application.Current.Resources["GhostButtonStyle"],
                 Visibility = RequestDiscoveryLayout.HasExploreAll(section) ? Visibility.Visible : Visibility.Collapsed };
-            var exploreOwner = ViewModel.DiscoveryOwner;
-            explore.Click += (_, _) => { if (ViewModel.DiscoveryAllowed && exploreOwner is { } owner && App.Services.GetRequiredService<RequestsApi>().IsCurrentDiscoveryOwner(owner)) App.Services.GetRequiredService<NavigationService>().Navigate<RequestBrowsePage>(new RequestBrowseNavigation("section", section.Key)); };
+            explore.Click += (_, _) => { if (IsCurrent()) App.Services.GetRequiredService<NavigationService>().Navigate<RequestBrowsePage>(new RequestBrowseNavigation("section", section.Key)); };
             SiloPlayer.Controls.MediaItemCardActions.BindText(explore, "Name", element => AutomationProperties.SetName(element, SiloPlayer.Core.Localization.AppStrings.Get("web.catalog.carousel.exploreAllLabel", new Dictionary<string, object?> { ["title"] = row.DisplayTitle })));
             Grid.SetColumn(explore, 1); heading.Children.Add(explore); panel.Children.Add(heading);
 
             // Reserve the artwork and its two caption lines while this rail waits.
             var rail = new SlicedContent { MinHeight = _requestCardWidth * 1.5 + 53.5 };
-            rail.Prepare(() => CreateDiscoveryRail(section.Results, IsCurrent), IsCurrent);
+            rail.Prepare(() => CreateDiscoveryRail(section.Results, owner, IsCurrent), IsCurrent);
             panel.Children.Add(rail);
 
             DiscoveryList.Children.Add(panel);
@@ -533,7 +537,7 @@ public sealed partial class RequestsPage : Page
     private bool CanBuildDiscovery() => _downloadRefreshOwner != null && IsLoaded && _activeTab == "discover" &&
         DiscoveryContent.Visibility == Visibility.Visible && DiscoverySection.Visibility == Visibility.Visible;
 
-    private CarouselRail CreateDiscoveryRail(IReadOnlyList<RequestMediaResult> items, Func<bool> isCurrent)
+    private CarouselRail CreateDiscoveryRail(IReadOnlyList<RequestMediaResult> items, RequestDiscoveryOwner owner, Func<bool> isCurrent)
     {
         using var timing = LibraryPerformanceTrace.Measure("requests-discovery-rail", 4);
         var width = _requestCardWidth;
@@ -551,16 +555,21 @@ public sealed partial class RequestsPage : Page
             var item = items[args.Index];
             slot.Width = width;
             slot.MinHeight = height;
-            slot.Prepare(() => BuildMediaPosterCard(item), isCurrent);
+            slot.Prepare(() => CreateMediaPosterCard(item, owner, isCurrent), isCurrent);
+            slot.SetPosterPlaceholder(width * 1.5, new CornerRadius(16));
         };
         cards.ElementClearing += (_, args) => (args.Element as SlicedContent)?.Clear();
         cards.ItemsSource = items;
-        return new CarouselRail(new ScrollViewer
+        var scroll = new ScrollViewer
         {
+            IsTabStop = true,
+            TabFocusNavigation = KeyboardNavigationMode.Local,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
             VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
             Content = cards,
-        });
+        };
+        MediaItemCardActions.Localize(scroll, name: "web.catalog.carousel.label");
+        return new CarouselRail(scroll);
     }
 
     private void AddBrandRegion(RequestDiscoverRow row)
@@ -570,10 +579,12 @@ public sealed partial class RequestsPage : Page
         DiscoveryList.Children.Add(region);
     }
 
-    private FrameworkElement BuildMediaPosterCard(RequestMediaResult result)
+    private FrameworkElement BuildMediaPosterCard(RequestMediaResult result) => CreateMediaPosterCard(result, ViewModel.DiscoveryOwner);
+
+    private FrameworkElement CreateMediaPosterCard(RequestMediaResult result, RequestDiscoveryOwner? owner, Func<bool>? isCurrent = null)
     {
         using var timing = LibraryPerformanceTrace.Measure("requests-discovery-card", 4);
-        return SiloPlayer.Controls.ExternalTitleCard.Build(result, _requestCardWidth, discoveryOwner: ViewModel.DiscoveryOwner,
+        return SiloPlayer.Controls.ExternalTitleCard.Build(result, _requestCardWidth, discoveryOwner: owner, isCurrentPresentation: isCurrent,
             watchlist: ViewModel.Features.WatchlistTitlesSupported ? async () =>
             {
                 var api = App.Services.GetRequiredService<SiloPlayer.Core.Api.RequestsApi>();

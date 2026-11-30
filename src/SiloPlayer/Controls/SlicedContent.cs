@@ -1,4 +1,7 @@
 using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Core.Services;
 
 namespace SiloPlayer.Controls;
@@ -10,12 +13,16 @@ public sealed class SlicedContent : Grid
     private Func<UIElement>? _build;
     private Action<UIElement>? _bind;
     private Func<bool>? _isCurrent;
+    private Action<UIElement>? _whenBuilt;
     private bool _inViewport;
+    private Border? _placeholder;
+    internal UIElement? BuiltContent { get; private set; }
 
     public SlicedContent()
     {
+        AutomationProperties.SetAccessibilityView(this, AccessibilityView.Raw);
         Loaded += (_, _) => Enqueue();
-        Unloaded += (_, _) => s_queue?.Remove(this);
+        Unloaded += (_, _) => { _inViewport = false; s_queue?.Remove(this); };
         EffectiveViewportChanged += (_, args) =>
         {
             var viewport = args.EffectiveViewport;
@@ -35,12 +42,44 @@ public sealed class SlicedContent : Grid
         Enqueue();
     }
 
+    internal void SetPosterPlaceholder(double artworkHeight, CornerRadius cornerRadius)
+    {
+        if (BuiltContent != null) return;
+        if (_placeholder == null)
+        {
+            _placeholder = new Border
+            {
+                Background = (Brush)Application.Current.Resources["CardBackgroundBrush"],
+                VerticalAlignment = VerticalAlignment.Top,
+                IsHitTestVisible = false,
+            };
+            AutomationProperties.SetAccessibilityView(_placeholder, AccessibilityView.Raw);
+            Children.Add(_placeholder);
+        }
+        _placeholder.Height = artworkHeight;
+        _placeholder.CornerRadius = cornerRadius;
+    }
+
+    internal void WhenBuilt(Action<UIElement> action)
+    {
+        if (BuiltContent is { } content)
+        {
+            action(content);
+            return;
+        }
+        _whenBuilt = action;
+        if (CanBuild) (s_queue ??= new BuildQueue(DispatcherQueue)).Add(this, next: true);
+    }
+
     internal void Clear()
     {
         s_queue?.Remove(this);
         _build = null;
         _bind = null;
         _isCurrent = null;
+        _whenBuilt = null;
+        _placeholder = null;
+        BuiltContent = null;
         Children.Clear();
     }
 
@@ -65,7 +104,17 @@ public sealed class SlicedContent : Grid
         }
         _build = null;
         _isCurrent = null;
+        if (_placeholder is { } placeholder) Children.Remove(placeholder);
+        _placeholder = null;
+        BuiltContent = content;
         Children.Add(content);
+        if (_whenBuilt is { } action)
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (!ReferenceEquals(_whenBuilt, action)) return;
+                _whenBuilt = null;
+                if (IsLoaded && ReferenceEquals(BuiltContent, content)) action(content);
+            });
     }
 
     private sealed class BuildQueue
@@ -91,7 +140,11 @@ public sealed class SlicedContent : Grid
 
         internal void Add(SlicedContent content, bool next = false)
         {
-            if (next) _pending.Insert(0, content);
+            if (next)
+            {
+                _pending.Remove(content);
+                _pending.Insert(0, content);
+            }
             else if (!_pending.Contains(content)) _pending.Add(content);
             Schedule();
         }
@@ -110,7 +163,8 @@ public sealed class SlicedContent : Grid
             _pending.RemoveAll(content => !content.CanBuild);
             if (_pending.Count != 0)
             {
-                var next = _pending.Find(content => content._inViewport) ?? _pending[0];
+                var next = _pending.Find(content => content._whenBuilt != null) ??
+                    _pending.Find(content => content._inViewport) ?? _pending[0];
                 _pending.Remove(next);
                 next.Build();
             }

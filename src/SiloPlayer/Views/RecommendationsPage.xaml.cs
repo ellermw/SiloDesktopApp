@@ -253,6 +253,7 @@ public sealed partial class RecommendationsPage : Page
             sectionRow.UseTitleViewLink = true;
             sectionRow.OnViewAll = () =>
             {
+                if (!IsCurrentRow(row)) return;
                 var nav = App.Services.GetRequiredService<NavigationService>();
                 nav.Navigate<RecommendationSectionPage>(
                     new RecommendationSectionNavigationArgs(row.SectionKind, row.SectionKey, row.Label, row.TitleKey, SiloPlayer.Core.Localization.SectionTitles.CopyArguments(row.TitleArgs)));
@@ -269,7 +270,7 @@ public sealed partial class RecommendationsPage : Page
         };
     }
 
-    private bool IsCurrentRow(RecommendationRowDisplay row) => _pageActive && IsLoaded && ViewModel.Rows.Contains(row);
+    private bool IsCurrentRow(RecommendationRowDisplay row) => _pageActive && IsLoaded && ViewModel.OwnsPresentedRows && ViewModel.Rows.Contains(row);
 
     private void UpdatePageState()
     {

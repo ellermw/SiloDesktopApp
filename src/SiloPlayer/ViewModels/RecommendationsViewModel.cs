@@ -68,6 +68,7 @@ public partial class RecommendationsViewModel : ObservableObject
 
     // Rows displayed on the page (web: rows from /recommendations/discover)
     public ObservableCollection<RecommendationRowDisplay> Rows { get; } = [];
+    internal bool OwnsPresentedRows => _loadedContext is { } context && _catalogApi.IsCurrentContext(context);
 
     // Taste profile shown in header (web: TasteProfileCard)
     [ObservableProperty]
