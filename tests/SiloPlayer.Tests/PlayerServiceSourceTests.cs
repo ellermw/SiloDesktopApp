@@ -31,6 +31,28 @@ public sealed class PlayerServiceSourceTests
     }
 
     [Fact]
+    public void QueuedPlayerLogsFlushOnBothUnhandledExceptionPathsAndWindowClose()
+    {
+        var app = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "SiloPlayer", "App.xaml.cs"));
+        var uiHandler = app.IndexOf("this.UnhandledException +=", StringComparison.Ordinal);
+        var domainHandler = app.IndexOf("AppDomain.CurrentDomain.UnhandledException +=", StringComparison.Ordinal);
+        var nextHandler = app.IndexOf("TaskScheduler.UnobservedTaskException +=", StringComparison.Ordinal);
+        var close = app.IndexOf("_window.Closed +=", StringComparison.Ordinal);
+        var afterLaunch = app.IndexOf("private void ForwardActivationToPrimary", StringComparison.Ordinal);
+        const string flushLogs = "PlayerService.FlushLogs();";
+        foreach (var handler in new[] { app[uiHandler..domainHandler], app[domainHandler..nextHandler] })
+        {
+            var flush = handler.IndexOf(flushLogs, StringComparison.Ordinal);
+            var lastCrashWrite = handler.LastIndexOf("\"crash.txt\"", StringComparison.Ordinal);
+            Assert.True(lastCrashWrite >= 0 && flush > lastCrashWrite);
+        }
+        Assert.Contains(flushLogs, app[close..afterLaunch]);
+
+        var player = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "SiloPlayer", "Services", "PlayerService.cs"));
+        Assert.Contains("Timer _logFlushTimer = new(_ => _queuedLog.TryFlush()", player);
+    }
+
+    [Fact]
     public void LocalCaptionCycleRecordsExplicitIntentWithoutSavingPreferences()
     {
         var source = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "SiloPlayer", "Services", "PlayerService.cs"));
