@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
@@ -41,9 +42,10 @@ internal static partial class EpisodeOrderDialogNativeFixture
 
     private static async Task ArrangerFocusAsync(Control control)
     {
-        await Until(() => control.IsLoaded && control.IsEnabled && control.IsTabStop &&
+        await Until(() => control.IsLoaded && control.IsEnabled &&
             (ReferenceEquals(FocusManager.GetFocusedElement(control.XamlRoot), control) ||
-                control.Focus(FocusState.Keyboard) && ReferenceEquals(FocusManager.GetFocusedElement(control.XamlRoot), control)),
+                control.IsTabStop && control.Focus(FocusState.Keyboard) &&
+                    ReferenceEquals(FocusManager.GetFocusedElement(control.XamlRoot), control)),
             "keyboard focus on " + Microsoft.UI.Xaml.Automation.AutomationProperties.GetAutomationId(control));
     }
 
@@ -87,6 +89,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
                 ArrangerSetKeyboardState(original);
             }
         }
+        if (modified) await Task.Delay(30);
 
         void Post(VirtualKey value, bool system, bool down)
         {
@@ -107,5 +110,25 @@ internal static partial class EpisodeOrderDialogNativeFixture
         foreach (var character in value)
             Check(ArrangerPostMessage(hwnd, 0x0102, character, 1), "Could not post text to the owned rename field.");
         await Until(() => input.Text == value, "posted characters in rename field");
+    }
+
+    private static async Task CheckArrangerTabCycleAsync(ContentDialog dialog, Control start, params string[] expected)
+    {
+        await ArrangerFocusAsync(start);
+        var root = dialog.XamlRoot;
+        var visited = new HashSet<Control>();
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        for (var step = 0; step < 80 && FocusManager.GetFocusedElement(root) is Control current && visited.Add(current); step++)
+        {
+            Check(ArrangerContains(dialog, current), "Tab moved focus behind the arranger dialog.");
+            ids.Add(AutomationProperties.GetAutomationId(current));
+            ids.Add(current.Name);
+            await ArrangerKeyAsync(current, VirtualKey.Tab,
+                handled: () => !ReferenceEquals(FocusManager.GetFocusedElement(root), current));
+            await Until(() => !ReferenceEquals(FocusManager.GetFocusedElement(root), current), "Tab advances within the arranger");
+        }
+        Check(ReferenceEquals(FocusManager.GetFocusedElement(root), start), "Tab did not wrap inside the arranger.");
+        var missing = expected.Where(id => !ids.Contains(id)).ToArray();
+        Check(missing.Length == 0, "Tab did not reach: " + string.Join(", ", missing));
     }
 }

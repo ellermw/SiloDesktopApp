@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Models.Catalog;
 using SiloPlayer.Core.Services;
@@ -17,6 +18,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
         ItemDetailPage page, ToastContainer toasts, Func<bool, Task<ContentDialog>> open)
     {
         const string conflict = "Someone else changed this series' seasons since you opened them.";
+        var capturedMovePicker = false;
         wire.StoredGate = Gate();
         var dialog = await open(true);
         await Until(() => HasText(dialog, "Pilot"), "initial provider layout before showing stored arrangement");
@@ -38,8 +40,9 @@ internal static partial class EpisodeOrderDialogNativeFixture
         await ArrangerKeyAsync(next, VirtualKey.Up);
         await Until(() => first.IsChecked == true && ReferenceEquals(FocusManager.GetFocusedElement(dialog.XamlRoot), first),
             "reverse arrow navigation keeps the original season radio focused");
-        await ArrangerKeyAsync(first, VirtualKey.Tab);
-        Check(ArrangerContains(dialog, FocusManager.GetFocusedElement(dialog.XamlRoot)), "Tab left the arranger.");
+        await CheckArrangerTabCycleAsync(dialog, first, "episode-order-picker", "episode-order-files", "arranger-start-over",
+            "arranger-rename-" + firstId, "arranger-delete-" + firstId, "arranger-add", "arranger-select-pilot",
+            "arranger-select-second", "arranger-split-second", "PrimaryButton", "CloseButton");
         await CaptureDialogAsync(dialog, "arranger-keyboard-focus");
         await ClickReadyAsync("arranger-rename-" + firstId);
         await RenameAsync("Should not persist", VirtualKey.Escape, "Stored Arrival");
@@ -70,6 +73,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
 
         await ToggleAsync("second");
         await Until(() => HasText(dialog, "1 selected") && Find<ComboBox>(dialog, "arranger-move-to") is { ActualWidth: > 0 }, "selection toolbar");
+        await CheckArrangerTabCycleAsync(dialog, Find<CheckBox>(dialog, "arranger-select-second")!, "arranger-move-to", "arranger-clear");
         Check(AutomationProperties.GetName(Find<CheckBox>(dialog, "arranger-select-second")!) == "Select The Wanderer",
             "Episode checkbox lacks its accessible name.");
         await CaptureDialogAsync(dialog, "arranger-selection");
@@ -325,9 +329,37 @@ internal static partial class EpisodeOrderDialogNativeFixture
             await Until(() => combo.IsDropDownOpen, "Alt+M opens the destination picker");
             var option = combo.Items.OfType<ComboBoxItem>().Single(item => Equals(item.Tag, target));
             await Until(() => option.IsLoaded, "move destination is realized");
-            await ArrangerKeyAsync(option, VirtualKey.Enter);
-            await Until(() => !combo.IsDropDownOpen && ArrangerContains(dialog, FocusManager.GetFocusedElement(dialog.XamlRoot)),
-                "keyboard move closes the picker and keeps focus in the dialog");
+            if (!capturedMovePicker)
+            {
+                var popup = VisualTreeHelper.GetOpenPopupsForXamlRoot(dialog.XamlRoot)
+                    .Select(openPopup => openPopup.Child).OfType<FrameworkElement>()
+                    .FirstOrDefault(child => ArrangerContains(child, option));
+                Check(popup != null, "Alt+M did not open a visible destination list.");
+                await MediaParityNativeFixture.CaptureAsync(popup!, "arranger-keyboard-destination.png");
+                capturedMovePicker = true;
+            }
+            var wanted = combo.Items.IndexOf(option);
+            for (var step = 0; step < combo.Items.Count + 1; step++)
+            {
+                var current = FocusManager.GetFocusedElement(dialog.XamlRoot) as Control;
+                if (ReferenceEquals(current, option)) break;
+                var index = current is ComboBoxItem ? combo.Items.IndexOf(current) : -1;
+                await ArrangerKeyAsync(current ?? combo, index > wanted ? VirtualKey.Up : VirtualKey.Down,
+                    handled: () => !ReferenceEquals(current, FocusManager.GetFocusedElement(dialog.XamlRoot)));
+            }
+            Check(ReferenceEquals(FocusManager.GetFocusedElement(dialog.XamlRoot), option), "Keyboard navigation did not reach destination " + target);
+            string? chosen = null;
+            void Selected(object sender, SelectionChangedEventArgs args) =>
+                chosen = args.AddedItems.OfType<ComboBoxItem>().FirstOrDefault()?.Tag as string ?? chosen;
+            combo.SelectionChanged += Selected;
+            try
+            {
+                await ArrangerKeyAsync(option, VirtualKey.Enter);
+                await Until(() => !combo.IsDropDownOpen && ArrangerContains(dialog, FocusManager.GetFocusedElement(dialog.XamlRoot)),
+                    "keyboard move closes the picker and keeps focus in the dialog");
+                Check(chosen == target, $"Keyboard committed destination {chosen ?? "(none)"} instead of {target}.");
+            }
+            finally { combo.SelectionChanged -= Selected; }
         }
         async Task RenameAsync(string value, VirtualKey key, string visibleAfter)
         {
