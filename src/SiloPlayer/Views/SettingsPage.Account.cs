@@ -60,7 +60,7 @@ public sealed partial class SettingsPage
             var listSurface = SettingsSurface();
             var listScroller = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = listSurface, MaxHeight = 520, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
             var listHost = (StackPanel)listSurface.Child;
-            var detailScroller = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
+            var detailScroller = new ScrollViewer { HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
             var detailHost = new StackPanel { Spacing = 12 };
             var backToList = new Button { Content = "Back to devices", Visibility = Visibility.Collapsed };
             detailScroller.Content = new StackPanel { Spacing = 12, Children = { backToList, detailHost } };

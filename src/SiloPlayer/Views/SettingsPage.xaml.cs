@@ -5985,7 +5985,8 @@ _webhookPlexAuthCts?.Cancel();
     {
         if (CaptureWebhookOwner() is not { } owner) return;
         var secondaryBrush = (Brush)Application.Current.Resources["SecondaryTextBrush"];
-        var content = new StackPanel { Width = 500, Spacing = 16 };
+        // The scroller holds the 500px width, so a scrolling body narrows beside its gutter instead of running under the bar.
+        var content = new StackPanel { Spacing = 16 };
 
         content.Children.Add(new TextBlock
         {
@@ -6105,7 +6106,7 @@ _webhookPlexAuthCts?.Cancel();
         var dialog = new ContentDialog
         {
             Title = item.Summary,
-            Content = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = content, MaxHeight = 560 }),
+            Content = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = content, Width = 500, MaxHeight = 560 }),
             CloseButtonText = L("web.ui.close", "Close"),
             XamlRoot = XamlRoot,
         };
