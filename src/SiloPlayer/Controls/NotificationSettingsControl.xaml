@@ -185,9 +185,9 @@
                                     <Grid ColumnSpacing="10">
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                                         <controls:WrapPanel HorizontalSpacing="8" VerticalSpacing="4">
-                                            <TextBlock Text="{x:Bind Name}" FontWeight="SemiBold" />
+                                            <TextBlock Text="{x:Bind Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
                                             <TextBlock Text="{x:Bind TypeLabel}" Foreground="{StaticResource SecondaryTextBrush}" />
-                                            <TextBlock Text="{x:Bind UrlHost}" Foreground="{StaticResource SecondaryTextBrush}" />
+                                            <TextBlock Text="{x:Bind UrlHost}" TextTrimming="CharacterEllipsis" Foreground="{StaticResource SecondaryTextBrush}" />
                                             <TextBlock Text="{x:Bind StateLabel}" FontSize="11" Foreground="{StaticResource SecondaryTextBrush}" />
                                         </controls:WrapPanel>
                                         <ToggleSwitch Grid.Column="1" IsOn="{x:Bind Enabled}" Tag="{x:Bind}" Toggled="WebhookEnabled_Toggled" />
