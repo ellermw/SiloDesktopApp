@@ -619,7 +619,7 @@ internal static class AdminPlaybackAuditNativeFixture
             PostMessage(target, 0x0100, key, 1) && PostMessage(target, 0x0101, key, unchecked((nint)0xC0000001u));
     }
 
-    internal static async Task<bool> ClickAsync(Window window, FrameworkElement target)
+    private static async Task<bool> ClickAsync(Window window, FrameworkElement target)
     {
         // The native runner starts its process hidden. Show and position only this fixture window.
         window.AppWindow.Show(true);

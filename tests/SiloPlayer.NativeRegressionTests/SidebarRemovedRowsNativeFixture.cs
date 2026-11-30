@@ -110,9 +110,47 @@ internal static class SidebarRemovedRowsNativeFixture
 
     private static async Task ClickAsync(MainWindow window, FrameworkElement target, string what)
     {
-        if (!await AdminPlaybackAuditNativeFixture.ClickAsync(window, target))
+        if (!await SendClickAsync(window, target))
             throw new InvalidOperationException($"Real pointer input could not reach the {what}.");
     }
+
+    // A real left click at the target's centre, sent only when this fixture's window is under that point.
+    private static async Task<bool> SendClickAsync(Window window, FrameworkElement target)
+    {
+        // The native runner starts its process hidden. Show and position only this fixture window.
+        window.AppWindow.Show(true);
+        window.AppWindow.Move(new(8, 8));
+        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
+        SetForegroundWindow(hwnd);
+        await Task.Delay(150);
+        var root = (FrameworkElement)window.Content;
+        var offset = target.TransformToVisual(root).TransformPoint(new(target.ActualWidth / 2, target.ActualHeight / 2));
+        var scale = root.XamlRoot.RasterizationScale;
+        var point = new ScreenPoint { X = (int)Math.Round(offset.X * scale), Y = (int)Math.Round(offset.Y * scale) };
+        if (!ClientToScreen(hwnd, ref point) || GetAncestor(WindowFromPoint(point), 2) != hwnd || !GetCursorPos(out var previous))
+            return false;
+        try
+        {
+            if (!SetCursorPos(point.X, point.Y) || !GetCursorPos(out var placed) ||
+                GetAncestor(WindowFromPoint(placed), 2) != hwnd) return false;
+            mouse_event(2, 0, 0, 0, 0);
+            mouse_event(4, 0, 0, 0, 0);
+            await Task.Delay(75);
+            return true;
+        }
+        finally { SetCursorPos(previous.X, previous.Y); }
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct ScreenPoint { public int X, Y; }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")] [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)] private static extern bool ClientToScreen(nint hwnd, ref ScreenPoint point);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)] private static extern bool GetCursorPos(out ScreenPoint point);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)] private static extern bool SetCursorPos(int x, int y);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)] private static extern bool SetForegroundWindow(nint hwnd);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern void mouse_event(uint flags, uint dx, uint dy, uint data, nuint extra);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern nint WindowFromPoint(ScreenPoint point);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern nint GetAncestor(nint window, uint flag);
 
     private static void Collect()
     {
