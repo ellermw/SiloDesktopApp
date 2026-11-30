@@ -23,11 +23,15 @@ internal static class ActualTransportReloadNativeFixture
 
     internal static async Task VerifyAbandonedHlsRequestAsync()
     {
-        await VerifyHlsRetryAsync(abandon: true);
-        await VerifyHlsRetryAsync(abandon: false);
+        await VerifyHlsRetryAsync(HlsDownstream.GracefulClose);
+        await VerifyHlsRetryAsync(HlsDownstream.Reset);
+        await VerifyHlsRetryAsync(HlsDownstream.Open);
+        await VerifyHlsRetryAsync(HlsDownstream.HalfClose);
     }
 
-    private static async Task VerifyHlsRetryAsync(bool abandon)
+    private enum HlsDownstream { GracefulClose, Reset, Open, HalfClose }
+
+    private static async Task VerifyHlsRetryAsync(HlsDownstream state)
     {
         using var web = new TcpListener(IPAddress.Loopback, 0);
         web.Start();
@@ -60,24 +64,36 @@ internal static class ActualTransportReloadNativeFixture
             using var stream = new NetworkStream(downstream);
             await stream.WriteAsync(Encoding.ASCII.GetBytes(
                 $"GET {relayed.PathAndQuery} HTTP/1.1\r\nHost: {relayed.Authority}\r\nConnection: close\r\n\r\n"), stop.Token);
-            if (abandon)
+            await firstResponse.Task.WaitAsync(stop.Token);
+            if (state is HlsDownstream.GracefulClose or HlsDownstream.Reset)
             {
-                await firstResponse.Task.WaitAsync(stop.Token);
-                // An abortive close produces a reset, unlike a send-side half-close.
-                downstream.Close(0);
+                if (state == HlsDownstream.Reset)
+                    downstream.Close(0);
+                else
+                    downstream.Close();
                 await Task.Delay(TimeSpan.FromMilliseconds(3600), stop.Token);
-                Require(Volatile.Read(ref requests) == 1, "The proxy retried upstream after the loopback peer reset the connection.");
-                Program.Log("PASS: abandoned HLS request issued one upstream GET and no retry after reset.");
+                Require(Volatile.Read(ref requests) == 1, $"The proxy retried upstream after downstream {state}.");
+                Program.Log($"PASS: abandoned HLS request issued one upstream GET and no retry after downstream {state}.");
             }
             else
             {
-                downstream.Shutdown(SocketShutdown.Send);
+                if (state == HlsDownstream.HalfClose)
+                    downstream.Shutdown(SocketShutdown.Send);
                 using var reader = new StreamReader(stream, leaveOpen: true);
                 var response = await reader.ReadToEndAsync(stop.Token);
-                Require(response.StartsWith("HTTP/1.1 200 OK\r\n", StringComparison.Ordinal) &&
-                    response.Contains("#EXTM3U", StringComparison.Ordinal), "The half-closed HLS request did not receive the retried playlist.");
-                Require(Volatile.Read(ref requests) == 2, "The half-closed HLS request did not retry exactly once.");
-                Program.Log("PASS: half-closed HLS request received its playlist after one retry.");
+                if (state == HlsDownstream.HalfClose)
+                {
+                    Require(response.Length == 0, "The proxy sent a response after treating downstream EOF as abandonment.");
+                    Require(Volatile.Read(ref requests) == 1, "The proxy retried upstream after downstream EOF.");
+                    Program.Log("PASS: send-side EOF ended the HLS request without retrying upstream.");
+                }
+                else
+                {
+                    Require(response.StartsWith("HTTP/1.1 200 OK\r\n", StringComparison.Ordinal) &&
+                        response.Contains("#EXTM3U", StringComparison.Ordinal), "The open HLS request did not receive the retried playlist.");
+                    Require(Volatile.Read(ref requests) == 2, "The open HLS request did not retry exactly once.");
+                    Program.Log("PASS: open HLS request received its playlist after one retry.");
+                }
             }
         }
         finally

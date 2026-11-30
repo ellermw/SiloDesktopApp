@@ -190,7 +190,7 @@ public sealed class HlsProxy : IDisposable
     {
         for (var attempt = 0; attempt < 15 && !ct.IsCancellationRequested; attempt++)
         {
-            if (attempt > 0 && HasDownstreamConnectionError(client))
+            if (attempt > 0 && IsDownstreamDisconnected(client))
                 return;
             var remoteUrl = ApplyCurrentAuthentication(rawRemoteUrl);
             var responseStarted = false;
@@ -325,16 +325,18 @@ public sealed class HlsProxy : IDisposable
         await WriteResponseAsync(stream, 404, "Not Found", "text/plain", null, headOnly, ct).ConfigureAwait(false);
     }
 
-    private static bool HasDownstreamConnectionError(Socket client)
+    private static bool IsDownstreamDisconnected(Socket client)
     {
         if (!client.Poll(0, SelectMode.SelectRead))
             return false;
 
-        // A FIN only closes the peer's send side. A peek distinguishes EOF
-        // from a socket error without consuming any data.
+        // mpv keeps its send side open while waiting for a response. TCP cannot
+        // distinguish its graceful close from a send-side half-close, so EOF
+        // also ends retries on this loopback endpoint.
         Span<byte> probe = stackalloc byte[1];
-        client.Receive(probe, SocketFlags.Peek, out var error);
-        return error is SocketError.ConnectionReset or SocketError.ConnectionAborted
+        var received = client.Receive(probe, SocketFlags.Peek, out var error);
+        return (error == SocketError.Success && received == 0)
+            || error is SocketError.ConnectionReset or SocketError.ConnectionAborted
             or SocketError.NetworkReset or SocketError.NotConnected;
     }
 
