@@ -39,8 +39,8 @@
                 <Grid ColumnSpacing="16">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                     <StackPanel Spacing="2">
-                        <TextBlock Text="Enable notifications" loc:Localized.Text="web.settings.notifications.episodes.enable" FontWeight="SemiBold" />
-                        <TextBlock Text="Master switch for this profile" loc:Localized.Text="web.settings.notifications.episodes.enableHint" FontSize="12" Foreground="{StaticResource SecondaryTextBrush}" />
+                        <TextBlock TextWrapping="Wrap" Text="Enable notifications" loc:Localized.Text="web.settings.notifications.episodes.enable" FontWeight="SemiBold" />
+                        <TextBlock TextWrapping="Wrap" Text="Master switch for this profile" loc:Localized.Text="web.settings.notifications.episodes.enableHint" FontSize="12" Foreground="{StaticResource SecondaryTextBrush}" />
                     </StackPanel>
                     <ToggleSwitch Grid.Column="1" IsOn="{Binding NotificationsEnabled, Mode=TwoWay}" Toggled="NotificationPreference_Toggled" />
                 </Grid>
@@ -84,8 +84,8 @@
                 <Grid ColumnSpacing="16">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                     <StackPanel Spacing="2">
-                        <TextBlock Text="Email this profile's notifications" loc:Localized.Text="web.settings.notifications.email.enable" FontWeight="SemiBold" />
-                        <TextBlock Text="Notifications you'd see in the inbox, delivered by email" loc:Localized.Text="web.settings.notifications.email.enableHint" FontSize="12" Foreground="{StaticResource SecondaryTextBrush}" />
+                        <TextBlock TextWrapping="Wrap" Text="Email this profile's notifications" loc:Localized.Text="web.settings.notifications.email.enable" FontWeight="SemiBold" />
+                        <TextBlock TextWrapping="Wrap" Text="Notifications you'd see in the inbox, delivered by email" loc:Localized.Text="web.settings.notifications.email.enableHint" FontSize="12" Foreground="{StaticResource SecondaryTextBrush}" />
                     </StackPanel>
                     <ToggleSwitch x:Name="EmailEnabledToggle" Grid.Column="1" IsOn="{Binding IsEmailEnabled}" IsEnabled="{Binding CanToggleEmail}" Toggled="EmailEnabled_Toggled" />
                 </Grid>
@@ -135,8 +135,8 @@
                 <Grid ColumnSpacing="16" Visibility="{Binding DiscordPreferences.Linked, Converter={StaticResource InverseBoolToVis}}">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                     <StackPanel Spacing="2">
-                        <TextBlock Text="Link your Discord account" loc:Localized.Text="web.settings.notifications.discord.link" FontWeight="SemiBold" />
-                        <TextBlock Text="Authorize on Discord so the bot knows who to message" loc:Localized.Text="web.settings.notifications.discord.linkHint" FontSize="12" Foreground="{StaticResource SecondaryTextBrush}" />
+                        <TextBlock TextWrapping="Wrap" Text="Link your Discord account" loc:Localized.Text="web.settings.notifications.discord.link" FontWeight="SemiBold" />
+                        <TextBlock TextWrapping="Wrap" Text="Authorize on Discord so the bot knows who to message" loc:Localized.Text="web.settings.notifications.discord.linkHint" FontSize="12" Foreground="{StaticResource SecondaryTextBrush}" />
                     </StackPanel>
                     <Button Grid.Column="1" Content="Link Discord" loc:Localized.Content="web.settings.notifications.discord.linkButton" Style="{StaticResource AccentButtonStyle}" Click="LinkDiscord_Click" IsEnabled="{Binding CanManageDiscord}" />
                 </Grid>
@@ -144,8 +144,8 @@
                     <Grid ColumnSpacing="16">
                         <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                         <StackPanel Spacing="2">
-                            <TextBlock Text="{Binding DiscordPreferences.DiscordUsername}" FontWeight="SemiBold" />
-                            <TextBlock Text="Notifications you'd see in the inbox, delivered as a DM" loc:Localized.Text="web.settings.notifications.discord.enableHint" FontSize="12" Foreground="{StaticResource SecondaryTextBrush}" />
+                            <TextBlock TextWrapping="Wrap" Text="{Binding DiscordPreferences.DiscordUsername}" FontWeight="SemiBold" />
+                            <TextBlock TextWrapping="Wrap" Text="Notifications you'd see in the inbox, delivered as a DM" loc:Localized.Text="web.settings.notifications.discord.enableHint" FontSize="12" Foreground="{StaticResource SecondaryTextBrush}" />
                         </StackPanel>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
                             <ToggleSwitch x:Name="DiscordEnabledToggle" IsOn="{Binding IsDiscordEnabled}" Toggled="DiscordEnabled_Toggled" IsEnabled="{Binding CanManageDiscord}" />
