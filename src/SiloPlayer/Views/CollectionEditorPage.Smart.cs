@@ -76,7 +76,7 @@ public sealed partial class CollectionEditorPage
             _smartLibraries.Children.Add(all);
             foreach (var library in ViewModel.AvailableLibraries)
             {
-                var box = new CheckBox { Content = library.Name, IsChecked = ViewModel.RuleDefinition.LibraryIds.Contains(library.Id) };
+                var box = new CheckBox { Content = library.Name, ContentTemplate = WrappingLibraryLabel, IsChecked = ViewModel.RuleDefinition.LibraryIds.Contains(library.Id) };
                 void Change()
                 {
                     if (_settingSmartFields) return;

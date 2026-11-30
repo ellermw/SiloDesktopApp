@@ -120,6 +120,12 @@ public sealed partial class CollectionEditorPage
         _ = LoadOwnListsAsync();
         await LoadSyncedPicksAsync();
     }
+    // A library picker keeps the width it opened at; once its list scrolls, its 16px gutter comes out of the rows, so a long library
+    // name wraps beside the bar instead of running under it. The check box Content stays the plain name.
+    private static DataTemplate? _wrappingLibraryLabel;
+    private static DataTemplate WrappingLibraryLabel => _wrappingLibraryLabel ??= (DataTemplate)Microsoft.UI.Xaml.Markup.XamlReader.Load(
+        "<DataTemplate xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\"><TextBlock Text=\"{Binding}\" TextWrapping=\"Wrap\" /></DataTemplate>");
+
     private void RefreshSyncedLibraries()
     {
         _syncedLibraryChoices.Children.Clear();
@@ -130,7 +136,7 @@ public sealed partial class CollectionEditorPage
         foreach (var library in ViewModel.AvailableLibraries)
         {
             if (media is "movie" or "tv" && !string.IsNullOrEmpty(library.Type) && library.Type != "mixed" && library.Type != (media == "tv" ? "series" : "movies")) { ViewModel.SelectedLibraryIds.Remove(library.Id); continue; }
-            var box = new CheckBox { Content = library.Name, IsChecked = ViewModel.SelectedLibraryIds.Contains(library.Id) };
+            var box = new CheckBox { Content = library.Name, ContentTemplate = WrappingLibraryLabel, IsChecked = ViewModel.SelectedLibraryIds.Contains(library.Id) };
             box.Checked += (_, _) => { if (!ViewModel.SelectedLibraryIds.Contains(library.Id)) ViewModel.SelectedLibraryIds.Add(library.Id); UpdateSyncedMatchLabel(); };
             box.Unchecked += (_, _) => { ViewModel.SelectedLibraryIds.Remove(library.Id); UpdateSyncedMatchLabel(); }; _syncedLibraryChoices.Children.Add(box);
         }
