@@ -37,7 +37,10 @@ public partial class LibraryViewModel : ObservableObject
     private int _lastVisibleEndIndex = PageSize - 1;
     private int _queryVersion;
     private WindowQuery? _windowQuery;
-    private sealed record WindowQuery(int Version, string Key, string Fingerprint,
+    private readonly record struct WindowQueryScope(int LibraryId, bool Advanced, string? Sort,
+        string? Order, string? Genre, string? Studio, string? ContentRating, string? Country,
+        string? Resolution, string? AudioLanguage, string? YearMin, string? YearMax, string? Type, string ExtraRulesMatch);
+    private sealed record WindowQuery(int Version, WindowQueryScope Scope, string Key, string Fingerprint,
         Func<int, bool, string?, string?, CancellationToken, Task<CatalogResponse>> Read);
     private int _windowLoadVersion;
     private CancellationTokenSource _catalogQueryCts = new();
@@ -1083,37 +1086,32 @@ public partial class LibraryViewModel : ObservableObject
         using var operation = trace ? SiloPlayer.Core.Services.LocalLog.BeginOperation("catalog-" + Guid.NewGuid().ToString("N")) : null;
         var context = _catalogApi.CaptureContext();
         var version = _queryVersion;
-        if (_windowQuery is not { } query || query.Version != version)
+        var scope = new WindowQueryScope(Library!.Id, UseAdvancedRules, SelectedSort, SelectedOrder,
+            SelectedGenre, SelectedStudio, SelectedContentRating, SelectedCountry, SelectedResolution,
+            SelectedAudioLanguage, SelectedYearMin, SelectedYearMax, SelectedType, AdvancedRulesMatch);
+        if (_windowQuery is not { } query || query.Version != version || query.Scope != scope)
         {
             var rules = BuildExtraRules();
             var groups = BuildAdvancedGroups();
             var key = CatalogQueryScopeKey(rules, groups);
-            // Opening the filter sheet can change the draft mode before Apply
-            // starts a new version. Keep every parameter bound to this cursor.
-            var scope = new
-            {
-                LibraryId = Library!.Id, Advanced = UseAdvancedRules, SelectedSort, SelectedOrder,
-                SelectedGenre, SelectedStudio, SelectedContentRating, SelectedCountry, SelectedResolution,
-                SelectedAudioLanguage, SelectedYearMin, SelectedYearMax, SelectedType, AdvancedRulesMatch,
-            };
-            _windowQuery = query = new(version, key, Fingerprint(key), (start, totals, window, cursor, cancellation) =>
+            _windowQuery = query = new(version, scope, key, Fingerprint(key), (start, totals, window, cursor, cancellation) =>
                 _catalogApi.GetCatalogAsync(
                     libraryId: scope.LibraryId,
-                    sort: scope.SelectedSort,
-                    order: scope.SelectedOrder,
-                    genre: scope.Advanced ? null : scope.SelectedGenre,
-                    studio: scope.Advanced ? null : scope.SelectedStudio,
-                    contentRating: scope.Advanced ? null : scope.SelectedContentRating,
-                    country: scope.Advanced ? null : scope.SelectedCountry,
-                    resolution: scope.Advanced ? null : scope.SelectedResolution,
-                    audioLanguage: scope.Advanced ? null : scope.SelectedAudioLanguage,
-                    yearMin: scope.Advanced ? null : scope.SelectedYearMin,
-                    yearMax: scope.Advanced ? null : scope.SelectedYearMax,
-                    type: scope.SelectedType,
+                    sort: scope.Sort,
+                    order: scope.Order,
+                    genre: scope.Advanced ? null : scope.Genre,
+                    studio: scope.Advanced ? null : scope.Studio,
+                    contentRating: scope.Advanced ? null : scope.ContentRating,
+                    country: scope.Advanced ? null : scope.Country,
+                    resolution: scope.Advanced ? null : scope.Resolution,
+                    audioLanguage: scope.Advanced ? null : scope.AudioLanguage,
+                    yearMin: scope.Advanced ? null : scope.YearMin,
+                    yearMax: scope.Advanced ? null : scope.YearMax,
+                    type: scope.Type,
                     extraRules: rules,
-                    extraRulesMatch: scope.AdvancedRulesMatch,
+                    extraRulesMatch: scope.ExtraRulesMatch,
                     queryGroups: groups,
-                    queryGroupsMatch: scope.AdvancedRulesMatch,
+                    queryGroupsMatch: scope.ExtraRulesMatch,
                     limit: CatalogWindowPageSize,
                     offset: start,
                     includeTotal: totals,
