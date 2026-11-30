@@ -766,26 +766,26 @@ public sealed partial class SearchPage : Page
 
         // Match the current WebUI's 100ms live-search navigation debounce.
         _searchDebounce?.Stop();
-        _searchDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
-        _searchDebounce.Tick += async (_, _) =>
+        if (_searchDebounce == null)
         {
-            _searchDebounce?.Stop();
-
-            var querySnapshot = ViewModel.Query.Trim();
-            if (!_isNavigated || !string.Equals(querySnapshot, ViewModel.Query.Trim(), StringComparison.Ordinal))
-                return;
-
-            _resultsScrollUserScrolled = false;
-            // A new search starts on the overview (official buildCatalogQueryUpdateHref drops the view).
-            _view = SearchView.Overview;
-            ResultsScroll.ChangeView(null, 0, null, disableAnimation: true);
-
-            ShowResultsShellForCurrentQuery();
-
-            await ViewModel.SearchCommand.ExecuteAsync(null);
-            RefreshOpenSearchFilters();
-        };
+            _searchDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
+            _searchDebounce.Tick += RunTypingSearch;
+        }
         _searchDebounce.Start();
+    }
+
+    private async void RunTypingSearch(object? sender, object e)
+    {
+        _searchDebounce?.Stop();
+        if (!_isNavigated || string.IsNullOrWhiteSpace(ViewModel.Query)) return;
+
+        _resultsScrollUserScrolled = false;
+        // A new search starts on the overview (official buildCatalogQueryUpdateHref drops the view).
+        _view = SearchView.Overview;
+        ResultsScroll.ChangeView(null, 0, null, disableAnimation: true);
+        ShowResultsShellForCurrentQuery();
+        await ViewModel.SearchCommand.ExecuteAsync(true);
+        RefreshOpenSearchFilters();
     }
 
     private void ShowResultsShellForCurrentQuery()
@@ -1054,22 +1054,22 @@ public sealed partial class SearchPage : Page
             return _searchFiltersTask;
 
         _searchFiltersTaskKey = key;
-        _searchFiltersTask = LoadSearchFiltersCoreAsync(key, query, mediaType);
+        _searchFiltersTask = LoadSearchFiltersCoreAsync(key, mediaType);
         return _searchFiltersTask;
     }
 
     private void RefreshOpenSearchFilters()
     {
-        // The current WebUI requests query facets only while the filter sheet
+        // The current WebUI requests scoped facets only while the filter sheet
         // is actually open. A normal keystroke search must not start a second,
         // potentially expensive catalog aggregation beside the visible query.
         if (ResultFiltersSheet.IsOpen)
             _ = EnsureSearchFiltersLoadedAsync();
     }
 
-    private async Task LoadSearchFiltersCoreAsync(string key, string query, string? mediaType)
+    private async Task LoadSearchFiltersCoreAsync(string key, string? mediaType)
     {
-        await ViewModel.LoadFiltersAsync(query, mediaType);
+        await ViewModel.LoadFiltersAsync(mediaType);
         if (!_isNavigated ||
             !string.Equals(_searchFiltersTaskKey, key, StringComparison.Ordinal) ||
             !string.Equals(ViewModel.MediaType, mediaType, StringComparison.Ordinal))

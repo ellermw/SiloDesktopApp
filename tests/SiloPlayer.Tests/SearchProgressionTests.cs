@@ -90,6 +90,24 @@ public sealed class SearchProgressionTests
         Assert.Single(wire.Paths.Where(p => p.StartsWith("/api/v2/catalog?")));
     }
 
+    [Fact]
+    public async Task LiveTypingReadsPeopleAndDiscoveryOnlyForTheSettledQuery()
+    {
+        using var wire = new Wire();
+        var vm = wire.ViewModel();
+        for (var i = 1; i <= 9; i++)
+        {
+            vm.Query = "stargazer"[..i];
+            await vm.SearchCommand.ExecuteAsync(true);
+            if (i < 9) await Task.Delay(150);
+        }
+        await Until(() => !vm.IsPeopleSearching && vm.OutsideSettled);
+
+        Assert.Equal(9, wire.Paths.Count(p => p.StartsWith("/api/v2/catalog?")));
+        Assert.Single(wire.Paths.Where(p => p.StartsWith("/api/v2/catalog/people?")));
+        Assert.Single(wire.Paths.Where(p => p.Contains("/requests/search")));
+    }
+
     private static async Task Until(Func<bool> condition)
     { var deadline = DateTime.UtcNow.AddSeconds(10); while (!condition()) { if (DateTime.UtcNow > deadline) throw new TimeoutException(); await Task.Delay(10); } }
 

@@ -55,7 +55,7 @@ public sealed class BrowseV2ContractTests
     public async Task TechnicalFacetsComeFromTechnicalObjectAndFiltersExcludeUnsupportedSearchQuery()
     {
         using var fixture = new Fixture("get_catalog_filters_ok");
-        var filters = await new CatalogApi(fixture.Client).GetFiltersAsync(1, q: "Heat");
+        var filters = await new CatalogApi(fixture.Client).GetFiltersAsync(1);
         Assert.Equal("2160p", Assert.Single(filters.Resolutions));
         Assert.Equal("en", Assert.Single(filters.SubtitleLanguages));
         Assert.False(QueryHelpers.ParseQuery(fixture.Requests[0].Query).ContainsKey("q"));

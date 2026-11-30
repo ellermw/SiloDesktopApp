@@ -48,7 +48,7 @@ public sealed class SearchRuntimeRegressionTests
         Assert.Contains("ShowResultsShellForCurrentQuery();", handler);
         Assert.Contains("RestoreSearchFocus(focusState);", handler);
         var restoreFocus = handler.IndexOf("RestoreSearchFocus(focusState);", StringComparison.Ordinal);
-        var executeSearch = handler.IndexOf("await ViewModel.SearchCommand.ExecuteAsync", StringComparison.Ordinal);
+        var executeSearch = handler.IndexOf("await ViewModel.SearchCommand.ExecuteAsync(true)", StringComparison.Ordinal);
         Assert.True(restoreFocus >= 0 && executeSearch > restoreFocus);
 
         var positionHelper = Slice(code, "private void PositionSearchSurface", "private async void SearchBox_KeyDown");
@@ -99,8 +99,8 @@ public sealed class SearchRuntimeRegressionTests
         Assert.DoesNotContain("EnsureSearchFiltersLoadedAsync", debounce);
         Assert.DoesNotContain("EnsureSearchFiltersLoadedAsync", enter);
         Assert.Contains("await EnsureSearchFiltersLoadedAsync();", openFilters);
-        Assert.Contains("ViewModel.LoadFiltersAsync(query, mediaType)", page);
-        Assert.Contains("q: normalizedQuery", viewModel);
+        Assert.Contains("ViewModel.LoadFiltersAsync(mediaType)", page);
+        Assert.DoesNotContain("q: normalizedQuery", viewModel);
         Assert.Contains("type: normalizedType", viewModel);
         // Official #4450: a text search ranks by relevance until the viewer picks another sort.
         Assert.Contains("private string _sortField = SearchResultsPresentation.RelevanceSort", viewModel);
@@ -133,7 +133,7 @@ public sealed class SearchRuntimeRegressionTests
     public void LocalCatalogResultsAreNotBlockedByOptionalDiscovery()
     {
         var source = ReadRepoFile("src", "SiloPlayer", "ViewModels", "SearchViewModel.cs");
-        var searchMethod = Slice(source, "private async Task SearchAsync()", "public void CancelPendingSearch()");
+        var searchMethod = Slice(source, "private async Task SearchAsync(bool? liveTyping", "private async Task SearchCompanionsAsync");
         var catalogPublish = source.IndexOf("var response = await catalogTask", StringComparison.Ordinal);
         var discoveryPublish = source.IndexOf("_ = SetOutsidePageAsync(1)", StringComparison.Ordinal);
 
@@ -159,7 +159,7 @@ public sealed class SearchRuntimeRegressionTests
         Assert.Contains("generation != _queryGeneration", source);
         Assert.Contains("key != BuildSearchKey(Query.Trim())", source);
         var replaceMedia = searchMethod.IndexOf("ReplaceMediaResults(response.Items)", StringComparison.Ordinal);
-        var searchOutside = searchMethod.IndexOf("SetOutsidePageAsync(1)", StringComparison.Ordinal);
+        var searchOutside = searchMethod.IndexOf("StartOutsideSearchAfterDelayAsync(querySnapshot,", StringComparison.Ordinal);
         Assert.True(replaceMedia >= 0 && searchOutside > replaceMedia);
     }
 

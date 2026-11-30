@@ -182,7 +182,6 @@ public sealed class CatalogApiTests
 
         await new CatalogApi(client).GetFiltersAsync(
             source: "query",
-            q: "Here Comes The Boom",
             type: "video");
 
         var query = Uri.UnescapeDataString(handler.LastUri!.Query);
