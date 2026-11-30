@@ -19,7 +19,7 @@ using SiloPlayer.Helpers;
 using SiloPlayer.Services;
 using SiloPlayer.ViewModels;
 using SiloPlayer.Views;
-using Windows.System;
+using VirtualKey = Windows.System.VirtualKey;
 
 internal static class RequestsForYouStallNativeFixture
 {

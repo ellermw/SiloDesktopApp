@@ -20,7 +20,6 @@ public sealed class SlicedContent : Grid
 
     public SlicedContent()
     {
-        AutomationProperties.SetAccessibilityView(this, AccessibilityView.Raw);
         Loaded += (_, _) => Enqueue();
         Unloaded += (_, _) => { _inViewport = false; s_queue?.Remove(this); };
         EffectiveViewportChanged += (_, args) =>
