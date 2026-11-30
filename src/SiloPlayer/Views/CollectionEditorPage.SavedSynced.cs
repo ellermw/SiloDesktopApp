@@ -71,7 +71,7 @@ public sealed partial class CollectionEditorPage
         var media = collection.SourceConfig?.GetValueOrDefault("media_type")?.ToString();
         _syncedPick = new() { MediaKind = media == "all" ? "mixed" : media ?? "mixed" };
         if (_syncedMatchButton.Flyout is Flyout { Content: ScrollViewer previousChoices }) previousChoices.Content = null;
-        _syncedMatchButton.Flyout = new Flyout { Content = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = _syncedLibraryChoices, MaxHeight = 320, MinWidth = 200, HorizontalScrollMode = ScrollMode.Disabled }) };
+        _syncedMatchButton.Flyout = new Flyout { Content = new ScrollViewer { Content = _syncedLibraryChoices, MaxHeight = 320, MinWidth = 200, HorizontalScrollMode = ScrollMode.Disabled } };
         _syncedMatchButton.IsEnabled = !ViewModel.IsSaving && !ViewModel.IsReadOnly; RefreshSyncedLibraries();
         body.Children.Add(SyncedDivider(_syncedMatchButton));
         _titleLimit.Text = ViewModel.MaxItemsText ?? ""; _titleLimit.IsEnabled = !ViewModel.IsSaving && !ViewModel.IsReadOnly;

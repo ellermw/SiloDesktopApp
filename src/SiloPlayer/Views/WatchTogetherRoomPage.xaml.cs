@@ -74,8 +74,6 @@ public sealed partial class WatchTogetherRoomPage : Page
     {
         ViewModel = App.Services.GetRequiredService<WatchTogetherCoordinator>().ActiveRoom ?? App.Services.GetRequiredService<WatchTogetherRoomViewModel>();
         this.InitializeComponent();
-        // The episode picker and activity list keep chat timestamps and actions clear of the scrollbar while they scroll.
-        SiloPlayer.Helpers.ScrollbarGutter.Reserve(PickerEpisodeScroll); SiloPlayer.Helpers.ScrollbarGutter.Reserve(ActivityScroller);
         // Official #4287: Enter confirming an IME candidate must not start the host content search.
         ImeCompositionGuard.Attach(HostSearchBox);
         Loaded += (_, _) => ObservePickerSpoilers();
@@ -527,8 +525,8 @@ public sealed partial class WatchTogetherRoomPage : Page
         var activityButton = new Button { Height = 36, HorizontalAlignment = HorizontalAlignment.Stretch, Background = null, CornerRadius = new CornerRadius(0) };
         Grid.SetColumn(activityButton, 1); tabs.Children.Add(peopleButton); tabs.Children.Add(activityButton); panel.Children.Add(tabs);
         var people = new StackPanel(); var activity = new StackPanel();
-        var peopleScroll = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = people, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
-        var activityScroll = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = activity, Visibility = Visibility.Collapsed, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        var peopleScroll = new ScrollViewer { Content = people, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        var activityScroll = new ScrollViewer { Content = activity, Visibility = Visibility.Collapsed, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         Grid.SetRow(peopleScroll, 1); Grid.SetRow(activityScroll, 1); panel.Children.Add(peopleScroll); panel.Children.Add(activityScroll);
         void Refresh()
         {

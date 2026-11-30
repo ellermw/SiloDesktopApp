@@ -6105,7 +6105,7 @@ _webhookPlexAuthCts?.Cancel();
         var dialog = new ContentDialog
         {
             Title = item.Summary,
-            Content = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = content, MaxHeight = 560 }),
+            Content = new ScrollViewer { Content = content, MaxHeight = 560 },
             CloseButtonText = L("web.ui.close", "Close"),
             XamlRoot = XamlRoot,
         };

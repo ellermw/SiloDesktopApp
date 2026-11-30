@@ -76,7 +76,7 @@ public sealed partial class CollectionEditorPage
         _searchOffNote.Foreground = CurrentBrush("SecondaryTextBrush"); _searchOffNote.Visibility = _listSearch.IsEnabled ? Visibility.Collapsed : Visibility.Visible;
         _listSearchPanel.Children.Add(_searchOffNote);
         _listSearchPanel.Children.Add(_syncedThemes);
-        _syncedChoiceFrame.Child = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = _syncedChoices, MaxHeight = 420, HorizontalScrollMode = ScrollMode.Disabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
+        _syncedChoiceFrame.Child = new ScrollViewer { Content = _syncedChoices, MaxHeight = 420, HorizontalScrollMode = ScrollMode.Disabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
         _syncedBody.Children.Add(_listSearchPanel); _syncedBody.Children.Add(_syncedChoiceFrame);
         _syncedLink.Style = (Style)Application.Current.Resources["DarkTextBoxStyle"];
         _syncedLink.TextChanged += (_, _) =>
@@ -99,7 +99,7 @@ public sealed partial class CollectionEditorPage
         _chartWindow.SelectionChanged += (_, _) => { ApplySyncedChartFields(); RebuildSyncedChart(); UpdateDirtyDock(); };
         ConfigureSyncedChart();
         _syncedBody.Children.Add(_syncedChart);
-        _syncedMatchButton.Flyout = new Flyout { Content = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = _syncedLibraryChoices, MaxHeight = 320, MinWidth = 200, HorizontalScrollMode = ScrollMode.Disabled }) };
+        _syncedMatchButton.Flyout = new Flyout { Content = new ScrollViewer { Content = _syncedLibraryChoices, MaxHeight = 320, MinWidth = 200, HorizontalScrollMode = ScrollMode.Disabled } };
         _syncedBody.Children.Add(SyncedDivider(new StackPanel { Spacing = 8, Children = { _syncedMatchButton } }));
         RefreshSyncedLibraries();
         Detach(ImportedDefaultSortCombo); Detach(_syncedDirection);

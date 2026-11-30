@@ -44,7 +44,7 @@ public sealed partial class CollectionEditorPage
         // which cannot be split onto separate native controls without guessing word order; "Show"/"from" stay English.
         sentence.Children.Add(new TextBlock { Text = "Show", FontSize = 15, VerticalAlignment = VerticalAlignment.Center }); sentence.Children.Add(_smartScope);
         sentence.Children.Add(new TextBlock { Text = "from", FontSize = 15, VerticalAlignment = VerticalAlignment.Center });
-        _smartLibraryPicker.Flyout = new Flyout { Content = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = _smartLibraries, MaxHeight = 320, MinWidth = 200, HorizontalScrollMode = ScrollMode.Disabled }) };
+        _smartLibraryPicker.Flyout = new Flyout { Content = new ScrollViewer { Content = _smartLibraries, MaxHeight = 320, MinWidth = 200, HorizontalScrollMode = ScrollMode.Disabled } };
         sentence.Children.Add(_smartLibraryPicker);
         SmartRulesSection.Child = new StackPanel { Spacing = 20, Children = { heading, sentence, RulesPanel } };
         _smartLimit.LostFocus += (_, _) => CommitSmartLimit();
