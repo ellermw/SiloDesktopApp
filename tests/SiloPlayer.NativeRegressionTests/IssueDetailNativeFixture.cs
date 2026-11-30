@@ -174,7 +174,8 @@ internal static class IssueDetailNativeFixture
                 Require((string)dialog!.Title == "Withdraw this issue?" && (string)dialog.Content == "Your issue and comments will be deleted." &&
                     dialog.PrimaryButtonText == "Withdraw issue" && dialog.CloseButtonText == "Cancel", "withdraw confirmation");
                 await Task.Delay(300);
-                await Capture((FrameworkElement)window.Content, $"issue-detail-withdraw-confirm-{width}.png");
+                // The dialog draws in the popup layer, which a capture of the page leaves out.
+                await Capture(dialog, $"issue-detail-withdraw-confirm-{width}.png");
                 Invoke(Descendants(dialog).OfType<Button>().First(button => button.Name == "PrimaryButton"));
                 await Until(() => ToastText(toasts).Contains("Issue withdrawn") && requested.Any(entry => entry.Page == typeof(IssuesPage)));
                 Require(wire.Withdrawals == 1, "one DELETE");
@@ -268,10 +269,17 @@ internal static class IssueDetailNativeFixture
             var bounds = text.TransformToVisual(page).TransformBounds(new Windows.Foundation.Rect(0, 0, text.ActualWidth, text.ActualHeight));
             Require(bounds.Right <= page.ActualWidth - gutter + 1, $"{where}: \"{text.Text}\" ends at {bounds.Right:0} past the column ({page.ActualWidth - gutter:0})");
             if (text.TextTrimming != TextTrimming.None) continue;
-            var probe = new TextBlock { Text = text.Text, FontSize = text.FontSize, FontWeight = text.FontWeight, FontFamily = text.FontFamily, LineHeight = text.LineHeight, LineStackingStrategy = text.LineStackingStrategy, TextWrapping = text.TextWrapping };
-            probe.Measure(new Windows.Foundation.Size(text.TextWrapping == TextWrapping.NoWrap ? double.PositiveInfinity : text.ActualWidth, double.PositiveInfinity));
-            Require((text.TextWrapping != TextWrapping.NoWrap || text.ActualWidth + 1.5 >= probe.DesiredSize.Width) && text.ActualHeight + 1.5 >= probe.DesiredSize.Height,
-                $"{where}: \"{text.Text}\" is cut: {text.ActualWidth:0}x{text.ActualHeight:0} of {probe.DesiredSize.Width:0}x{probe.DesiredSize.Height:0}");
+            if (text.TextWrapping != TextWrapping.NoWrap)
+            {
+                // Wrapping text: the height layout gave it holds every line it asked for at its width. (A detached probe
+                // measures without the inherited theme font and misreads lines, w04-a.)
+                var wanted = text.DesiredSize.Height - text.Margin.Top - text.Margin.Bottom;
+                Require(text.ActualHeight + 1.5 >= wanted, $"{where}: \"{text.Text}\" is cut: {text.ActualHeight:0} of {wanted:0} high");
+                continue;
+            }
+            var probe = new TextBlock { Text = text.Text, FontSize = text.FontSize, FontWeight = text.FontWeight, FontFamily = text.FontFamily, LineHeight = text.LineHeight, LineStackingStrategy = text.LineStackingStrategy };
+            probe.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+            Require(text.ActualWidth + 1.5 >= probe.DesiredSize.Width, $"{where}: \"{text.Text}\" is cut: {text.ActualWidth:0} of {probe.DesiredSize.Width:0} wide");
         }
     }
 
