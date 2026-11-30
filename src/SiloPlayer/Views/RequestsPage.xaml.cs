@@ -38,8 +38,10 @@ public sealed partial class RequestsPage : Page
 
     public RequestsPage()
     {
+        using var timing = LibraryPerformanceTrace.Measure("requests-constructor");
         ViewModel = App.Services.GetRequiredService<RequestsViewModel>();
-        InitializeComponent();
+        using (LibraryPerformanceTrace.Measure("requests-xaml"))
+            InitializeComponent();
         // Official #4287: Enter confirming an IME candidate must not start the search.
         ImeCompositionGuard.Attach(SearchBox);
         SiloPlayer.Services.AppLocalization.Register(this, () => { ViewModel.RefreshLocalization(); _renderedDataVersion = -1; Render(); });
@@ -127,6 +129,7 @@ public sealed partial class RequestsPage : Page
 
     private async void Page_Loaded(object sender, RoutedEventArgs e)
     {
+        var timing = LibraryPerformanceTrace.Measure("requests-loaded-start");
         StopDownloadRefresh();
         RetireLibraryChecks();
         _libraryCheckOwner = new CancellationTokenSource();
@@ -136,6 +139,7 @@ public sealed partial class RequestsPage : Page
         App.Services.GetRequiredService<AuthService>().ProfileChanged += ProfileAuthorityChanged;
         var owner = _downloadRefreshOwner = new CancellationTokenSource();
         _downloadRefreshTimer.Start();
+        timing.Dispose();
         await ViewModel.LoadCommand.ExecuteAsync(null);
         // The data can finish loading for the cache. Only the mounted visit builds controls.
         if (!ReferenceEquals(owner, _downloadRefreshOwner) || !IsLoaded) return;
@@ -170,6 +174,7 @@ public sealed partial class RequestsPage : Page
 
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
+        using var timing = LibraryPerformanceTrace.Measure("requests-navigate-from");
         StopDownloadRefresh();
         RetireLibraryChecks();
         ViewModel.CancelSearch();
@@ -316,6 +321,7 @@ public sealed partial class RequestsPage : Page
 
     private void Render()
     {
+        using var timing = LibraryPerformanceTrace.Measure("requests-render");
         var busy = ViewModel.IsLoading || ViewModel.IsSearching;
         LoadingSkeleton.Visibility = busy
             ? Visibility.Visible : Visibility.Collapsed;

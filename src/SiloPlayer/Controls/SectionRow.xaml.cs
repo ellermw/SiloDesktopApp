@@ -128,6 +128,7 @@ public sealed partial class SectionRow : UserControl
 
     public SectionRow()
     {
+        using var timing = LibraryPerformanceTrace.Measure("section-row-constructor");
         this.InitializeComponent();
         // The layout builds this row's cards ahead while the row is out of view (see SectionRowLayout).
         CardsRepeater.Layout = SectionRowLayout.Shared;

@@ -18,8 +18,10 @@ public sealed partial class RecommendationsPage : Page
 
     public RecommendationsPage()
     {
+        using var timing = LibraryPerformanceTrace.Measure("for-you-constructor");
         ViewModel = App.Services.GetRequiredService<RecommendationsViewModel>();
-        this.InitializeComponent();
+        using (LibraryPerformanceTrace.Measure("for-you-xaml"))
+            this.InitializeComponent();
         SiloPlayer.Services.AppLocalization.Register(this, ViewModel.RefreshLocalization);
         NavigationCacheMode = NavigationCacheMode.Required;
     }
@@ -39,6 +41,7 @@ public sealed partial class RecommendationsPage : Page
 
     private async void Page_Loaded(object sender, RoutedEventArgs e)
     {
+        var timing = LibraryPerformanceTrace.Measure("for-you-loaded-start");
         if (!_eventsAttached)
         {
             _eventsAttached = true;
@@ -68,7 +71,10 @@ public sealed partial class RecommendationsPage : Page
             };
         }
 
-        await ViewModel.LoadCommand.ExecuteAsync(null);
+        var load = ViewModel.LoadCommand.ExecuteAsync(null);
+        timing.Dispose();
+        await load;
+        using var completionTiming = LibraryPerformanceTrace.Measure("for-you-loaded-completion");
         BuildTasteProfile();
         QueueRowsBuild();
     }
@@ -173,6 +179,7 @@ public sealed partial class RecommendationsPage : Page
 
     private void BuildRows()
     {
+        using var timing = LibraryPerformanceTrace.Measure("for-you-build-rows");
         foreach (var stale in RowsPanel.Children.OfType<SectionRow>().Where(section => section.Tag is not RecommendationRowDisplay row || !ViewModel.Rows.Contains(row)).ToArray())
             RowsPanel.Children.Remove(stale);
 

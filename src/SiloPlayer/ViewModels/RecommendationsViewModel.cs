@@ -189,6 +189,7 @@ public partial class RecommendationsViewModel : ObservableObject
         try
         {
             var response = await _recommendationsApi.GetDiscoverAsync();
+            using var timing = LibraryPerformanceTrace.Measure("for-you-project-response");
             var rows = new List<RecommendationRowDisplay>();
 
             foreach (var row in response.Rows)

@@ -117,6 +117,7 @@ internal static class RequestsForYouStallNativeFixture
         var settled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var lastTick = 0L;
         var longestGap = TimeSpan.Zero;
+        DateTime longestGapEndUtc = default;
         var samples = 0;
         var settleAt = int.MaxValue;
         void Tick()
@@ -126,6 +127,7 @@ internal static class RequestsForYouStallNativeFixture
             if (samples++ > 0)
             {
                 var elapsed = Stopwatch.GetElapsedTime(lastTick, now);
+                if (LibraryPerformanceTrace.Enabled && elapsed > longestGap) longestGapEndUtc = DateTime.UtcNow;
                 if (elapsed > longestGap) longestGap = elapsed;
             }
             lastTick = now;
@@ -158,6 +160,8 @@ internal static class RequestsForYouStallNativeFixture
             stop.Cancel();
             await sampler;
             Program.Log($"Dispatcher gap [{phase}]: {longestGap.TotalMilliseconds:F1} ms ({samples} samples).");
+            if (longestGapEndUtc != default)
+                Program.Log($"Dispatcher window [{phase}]: {(longestGapEndUtc - longestGap):O} to {longestGapEndUtc:O}.");
         }
         return longestGap.TotalMilliseconds;
     }
@@ -223,6 +227,7 @@ internal static class RequestsForYouStallNativeFixture
                     body = _recommendations;
                     break;
             }
+            using var timing = LibraryPerformanceTrace.Measure(path == "/api/v2/recommendations/discover" ? "fixture-for-you-response" : null);
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
         }
 
