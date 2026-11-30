@@ -163,6 +163,7 @@ public sealed class AdminAutoscanSettingsTests
             : Task.FromException<HttpResponseMessage>(new HttpRequestException("synthetic-host.invalid:8989 refused synthetic-key"));
         await harness.Controller.SaveConnectionAsync();
         Assert.True(harness.Controller.State.NeedsReview);
+        TestLogIsolation.Flush(directory);
         var diagnostics = File.ReadAllText(Path.Combine(directory, "api_diagnostics.txt"));
         Assert.Contains("error=autoscan_transport_failed", diagnostics);
         Assert.DoesNotContain("synthetic-key", diagnostics); Assert.DoesNotContain("synthetic-host.invalid", diagnostics);

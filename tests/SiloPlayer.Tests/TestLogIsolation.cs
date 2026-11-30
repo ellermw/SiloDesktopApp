@@ -16,4 +16,6 @@ internal static class TestLogIsolation
             LocalLog.LogDirectoryEnvironmentVariable,
             directory);
     }
+    internal static void Flush(string directory) =>
+        LocalLog.AppendTimestampedLinesAndWait("fixture-flush.txt", [(DateTime.Now, "flush")], directory);
 }
