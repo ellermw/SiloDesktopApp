@@ -31,21 +31,21 @@ internal static partial class EpisodeOrderDialogNativeFixture
 
         var first = ArrangeSeason("Stored Arrival");
         var firstId = SeasonKey(first);
-        Click(Find<Button>(dialog, "arranger-rename-" + firstId)!);
+        await ClickReadyAsync("arranger-rename-" + firstId);
         await RenameAsync("Should not persist", VirtualKey.Escape, "Stored Arrival");
         Check(PopupDialog(root) == dialog && dialog.PrimaryButtonText == "Save seasons", "Rename Escape closed the dialog.");
-        Click(Find<Button>(dialog, "arranger-rename-" + firstId)!);
+        await ClickReadyAsync("arranger-rename-" + firstId);
         await Until(() => Find<TextBox>(dialog, "arranger-rename-field") is { ActualWidth: > 0 }, "inline rename field");
         await CaptureDialogAsync(dialog, "arranger-rename");
         await RenameAsync("  Prologue  ", VirtualKey.Enter, "Prologue");
         Check(!HasText(dialog, "Should not persist"), "Canceled rename was committed.");
 
-        Click(Find<Button>(dialog, "arranger-add")!);
+        await ClickReadyAsync("arranger-add");
         await Until(() => HasText(dialog, "Season 3 is empty") && HasText(dialog, "or drag them onto this season."),
             "new empty season and catalog help");
         await CaptureDialogAsync(dialog, "arranger-empty");
         await RenameAsync("Orbit", VirtualKey.Enter, "Orbit");
-        Click(Find<Button>(dialog, "arranger-delete-" + SeasonKey(ArrangeSeason("Orbit")))!);
+        await ClickReadyAsync("arranger-delete-" + SeasonKey(ArrangeSeason("Orbit")));
         await Until(() => !HasText(dialog, "Season 3 is empty") && dialog.PrimaryButtonText == "Save seasons", "empty season removed directly");
 
         await ActivateAsync(firstId);
@@ -55,7 +55,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
         await RenameAsync("Bridge", VirtualKey.Enter, "Bridge");
         var bridge = ArrangeSeason("Bridge");
         var bridgeId = SeasonKey(bridge);
-        Check(HasText(bridge, "1 episode") && HasText(dialog, "The Wanderer"), "Split did not move the suffix to the new season.");
+        await Until(() => HasText(bridge, "1 episode") && HasText(dialog, "The Wanderer"), "split moved the suffix to the new season");
         await CaptureDialogAsync(dialog, "arranger-split");
 
         Toggle("second");
@@ -86,13 +86,13 @@ internal static partial class EpisodeOrderDialogNativeFixture
         Toggle("second");
         await MoveAsync(SeasonArrangementEditor.NewSeason);
         await RenameAsync("Offshoot", VirtualKey.Enter, "Offshoot");
-        Click(Find<Button>(dialog, "arranger-delete-" + SeasonKey(ArrangeSeason("Offshoot")))!);
+        await ClickReadyAsync("arranger-delete-" + SeasonKey(ArrangeSeason("Offshoot")));
         await Until(() => dialog.PrimaryButtonText == "Delete season" &&
             HasText(dialog, "Its episode moves to") && HasText(dialog, "Nothing is deleted from disk."), "delete heir confirmation");
         await CaptureDialogAsync(dialog, "arranger-delete");
         Click(Command(dialog, "CloseButton"));
         await Until(() => HasText(dialog, "Offshoot") && dialog.PrimaryButtonText == "Save seasons", "delete canceled");
-        Click(Find<Button>(dialog, "arranger-delete-" + SeasonKey(ArrangeSeason("Offshoot")))!);
+        await ClickReadyAsync("arranger-delete-" + SeasonKey(ArrangeSeason("Offshoot")));
         await Until(() => dialog.PrimaryButtonText == "Delete season", "reopened delete");
         Click(Primary(dialog));
         await Until(() => !HasText(dialog, "Offshoot") && dialog.PrimaryButtonText == "Save seasons", "deleted nonempty season");
@@ -162,7 +162,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
         dialog = await open(false);
         await Until(() => HasText(dialog, "Prologue") && dialog.PrimaryButtonText == "Save seasons", "reopened stored arrangement");
         Check(!Primary(dialog).IsEnabled, "Unedited stored arrangement is saveable.");
-        Click(Find<Button>(dialog, "arranger-rename-" + SeasonKey(ArrangeSeason("Prologue")))!);
+        await ClickReadyAsync("arranger-rename-" + SeasonKey(ArrangeSeason("Prologue")));
         await RenameAsync("Revised prologue", VirtualKey.Enter, "Revised prologue");
         Click(Find<Button>(dialog, "arranger-start-over")!);
         await Until(() => HasText(dialog, "Your changes are lost, and the seasons start again from the order."), "start over confirmation");
@@ -254,6 +254,12 @@ internal static partial class EpisodeOrderDialogNativeFixture
             AutomationProperties.GetName(radio).Contains(title, StringComparison.Ordinal));
         RadioButton ArrangeSeason(string title) => FindSeason(title) ?? throw new InvalidOperationException("Missing season " + title);
         static string SeasonKey(RadioButton radio) => AutomationProperties.GetAutomationId(radio)["arranger-season-".Length..];
+        async Task ClickReadyAsync(string id)
+        {
+            await Until(() => Find<Button>(dialog, id) is { IsLoaded: true, ActualWidth: > 0, IsEnabled: true },
+                "command " + id);
+            Click(Find<Button>(dialog, id)!);
+        }
         void Toggle(string key)
         {
             var check = Find<CheckBox>(dialog, "arranger-select-" + key)!;
@@ -281,7 +287,8 @@ internal static partial class EpisodeOrderDialogNativeFixture
             var arranger = Desc<StackPanel>(dialog).Single(panel => panel.GetType().Name == "SeasonArranger");
             Check(arranger.GetType().GetMethod("HandleRenameKey", BindingFlags.NonPublic | BindingFlags.Instance)!
                 .Invoke(arranger, [input, key]) is true, "Inline rename key was not handled.");
-            await Until(() => Find<TextBox>(dialog, "arranger-rename-field") == null && FindSeason(visibleAfter) != null, "rename settled");
+            await Until(() => Find<TextBox>(dialog, "arranger-rename-field") == null
+                && FindSeason(visibleAfter) is { IsLoaded: true, ActualWidth: > 0 }, "rename settled");
         }
     }
 

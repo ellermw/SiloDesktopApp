@@ -124,7 +124,17 @@ internal sealed partial class EpisodeOrderDialog
             {
                 if (HandleRenameKey(input, args.Key)) args.Handled = true;
             };
-            input.LostFocus += (_, _) => FinishRename(input, cancel: false, restoreFocus: false);
+            input.LostFocus += (_, _) =>
+            {
+                // WinUI can deliver focus events after a row was replaced.
+                // Give the current field a chance to retain focus before
+                // committing on blur.
+                DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+                {
+                    if (input.FocusState == FocusState.Unfocused)
+                        FinishRename(input, cancel: false, restoreFocus: false);
+                });
+            };
             return input;
         }
 
@@ -137,7 +147,8 @@ internal sealed partial class EpisodeOrderDialog
 
         private void FinishRename(TextBox input, bool cancel, bool restoreFocus)
         {
-            if (input.Tag is not string id || _renaming != id) return;
+            if (input.Tag is not string id || _renaming != id
+                || !ReferenceEquals(_focusTargets.GetValueOrDefault(RenameInputId), input)) return;
             _renaming = null;
             if (!cancel) _model.Rename(id, input.Text);
             DispatcherQueue.TryEnqueue(() =>

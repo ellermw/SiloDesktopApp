@@ -39,7 +39,7 @@ internal sealed partial class EpisodeOrderDialog
         var data = response?.Body;
         var loading = !hasCurrentFit && !_fitsFailed;
         _previewFeedback.Children.Clear();
-        _previewFeedback.Visibility = hasCurrentFit ? Visibility.Collapsed : Visibility.Visible;
+        _previewFeedback.Visibility = hasCurrentFit && !held ? Visibility.Collapsed : Visibility.Visible;
         if (!hasCurrentFit)
         {
             var status = Text(T(_fitsFailed ? "preview.failed" : "preview.loading"), 14, muted: true);
@@ -51,6 +51,11 @@ internal sealed partial class EpisodeOrderDialog
             // The error needs the available width for wrapping at larger text sizes.
             _previewFeedback.Children.Add(loading ? line : status);
             if (loading) line.Children.Add(status);
+        }
+        else if (held)
+        {
+            _previewFeedback.Children.Add(new ProgressRing { Width = 16, Height = 16, IsActive = true,
+                HorizontalAlignment = HorizontalAlignment.Center, IsHitTestVisible = false });
         }
 
         _previewContent.Opacity = loading || held ? .5 : 1;
