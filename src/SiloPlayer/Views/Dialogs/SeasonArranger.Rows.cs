@@ -92,6 +92,7 @@ internal sealed partial class EpisodeOrderDialog
             };
             AutomationProperties.SetName(choice, label + " · " + meta);
             AutomationProperties.SetAutomationId(choice, SeasonId(id));
+            _focusTargets[SeasonId(id)] = choice;
             choice.Checked += (_, _) =>
             {
                 if (_busy || !_model.Activate(id)) return;
@@ -117,6 +118,7 @@ internal sealed partial class EpisodeOrderDialog
             };
             AutomationProperties.SetAutomationId(input, RenameInputId);
             AutomationProperties.SetName(input, A("rename"));
+            _focusTargets[RenameInputId] = input;
             input.Tag = season.Id;
             input.PreviewKeyDown += (_, args) =>
             {
@@ -197,7 +199,7 @@ internal sealed partial class EpisodeOrderDialog
                 var split = Action(A("splitHere"), "arranger-split-" + key, () =>
                 {
                     if (_model.SplitAt(key) is { } id) BeginRename(id);
-                });
+                }, focusTarget: false);
                 ToolTipService.SetToolTip(split, A("splitTitle"));
                 AutomationProperties.SetName(split, A("splitTitle"));
                 split.MaxWidth = 160;

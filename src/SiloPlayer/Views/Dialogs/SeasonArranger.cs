@@ -21,6 +21,7 @@ internal sealed partial class EpisodeOrderDialog
         private readonly TextBlock _selected;
         private readonly ComboBox _destinations;
         private readonly Button _clear;
+        private readonly Dictionary<string, Control> _focusTargets = new(StringComparer.Ordinal);
         private ItemsRepeater? _rows;
         private string? _renaming;
         private bool _syncing;
@@ -106,6 +107,7 @@ internal sealed partial class EpisodeOrderDialog
 
         private void Draw(string? focus = null)
         {
+            _focusTargets.Clear();
             _summary.Children.Clear();
             var summary = string.Join(" · ", A("from", ("order", _order)),
                 A("seasonCount", ("count", _model.Seasons.Count)), A("episodeCount", ("count", _model.EpisodeCount)));
@@ -137,7 +139,7 @@ internal sealed partial class EpisodeOrderDialog
             if (focus != null) Focus(focus);
         }
 
-        private Button Action(string label, string id, Action invoke, string? icon = null, bool iconOnly = false)
+        private Button Action(string label, string id, Action invoke, string? icon = null, bool iconOnly = false, bool focusTarget = true)
         {
             var command = _owner.Command(label, id);
             command.IsEnabled = !_busy;
@@ -149,6 +151,7 @@ internal sealed partial class EpisodeOrderDialog
             if (iconOnly) ToolTipService.SetToolTip(command, label);
             if (iconOnly && _owner._narrow) command.MinWidth = command.MinHeight = 44;
             command.Click += (_, _) => { if (!_busy) invoke(); };
+            if (focusTarget) _focusTargets[id] = command;
             return command;
         }
 
@@ -208,14 +211,25 @@ internal sealed partial class EpisodeOrderDialog
             _destinations.Items.Add(option);
         }
 
-        internal void Focus(string id) => DispatcherQueue.TryEnqueue(() =>
+        internal void Focus(string id)
         {
-            var target = EditorDialogPresentation.Descendants<Control>(this)
-                .FirstOrDefault(control => AutomationProperties.GetAutomationId(control) == id && control.IsEnabled);
-            if (target == null) return;
-            target.Focus(FocusState.Keyboard);
-            target.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
-        });
+            if (!_focusTargets.TryGetValue(id, out var target)) return;
+            void RequestFocus() => DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                if (_focusTargets.GetValueOrDefault(id) != target || !target.IsLoaded || !target.IsEnabled
+                    || Visibility != Visibility.Visible) return;
+                target.Focus(FocusState.Keyboard);
+                target.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+            });
+            if (target.IsLoaded) RequestFocus();
+            else target.Loaded += OnLoaded;
+
+            void OnLoaded(object sender, RoutedEventArgs args)
+            {
+                target.Loaded -= OnLoaded;
+                RequestFocus();
+            }
+        }
 
         private static string SeasonId(string id) => "arranger-season-" + id;
         private const string RenameInputId = "arranger-rename-field";
