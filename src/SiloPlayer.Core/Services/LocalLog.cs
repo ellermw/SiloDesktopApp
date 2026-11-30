@@ -8,15 +8,13 @@ public static partial class LocalLog
     public const long DefaultMaxBytes = 2 * 1024 * 1024;
     public const string LogDirectoryEnvironmentVariable = "SILOPLAYER_LOG_DIRECTORY";
     private static readonly object s_gate = new();
-    // A contended managed wait on an STA thread (the WinUI UI thread) enters a
-    // COM modal loop (CoWaitForMultipleHandles) for as long as another thread
-    // writes to disk. Ordinary STA appends hand off without waiting.
-    private static Func<bool> s_avoidBlockingWait = () => Thread.CurrentThread.GetApartmentState() == ApartmentState.STA;
-    private sealed record PendingWrite(string Path, long MaxBytes, int ArchiveCount, string Text)
-    {
-        internal TaskCompletionSource Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    }
+    private static readonly Lazy<string> s_defaultDirectory = new(() => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SiloPlayer"));
+    private const int MaxBestEffortWrites = 1024;
+    private static readonly TimeSpan s_writeThroughFallbackTimeout = TimeSpan.FromSeconds(2);
+    private sealed record PendingWrite(string? Path, long MaxBytes, int ArchiveCount, string Text, TaskCompletionSource? Completion);
     private static readonly ConcurrentQueue<PendingWrite> s_deferred = new();
+    private static int s_bestEffortWrites;
     private static int s_drainingDeferred;
     [ThreadStatic] private static bool t_writeThrough;
     private static readonly AsyncLocal<string?> s_operation = new();
@@ -35,10 +33,9 @@ public static partial class LocalLog
 
     /// <summary>
     /// Until disposed, this thread's appends attempt a direct file write before
-    /// returning, even on the UI thread. A file-sharing failure falls back to
-    /// the best-effort queue. The write does not wait
-    /// on the shared writer, so it does not enter a COM modal loop. For crash
-    /// handlers, after which the process may end before the queue drains.
+    /// returning, even on the UI thread. On a file-sharing failure, worker
+    /// threads wait briefly for a queued write; STA threads hand off without
+    /// waiting to avoid a COM modal loop. Intended for crash handlers.
     /// </summary>
     public static IDisposable BeginWriteThrough()
     {
@@ -213,23 +210,45 @@ public static partial class LocalLog
         var overrideDirectory = Environment.GetEnvironmentVariable(LogDirectoryEnvironmentVariable);
         return !string.IsNullOrWhiteSpace(overrideDirectory)
             ? Path.GetFullPath(overrideDirectory)
-            : Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "SiloPlayer");
+            : s_defaultDirectory.Value;
+    }
+
+    /// <summary>Waits up to <paramref name="timeout"/> for previously queued write attempts to finish.</summary>
+    public static bool Flush(TimeSpan timeout)
+    {
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Enqueue(new PendingWrite(null, 0, 0, string.Empty, completion));
+        return completion.Task.Wait(timeout);
     }
 
     private static void Write(string path, long maxBytes, int archiveCount, string text, bool waitForCompletion = false)
     {
-        // All writers share the FIFO, including entries already dequeued by the
-        // worker. A later caller cannot bypass one that is waiting on s_gate.
         if (t_writeThrough && TryWriteThrough(path, maxBytes, archiveCount, text))
             return;
-        var entry = new PendingWrite(path, maxBytes, archiveCount, text);
+        var waitForFallback = t_writeThrough && Thread.CurrentThread.GetApartmentState() != ApartmentState.STA;
+        TaskCompletionSource? completion = null;
+        if (waitForCompletion || waitForFallback)
+            completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        else if (Interlocked.Increment(ref s_bestEffortWrites) > MaxBestEffortWrites)
+        {
+            // Drop new best-effort lines when the disk stalls, not flushes or waiting crash writes.
+            Interlocked.Decrement(ref s_bestEffortWrites);
+            return;
+        }
+
+        Enqueue(new PendingWrite(path, maxBytes, archiveCount, text, completion));
+        if (waitForCompletion)
+            completion!.Task.GetAwaiter().GetResult();
+        else if (waitForFallback)
+            completion!.Task.Wait(s_writeThroughFallbackTimeout);
+    }
+
+    private static void Enqueue(PendingWrite entry)
+    {
+        // Even a flush must wait behind entries already dequeued by the worker.
         s_deferred.Enqueue(entry);
         if (Interlocked.Exchange(ref s_drainingDeferred, 1) == 0)
             ThreadPool.UnsafeQueueUserWorkItem(_ => DrainDeferred(), null);
-        if (waitForCompletion || !s_avoidBlockingWait())
-            entry.Completion.Task.GetAwaiter().GetResult();
     }
 
     private static bool TryWriteThrough(string path, long maxBytes, int archiveCount, string text)
@@ -258,17 +277,24 @@ public static partial class LocalLog
             {
                 try
                 {
-                    lock (s_gate)
+                    if (entry.Path is { } path)
                     {
-                        Directory.CreateDirectory(Path.GetDirectoryName(entry.Path)!);
-                        RotateIfNeeded(entry.Path, entry.MaxBytes, entry.ArchiveCount);
-                        File.AppendAllText(entry.Path, entry.Text);
+                        lock (s_gate)
+                        {
+                            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                            RotateIfNeeded(path, entry.MaxBytes, entry.ArchiveCount);
+                            File.AppendAllText(path, entry.Text);
+                        }
                     }
                 }
                 catch
                 {
                 }
-                finally { entry.Completion.SetResult(); }
+                finally
+                {
+                    if (entry.Completion is { } completion) completion.SetResult();
+                    else Interlocked.Decrement(ref s_bestEffortWrites);
+                }
             }
             Volatile.Write(ref s_drainingDeferred, 0);
             // A line queued after the last dequeue but before the reset above

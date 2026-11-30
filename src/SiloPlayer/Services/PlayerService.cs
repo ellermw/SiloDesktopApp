@@ -233,6 +233,7 @@ public partial class PlayerService : IDisposable
     private Action<bool>? _mpvBufferingHandler;
     private Action? _mpvFileLoadedHandler;
     private Action? _mpvPlaybackRestartedHandler;
+    private Action? _mpvShutdownHandler;
     private Action? _mpvEofReachedHandler;
     private Action? _mpvPlaybackEndedHandler;
     private Action<string>? _mpvPlaybackErrorHandler;
@@ -3449,9 +3450,10 @@ public partial class PlayerService : IDisposable
 
     private void StartPlaybackStallWatchdog()
     {
-        StopPlaybackStallWatchdog();
         _stallDetector.Reset(CurrentMediaPosition, DateTimeOffset.UtcNow);
-        _stallWatchdogTimer = new Timer(_ => CheckPlaybackStall(), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+        _stallRecoveryLastAttemptMs = 0;
+        var timer = new Timer(_ => CheckPlaybackStall(), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+        Interlocked.Exchange(ref _stallWatchdogTimer, timer)?.Dispose();
     }
 
     private void BeginMpvLoad(PreparedPlaybackTransport prepared, bool restorePaused)
@@ -3927,8 +3929,7 @@ public partial class PlayerService : IDisposable
 
     private void StopPlaybackStallWatchdog()
     {
-        _stallWatchdogTimer?.Dispose();
-        _stallWatchdogTimer = null;
+        Interlocked.Exchange(ref _stallWatchdogTimer, null)?.Dispose();
         _stallDetector.Reset();
         _stallRecoveryLastAttemptMs = 0;
     }
@@ -5432,11 +5433,33 @@ public partial class PlayerService : IDisposable
     private void ResetFailedMpvInitialization()
     {
         try { UnwireMpvEvents(); } catch { }
-        try { _mpv?.Dispose(); } catch { }
+        var player = _mpv;
+        var video = _videoWindow;
         _mpv = null;
         RetireNativeMenus();
-        try { _videoWindow?.Dispose(); } catch { }
         _videoWindow = null;
+        video?.SetMpv(null);
+        video?.Hide();
+        if (player == null)
+        {
+            video?.Dispose();
+            return;
+        }
+        _ = DisposeRetiredMpvAsync(player, video, Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread());
+    }
+
+    private static async Task DisposeRetiredMpvAsync(MpvPlayer player, MpvVideoWindow? video,
+        Microsoft.UI.Dispatching.DispatcherQueue? dispatcher)
+    {
+        try
+        {
+            await Task.Run(player.Dispose).ConfigureAwait(false);
+            // Dispose can hand exceptional slow cleanup to another thread.
+            // Keep the HWND valid until libmpv has stopped drawing into it.
+            await player.NativeCleanupCompletion.ConfigureAwait(false);
+            if (video != null) dispatcher?.TryEnqueue(video.Dispose);
+        }
+        catch (Exception ex) { LogToFile("state_trace.txt", $"Retired player cleanup failed: {ex.Message}"); }
     }
 
     private void UnwireMpvEvents()
@@ -5448,6 +5471,7 @@ public partial class PlayerService : IDisposable
         if (_mpvBufferingHandler != null) _mpv.BufferingChanged -= _mpvBufferingHandler;
         if (_mpvFileLoadedHandler != null) _mpv.FileLoaded -= _mpvFileLoadedHandler;
         if (_mpvPlaybackRestartedHandler != null) _mpv.PlaybackRestarted -= _mpvPlaybackRestartedHandler;
+        if (_mpvShutdownHandler != null) _mpv.Shutdown -= _mpvShutdownHandler;
         if (_mpvEofReachedHandler != null) _mpv.EofReached -= _mpvEofReachedHandler;
         if (_mpvPlaybackEndedHandler != null) _mpv.PlaybackEnded -= _mpvPlaybackEndedHandler;
         if (_mpvPlaybackErrorHandler != null) _mpv.PlaybackError -= _mpvPlaybackErrorHandler;
@@ -5680,6 +5704,23 @@ public partial class PlayerService : IDisposable
     {
         if (_mpv == null) return;
         UnwireMpvEvents();
+
+        var player = _mpv;
+        var dispatcher = App.MainWindowInstance?.DispatcherQueue ??
+            Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
+        _mpvShutdownHandler = () => dispatcher?.TryEnqueue(async () =>
+        {
+            if (!ReferenceEquals(player, _mpv)) return;
+            LogToFile("state_trace.txt", "Native player shut down unexpectedly");
+            if (State == PlayerState.Fullscreen) ExitAnyFullscreen();
+            ResetFailedMpvInitialization();
+            if (State != PlayerState.Idle || _playbackCts != null)
+            {
+                try { await CloseAsync(); }
+                catch (Exception ex) { LogToFile("state_trace.txt", $"Native shutdown cleanup failed: {ex.Message}"); }
+            }
+        });
+        player.Shutdown += _mpvShutdownHandler;
 
         _mpvPositionHandler = (pos) =>
         {
@@ -7554,7 +7595,7 @@ public partial class PlayerService : IDisposable
             {
                 while (true)
                 {
-                    await Task.Delay(50, watchStop.Token).ConfigureAwait(false);
+                    await Task.Delay(250, watchStop.Token).ConfigureAwait(false);
                     if (!CurrentOwner()) { bounded.Cancel(); return; }
                 }
             }
@@ -9010,9 +9051,7 @@ public partial class PlayerService : IDisposable
         else if (_postRollActive && !_postRollVideoEnded)
             _videoWindow?.EnterPostRollPreview();
         else if (_postRollVideoEnded)
-            // The ended screen owns the client area. Every owner move and
-            // resize arrives here; showing the finished video again would put
-            // the native popup over the finishing artwork and its actions.
+            // Restoring the owner must keep the finished canvas above video.
             _videoWindow?.Hide();
         else if (!IsAudiobook && (State == PlayerState.Expanded || State == PlayerState.Fullscreen))
             _videoWindow?.Show();
@@ -9283,12 +9322,15 @@ public partial class PlayerService : IDisposable
 
     private void ConnectWebSocket()
     {
+        var sessionId = _playbackManager?.SessionId;
+        var authority = _activeAuthority;
+        var client = authority.ApiClient;
+        if (sessionId != null && _webSocket is { } current && current.SessionId == sessionId && current.HasAuthority(client))
+            return;
         DisconnectWebSocket();
-        if (_playbackManager?.SessionId == null) return;
+        if (sessionId == null) return;
 
-        var baseUrl = _apiClient.BaseUrl;
-        var sessionId = _playbackManager.SessionId;
-        var socket = new PlaybackWebSocket(_apiClient, _playbackApi, sessionId);
+        var socket = new PlaybackWebSocket(client, authority.PlaybackApi, sessionId);
         socket.CommandReceived += HandleWebSocketCommand;
         socket.EventReceived += HandleWebSocketEvent;
         socket.SessionEnded += OnControlSessionEnded;
@@ -10621,7 +10663,7 @@ public partial class PlayerService : IDisposable
     private static readonly QueuedLocalLog _queuedLog = new();
     private static readonly Timer _logFlushTimer = new(_ => _queuedLog.TryFlush(), null, 100, 200);
 
-    private static void FlushLogs() => _queuedLog.Flush();
+    internal static void FlushLogs() => _queuedLog.Flush();
 
     private static void InvokeSubscribersSafely(Action? handlers, string eventName)
     {

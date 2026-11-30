@@ -13,35 +13,35 @@
     </Style>
     <Style TargetType="TextBlock"><Setter Property="FontFamily" Value="{ThemeResource ThemeFontFamily}" /></Style>
 
-    <!-- ===== Background Colors (cobalt-studio theme) ===== -->
-    <Color x:Key="AppBackgroundColor">#101722</Color>
-    <Color x:Key="SidebarBackgroundColor">#0C131D</Color>
-    <Color x:Key="CardBackgroundColor">#151E2B</Color>
-    <Color x:Key="SurfaceColor">#151E2B</Color>
-    <Color x:Key="SurfaceHoverColor">#1D2A3B</Color>
-    <Color x:Key="SurfaceRaisedColor">#223245</Color>
-    <Color x:Key="BorderColor">#28384D</Color>
+    <!-- ===== Background Colors (Cinema Dark) ===== -->
+    <Color x:Key="AppBackgroundColor">#141417</Color>
+    <Color x:Key="SidebarBackgroundColor">#0F0F12</Color>
+    <Color x:Key="CardBackgroundColor">#1C1C20</Color>
+    <Color x:Key="SurfaceColor">#1C1C20</Color>
+    <Color x:Key="SurfaceHoverColor">#232328</Color>
+    <Color x:Key="SurfaceRaisedColor">#28282E</Color>
+    <Color x:Key="BorderColor">#28282E</Color>
     <Color x:Key="InputColor">#182231</Color>
     <!-- Official #4308 form-field edge (the WebUI input token); ThemeService sets the live value. -->
     <Color x:Key="InputBorderColor">#6A6A74</Color>
-    <Color x:Key="SidebarAccentColor">#172231</Color>
-    <Color x:Key="SidebarBorderColor">#1F2A39</Color>
-    <Color x:Key="SecondaryBackgroundColor">#1B2634</Color>
-    <Color x:Key="AccentBackgroundColor">#203043</Color>
+    <Color x:Key="SidebarAccentColor">#1C1C20</Color>
+    <Color x:Key="SidebarBorderColor">#232328</Color>
+    <Color x:Key="SecondaryBackgroundColor">#232328</Color>
+    <Color x:Key="AccentBackgroundColor">#232328</Color>
 
     <!-- ===== Text Colors ===== -->
-    <Color x:Key="PrimaryTextColor">#F4F8FF</Color>
-    <Color x:Key="SecondaryTextColor">#90A0B5</Color>
+    <Color x:Key="PrimaryTextColor">#E8E8EC</Color>
+    <Color x:Key="SecondaryTextColor">#A4A4AE</Color>
     <Color x:Key="TertiaryTextColor">#6E7681</Color>
     <Color x:Key="DisabledTextColor">#484F58</Color>
-    <Color x:Key="SecondaryForegroundColor">#D7E2F1</Color>
+    <Color x:Key="SecondaryForegroundColor">#D0D0D6</Color>
 
     <!-- ===== Accent Colors ===== -->
-    <Color x:Key="AccentColor">#78AEFC</Color>
-    <Color x:Key="AmbientColor">#78AEFC</Color>
-    <Color x:Key="AccentHoverColor">#8FBDFF</Color>
-    <Color x:Key="AccentPressedColor">#5E9AEB</Color>
-    <Color x:Key="AccentForegroundColor">#0F1722</Color>
+    <Color x:Key="AccentColor">#E8E8EC</Color>
+    <Color x:Key="AmbientColor">#E8E8EC</Color>
+    <Color x:Key="AccentHoverColor">#D3D3D7</Color>
+    <Color x:Key="AccentPressedColor">#D3D3D7</Color>
+    <Color x:Key="AccentForegroundColor">#141417</Color>
 
     <!-- ===== Badge / Tag Colors ===== -->
     <Color x:Key="BadgeBackgroundColor">#331F6FEB</Color>
@@ -55,26 +55,26 @@
     <Color x:Key="ErrorColor">#EF4444</Color>
     <Color x:Key="DestructiveFillColor">#DC2626</Color>
     <Color x:Key="ErrorLabelColor">#F37373</Color>
-    <Color x:Key="WarningColor">#D29922</Color>
+    <Color x:Key="WarningColor">#EAB532</Color>
 
-    <!-- ===== New Semantic Color Tokens (cobalt-studio defaults) ===== -->
-    <Color x:Key="PopoverColor">#121A25</Color>
-    <Color x:Key="PopoverForegroundColor">#F4F8FF</Color>
-    <Color x:Key="CardForegroundColor">#F4F8FF</Color>
-    <Color x:Key="ThemeAccentForegroundColor">#F4F8FF</Color>
+    <!-- ===== Semantic Color Tokens (Cinema Dark) ===== -->
+    <Color x:Key="PopoverColor">#18181C</Color>
+    <Color x:Key="PopoverForegroundColor">#E8E8EC</Color>
+    <Color x:Key="CardForegroundColor">#E8E8EC</Color>
+    <Color x:Key="ThemeAccentForegroundColor">#E8E8EC</Color>
     <Color x:Key="DestructiveForegroundColor">#FFFFFF</Color>
-    <Color x:Key="MutedColor">#151E2B</Color>
-    <Color x:Key="RingColor">#78AEFC</Color>
-    <Color x:Key="Chart1Color">#78AEFC</Color>
-    <Color x:Key="Chart2Color">#87D2FF</Color>
-    <Color x:Key="Chart3Color">#6EC7BA</Color>
-    <Color x:Key="Chart4Color">#B9C7FF</Color>
-    <Color x:Key="Chart5Color">#F18D8D</Color>
-    <Color x:Key="SidebarForegroundColor">#F4F8FF</Color>
-    <Color x:Key="SidebarPrimaryColor">#78AEFC</Color>
-    <Color x:Key="SidebarPrimaryForegroundColor">#0F1722</Color>
-    <Color x:Key="SidebarAccentForegroundColor">#F4F8FF</Color>
-    <Color x:Key="SidebarRingColor">#78AEFC</Color>
+    <Color x:Key="MutedColor">#1C1C20</Color>
+    <Color x:Key="RingColor">#E8E8EC</Color>
+    <Color x:Key="Chart1Color">#5F74EE</Color>
+    <Color x:Key="Chart2Color">#169E88</Color>
+    <Color x:Key="Chart3Color">#BF7F22</Color>
+    <Color x:Key="Chart4Color">#C2578F</Color>
+    <Color x:Key="Chart5Color">#3F97CF</Color>
+    <Color x:Key="SidebarForegroundColor">#E8E8EC</Color>
+    <Color x:Key="SidebarPrimaryColor">#E8E8EC</Color>
+    <Color x:Key="SidebarPrimaryForegroundColor">#0F0F12</Color>
+    <Color x:Key="SidebarAccentForegroundColor">#E8E8EC</Color>
+    <Color x:Key="SidebarRingColor">#E8E8EC</Color>
 
     <!-- ===== Brushes: Backgrounds ===== -->
     <SolidColorBrush x:Key="AppBackgroundBrush" Color="{StaticResource AppBackgroundColor}" />
@@ -88,6 +88,7 @@
     <SolidColorBrush x:Key="InputBorderBrush" Color="{StaticResource InputBorderColor}" />
     <SolidColorBrush x:Key="SidebarAccentBrush" Color="{StaticResource SidebarAccentColor}" />
     <SolidColorBrush x:Key="SidebarBorderBrush" Color="{StaticResource SidebarBorderColor}" />
+    <SolidColorBrush x:Key="SidebarSectionDividerBrush" Color="#2E2E35" />
     <SolidColorBrush x:Key="SecondaryBackgroundBrush" Color="{StaticResource SecondaryBackgroundColor}" />
     <SolidColorBrush x:Key="AccentBackgroundBrush" Color="{StaticResource AccentBackgroundColor}" />
 
@@ -121,9 +122,9 @@
     <!-- Official bg-destructive/10: the tint under an error panel or a label. -->
     <SolidColorBrush x:Key="ErrorTintBrush" Color="{StaticResource ErrorColor}" Opacity="0.1" />
     <SolidColorBrush x:Key="WarningBrush" Color="{StaticResource WarningColor}" />
-    <!-- Semantic: success (green-500), info (blue-400), warning already above -->
-    <SolidColorBrush x:Key="SuccessBrush" Color="#22C55E" />
-    <SolidColorBrush x:Key="InfoBrush" Color="#60A5FA" />
+    <!-- WebUI semantic OKLCH status colors converted to sRGB. -->
+    <SolidColorBrush x:Key="SuccessBrush" Color="#57CB60" />
+    <SolidColorBrush x:Key="InfoBrush" Color="#4BA3F7" />
 
     <!-- ===== Brushes: New Semantic Tokens ===== -->
     <SolidColorBrush x:Key="PopoverBrush" Color="{StaticResource PopoverColor}" />
@@ -284,27 +285,30 @@
     <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="{StaticResource BorderColor}" />
 
     <!-- ── TextBox / PasswordBox / NumberBox ── -->
-    <SolidColorBrush x:Key="TextControlBackground" Color="{StaticResource InputColor}" />
-    <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="{StaticResource SurfaceHoverColor}" />
-    <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="{StaticResource InputColor}" />
+    <SolidColorBrush x:Key="TextControlBackground" Color="{StaticResource AppBackgroundColor}" />
+    <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="{StaticResource AppBackgroundColor}" />
+    <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="{StaticResource AppBackgroundColor}" />
     <SolidColorBrush x:Key="TextControlForeground" Color="{StaticResource PrimaryTextColor}" />
     <SolidColorBrush x:Key="TextControlForegroundPointerOver" Color="{StaticResource PrimaryTextColor}" />
     <SolidColorBrush x:Key="TextControlForegroundFocused" Color="{StaticResource PrimaryTextColor}" />
     <SolidColorBrush x:Key="TextControlBorderBrush" Color="{StaticResource InputBorderColor}" />
-    <SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="{StaticResource AccentColor}" />
-    <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="{StaticResource AccentColor}" />
-    <SolidColorBrush x:Key="TextControlPlaceholderForeground" Color="{StaticResource TertiaryTextColor}" />
-    <SolidColorBrush x:Key="TextControlPlaceholderForegroundPointerOver" Color="{StaticResource TertiaryTextColor}" />
-    <SolidColorBrush x:Key="TextControlPlaceholderForegroundFocused" Color="{StaticResource TertiaryTextColor}" />
+    <SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="{StaticResource InputBorderColor}" />
+    <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="{StaticResource RingColor}" />
+    <SolidColorBrush x:Key="TextControlPlaceholderForeground" Color="{StaticResource SecondaryTextColor}" />
+    <SolidColorBrush x:Key="TextControlPlaceholderForegroundPointerOver" Color="{StaticResource SecondaryTextColor}" />
+    <SolidColorBrush x:Key="TextControlPlaceholderForegroundFocused" Color="{StaticResource SecondaryTextColor}" />
 
     <!-- ── ComboBox ── -->
-    <SolidColorBrush x:Key="ComboBoxBackground" Color="{StaticResource InputColor}" />
-    <SolidColorBrush x:Key="ComboBoxBackgroundPointerOver" Color="{StaticResource SurfaceHoverColor}" />
+    <SolidColorBrush x:Key="ComboBoxBackground" Color="{StaticResource AppBackgroundColor}" />
+    <SolidColorBrush x:Key="ComboBoxBackgroundPointerOver" Color="{StaticResource AccentBackgroundColor}" />
     <SolidColorBrush x:Key="ComboBoxBackgroundPressed" Color="{StaticResource SurfaceRaisedColor}" />
-    <SolidColorBrush x:Key="ComboBoxBackgroundFocused" Color="{StaticResource InputColor}" />
+    <SolidColorBrush x:Key="ComboBoxBackgroundFocused" Color="{StaticResource AppBackgroundColor}" />
     <SolidColorBrush x:Key="ComboBoxBorderBrush" Color="{StaticResource InputBorderColor}" />
-    <SolidColorBrush x:Key="ComboBoxBorderBrushPointerOver" Color="{StaticResource AccentColor}" />
+    <SolidColorBrush x:Key="ComboBoxBorderBrushPointerOver" Color="{StaticResource InputBorderColor}" />
     <SolidColorBrush x:Key="ComboBoxForeground" Color="{StaticResource PrimaryTextColor}" />
+    <SolidColorBrush x:Key="ComboBoxPlaceHolderForeground" Color="{StaticResource SecondaryTextColor}" />
+    <SolidColorBrush x:Key="ComboBoxPlaceHolderForegroundPointerOver" Color="{StaticResource SecondaryTextColor}" />
+    <SolidColorBrush x:Key="ComboBoxPlaceHolderForegroundFocused" Color="{StaticResource SecondaryTextColor}" />
     <SolidColorBrush x:Key="ComboBoxDropDownBackground" Color="{StaticResource PopoverColor}" />
     <SolidColorBrush x:Key="ComboBoxDropDownBorderBrush" Color="{StaticResource BorderColor}" />
     <SolidColorBrush x:Key="ComboBoxItemForeground" Color="{StaticResource PrimaryTextColor}" />
@@ -319,8 +323,9 @@
     <SolidColorBrush x:Key="ToggleSwitchFillOffPointerOver" Color="{StaticResource InputBorderColor}" />
     <SolidColorBrush x:Key="ToggleSwitchStrokeOn" Color="{StaticResource AccentColor}" />
     <SolidColorBrush x:Key="ToggleSwitchStrokeOnPointerOver" Color="{StaticResource AccentHoverColor}" />
-    <SolidColorBrush x:Key="ToggleSwitchStrokeOff" Color="{StaticResource BorderColor}" />
-    <SolidColorBrush x:Key="ToggleSwitchStrokeOffPointerOver" Color="{StaticResource BorderColor}" />
+    <SolidColorBrush x:Key="ToggleSwitchStrokeOff" Color="#4DA4A4AE" />
+    <Color x:Key="ToggleSwitchStrokeOffPointerOver">#4DA4A4AE</Color>
+    <Color x:Key="ToggleSwitchStrokeOffPressed">#4DA4A4AE</Color>
     <SolidColorBrush x:Key="ToggleSwitchKnobFillOn" Color="{StaticResource AccentForegroundColor}" />
     <SolidColorBrush x:Key="ToggleSwitchKnobFillOnPointerOver" Color="{StaticResource AccentForegroundColor}" />
     <SolidColorBrush x:Key="ToggleSwitchKnobFillOnPressed" Color="{StaticResource AccentForegroundColor}" />
@@ -384,6 +389,24 @@
         <Setter Property="BorderThickness" Value="1" />
     </Style>
 
+    <SolidColorBrush x:Key="ToolTipBorderBrush" Color="#9928282E" />
+    <Style TargetType="ToolTip">
+        <Setter Property="Background" Value="{StaticResource PopoverBrush}" />
+        <Setter Property="Foreground" Value="{StaticResource PopoverForegroundBrush}" />
+        <Setter Property="BorderBrush" Value="{StaticResource ToolTipBorderBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="{StaticResource RadiusMD}" />
+        <Setter Property="Padding" Value="12,8" />
+    </Style>
+
+    <!-- Keep WinUI's native scroll hit targets and use the WebUI overlay thumb and clear track. -->
+    <SolidColorBrush x:Key="ScrollBarThumbBackground" Color="#26E8E8EC" />
+    <SolidColorBrush x:Key="ScrollBarPanningThumbBackground" Color="#26E8E8EC" />
+    <SolidColorBrush x:Key="ScrollBarTrackFill" Color="Transparent" />
+    <SolidColorBrush x:Key="ScrollBarTrackFillPointerOver" Color="Transparent" />
+    <SolidColorBrush x:Key="ScrollBarTrackStroke" Color="Transparent" />
+    <SolidColorBrush x:Key="ScrollBarTrackStrokePointerOver" Color="Transparent" />
+
     <!-- ── Focus visuals ── -->
     <SolidColorBrush x:Key="FocusVisualPrimaryBrush" Color="{StaticResource AccentColor}" />
     <SolidColorBrush x:Key="FocusVisualSecondaryBrush" Color="Transparent" />
@@ -407,7 +430,7 @@
     <SolidColorBrush x:Key="HyperlinkButtonForegroundPressed" Color="{StaticResource AccentPressedColor}" />
 
     <!-- ===== Button Styles ===== -->
-    <SolidColorBrush x:Key="WebUiPrimaryHoverBrush" Color="{StaticResource AccentColor}" Opacity="0.9" />
+    <SolidColorBrush x:Key="WebUiPrimaryHoverBrush" Color="{StaticResource AccentHoverColor}" />
     <SolidColorBrush x:Key="WebUiSecondaryHoverBrush" Color="{StaticResource SecondaryBackgroundColor}" Opacity="0.8" />
     <!-- Official hover:bg-destructive-fill/90: the fill at 90% over the surface behind the button, so it only darkens.
          Pressed has no official state; it is the same fill at 80%. -->
@@ -756,6 +779,8 @@
     <!-- ===== Outline Button Style (sign out) ===== -->
     <Style x:Key="OutlineButtonStyle" TargetType="Button">
         <Setter Property="Template" Value="{StaticResource WebUiOutlineButtonTemplate}" />
+        <Setter Property="MinHeight" Value="36" />
+        <Setter Property="FontWeight" Value="Medium" />
         <Setter Property="HorizontalContentAlignment" Value="Center" />
         <Setter Property="VerticalContentAlignment" Value="Center" />
         <Setter Property="UseSystemFocusVisuals" Value="True" />
@@ -1453,12 +1478,12 @@
                   HorizontalAlignment="Left"
                   Width="18"
                   Height="18.4">
-                                <Border x:Name="SwitchKnobOn" Background="{ThemeResource ToggleSwitchKnobFillOn}" BorderBrush="{ThemeResource ToggleSwitchKnobStrokeOn}" BackgroundSizing="OuterBorderEdge" Width="16" Height="16" CornerRadius="7" Opacity="0" HorizontalAlignment="Center" Margin="0" RenderTransformOrigin="0.5, 0.5">
+                                <Border x:Name="SwitchKnobOn" Background="{ThemeResource ToggleSwitchKnobFillOn}" BorderBrush="{ThemeResource ToggleSwitchKnobStrokeOn}" BackgroundSizing="OuterBorderEdge" Width="16" Height="16" CornerRadius="8" Opacity="0" HorizontalAlignment="Center" Margin="0" RenderTransformOrigin="0.5, 0.5">
                                     <Border.RenderTransform>
                                         <CompositeTransform />
                                     </Border.RenderTransform>
                                 </Border>
-                                <Rectangle x:Name="SwitchKnobOff" Fill="{ThemeResource ToggleSwitchKnobFillOff}" Width="16" Height="16" RadiusX="7" RadiusY="7" HorizontalAlignment="Center" Margin="0" RenderTransformOrigin="0.5, 0.5">
+                                <Rectangle x:Name="SwitchKnobOff" Fill="{ThemeResource ToggleSwitchKnobFillOff}" Width="16" Height="16" RadiusX="8" RadiusY="8" HorizontalAlignment="Center" Margin="0" RenderTransformOrigin="0.5, 0.5">
                                     <Rectangle.RenderTransform>
                                         <CompositeTransform />
                                     </Rectangle.RenderTransform>

@@ -138,6 +138,7 @@ public sealed class AdminStorageApiTests
         var error = await Assert.ThrowsAsync<AdminStorageCommandOutcomeUnknownException>(() =>
             h.Api.CreateTransitionAsync(h.Lease, "migrate_all", new Dictionary<string, string> { ["artwork.storage_backend"] = "s3", ["s3.public_secret_key"] = "synthetic-secret" }));
         Assert.DoesNotContain("synthetic-secret", error.ToString());
+        TestLogIsolation.Flush(directory);
         var diagnostics = File.ReadAllText(Path.Combine(directory, "api_diagnostics.txt"));
         Assert.Contains("error=storage_transition_transport_failed", diagnostics);
         Assert.DoesNotContain("synthetic-secret", diagnostics);

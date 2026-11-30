@@ -36,6 +36,12 @@ public partial class LibraryViewModel : ObservableObject
     private bool _hasExactTotal;
     private int _lastVisibleEndIndex = PageSize - 1;
     private int _queryVersion;
+    private WindowQuery? _windowQuery;
+    private readonly record struct WindowQueryScope(int LibraryId, bool Advanced, string? Sort,
+        string? Order, string? Genre, string? Studio, string? ContentRating, string? Country,
+        string? Resolution, string? AudioLanguage, string? YearMin, string? YearMax, string? Type, string ExtraRulesMatch);
+    private sealed record WindowQuery(int Version, WindowQueryScope Scope, string Key, string Fingerprint,
+        Func<int, bool, string?, string?, CancellationToken, Task<CatalogResponse>> Read);
     private int _windowLoadVersion;
     private CancellationTokenSource _catalogQueryCts = new();
     private CancellationTokenSource? _windowLoadCts;
@@ -931,6 +937,7 @@ public partial class LibraryViewModel : ObservableObject
 
         if (pagesToLoad.Count == 0) return;
 
+        var language = _catalogApi.LocalizedReadGeneration;
         IsLoading = true;
         SetLocalizedMessage(nameof(ErrorMessage), () => null, value => ErrorMessage = value);
 
@@ -938,7 +945,7 @@ public partial class LibraryViewModel : ObservableObject
         {
             var tasks = pagesToLoad.Select(async page => (Page: page, Response: await FetchPageAsync(page, includeTotal: false, snapshot: _snapshot, ct: ct)));
             var results = await Task.WhenAll(tasks);
-            if (version != _queryVersion) return;
+            if (version != _queryVersion || language != _catalogApi.LocalizedReadGeneration) return;
 
             foreach (var result in results.OrderBy(r => r.Page))
             {
@@ -953,10 +960,10 @@ public partial class LibraryViewModel : ObservableObject
                 Items.SetPage(result.Page, result.Response.Items);
             PageLoaded?.Invoke();
         }
-        catch (OperationCanceledException) { }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested || language != _catalogApi.LocalizedReadGeneration) { }
         catch (Exception ex)
         {
-            if (version == _queryVersion)
+            if (version == _queryVersion && language == _catalogApi.LocalizedReadGeneration)
                 SetLocalizedMessage(nameof(ErrorMessage), () => $"Failed to load catalog: {(ex is SiloPlayer.Core.Api.ApiException problem ? SiloPlayer.Core.Localization.ApiProblemText.Display(problem) : ex.Message)}", value => ErrorMessage = value);
         }
         finally
@@ -1064,27 +1071,63 @@ public partial class LibraryViewModel : ObservableObject
         }
     }
 
-    internal string CatalogQueryScopeKey() => System.Text.Json.JsonSerializer.Serialize(new
+    internal string CatalogQueryScopeKey() => CatalogQueryScopeKey(BuildExtraRules(), BuildAdvancedGroups());
+
+    private string CatalogQueryScopeKey(IReadOnlyList<QueryRule> rules, IReadOnlyList<QueryGroup>? groups) =>
+        System.Text.Json.JsonSerializer.Serialize(new
     {
         library = Library?.Id, SelectedSort, SelectedOrder, UseAdvancedRules, SelectedGenre,
         SelectedStudio, SelectedContentRating, SelectedCountry, SelectedResolution, SelectedAudioLanguage,
-        SelectedYearMin, SelectedYearMax, SelectedType, rules = BuildExtraRules(),
-        groups = BuildAdvancedGroups(), AdvancedRulesMatch,
+        SelectedYearMin, SelectedYearMax, SelectedType, rules, groups, AdvancedRulesMatch,
     });
 
     private async Task<CatalogResponse> FetchWindowPageAsync(int startIndex, bool includeTotal, string? snapshot, CancellationToken ct, bool publishState = true)
     {
-        using var operation = SiloPlayer.Core.Services.LocalLog.BeginOperation("catalog-" + Guid.NewGuid().ToString("N"));
+        var trace = SiloPlayer.Core.Services.LibraryPerformanceTrace.Enabled;
+        using var operation = trace ? SiloPlayer.Core.Services.LocalLog.BeginOperation("catalog-" + Guid.NewGuid().ToString("N")) : null;
         var context = _catalogApi.CaptureContext();
+        var language = _catalogApi.LocalizedReadGeneration;
         var version = _queryVersion;
-        var queryKey = CatalogQueryScopeKey();
+        var scope = new WindowQueryScope(Library!.Id, UseAdvancedRules, SelectedSort, SelectedOrder,
+            SelectedGenre, SelectedStudio, SelectedContentRating, SelectedCountry, SelectedResolution,
+            SelectedAudioLanguage, SelectedYearMin, SelectedYearMax, SelectedType, AdvancedRulesMatch);
+        if (_windowQuery is not { } query || query.Version != version || query.Scope != scope)
+        {
+            var rules = BuildExtraRules();
+            var groups = BuildAdvancedGroups();
+            var key = CatalogQueryScopeKey(rules, groups);
+            _windowQuery = query = new(version, scope, key, Fingerprint(key), (start, totals, window, cursor, cancellation) =>
+                _catalogApi.GetCatalogAsync(
+                    libraryId: scope.LibraryId,
+                    sort: scope.Sort,
+                    order: scope.Order,
+                    genre: scope.Advanced ? null : scope.Genre,
+                    studio: scope.Advanced ? null : scope.Studio,
+                    contentRating: scope.Advanced ? null : scope.ContentRating,
+                    country: scope.Advanced ? null : scope.Country,
+                    resolution: scope.Advanced ? null : scope.Resolution,
+                    audioLanguage: scope.Advanced ? null : scope.AudioLanguage,
+                    yearMin: scope.Advanced ? null : scope.YearMin,
+                    yearMax: scope.Advanced ? null : scope.YearMax,
+                    type: scope.Type,
+                    extraRules: rules,
+                    extraRulesMatch: scope.ExtraRulesMatch,
+                    queryGroups: groups,
+                    queryGroupsMatch: scope.ExtraRulesMatch,
+                    limit: CatalogWindowPageSize,
+                    offset: start,
+                    includeTotal: totals,
+                    snapshot: window,
+                    ct: cancellation,
+                    nextCursor: cursor));
+        }
+        var queryKey = query.Key;
         var nextCursor = _completedBoundaries.TryGetValue(startIndex, out var boundary)
             && boundary.QueryVersion == version && boundary.Context == context && boundary.QueryKey == queryKey
             && boundary.Snapshot == snapshot ? boundary.NextCursor : null;
         static string Fingerprint(string? text) => string.IsNullOrEmpty(text) ? "none"
             : Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text)))[..16];
-        var queryFingerprint = Fingerprint(queryKey);
-        var cursorFingerprint = Fingerprint(nextCursor ?? snapshot);
+        var queryFingerprint = query.Fingerprint;
         // A refetch retires the boundary supplied by that page immediately;
         // failed or canceled replacements cannot leave an older cursor usable.
         foreach (var end in _completedBoundaries.Where(pair => pair.Value.Start == startIndex).Select(pair => pair.Key).ToArray())
@@ -1092,42 +1135,22 @@ public partial class LibraryViewModel : ObservableObject
         CatalogResponse response;
         try
         {
-        response = await _catalogApi.GetCatalogAsync(
-            libraryId: Library!.Id,
-            sort: SelectedSort,
-            order: SelectedOrder,
-            genre: UseAdvancedRules ? null : SelectedGenre,
-            studio: UseAdvancedRules ? null : SelectedStudio,
-            contentRating: UseAdvancedRules ? null : SelectedContentRating,
-            country: UseAdvancedRules ? null : SelectedCountry,
-            resolution: UseAdvancedRules ? null : SelectedResolution,
-            audioLanguage: UseAdvancedRules ? null : SelectedAudioLanguage,
-            yearMin: UseAdvancedRules ? null : SelectedYearMin,
-            yearMax: UseAdvancedRules ? null : SelectedYearMax,
-            type: SelectedType,
-            extraRules: BuildExtraRules(),
-            extraRulesMatch: AdvancedRulesMatch,
-            queryGroups: BuildAdvancedGroups(),
-            queryGroupsMatch: AdvancedRulesMatch,
-            limit: CatalogWindowPageSize,
-            offset: startIndex,
-            includeTotal: includeTotal,
-            snapshot: snapshot,
-            ct: ct,
-            nextCursor: nextCursor);
+            response = await query.Read(startIndex, includeTotal, snapshot, nextCursor, ct);
         }
-        catch (OperationCanceledException) { throw; }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested || language != _catalogApi.LocalizedReadGeneration) { throw; }
         catch (Exception ex)
         {
             SiloPlayer.Core.Services.LocalLog.AppendException("catalog_errors.txt", ex,
-                $"catalog_window start={startIndex} limit={CatalogWindowPageSize} totals={includeTotal} cursor_kind={(nextCursor is not null ? "next" : snapshot is not null ? "window" : "none")} query_version={version} read_generation={context.RequestContextGeneration} query_fingerprint={queryFingerprint} cursor_fingerprint={cursorFingerprint}");
+                $"catalog_window start={startIndex} limit={CatalogWindowPageSize} totals={includeTotal} cursor_kind={(nextCursor is not null ? "next" : snapshot is not null ? "window" : "none")} query_version={version} read_generation={context.RequestContextGeneration} query_fingerprint={queryFingerprint} cursor_fingerprint={Fingerprint(nextCursor ?? snapshot)}");
             throw;
         }
         ct.ThrowIfCancellationRequested();
-        if (version != _queryVersion || context != _catalogApi.CaptureContext() || _catalogLibraryScope != LibraryCatalogScope(Library))
+        if (version != _queryVersion || context != _catalogApi.CaptureContext() || language != _catalogApi.LocalizedReadGeneration
+            || _catalogLibraryScope != LibraryCatalogScope(Library))
             throw new OperationCanceledException("Catalog continuation authority changed.", ct);
-        SiloPlayer.Core.Services.LocalLog.AppendLine("catalog_queries.txt",
-            $"action={SiloPlayer.Core.Services.LocalLog.CurrentOperationId} start={startIndex} limit={CatalogWindowPageSize} query_version={version} read_generation={context.RequestContextGeneration} query_fingerprint={queryFingerprint} input_cursor={cursorFingerprint} window_cursor={Fingerprint(response.Snapshot)} next_cursor={Fingerprint(response.Page?.NextCursor)} items={response.Items.Count} totals={includeTotal}");
+        if (trace)
+            SiloPlayer.Core.Services.LocalLog.AppendLine("catalog_queries.txt",
+                $"action={SiloPlayer.Core.Services.LocalLog.CurrentOperationId} start={startIndex} limit={CatalogWindowPageSize} query_version={version} read_generation={context.RequestContextGeneration} query_fingerprint={queryFingerprint} input_cursor={Fingerprint(nextCursor ?? snapshot)} window_cursor={Fingerprint(response.Snapshot)} next_cursor={Fingerprint(response.Page?.NextCursor)} items={response.Items.Count} totals={includeTotal}");
         // An unpublished catch-up read addresses each chunk by position in its
         // snapshot; it must not leave continuation cursors for later reads.
         if (publishState && response.Items.Count == CatalogWindowPageSize && response.HasMore

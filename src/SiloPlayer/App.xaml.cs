@@ -83,6 +83,10 @@ public partial class App : Application
             LocalLog.AppendLines("crash.txt", GetUiDiagnosticSnapshot());
             if (args.Exception != null)
                 LocalLog.AppendException("crash.txt", args.Exception, "App.UnhandledException");
+
+            // Write the crash record before a queue flush can stall.
+            try { PlayerService.FlushLogs(); }
+            catch { /* Best-effort trace flush. */ }
         };
 
         // Exceptions on worker threads bypass Application.UnhandledException and end the process.
@@ -96,6 +100,9 @@ public partial class App : Application
             });
             if (args.ExceptionObject is Exception exception)
                 LocalLog.AppendException("crash.txt", exception, "AppDomain.UnhandledException");
+
+            try { PlayerService.FlushLogs(); }
+            catch { /* Best-effort trace flush. */ }
         };
 
         TaskScheduler.UnobservedTaskException += (_, args) =>
@@ -118,6 +125,7 @@ public partial class App : Application
         StartActivationPipeListener();
         _window.Closed += (_, _) =>
         {
+            PlayerService.FlushLogs();
             images.Dispose();
             _activationPipeCts?.Cancel();
             _activationPipeCts?.Dispose();

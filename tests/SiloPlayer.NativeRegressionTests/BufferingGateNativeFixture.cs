@@ -18,11 +18,30 @@ internal static class BufferingGateNativeFixture
         using var mpv = new MpvPlayer();
         Set(player, "_mpv", mpv);
         Set(player, "<State>k__BackingField", PlayerState.Minimized);
+        await VerifyWatchdogSwapAsync(player);
         if (Environment.GetEnvironmentVariable("SILO_BUFFERING_GATE_PHASE") == "watchdog")
             await WatchdogAsync(player);
         else if (Environment.GetEnvironmentVariable("SILO_BUFFERING_GATE_PHASE") == "publish")
             await PublicationAsync(player);
         else await ObservationAsync(player);
+    }
+
+    private static async Task VerifyWatchdogSwapAsync(PlayerService player)
+    {
+        Set(player, "_bufferingController", Prompt());
+        var reads = 0;
+        Set(player, "_readBufferingNetwork", new Func<MpvPlayer, (long?, double?, double, double?, bool, bool)>(_ =>
+        {
+            Interlocked.Increment(ref reads);
+            return (1024, 1000, 1, 0, false, false);
+        }));
+        await Task.Run(() => Parallel.For(0, 2000, index =>
+            Invoke(player, index % 2 == 0 ? "StartPlaybackStallWatchdog" : "StopPlaybackStallWatchdog")));
+        Invoke(player, "StopPlaybackStallWatchdog");
+        await Task.Delay(TimeSpan.FromMilliseconds(1200));
+        Check(Volatile.Read(ref reads) == 0, "Concurrent watchdog starts/stops left behind a live timer.");
+        Set(player, "_bufferingController", null);
+        Program.Log("PASS: 2000 concurrent watchdog starts/stops leave no active callback after final stop.");
     }
 
     private static async Task WatchdogAsync(PlayerService player)

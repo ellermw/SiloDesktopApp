@@ -292,8 +292,19 @@ internal static class PlaybackHudNov12NativeFixture
         await Capture("hud-volume-1152.png");
         player.SendScriptMessage("osc-mouse-move", "400", "200"); await Task.Delay(200);
         Require(!(await Query()).GetProperty("rects").TryGetProperty("volume_slider", out _), "Hover volume stayed open after leaving.");
-        for (var i = 0; i < 15 && (await Query()).GetProperty("focus").GetString() != "volume_slider"; i++) player.SendKeypress("TAB");
-        Require((await Query()).GetProperty("focus").GetString() == "volume_slider", "Tab never reached the laptop volume slider.");
+        var focus = (await Query()).GetProperty("focus").GetString();
+        for (var i = 0; i < 15 && focus != "volume_slider"; i++)
+        {
+            var previous = focus;
+            player.SendKeypress("TAB");
+            for (var attempt = 0; attempt < 20 && focus == previous; attempt++)
+            {
+                await Task.Delay(20);
+                focus = (await Query()).GetProperty("focus").GetString();
+            }
+            Require(focus != previous, "The OSC did not process the submitted Tab key.");
+        }
+        Require(focus == "volume_slider", "Tab never reached the laptop volume slider.");
         player.SendKeypress("HOME"); await Until(() => player.GetPropertyDouble("volume") < 1);
         player.SendKeypress("RIGHT"); await Until(() => Math.Abs(player.GetPropertyDouble("volume") - 5) < 1);
         player.SendKeypress("END"); await Until(() => player.GetPropertyDouble("volume") >= 99);
