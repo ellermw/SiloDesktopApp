@@ -6264,7 +6264,7 @@ public partial class PlayerService : IDisposable
             ReferenceEquals(manager, _playbackManager) && ReferenceEquals(selectionMpv, _mpv) && selectionContent == ContentId &&
             selectionPlayGeneration == Volatile.Read(ref _playRequestGeneration) &&
             selectionFileGeneration == Volatile.Read(ref _playbackFileGeneration) && CurrentSelection();
-        if (!await DrainBeforePlaybackSwitchAsync(ct, alreadyClaimed: false) ||
+        if (!await DrainBeforePlaybackSwitchAsync(ct, preemptSubtitleReplan: true) ||
             !CurrentSwitch() || (acceptSelection != null && !acceptSelection())) return;
         var wasPaused = CaptureUserPausedState();
         var currentPos = CurrentMediaPosition;
@@ -8656,7 +8656,7 @@ public partial class PlayerService : IDisposable
             ReferenceEquals(manager, _playbackManager) && ReferenceEquals(selectionMpv, _mpv) && selectionContent == ContentId &&
             selectionPlayGeneration == Volatile.Read(ref _playRequestGeneration) &&
             selectionFileGeneration == Volatile.Read(ref _playbackFileGeneration);
-        if (!await DrainBeforePlaybackSwitchAsync(ct, alreadyClaimed) ||
+        if (!await DrainBeforePlaybackSwitchAsync(ct, preemptSubtitleReplan: !alreadyClaimed && bufferingReplan == null) ||
             !CurrentSwitch() || (acceptSelection != null && !acceptSelection())) return;
         if (bufferingExpectedSession != null && !ReferenceEquals(bufferingExpectedSession, manager.CurrentSession)) return;
         _offeredRoomQuality = _offeredFromQuality = null;

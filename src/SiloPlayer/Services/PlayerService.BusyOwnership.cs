@@ -118,15 +118,15 @@ public partial class PlayerService
         }
     }
 
-    private async Task<bool> DrainBeforePlaybackSwitchAsync(CancellationToken ct, bool alreadyClaimed)
+    private async Task<bool> DrainBeforePlaybackSwitchAsync(CancellationToken ct, bool preemptSubtitleReplan)
     {
         PlaybackBusyOwner? claim = null;
         lock (_playbackBusyLock)
         {
-            // The legacy OSC already claims busy before dispatch. Other entry
-            // points must also retire a subtitle replan before waiting for its
-            // restart gate; claiming afterward lets the obsolete plan load.
-            if (!alreadyClaimed && _subtitleReplanPauseIntent.HasValue)
+            // A viewer's switch must retire the subtitle claim before waiting
+            // for the restart gate. Legacy OSC selections already claim busy
+            // before dispatch, and automatic quality waits for the viewer.
+            if (preemptSubtitleReplan && _subtitleReplanPauseIntent.HasValue)
                 claim = BeginPlaybackBusy(loading: false) with { MatchSession = false };
         }
         try
