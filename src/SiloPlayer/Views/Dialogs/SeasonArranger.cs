@@ -263,6 +263,13 @@ internal sealed partial class EpisodeOrderDialog
                 MaxWidth = Math.Max(120, Math.Min(500, _owner._root.Width - 72)) };
             AutomationProperties.SetName(option, label);
             AutomationProperties.SetAutomationId(option, "arranger-destination-" + id);
+            option.PreviewKeyDown += (_, args) =>
+            {
+                if (_busy || !_destinations.IsDropDownOpen || args.Key is not (VirtualKey.Enter or VirtualKey.Space)) return;
+                args.Handled = true;
+                _destinations.SelectedItem = option;
+                _destinations.IsDropDownOpen = false;
+            };
             _destinations.Items.Add(option);
         }
 

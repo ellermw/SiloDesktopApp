@@ -217,9 +217,10 @@ internal sealed partial class EpisodeOrderDialog
             var detail = _owner.EpisodeSummary(new(episode, season, index + 1), Provider);
             Grid.SetColumn(detail, 1);
             row.Children.Add(detail);
+            Button? split = null;
             if (season != 0 && index > 0)
             {
-                var split = Action(A("splitHere"), "arranger-split-" + key, () =>
+                split = Action(A("splitHere"), "arranger-split-" + key, () =>
                 {
                     if (_model.SplitAt(key) is { } id) BeginRename(id);
                 }, focusTarget: false);
@@ -241,6 +242,48 @@ internal sealed partial class EpisodeOrderDialog
                 }
                 row.Children.Add(split);
             }
+            row.PreviewKeyDown += (_, args) =>
+            {
+                if (args.Key != VirtualKey.Tab || _busy || _rows is not { } list ||
+                    row.XamlRoot is not { } root) return;
+                var focused = FocusManager.GetFocusedElement(root);
+                if (!ReferenceEquals(focused, selected) && !ReferenceEquals(focused, split)) return;
+                var backward = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(CoreVirtualKeyStates.Down);
+                if (!backward && ReferenceEquals(focused, selected) && split != null)
+                {
+                    args.Handled = split.Focus(FocusState.Keyboard);
+                    return;
+                }
+                if (backward && split != null && ReferenceEquals(focused, split))
+                {
+                    args.Handled = selected.Focus(FocusState.Keyboard);
+                    return;
+                }
+                // StackLayout can virtualize the adjacent row before WinUI
+                // searches for the next tab stop. Realize just that row.
+                var adjacent = index + (backward ? -1 : 1);
+                if (adjacent < 0 || adjacent >= _model.ActiveEpisodes.Count ||
+                    list.GetOrCreateElement(adjacent) is not ContentControl { Content: Grid adjacentRow } holder) return;
+                Control target = backward
+                    ? adjacentRow.Children.OfType<Button>().LastOrDefault() ?? adjacentRow.Children.OfType<Control>().First()
+                    : adjacentRow.Children.OfType<CheckBox>().First();
+                holder.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+                if (target.Focus(FocusState.Keyboard))
+                {
+                    args.Handled = true;
+                    return;
+                }
+                if (!target.IsLoaded)
+                {
+                    args.Handled = true;
+                    target.Loaded += FocusAdjacent;
+                }
+                void FocusAdjacent(object sender, RoutedEventArgs eventArgs)
+                {
+                    target.Loaded -= FocusAdjacent;
+                    if (ReferenceEquals(_rows, list) && !_busy) target.Focus(FocusState.Keyboard);
+                }
+            };
             return row;
         }
     }
