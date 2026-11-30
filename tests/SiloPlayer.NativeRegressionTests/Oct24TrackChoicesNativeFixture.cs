@@ -185,6 +185,8 @@ internal static class Oct24TrackChoicesNativeFixture
             };
             Call(page, "BuildVersionFlyout", menuVersions, false, null, null);
             var menu = (MenuFlyout)page.FindName("VersionFlyout");
+            // Kept inside the window (a windowed popup cannot be captured); the menu's own layout is unchanged.
+            menu.ShouldConstrainToRootBounds = true;
             Require(menu.Items.OfType<MenuFlyoutItem>().Count() >= 4, "the version menu lists Auto and the files: " + menu.Items.Count);
             foreach (var size in new[] { "large", "x-large" })
             {
