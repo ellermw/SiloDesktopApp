@@ -7,6 +7,7 @@ using SiloPlayer.Controls;
 using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin;
+using SiloPlayer.Helpers;
 using Windows.Foundation;
 using Windows.System;
 using Windows.UI.Core;
