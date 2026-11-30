@@ -108,7 +108,8 @@ internal sealed partial class EpisodeOrderDialog
         {
             var active = _model.Active == id;
             row.BorderBrush = Tinted("PrimaryTextBrush", active ? .30 : 0);
-            row.Background = Tinted("PrimaryTextBrush", active ? .10 : ReferenceEquals(_hoveredSeason, row) ? .06 : 0);
+            row.Background = active ? Tinted("PrimaryTextBrush", .10)
+                : Tinted("SurfaceRaisedBrush", ReferenceEquals(_hoveredSeason, row) ? .50 : 0);
         }
 
         private RadioButton SeasonChoice(string id, string label, string meta, FrameworkElement? artwork = null)
@@ -137,7 +138,14 @@ internal sealed partial class EpisodeOrderDialog
             };
             choice.PreviewKeyDown += (_, args) =>
             {
-                if (_busy || args.Key is not (VirtualKey.Up or VirtualKey.Down)) return;
+                if (_busy) return;
+                if (args.Key is VirtualKey.Space or VirtualKey.Enter)
+                {
+                    args.Handled = true;
+                    choice.IsChecked = true;
+                    return;
+                }
+                if (args.Key is not (VirtualKey.Up or VirtualKey.Down)) return;
                 var available = _model.Seasons.Select(season => season.Id).Append(ArrangeSeasons.Specials)
                     .Select(season => _focusTargets.GetValueOrDefault(SeasonId(season)))
                     .OfType<RadioButton>().Where(radio => radio.IsLoaded && radio.IsEnabled).ToList();

@@ -337,6 +337,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
             "Extra Large wide arranger and first episode are ready");
         CheckTextScale(dialog, 1.25);
         await CaptureDialogAsync(dialog, "arranger-extra-large-wide");
+        await CheckEpisodeActionAsync("extra-large-wide");
         await CheckWideSelectionAsync("extra-large-wide");
         await PressFooterAsync("CloseButton");
         await Wait(() => PopupDialog(root) == null, "Extra Large wide arranger closes without edits");
@@ -371,9 +372,10 @@ internal static partial class EpisodeOrderDialogNativeFixture
 
         async Task CheckEpisodeActionAsync(string label)
         {
-            var firstRow = Find<Grid>(dialog, "arranger-episode-row-pilot");
-            var splitRow = Find<Grid>(dialog, "arranger-episode-row-second");
-            if (firstRow == null || splitRow == null) return;
+            await Wait(() => Find<Grid>(dialog, "arranger-episode-row-pilot") is { IsLoaded: true, ActualHeight: > 0 }
+                && Find<Grid>(dialog, "arranger-episode-row-second") is { IsLoaded: true, ActualHeight: > 0 }, label + " adjacent episode rows are loaded");
+            var firstRow = Find<Grid>(dialog, "arranger-episode-row-pilot")!;
+            var splitRow = Find<Grid>(dialog, "arranger-episode-row-second")!;
             var chip = Find<Button>(splitRow, "arranger-split-second")!;
             await ArrangerFocusAsync(Footer("PrimaryButton")?.IsEnabled == true ? Footer("PrimaryButton")! : Footer("CloseButton")!);
             await Wait(() => chip.Opacity == 0 && !chip.IsHitTestVisible && firstRow.ActualHeight > 0 && splitRow.ActualHeight > 0,
