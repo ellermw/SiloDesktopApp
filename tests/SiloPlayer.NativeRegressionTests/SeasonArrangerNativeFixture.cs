@@ -44,6 +44,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
         await Until(() => HasText(dialog, "Episodes from TVDB “DVD Order”") && HasText(dialog, "Save seasons")
             && HasText(dialog, "Stored Arrival") && Primary(dialog).IsEnabled, "stored arrangement on its own DVD order");
         await CaptureDialogAsync(dialog, "arranger-stored-wide");
+        var storedChrome = CheckWideChrome(dialog, "stored wide", expectArrangement: true);
 
         var first = ArrangeSeason("Stored Arrival");
         var firstId = SeasonKey(first);
@@ -64,6 +65,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
         await ClickReadyAsync("arranger-rename-" + firstId);
         await Until(() => Find<TextBox>(dialog, "arranger-rename-field") is { ActualWidth: > 0 }, "inline rename field");
         await CaptureDialogAsync(dialog, "arranger-rename");
+        CheckUnmoved(storedChrome, CheckWideChrome(dialog, "inline rename", expectArrangement: true), "inline rename");
         await RenameAsync("  Prologue  ", VirtualKey.Enter, "Prologue");
         Check(!HasText(dialog, "Should not persist"), "Canceled rename was committed.");
 
@@ -71,6 +73,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
         await Until(() => HasText(dialog, "Season 3 is empty") && HasText(dialog, "or drag them onto this season."),
             "new empty season and catalog help");
         await CaptureDialogAsync(dialog, "arranger-empty");
+        CheckUnmoved(storedChrome, CheckWideChrome(dialog, "empty-season warning", expectArrangement: true), "empty-season warning");
         await RenameAsync("Orbit", VirtualKey.Enter, "Orbit");
         await ClickReadyAsync("arranger-delete-" + SeasonKey(ArrangeSeason("Orbit")));
         await Until(() => !HasText(dialog, "Season 3 is empty") && dialog.PrimaryButtonText == "Save seasons", "empty season removed directly");
@@ -91,6 +94,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
         Check(AutomationProperties.GetName(Find<CheckBox>(dialog, "arranger-select-second")!) == "Select The Wanderer",
             "Episode checkbox lacks its accessible name.");
         await CaptureDialogAsync(dialog, "arranger-selection");
+        CheckUnmoved(storedChrome, CheckWideChrome(dialog, "selection toolbar", expectArrangement: true), "selection toolbar");
         await ClickReadyAsync("arranger-clear");
         await Until(() => Find<CheckBox>(dialog, "arranger-select-second")?.IsChecked == false, "selection cleared");
         await ToggleAsync("second");
@@ -187,6 +191,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
             "a 412 after another editor saved displays the conflict and keeps this draft");
         var validator = wire.CurrentArrangementValidator;
         await CaptureDialogAsync(dialog, "arranger-conflict");
+        await CheckWideSelectionAsync("conflict");
         wire.NextCustomWrite = "stored";
         await PressFooterAsync();
         await Wait(() => wire.CustomWrites == conflictWrites + 2 && VisibleText(dialog, Saved)
@@ -204,6 +209,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
                 $"{sent.Provider}/{sent.OrderId}/{sent.FileOrder}, " + string.Join("; ", sent.Seasons
                     .Select(season => $"{season.Number} {season.Title} [{string.Join(", ", season.Episodes)}]")));
         await CaptureDialogAsync(dialog, "arranger-saved-not-applied");
+        await CheckWideSelectionAsync("saved-not-applied");
         var refreshes = wire.Refreshes;
         var recoveryDetailReads = wire.DetailReads;
         var refreshed = AppStrings.Get("web.item.toast.refreshed");
@@ -314,9 +320,21 @@ internal static partial class EpisodeOrderDialogNativeFixture
         await PressFooterAsync("CloseButton");
         await Wait(() => PopupDialog(root) == null, "keyboard closed the last-season fixture");
 
+        var style = settings.Load();
+        style.UiTextScale = "x-large";
+        settings.Save(style);
+        dialog = await open(false);
+        await Wait(() => EditorVisible(saveLabel, "custom", enabled: false) && LiveSeason("Season 1 · Only season") != null
+            && Find<CheckBox>(dialog, "arranger-select-pilot") is { IsLoaded: true, ActualWidth: > 0 },
+            "Extra Large wide arranger and first episode are ready");
+        CheckTextScale(dialog, 1.25);
+        await CaptureDialogAsync(dialog, "arranger-extra-large-wide");
+        await CheckWideSelectionAsync("extra-large-wide");
+        await PressFooterAsync("CloseButton");
+        await Wait(() => PopupDialog(root) == null, "Extra Large wide arranger closes without edits");
+
         window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(460, 740));
         await Wait(() => root.XamlRoot.Size.Width < 500, "fixture window has narrowed", () => $"root width={root.XamlRoot.Size.Width}");
-        var style = settings.Load();
         foreach (var (size, expected, label) in new[] { ("default", 14d, "narrow"), ("large", 15.75, "large"), ("x-large", 17.5, "extra-large") })
         {
             style.UiTextScale = size;
@@ -335,11 +353,66 @@ internal static partial class EpisodeOrderDialogNativeFixture
             await ToggleAsync("pilot");
             await Wait(() => VisibleText(dialog, "1 selected") && Find<CheckBox>(dialog, "arranger-select-pilot")?.IsChecked == true,
                $"{label} selection toolbar is laid out and Pilot is checked");
+            await CheckNarrowScrollAsync(scroll, label);
             await CaptureDialogAsync(dialog, "arranger-episodes-" + label);
             await PressFooterAsync("CloseButton");
             await Wait(() => PopupDialog(root) == null, $"{label} arranger closes without edits");
         }
-        Program.Log("PASS: narrow, Large, and Extra Large arranger layout, move toolbar and pinned commands.");
+        Program.Log("PASS: fixed wide chrome, selection shrinks only the panes, and narrow scrollbar gutter and pinned commands at all text sizes.");
+
+        async Task CheckWideSelectionAsync(string state)
+        {
+            await ActivateAsync(SeasonKey(ArrangeSeason(state == "extra-large-wide" ? "Only season" : "Prologue")));
+            var before = CheckWideChrome(dialog, state, expectArrangement: true);
+            var seasons = VisiblePart<ScrollViewer>(dialog, "episode-order-season-scroll")!;
+            var episodes = VisiblePart<ScrollViewer>(dialog, "episode-order-episode-scroll")!;
+            var seasonHeight = seasons.ActualHeight;
+            var episodeHeight = episodes.ActualHeight;
+            await ToggleAsync("pilot");
+            await Wait(() => VisiblePart<Border>(dialog, "arranger-selection-toolbar") != null
+                && seasons.ActualHeight < seasonHeight - 1 && episodes.ActualHeight < episodeHeight - 1,
+                $"{state}: selection toolbar takes height from both list viewports",
+                () => $"seasons={seasonHeight} to {seasons.ActualHeight}, episodes={episodeHeight} to {episodes.ActualHeight}");
+            await CaptureDialogAsync(dialog, "arranger-" + state + "-selected");
+            CheckUnmoved(before, CheckWideChrome(dialog, state + " with selection", expectArrangement: true), state + " selection");
+            await ClickReadyAsync("arranger-clear");
+            await Wait(() => VisiblePart<Border>(dialog, "arranger-selection-toolbar") == null
+                && Math.Abs(seasons.ActualHeight - seasonHeight) <= 1 && Math.Abs(episodes.ActualHeight - episodeHeight) <= 1,
+                $"{state}: clearing selection returns height to the lists");
+            CheckUnmoved(before, CheckWideChrome(dialog, state + " after clearing", expectArrangement: true), state + " clearing");
+        }
+
+        async Task CheckNarrowScrollAsync(ScrollViewer scroll, string label)
+        {
+            await Wait(() => VisiblePart<Border>(dialog, "arranger-selection-toolbar") != null
+                && scroll.ScrollableHeight > 32, label + " selection and scroll range are ready");
+            var toolbar = VisiblePart<Border>(dialog, "arranger-selection-toolbar")!;
+            var before = new Dictionary<string, Windows.Foundation.Rect>
+            {
+                ["Move toolbar"] = Bounds(toolbar, dialog),
+                ["Save seasons"] = Bounds(Primary(dialog), dialog),
+                ["Cancel"] = Bounds(Command(dialog, "CloseButton"), dialog),
+            };
+            var initial = scroll.VerticalOffset;
+            var target = Math.Abs(initial - scroll.ScrollableHeight) > 32 ? scroll.ScrollableHeight : 0;
+            scroll.ChangeView(null, target, null, disableAnimation: true);
+            await Wait(() => Math.Abs(scroll.VerticalOffset - target) <= 1, label + " body scrolls independently",
+                () => $"offset={scroll.VerticalOffset}, initial={initial}, target={target}");
+            var body = VisiblePart<FrameworkElement>(dialog, "episode-order-body")!;
+            var scrollbar = Desc<Microsoft.UI.Xaml.Controls.Primitives.ScrollBar>(scroll)
+                .First(bar => bar.Orientation == Orientation.Vertical && bar.ActualWidth > 0);
+            var clearance = Bounds(scrollbar, scroll).Left - Bounds(body, scroll).Right;
+            Check(clearance >= 15.5, $"{label}: scroll body has {clearance:0.0}px clearance to the vertical scrollbar, expected 16px.");
+            Check(Bounds(scroll, dialog).Bottom <= Bounds(toolbar, dialog).Top,
+                $"{label}: selection toolbar intersects the scrolling viewport.");
+            CheckUnmoved(before, new Dictionary<string, Windows.Foundation.Rect>
+            {
+                ["Move toolbar"] = Bounds(toolbar, dialog),
+                ["Save seasons"] = Bounds(Primary(dialog), dialog),
+                ["Cancel"] = Bounds(Command(dialog, "CloseButton"), dialog),
+            }, label + " body scroll");
+            await ScrollForCaptureAsync(scroll, () => Find<CheckBox>(dialog, "arranger-select-pilot"), label + " returns to Pilot");
+        }
 
         Task Wait(Func<bool> ready, string expected, Func<string>? extra = null) =>
             Until(ready, expected, () => Observe() + (extra == null ? "" : " " + extra()));
@@ -406,8 +479,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
             .FirstOrDefault(border => border is { IsLoaded: true, ActualWidth: > 0, ActualHeight: > 0 }
                 && Desc<TextBlock>(border).Any(text => text.IsLoaded && text.Text == title));
 
-        ScrollViewer? ArrangerScroll() => Desc<ScrollViewer>(dialog)
-            .FirstOrDefault(scroll => scroll is { IsLoaded: true, Padding.Right: 27, ActualHeight: > 0 } && VisibleIn(scroll, dialog));
+        ScrollViewer? ArrangerScroll() => VisiblePart<ScrollViewer>(dialog, "episode-order-body-scroll");
 
         bool InViewport(FrameworkElement item, ScrollViewer scroll)
         {

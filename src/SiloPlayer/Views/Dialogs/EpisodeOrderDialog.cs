@@ -39,7 +39,7 @@ internal sealed partial class EpisodeOrderDialog : ContentDialog
     private readonly Grid _heading = new();
     private readonly Grid _editor = new();
     private readonly Grid _workspace = new();
-    private readonly StackPanel _body = new() { Spacing = 16 };
+    private readonly Grid _body = new();
     private readonly Grid _footer = new() { ColumnSpacing = 12, RowSpacing = 6 };
     private readonly StackPanel _confirmation = new() { Spacing = 12, Visibility = Visibility.Collapsed };
     private readonly Border _notice = new() { Visibility = Visibility.Collapsed };
@@ -77,6 +77,7 @@ internal sealed partial class EpisodeOrderDialog : ContentDialog
         _subtitle = Text(seriesTitle, 12, muted: true);
         _corner = EditorDialogPresentation.CornerClose(this);
         _heading.Padding = new Thickness(20, 14, 54, 12);
+        AutomationProperties.SetAutomationId(_heading, "episode-order-header");
         _heading.Children.Add(new StackPanel { Spacing = 3, Children = { _title, _subtitle } });
         Title = _heading;
         AutomationProperties.SetHelpText(this, T("description"));
@@ -87,14 +88,20 @@ internal sealed partial class EpisodeOrderDialog : ContentDialog
 
         _root.Children.Add(_editor);
         _root.Children.Add(_confirmation);
+        AutomationProperties.SetAutomationId(_confirmation, "episode-order-confirmation");
         _editor.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });
         _editor.RowDefinitions.Add(new() { Height = GridLength.Auto });
         _editor.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        _body.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        _body.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });
+        AutomationProperties.SetAutomationId(_body, "episode-order-body");
+        _notice.Margin = new Thickness(0, 0, 0, 16);
+        AutomationProperties.SetAutomationId(_notice, "episode-order-notice");
         _body.Children.Add(_notice);
+        Grid.SetRow(_workspace, 1);
         _body.Children.Add(_workspace);
         _scroll = Scroll(_body);
-        _scroll.Padding = new Thickness(20, 14, 27, 16);
-        _editor.Children.Add(_scroll);
+        AutomationProperties.SetAutomationId(_scroll, "episode-order-body-scroll");
         _history = Text(T("footer"), 12, muted: true);
         _unplaced = Text("", 12, bold: true);
         _unplaced.Foreground = Brush("WarningBrush");
@@ -479,6 +486,7 @@ internal sealed partial class EpisodeOrderDialog : ContentDialog
     {
         var size = XamlRoot?.Size ?? new Windows.Foundation.Size(1100, 840);
         _narrow = size.Width < 680;
+        MountBody();
         var width = _confirming ? Math.Min(460, size.Width) : Math.Min(1760, size.Width - (_narrow ? 0 : 48));
         _root.Width = _heading.Width = Math.Max(160, width - 2);
         CornerRadius = new CornerRadius(_narrow && !_confirming ? 0 : 12);
@@ -518,6 +526,27 @@ internal sealed partial class EpisodeOrderDialog : ContentDialog
         var height = _narrow ? size.Height : Math.Min(1080, size.Height - 48);
         _root.Height = _confirming ? double.NaN : Math.Max(80, height - _heading.DesiredSize.Height
             - (commands?.DesiredSize.Height ?? 62) - 2);
+    }
+
+    private void MountBody()
+    {
+        // The wide body is a finite grid. Auto rows keep the chrome visible and
+        // the star row gives up height to notices and the selection toolbar.
+        if (_narrow && !_editor.Children.Contains(_scroll))
+        {
+            _editor.Children.Remove(_body);
+            _body.Padding = new Thickness(0);
+            _scroll.Padding = new Thickness(20, 14, 34, 16);
+            _scroll.Content = _body;
+            _editor.Children.Insert(0, _scroll);
+        }
+        else if (!_narrow && !_editor.Children.Contains(_body))
+        {
+            _editor.Children.Remove(_scroll);
+            _scroll.Content = null;
+            _body.Padding = new Thickness(20, 14, 27, 16);
+            _editor.Children.Insert(0, _body);
+        }
     }
 
     private string? FocusedChoice(FrameworkElement choices)

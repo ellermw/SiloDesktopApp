@@ -11,13 +11,14 @@ namespace SiloPlayer.Views.Dialogs;
 
 internal sealed partial class EpisodeOrderDialog
 {
-    private sealed partial class SeasonArranger : StackPanel
+    private sealed partial class SeasonArranger : Grid
     {
         private readonly EpisodeOrderDialog _owner;
         private readonly SeasonArrangementEditor _model;
-        private readonly StackPanel _summary = new() { Spacing = 8 };
+        private readonly Grid _summary = new() { Margin = new Thickness(0, 0, 0, 12) };
         private readonly ContentControl _panes = new() { IsTabStop = false,
-            HorizontalContentAlignment = HorizontalAlignment.Stretch, UseSystemFocusVisuals = false };
+            HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch,
+            UseSystemFocusVisuals = false };
         private readonly Grid _selection = new() { ColumnSpacing = 8, RowSpacing = 6 };
         private readonly TextBlock _live;
         private readonly TextBlock _selected;
@@ -40,7 +41,10 @@ internal sealed partial class EpisodeOrderDialog
         {
             _owner = owner;
             _model = model;
-            Spacing = 12;
+            RowDefinitions.Add(new() { Height = GridLength.Auto });
+            RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });
+            Grid.SetRow(_panes, 1);
+            AutomationProperties.SetAutomationId(_summary, "arranger-summary");
             Children.Add(_summary);
             Children.Add(_panes);
             _panes.PreviewKeyDown += (_, args) =>
@@ -51,6 +55,8 @@ internal sealed partial class EpisodeOrderDialog
             };
             _live = owner.Text("", 12);
             _live.Width = _live.Height = 1;
+            _live.HorizontalAlignment = HorizontalAlignment.Left;
+            _live.VerticalAlignment = VerticalAlignment.Top;
             _live.Opacity = 0;
             _live.IsHitTestVisible = false;
             AutomationProperties.SetLiveSetting(_live, AutomationLiveSetting.Polite);
@@ -82,6 +88,7 @@ internal sealed partial class EpisodeOrderDialog
                 Margin = new Thickness(20, 4, 20, 0), CornerRadius = new CornerRadius(10),
                 BorderThickness = new Thickness(1), BorderBrush = Brush("BorderBrush"), Background = Brush("SurfaceBrush"),
                 Visibility = Visibility.Collapsed };
+            AutomationProperties.SetAutomationId(Toolbar, "arranger-selection-toolbar");
 
             var moveKey = new KeyboardAccelerator { Key = VirtualKey.M, Modifiers = VirtualKeyModifiers.Menu };
             moveKey.Invoked += (_, args) =>
@@ -154,8 +161,7 @@ internal sealed partial class EpisodeOrderDialog
             var panes = new Grid { ColumnSpacing = 20, RowSpacing = 14 };
             _episodePane = new ContentControl { IsTabStop = false, Content = Episodes(),
                 HorizontalContentAlignment = HorizontalAlignment.Stretch };
-            _owner.PlaceEpisodePanes(panes, SeasonNavigation(), _episodePane);
-            _episodeScroll = panes.Children.OfType<ScrollViewer>().LastOrDefault();
+            _episodeScroll = _owner.PlaceEpisodePanes(panes, SeasonNavigation(), _episodePane);
             _panes.Content = panes;
             UpdateSelection();
             _owner.RenderArrangementCommands();

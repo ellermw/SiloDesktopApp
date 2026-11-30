@@ -18,7 +18,6 @@ internal sealed partial class EpisodeOrderDialog
         private StackPanel SeasonNavigation()
         {
             var navigation = new StackPanel { Spacing = 5 };
-            _owner.Heading(navigation, A("seasons"), 14);
             foreach (var season in _model.Seasons)
                 navigation.Children.Add(SeasonRow(season));
 

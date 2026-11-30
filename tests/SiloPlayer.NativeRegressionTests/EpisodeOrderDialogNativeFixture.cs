@@ -363,6 +363,14 @@ internal static partial class EpisodeOrderDialogNativeFixture
         }
         else await Task.Delay(70);
         await MediaParityNativeFixture.CaptureAsync(surface, name + ".png");
+        if (dialog.XamlRoot.Size.Width >= 680 &&
+            (name.StartsWith("arranger-", StringComparison.Ordinal) || name.StartsWith("preview-", StringComparison.Ordinal)))
+        {
+            if (VisiblePart<FrameworkElement>(dialog, "episode-order-confirmation") is { } confirmation)
+                CheckConfirmationBounds(dialog, confirmation, surface, name);
+            else
+                CheckWideChrome(dialog, name);
+        }
         var primary = Primary(dialog);
         var cancel = Command(dialog, "CloseButton");
         foreach (var button in new[] { primary, cancel })
@@ -391,6 +399,83 @@ internal static partial class EpisodeOrderDialogNativeFixture
             Check(bottom <= Primary(dialog).TransformToVisual(surface).TransformPoint(new Windows.Foundation.Point()).Y + 1,
                 "Apply is inside the scroll area.");
             Check(body.ScrollableWidth < 1, "Dialog scrolls horizontally.");
+        }
+    }
+
+    private static T? VisiblePart<T>(ContentDialog dialog, string id) where T : FrameworkElement =>
+        Desc<T>(dialog).FirstOrDefault(part => AutomationProperties.GetAutomationId(part) == id
+            && part is { IsLoaded: true, ActualWidth: > 0, ActualHeight: > 0 } && VisibleIn(part, dialog));
+
+    private static Windows.Foundation.Rect Bounds(FrameworkElement item, FrameworkElement ancestor)
+    {
+        var origin = item.TransformToVisual(ancestor).TransformPoint(default);
+        return new(origin.X, origin.Y, item.ActualWidth, item.ActualHeight);
+    }
+
+    private static void CheckConfirmationBounds(ContentDialog dialog, FrameworkElement confirmation, Border surface, string phase)
+    {
+        var body = Bounds(confirmation, surface);
+        var header = Bounds(VisiblePart<FrameworkElement>(dialog, "episode-order-header")!, surface);
+        var commands = Bounds(Primary(dialog), surface);
+        Check(body.Top >= header.Bottom - 1 && body.Bottom <= commands.Top + 1,
+            $"{phase}: confirmation {body} intersects header {header} or commands {commands}.");
+        foreach (var text in Desc<TextBlock>(confirmation)) Inside(text, confirmation);
+    }
+
+    private static Dictionary<string, Windows.Foundation.Rect> CheckWideChrome(ContentDialog dialog, string phase,
+        bool expectArrangement = false, bool expectSeasons = false)
+    {
+        dialog.UpdateLayout();
+        var surface = Desc<Border>(dialog).Single(border => border.Name == "BackgroundElement");
+        var body = VisiblePart<FrameworkElement>(dialog, "episode-order-body")!;
+        var header = Bounds(VisiblePart<FrameworkElement>(dialog, "episode-order-header")!, surface);
+        var viewport = Bounds(body, surface);
+        var commands = Bounds(Primary(dialog), surface);
+        var parts = new Dictionary<string, Windows.Foundation.Rect>();
+        var file = VisiblePart<Button>(dialog, "episode-order-files") ?? VisiblePart<Button>(dialog, "episode-order-files-compact");
+        Add("episode order", VisiblePart<Button>(dialog, "episode-order-picker"));
+        Add("file naming", file);
+        foreach (var layout in new[] { "seasons", "absolute", "custom" })
+            Add(layout, VisiblePart<RadioButton>(dialog, "episode-order-layout-" + layout));
+        if (VisiblePart<FrameworkElement>(dialog, "episode-order-notice") is { } notice) Add("notice", notice);
+        var summary = VisiblePart<FrameworkElement>(dialog, "arranger-summary");
+        if (summary != null || expectArrangement)
+        {
+            Add("summary and Start over", summary);
+            Inside(VisiblePart<Button>(dialog, "arranger-start-over")!, summary!);
+        }
+        var seasons = VisiblePart<TextBlock>(dialog, "episode-order-seasons-heading");
+        if (seasons != null || expectArrangement || expectSeasons) Add("Seasons heading", seasons);
+        return parts;
+
+        void Add(string name, FrameworkElement? item)
+        {
+            Check(item != null, $"{phase}: fixed {name} was missing.");
+            var bounds = Bounds(item!, surface);
+            Check(bounds.Left >= viewport.Left - 1 && bounds.Right <= viewport.Right + 1
+                && bounds.Top >= Math.Max(viewport.Top, header.Bottom) - 1
+                && bounds.Bottom <= Math.Min(viewport.Bottom, commands.Top) + 1,
+                $"{phase}: {name} {bounds} clips against body {viewport}, header {header} or commands {commands}.");
+            foreach (var previous in parts)
+                Check(bounds.Left + 1 >= previous.Value.Right || bounds.Right - 1 <= previous.Value.Left
+                    || bounds.Top + 1 >= previous.Value.Bottom || bounds.Bottom - 1 <= previous.Value.Top,
+                    $"{phase}: {name} {bounds} overlaps {previous.Key} {previous.Value}.");
+            for (var parent = VisualTreeHelper.GetParent(item!); parent != surface && parent != null; parent = VisualTreeHelper.GetParent(parent))
+                Check(parent is not ScrollViewer { ScrollableHeight: > 1 },
+                    $"{phase}: fixed {name} is inside a scrolling viewport.");
+            parts.Add(name, bounds);
+        }
+    }
+
+    private static void CheckUnmoved(IReadOnlyDictionary<string, Windows.Foundation.Rect> before,
+        IReadOnlyDictionary<string, Windows.Foundation.Rect> after, string phase)
+    {
+        foreach (var (name, old) in before)
+        {
+            Check(after.TryGetValue(name, out var current), $"{phase}: {name} disappeared.");
+            Check(Math.Abs(old.X - current.X) <= 1 && Math.Abs(old.Y - current.Y) <= 1
+                && Math.Abs(old.Width - current.Width) <= 1 && Math.Abs(old.Height - current.Height) <= 1,
+                $"{phase}: {name} moved or resized from {old} to {current}.");
         }
     }
 

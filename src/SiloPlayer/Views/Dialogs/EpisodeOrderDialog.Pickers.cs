@@ -10,7 +10,7 @@ namespace SiloPlayer.Views.Dialogs;
 
 internal sealed partial class EpisodeOrderDialog
 {
-    private readonly StackPanel _editorControls = new() { Spacing = 18 };
+    private readonly Grid _editorControls = new();
     private readonly Grid _pickerRow = new() { ColumnSpacing = 12, RowSpacing = 10 };
     private readonly Grid _layoutOptions = new() { ColumnSpacing = 5, RowSpacing = 5 };
     private readonly StackPanel _fileControls = new();
@@ -48,6 +48,11 @@ internal sealed partial class EpisodeOrderDialog
         _pickerRow.Children.Add(_orderTrigger);
         _pickerRow.Children.Add(_fileControls);
         _pickerRow.Children.Add(_layoutOptions);
+        _editorControls.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        _editorControls.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });
+        _pickerRow.Margin = new Thickness(0, 0, 0, 18);
+        Grid.SetRow(_previewHost, 1);
+        Grid.SetRow(_arrangerHost, 1);
         _editorControls.Children.Add(_pickerRow);
         _editorControls.Children.Add(_previewHost);
         _editorControls.Children.Add(_arrangerHost);

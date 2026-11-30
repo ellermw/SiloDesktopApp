@@ -9,7 +9,7 @@ namespace SiloPlayer.Views.Dialogs;
 
 internal sealed partial class EpisodeOrderDialog
 {
-    private readonly StackPanel _arrangerHost = new() { Spacing = 8, Visibility = Visibility.Collapsed };
+    private readonly Grid _arrangerHost = new() { Visibility = Visibility.Collapsed };
     private readonly ContentControl _arrangerToolbar = new() { Visibility = Visibility.Collapsed,
         HorizontalContentAlignment = HorizontalAlignment.Stretch };
     private ApiResponse<AdminCustomSeasons>? _storedArrangement;
@@ -76,10 +76,10 @@ internal sealed partial class EpisodeOrderDialog
 
     private void RenderLayoutBody(EpisodeOrderEditorState state)
     {
-        _arrangerHost.Visibility = CustomLayout ? Visibility.Visible : Visibility.Collapsed;
         if (!CustomLayout)
         {
             _arrangeView?.Suspend();
+            _arrangerHost.Visibility = Visibility.Collapsed;
             _arrangerToolbar.Visibility = Visibility.Collapsed;
             _previewHost.Visibility = Visibility.Visible;
             RenderPreview(state);
@@ -88,6 +88,7 @@ internal sealed partial class EpisodeOrderDialog
 
         var failed = _arrangeFailed || ArrangementBusy && _fitsFailed && _storedArrangement != null;
         var held = _arrangeView == null && _heldPreviewLayout != null && !failed;
+        _arrangerHost.Visibility = held ? Visibility.Collapsed : Visibility.Visible;
         _previewHost.Visibility = held ? Visibility.Visible : Visibility.Collapsed;
         if (held) RenderPreview(state, _heldPreviewLayout == "absolute", held: true);
         var showArranger = _arrangeView != null && !failed;
@@ -116,9 +117,10 @@ internal sealed partial class EpisodeOrderDialog
                 AutomationProperties.SetLiveSetting(error, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
                 _arrangerHost.Children.Add(error);
             }
-            else if (!held || _shownFits == null)
+            else if (!held)
                 _arrangerHost.Children.Add(new ProgressRing { IsActive = true, Width = 20, Height = 20,
-                    HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 20, 0, 0) });
+                    HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top,
+                    Margin = new Thickness(0, 20, 0, 0) });
         }
         _arrangerToolbar.Visibility = showArranger && _arrangeView!.Toolbar.Visibility == Visibility.Visible
             ? Visibility.Visible : Visibility.Collapsed;
