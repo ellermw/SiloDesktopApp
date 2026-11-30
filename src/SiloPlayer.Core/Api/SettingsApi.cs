@@ -541,10 +541,46 @@ public partial class SettingsApi(SiloApiClient client)
     public Task<SettingsSectionsResponse> GetProfileSectionSettingsAsync(string scope = "home", string? libraryId = null, CancellationToken ct = default)
         => client.GetAsync<SettingsSectionsResponse>($"/api/v2/profile/sections/settings{SectionQuery(scope, libraryId)}", ct);
 
+    private readonly object _recipeCatalogGate = new();
+    private ((ApiIdentityContext Identity, long Language) Scope, RecipeCatalogResponse Value)? _recipeCatalog;
+    private long _recipeCatalogRevision;
+
+    public void InvalidateRecipeCatalog()
+    {
+        lock (_recipeCatalogGate)
+        {
+            _recipeCatalog = null;
+            _recipeCatalogRevision++;
+        }
+    }
+
     public async Task<RecipeCatalogResponse> GetRecipeCatalogAsync(CancellationToken ct = default)
     {
-        var response = await client.GetAsync<RecipeCategories>("/api/v2/sections/recipes", ct);
-        return new RecipeCatalogResponse { Categories = response.Categories.ToDictionary(category => category.Category, category => category.Recipes) };
+        ct.ThrowIfCancellationRequested();
+        var context = client.CaptureContext();
+        var scope = (client.CaptureIdentityContext(), client.LocalizedReads.Generation);
+        long revision;
+        lock (_recipeCatalogGate)
+        {
+            if (_recipeCatalog is { } cached && cached.Scope == scope && client.IsCurrentContext(context))
+                return cached.Value;
+            revision = _recipeCatalogRevision;
+        }
+
+        var response = await client.SendRequestAsync<RecipeCategories>(context, HttpMethod.Get,
+            "/api/v2/sections/recipes", null, ct).ConfigureAwait(false);
+        var catalog = new RecipeCatalogResponse
+        {
+            Categories = response.Categories.ToDictionary(category => category.Category, category => category.Recipes)
+        };
+        ct.ThrowIfCancellationRequested();
+        lock (_recipeCatalogGate)
+        {
+            if (scope != (client.CaptureIdentityContext(), client.LocalizedReads.Generation) || !client.IsCurrentContext(context))
+                throw new OperationCanceledException("Recipe catalog authority changed.", ct);
+            if (revision == _recipeCatalogRevision) _recipeCatalog = (scope, catalog);
+        }
+        return catalog;
     }
 
     private sealed class RecipeCategories { public List<RecipeCategory> Categories { get; set; } = []; }

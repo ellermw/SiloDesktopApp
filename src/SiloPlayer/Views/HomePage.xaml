@@ -132,7 +132,7 @@
                         Content="Retry"
                         Margin="0,8,0,0"
                         HorizontalAlignment="Center"
-                        Command="{x:Bind ViewModel.LoadCommand}"  loc:Localized.Content="common.retry"/>
+                        Click="RetryLayout_Click"  loc:Localized.Content="common.retry"/>
                 </StackPanel>
             </Border>
         </Grid>
