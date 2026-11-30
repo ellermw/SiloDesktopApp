@@ -455,6 +455,7 @@ internal static partial class AccountAdvancedNativeFixture
     internal sealed partial class State
     {
         internal int DeviceWrites, DeviceDeletes, EffectiveReads, ProfileWrites, TourWrites, OverlayDeletes, MetadataWrites, HomeWrites, OverlayGeneralWrites;
+        internal int ExtraDevices;
         internal bool ThemeMusic, DeviceOverride = true, OverlayMaster = true, OverlayProfileEnabled = true, OverlayOverride;
         internal string? LastDeviceQuery;
         internal JsonElement? ProfilePayload, TourPayload, MetadataPayload, HomePayload;
@@ -480,7 +481,7 @@ internal static partial class AccountAdvancedNativeFixture
             if (path == "/api/v2/profile/sections/settings") return Task.FromResult(Reply(new { items = new[] { new { id = "home-fixture", section_type = "recently_added", title = HomeTitle, hidden = HomeHidden, featured = HomeFeatured, item_limit = 20, is_custom = true, position = 0, config = new { } } } }));
             if (path == "/api/v2/profile/sections" && method == "PUT") return HomeWrite(request, ct);
             if (path == "/api/v2/profile/sections") return Task.FromResult(Reply(new { items = SavedHomeOverrides }));
-            if (path == "/api/v2/devices") return Task.FromResult(Reply(new { items = new[] { Device("current", "Current workstation", "fixture", "Primary", true, 1, DateTimeOffset.UtcNow.ToString("O")), Device("dormant", "Dormant tablet", "fixture", "Primary", false, 0, "2025-01-01T00:00:00Z"), Device("customized", "Customized old TV", "fixture", "Primary", false, 1, "2025-01-01T00:00:00Z"), Device("other", "Other profile desktop", "child", "Restricted", false, 0, DateTimeOffset.UtcNow.ToString("O")) }, page = new { has_more = false } }));
+            if (path == "/api/v2/devices") return Task.FromResult(Reply(new { items = new[] { Device("current", "Current workstation", "fixture", "Primary", true, 1, DateTimeOffset.UtcNow.ToString("O")), Device("dormant", "Dormant tablet", "fixture", "Primary", false, 0, "2025-01-01T00:00:00Z"), Device("customized", "Customized old TV", "fixture", "Primary", false, 1, "2025-01-01T00:00:00Z"), Device("other", "Other profile desktop", "child", "Restricted", false, 0, DateTimeOffset.UtcNow.ToString("O")) }.Concat(Enumerable.Range(1, ExtraDevices).Select(n => Device($"extra-{n}", $"Living room player {n} with a longer name", "fixture", "Primary", false, 1, DateTimeOffset.UtcNow.ToString("O")))).ToArray(), page = new { has_more = false } }));
             if (path == "/api/v2/settings/values/effective")
             {
                 var device = request.RequestUri.Query.Contains("device_id="); if (device) EffectiveReads++;

@@ -160,6 +160,18 @@ internal static class ProfileMenuNavigationNativeFixture
             await Limits(1, null, false, true);
             await Limits(2, null, false, true);
             Program.Log("PASS native shell profile switch: one-slot suppression, PIN escape, several at limit, missing limit and sidebar action.");
+            // Scrollbar gutter: the profile menu's height follows the window. It fits a full-height window with no gutter and scrolls in a
+            // 240px one with its rows clear of the bar, at default and Extra Large text.
+            {
+                var menuScroller = (ScrollViewer)root.FindName("ProfileMenuScroller");
+                await OpenMenu(); await Task.Delay(250);
+                ScrollbarGutterSurfaces.Fits(menuScroller, 0, $"Profile menu, {width}x{height}");
+                flyout.Hide(); await Task.Delay(300);
+                window.AppWindow.ResizeClient(new(width, 240)); await Task.Delay(400); root.UpdateLayout();
+                await ScrollbarGutterSurfaces.FlyoutAsync(flyout, OpenMenu, (Panel)root.FindName("RootGrid"), $"Profile menu, {width}x240", "gutter-profile-menu");
+                window.AppWindow.ResizeClient(new(width, height)); await Task.Delay(400); root.UpdateLayout();
+                menuScroller.ChangeView(null, 0, null, true);
+            }
             await OpenMenu();
             var settings = Descendants<Button>((DependencyObject)flyout.Content)
                 .Single(button => Descendants<TextBlock>(button).Any(text => text.Text == "Settings"));

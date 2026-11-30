@@ -161,6 +161,7 @@ internal static partial class AppUpdateNativeFixture
         var notes = Descendants<TextBlock>((DependencyObject)dialog.Content).Single(x => x.Name == "AppUpdateReleaseNotes");
         if (!notes.Text.Contains("Synthetic changelog", StringComparison.Ordinal)) throw new InvalidOperationException("In-app changelog is missing.");
         await CaptureAsync((FrameworkElement)dialog.Content, "update-dialog.png");
+        if (scenario == "automatic") await CheckBodyGutterAsync(window, root, dialog);
         if (scenario.StartsWith("full-fallback", StringComparison.Ordinal))
         {
             await CheckFullFallbackAsync(window, services, updates, dialog, field, closed.Task, scenario);
@@ -576,6 +577,24 @@ internal static partial class AppUpdateNativeFixture
             if (bounds.X < owner.X - 1 || bounds.Y < owner.Y - 1 || bounds.Right > owner.Right + 1 || bounds.Bottom > owner.Bottom + 1)
                 throw new InvalidOperationException("The centered update surface is clipped in " + label);
         }
+    }
+
+    // Scrollbar gutter: the release notes body fits a tall window with no gutter. In a 900x440 window it scrolls with its notes and
+    // preferences clear of the bar, while Check for updates, Update now and Later stay outside the scroll area and inside the window,
+    // at default and Extra Large text.
+    private static async Task CheckBodyGutterAsync(MainWindow window, FrameworkElement root, ContentDialog dialog)
+    {
+        var size = window.AppWindow.ClientSize;
+        ScrollViewer Body() => Descendants<ScrollViewer>(dialog).Single(x => x.Name == "AppUpdateBodyScroll");
+        window.AppWindow.ResizeClient(new(1920, 1400)); await Task.Delay(350); root.UpdateLayout(); dialog.UpdateLayout();
+        ScrollbarGutterSurfaces.Fits(Body(), 0, "Update notes, 1920x1400");
+        await CaptureAsync(dialog, "gutter-update-notes-fits.png");
+        window.AppWindow.ResizeClient(new(900, 440)); await Task.Delay(350); root.UpdateLayout(); dialog.UpdateLayout();
+        var buttons = ScrollbarGutterSurfaces.Commands(dialog).Append(Descendants<Button>(dialog).Single(x => x.Name == "AppUpdateCheckButton")).ToList();
+        await ScrollbarGutterSurfaces.OverflowAsync(Body, (DependencyObject)dialog.Content, "Update notes, 900x440", dialog, "gutter-update-notes",
+            (viewer, at) => ScrollbarGutterSurfaces.Reachable(buttons, viewer, at));
+        window.AppWindow.ResizeClient(size); await Task.Delay(350); root.UpdateLayout();
+        Body().ChangeView(null, 0, null, true); await Task.Delay(100);
     }
 
     private static async Task CheckDialogContentFitAsync(MainWindow window, FrameworkElement root, ContentDialog dialog, AppUpdateService updates, UpdateWire wire)

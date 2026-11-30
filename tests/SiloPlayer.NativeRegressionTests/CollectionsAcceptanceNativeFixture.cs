@@ -58,6 +58,7 @@ internal static class CollectionsAcceptanceNativeFixture
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "collections-title-search")
             {
                 await Case("manual title search keyboard/recovery and item-kind labels", () => ManualSearchAsync(frame, window, wire));
+                await Case("collection editor scrollers keep clear of their scrollbars", () => GutterAsync(frame, window, wire));
                 if (Failures.Count != 0) throw new InvalidOperationException(string.Join("; ", Failures));
                 Program.Log("PASS: collection title search rows, keyboard, recovery and item-kind labels.");
                 return;
@@ -1148,6 +1149,87 @@ internal static class CollectionsAcceptanceNativeFixture
         return draft.Count == baseline.Count && draft.All(pair => baseline.TryGetValue(pair.Key, out var value) && value == pair.Value);
     }
 
+    // Scrollbar gutter: each collection editor scroller (title results, the Smart and synced library pickers, the synced list
+    // chooser) fits short content with no gutter and its full width, and scrolls long content with rows clear of the bar and
+    // nothing cut, at default and Extra Large text.
+    private static async Task GutterAsync(Frame frame, Window window, Wire wire)
+    {
+        static void Libraries(CollectionEditorPage page, int count)
+        {
+            page.ViewModel.AvailableLibraries.Clear();
+            for (var n = 1; n <= count; n++)
+                page.ViewModel.AvailableLibraries.Add(new SiloPlayer.Core.Models.Catalog.Library { Id = 900 + n, Name = $"Fixture library {n} with a longer name", Type = "mixed" });
+        }
+        static Panel Host(CollectionEditorPage page) => page.Content as Panel ?? All<Panel>(page).First();
+        async Task<CollectionEditorPage> New(string kind)
+        {
+            var opened = new CollectionEditorPage(); frame.Content = opened; Set(opened, "_editorActive", true);
+            await (Task)Call(opened, "InitializeNewEditorAsync", kind)!; await Layout(); return opened;
+        }
+        async Task<CollectionEditorPage> Synced()
+        {
+            var opened = new CollectionEditorPage(); frame.Content = opened; Set(opened, "_editorActive", true);
+            await opened.ViewModel.LoadReferenceDataCommand.ExecuteAsync(null);
+            await (Task)Call(opened, "ConfigureSyncedCreationAsync")!; await Layout(); return opened;
+        }
+        async Task LibraryPicker(CollectionEditorPage page, Button picker, Action refresh, string label, string name)
+        {
+            var flyout = (Flyout)picker.Flyout;
+            Libraries(page, 2); refresh(); await Layout();
+            flyout.ShowAt(picker); await Task.Delay(350);
+            ScrollbarGutterSurfaces.Fits((ScrollViewer)flyout.Content, 0, label + ", two libraries");
+            flyout.Hide(); await Task.Delay(300);
+            Libraries(page, 16); refresh(); await Layout();
+            await ScrollbarGutterSurfaces.FlyoutAsync(flyout, async () => { flyout.ShowAt(picker); await Task.Delay(350); }, Host(page), label + ", sixteen libraries", name);
+        }
+        try
+        {
+            await Viewport(frame, window, 1280);
+            // Manual title results (MaxHeight 320).
+            var page = await New("manual");
+            Set(page, "_manualSearchOpen", true);
+            var panel = (StackPanel)page.FindName("SearchResultsPanel");
+            ScrollViewer Results() => All<ScrollViewer>(page).Single(s => ReferenceEquals(s.Content, panel));
+            wire.SearchSecond = true; await page.ViewModel.SearchItemsCommand.ExecuteAsync("title"); await Layout();
+            ScrollbarGutterSurfaces.Fits(Results(), 0, "Collection editor title results, two titles");
+            wire.SearchMany = true; await page.ViewModel.SearchItemsCommand.ExecuteAsync("many"); await Layout();
+            ((FrameworkElement)Read(page, "_manualSearchResults")!).StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = .5, AnimationDesired = false }); await Layout();
+            await ScrollbarGutterSurfaces.OverflowAsync(Results, panel, "Collection editor title results, sixteen titles", frame, "gutter-collection-title-results");
+            wire.SearchSecond = wire.SearchMany = false; frame.Content = null;
+
+            // Smart library picker flyout.
+            page = await New("smart");
+            await LibraryPicker(page, (Button)Read(page, "_smartLibraryPicker")!, () => Call(page, "PopulateSmartFields"), "Smart collection library picker", "gutter-collection-smart-libraries");
+            frame.Content = null;
+
+            // New synced collection: the list chooser (MaxHeight 420) and the Match into library picker.
+            wire.AccountLists = true; wire.Connectable = false; wire.RejectMine = false;
+            object MdbList(int n) => new { name = $"Fixture list {n} kept for the weekend", url = $"https://mdblist.com/lists/fixture/list-{n}", media_types = new[] { "movie" }, items = 10 + n, @private = n % 2 == 0, dynamic = false, owned = true };
+            wire.MineItems = Enumerable.Range(1, 3).Select(MdbList).ToArray();
+            page = await Synced();
+            var choices = (StackPanel)Read(page, "_syncedChoices")!;
+            await Until(() => choices.Children.OfType<RadioButton>().Count() == 3);
+            ScrollViewer Chooser() => (ScrollViewer)((Border)Read(page, "_syncedChoiceFrame")!).Child;
+            ((FrameworkElement)Read(page, "_syncedChoiceFrame")!).StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = .5, AnimationDesired = false }); await Layout();
+            ScrollbarGutterSurfaces.Fits(Chooser(), 0, "Synced collection list chooser, three lists");
+            await LibraryPicker(page, (Button)Read(page, "_syncedMatchButton")!, () => Call(page, "RefreshSyncedLibraries"), "New synced collection Match into picker", "gutter-collection-synced-libraries");
+            frame.Content = null;
+            wire.MineItems = Enumerable.Range(1, 12).Select(MdbList).ToArray();
+            page = await Synced();
+            choices = (StackPanel)Read(page, "_syncedChoices")!;
+            await Until(() => choices.Children.OfType<RadioButton>().Count() == 12);
+            ((FrameworkElement)Read(page, "_syncedChoiceFrame")!).StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = .5, AnimationDesired = false }); await Layout();
+            await ScrollbarGutterSurfaces.OverflowAsync(Chooser, choices, "Synced collection list chooser, twelve lists", frame, "gutter-collection-synced-lists");
+            frame.Content = null;
+            wire.AccountLists = false; wire.MineItems = [];
+
+            // Saved synced collection: its own Match into library picker.
+            page = await Editor(frame, window, "imported");
+            await LibraryPicker(page, (Button)Read(page, "_syncedMatchButton")!, () => Call(page, "RefreshSyncedLibraries"), "Saved synced collection Match into picker", "gutter-collection-saved-synced-libraries");
+            await Viewport(frame, window, 1280);
+        }
+        finally { wire.SearchSecond = wire.SearchMany = wire.AccountLists = false; wire.MineItems = []; frame.Content = null; }
+    }
     private static async Task Viewport(Frame frame, Window window, int width)
     { window.AppWindow.ResizeClient(new(width, 900)); frame.Width = width; await Layout(); var actual = window.AppWindow.ClientSize; Check(actual.Width == width && actual.Height == 900 && Math.Abs(frame.XamlRoot.Size.Width - width) < 1, "collection fixture viewport is clamped or mislabeled"); }
     private static async Task Layout() { await Task.Delay(250); }
@@ -1224,7 +1306,7 @@ internal static class CollectionsAcceptanceNativeFixture
         internal string SmartSortField = "added_at", SmartSortOrder = "desc";
         internal string SmartQueryMatch = "all"; internal QueryGroup[] SmartQueryGroups = [];
         internal TaskCompletionSource<HttpResponseMessage>? PreviewGate;
-        internal TaskCompletionSource<HttpResponseMessage>? SearchGate, PosterGate, TitleSearchGate; internal int SearchCalls, TopCalls, AddCalls, RemoveCalls, SaveCalls, Deletes, PosterCalls; internal string? SearchQuery; internal bool RejectManual, SearchSecond, SearchBooks, RejectTitleSearch, EmptyTitleSearch; internal string ImportedName = "Imported fixture";
+        internal TaskCompletionSource<HttpResponseMessage>? SearchGate, PosterGate, TitleSearchGate; internal int SearchCalls, TopCalls, AddCalls, RemoveCalls, SaveCalls, Deletes, PosterCalls; internal string? SearchQuery; internal bool RejectManual, SearchSecond, SearchBooks, SearchMany, RejectTitleSearch, EmptyTitleSearch; internal string ImportedName = "Imported fixture";
         internal static object List(string id, string name) => new { id = id == "top" ? 2 : 1, name, user_name = "Fixture", mediatype = "movie", items = 12, likes = 3, url = "https://mdblist.com/lists/fixture/" + id };
         private object Collection(string id) => id == "smart"
             ? new { id, name = "Smart fixture", collection_type = "smart", creator_profile_id = "fixture", query_definition = new { library_ids = Array.Empty<int>(), match = SmartQueryMatch, groups = SmartQueryGroups, sort = new { field = SmartSortField, order = SmartSortOrder } } }
@@ -1279,7 +1361,8 @@ internal static class CollectionsAcceptanceNativeFixture
                 if (RejectTitleSearch) return Reply(new { message = "Fixture title search rejected" }, HttpStatusCode.ServiceUnavailable);
                 var titles = new List<object>();
                 if (!EmptyTitleSearch) { titles.Add(new { content_id = "new", title = "New title", type = "movie", year = 2026 }); if (SearchSecond) titles.Add(new { content_id = "second", title = "Second title", type = "episode", year = 2025 });
-                    if (SearchBooks) { titles.Add(new { content_id = "book-1", title = "Ebook title", type = "ebook", year = 2024 }); titles.Add(new { content_id = "book-2", title = "Audiobook title", type = "audiobook", year = 2023 }); titles.Add(new { content_id = "book-3", title = "Manga title", type = "manga", year = 2022 }); titles.Add(new { content_id = "other-1", title = "Comic title", type = "comic", year = 2021 }); } }
+                    if (SearchBooks) { titles.Add(new { content_id = "book-1", title = "Ebook title", type = "ebook", year = 2024 }); titles.Add(new { content_id = "book-2", title = "Audiobook title", type = "audiobook", year = 2023 }); titles.Add(new { content_id = "book-3", title = "Manga title", type = "manga", year = 2022 }); titles.Add(new { content_id = "other-1", title = "Comic title", type = "comic", year = 2021 }); }
+                    if (SearchMany) for (var n = 0; n < 14; n++) titles.Add(new { content_id = $"many-{n}", title = $"Fixture title {n} with a longer name than most", type = "movie", year = 2000 + n }); }
                 return Reply(new { items = titles, page = new { has_more = false } });
             }
             return Reply(new { items = Array.Empty<object>(), libraries = Array.Empty<object>(), page = new { has_more = false } });
