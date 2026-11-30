@@ -85,6 +85,8 @@ internal static class RequestDetailParityNativeFixture
                 ScrollViewer rail = null!;
                 ScrollViewer FindRail() { DependencyObject node = panel; while (node is not null and not ScrollViewer) node = VisualTreeHelper.GetParent(node); return (ScrollViewer?)node ?? throw new InvalidOperationException("the More Like This rail has no scroller in the visual tree"); }
                 var section = (FrameworkElement)railPage.FindName("RecommendationsSection");
+                // The section draws no background of its own; give the capture the page's.
+                if (section is Panel sectionPanel) sectionPanel.Background = (Brush)Application.Current.Resources["AppBackgroundBrush"];
                 var one = Rail(1);
                 Set(railPage, "_item", one); Set(railPage, "_features", Features()); Set(railPage, "_contentOwner", SiloPlayer.App.Services.GetRequiredService<RequestsApi>().CaptureDiscoveryOwner()); Invoke(railPage, "Render", one);
                 ((FrameworkElement)railPage.FindName("LoadingLayer")).Visibility = Visibility.Collapsed;

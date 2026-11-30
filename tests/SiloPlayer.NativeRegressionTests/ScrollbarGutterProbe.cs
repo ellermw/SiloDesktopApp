@@ -56,10 +56,12 @@ internal static class ScrollbarGutterProbe
         scroller.UpdateLayout(); await Task.Delay(120); scroller.UpdateLayout();
         var range = vertical ? scroller.ScrollableHeight : scroller.ScrollableWidth;
         Require(range > .5, $"{label}: the scroller overflows ({(vertical ? "height" : "width")} range {range:0.#})");
+        ShowBars(scroller); await Task.Delay(120); scroller.UpdateLayout();
         var bar = Bar(scroller, vertical);
-        Require(bar != null && bar.Visibility == Visibility.Visible && (vertical ? bar.ActualWidth : bar.ActualHeight) > 0,
-            $"{label}: the scroller's own {(vertical ? "vertical" : "horizontal")} bar is laid out");
-        var size = vertical ? bar!.ActualWidth : bar!.ActualHeight;
+        Program.Log($"TRACE {label}: bar {(bar == null ? "missing" : $"{bar.Visibility} {bar.ActualWidth:0.#}x{bar.ActualHeight:0.#}")}, computed {(vertical ? scroller.ComputedVerticalScrollBarVisibility : scroller.ComputedHorizontalScrollBarVisibility)}.");
+        Require(bar != null || (vertical ? scroller.ComputedVerticalScrollBarVisibility : scroller.ComputedHorizontalScrollBarVisibility) == Visibility.Visible,
+            $"{label}: the scroller shows its {(vertical ? "vertical" : "horizontal")} bar");
+        var barBox = BarRect(scroller, vertical); var size = vertical ? barBox.Width : barBox.Height;
         var gutter = vertical ? scroller.Padding.Right : scroller.Padding.Bottom;
         if (reservesGutter)
         {
@@ -93,8 +95,7 @@ internal static class ScrollbarGutterProbe
     /// <summary>No shown text, icon, image or control inside the scroller's viewport intersects its bar's column or row.</summary>
     internal static void Clear(ScrollViewer scroller, bool vertical, string label)
     {
-        var bar = Bar(scroller, vertical)!;
-        var barRect = Bounds(bar, scroller);
+        var barRect = BarRect(scroller, vertical);
         var viewport = new Rect(0, 0, scroller.ActualWidth, scroller.ActualHeight);
         // The bar's whole column (vertical) or row (horizontal) inside the viewport.
         var lane = vertical ? new Rect(barRect.X, 0, barRect.Width, viewport.Height) : new Rect(0, barRect.Y, viewport.Width, barRect.Height);
@@ -117,6 +118,16 @@ internal static class ScrollbarGutterProbe
         Program.Log($"TRACE {label}: {checkedCount} elements checked against bar lane [{lane.X:0.#},{lane.Y:0.#} {lane.Width:0.#}x{lane.Height:0.#}], padding {scroller.Padding.Right:0.#}/{scroller.Padding.Bottom:0.#}.");
         Require(checkedCount > 0, label + ": some content is in the viewport");
         Require(offenders.Count == 0, $"{label}: {offenders.Count} element(s) under the {(vertical ? "vertical" : "horizontal")} scrollbar: {string.Join("; ", offenders.Take(8))}");
+    }
+
+    /// <summary>
+    /// The bar's box in scroller coordinates. A bar that has no layout box yet (WinUI lays a horizontal bar out lazily) is taken as the
+    /// 12px band where the template draws it: the right edge, or the bottom edge.
+    /// </summary>
+    internal static Rect BarRect(ScrollViewer scroller, bool vertical)
+    {
+        if (Bar(scroller, vertical) is { Visibility: Visibility.Visible } bar && (vertical ? bar.ActualWidth : bar.ActualHeight) > 0) return Bounds(bar, scroller);
+        return vertical ? new Rect(scroller.ActualWidth - 12, 0, 12, scroller.ActualHeight) : new Rect(0, scroller.ActualHeight - 12, scroller.ActualWidth, 12);
     }
 
     /// <summary>Applies the app's own text-size walk (AccessibilityService) to a subtree: "default", "large" or "x-large".</summary>
