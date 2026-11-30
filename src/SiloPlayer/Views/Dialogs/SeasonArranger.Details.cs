@@ -61,6 +61,8 @@ internal sealed partial class EpisodeOrderDialog
         private async Task UploadSeasonPosterAsync(string id)
         {
             if (_busy || !_posterUploads.Add(id)) return;
+            var uploadView = _details?.Id == id ? _details : null;
+            var heldFocus = uploadView?.HoldUploadFocus() == true;
             Refresh();
             try
             {
@@ -88,6 +90,8 @@ internal sealed partial class EpisodeOrderDialog
             {
                 _posterUploads.Remove(id);
                 Refresh();
+                if (heldFocus && ReferenceEquals(_details, uploadView))
+                    uploadView!.RestoreUploadFocus();
             }
 
             bool IsCurrent() => _owner.Open && _owner.Current && ReferenceEquals(_owner._arrangeView, this)
@@ -232,6 +236,28 @@ internal sealed partial class EpisodeOrderDialog
             }
 
             private bool CanEdit() => _dialog.Open && _dialog.Current && !_arranger._busy;
+
+            internal bool HoldUploadFocus()
+            {
+                var anchor = _arranger._panes;
+                if (_upload.XamlRoot is not { } root || !ReferenceEquals(
+                        Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(root), _upload)) return false;
+                // Disabling the focused button can otherwise send its
+                // activating character to the next editor text box.
+                anchor.IsTabStop = true;
+                if (anchor.Focus(FocusState.Keyboard)) return true;
+                anchor.IsTabStop = false;
+                return false;
+            }
+
+            internal void RestoreUploadFocus()
+            {
+                var anchor = _arranger._panes;
+                if (anchor.XamlRoot is { } root && _upload.IsEnabled && CanEdit() && ReferenceEquals(
+                        Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(root), anchor))
+                    _upload.Focus(FocusState.Keyboard);
+                anchor.IsTabStop = false;
+            }
 
             private void FocusOverviewAfterInput()
             {

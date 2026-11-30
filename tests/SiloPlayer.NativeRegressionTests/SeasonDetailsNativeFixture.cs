@@ -89,11 +89,12 @@ internal static partial class EpisodeOrderDialogNativeFixture
         await Press(uploadId);
         await Wait(() => wire.PosterRequests == 2 && VisiblePart<ProgressRing>(dialog, "arranger-details-poster-progress") is { IsActive: true }
             && VisiblePart<Button>(dialog, uploadId)?.IsEnabled == false, "poster upload waits with spinner and disabled Upload");
-        Check(wire.CustomWrites == writes, "Starting a poster upload published the arrangement.");
+        Check(wire.CustomWrites == writes && Field(titleId)?.Text == customTitle && Field(overviewId)?.Text == customOverview,
+            "Starting a poster upload changed the fields or published the arrangement.");
         await CaptureDialogAsync(dialog, "arranger-details-poster-uploading");
         wire.PosterGate.SetResult();
         await Wait(() => Caption("poster") == A("custom") && Name(uploadId) == A("posterReplace")
-            && Name(posterResetId) == useProvider, "stored upload appears in the draft with Replace and Use provider");
+            && Name(posterResetId) == useProvider && PosterReady(), "stored upload appears in the draft with Replace and Use provider");
         await CaptureDialogAsync(dialog, "arranger-details-poster-custom");
         await Press(posterResetId);
         await Wait(() => Caption("poster") == inherited && Name(uploadId) == A("posterUpload") && Name(posterResetId) == null,
@@ -111,7 +112,10 @@ internal static partial class EpisodeOrderDialogNativeFixture
         await Press(overviewResetId);
         await Wait(() => Field(overviewId)?.Text == "" && Caption("overview") == A("none"), "Clear returns to an empty description");
         await Press(uploadId);
-        await Wait(() => wire.PosterRequests == 3 && Name(posterResetId) == A("posterRemove"), "custom poster without provider offers Remove");
+        await Wait(() => wire.PosterRequests == 3 && Name(posterResetId) == A("posterRemove") && PosterReady(),
+            "custom poster without provider offers Remove");
+        Check(Field(titleId)?.Text == "" && Field(overviewId)?.Text == "",
+            "Activating Upload inserted text into an empty title or description.");
         await CaptureDialogAsync(dialog, "arranger-details-poster-remove");
         await Press(posterResetId);
         await Wait(() => Caption("poster") == A("posterNone") && Name(posterResetId) == null, "Remove returns to the blank poster");
@@ -128,7 +132,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
         selected = File("replacement.webp", "image/webp", Wire.ArtworkBytes.Length);
         await Press(uploadId);
         await Wait(() => wire.PosterRequests == 5 && VisiblePart<Button>(dialog, uploadId)?.IsEnabled == true
-            && Caption("poster") == A("custom"), "Replace stores a new poster for the same season");
+            && Caption("poster") == A("custom") && PosterReady(), "Replace stores a new poster for the same season");
         Check(wire.CustomWrites == writes && wire.LastPosterType == "image/webp" && wire.LastPosterName == "replacement.webp",
             "Replacement did not preserve the multipart file type/name or published the draft early.");
         await CaptureDialogAsync(dialog, "arranger-details-poster-replaced");
@@ -169,6 +173,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
         Program.Log("PASS: details fit wide and narrow at default and Extra Large text with pinned commands.");
 
         TextBox? Field(string id) => VisiblePart<TextBox>(dialog, id);
+        bool PosterReady() => VisiblePart<Image>(dialog, "arranger-details-poster-image")?.Source != null;
         string? Caption(string part) => VisiblePart<TextBlock>(dialog, "arranger-details-" + part + "-caption")?.Text;
         string? Note() => VisiblePart<TextBlock>(dialog, "arranger-details-note")?.Text;
         string? Name(string id) => VisiblePart<Button>(dialog, id) is { } button ? AutomationProperties.GetName(button) : null;
