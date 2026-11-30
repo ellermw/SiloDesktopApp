@@ -56,7 +56,7 @@ public sealed class TrailerWebPlayer(WebView2 view)
         {
             e.Handled = true;
             if (Uri.TryCreate(e.Uri, UriKind.Absolute, out var target) && target.Scheme == Uri.UriSchemeHttps)
-                _ = Windows.System.Launcher.LaunchUriAsync(target);
+                Windows.System.Launcher.LaunchUriAsync(target).AsTask();
         };
         core.NavigationStarting += (_, e) =>
         {
