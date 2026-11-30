@@ -16,13 +16,16 @@ internal sealed partial class EpisodeOrderDialog
         private readonly EpisodeOrderDialog _owner;
         private readonly SeasonArrangementEditor _model;
         private readonly StackPanel _summary = new() { Spacing = 8 };
-        private readonly Grid _panes = new() { ColumnSpacing = 20, RowSpacing = 14 };
+        private readonly Border _panes = new();
         private readonly Grid _selection = new() { ColumnSpacing = 8, RowSpacing = 6 };
         private readonly TextBlock _live;
         private readonly TextBlock _selected;
         private readonly ComboBox _destinations;
         private readonly Button _clear;
         private readonly Dictionary<string, Control> _focusTargets = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, Grid> _seasonCards = new(StringComparer.Ordinal);
+        private ContentControl _episodePane = null!;
+        private ScrollViewer? _episodeScroll;
         private ItemsRepeater? _rows;
         private string? _renaming;
         private bool _syncing;
@@ -108,7 +111,14 @@ internal sealed partial class EpisodeOrderDialog
 
         private void Draw(string? focus = null)
         {
+            if (XamlRoot is { } root && FocusManager.GetFocusedElement(root) is Control current &&
+                EditorDialogPresentation.Descendants<Control>(this).Contains(current))
+            {
+                focus ??= AutomationProperties.GetAutomationId(current);
+                _owner._corner.Focus(FocusState.Keyboard);
+            }
             _focusTargets.Clear();
+            _seasonCards.Clear();
             _summary.Children.Clear();
             var summary = string.Join(" · ", A("from", ("order", _order)),
                 A("seasonCount", ("count", _model.Seasons.Count)), A("episodeCount", ("count", _model.EpisodeCount)));
@@ -131,13 +141,43 @@ internal sealed partial class EpisodeOrderDialog
             _summary.Children.Add(new Border { Child = bar, BorderBrush = Brush("BorderBrush"),
                 BorderThickness = new Thickness(0, 0, 0, 1) });
 
-            _panes.Children.Clear();
-            _panes.RowDefinitions.Clear();
-            _panes.ColumnDefinitions.Clear();
-            _owner.PlaceEpisodePanes(_panes, SeasonNavigation(), Episodes());
+            var panes = new Grid { ColumnSpacing = 20, RowSpacing = 14 };
+            _episodePane = new ContentControl { IsTabStop = false, Content = Episodes(),
+                HorizontalContentAlignment = HorizontalAlignment.Stretch };
+            _owner.PlaceEpisodePanes(panes, SeasonNavigation(), _episodePane);
+            _episodeScroll = panes.Children.OfType<ScrollViewer>().LastOrDefault();
+            _panes.Child = panes;
             UpdateSelection();
             _owner.RenderArrangementCommands();
             if (focus != null) Focus(focus);
+        }
+
+        private void ActivateSeason(string id)
+        {
+            if (id == _model.Active || !_model.Activate(id)) return;
+
+            // Keep the navigation controls mounted. Removing the focused
+            // radio from inside Checked interrupts native arrow navigation.
+            foreach (var (season, card) in _seasonCards)
+                UpdateSeasonHighlight(card, season == id);
+            if (_focusTargets.GetValueOrDefault(SeasonId(ArrangeSeasons.Specials)) is RadioButton specials)
+                UpdateSeasonHighlight(specials, id == ArrangeSeasons.Specials);
+            _episodePane.Content = Episodes();
+            _episodeScroll?.ChangeView(null, 0, null, disableAnimation: true);
+            UpdateSelection();
+            _owner.RenderArrangementCommands();
+        }
+
+        private static void UpdateSeasonHighlight(Control choice, bool selected)
+        {
+            choice.BorderBrush = Tinted(selected ? "AccentBrush" : "BorderBrush", selected ? .45 : 0);
+            choice.Background = Tinted(selected ? "AccentBrush" : "SurfaceBrush", selected ? .12 : 0);
+        }
+
+        private static void UpdateSeasonHighlight(Grid card, bool selected)
+        {
+            card.BorderBrush = Tinted(selected ? "AccentBrush" : "BorderBrush", selected ? .45 : 0);
+            card.Background = Tinted(selected ? "AccentBrush" : "SurfaceBrush", selected ? .12 : 0);
         }
 
         private Button Action(string label, string id, Action invoke, string? icon = null, bool iconOnly = false, bool focusTarget = true)
@@ -151,7 +191,11 @@ internal sealed partial class EpisodeOrderDialog
             }
             if (iconOnly) ToolTipService.SetToolTip(command, label);
             if (iconOnly && _owner._narrow) command.MinWidth = command.MinHeight = 44;
-            command.Click += (_, _) => { if (!_busy) invoke(); };
+            command.Click += (_, _) =>
+            {
+                if (!_busy && command.IsLoaded &&
+                    (!focusTarget || ReferenceEquals(_focusTargets.GetValueOrDefault(id), command))) invoke();
+            };
             if (focusTarget) _focusTargets[id] = command;
             return command;
         }

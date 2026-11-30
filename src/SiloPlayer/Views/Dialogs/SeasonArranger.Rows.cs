@@ -44,9 +44,9 @@ internal sealed partial class EpisodeOrderDialog
             var name = _model.Label(season.Id);
             if (_renaming == season.Id) return RenameField(season, name);
             var row = new Grid { ColumnSpacing = 3, Padding = new Thickness(5, 4, 5, 4),
-                BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8),
-                BorderBrush = season.Id == _model.Active ? Tinted("AccentBrush", .45) : Tinted("BorderBrush", 0),
-                Background = season.Id == _model.Active ? Tinted("AccentBrush", .12) : Tinted("SurfaceBrush", 0) };
+                BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8) };
+            _seasonCards[season.Id] = row;
+            UpdateSeasonHighlight(row, season.Id == _model.Active);
             row.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
             row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
             row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
@@ -95,8 +95,8 @@ internal sealed partial class EpisodeOrderDialog
             _focusTargets[SeasonId(id)] = choice;
             choice.Checked += (_, _) =>
             {
-                if (_busy || !_model.Activate(id)) return;
-                Draw(SeasonId(id));
+                if (!_busy && choice.IsLoaded && ReferenceEquals(_focusTargets.GetValueOrDefault(SeasonId(id)), choice))
+                    ActivateSeason(id);
             };
             return choice;
         }
