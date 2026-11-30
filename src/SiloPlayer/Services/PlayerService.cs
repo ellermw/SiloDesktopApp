@@ -9324,12 +9324,15 @@ public partial class PlayerService : IDisposable
 
     private void ConnectWebSocket()
     {
+        var sessionId = _playbackManager?.SessionId;
+        var authority = _activeAuthority;
+        var client = authority.ApiClient;
+        if (sessionId != null && _webSocket is { } current && current.SessionId == sessionId && current.HasAuthority(client))
+            return;
         DisconnectWebSocket();
-        if (_playbackManager?.SessionId == null) return;
+        if (sessionId == null) return;
 
-        var baseUrl = _apiClient.BaseUrl;
-        var sessionId = _playbackManager.SessionId;
-        var socket = new PlaybackWebSocket(_apiClient, _playbackApi, sessionId);
+        var socket = new PlaybackWebSocket(client, authority.PlaybackApi, sessionId);
         socket.CommandReceived += HandleWebSocketCommand;
         socket.EventReceived += HandleWebSocketEvent;
         socket.SessionEnded += OnControlSessionEnded;
