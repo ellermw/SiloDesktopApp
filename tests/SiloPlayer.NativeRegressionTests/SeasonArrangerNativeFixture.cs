@@ -571,11 +571,15 @@ internal static partial class EpisodeOrderDialogNativeFixture
             var choice = Radio(dialog, key);
             if (choice.IsChecked != true) await ArrangerKeyAsync(choice, VirtualKey.Space);
             else await ArrangerFocusAsync(choice);
-            await Until(() => choice.IsChecked == true && ReferenceEquals(Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(dialog.XamlRoot), choice),
-                "selected season retains its mounted keyboard focus");
+            await Wait(() => choice.IsChecked == true && ReferenceEquals(FocusManager.GetFocusedElement(dialog.XamlRoot), choice),
+                "selected season retains its mounted keyboard focus " + id);
         }
         async Task MoveAsync(string target)
         {
+            var active = Desc<RadioButton>(dialog).Single(radio => radio.IsLoaded && radio.IsChecked == true
+                && AutomationProperties.GetAutomationId(radio).StartsWith("arranger-season-", StringComparison.Ordinal));
+            var returnFocus = target == SeasonArrangementEditor.NewSeason
+                ? "arranger-rename-field" : AutomationProperties.GetAutomationId(active);
             await Until(() => Find<ComboBox>(dialog, "arranger-move-to") is { IsLoaded: true, ActualWidth: > 0 } move &&
                 move.Items.OfType<ComboBoxItem>().Any(item => Equals(item.Tag, target)), "realized move destination " + target);
             var combo = Find<ComboBox>(dialog, "arranger-move-to")!;
@@ -610,8 +614,10 @@ internal static partial class EpisodeOrderDialogNativeFixture
             try
             {
                 await ArrangerKeyAsync(option, VirtualKey.Enter);
-                await Until(() => !combo.IsDropDownOpen && ArrangerContains(dialog, FocusManager.GetFocusedElement(dialog.XamlRoot)),
-                    "keyboard move closes the picker and keeps focus in the dialog");
+                await Wait(() => !combo.IsDropDownOpen
+                    && FocusManager.GetFocusedElement(dialog.XamlRoot) is FrameworkElement next
+                    && AutomationProperties.GetAutomationId(next) == returnFocus && ArrangerContains(dialog, next),
+                    "keyboard move closes the picker and restores focus to " + returnFocus);
                 Check(chosen == target, $"Keyboard committed destination {chosen ?? "(none)"} instead of {target}.");
             }
             finally { combo.SelectionChanged -= Selected; }

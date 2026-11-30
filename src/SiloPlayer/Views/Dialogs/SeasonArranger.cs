@@ -289,13 +289,30 @@ internal sealed partial class EpisodeOrderDialog
                     target.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
                 }
             }
-            if (target.IsLoaded) RequestFocus();
-            else target.Loaded += OnLoaded;
+            if (target.IsLoaded)
+            {
+                RequestFocus();
+                return;
+            }
+            var previous = XamlRoot is { } root ? FocusManager.GetFocusedElement(root) : null;
+            target.Loaded += OnLoaded;
 
             void OnLoaded(object sender, RoutedEventArgs args)
             {
                 target.Loaded -= OnLoaded;
-                DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, RequestFocus);
+                DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+                {
+                    if (_focusTargets.GetValueOrDefault(id) != target) return;
+                    // An input on the rebuilt list can arrive before this callback.
+                    if (XamlRoot is { } activeRoot && FocusManager.GetFocusedElement(activeRoot) is Control current &&
+                        current != previous && current != _panes && current != target &&
+                        EditorDialogPresentation.Descendants<Control>(this).Contains(current))
+                    {
+                        _panes.IsTabStop = false;
+                        return;
+                    }
+                    RequestFocus();
+                });
             }
         }
 
