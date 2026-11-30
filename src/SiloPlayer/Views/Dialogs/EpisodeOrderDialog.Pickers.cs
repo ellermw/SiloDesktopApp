@@ -54,6 +54,7 @@ internal sealed partial class EpisodeOrderDialog
         _workspace.Children.Add(_editorControls);
         _orderScroll = Scroll(_orderOptions);
         _fileScroll = Scroll(_fileOptions);
+        _orderScroll.Background = _fileScroll.Background = Brush("SurfaceBrush");
         _orderFlyout = PickerFlyout(_orderScroll);
         _fileFlyout = PickerFlyout(_fileScroll);
         _orderTrigger.Flyout = _orderFlyout;
@@ -336,6 +337,7 @@ internal sealed partial class EpisodeOrderDialog
             {
                 new Setter(FrameworkElement.MaxWidthProperty, 700d),
                 new Setter(Control.PaddingProperty, new Thickness(6)),
+                new Setter(Control.BackgroundProperty, Brush("SurfaceBrush")),
             },
         },
     };
