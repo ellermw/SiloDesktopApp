@@ -36,6 +36,8 @@ internal static class AdminIssueSettingsNativeFixture
     private sealed class Server : HttpMessageHandler
     {
         public TaskCompletionSource? LoadGate;
+        public TaskCompletionSource? SaveGate;
+        public TaskCompletionSource? TestGate;
         public int SettingsReadStatus = 200, TrackersReadStatus = 200, SaveStatus = 200, DeleteStatus = 204, TestMode;
         public bool Enabled = true, HasRows = true, HasPlugin = true, HasPrimary = true, HasSecondary = true, Tested;
         public string Destination = "primary";
@@ -56,6 +58,7 @@ internal static class AdminIssueSettingsNativeFixture
                     return SettingsReadStatus == 200 ? SettingsAnswer() : Problem(SettingsReadStatus, "Settings read refused");
                 SaveTag = request.Headers.IfMatch.Single().ToString();
                 SaveBody = await request.Content!.ReadAsStringAsync(ct);
+                if (SaveGate is { } save) await save.Task.WaitAsync(ct);
                 if (SaveStatus != 200) return Problem(SaveStatus, "Settings change refused");
                 using var body = JsonDocument.Parse(SaveBody);
                 Enabled = body.RootElement.GetProperty("enabled").GetBoolean();
@@ -78,6 +81,7 @@ internal static class AdminIssueSettingsNativeFixture
             if (path == Trackers + "/primary/test")
             {
                 Tested = true;
+                if (TestGate is { } test) await test.Task.WaitAsync(ct);
                 return TestMode switch
                 {
                     0 => Json("""{"ok":true}"""),
@@ -172,6 +176,8 @@ internal static class AdminIssueSettingsNativeFixture
             gate.SetResult();
             await Until(() => Shown(Page(), "IssuesTracker_secondary") && Shown(Page(), "IssuesEnabled"), "settings and tracker rows");
 
+            await ResizeAsync(window, host, 1440);
+            await Until(() => SidebarHasIssues(shell), "visible Issues sidebar topic");
             Check(AdminShellPage.CreateRegistry().IsVisible(request.Route), "the supported Issues Settings leaf is visible");
             var matches = AdminNavigation.SearchGroups("send issues to", AdminShellPage.CreateRegistry().IsVisible);
             Check(matches.SelectMany(group => group.Pages).Any(hit => hit.Route == request.Route), "Issues settings is searchable by the destination label");
@@ -211,7 +217,14 @@ internal static class AdminIssueSettingsNativeFixture
             Check(Page().Controller!.State.Changes == 2, "a save refusal preserves the draft");
             server.SaveStatus = 200;
             await Until(() => Find<Button>(Page(), "IssuesSave")?.IsEnabled == true, "retry available");
+            var saving = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            server.SaveGate = saving;
             Click(Page(), "IssuesSave");
+            await Until(() => Page().Controller?.State.Saving == true && Find<ToggleSwitch>(Page(), "IssuesEnabled")?.IsEnabled == false
+                && Find<ComboBox>(Page(), "IssuesDestination")?.IsEnabled == false, "General fields disabled while saving");
+            Check(Find<Button>(Page(), "IssuesSave")?.IsEnabled == false, "the pending save cannot be submitted again");
+            server.SaveGate = null;
+            saving.SetResult();
             await Until(() => HasText(toasts, "Settings saved") && server.Requests.Contains("GET " + Counts), "success toast and refreshed counts");
             Check(server.SaveTag == "\"settings-2\"" && server.SaveBody == """{"enabled":false,"active_tracker_connection_id":""}""",
                 "saving uses the reloaded validator and both settings fields");
@@ -226,7 +239,17 @@ internal static class AdminIssueSettingsNativeFixture
             {
                 server.TestMode = mode;
                 var before = server.Requests.Count(line => line == "GET " + Trackers);
+                var testing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                if (mode == 0) server.TestGate = testing;
                 Click(Page(), "IssuesTest_primary");
+                if (mode == 0)
+                {
+                    await Until(() => Page().Controller?.State.Testing == true && Find<Button>(Page(), "IssuesTest_primary")?.IsEnabled == false
+                        && Find<Button>(Page(), "IssuesTest_secondary")?.IsEnabled == false, "Test buttons disabled during a check");
+                    Check(true, "a pending connection test disables the Test buttons");
+                    server.TestGate = null;
+                    testing.SetResult();
+                }
                 await Until(() => HasText(toasts, message) && server.Requests.Count(line => line == "GET " + Trackers) > before &&
                     Find<Button>(Page(), "IssuesTest_primary")?.IsEnabled == true, "tracker test result " + mode);
                 Check(true, "tracker test displayed " + message + " and refreshed the last check");
@@ -294,6 +317,8 @@ internal static class AdminIssueSettingsNativeFixture
             var registry = AdminShellPage.CreateRegistry();
             Check(!registry.IsVisible(request.Route) && !AdminNavigation.SearchGroups("send issues to", registry.IsVisible).SelectMany(group => group.Pages).Any(),
                 "missing endpoint removes navigation and search");
+            await ResizeAsync(window, host, 1440);
+            Check(!SidebarHasIssues(shell), "the unsupported Issues topic is absent from the sidebar");
         }
         finally
         {
@@ -339,6 +364,9 @@ internal static class AdminIssueSettingsNativeFixture
     private static bool HasText(DependencyObject root, string label, bool startsWith = false) =>
         Visuals(root).OfType<TextBlock>().Any(text => text.Visibility == Visibility.Visible &&
             (startsWith ? text.Text.StartsWith(label, StringComparison.Ordinal) : text.Text == label));
+
+    private static bool SidebarHasIssues(AdminShellPage shell) =>
+        Visuals(shell).OfType<Button>().Any(button => button.IsLoaded && AutomationProperties.GetName(button) == "Issues");
 
     private static void Click(DependencyObject root, string id) => Invoke(Find<Button>(root, id) ?? throw new InvalidOperationException(id + " missing"));
     private static void Invoke(Button button) => ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)).Invoke();

@@ -267,7 +267,13 @@ public sealed class AdminIssueSettingsControllerTests
         Assert.Equal(2, h.Kit.Http.Requests.Count(request => request == "GET " + Trackers));
         Assert.Equal(2, h.Kit.Http.Requests.Count(request => request == "GET " + Settings));
         Assert.Equal(status == 204 && !dirty ? "\"cleared\"" : "\"saved\"", h.Page.State.Settings!.ETag);
-        if (dirty) Assert.Equal(new AdminIssueSettingsDraft(false, "one"), h.Page.State.Draft);
+        if (dirty)
+        {
+            Assert.Equal(new AdminIssueSettingsDraft(false, "one"), h.Page.State.Draft);
+            h.Page.Discard();
+            Assert.Equal(new AdminIssueSettingsDraft(true, ""), h.Page.State.Draft);
+            Assert.Equal("\"cleared\"", h.Page.State.Settings!.ETag);
+        }
         if (status == 204) Assert.Empty(h.Page.State.Trackers);
     }
 

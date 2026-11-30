@@ -23,7 +23,7 @@ public sealed class AdminIssueSettingsPage : Page, IAdminGutterScrollPage, IAdmi
         HorizontalContentAlignment = HorizontalAlignment.Stretch,
     };
     private readonly StackPanel _scrollContent = new() { HorizontalAlignment = HorizontalAlignment.Left };
-    private readonly StackPanel _body = new() { MaxWidth = 1120, HorizontalAlignment = HorizontalAlignment.Stretch };
+    private readonly StackPanel _body = new() { MaxWidth = 1120, HorizontalAlignment = HorizontalAlignment.Left };
     private readonly AdminSettingsGroup _general = new(T("settings.general.label"));
     private readonly AdminSettingsGroup _trackers = new(T("trackers.label"), T("trackers.description"));
     private readonly AdminSettingsSaveBar _saveBar = new("Issues");
@@ -32,7 +32,7 @@ public sealed class AdminIssueSettingsPage : Page, IAdminGutterScrollPage, IAdmi
     private readonly ComboBox _destination = U.Select(T("settings.general.destination"), "IssuesDestination", []);
     private readonly StackPanel _settingsLoading = new() { Spacing = 8, Margin = new(0, 14, 0, 14), Children = { U.Skeleton(36), U.Skeleton(36) } };
     private readonly TextBlock _settingsError = Failure(T("settings.loadFailed"), "IssuesSettingsError");
-    private readonly Border _conflict;
+    private readonly StackPanel _conflict;
     private readonly Button _reload = U.Action(AdminRequestsText.T("web.admin.common.editorConflict.reload"), "IssuesReload");
     private readonly AdminSettingsRow _enabledRow;
     private readonly AdminSettingsRow _destinationRow;
@@ -42,12 +42,12 @@ public sealed class AdminIssueSettingsPage : Page, IAdminGutterScrollPage, IAdmi
     private IReadOnlyList<AdminIssueTrackerConnection>? _options;
     private AdminIssueSettingsController? _controller;
     private AdminLeaveGuard? _leave;
-    private ContentDialog? _deleteDialog;
+    private ContentDialog? _dialog;
     private bool _sync;
 
     public FrameworkElement ScrollContent => _scrollContent;
     public AdminIssueSettingsController? Controller => _controller;
-    public bool RequiresLeaveConfirmation => _deleteDialog != null || _controller?.State.Busy == true || _leave?.RequiresConfirmation == true;
+    public bool RequiresLeaveConfirmation => _dialog != null || _controller?.State.Busy == true || _leave?.RequiresConfirmation == true;
 
     public AdminIssueSettingsPage()
     {
@@ -57,13 +57,18 @@ public sealed class AdminIssueSettingsPage : Page, IAdminGutterScrollPage, IAdmi
         AutomationProperties.SetAutomationId(_settingsLoading, "IssuesSettingsLoading");
         AutomationProperties.SetAutomationId(_enabled, "IssuesEnabled");
         AutomationProperties.SetAutomationId(_scroll, "IssuesScroll");
-        AutomationProperties.SetName(_scroll, T("settings.title"));
+        AutomationProperties.SetName(_scroll, AdminText.T("web.admin.settings.layout.regionLabel", new { label = T("settings.title") }));
+        AutomationProperties.SetName(_settingsLoading, AdminText.T("web.admin.settings.fields.loadingSettings"));
 
         var header = new Grid { ColumnSpacing = 12, Margin = new(0, 0, 0, 32) };
         header.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        header.Children.Add(U.Title(T("settings.title")));
-        _queue.VerticalAlignment = VerticalAlignment.Center;
+        var subtitle = U.Text(AdminText.T("web.admin.settings.search.issues.description"), 14, muted: true);
+        subtitle.MaxWidth = 800;
+        subtitle.LineHeight = 22.75;
+        subtitle.HorizontalAlignment = HorizontalAlignment.Left;
+        header.Children.Add(new StackPanel { Spacing = 8, Children = { U.Title(T("settings.title")), subtitle } });
+        _queue.VerticalAlignment = VerticalAlignment.Top;
         Grid.SetColumn(_queue, 1);
         header.Children.Add(_queue);
         _queue.Click += (_, _) => AdminShellPage.Open(new(AdminRoute.IssueQueue));
@@ -73,13 +78,8 @@ public sealed class AdminIssueSettingsPage : Page, IAdminGutterScrollPage, IAdmi
         _destinationRow = new(T("settings.general.destination"), T("settings.general.destinationDescription"), _destination);
         var note = U.Text(AdminRequestsText.T("web.admin.common.editorConflict.message"), 13);
         AutomationProperties.SetLiveSetting(note, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Assertive);
-        var conflictContent = new StackPanel { Spacing = 8, Children = { note, _reload } };
+        _conflict = new() { Spacing = 8, Margin = new(0, 14, 0, 14), Children = { note, _reload } };
         _reload.HorizontalAlignment = HorizontalAlignment.Left;
-        _conflict = new()
-        {
-            Child = conflictContent, Padding = new(12), Margin = new(0, 14, 0, 14),
-            BorderThickness = new(1), CornerRadius = new(8), BorderBrush = U.Brush("BorderBrush"), Background = U.Brush("SurfaceBrush"),
-        };
         AutomationProperties.SetAutomationId(_conflict, "IssuesConflict");
         _general.Add(_settingsLoading);
         _general.Add(_settingsError);
@@ -331,7 +331,7 @@ public sealed class AdminIssueSettingsPage : Page, IAdminGutterScrollPage, IAdmi
     private async Task ConfirmDeleteAsync(AdminIssueTrackerConnection row, MonitorAuthorityLease owner)
     {
         var controller = _controller;
-        if (controller == null || _deleteDialog != null || XamlRoot == null || !owner.IsCurrent) return;
+        if (controller == null || _dialog != null || XamlRoot == null || !owner.IsCurrent) return;
         var dialog = WithId(new ContentDialog
         {
             XamlRoot = XamlRoot, Title = T("trackers.deleteConfirm.title"),
@@ -353,15 +353,15 @@ public sealed class AdminIssueSettingsPage : Page, IAdminGutterScrollPage, IAdmi
                 deferral.Complete();
             }
         };
-        _deleteDialog = dialog;
+        _dialog = dialog;
         try { await dialog.ShowAsync(); }
         catch (InvalidOperationException) { }
-        finally { if (ReferenceEquals(_deleteDialog, dialog)) _deleteDialog = null; }
+        finally { if (ReferenceEquals(_dialog, dialog)) _dialog = null; }
     }
 
-    public Task<bool> CanLeaveAsync() => _deleteDialog != null || _controller?.State.Busy == true
+    public Task<bool> CanLeaveAsync() => _dialog != null || _controller?.State.Busy == true
         ? Task.FromResult(false)
-        : _leave?.CanLeaveAsync(owner => U.ConfirmDiscardAsync(this, owner)) ?? Task.FromResult(true);
+        : _leave?.CanLeaveAsync(owner => U.ConfirmDiscardAsync(this, owner, () => _dialog, dialog => _dialog = dialog)) ?? Task.FromResult(true);
 
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
@@ -371,8 +371,8 @@ public sealed class AdminIssueSettingsPage : Page, IAdminGutterScrollPage, IAdmi
 
     public void SuspendAdminPage()
     {
-        _deleteDialog?.Hide();
-        _deleteDialog = null;
+        _dialog?.Hide();
+        _dialog = null;
         if (_controller is not { } controller) return;
         _authority.AvailabilityChanged -= OnAuthorityChanged;
         _controller = null;

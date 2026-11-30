@@ -36,7 +36,7 @@ public sealed class AdminIssueSettingsAvailability(AdminIssuesApi api, AdminMoni
             Publish(owner, revision, true);
             return result;
         }
-        catch (Exception error) when (owner.IsCurrent && error is not OperationCanceledException)
+        catch (Exception error) when (owner.IsCurrent)
         {
             Publish(owner, revision, error is not ApiException { StatusCode: 404 or 501 });
             throw;
@@ -65,6 +65,7 @@ public sealed record AdminIssueSettingsState
 {
     public MonitorAuthorityLease? Owner { get; init; }
     public AdminIssueSettings? Settings { get; init; }
+    internal AdminIssueSettings? LatestSettings { get; init; }
     public AdminIssueSettingsDraft? Draft { get; init; }
     public IReadOnlyList<AdminIssueTrackerConnection> Trackers { get; init; } = [];
     public IReadOnlyList<AdminIssueTrackerKind> Kinds { get; init; } = [];
@@ -135,7 +136,7 @@ public sealed class AdminIssueSettingsController : IDisposable
     {
         if (State.Owner is not { } owner) return;
         Update(owner, state => !state.Saving && state.Settings is { } saved
-            ? state with { Conflict = false, Draft = AdminIssueSettingsDraft.From(saved) } : state);
+            ? Adopt(state, state.LatestSettings ?? saved) : state);
     }
 
     public Task ReloadAsync()
@@ -213,11 +214,11 @@ public sealed class AdminIssueSettingsController : IDisposable
         {
             var settings = await _availability.ReadAsync(owner).ConfigureAwait(false);
             Update(owner, state => adopt || state.Changes == 0
-                ? Adopt(state, settings) : state with { SettingsLoading = false, SettingsFailed = false });
+                ? Adopt(state, settings) : state with { LatestSettings = settings, SettingsLoading = false, SettingsFailed = false });
         }
         catch (ApiException error) when (error.StatusCode is 404 or 501)
         {
-            Update(owner, state => state with { Unsupported = true, Settings = null, Draft = null, SettingsLoading = false });
+            Update(owner, state => state with { Unsupported = true, Settings = null, LatestSettings = null, Draft = null, SettingsLoading = false });
         }
         catch (Exception)
         {
@@ -250,13 +251,13 @@ public sealed class AdminIssueSettingsController : IDisposable
 
     private async Task RefreshCountsAsync(MonitorAuthorityLease owner)
     {
-        try { await _counts.GetAsync(owner, force: true).ConfigureAwait(false); }
+        try { await _counts.RefreshAfterWriteAsync(owner).ConfigureAwait(false); }
         catch (Exception) { } // A counts read cannot change the result of an accepted settings save.
     }
 
     private static AdminIssueSettingsState Adopt(AdminIssueSettingsState state, AdminIssueSettings settings) => state with
     {
-        Settings = settings, Draft = AdminIssueSettingsDraft.From(settings), SettingsLoading = false,
+        Settings = settings, LatestSettings = settings, Draft = AdminIssueSettingsDraft.From(settings), SettingsLoading = false,
         SettingsFailed = false, Conflict = false, Unsupported = false,
     };
 
