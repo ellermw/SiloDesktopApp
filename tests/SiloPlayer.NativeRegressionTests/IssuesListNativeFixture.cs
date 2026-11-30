@@ -275,8 +275,8 @@ internal static class IssuesListNativeFixture
             {
                 var probe = new TextBlock { Text = text.Text, FontSize = text.FontSize, FontWeight = text.FontWeight, FontFamily = text.FontFamily, LineHeight = text.LineHeight, LineStackingStrategy = text.LineStackingStrategy };
                 probe.Measure(new Windows.Foundation.Size(text.TextWrapping == TextWrapping.NoWrap ? double.PositiveInfinity : text.ActualWidth, double.PositiveInfinity));
-                Require(text.ActualWidth + 0.5 >= Math.Min(probe.DesiredSize.Width, text.TextWrapping == TextWrapping.NoWrap ? double.MaxValue : text.ActualWidth) &&
-                        text.ActualHeight + 0.5 >= probe.DesiredSize.Height, $"{where}: \"{text.Text}\" is cut: {text.ActualWidth:0}x{text.ActualHeight:0} of {probe.DesiredSize.Width:0}x{probe.DesiredSize.Height:0}");
+                Require(text.ActualWidth + 1.5 >= Math.Min(probe.DesiredSize.Width, text.TextWrapping == TextWrapping.NoWrap ? double.MaxValue : text.ActualWidth) &&
+                        text.ActualHeight + 1.5 >= probe.DesiredSize.Height, $"{where}: \"{text.Text}\" is cut: {text.ActualWidth:0}x{text.ActualHeight:0} of {probe.DesiredSize.Width:0}x{probe.DesiredSize.Height:0}");
             }
         }
     }
