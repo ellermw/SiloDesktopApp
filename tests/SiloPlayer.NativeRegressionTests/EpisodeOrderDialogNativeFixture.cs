@@ -495,7 +495,9 @@ internal static partial class EpisodeOrderDialogNativeFixture
             var at = item.TransformToVisual(scroll).TransformPoint(new Windows.Foundation.Point());
             if (at.Y < 0 || at.Y + item.ActualHeight > scroll.ActualHeight) return false;
             Check(at.X >= -1 && at.X + item.ActualWidth <= scroll.ActualWidth - scroll.Padding.Right + 1,
-                "Dialog text overlaps the scrollbar gutter.");
+                $"Dialog text '{(item as TextBlock)?.Text}' overlaps the scrollbar gutter in " +
+                $"{AutomationProperties.GetAutomationId(scroll)}: x={at.X:0.##}, width={item.ActualWidth:0.##}, " +
+                $"scroll width={scroll.ActualWidth:0.##}, gutter={scroll.Padding.Right:0.##}.");
         }
         return true;
     }
