@@ -50,12 +50,14 @@ internal sealed partial class EpisodeOrderDialog
             handle.AddHandler(PointerPressedEvent, new PointerEventHandler((_, args) =>
             {
                 var pointer = args.GetCurrentPoint(_owner._root);
-                if (_busy || _drag != null || !pointer.IsInContact) return;
+                if (_busy || _drag != null) return;
                 // A mouse reports IsInContact for any button. Start only on its primary button.
-                if (args.Pointer.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Mouse &&
-                    !pointer.Properties.IsLeftButtonPressed) return;
+                var primary = args.Pointer.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Mouse
+                    ? pointer.Properties.IsLeftButtonPressed : pointer.IsInContact;
+                if (!primary) return;
                 handle.Focus(FocusState.Pointer);
-                if (!handle.CapturePointer(args.Pointer)) return;
+                if (!handle.CapturePointer(args.Pointer) &&
+                    handle.PointerCaptures?.Any(captured => captured.PointerId == args.Pointer.PointerId) != true) return;
                 _drag = new(key, season, handle, args.Pointer, pointer.Position);
                 args.Handled = true;
             }), true);

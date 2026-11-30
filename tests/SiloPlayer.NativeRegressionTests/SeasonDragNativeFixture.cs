@@ -23,6 +23,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
         var hasCursor = DragGetCursorPos(out var previous);
         Check(hasCursor, "Could not preserve the pointer before the drag fixture.");
         var mouseDown = false;
+        var pointerTrace = new Queue<string>();
         var presenter = window.AppWindow.Presenter as Microsoft.UI.Windowing.OverlappedPresenter;
         var wasTopmost = presenter?.IsAlwaysOnTop == true;
         try
@@ -165,7 +166,8 @@ internal static partial class EpisodeOrderDialogNativeFixture
                 $"dialog={PopupDialog(root) == dialog}, primary={dialog.PrimaryButtonText}, preview={AnyPreview()}, " +
                 $"seasons=[{string.Join(", ", Desc<RadioButton>(dialog).Where(radio => AutomationProperties.GetAutomationId(radio)
                     .StartsWith("arranger-season-", StringComparison.Ordinal)).Select(AutomationProperties.GetName))}], " +
-                $"rows=[{string.Join(", ", Realized().Take(20).Select(row => row.Tag))}], writes={wire.CustomWrites}");
+                $"rows=[{string.Join(", ", Realized().Take(20).Select(row => row.Tag))}], writes={wire.CustomWrites}; " +
+                $"pointer=[{string.Join(" | ", pointerTrace)}]");
             RadioButton? Season(string label) => Desc<RadioButton>(dialog).FirstOrDefault(radio =>
                 radio.IsLoaded && AutomationProperties.GetAutomationId(radio).StartsWith("arranger-season-", StringComparison.Ordinal)
                 && AutomationProperties.GetName(radio).StartsWith(label + " · ", StringComparison.Ordinal));
@@ -253,8 +255,22 @@ internal static partial class EpisodeOrderDialogNativeFixture
         async Task BeginAsync(Button grip)
         {
             var downSeen = false;
-            void OnDown(object sender, PointerRoutedEventArgs args) => downSeen = true;
+            void OnDown(object sender, PointerRoutedEventArgs args)
+            {
+                downSeen = true;
+                var point = args.GetCurrentPoint(root);
+                Trace($"press {point.Position}, contact={point.IsInContact}, left={point.Properties.IsLeftButtonPressed}, captures={grip.PointerCaptures?.Count}");
+            }
+            void OnMove(object sender, PointerRoutedEventArgs args)
+            {
+                var point = args.GetCurrentPoint(root);
+                Trace($"move {point.Position}, left={point.Properties.IsLeftButtonPressed}, captures={grip.PointerCaptures?.Count}");
+            }
+            void OnLost(object sender, PointerRoutedEventArgs args) => Trace("capture lost");
             var listener = new PointerEventHandler(OnDown);
+            // Each drag uses a current, often newly realized, handle.
+            grip.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler(OnMove), true);
+            grip.PointerCaptureLost += OnLost;
             grip.AddHandler(UIElement.PointerPressedEvent, listener, true);
             try
             {
@@ -277,7 +293,23 @@ internal static partial class EpisodeOrderDialogNativeFixture
                 Y = (int)Math.Round((bounds.Y + bounds.Height / 2) * scale) };
             Check(DragClientToScreen(hwnd, ref point) && DragOwnsWindow(DragWindowFromPoint(point)),
                 "Native pointer target is outside the owned fixture window.");
-            Check(DragSetCursorPos(point.X, point.Y), "Could not move the real fixture pointer.");
+            Trace($"aim {bounds.X + bounds.Width / 2:0},{bounds.Y + bounds.Height / 2:0}");
+            if (!mouseDown)
+            {
+                Check(DragSetCursorPos(point.X, point.Y), "Could not position the fixture pointer.");
+                return;
+            }
+            // Send movement through Windows' input pipeline while held so
+            // the WinUI island receives the real pointer event and capture.
+            var x = (uint)Math.Clamp(Math.Round((point.X - DragGetSystemMetrics(76)) * 65535d / (DragGetSystemMetrics(78) - 1)), 0, 65535);
+            var y = (uint)Math.Clamp(Math.Round((point.Y - DragGetSystemMetrics(77)) * 65535d / (DragGetSystemMetrics(79) - 1)), 0, 65535);
+            DragMouseEvent(0xE001, x, y, 0, 0); // move, absolute, virtual desktop, no coalescing
+        }
+
+        void Trace(string line)
+        {
+            if (pointerTrace.Count == 10) pointerTrace.Dequeue();
+            pointerTrace.Enqueue(line);
         }
 
         void Release()
@@ -296,6 +328,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
     [DllImport("user32.dll", EntryPoint = "SetCursorPos")] private static extern bool DragSetCursorPos(int x, int y);
     [DllImport("user32.dll", EntryPoint = "GetForegroundWindow")] private static extern nint DragGetForegroundWindow();
     [DllImport("user32.dll", EntryPoint = "WindowFromPoint")] private static extern nint DragWindowFromPoint(DragScreenPoint point);
+    [DllImport("user32.dll", EntryPoint = "GetSystemMetrics")] private static extern int DragGetSystemMetrics(int index);
     [DllImport("user32.dll", EntryPoint = "mouse_event")] private static extern void DragMouseEvent(uint flags, uint x, uint y, uint data, nuint extra);
 
     private sealed partial class Wire
