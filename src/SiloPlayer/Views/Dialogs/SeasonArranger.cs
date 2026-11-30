@@ -44,6 +44,7 @@ internal sealed partial class EpisodeOrderDialog
         {
             _owner = owner;
             _model = model;
+            RegisterDragEvents();
             RowDefinitions.Add(new() { Height = GridLength.Auto });
             RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });
             Grid.SetRow(_panes, 1);

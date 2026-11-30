@@ -55,7 +55,8 @@ internal static partial class EpisodeOrderDialogNativeFixture
 
             await BeginAsync(seasonGrip);
             MovePointer(SeasonRow(bridge));
-            await Wait(() => Highlighted(SeasonRow(bridge)), "real season drag highlights the other season");
+            await Until(() => Highlighted(SeasonRow(bridge)), "real season drag highlights the other season", () =>
+                $"background opacity={RowBackground(SeasonRow(bridge))?.Opacity:R}; pointer=[{string.Join(" | ", pointerTrace)}]");
             await CaptureDialogAsync(dialog, "arranger-drag-season-hover");
             Release();
             await Wait(() => Season("Season 1 · Bridge") != null && Season("Season 2 · Prologue") is { IsChecked: true }
@@ -180,8 +181,8 @@ internal static partial class EpisodeOrderDialogNativeFixture
             string NameOfGrip(string kind, string key) => AutomationProperties.GetName(Grip(kind, key));
             bool AnyPreview() => VisiblePart<Border>(dialog, "arranger-drag-preview") != null;
             bool PreviewText(string label) => VisiblePart<Border>(dialog, "arranger-drag-preview") is { } preview && HasText(preview, label);
-            bool Highlighted(FrameworkElement? row) => (row switch { Grid grid => grid.Background, Control control => control.Background, _ => null })
-                is SolidColorBrush { Opacity: .2 };
+            bool Highlighted(FrameworkElement? row) => RowBackground(row) is SolidColorBrush brush && Math.Abs(brush.Opacity - .2) < .005;
+            Brush? RowBackground(FrameworkElement? row) => row switch { Grid grid => grid.Background, Control control => control.Background, _ => null };
             IEnumerable<Grid> Realized() => Desc<Grid>(VisiblePart<ItemsRepeater>(dialog, "arranger-episodes"))
                 .Where(row => row.Tag is string && row.IsLoaded);
             bool Order(params string[] keys)
@@ -259,18 +260,9 @@ internal static partial class EpisodeOrderDialogNativeFixture
             {
                 downSeen = true;
                 var point = args.GetCurrentPoint(root);
-                Trace($"press {point.Position}, contact={point.IsInContact}, left={point.Properties.IsLeftButtonPressed}, captures={grip.PointerCaptures?.Count}");
+                Trace($"press {point.Position}, contact={point.IsInContact}, left={point.Properties.IsLeftButtonPressed}");
             }
-            void OnMove(object sender, PointerRoutedEventArgs args)
-            {
-                var point = args.GetCurrentPoint(root);
-                Trace($"move {point.Position}, left={point.Properties.IsLeftButtonPressed}, captures={grip.PointerCaptures?.Count}");
-            }
-            void OnLost(object sender, PointerRoutedEventArgs args) => Trace("capture lost");
             var listener = new PointerEventHandler(OnDown);
-            // Each drag uses a current, often newly realized, handle.
-            grip.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler(OnMove), true);
-            grip.PointerCaptureLost += OnLost;
             grip.AddHandler(UIElement.PointerPressedEvent, listener, true);
             try
             {

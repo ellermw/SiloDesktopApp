@@ -18,11 +18,10 @@ internal sealed partial class EpisodeOrderDialog
         private ScrollViewer? _seasonScroll;
         private Microsoft.UI.Dispatching.DispatcherQueueTimer? _dragScrollTimer;
 
-        private sealed class Drag(string key, bool season, Button handle, Pointer? pointer, Point origin)
+        private sealed class Drag(string key, bool season, Pointer? pointer, Point origin)
         {
             internal readonly string Key = key;
             internal readonly bool Season = season;
-            internal readonly Button Handle = handle;
             internal readonly Pointer? Pointer = pointer;
             internal readonly Point Origin = origin;
             internal Point Position = origin;
@@ -34,34 +33,52 @@ internal sealed partial class EpisodeOrderDialog
 
         private sealed record DropTarget(string Key, bool Season, FrameworkElement Row);
 
+        private sealed class GripButton(Func<Button, PointerRoutedEventArgs, bool> begin) : Button
+        {
+            protected override void OnPointerPressed(PointerRoutedEventArgs args)
+            {
+                if (begin(this, args)) args.Handled = true;
+                else base.OnPointerPressed(args);
+            }
+        }
+
         private static string GripId(string key, bool season) => "arranger-drag-" + (season ? "season-" : "episode-") + key;
 
         private Button DragHandle(string key, string label, bool season)
         {
             var name = A("drag", ("name", label));
-            var handle = _owner.Command(name, GripId(key, season));
-            handle.Content = WebUiIcon.Create("grip-vertical", 16, Brush("SecondaryTextBrush"));
-            handle.Padding = new Thickness(0);
-            handle.Width = handle.Height = 44;
-            handle.MinWidth = handle.MinHeight = 44;
-            handle.IsEnabled = !_busy;
+            var handle = new GripButton((button, args) => BeginPointerDrag(button, key, season, args))
+            {
+                Style = (Style)Application.Current.Resources["GhostButtonStyle"],
+                Content = WebUiIcon.Create("grip-vertical", 16, Brush("SecondaryTextBrush")),
+                Padding = new Thickness(0), Width = 44, Height = 44, MinWidth = 44, MinHeight = 44,
+                IsEnabled = !_busy,
+            };
+            AutomationProperties.SetName(handle, name);
+            AutomationProperties.SetAutomationId(handle, GripId(key, season));
             ToolTipService.SetToolTip(handle, name);
             if (season) _focusTargets[GripId(key, true)] = handle;
-            handle.AddHandler(PointerPressedEvent, new PointerEventHandler((_, args) =>
-            {
-                var pointer = args.GetCurrentPoint(_owner._root);
-                if (_busy || _drag != null) return;
-                // A mouse reports IsInContact for any button. Start only on its primary button.
-                var primary = args.Pointer.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Mouse
-                    ? pointer.Properties.IsLeftButtonPressed : pointer.IsInContact;
-                if (!primary) return;
-                handle.Focus(FocusState.Pointer);
-                if (!handle.CapturePointer(args.Pointer) &&
-                    handle.PointerCaptures?.Any(captured => captured.PointerId == args.Pointer.PointerId) != true) return;
-                _drag = new(key, season, handle, args.Pointer, pointer.Position);
-                args.Handled = true;
-            }), true);
-            handle.AddHandler(PointerMovedEvent, new PointerEventHandler((_, args) =>
+            handle.PreviewKeyDown += (_, args) => DragKey(handle, key, season, args);
+            return handle;
+        }
+
+        private bool BeginPointerDrag(Button handle, string key, bool season, PointerRoutedEventArgs args)
+        {
+            if (_busy || _drag != null) return false;
+            var pointer = args.GetCurrentPoint(_owner._root);
+            // A mouse reports IsInContact for any button. Start only on its primary button.
+            var primary = args.Pointer.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Mouse
+                ? pointer.Properties.IsLeftButtonPressed : pointer.IsInContact;
+            if (!primary || !CapturePointer(args.Pointer)) return false;
+            // Keep capture on the arranger when scrolling recycles the source grip.
+            _drag = new(key, season, args.Pointer, pointer.Position);
+            handle.Focus(FocusState.Pointer);
+            return true;
+        }
+
+        private void RegisterDragEvents()
+        {
+            AddHandler(PointerMovedEvent, new PointerEventHandler((_, args) =>
             {
                 if (_drag is not { } drag || drag.Pointer?.PointerId != args.Pointer.PointerId) return;
                 var point = args.GetCurrentPoint(_owner._root).Position;
@@ -76,7 +93,7 @@ internal sealed partial class EpisodeOrderDialog
                 UpdatePointerDrag(drag);
                 args.Handled = true;
             }), true);
-            handle.AddHandler(PointerReleasedEvent, new PointerEventHandler((_, args) =>
+            AddHandler(PointerReleasedEvent, new PointerEventHandler((_, args) =>
             {
                 if (_drag is not { } drag || drag.Pointer?.PointerId != args.Pointer.PointerId) return;
                 args.Handled = true;
@@ -84,19 +101,14 @@ internal sealed partial class EpisodeOrderDialog
                 if (drag.Started) UpdatePointerDrag(drag);
                 FinishDrag(drag, apply: drag.Started);
             }), true);
-            handle.PointerCanceled += (_, args) =>
+            PointerCanceled += (_, args) =>
             {
                 if (_drag?.Pointer?.PointerId == args.Pointer.PointerId) CancelDrag();
             };
-            handle.PointerCaptureLost += (_, args) =>
+            PointerCaptureLost += (_, args) =>
             {
-                var lost = _drag;
-                if (lost?.Pointer?.PointerId != args.Pointer.PointerId) return;
-                // The button can release its capture while routing PointerReleased.
-                DispatcherQueue.TryEnqueue(() => { if (ReferenceEquals(lost, _drag)) CancelDrag(); });
+                if (_drag?.Pointer?.PointerId == args.Pointer.PointerId) CancelDrag();
             };
-            handle.PreviewKeyDown += (_, args) => DragKey(handle, key, season, args);
-            return handle;
         }
 
         private void DragKey(Button handle, string key, bool season, KeyRoutedEventArgs args)
@@ -106,7 +118,7 @@ internal sealed partial class EpisodeOrderDialog
             {
                 args.Handled = true;
                 if (_drag is { } active) { FinishDrag(active, apply: true); return; }
-                var drag = _drag = new(key, season, handle, null, new());
+                var drag = _drag = new(key, season, null, new());
                 drag.Position = handle.TransformToVisual(_owner._root)
                     .TransformPoint(new Point(handle.ActualWidth, handle.ActualHeight / 2));
                 ShowDragPreview(drag);
@@ -197,11 +209,12 @@ internal sealed partial class EpisodeOrderDialog
         private void PositionPreview(Drag drag)
         {
             if (drag.Preview is not { } preview) return;
-            Canvas.SetLeft(preview, Math.Clamp(drag.Position.X + 14, 0,
-                Math.Max(0, _owner._root.ActualWidth - preview.DesiredSize.Width - 2)));
-            Canvas.SetTop(preview, Math.Clamp(drag.Position.Y + 14, 0,
-                Math.Max(0, _owner._root.ActualHeight - preview.DesiredSize.Height - 2)));
+            Canvas.SetLeft(preview, PreviewOffset(drag.Position.X, preview.DesiredSize.Width, _owner._root.ActualWidth));
+            Canvas.SetTop(preview, PreviewOffset(drag.Position.Y, preview.DesiredSize.Height, _owner._root.ActualHeight));
         }
+
+        private static double PreviewOffset(double position, double size, double extent) =>
+            Math.Clamp(position + 14 + size <= extent ? position + 14 : position - size - 14, 0, Math.Max(0, extent - size));
 
         private void StartDragScroll()
         {
@@ -243,7 +256,7 @@ internal sealed partial class EpisodeOrderDialog
             SetDropTarget(drag, null);
             _owner._dragLayer.Children.Clear();
             _owner._dragLayer.Visibility = Visibility.Collapsed;
-            if (drag.Pointer != null) drag.Handle.ReleasePointerCapture(drag.Pointer);
+            if (drag.Pointer != null) ReleasePointerCapture(drag.Pointer);
             if (!apply || target == null || _busy) return;
             if (drag.Season)
             {
