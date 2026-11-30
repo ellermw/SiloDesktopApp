@@ -331,6 +331,7 @@ internal sealed partial class EpisodeOrderDialog : ContentDialog
         _subtitle.Visibility = _confirming ? Visibility.Collapsed : Visibility.Visible;
         PrimaryButtonText = _confirming ? AppStrings.Get("web.item.arrangeSeasons.discard") : T("apply");
         CloseButtonText = AppStrings.Get(_confirming ? "web.item.arrangeSeasons.keepEditing" : "common.cancel");
+        DefaultButton = _confirming ? ContentDialogButton.Close : ContentDialogButton.Primary;
         IsPrimaryButtonEnabled = _confirming || !_saving && !_readingConflict && _state?.CanApply == true;
         IsSecondaryButtonEnabled = false;
         _corner.IsEnabled = !_saving;
@@ -424,6 +425,12 @@ internal sealed partial class EpisodeOrderDialog : ContentDialog
         var commands = EditorDialogPresentation.Descendants<Grid>(this).FirstOrDefault(grid => grid.Name == "CommandSpace");
         if (commands?.Children.OfType<Button>().FirstOrDefault(button => button.Name == "PrimaryButton") is { } primary)
         {
+            if (_confirming)
+            {
+                primary.Style = (Style)Application.Current.Resources["DestructiveButtonStyle"];
+                primary.Background = Brush("DestructiveFillBrush");
+                primary.Foreground = Brush("DestructiveForegroundBrush");
+            }
             if (!commands.Children.Contains(_savingRing)) commands.Children.Add(_savingRing);
             Grid.SetColumn(_savingRing, Grid.GetColumn(primary));
             Grid.SetRow(_savingRing, Grid.GetRow(primary));

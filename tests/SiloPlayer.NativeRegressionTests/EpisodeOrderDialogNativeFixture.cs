@@ -154,7 +154,8 @@ internal static class EpisodeOrderDialogNativeFixture
             Check(Math.Abs(sourceText.FontSize - 16.25) < .1, "The picker label has the wrong Extra Large size.");
             ((Flyout)Find<Button>(dialog, "episode-order-picker")!.Flyout).Hide();
             Click(Find<Button>(dialog, "episode-order-files-compact")!);
-            await Until(() => Find<Button>(dialog, "episode-order-files")?.Visibility == Visibility.Visible, "recomputed Extra Large header");
+            await Until(() => Find<Button>(dialog, "episode-order-files")?.Visibility == Visibility.Visible
+                && VisibleText(dialog, "Provider seasons"), "recomputed Extra Large header");
             CheckTextScale(dialog, 1.25);
             dialog.Hide();
             await Until(() => PopupDialog(root) == null, "extra-large editor closed");
