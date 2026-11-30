@@ -19,7 +19,7 @@ using SiloPlayer.Services;
 using SiloPlayer.ViewModels;
 using SiloPlayer.Views;
 
-internal static class EpisodeOrderDialogNativeFixture
+internal static partial class EpisodeOrderDialogNativeFixture
 {
     private const string Series = "series-order";
     private const string Title = "The Gate";
@@ -29,7 +29,7 @@ internal static class EpisodeOrderDialogNativeFixture
     private const string Saved = "The episode order is saved, but renumbering didn't start.";
     private const string Failed = "The order is saved, but renumbering The Gate failed. Refresh the series to try again.";
 
-    internal static async Task RunAsync()
+    internal static async Task RunAsync(bool preview = false)
     {
         var slot = typeof(SiloPlayer.App).GetField("_services", BindingFlags.NonPublic | BindingFlags.Static)!;
         var original = (IServiceProvider)slot.GetValue(null)!;
@@ -52,7 +52,8 @@ internal static class EpisodeOrderDialogNativeFixture
         var window = new Window { Content = root };
         var activity = typeof(SiloPlayer.App).Assembly.GetType("SiloPlayer.Services.EpisodeOrderActivity")!;
         using var local = new ServiceCollection()
-            .AddSingleton(client).AddSingleton(auth).AddSingleton(catalog).AddSingleton(maintenance)
+            .AddSingleton(client).AddSingleton(auth).AddSingleton(catalog).AddSingleton(maintenance).AddSingleton(http)
+            .AddSingleton(_ => new ImageService(Path.Combine(Program.ResultDirectory, "episode-order-artwork")))
             .AddSingleton(new EpisodeOrderApi(client, maintenance))
             .AddSingleton(activity, Activator.CreateInstance(activity, nonPublic: true)!)
             .AddSingleton(new DetailMetadataChangeHub(cache, coalesceWindow: TimeSpan.FromMilliseconds(40)))
@@ -71,6 +72,14 @@ internal static class EpisodeOrderDialogNativeFixture
             await Until(() => frame.XamlRoot != null, "fixture root");
 
             auth.SetCurrentUser(new() { Id = "admin", Role = "admin" });
+            if (preview)
+            {
+                wire.CapabilitySupported = true;
+                wire.PreviewFixture = true;
+                var target = await Navigate(Series);
+                await RunPreviewAsync(root, window, settings, wire, ready => OpenAsync(target, waitForFit: ready));
+                return;
+            }
             var page = await Navigate("series-legacy");
             await Until(() => wire.CapabilityReads >= 2, "legacy capability response");
             Check(Entry(page) == null && !SummaryVisible(page), "A missing capability shows Episode Order.");
@@ -353,10 +362,12 @@ internal static class EpisodeOrderDialogNativeFixture
         Check(Desc<Button>(surface).Any(button => AutomationProperties.GetName(button) == "Close"
             && button.ActualWidth > 0 && VisibleIn(button, surface)),
             "The corner close button is missing from the realized dialog.");
-        var checkAllText = name is "episode-order-large" or "episode-order-extra-large";
+        var checkAllText = name is "episode-order-large" or "episode-order-extra-large" ||
+            name.StartsWith("preview-", StringComparison.Ordinal);
         foreach (var text in Desc<TextBlock>(surface).Where(t => t.ActualWidth > 0 && t.ActualHeight > 0 && VisibleIn(t, surface) &&
-            (checkAllText || t.Text.Contains("Watch history, progress") || t.Text.Contains("won't be placed") || t.Text.Contains("Discard your changes")
-                || t.Text.Contains("The series keeps its current episode order."))))
+            (checkAllText && InScrollViewport(t, surface) || !checkAllText && (t.Text.Contains("Watch history, progress") ||
+                t.Text.Contains("Discard your changes")
+                || t.Text.Contains("The series keeps its current episode order.")))))
             Inside(text, surface);
         var body = Desc<ScrollViewer>(surface).FirstOrDefault(view => view.ActualHeight > 0 && VisibleIn(view, surface));
         if (body != null)
@@ -366,6 +377,19 @@ internal static class EpisodeOrderDialogNativeFixture
                 "Apply is inside the scroll area.");
             Check(body.ScrollableWidth < 1, "Dialog scrolls horizontally.");
         }
+    }
+
+    private static bool InScrollViewport(FrameworkElement item, FrameworkElement surface)
+    {
+        for (var parent = VisualTreeHelper.GetParent(item); parent != null && parent != surface; parent = VisualTreeHelper.GetParent(parent))
+        {
+            if (parent is not ScrollViewer scroll) continue;
+            var at = item.TransformToVisual(scroll).TransformPoint(new Windows.Foundation.Point());
+            if (at.Y < 0 || at.Y + item.ActualHeight > scroll.ActualHeight) return false;
+            Check(at.X >= -1 && at.X + item.ActualWidth <= scroll.ActualWidth - scroll.Padding.Right + 1,
+                "Dialog text overlaps the scrollbar gutter.");
+        }
+        return true;
     }
 
     private static async Task CaptureSummaryAsync(ItemDetailPage page, string name)
@@ -491,7 +515,7 @@ internal static class EpisodeOrderDialogNativeFixture
         public object? GetService(Type type) => local.GetService(type) ?? original.GetService(type);
     }
 
-    private sealed class Wire : HttpMessageHandler
+    private sealed partial class Wire : HttpMessageHandler
     {
         private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
         private EpisodeOrderChoice _choice = new();
@@ -536,6 +560,7 @@ internal static class EpisodeOrderDialogNativeFixture
                 FitQueries.Enqueue(request.RequestUri.Query);
                 if (PreviewGate != null) await PreviewGate.Task.WaitAsync(ct);
                 if (PreviewFails) return Problem(500);
+                if (PreviewFixture) return Tagged(Json(PreviewResponse(request.RequestUri.Query)));
                 var named = request.RequestUri.Query.Contains("order_id=dvd");
                 var tmdb = request.RequestUri.Query.Contains("file_order=tmdb");
                 var fits = new List<EpisodeOrderFileFit> { new("", 5, 5, 5), new("tmdb", 6, 6, 6) };
@@ -543,6 +568,8 @@ internal static class EpisodeOrderDialogNativeFixture
                 return Tagged(Json(new AdminCustomSeasons(false, _choice, "tvdb", [], 6, tmdb || named ? 6 : 5,
                     tmdb || named ? [] : ["No match.mkv"], fits)));
             }
+            if (path.StartsWith("/preview-art/", StringComparison.Ordinal))
+                return PreviewArtwork(path);
             if (path == "/api/v2/admin/jobs/renumber")
             {
                 if (JobGate != null) await JobGate.Task.WaitAsync(ct);
