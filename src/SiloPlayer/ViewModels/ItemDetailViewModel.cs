@@ -199,10 +199,18 @@ public partial class ItemDetailViewModel : ObservableObject,
     public ItemDetailViewModel(
         CatalogApi catalogApi,
         ItemDetailPrefetchCache detailPrefetchCache)
+        : this(catalogApi, detailPrefetchCache, null)
+    {
+    }
+
+    internal ItemDetailViewModel(
+        CatalogApi catalogApi,
+        ItemDetailPrefetchCache detailPrefetchCache,
+        TimeProvider? localProgressTimeProvider)
     {
         _catalogApi = catalogApi;
         _detailPrefetchCache = detailPrefetchCache;
-        _localProgressRefresh = new(catalogApi, EnqueueStateRefresh, Receive);
+        _localProgressRefresh = new(catalogApi, EnqueueStateRefresh, Receive, localProgressTimeProvider);
         // F4: subscribe to media-surface changes so if the same item is
         // favorited / watchlisted / watched from another surface (context
         // menu on a poster card, etc.), this VM reflects it immediately.

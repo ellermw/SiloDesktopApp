@@ -167,6 +167,7 @@ public class ThemeService
         UpdateBrush(res, "AccentBackgroundBrush", colors.Accent);
         UpdateBrush(res, "SidebarAccentBrush", colors.SidebarAccent);
         UpdateBrush(res, "SidebarBorderBrush", colors.SidebarBorder);
+        UpdateBrush(res, "SidebarSectionDividerBrush", "#2E2E35");
 
         // Text
         UpdateBrush(res, "PrimaryTextBrush", colors.Foreground);
@@ -257,32 +258,35 @@ public class ThemeService
         UpdateFontFamily(res, "ThemeDisplayFontFamily", colors.DisplayFontFamily);
 
         ApplyOverrideResources(_sharedAppearance.Colors);
-        Helpers.PageBackdrop.RefreshAll();
         // Readability wins over server decoration, including refresh/reset.
         UpdateBrush(res, "TertiaryTextBrush", "#6E7681");
         UpdateColor(res, "TertiaryTextColor", "#6E7681");
         var highContrast = _settingsService.Load().UiHighContrast;
         if (highContrast)
         {
-            UpdateBrush(res, "PrimaryTextBrush", "#FFFFFF");
-            UpdateBrush(res, "SecondaryTextBrush", "#D1D5DB");
-            UpdateBrush(res, "TertiaryTextBrush", "#B6C0CE");
-            UpdateBrush(res, "BorderBrush", "#8091A7");
-            // WebUI high contrast: --input mixes 16% --contrast-boost (#FFF) into #6A6A74.
-            UpdateBrush(res, "InputBorderBrush", "#82828A");
-            UpdateBrush(res, "RingBrush", "#FFFFFF");
-            UpdateColor(res, "RingColor", "#FFFFFF");
-            UpdateColor(res, "PrimaryTextColor", "#FFFFFF");
-            UpdateColor(res, "SecondaryTextColor", "#D1D5DB");
-            UpdateColor(res, "TertiaryTextColor", "#B6C0CE");
-            UpdateColor(res, "BorderColor", "#8091A7");
-            UpdateColor(res, "InputBorderColor", "#82828A");
+            SetToken(res, "PrimaryText", ColorFromHex(DestructiveTheme.ContrastBoost));
+            SetToken(res, "Ring", ColorFromHex(DestructiveTheme.ContrastBoost));
+            SetToken(res, "TertiaryText", ColorFromHex("#B6C0CE"));
+            Boost("SecondaryText", .72);
+            Boost("Border", .34);
+            Boost("InputBorder", .16);
+            Boost("Surface", .10);
+            Boost("SurfaceHover", .16);
+            Boost("SurfaceRaised", .20);
+            Boost("AccentBackground", .14);
+
+            void Boost(string token, double weight) => SetToken(res, token,
+                ColorFromHex(DestructiveTheme.Mix(DestructiveTheme.ContrastBoost, weight, BrushHex(res, token + "Brush"))));
         }
         ApplyDestructive(res, colors, highContrast);
         RefreshDerivedControlResources(res);
         ApplySystemContrast(res);
         // When contrast is active, ApplySystemPalette raises the event after applying it.
-        if (!_systemContrastApplied) PaletteChanged?.Invoke();
+        if (!_systemContrastApplied)
+        {
+            Helpers.PageBackdrop.RefreshAll();
+            PaletteChanged?.Invoke();
+        }
     }
 
     // The destructive roles of the official WebUI (web app.css): ErrorBrush is red text, icons and
@@ -394,7 +398,14 @@ public class ThemeService
         SetBrushColor(res, "SystemControlHighlightListAccentMediumBrush", highlight);
         SetBrushColor(res, "ToggleSwitchFillOff", window);
         SetBrushColor(res, "ToggleSwitchFillOffPointerOver", window);
+        SetSwitchOffStroke(res, windowText);
+        SetBrushColor(res, "WebUiPrimaryHoverBrush", highlight);
+        SetToken(res, "AccentHover", highlight);
+        SetToken(res, "AccentPressed", highlight);
         SetBrushColor(res, "SliderTrackFill", grayText);
+        SetBrushColor(res, "SidebarSectionDividerBrush", windowText);
+        SetBrushColor(res, "ToolTipBorderBrush", windowText);
+        SetScrollbarThumb(res, windowText);
         // Page backdrops read the background tokens; refresh them with the system ones.
         Helpers.PageBackdrop.RefreshAll();
         PaletteChanged?.Invoke();
@@ -499,14 +510,14 @@ public class ThemeService
         CopyBrushColor(resources, "SurfaceBrush",
             "ButtonBackground", "ButtonBackgroundDisabled");
         CopyBrushColor(resources, "SurfaceHoverBrush",
-            "ButtonBackgroundPointerOver", "TextControlBackgroundPointerOver",
-            "ComboBoxBackgroundPointerOver", "MenuFlyoutItemBackgroundPointerOver");
+            "ButtonBackgroundPointerOver", "MenuFlyoutItemBackgroundPointerOver");
         CopyBrushColor(resources, "SurfaceRaisedBrush",
             "ButtonBackgroundPressed", "ComboBoxBackgroundPressed",
             "MenuFlyoutItemBackgroundPressed", "SliderTrackFill");
-        CopyBrushColor(resources, "InputBrush",
-            "TextControlBackground", "TextControlBackgroundFocused",
+        CopyBrushColor(resources, "AppBackgroundBrush",
+            "TextControlBackground", "TextControlBackgroundPointerOver", "TextControlBackgroundFocused",
             "ComboBoxBackground", "ComboBoxBackgroundFocused");
+        CopyBrushColor(resources, "AccentBackgroundBrush", "ComboBoxBackgroundPointerOver");
         CopyBrushColor(resources, "PrimaryTextBrush",
             "ButtonForeground", "ButtonForegroundPointerOver",
             "TextControlForeground", "TextControlForegroundPointerOver", "TextControlForegroundFocused",
@@ -514,34 +525,39 @@ public class ThemeService
             "MenuFlyoutItemForeground", "MenuFlyoutItemForegroundPointerOver",
             "NavigationViewItemForeground", "NavigationViewItemForegroundPointerOver",
             "ToggleSwitchKnobFillOff", "ToggleSwitchKnobFillOffPointerOver");
+        SetScrollbarThumb(resources, ColorFromHex("#26" + BrushHex(resources, "PrimaryTextBrush")[1..]));
         CopyBrushColor(resources, "SecondaryTextBrush",
-            "ButtonForegroundPressed");
-        CopyBrushColor(resources, "TertiaryTextBrush",
-            "TextControlPlaceholderForeground", "TextControlPlaceholderForegroundPointerOver",
-            "TextControlPlaceholderForegroundFocused");
+            "ButtonForegroundPressed", "TextControlPlaceholderForeground", "TextControlPlaceholderForegroundPointerOver",
+            "TextControlPlaceholderForegroundFocused", "ComboBoxPlaceHolderForeground", "ComboBoxPlaceHolderForegroundPointerOver",
+            "ComboBoxPlaceHolderForegroundFocused");
         CopyBrushColor(resources, "BorderBrush",
             "ButtonBorderBrush", "ButtonBorderBrushPointerOver", "ButtonBorderBrushPressed",
             "ComboBoxDropDownBorderBrush",
-            "ContentDialogBorderBrush", "MenuFlyoutPresenterBorderBrush",
-            "ToggleSwitchStrokeOff", "ToggleSwitchStrokeOffPointerOver");
+            "ContentDialogBorderBrush", "MenuFlyoutPresenterBorderBrush");
+        SetSwitchOffStroke(resources, ColorFromHex("#4D" + BrushHex(resources, "SecondaryTextBrush")[1..]));
+        UpdateBrush(resources, "ToolTipBorderBrush", "#99" + BrushHex(resources, "BorderBrush")[1..]);
         // Official #4308: a field's only edge, and the unchecked switch track
         // (bg-input), use the 3:1 input border instead of the hairline.
         CopyBrushColor(resources, "InputBorderBrush",
-            "TextControlBorderBrush", "ComboBoxBorderBrush",
+            "TextControlBorderBrush", "TextControlBorderBrushPointerOver", "ComboBoxBorderBrush", "ComboBoxBorderBrushPointerOver",
             "ToggleSwitchFillOff", "ToggleSwitchFillOffPointerOver");
         CopyBrushColor(resources, "AccentBrush",
-            "TextControlBorderBrushPointerOver", "TextControlBorderBrushFocused",
-            "ComboBoxBorderBrushPointerOver",
             "SystemControlHighlightAccentBrush", "NavigationViewItemForegroundSelected",
             "HyperlinkButtonForeground", "HyperlinkButtonForegroundPointerOver", "HyperlinkButtonForegroundPressed",
             "ToggleSwitchFillOn", "ToggleSwitchFillOnPointerOver", "ToggleSwitchFillOnPressed",
             "ToggleSwitchStrokeOn", "ToggleSwitchStrokeOnPointerOver",
             "SliderTrackValueFill", "SliderTrackValueFillPointerOver", "SliderTrackValueFillPressed",
             "SliderThumbBorderBrush", "SliderThumbBorderBrushPointerOver", "SliderThumbBorderBrushPressed");
-        CopyBrushColor(resources, "RingBrush", "FocusVisualPrimaryBrush");
+        CopyBrushColor(resources, "RingBrush", "FocusVisualPrimaryBrush", "TextControlBorderBrushFocused");
         CopyBrushColor(resources, "AccentForegroundBrush", "ToggleSwitchKnobFillOn",
             "ToggleSwitchKnobFillOnPointerOver", "ToggleSwitchKnobFillOnPressed");
-        CopyBrushColor(resources, "AccentBrush", "WebUiPrimaryHoverBrush");
+        var accent = BrushHex(resources, "AccentBrush");
+        var primaryHover = DestructiveTheme.Mix(accent, .9, BrushHex(resources, "AppBackgroundBrush"));
+        if (DestructiveTheme.Contrast(primaryHover, BrushHex(resources, "AccentForegroundBrush")) < 4.5)
+            primaryHover = DestructiveTheme.Mix(accent, .9, DestructiveTheme.ContrastBoost);
+        UpdateBrush(resources, "WebUiPrimaryHoverBrush", primaryHover);
+        SetToken(resources, "AccentHover", ColorFromHex(primaryHover));
+        SetToken(resources, "AccentPressed", ColorFromHex(primaryHover));
         CopyBrushColor(resources, "SecondaryBackgroundBrush", "WebUiSecondaryHoverBrush");
         CopyBrushColor(resources, "DestructiveFillBrush", "WebUiDestructiveHoverBrush", "WebUiDestructivePressedBrush");
         CopyBrushColor(resources, "AccentBackgroundBrush",
@@ -551,6 +567,25 @@ public class ThemeService
         CopyBrushColor(resources, "AppBackgroundBrush", "NavigationViewContentBackground", "ContentDialogBackground",
             "SliderOuterThumbBackground", "SliderThumbBackground", "SliderThumbBackgroundPointerOver", "SliderThumbBackgroundPressed");
         CopyBrushColor(resources, "SurfaceHoverBrush", "NavigationViewItemBackgroundPointerOver");
+    }
+
+    private static void SetSwitchOffStroke(ResourceDictionary resources, Color color)
+    {
+        SetBrushColor(resources, "ToggleSwitchStrokeOff", color);
+        SetColor(resources, "ToggleSwitchStrokeOffPointerOver", color);
+        SetColor(resources, "ToggleSwitchStrokeOffPressed", color);
+    }
+
+    private static void SetScrollbarThumb(ResourceDictionary resources, Color color)
+    {
+        SetBrushColor(resources, "ScrollBarThumbBackground", color);
+        SetBrushColor(resources, "ScrollBarPanningThumbBackground", color);
+    }
+
+    private static string BrushHex(ResourceDictionary resources, string key)
+    {
+        var color = TryFindBrush(resources, key, out var brush) ? brush!.Color : default;
+        return $"#{color.R:X2}{color.G:X2}{color.B:X2}";
     }
 
     private static void CopyBrushColor(ResourceDictionary resources, string sourceKey, params string[] targetKeys)

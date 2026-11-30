@@ -15,6 +15,12 @@ public sealed class HlsProxySourceTests
         Assert.Contains("catch (OperationCanceledException) when (!ct.IsCancellationRequested)", source);
         Assert.Contains("No HLS media data arrived", source);
         Assert.DoesNotContain("remoteStream.CopyToAsync(stream, ct)", source);
+
+        var copy = source[source.IndexOf("private static async Task CopyWithIdleTimeoutAsync", StringComparison.Ordinal)..
+            source.IndexOf("private static async Task<string> ReadPlaylistWithIdleTimeoutAsync", StringComparison.Ordinal)];
+        Assert.InRange(copy.IndexOf("CreateLinkedTokenSource(ct)", StringComparison.Ordinal),
+            0, copy.IndexOf("while (true)", StringComparison.Ordinal) - 1);
+        Assert.Contains("idleCts.CancelAfter(Timeout.InfiniteTimeSpan);", copy);
     }
 
     [Fact]

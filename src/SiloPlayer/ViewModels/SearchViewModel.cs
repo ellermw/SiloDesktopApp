@@ -71,6 +71,7 @@ public partial class SearchViewModel : ObservableObject
     private CancellationTokenSource? _filtersCts;
     private string? _snapshot;
     private string? _lastAppliedSearchKey;
+    private (string? Key, long Language) _catalogRead;
     private string? _loadedFiltersKey;
     private ApiRequestContext? _loadedFiltersContext;
     private int _loadedFiltersGeneration = -1;
@@ -346,6 +347,7 @@ public partial class SearchViewModel : ObservableObject
         // Preserve both the window cursor and the outstanding optional reads
         // when the same visible search is submitted again.
         if (string.Equals(_lastAppliedSearchKey, searchKey, StringComparison.Ordinal) &&
+            _catalogRead.Language == _catalogApi.LocalizedReadGeneration &&
             (Results.Count > 0 || PeopleResults.Count > 0 || OutsideLibraryResults.Count > 0) &&
             ErrorMessage == null && !IsLoading && !IsLoadingMore)
         { _ = RefreshBoxSetSearchAsync(false); ResumeCancelledCompanionReads(); return; }
@@ -383,6 +385,8 @@ public partial class SearchViewModel : ObservableObject
             TotalCount = 0;
         }
 
+        var language = _catalogApi.LocalizedReadGeneration;
+        _catalogRead = (searchKey, language);
         try
         {
             // Local catalog results own the primary search surface. Optional
@@ -390,12 +394,12 @@ public partial class SearchViewModel : ObservableObject
             // a slow plugin or network timeout.
             var catalogTask = FetchCatalogPageAsync(0, null, ct, querySnapshot);
             _peopleSearchPending = true; OnPropertyChanged(nameof(IsPeopleSearching));
-            _ = PublishPeopleAsync(SearchPeopleAsync(querySnapshot, ct), querySnapshot, searchCts);
+            _ = PublishPeopleAsync(querySnapshot, searchCts);
             _ = RefreshBoxSetSearchAsync(false);
 
             var primaryTimer = Stopwatch.StartNew();
             var response = await catalogTask;
-            if (!IsCurrentSearchOwner(searchCts, querySnapshot)) return;
+            if (!IsCurrentSearchOwner(searchCts, querySnapshot) || language != _catalogApi.LocalizedReadGeneration) return;
             LocalLog.AppendLine(
                 "search_timing.txt",
                 $"catalog_complete | elapsed_ms={primaryTimer.ElapsedMilliseconds} | query_length={querySnapshot.Length} | scope={MediaScope} | type={MediaType ?? "all"} | sort={SortField} | request_sort={GetRequestSortField() ?? "server_default"} | count={response.Items.Count} | has_more={response.HasMore}");
@@ -412,13 +416,13 @@ public partial class SearchViewModel : ObservableObject
             // Local results are already visible before this task begins.
             StartOutsideSearchIfNeeded();
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested || language != _catalogApi.LocalizedReadGeneration)
         {
-            // Expected on new search
+            // A replaced search or retired metadata read can be resumed without an error.
         }
         catch (Exception ex)
         {
-            if (!IsCurrentSearchOwner(searchCts, querySnapshot)) return;
+            if (!IsCurrentSearchOwner(searchCts, querySnapshot) || language != _catalogApi.LocalizedReadGeneration) return;
             SetLocalizedMessage(nameof(ErrorMessage), () => $"Search failed: {(ex is SiloPlayer.Core.Api.ApiException problem ? SiloPlayer.Core.Localization.ApiProblemText.Display(problem) : ex.Message)}", value => ErrorMessage = value);
             SearchFailed = true;
             LocalLog.AppendLine(
@@ -431,9 +435,19 @@ public partial class SearchViewModel : ObservableObject
         finally
         {
             if (IsCurrentSearchOwner(searchCts, querySnapshot))
+            {
+                if (language != _catalogApi.LocalizedReadGeneration) _lastAppliedSearchKey = null;
                 IsLoading = false;
+            }
         }
     }
+
+    private bool NeedsLocalizedSearchRefresh =>
+        _boxSetSearchActive && _catalogRead.Language != _catalogApi.LocalizedReadGeneration
+        && _catalogRead.Key == BuildSearchKey(Query.Trim());
+
+    public Task RefreshLocalizedSearchAsync() => NeedsLocalizedSearchRefresh
+        ? RefreshCatalogMetadataAsync() : Task.CompletedTask;
 
     /// <summary>Rereads the mounted query window without resetting scroll or optional discovery.</summary>
     public async Task<bool> RefreshCatalogMetadataAsync()
@@ -445,6 +459,8 @@ public partial class SearchViewModel : ObservableObject
         var query = Query.Trim();
         var key = BuildSearchKey(query);
         var context = _catalogApi.CaptureContext();
+        var language = _catalogApi.LocalizedReadGeneration;
+        _catalogRead = (key, language);
         var target = Math.Max(60, Results.Count);
         var owner = new CancellationTokenSource();
         var previous = _searchCts;
@@ -452,7 +468,8 @@ public partial class SearchViewModel : ObservableObject
         previous?.Cancel(); previous?.Dispose();
         var ct = owner.Token;
         bool Current() => IsCurrentSearchOwner(owner, query) && _boxSetSearchActive
-            && _catalogApi.IsCurrentContext(context) && key == BuildSearchKey(Query.Trim());
+            && _catalogApi.IsCurrentContext(context) && language == _catalogApi.LocalizedReadGeneration
+            && key == BuildSearchKey(Query.Trim());
         IsLoading = true;
         IsLoadingMore = false;
         _hasMore = false; // A failed reread must not append using the retired snapshot.
@@ -460,7 +477,7 @@ public partial class SearchViewModel : ObservableObject
         // The replaced owner also owned the initial people read. Restart only
         // unfinished companion work; retain already published optional results.
         if (_peopleSearchPending)
-            _ = PublishPeopleAsync(SearchPeopleAsync(query, ct), query, owner);
+            _ = PublishPeopleAsync(query, owner);
         try
         {
             async Task<CatalogResponse> ReadWindowAsync(int offset, int limit, string? snapshot)
@@ -483,7 +500,7 @@ public partial class SearchViewModel : ObservableObject
             StartOutsideSearchIfNeeded();
             return true;
         }
-        catch (OperationCanceledException) { }
+        catch (OperationCanceledException) when (!Current()) { }
         catch (Exception ex)
         {
             if (Current())
@@ -536,6 +553,7 @@ public partial class SearchViewModel : ObservableObject
     public Task ResumeRetainedSearchAsync()
     {
         if (string.IsNullOrWhiteSpace(Query)) return Task.CompletedTask;
+        if (NeedsLocalizedSearchRefresh) return RefreshCatalogMetadataAsync();
         // The library never answered: the whole search runs again. A search that failed keeps its error and Retry.
         if (!IsLoading && !LibraryResultsKnown) return ErrorMessage == null ? SearchAsync() : Task.CompletedTask;
         ResumeCancelledCompanionReads();
@@ -554,7 +572,7 @@ public partial class SearchViewModel : ObservableObject
             var owner = new CancellationTokenSource();
             _searchCts = owner;
             var query = Query.Trim();
-            _ = PublishPeopleAsync(SearchPeopleAsync(query, owner.Token), query, owner);
+            _ = PublishPeopleAsync(query, owner);
         }
         if (_outsideSearchStarted && RequestsDeciding && !IsOutsideLoading) _ = SetOutsidePageAsync(OutsideRequestedPage);
     }
@@ -578,22 +596,24 @@ public partial class SearchViewModel : ObservableObject
         var ct = _searchCts?.Token ?? CancellationToken.None;
         var querySnapshot = Query.Trim();
         var generation = _queryGeneration;
+        var language = _catalogApi.LocalizedReadGeneration;
         try
         {
             var response = await FetchCatalogPageAsync(Results.Count, _snapshot, ct);
-            if (ct.IsCancellationRequested || generation != _queryGeneration || !IsCurrentSearchQuery(querySnapshot)) return;
+            if (ct.IsCancellationRequested || generation != _queryGeneration || !IsCurrentSearchQuery(querySnapshot)
+                || language != _catalogApi.LocalizedReadGeneration) return;
             var existingIds = Results.Select(item => item.ContentId).ToHashSet(StringComparer.Ordinal);
             Results.AddRange(response.Items.Where(item => existingIds.Add(item.ContentId)));
             if (response.Total > 0) TotalCount = response.Total;
             _snapshot ??= response.Snapshot;
             _hasMore = response.HasMore || (response.Items.Count > 0 && (response.Total <= 0 || Results.Count < response.Total));
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested || language != _catalogApi.LocalizedReadGeneration)
         {
         }
         catch (Exception ex)
         {
-            if (generation != _queryGeneration || ct.IsCancellationRequested) return;
+            if (generation != _queryGeneration || ct.IsCancellationRequested || language != _catalogApi.LocalizedReadGeneration) return;
             SetLocalizedMessage(nameof(ErrorMessage), () => $"Could not load more search results: {(ex is SiloPlayer.Core.Api.ApiException problem ? SiloPlayer.Core.Localization.ApiProblemText.Display(problem) : ex.Message)}", value => ErrorMessage = value);
         }
         finally
@@ -689,12 +709,24 @@ public partial class SearchViewModel : ObservableObject
     private string? RequestSearchType() => MediaType switch
     { "movie" => "movie", "series" or "episode" => "series", null or "video" => MediaScope is "all" or "video" ? "all" : null, _ => null };
 
-    private async Task PublishPeopleAsync(Task<List<Person>> task, string query, CancellationTokenSource owner)
+    private async Task PublishPeopleAsync(string query, CancellationTokenSource owner)
     {
-        try { var people = await task; if (IsCurrentSearchOwner(owner, query)) { ReplacePeopleResults(people); SetLocalizedMessage(nameof(PeopleError), () => null, value => PeopleError = value); } }
-        catch (OperationCanceledException) { }
-        catch (Exception) { if (IsCurrentSearchOwner(owner, query)) SetLocalizedMessage(nameof(PeopleError), () => AppStrings.Get("web.catalog.page.peopleFailed", fallback: "Could not load people results."), value => PeopleError = value); }
-        finally { if (IsCurrentSearchOwner(owner, query)) { _peopleSearchPending = false; OnPropertyChanged(nameof(IsPeopleSearching)); } }
+        var context = _catalogApi.CaptureContext();
+        var language = _catalogApi.LocalizedReadGeneration;
+        bool Current() => IsCurrentSearchOwner(owner, query) && _catalogApi.IsCurrentContext(context)
+            && language == _catalogApi.LocalizedReadGeneration;
+        try { var people = await SearchPeopleAsync(query, owner.Token); if (Current()) { ReplacePeopleResults(people); SetLocalizedMessage(nameof(PeopleError), () => null, value => PeopleError = value); } }
+        catch (OperationCanceledException) when (!Current()) { }
+        catch (Exception) { if (Current()) SetLocalizedMessage(nameof(PeopleError), () => AppStrings.Get("web.catalog.page.peopleFailed", fallback: "Could not load people results."), value => PeopleError = value); }
+        finally
+        {
+            if (IsCurrentSearchOwner(owner, query))
+            {
+                // A localized catalog refresh also restarts unfinished people reads.
+                _peopleSearchPending = language != _catalogApi.LocalizedReadGeneration;
+                OnPropertyChanged(nameof(IsPeopleSearching));
+            }
+        }
     }
 
     public async Task SetOutsidePageAsync(int page)

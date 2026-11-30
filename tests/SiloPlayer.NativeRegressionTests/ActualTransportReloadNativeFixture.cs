@@ -20,6 +20,130 @@ using Windows.Graphics;
 internal static class ActualTransportReloadNativeFixture
 {
     private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
+
+    internal static async Task VerifyAbandonedHlsRequestAsync()
+    {
+        await VerifyHlsRetryAsync(HlsDownstream.GracefulClose);
+        await VerifyHlsRetryAsync(HlsDownstream.Reset);
+        await VerifyHlsRetryAsync(HlsDownstream.Open);
+        await VerifyHlsRetryAsync(HlsDownstream.HalfClose);
+    }
+
+    private enum HlsDownstream { GracefulClose, Reset, Open, HalfClose }
+
+    private static async Task VerifyHlsRetryAsync(HlsDownstream state)
+    {
+        using var web = new TcpListener(IPAddress.Loopback, 0);
+        web.Start();
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var requests = 0;
+        var firstResponse = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var origin = (IPEndPoint)web.LocalEndpoint;
+        var serving = Task.Run(async () =>
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                using var upstream = await web.AcceptTcpClientAsync(stop.Token);
+                var stream = upstream.GetStream();
+                using var headers = new StreamReader(stream, leaveOpen: true);
+                while (await headers.ReadLineAsync(stop.Token) is { Length: > 0 }) { }
+                var attempt = Interlocked.Increment(ref requests);
+                var response = attempt == 1
+                    ? "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray()
+                    : "HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\n#EXTM3U\n"u8.ToArray();
+                await stream.WriteAsync(response, stop.Token);
+                firstResponse.TrySetResult();
+            }
+        });
+        using var proxy = new HlsProxy($"http://{origin}/master.m3u8", (string?)null);
+        var relayed = new Uri(proxy.Start());
+        try
+        {
+            using var downstream = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            await downstream.ConnectAsync(IPAddress.Loopback, relayed.Port, stop.Token);
+            using var stream = new NetworkStream(downstream);
+            await stream.WriteAsync(Encoding.ASCII.GetBytes(
+                $"GET {relayed.PathAndQuery} HTTP/1.1\r\nHost: {relayed.Authority}\r\nConnection: close\r\n\r\n"), stop.Token);
+            await firstResponse.Task.WaitAsync(stop.Token);
+            if (state is HlsDownstream.GracefulClose or HlsDownstream.Reset)
+            {
+                if (state == HlsDownstream.Reset)
+                    downstream.Close(0);
+                else
+                    downstream.Close();
+                await Task.Delay(TimeSpan.FromMilliseconds(3600), stop.Token);
+                Require(Volatile.Read(ref requests) == 1, $"The proxy retried upstream after downstream {state}.");
+                Program.Log($"PASS: abandoned HLS request issued one upstream GET and no retry after downstream {state}.");
+            }
+            else
+            {
+                if (state == HlsDownstream.HalfClose)
+                    downstream.Shutdown(SocketShutdown.Send);
+                using var reader = new StreamReader(stream, leaveOpen: true);
+                var response = await reader.ReadToEndAsync(stop.Token);
+                if (state == HlsDownstream.HalfClose)
+                {
+                    Require(response.Length == 0, "The proxy sent a response after treating downstream EOF as abandonment.");
+                    Require(Volatile.Read(ref requests) == 1, "The proxy retried upstream after downstream EOF.");
+                    Program.Log("PASS: send-side EOF ended the HLS request without retrying upstream.");
+                }
+                else
+                {
+                    Require(response.StartsWith("HTTP/1.1 200 OK\r\n", StringComparison.Ordinal) &&
+                        response.Contains("#EXTM3U", StringComparison.Ordinal), "The open HLS request did not receive the retried playlist.");
+                    Require(Volatile.Read(ref requests) == 2, "The open HLS request did not retry exactly once.");
+                    Program.Log("PASS: open HLS request received its playlist after one retry.");
+                }
+            }
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            try { await serving; } catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        }
+    }
+
+
+    internal static void VerifyControlSocketReuse()
+    {
+        using var http = new HttpClient(new Wire("http://127.0.0.1:1", "control-reuse"));
+        var api = new SiloApiClient(http);
+        api.SetBaseUrl("https://control-reuse.fixture.invalid");
+        api.SetProfile("first");
+        using var auth = new AuthService(api, new AuthApi(api));
+        var playback = new PlaybackApi(api);
+        var catalog = new CatalogApi(api);
+        using var manager = new PlaybackManager(playback, catalog, auth, api);
+        using var service = new PlayerService(playback, catalog, auth, api,
+            new SettingsService(Program.ResultDirectory), new SettingsApi(api));
+        Set(service, "_playbackManager", manager);
+        try
+        {
+            Set(manager, "_sessionId", "first-session");
+            Call(service, "ConnectWebSocket");
+            var original = Get(service, "_webSocket");
+            Require(original != null, "The first playback load did not create a control socket.");
+            for (var i = 0; i < 5; i++)
+            {
+                Call(service, "ConnectWebSocket");
+                Require(ReferenceEquals(original, Get(service, "_webSocket")), "A same-session reload replaced the control socket.");
+            }
+            api.SetProfile("second");
+            Call(service, "ConnectWebSocket");
+            var rebound = Get(service, "_webSocket");
+            Require(rebound != null && !ReferenceEquals(original, rebound), "The control socket retained the prior profile.");
+            Set(manager, "_sessionId", "second-session");
+            Call(service, "ConnectWebSocket");
+            Require(!ReferenceEquals(rebound, Get(service, "_webSocket")), "The control socket retained the prior session.");
+            Program.Log("PASS: one control socket through five same-session reloads; new socket on profile and session changes.");
+        }
+        finally
+        {
+            Call(service, "DisconnectWebSocket");
+            Set(service, "_playbackManager", null);
+            Set(manager, "_sessionId", null);
+        }
+    }
     internal static async Task RunAsync(Window owner)
     {
         if (owner.AppWindow.Presenter is OverlappedPresenter presenter) presenter.SetBorderAndTitleBar(false, false);

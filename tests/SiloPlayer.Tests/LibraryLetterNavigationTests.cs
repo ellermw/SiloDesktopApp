@@ -1249,6 +1249,7 @@ public sealed class LibraryLetterNavigationTests
             using var operation = SiloPlayer.Core.Services.LocalLog.BeginOperation("letters-test", directory);
             using var wire = new Wire { FailIndex = true }; var model = wire.Create();
             await model.LoadCommand.ExecuteAsync(null);
+            TestLogIsolation.Flush(directory);
             var log = File.ReadAllText(Path.Combine(directory, "catalog_errors.txt"));
             Assert.Contains("catalog_letters library=7 order=asc type=all group_count=0 query_fingerprint=", log);
             Assert.Contains("status=503", log);

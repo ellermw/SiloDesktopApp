@@ -6,7 +6,6 @@ using Microsoft.UI.Xaml.Controls;
 using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Models.Playback;
 using SiloPlayer.Core.Services;
-using SiloPlayer.Player;
 using SiloPlayer.Services.PlaybackMenus;
 
 namespace SiloPlayer.Services;
@@ -64,7 +63,7 @@ public partial class PlayerService
         ReferenceEquals(capability.Session, _playbackManager?.CurrentSession) &&
         capability.FileGeneration == Volatile.Read(ref _playbackFileGeneration);
 
-    private sealed record NativeSubtitleIdentity(int Index, int File, string? Track, string? Sync,
+    private readonly record struct NativeSubtitleIdentity(int Index, int File, string? Track, string? Sync,
         string Language, string? Codec, string Label, string? Source, string? Delivery,
         bool Forced, bool HearingImpaired, bool Unplayable, bool? NativeSelectable, string Url,
         int? StreamIndex, string? ContainerTrackId, string? NativeTitle);
@@ -73,32 +72,71 @@ public partial class PlayerService
             track.Codec, track.Label, track.Source, track.Delivery, track.Forced, track.HearingImpaired, track.Unplayable, track.NativeSelectable, track.Url,
             track.StreamIndex, track.ContainerTrackId, track.NativeTitle);
 
+    private static bool NativeSubtitleInventoryMatches(IReadOnlyList<SubtitleTrackInfo> inventory,
+        NativeSubtitleIdentity[] identities)
+    {
+        if (inventory.Count != identities.Length) return false;
+        for (var i = 0; i < inventory.Count; i++)
+            if (CaptureNativeSubtitleIdentity(inventory[i]) != identities[i]) return false;
+        return true;
+    }
+
     private PlaybackChoiceMenu CreateNativeSubtitleMenu(NativeMenuOwner owner, PlaybackMenuRequest request,
         Action<PlaybackMenuCloseReason> finish)
     {
-        var session = _playbackManager!.CurrentSession!;
+        var manager = _playbackManager!;
+        var session = manager.CurrentSession!;
         var tracks = session.SubtitleUrls.ToArray();
         var identities = tracks.Select(CaptureNativeSubtitleIdentity).ToArray();
-        bool InventoryCurrent() => owner.IsCurrent() && ReferenceEquals(session, _playbackManager?.CurrentSession) &&
-            session.SubtitleUrls.Select(CaptureNativeSubtitleIdentity).SequenceEqual(identities);
+        bool InventoryCurrent()
+        {
+            if (!owner.IsCurrent() || !ReferenceEquals(session, _playbackManager?.CurrentSession)) return false;
+            lock (manager.SubtitleInventorySyncRoot)
+                return NativeSubtitleInventoryMatches(session.SubtitleUrls, identities);
+        }
         bool Current() => InventoryCurrent() && _nativeMenuGate.IsCurrent(request);
-        // Route availability belongs to this menu's captured inventory/file owner,
-        // not its footer timer. Read native tracks and sidecar URLs only once.
-        var sidecarIndices = _playbackManager.GetSubtitleUrls()
+        // Advertised routes are fixed for the captured inventory. Only rows
+        // without one need to check for newly loaded tracks or cached sidecars.
+        var advertisedSidecars = manager.GetSubtitleUrls(tracks)
             .Where(pair => Uri.TryCreate(pair.FullUrl, UriKind.Absolute, out var url) && url.Scheme is "http" or "https")
             .Select(pair => pair.Track.Index).ToHashSet();
-        // A SID or bytes already loaded stay a route for a row whose URL a refresh blanked.
-        lock (_subtitleTrackStateLock) sidecarIndices.UnionWith(CachedSubtitleSidecarIndices());
-        var useNative = CanUseNativeEmbeddedSubtitleTrack() && tracks.Any(track =>
-            !track.Unplayable && string.Equals(track.Source, "embedded", StringComparison.OrdinalIgnoreCase));
-        IReadOnlyList<NativeSubtitleTrack> nativeTracks = useNative ? owner.Mpv.GetEmbeddedSubtitleTracks() : [];
-        var ffmpegIndices = useNative && owner.Mpv.HasFfmpegTrackIndices();
-        var containerIds = useNative && owner.Mpv.HasContainerTrackIds();
         var availableTracks = tracks.Where(track => !track.Unplayable &&
-            (IsUnsupportedBitmapSubtitle(track) || sidecarIndices.Contains(track.Index) ||
-                useNative && string.Equals(track.Source, "embedded", StringComparison.OrdinalIgnoreCase) &&
-                ResolveNativeEmbeddedSidFromInventory(track, nativeTracks, ffmpegIndices, containerIds) > 0))
-            .ToHashSet();
+            (IsUnsupportedBitmapSubtitle(track) || advertisedSidecars.Contains(track.Index))).ToHashSet();
+        var dynamicTracks = tracks.Where(track => !track.Unplayable && !availableTracks.Contains(track)).ToArray();
+        var embeddedTracks = dynamicTracks.Where(track =>
+            string.Equals(track.Source, "embedded", StringComparison.OrdinalIgnoreCase)).ToArray();
+        var nativeAvailable = new HashSet<SubtitleTrackInfo>();
+        (bool UseNative, long Revision)? nativeInventory = null;
+        var sidecarIndices = new HashSet<int>();
+        bool RefreshAvailability()
+        {
+            if (dynamicTracks.Length == 0) return false;
+            var useNative = embeddedTracks.Length > 0 && CanUseNativeEmbeddedSubtitleTrack();
+            // Observe changes without reading native properties on stable ticks.
+            var nextInventory = (useNative, useNative ? owner.Mpv.TrackListRevision : 0L);
+            if (nativeInventory is not { } previousInventory || nextInventory != previousInventory)
+            {
+                nativeInventory = nextInventory;
+                nativeAvailable.Clear();
+                if (useNative)
+                {
+                    var routes = new SubtitleRouteSnapshot(owner.Mpv.GetEmbeddedSubtitleTracks(),
+                        owner.Mpv.HasFfmpegTrackIndices(), owner.Mpv.HasContainerTrackIds(), session.ProtocolVersion < 3, [], session);
+                    foreach (var track in embeddedTracks)
+                        if (ResolveNativeEmbeddedSidFromSnapshot(track, routes) > 0)
+                            nativeAvailable.Add(track);
+                }
+            }
+            // A SID or bytes can become a route even when the URL is blank.
+            sidecarIndices.Clear();
+            lock (_subtitleTrackStateLock) sidecarIndices.UnionWith(CachedSubtitleSidecarIndices());
+            var changed = false;
+            foreach (var track in dynamicTracks)
+                changed |= nativeAvailable.Contains(track) || sidecarIndices.Contains(track.Index)
+                    ? availableTracks.Add(track) : availableTracks.Remove(track);
+            return changed;
+        }
+        RefreshAvailability();
         (int Current, int? Pending, int? Preference) SelectionState()
         {
             var pending = _nativeSubtitlePending is { } draft && draft.Owner.IsCurrent() ? draft.Index : (int?)null;
@@ -114,7 +152,7 @@ public partial class PlayerService
         var delayValue = new TextBlock { MinWidth = 68, TextAlignment = TextAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
             FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = PlaybackMenuStyle.Paper };
         PlaybackChoiceMenu? menu = null;
-        var timer = _nativeMenuDispatcher!.CreateTimer(); timer.Interval = TimeSpan.FromMilliseconds(150);
+        var timer = _nativeMenuDispatcher!.CreateTimer(); timer.Interval = TimeSpan.FromMilliseconds(500);
         System.Action refresh = () => { };
         void Action(string id)
         {
@@ -253,8 +291,11 @@ public partial class PlayerService
             reload.Visibility = timing.Reload ? Visibility.Visible : Visibility.Collapsed;
             timingLine.Visibility = timing.Sync || timing.Reset || timing.Reload ? Visibility.Visible : Visibility.Collapsed;
             ai.Visibility = NativeSubtitleAiAvailable ? Visibility.Visible : Visibility.Collapsed;
+            bool availabilityChanged;
+            try { availabilityChanged = RefreshAvailability(); }
+            catch (ObjectDisposedException) { menu?.Close(PlaybackMenuCloseReason.OwnerRetired); return; }
             var nextState = SelectionState();
-            if (nextState != choiceState)
+            if (availabilityChanged || nextState != choiceState)
             {
                 choiceState = nextState;
                 menu?.UpdateChoices(Choices(choiceState));
@@ -276,7 +317,7 @@ public partial class PlayerService
             Refresh();
             return Choices(choiceState);
         });
-        refresh = Refresh; timer.Tick += (_, _) => Refresh(); Refresh(); timer.Start();
+        refresh = Refresh; timer.Tick += (_, _) => Refresh(); timer.Start(); Refresh();
         _ = SubtitleSyncActionAsync("", "refresh");
         return menu;
     }
