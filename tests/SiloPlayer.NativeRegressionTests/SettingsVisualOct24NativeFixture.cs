@@ -112,8 +112,19 @@ internal static class SettingsVisualOct24NativeFixture
             var bitrate = (ComboBox)page.FindName("MaxBitrateComboBox");
             Program.Log($"Unset bitrate: selected='{(bitrate.SelectedItem as ComboBoxItem)?.Content}', first tag type={((bitrate.Items[0] as ComboBoxItem)?.Tag)?.GetType().Name ?? "null"}");
             if (bitrate.SelectedItem is not ComboBoxItem { Content: "No limit" }) failures.Add("Unset bitrate has a blank select instead of No limit.");
-            frame.Content = page;
-            window.RestoreMainPane();
+            var firstSettingsFrame = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            void ObserveFirstFrame(object? sender, object args) => firstSettingsFrame.TrySetResult(
+                nav.IsPaneOpen && nav.PaneDisplayMode == NavigationViewPaneDisplayMode.Left && !browsingState.BrowsingOpen);
+            Microsoft.UI.Xaml.Media.CompositionTarget.Rendering += ObserveFirstFrame;
+            try
+            {
+                frame.Content = page;
+                window.RestoreMainPane();
+                Check(await firstSettingsFrame.Task.WaitAsync(TimeSpan.FromSeconds(3)),
+                    "Settings reached its first frame with the desktop pane still compact or the saved preference changed.");
+                Program.Log("PASS: the first Settings frame has an expanded pane and preserves the compact browsing preference.");
+            }
+            finally { Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= ObserveFirstFrame; }
             await Task.Delay(120);
             if (!nav.IsPaneOpen || browsingState.BrowsingOpen)
             {

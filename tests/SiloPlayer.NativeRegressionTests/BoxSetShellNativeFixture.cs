@@ -251,18 +251,7 @@ internal static partial class EpisodeQuickPlayNativeFixture
             aggregate.Click += (_, _) => aggregateClicks++;
             var root = (FrameworkElement)window.Content;
             var reads = scope.Wire.BoxSetReads; var backCount = scope.Frame.BackStack.Count;
-            bool TryTarget(out BoxSetPoint screen)
-            {
-                screen = default;
-                if (!aggregate.IsLoaded) return false;
-                var point = aggregate.TransformToVisual(root).TransformPoint(new(aggregate.ActualWidth / 2, aggregate.ActualHeight / 2));
-                DependencyObject? hit = VisualTreeHelper.FindElementsInHostCoordinates(point, root).FirstOrDefault();
-                while (hit != null && hit != aggregate) hit = VisualTreeHelper.GetParent(hit);
-                var scale = root.XamlRoot.RasterizationScale;
-                screen = new BoxSetPoint { X = (int)Math.Round(point.X * scale), Y = (int)Math.Round(point.Y * scale) };
-                return hit == aggregate && BoxSetClientToScreen(hwnd, ref screen) &&
-                    BoxSetGetAncestor(BoxSetWindowFromPoint(screen), 2) == hwnd;
-            }
+            bool TryTarget(out BoxSetPoint screen) => TryGetOwnedClickPoint(root, aggregate, hwnd, out screen);
             for (var attempt = 0; attempt < 3 && aggregateClicks == 0 && scope.Frame.Content is not BoxSetPage; attempt++)
             {
                 await Until(() => aggregateClicks > 0 || scope.Frame.Content is BoxSetPage || TryTarget(out _));
@@ -297,6 +286,91 @@ internal static partial class EpisodeQuickPlayNativeFixture
             if (presenter != null) presenter.IsAlwaysOnTop = wasOnTop;
             window.AppWindow.Move(new(-20000, -20000));
         }
+    }
+
+    internal static async Task VerifyDesktopSidebarToggleAsync(MainWindow window, NavigationView nav, SidebarPresentationState sidebar)
+    {
+        var root = (FrameworkElement)window.Content;
+        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
+        var presenter = (Microsoft.UI.Windowing.OverlappedPresenter)window.AppWindow.Presenter;
+        var wasOnTop = presenter.IsAlwaysOnTop;
+        var position = window.AppWindow.Position;
+        Check(BoxSetGetCursorPos(out var originalCursor), "Could not read the pointer position.");
+        try
+        {
+            window.AppWindow.Move(new(40, 40));
+            presenter.IsAlwaysOnTop = true;
+            window.AppWindow.Show(true);
+            window.Activate();
+            foreach (var open in new[] { true, false })
+            {
+                var mode = open ? NavigationViewPaneDisplayMode.Left : NavigationViewPaneDisplayMode.LeftCompact;
+                bool Settled() => nav.IsPaneOpen == open && nav.PaneDisplayMode == mode && sidebar.BrowsingOpen == open;
+                var clicks = 0;
+                var presses = 0;
+                void Clicked(object sender, RoutedEventArgs args) => clicks++;
+                Microsoft.UI.Xaml.Input.PointerEventHandler pressed = (_, _) => presses++;
+                Button? FindToggle() => Descendants<Button>(nav).FirstOrDefault(button => button.Name == "TogglePaneButton" &&
+                    TryGetOwnedClickPoint(root, button, hwnd, out _));
+                for (var attempt = 0; attempt < 3 && clicks == 0 && sidebar.BrowsingOpen != open; attempt++)
+                {
+                    await Until(() => FindToggle() != null);
+                    var toggle = FindToggle()!;
+                    Check(TryGetOwnedClickPoint(root, toggle, hwnd, out var point), "The sidebar toggle lost its native target.");
+                    // A layout change can replace the control beneath a stationary pointer.
+                    // Move away and re-enter the live toggle so XAML updates its input target.
+                    var away = new BoxSetPoint { X = point.X + 70, Y = point.Y };
+                    if (BoxSetGetAncestor(BoxSetWindowFromPoint(away), 2) == hwnd)
+                    {
+                        BoxSetSetCursorPos(away.X, away.Y);
+                        await Task.Delay(40);
+                    }
+                    await Until(() => FindToggle() != null);
+                    toggle = FindToggle()!;
+                    Check(TryGetOwnedClickPoint(root, toggle, hwnd, out var screen) && BoxSetSetCursorPos(screen.X, screen.Y) &&
+                        BoxSetGetCursorPos(out var placed) && placed.X == screen.X && placed.Y == screen.Y &&
+                        BoxSetGetAncestor(BoxSetWindowFromPoint(placed), 2) == hwnd, "The sidebar toggle is not under the pointer in the owned window.");
+                    toggle.Click += Clicked;
+                    toggle.AddHandler(UIElement.PointerPressedEvent, pressed, handledEventsToo: true);
+                    try
+                    {
+                        BoxSetMouseEvent(0x0002, 0, 0, 0, UIntPtr.Zero);
+                        try { await Task.Delay(40); }
+                        finally { BoxSetMouseEvent(0x0004, 0, 0, 0, UIntPtr.Zero); }
+                        for (var i = 0; i < 17 && clicks == 0; i++) await Task.Delay(20);
+                    }
+                    finally
+                    {
+                        toggle.Click -= Clicked;
+                        toggle.RemoveHandler(UIElement.PointerPressedEvent, pressed);
+                    }
+                }
+                var deadline = Environment.TickCount64 + 4000;
+                while (!Settled() && Environment.TickCount64 < deadline) await Task.Delay(20);
+                Check(Settled() && presses > 0 && clicks == 1,
+                    $"Actual mouse click did not settle the desktop sidebar to {mode}; saw {nav.PaneDisplayMode}, open={nav.IsPaneOpen}, preference={sidebar.BrowsingOpen}, presses={presses}, clicks={clicks}.");
+            }
+            Program.Log("PASS: real desktop sidebar toggle opens and closes both the native pane and the browsing preference.");
+        }
+        finally
+        {
+            BoxSetSetCursorPos(originalCursor.X, originalCursor.Y);
+            presenter.IsAlwaysOnTop = wasOnTop;
+            window.AppWindow.Move(position);
+        }
+    }
+
+    private static bool TryGetOwnedClickPoint(FrameworkElement root, FrameworkElement target, IntPtr hwnd, out BoxSetPoint screen)
+    {
+        screen = default;
+        if (!target.IsLoaded) return false;
+        var point = target.TransformToVisual(root).TransformPoint(new(target.ActualWidth / 2, target.ActualHeight / 2));
+        DependencyObject? hit = VisualTreeHelper.FindElementsInHostCoordinates(point, root).FirstOrDefault();
+        while (hit != null && hit != target) hit = VisualTreeHelper.GetParent(hit);
+        var scale = root.XamlRoot.RasterizationScale;
+        screen = new BoxSetPoint { X = (int)Math.Round(point.X * scale), Y = (int)Math.Round(point.Y * scale) };
+        return hit == target && BoxSetClientToScreen(hwnd, ref screen) &&
+            BoxSetGetAncestor(BoxSetWindowFromPoint(screen), 2) == hwnd;
     }
 
     [StructLayout(LayoutKind.Sequential)] private struct BoxSetPoint { public int X, Y; }
