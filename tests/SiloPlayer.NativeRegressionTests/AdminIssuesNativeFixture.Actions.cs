@@ -41,7 +41,9 @@ internal static partial class AdminIssuesNativeFixture
             }
             if (WriteStatus != 0) return Problem(WriteStatus, WriteStatus switch
             {
+                409 when path.EndsWith("/forward", StringComparison.Ordinal) => "The active tracker is unavailable.",
                 409 => "An open issue already exists.",
+                422 => "The resolution note was refused.",
                 428 => "Delete requires a current review.",
                 429 => "Reply rate limit reached.",
                 _ => "Issue action was refused.",
@@ -139,6 +141,7 @@ internal static partial class AdminIssuesNativeFixture
             page.Issue?.Detail?.ETag == server.ActionTag && resolve.IsPrimaryButtonEnabled, "stale validator refreshes issue and toasts refusal");
         Check(server.ReceivedConflict && server.SentTag == "\"reviewed\"" && note.Text == "Review the subtitle source.",
             "412 retains the draft and uses the opening validator");
+        await Captures(window, host, accessibility, "actions-resolve-conflict-toast", sheet);
         await DialogCaptures(window, host, accessibility, resolve, "resolve-conflict");
         InvokeDialog(resolve, "Cancel");
         await Closed();
@@ -165,6 +168,16 @@ internal static partial class AdminIssuesNativeFixture
         Check(dismiss.Title?.ToString() == "Dismiss this issue?" && Find<TextBox>(dismiss, "AdminIssueStatusNote") != null,
             "dismiss has its own note prompt");
         await DialogCaptures(window, host, accessibility, dismiss, "dismiss");
+        server.WriteStatus = 422;
+        var dismissNote = Find<TextBox>(dismiss, "AdminIssueStatusNote")!;
+        dismissNote.Text = "Unconfirmed observation.";
+        InvokeDialog(dismiss, "Dismiss");
+        await Until(() => HasText(host, "The resolution note was refused.") && dismiss.IsPrimaryButtonEnabled,
+            "dismiss validation refusal keeps its dialog open");
+        Check(dismissNote.Text == "Unconfirmed observation." && server.ActionStatus == "open", "dismiss refusal retains the note and status");
+        await Captures(window, host, accessibility, "actions-dismiss-refusal-toast", sheet);
+        server.WriteStatus = 0;
+        dismissNote.Text = "";
         InvokeDialog(dismiss, "Dismiss");
         await Closed();
         await Until(() => Find<Button>(sheet, "AdminIssueReopen") is { IsEnabled: true } && server.ActionStatus == "dismissed", "dismiss accepted");
@@ -172,6 +185,12 @@ internal static partial class AdminIssuesNativeFixture
         await Captures(window, host, accessibility, "actions-dismissed", sheet);
         Click(sheet, "AdminIssueReopen");
         await Until(() => Find<Button>(sheet, "AdminIssueForward") is { IsEnabled: true }, "open failed tracker offers forwarding");
+        server.WriteStatus = 409;
+        Click(sheet, "AdminIssueForward");
+        await Until(() => HasText(host, "The active tracker is unavailable.") && Find<Button>(sheet, "AdminIssueForward") is { IsEnabled: true },
+            "tracker refusal shows the server message and leaves the retry available");
+        await Captures(window, host, accessibility, "actions-forward-refusal", sheet, offset: 0);
+        server.WriteStatus = 0;
         Click(sheet, "AdminIssueForward");
         await Until(() => !page.Issue!.Busy && Find<Button>(sheet, "AdminIssueForward") == null && HasText(sheet, "Sending to tracker"),
             "sending again rereads tracker state and removes its command");
@@ -216,6 +235,7 @@ internal static partial class AdminIssuesNativeFixture
         server.WriteStatus = 428;
         InvokeDialog(delete, "Delete");
         await Until(() => HasText(host, "Delete requires a current review.") && delete.IsPrimaryButtonEnabled, "delete refusal keeps dialog open");
+        await Captures(window, host, accessibility, "actions-delete-refusal-toast", sheet);
         await DialogCaptures(window, host, accessibility, delete, "delete-refusal");
         server.WriteStatus = 0;
         var reviewed = server.ActionTag;
