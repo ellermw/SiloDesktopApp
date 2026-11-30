@@ -25,7 +25,7 @@ using SiloPlayer.Views.Admin;
 using Windows.Graphics.Imaging;
 using Windows.Storage;
 
-internal static class AdminIssuesNativeFixture
+internal static partial class AdminIssuesNativeFixture
 {
     private const string Issues = "/api/v2/admin/issues";
     private const string Settings = "/api/v2/admin/issue-settings";
@@ -33,7 +33,7 @@ internal static class AdminIssuesNativeFixture
     private static readonly int[] Widths = [1440, 800, 560];
     private static readonly string[] Scales = ["default", "x-large"];
 
-    private sealed class Server : HttpMessageHandler
+    private sealed partial class Server : HttpMessageHandler
     {
         public readonly ConcurrentQueue<string> Gets = new();
         public bool Enabled, FirstError, MoreError;
@@ -45,8 +45,8 @@ internal static class AdminIssuesNativeFixture
             var path = request.RequestUri!.AbsolutePath;
             var query = request.RequestUri.Query;
             if (request.Method == HttpMethod.Get) Gets.Enqueue(path + query);
-            var action = await ActionResponseAsync(request, path, ct);
-            if (action != null) return action;
+            if (request.Method != HttpMethod.Get && (path == Issues + "/primary" || path.StartsWith(Issues + "/primary/", StringComparison.Ordinal)))
+                return await WriteAsync(request, path, ct);
             if (path == Issues + "/counts") return Json(JsonSerializer.Serialize(new
             {
                 open = ActionMode && (Deleted || ActionStatus != "open") ? 6 : 7,
@@ -101,7 +101,7 @@ internal static class AdminIssuesNativeFixture
             created_at = "2026-11-29T10:30:00Z", updated_at = "2026-11-30T11:30:00Z",
         };
 
-        private static string DetailJson()
+        private string DetailJson()
         {
             var issue = System.Text.Json.Nodes.JsonNode.Parse(JsonSerializer.Serialize(Row("primary")))!.AsObject();
             issue["resolution_note"] = "We are checking the source.";
@@ -124,6 +124,7 @@ internal static class AdminIssuesNativeFixture
                  {"id":"a2","kind":"comment","audience":"reporters","author":"admin","body":"Thanks for the report.","created_at":"2026-11-30T10:00:00Z"},
                  {"id":"a3","kind":"status","audience":"admins","author":"tracker","status_to":"open","body":"","created_at":"2026-11-30T11:00:00Z"}]
                 """);
+            UpdateDetail(issue);
             return issue.ToJsonString();
         }
 
@@ -278,6 +279,7 @@ internal static class AdminIssuesNativeFixture
             await Until(() => inner.Content is AdminIssuesPage { Queue: { Loading: false, Filter.ContentId: null } } queuePage &&
                 Find<Button>(queuePage, "AdminIssueRow_primary") is { IsLoaded: true }, "Settings link opens the queue");
             Check(true, "Settings opens the default Issues queue through its Open queue button");
+            await ExerciseActionsAsync(window, host, (AdminIssuesPage)inner.Content, accessibility, server);
         }
         finally
         {
@@ -349,6 +351,16 @@ internal static class AdminIssuesNativeFixture
                 if (state is "queue-loading" or "queue-populated" or "queue-catalog-title")
                     Check(Find<Border>(element, "AdminIssuesTitleFilter") is { Visibility: Visibility.Visible, ActualWidth: > 0, ActualHeight: > 0 },
                         $"{state} at {width} {scale} places the active title filter");
+                if (state == "actions-report-header")
+                {
+                    var name = Find<TextBlock>(element, "AdminIssueReporter_r1");
+                    var reply = Find<Button>(element, "AdminIssueReplyTo_r1");
+                    var label = Visuals(reply).OfType<TextBlock>().FirstOrDefault(text => text.Text == "Reply");
+                    Check(name != null && label != null && Math.Abs(
+                        name.TransformToVisual(element).TransformPoint(new(0, name.BaselineOffset)).Y -
+                        label.TransformToVisual(element).TransformPoint(new(0, label.BaselineOffset)).Y) <= 1,
+                        $"reporter and Reply share a baseline at {width} {scale}");
+                }
                 await Capture(host, $"issues-{state}-{width}-{scale}.png");
             }
         }

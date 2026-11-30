@@ -171,9 +171,10 @@ public sealed partial class AdminIssuesPage
     private Border ReportCard(AdminIssueReport report)
     {
         var card = Stack(8);
-        var name = Text(report.ReporterName);
+        var name = WithId(Text(report.ReporterName), "AdminIssueReporter_" + report.Id);
+        name.LineHeight = 0;
         name.FontWeight = FontWeights.Medium;
-        var head = new LogsWrapPanel { Spacing = 10, RowSpacing = 4 };
+        var head = new LogsWrapPanel { Spacing = 10, RowSpacing = 4, CenterItemsVertically = true };
         head.Children.Add(name);
         var reply = Command("sheet.replyToReport", "AdminIssueReplyTo_" + report.Id, () =>
         {

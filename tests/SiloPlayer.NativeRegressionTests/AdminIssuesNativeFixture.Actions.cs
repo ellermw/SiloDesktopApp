@@ -24,13 +24,7 @@ internal static partial class AdminIssuesNativeFixture
         public string ActionTag => Revision == 0 ? "\"reviewed\"" : $"\"issue-{Revision}\"";
         private string? _storedNote, _storedReply, _storedRecipient;
 
-        partial void HandleAction(HttpRequestMessage request, string path, CancellationToken ct, ref Task<HttpResponseMessage?>? answer)
-        {
-            if (request.Method != HttpMethod.Get && (path == Issues + "/primary" || path.StartsWith(Issues + "/primary/", StringComparison.Ordinal)))
-                answer = WriteAsync(request, path, ct);
-        }
-
-        private async Task<HttpResponseMessage?> WriteAsync(HttpRequestMessage request, string path, CancellationToken ct)
+        private async Task<HttpResponseMessage> WriteAsync(HttpRequestMessage request, string path, CancellationToken ct)
         {
             Mutations++;
             SentTag = request.Headers.IfMatch.SingleOrDefault()?.ToString();
@@ -76,7 +70,7 @@ internal static partial class AdminIssuesNativeFixture
             return Json(DetailJson());
         }
 
-        partial void UpdateDetail(JsonObject issue)
+        private void UpdateDetail(JsonObject issue)
         {
             if (!ActionMode) return;
             issue["etag"] = ActionTag;
@@ -93,8 +87,6 @@ internal static partial class AdminIssuesNativeFixture
         }
     }
 
-    static partial void RunActions(Window window, Grid host, AdminIssuesPage page, AccessibilityService accessibility, Server server, ref Task? actions) =>
-        actions = ExerciseActionsAsync(window, host, page, accessibility, server);
 
     private static async Task ExerciseActionsAsync(Window window, Grid host, AdminIssuesPage page, AccessibilityService accessibility, Server server)
     {
@@ -103,6 +95,7 @@ internal static partial class AdminIssuesNativeFixture
         await Until(() => Find<Button>(host, "AdminIssueResolve") is { IsLoaded: true }, "sheet commands");
         var sheet = Find<FrameworkElement>(host, "AdminIssueSheet")!;
         await Captures(window, host, accessibility, "actions-open", sheet, offset: 0);
+        await Captures(window, host, accessibility, "actions-report-header", sheet, offset: 48);
         Check(Find<FrameworkElement>(sheet, "AdminIssueCommands") != null &&
             Find<FrameworkElement>(Visuals(sheet).OfType<ScrollViewer>().First(), "AdminIssueCommands") == null,
             "issue commands sit outside the sheet scroll");

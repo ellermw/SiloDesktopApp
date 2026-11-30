@@ -182,6 +182,7 @@ internal sealed class LogsWrapPanel : Panel
     internal double Spacing { get; set; } = 8;
     internal double RowSpacing { get; set; } = double.NaN;
     internal bool GrowFields { get; set; }
+    internal bool CenterItemsVertically { get; set; }
     internal UIElement? TrailingActions { get; set; }
     /// <summary>How far a row may exceed the offered width before the next child wraps (layout rounding on scaled displays).</summary>
     internal const double WrapTolerance = 1;
@@ -225,7 +226,8 @@ internal sealed class LogsWrapPanel : Panel
             foreach (var item in sizes)
             {
                 if (item.Child == TrailingActions && growing == 0) left += remainder;
-                _placements.Add((item.Child, new(left, top + height - item.Height, item.Width, item.Height)));
+                var offset = height - item.Height;
+                _placements.Add((item.Child, new(left, top + (CenterItemsVertically ? offset / 2 : offset), item.Width, item.Height)));
                 left += item.Width + Spacing;
             }
             occupied = Math.Max(occupied, left - Spacing); top += height + (double.IsNaN(RowSpacing) ? Spacing : RowSpacing); row.Clear(); used = 0;
