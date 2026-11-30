@@ -217,7 +217,8 @@ internal sealed partial class EpisodeOrderDialog
         _previewDetailsScroll.MaxHeight = Math.Max(0, _previewContent.ActualHeight - (_previewPanes == null ? 0 : 104));
     }
 
-    private ScrollViewer? PlaceEpisodePanes(Grid panes, FrameworkElement sidebar, FrameworkElement episodes)
+    private (ScrollViewer? Seasons, ScrollViewer? Episodes) PlaceEpisodePanes(Grid panes, FrameworkElement sidebar,
+        FrameworkElement episodes, TextBlock? seasonsHint = null)
     {
         var navigation = new Grid();
         navigation.RowDefinitions.Add(new() { Height = GridLength.Auto });
@@ -226,7 +227,19 @@ internal sealed partial class EpisodeOrderDialog
         heading.Margin = new Thickness(0, 0, 0, 5);
         AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level2);
         AutomationProperties.SetAutomationId(heading, "episode-order-seasons-heading");
-        navigation.Children.Add(heading);
+        if (seasonsHint == null) navigation.Children.Add(heading);
+        else
+        {
+            var labels = new Grid { ColumnSpacing = 8, Margin = new Thickness(0, 0, 0, 5) };
+            labels.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+            labels.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+            heading.Margin = new Thickness(0);
+            seasonsHint.HorizontalAlignment = HorizontalAlignment.Right;
+            Grid.SetColumn(seasonsHint, 1);
+            labels.Children.Add(heading);
+            labels.Children.Add(seasonsHint);
+            navigation.Children.Add(labels);
+        }
         panes.Children.Add(navigation);
         if (_narrow)
         {
@@ -236,7 +249,7 @@ internal sealed partial class EpisodeOrderDialog
             navigation.Children.Add(sidebar);
             Grid.SetRow(episodes, 1);
             panes.Children.Add(episodes);
-            return null;
+            return (null, null);
         }
 
         panes.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star), MaxWidth = 420 });
@@ -252,7 +265,7 @@ internal sealed partial class EpisodeOrderDialog
         AutomationProperties.SetAutomationId(episodesScroll, "episode-order-episode-scroll");
         Grid.SetColumn(episodesScroll, 1);
         panes.Children.Add(episodesScroll);
-        return episodesScroll;
+        return (seasonsScroll, episodesScroll);
     }
 
     private TextBlock Heading(StackPanel panel, string label, double size)

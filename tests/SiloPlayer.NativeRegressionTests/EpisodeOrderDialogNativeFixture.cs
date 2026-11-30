@@ -86,6 +86,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
                     wire.ArrangerFixture = true;
                     await RunArrangerAsync(root, window, settings, wire, target, toasts, OpenFixtureAsync);
                     await RunSeasonDetailsAsync(root, window, settings, wire, toasts, OpenFixtureAsync);
+                    await RunSeasonDragAsync(root, window, settings, wire, OpenFixtureAsync);
                 }
                 return;
             }

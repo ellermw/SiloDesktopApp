@@ -149,7 +149,42 @@ public sealed class SeasonArrangementEditor
         if (target == Active || target != NewSeason && target != ArrangeSeasons.Specials && Index(target) < 0) return null;
         var keys = ActiveEpisodes.Where(_selected.Contains).ToArray();
         if (keys.Length == 0) return null;
-        SetKeys(Active, ArrangeSeasons.WithoutKeys(ActiveEpisodes, _selected));
+        return MoveEpisodes(keys, target);
+    }
+
+    public bool ReorderSeason(string id, string target)
+    {
+        var from = Index(id);
+        var to = Index(target);
+        if (from < 0 || to < 0 || from == to) return false;
+        Reorder(_seasons, from, to);
+        Edited = true;
+        return true;
+    }
+
+    public bool ReorderEpisode(string key, string target)
+    {
+        var keys = ActiveEpisodes.ToList();
+        var from = keys.IndexOf(key);
+        var to = keys.IndexOf(target);
+        if (from < 0 || to < 0 || from == to) return false;
+        Reorder(keys, from, to);
+        SetKeys(Active, keys);
+        Edited = true;
+        return true;
+    }
+
+    public (int Count, string Target)? DropEpisodeOnSeason(string key, string target)
+    {
+        if (target == Active || target != ArrangeSeasons.Specials && Index(target) < 0 ||
+            !ActiveEpisodes.Contains(key)) return null;
+        var keys = _selected.Contains(key) ? ActiveEpisodes.Where(_selected.Contains).ToArray() : [key];
+        return MoveEpisodes(keys, target);
+    }
+
+    private (int Count, string Target) MoveEpisodes(string[] keys, string target)
+    {
+        SetKeys(Active, ArrangeSeasons.WithoutKeys(ActiveEpisodes, keys.ToHashSet(StringComparer.Ordinal)));
         _selected.Clear();
         if (target == NewSeason)
             target = Insert(Active == ArrangeSeasons.Specials ? _seasons.Count : Index(Active) + 1, keys);
@@ -160,6 +195,13 @@ public sealed class SeasonArrangementEditor
         }
         Edited = true;
         return (keys.Length, target);
+    }
+
+    private static void Reorder<T>(List<T> items, int from, int to)
+    {
+        var item = items[from];
+        items.RemoveAt(from);
+        items.Insert(to, item);
     }
 
     public CustomSeasonsSave BuildSave() => new(Basis.Provider, Basis.OrderId, Basis.FileOrder,

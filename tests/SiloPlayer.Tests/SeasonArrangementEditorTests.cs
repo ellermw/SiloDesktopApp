@@ -59,6 +59,63 @@ public sealed class SeasonArrangementEditorTests
         Assert.Equal(upload.Poster, saved.Poster);
     }
 
+    [Fact]
+    public void ReorderingSeasonsRetainsAuthoredDetailsAndInheritsByNewNumber()
+    {
+        var editor = Editor();
+        var first = editor.Active;
+        var second = editor.Seasons[1].Id;
+        Assert.False(editor.ReorderSeason(first, ArrangeSeasons.Specials));
+        Assert.False(editor.ReorderSeason(first, first));
+        Assert.False(editor.Edited);
+        Assert.True(editor.ReorderSeason(first, second));
+        Assert.Equal(first, editor.Active);
+        Assert.Equal("Provider 1", editor.DisplayTitle(second));
+        Assert.Equal("Provider 2", editor.ProviderSeason(editor.Number(first))!.ProviderTitle);
+        Assert.Equal([1L, 2L, 0L], editor.BuildSave().Seasons.Select(season => season.Number));
+        var authored = editor.BuildSave().Seasons[1];
+        Assert.Equal(("Custom title", "Overview", "hero.webp"), (authored.Title, authored.Overview, authored.Poster!.Source));
+        Assert.Equal(["a", "b", "c"], authored.Episodes);
+    }
+
+    [Fact]
+    public void ReorderingWithinASeasonMovesOnlyTheGrabbedEpisodeAndKeepsSelection()
+    {
+        var editor = Editor();
+        editor.SetSelected("a", true);
+        editor.SetSelected("b", true);
+        Assert.False(editor.ReorderEpisode("a", "d"));
+        Assert.False(editor.ReorderEpisode("a", "a"));
+        Assert.False(editor.Edited);
+        Assert.True(editor.ReorderEpisode("a", "c"));
+        Assert.Equal(["b", "c", "a"], editor.ActiveEpisodes);
+        Assert.Equal(2, editor.Selected.Count);
+        Assert.True(editor.ReorderEpisode("a", "b"));
+        Assert.Equal(["a", "b", "c"], editor.ActiveEpisodes);
+    }
+
+    [Fact]
+    public void DroppingOnASeasonMovesTheGrabbedSelectionInSourceOrderOrJustTheGrabbedRow()
+    {
+        var editor = Editor();
+        var source = editor.Active;
+        var target = editor.Seasons[1].Id;
+        editor.SetSelected("c", true);
+        editor.SetSelected("a", true);
+        Assert.Null(editor.DropEpisodeOnSeason("a", source));
+        Assert.Null(editor.DropEpisodeOnSeason("not-here", target));
+        Assert.Null(editor.DropEpisodeOnSeason("a", SeasonArrangementEditor.NewSeason));
+        Assert.Equal((1, target), editor.DropEpisodeOnSeason("b", target));
+        Assert.Equal(["d", "b"], editor.Season(target)!.EpisodeKeys);
+        Assert.Empty(editor.Selected);
+        editor.SetSelected("c", true);
+        editor.SetSelected("a", true);
+        Assert.Equal((2, ArrangeSeasons.Specials), editor.DropEpisodeOnSeason("c", ArrangeSeasons.Specials));
+        Assert.Equal(["s", "a", "c"], editor.Specials);
+        Assert.Empty(editor.ActiveEpisodes);
+        Assert.Equal(source, editor.Active);
+    }
+
     [Theory]
     [InlineData(true, false, false)]
     [InlineData(false, false, true)]

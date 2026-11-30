@@ -20,8 +20,10 @@ internal sealed partial class EpisodeOrderDialog
             HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch,
             UseSystemFocusVisuals = false };
         private readonly Grid _selection = new() { ColumnSpacing = 8, RowSpacing = 6 };
+        private readonly Grid _selectionHeading = new() { ColumnSpacing = 8 };
         private readonly TextBlock _live;
         private readonly TextBlock _selected;
+        private readonly TextBlock _dragTip;
         private readonly ComboBox _destinations;
         private readonly Button _clear;
         private readonly Dictionary<string, Control> _focusTargets = new(StringComparer.Ordinal);
@@ -64,6 +66,14 @@ internal sealed partial class EpisodeOrderDialog
             AutomationProperties.SetAutomationId(_live, "arranger-announcement");
             Children.Add(_live);
             _selected = owner.Text("", 13, bold: true);
+            _dragTip = owner.Text(A("dragTip"), 12, muted: true);
+            _dragTip.HorizontalAlignment = HorizontalAlignment.Right;
+            _selectionHeading.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+            _selectionHeading.ColumnDefinitions.Add(new() { Width = GridLength.Auto, MaxWidth = 240 });
+            Grid.SetColumn(_dragTip, 1);
+            Grid.SetColumnSpan(_selectionHeading, 2);
+            _selectionHeading.Children.Add(_selected);
+            _selectionHeading.Children.Add(_dragTip);
             var clearLabel = A("clear");
             _clear = owner.Command(clearLabel, "arranger-clear");
             _clear.Click += (_, _) =>
@@ -104,6 +114,7 @@ internal sealed partial class EpisodeOrderDialog
 
         internal void Present(string order, bool busy, bool visible)
         {
+            if (busy || !visible) CancelDrag();
             _order = order;
             _busy = busy;
             Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
@@ -164,7 +175,8 @@ internal sealed partial class EpisodeOrderDialog
             var panes = new Grid { ColumnSpacing = 20, RowSpacing = 14 };
             _episodePane = new ContentControl { IsTabStop = false, Content = Episodes(),
                 HorizontalContentAlignment = HorizontalAlignment.Stretch };
-            _episodeScroll = _owner.PlaceEpisodePanes(panes, SeasonNavigation(), _episodePane);
+            (_seasonScroll, _episodeScroll) = _owner.PlaceEpisodePanes(panes, SeasonNavigation(), _episodePane,
+                _owner.Text(A("seasonsHint"), 12, muted: true));
             _panes.Content = panes;
             UpdateSelection();
             _owner.RenderArrangementCommands();
@@ -253,11 +265,11 @@ internal sealed partial class EpisodeOrderDialog
             _selection.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
             _selection.RowDefinitions.Add(new() { Height = GridLength.Auto });
             _selection.RowDefinitions.Add(new() { Height = GridLength.Auto });
-            Grid.SetColumnSpan(_selected, 2);
+            _dragTip.Text = A("dragTip");
             Grid.SetRow(_destinations, 1);
             Grid.SetRow(_clear, 1);
             Grid.SetColumn(_clear, 1);
-            _selection.Children.Add(_selected);
+            _selection.Children.Add(_selectionHeading);
             _selection.Children.Add(_destinations);
             _selection.Children.Add(_clear);
         }

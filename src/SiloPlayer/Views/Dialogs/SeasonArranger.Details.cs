@@ -40,6 +40,12 @@ internal sealed partial class EpisodeOrderDialog
             if (_model.Season(id) is not { } season) return;
             var name = _model.Label(id);
             if (_model.Active == id && _episodeHeading != null) _episodeHeading.Text = name;
+            if (_focusTargets.GetValueOrDefault(GripId(id, true)) is Button grip)
+            {
+                var dragName = A("drag", ("name", name));
+                AutomationProperties.SetName(grip, dragName);
+                ToolTipService.SetToolTip(grip, dragName);
+            }
             if (_focusTargets.GetValueOrDefault(SeasonId(id)) is RadioButton radio)
             {
                 var meta = A("episodeCount", ("count", season.EpisodeKeys.Count));

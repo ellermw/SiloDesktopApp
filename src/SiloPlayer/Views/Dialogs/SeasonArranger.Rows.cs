@@ -48,19 +48,25 @@ internal sealed partial class EpisodeOrderDialog
             var row = SeasonCard(season.Id);
             row.ColumnSpacing = 6;
             row.Padding = new Thickness(6);
+            row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
             row.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+            row.Children.Add(DragHandle(season.Id, name, season: true));
             if (_renaming == season.Id)
             {
-                row.Children.Add(RenameField(season, name));
+                var input = RenameField(season, name);
+                Grid.SetColumn(input, 1);
+                row.Children.Add(input);
                 return row;
             }
             row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
             row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
             var poster = season.Poster?.PosterUrl ?? _model.ProviderSeason(_model.Number(season.Id))?.ProviderPosterUrl;
-            row.Children.Add(SeasonChoice(season.Id, name, A("episodeCount", ("count", season.EpisodeKeys.Count)),
-                SeasonArtwork(poster)));
+            var choice = SeasonChoice(season.Id, name, A("episodeCount", ("count", season.EpisodeKeys.Count)),
+                SeasonArtwork(poster));
+            Grid.SetColumn(choice, 1);
+            row.Children.Add(choice);
             var rename = Action(A("rename"), "arranger-rename-" + season.Id, () => BeginRename(season.Id), "pencil", iconOnly: true);
-            Grid.SetColumn(rename, 1);
+            Grid.SetColumn(rename, 2);
             row.Children.Add(rename);
             Button? remove = null;
             if (_model.Heir(season.Id) is { } heir)
@@ -77,7 +83,7 @@ internal sealed partial class EpisodeOrderDialog
                         A("deleteBody", ("count", season.EpisodeKeys.Count), ("heir", _model.Label(heir))),
                         A("deleteConfirm"), AppStrings.Get("common.cancel"), Delete, () => Focus("arranger-delete-" + season.Id));
                 }, "trash-2", iconOnly: true);
-                Grid.SetColumn(remove, 2);
+                Grid.SetColumn(remove, 3);
                 row.Children.Add(remove);
             }
             TrackRowActions(row, rename, remove);
@@ -272,6 +278,7 @@ internal sealed partial class EpisodeOrderDialog
             row.CornerRadius = new CornerRadius(first, first, last, last);
             AutomationProperties.SetAutomationId(row, "arranger-episode-row-" + key);
             row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
             row.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
             var divider = new Microsoft.UI.Xaml.Shapes.Rectangle { Height = 1, VerticalAlignment = VerticalAlignment.Bottom,
                 Margin = new Thickness(-12, 0, -12, -8), Fill = Tinted("BorderBrush", .40), IsHitTestVisible = false };
@@ -279,7 +286,7 @@ internal sealed partial class EpisodeOrderDialog
             Grid.SetColumnSpan(divider, row.ColumnDefinitions.Count);
             row.Children.Add(divider);
             var selected = new CheckBox { IsChecked = _model.Selected.Contains(key), IsEnabled = !_busy, Tag = key,
-                MinWidth = 30, Padding = new Thickness(4, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+                MinWidth = 44, MinHeight = 44, Padding = new Thickness(4, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
             AutomationProperties.SetName(selected, A("select", ("title", episode.Title)));
             AutomationProperties.SetAutomationId(selected, "arranger-select-" + key);
             void Toggle(object sender, RoutedEventArgs args)
@@ -294,8 +301,11 @@ internal sealed partial class EpisodeOrderDialog
             selected.Unchecked += Toggle;
             row.Children.Add(selected);
             PaintEpisodeSelection(row, selected.IsChecked == true);
+            var grip = DragHandle(key, episode.Title, season: false);
+            Grid.SetColumn(grip, 1);
+            row.Children.Add(grip);
             var detail = _owner.EpisodeSummary(new(episode, season, index + 1), Provider, arranged: true);
-            Grid.SetColumn(detail, 1);
+            Grid.SetColumn(detail, 2);
             row.Children.Add(detail);
             Button? split = null;
             if (season != 0 && index > 0)
@@ -312,16 +322,14 @@ internal sealed partial class EpisodeOrderDialog
                 if (args.Key != VirtualKey.Tab || _busy || _rows is not { } list ||
                     row.XamlRoot is not { } root) return;
                 var focused = FocusManager.GetFocusedElement(root);
-                if (!ReferenceEquals(focused, selected) && !ReferenceEquals(focused, split)) return;
+                if (!ReferenceEquals(focused, selected) && !ReferenceEquals(focused, grip) && !ReferenceEquals(focused, split)) return;
                 var backward = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(CoreVirtualKeyStates.Down);
-                if (!backward && ReferenceEquals(focused, selected) && split != null)
+                Control? neighbor = backward
+                    ? ReferenceEquals(focused, split) ? grip : ReferenceEquals(focused, grip) ? selected : null
+                    : ReferenceEquals(focused, selected) ? grip : ReferenceEquals(focused, grip) ? split : null;
+                if (neighbor != null)
                 {
-                    args.Handled = split.Focus(FocusState.Keyboard);
-                    return;
-                }
-                if (backward && split != null && ReferenceEquals(focused, split))
-                {
-                    args.Handled = selected.Focus(FocusState.Keyboard);
+                    args.Handled = neighbor.Focus(FocusState.Keyboard);
                     return;
                 }
                 // StackLayout can virtualize the adjacent row before WinUI

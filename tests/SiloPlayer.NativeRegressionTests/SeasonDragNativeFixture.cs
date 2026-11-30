@@ -1,0 +1,299 @@
+using System.Runtime.InteropServices;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using SiloPlayer.Core.Models.Catalog;
+using SiloPlayer.Core.Services;
+using Windows.Foundation;
+using Windows.System;
+
+internal static partial class EpisodeOrderDialogNativeFixture
+{
+    private static async Task RunSeasonDragAsync(Grid root, Window window, SettingsService settings, Wire wire,
+        Func<bool, Task<ContentDialog>> open)
+    {
+        var style = settings.Load();
+        style.UiTextScale = "default";
+        settings.Save(style);
+        wire.SeedDragArrangement();
+        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
+        var writes = wire.CustomWrites;
+        window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1240, 830));
+        window.AppWindow.Move(new Windows.Graphics.PointInt32(8, 8));
+        window.AppWindow.Show(true);
+        DragSetForegroundWindow(hwnd);
+        var hasCursor = DragGetCursorPos(out var previous);
+        Check(hasCursor, "Could not preserve the pointer before the drag fixture.");
+        var mouseDown = false;
+        try
+        {
+            await Until(() => root.XamlRoot.Size.Width >= 1100 && DragOwnsWindow(DragGetForegroundWindow()),
+                "wide visible fixture owns the foreground for native pointer input");
+            var dialog = await open(false);
+            await Wait(() => Season("Season 1 · Prologue") != null && Season("Season 2 · Bridge") != null
+                && VisibleText(dialog, "Drag to reorder · drop episodes here"), "stored reorderable seasons and season hint");
+            var prologue = KeyFor(Season("Season 1 · Prologue")!);
+            var bridge = KeyFor(Season("Season 2 · Bridge")!);
+            var seasonGrip = Grip("season", prologue);
+            Check(AutomationProperties.GetName(seasonGrip) == "Drag Season 1 · Prologue", "Season handle lacks its accessible name.");
+
+            await BeginAsync(seasonGrip);
+            MovePointer(SeasonRow(bridge));
+            await Wait(() => Highlighted(SeasonRow(bridge)), "real season drag highlights the other season");
+            await CaptureDialogAsync(dialog, "arranger-drag-season-hover");
+            Release();
+            await Wait(() => Season("Season 1 · Bridge") != null && Season("Season 2 · Prologue") is { IsChecked: true }
+                && NameOfGrip("season", prologue) == "Drag Season 2 · Prologue",
+                "season drop swaps numbering while keeping the authored season selected");
+            await CaptureDialogAsync(dialog, "arranger-drag-season-reordered");
+
+            var scroller = VisiblePart<ScrollViewer>(dialog, "episode-order-episode-scroll")!;
+            await ScrollToEndAsync(scroller, "three episode rows under details");
+            var pilot = Grip("episode", "pilot");
+            Check(AutomationProperties.GetName(pilot) == "Drag Pilot", "Episode handle lacks its accessible name.");
+            await BeginAsync(pilot);
+            MovePointer(EpisodeRow("second"));
+            await Wait(() => PreviewText("Pilot") && Highlighted(EpisodeRow("second")), "episode preview reaches the adjacent row");
+            var previewOrigin = Bounds(VisiblePart<Border>(dialog, "arranger-drag-preview")!, root);
+            MovePointer(EpisodeRow("other"));
+            await Wait(() => PreviewText("Pilot") && Highlighted(EpisodeRow("other")) &&
+                Math.Abs(Bounds(VisiblePart<Border>(dialog, "arranger-drag-preview")!, root).Y - previewOrigin.Y) > 4,
+                "single episode preview follows the pointer and highlights its reorder target");
+            await CaptureDialogAsync(dialog, "arranger-drag-episode-hover");
+            Release();
+            await Wait(() => Order("second", "other", "pilot") && !AnyPreview(), "native episode drop reorders within the active season");
+            await CaptureDialogAsync(dialog, "arranger-drag-episode-reordered");
+
+            // Keyboard sorting uses the same handles and keeps the existing keyboard move control available.
+            var keyboardGrip = Grip("episode", "pilot");
+            await ArrangerKeyAsync(keyboardGrip, VirtualKey.Space, handled: () => PreviewText("Pilot"));
+            await ArrangerKeyAsync(keyboardGrip, VirtualKey.Up, handled: () => Highlighted(EpisodeRow("other")));
+            await ArrangerKeyAsync(keyboardGrip, VirtualKey.Space, handled: () => !AnyPreview());
+            await Wait(() => Order("second", "pilot", "other"), "keyboard handle reorders one position up");
+
+            await ArrangerKeyAsync(SelectEpisode("second"), VirtualKey.Space);
+            await ArrangerKeyAsync(SelectEpisode("pilot"), VirtualKey.Space);
+            await Wait(() => VisibleText(dialog, "2 selected") && VisibleText(dialog, "Tip: drag a selected row onto a season")
+                && VisiblePart<ComboBox>(dialog, "arranger-move-to") != null, "selection hint and existing Move to command");
+            await RevealAsync(Grip("episode", "second"), VisiblePart<ScrollViewer>(dialog, "episode-order-episode-scroll")!);
+            var selectedGrip = Grip("episode", "second");
+            await BeginAsync(selectedGrip);
+            MovePointer(SeasonRow(bridge));
+            await Wait(() => PreviewText("2 episodes") && Highlighted(SeasonRow(bridge)), "real drag of two selected episodes targets a season");
+            await CaptureDialogAsync(dialog, "arranger-drag-selected-preview");
+            await ArrangerKeyAsync(selectedGrip, VirtualKey.Escape, handled: () => !AnyPreview());
+            await Wait(() => !AnyPreview() && PopupDialog(root) == dialog && VisibleText(dialog, "2 selected")
+                && !Highlighted(SeasonRow(bridge)), "Escape cancels only the live drag");
+            Release();
+            await Wait(() => Order("second", "pilot", "other") && wire.CustomWrites == writes && dialog.PrimaryButtonText == "Save seasons",
+                "releasing after Escape keeps episode order and the editor open");
+            await CaptureDialogAsync(dialog, "arranger-drag-cancelled");
+
+            await RevealAsync(Grip("episode", "second"), VisiblePart<ScrollViewer>(dialog, "episode-order-episode-scroll")!);
+            await BeginAsync(Grip("episode", "second"));
+            MovePointer(SeasonRow(bridge));
+            await Wait(() => PreviewText("2 episodes") && Highlighted(SeasonRow(bridge)), "second real drag has the same multi-episode payload");
+            Release();
+            await Wait(() => HasText(dialog, "Moved 2 episodes to Season 1 · Bridge") && !AnyPreview()
+                && !VisibleText(dialog, "2 selected") && Season("Season 1 · Bridge")?.IsChecked == false,
+                "cross-season drop moves the selected episodes without switching the active season");
+            await CaptureDialogAsync(dialog, "arranger-drag-selected-moved");
+            await SelectSeasonAsync("Season 1 · Bridge");
+            await ScrollToEndAsync(VisiblePart<ScrollViewer>(dialog, "episode-order-episode-scroll")!, "bridge episode rows");
+            await Wait(() => Order("target", "second", "pilot"), "destination appends the selection in source order");
+            await CaptureDialogAsync(dialog, "arranger-drag-destination-order");
+
+            await SelectSeasonAsync("Season 2 · Prologue");
+            await RevealAsync(Grip("episode", "other"), VisiblePart<ScrollViewer>(dialog, "episode-order-episode-scroll")!);
+            await BeginAsync(Grip("episode", "other"));
+            MovePointer(Season("Specials")!);
+            await Wait(() => PreviewText("The Chasm") && Highlighted(Season("Specials")), "Specials is a live drop target");
+            await CaptureDialogAsync(dialog, "arranger-drag-specials-hover");
+            Release();
+            await Wait(() => HasText(dialog, "Moved 1 episode to Specials") && HasText(dialog, "No episodes yet."),
+                "single episode crosses to Specials");
+            await SelectSeasonAsync("Specials");
+            await Wait(() => Order("behind", "other"), "Specials contains its original and dropped episodes");
+            await CaptureDialogAsync(dialog, "arranger-drag-specials-moved");
+
+            await SelectSeasonAsync("Season 3 · Archive");
+            CheckWideChrome(dialog, "long drag-ready season", expectArrangement: true);
+            await VerifyLongListAsync(VisiblePart<ScrollViewer>(dialog, "episode-order-episode-scroll")!, "wide");
+
+            window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(460, 740));
+            await Wait(() => root.XamlRoot.Size.Width < 500 && VisiblePart<ScrollViewer>(dialog, "episode-order-body-scroll") != null,
+                "narrow arranger uses its single scroll column");
+            var outer = VisiblePart<ScrollViewer>(dialog, "episode-order-body-scroll")!;
+            await RevealAsync(Grip("season", bridge), outer);
+            foreach (var id in new[] { "arranger-drag-season-" + bridge, "arranger-rename-" + bridge, "arranger-delete-" + bridge })
+                CheckTouchSize(VisiblePart<Button>(dialog, id)!, id);
+            await CaptureDialogAsync(dialog, "arranger-drag-touch-seasons");
+            await VerifyLongListAsync(outer, "narrow");
+            foreach (var id in new[] { "arranger-drag-episode-long-520", "arranger-split-long-520" })
+                CheckTouchSize(VisiblePart<Button>(dialog, id)!, id);
+            CheckTouchSize(SelectEpisode("long-520"), "archive checkbox");
+            await CaptureDialogAsync(dialog, "arranger-drag-touch-episodes");
+
+            Check(wire.CustomWrites == writes, "Drag changed the server before Save seasons.");
+            await ArrangerKeyAsync(Primary(dialog), VirtualKey.Space);
+            await Wait(() => wire.CustomWrites == writes + 1 && PopupDialog(root) == null, "dragged arrangement publishes on save");
+            var saved = wire.LastArrangement?.Seasons;
+            Check(saved is { Count: 4 } && saved[0].Title == "Bridge"
+                && saved[0].Episodes.SequenceEqual(["target", "second", "pilot"])
+                && saved[1] is { Title: "Prologue", Overview: "Authored notes", Poster.Source: "stored.jpg" }
+                && saved[1].Episodes.Count == 0 && saved[2].Episodes.Count == 520
+                && saved[3].Episodes.SequenceEqual(["behind", "other"]),
+                "The saved arrangement lost drag order, authored season details, or Specials.");
+            Program.Log("PASS: actual pointer season and episode reordering, multi-selection, Specials, Escape, keyboard grip, virtualization and 44px touch targets.");
+
+            Task Wait(Func<bool> ready, string expected) => Until(ready, expected, () =>
+                $"dialog={PopupDialog(root) == dialog}, primary={dialog.PrimaryButtonText}, preview={AnyPreview()}, " +
+                $"seasons=[{string.Join(", ", Desc<RadioButton>(dialog).Where(radio => AutomationProperties.GetAutomationId(radio)
+                    .StartsWith("arranger-season-", StringComparison.Ordinal)).Select(AutomationProperties.GetName))}], " +
+                $"rows=[{string.Join(", ", Realized().Take(20).Select(row => row.Tag))}], writes={wire.CustomWrites}");
+            RadioButton? Season(string label) => Desc<RadioButton>(dialog).FirstOrDefault(radio =>
+                radio.IsLoaded && AutomationProperties.GetAutomationId(radio).StartsWith("arranger-season-", StringComparison.Ordinal)
+                && AutomationProperties.GetName(radio).StartsWith(label + " · ", StringComparison.Ordinal));
+            static string KeyFor(RadioButton season) => AutomationProperties.GetAutomationId(season)["arranger-season-".Length..];
+            Button Grip(string kind, string key) => VisiblePart<Button>(dialog, "arranger-drag-" + kind + "-" + key)
+                ?? throw new InvalidOperationException("Missing grip " + kind + " " + key);
+            Grid SeasonRow(string key) => VisiblePart<Grid>(dialog, "arranger-season-row-" + key)!;
+            Grid? EpisodeRow(string key) => VisiblePart<Grid>(dialog, "arranger-episode-row-" + key);
+            CheckBox SelectEpisode(string key) => VisiblePart<CheckBox>(dialog, "arranger-select-" + key)!;
+            string NameOfGrip(string kind, string key) => AutomationProperties.GetName(Grip(kind, key));
+            bool AnyPreview() => VisiblePart<Border>(dialog, "arranger-drag-preview") != null;
+            bool PreviewText(string label) => VisiblePart<Border>(dialog, "arranger-drag-preview") is { } preview && HasText(preview, label);
+            bool Highlighted(FrameworkElement? row) => (row switch { Grid grid => grid.Background, Control control => control.Background, _ => null })
+                is SolidColorBrush { Opacity: .2 };
+            IEnumerable<Grid> Realized() => Desc<Grid>(VisiblePart<ItemsRepeater>(dialog, "arranger-episodes"))
+                .Where(row => row.Tag is string && row.IsLoaded);
+            bool Order(params string[] keys)
+            {
+                var positions = keys.Select(key => EpisodeRow(key)).ToArray();
+                return positions.All(row => row != null) && positions.Select(row => Bounds(row!, root).Y)
+                    .Zip(positions.Skip(1).Select(row => Bounds(row!, root).Y), (a, b) => a < b).All(inOrder => inOrder);
+            }
+
+            async Task SelectSeasonAsync(string label)
+            {
+                await Wait(() => Season(label) is { IsEnabled: true, ActualWidth: > 0 }, "season available " + label);
+                var radio = Season(label)!;
+                await ArrangerKeyAsync(radio, VirtualKey.Space, handled: () => radio.IsChecked == true);
+                await Wait(() => radio.IsChecked == true, "season selected " + label);
+            }
+
+            async Task RevealAsync(FrameworkElement child, ScrollViewer scroll)
+            {
+                await Wait(() =>
+                {
+                    var bounds = Bounds(child, scroll);
+                    if (bounds.Top >= 0 && bounds.Bottom <= scroll.ActualHeight + 1) return true;
+                    child.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = .5 });
+                    return false;
+                }, "row action appears inside the scrolling viewport");
+            }
+
+            async Task VerifyLongListAsync(ScrollViewer scroll, string size)
+            {
+                await Wait(() => scroll.ScrollableHeight > 1000, size + " 520-episode season has its full scroll range");
+                var max = 0;
+                foreach (var fraction in new[] { .15, .43, .75, 1.0 })
+                {
+                    var offset = scroll.ScrollableHeight * fraction;
+                    scroll.ChangeView(null, offset, null, disableAnimation: true);
+                    await Wait(() =>
+                    {
+                        max = Math.Max(max, Realized().Count());
+                        return fraction == 1 ? EpisodeRow("long-520") != null && Math.Abs(scroll.VerticalOffset - scroll.ScrollableHeight) <= 2
+                            : Math.Abs(scroll.VerticalOffset - scroll.ScrollableHeight * fraction) <= scroll.ViewportHeight;
+                    }, $"{size} virtualized list scroll {fraction:P0}");
+                }
+                Check(max is > 0 and < 64, $"{size}: realized {max} episode rows for a 520-episode season.");
+                Program.Log($"INFO: {size} 520-episode season realized at most {max} rows during the scroll checks.");
+                await CaptureDialogAsync(dialog, "arranger-drag-long-" + size + "-tail");
+            }
+
+            static void CheckTouchSize(FrameworkElement item, string id) =>
+                Check(item.Visibility == Visibility.Visible && item.Opacity > 0 && item.ActualWidth >= 44 && item.ActualHeight >= 44,
+                    $"Touch target {id} is {item.ActualWidth}x{item.ActualHeight}, opacity {item.Opacity}.");
+        }
+        finally
+        {
+            Release();
+            window.AppWindow.Hide();
+            window.AppWindow.Move(new Windows.Graphics.PointInt32(-20000, -20000));
+            DragSetCursorPos(previous.X, previous.Y);
+        }
+
+        bool DragOwnsWindow(nint windowHandle)
+        {
+            ArrangerGetWindowThreadProcessId(windowHandle, out var process);
+            return windowHandle != 0 && process == (uint)Environment.ProcessId;
+        }
+
+        async Task BeginAsync(Button grip)
+        {
+            var downSeen = false;
+            void OnDown(object sender, PointerRoutedEventArgs args) => downSeen = true;
+            var listener = new PointerEventHandler(OnDown);
+            grip.AddHandler(UIElement.PointerPressedEvent, listener, true);
+            try
+            {
+                MovePointer(grip);
+                Check(DragOwnsWindow(DragGetForegroundWindow()), "Fixture lost foreground before a pointer press.");
+                mouseDown = true;
+                DragMouseEvent(2, 0, 0, 0, 0);
+                await Until(() => downSeen, "real pointer press reaches " + AutomationProperties.GetAutomationId(grip));
+            }
+            finally { grip.RemoveHandler(UIElement.PointerPressedEvent, listener); }
+        }
+
+        void MovePointer(FrameworkElement? target)
+        {
+            Check(target is { IsLoaded: true, ActualWidth: > 0, ActualHeight: > 0 }, "Native drag target is not laid out.");
+            var bounds = Bounds(target!, root);
+            var scale = root.XamlRoot.RasterizationScale;
+            var point = new DragScreenPoint { X = (int)Math.Round((bounds.X + bounds.Width / 2) * scale),
+                Y = (int)Math.Round((bounds.Y + bounds.Height / 2) * scale) };
+            Check(DragClientToScreen(hwnd, ref point) && DragOwnsWindow(DragWindowFromPoint(point)),
+                "Native pointer target is outside the owned fixture window.");
+            Check(DragSetCursorPos(point.X, point.Y), "Could not move the real fixture pointer.");
+        }
+
+        void Release()
+        {
+            if (!mouseDown) return;
+            mouseDown = false;
+            DragMouseEvent(4, 0, 0, 0, 0);
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DragScreenPoint { public int X, Y; }
+
+    [DllImport("user32.dll", EntryPoint = "ClientToScreen")] private static extern bool DragClientToScreen(nint window, ref DragScreenPoint point);
+    [DllImport("user32.dll", EntryPoint = "GetCursorPos")] private static extern bool DragGetCursorPos(out DragScreenPoint point);
+    [DllImport("user32.dll", EntryPoint = "SetCursorPos")] private static extern bool DragSetCursorPos(int x, int y);
+    [DllImport("user32.dll", EntryPoint = "SetForegroundWindow")] private static extern bool DragSetForegroundWindow(nint window);
+    [DllImport("user32.dll", EntryPoint = "GetForegroundWindow")] private static extern nint DragGetForegroundWindow();
+    [DllImport("user32.dll", EntryPoint = "WindowFromPoint")] private static extern nint DragWindowFromPoint(DragScreenPoint point);
+    [DllImport("user32.dll", EntryPoint = "mouse_event")] private static extern void DragMouseEvent(uint flags, uint x, uint y, uint data, nuint extra);
+
+    private sealed partial class Wire
+    {
+        private CustomSeasonEpisode[] _dragEpisodes = [];
+
+        internal void SeedDragArrangement()
+        {
+            var keys = Enumerable.Range(1, 520).Select(index => "long-" + index).ToArray();
+            _dragEpisodes = [new("target", "The Bridge", 2, 2, null, null, false, null),
+                .. keys.Select((key, i) => new CustomSeasonEpisode(key, "Archive " + (i + 1), 3, i + 1, null, null, false, null))];
+            _choice = new("tvdb", "dvd", "tmdb", "custom");
+            _stored = new("tvdb", "dvd", "tmdb",
+                [new(1, "Prologue", "Authored notes", ["pilot", "second", "other"], new("stored.jpg")),
+                 new(2, "Bridge", "", ["target"]), new(3, "Archive", "", keys), new(0, "", "", ["behind"])]);
+        }
+    }
+}
