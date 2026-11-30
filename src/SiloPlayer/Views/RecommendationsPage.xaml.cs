@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml.Navigation;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Models.Catalog;
@@ -15,6 +16,7 @@ public sealed partial class RecommendationsPage : Page
     public RecommendationsViewModel ViewModel { get; }
     private bool _eventsAttached;
     private bool _rowsBuildQueued;
+    private bool _pageActive = true;
 
     public RecommendationsPage()
     {
@@ -29,12 +31,14 @@ public sealed partial class RecommendationsPage : Page
     protected override void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
+        _pageActive = true;
         ViewModel.BeginVisit();
         if (IsLoaded) _ = ViewModel.LoadCommand.ExecuteAsync(null);
     }
 
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
+        _pageActive = false;
         ViewModel.Suspend();
         base.OnNavigatedFrom(e);
     }
@@ -61,12 +65,17 @@ public sealed partial class RecommendationsPage : Page
                 }
                 else if (args.PropertyName is nameof(ViewModel.IsLoading) or nameof(ViewModel.ErrorMessage) or nameof(ViewModel.Rows))
                 {
-                    DispatcherQueue.TryEnqueue(() =>
+                    if (ViewModel.IsLoading)
                     {
-                        if (!ViewModel.IsLoading)
-                            QueueRowsBuild();
-                        UpdatePageState();
-                    });
+                        DispatcherQueue.TryEnqueue(() =>
+                        {
+                            if (_pageActive && IsLoaded && ViewModel.IsLoading) UpdatePageState();
+                        });
+                    }
+                    else
+                    {
+                        QueueRowsBuild();
+                    }
                 }
             };
         }
@@ -81,17 +90,31 @@ public sealed partial class RecommendationsPage : Page
 
     private void QueueRowsBuild()
     {
-        if (_rowsBuildQueued) return;
+        if (_rowsBuildQueued || !_pageActive || ViewModel.IsLoading) return;
         _rowsBuildQueued = true;
-        DispatcherQueue.TryEnqueue(() =>
+        if (!DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
         {
             _rowsBuildQueued = false;
+            if (!_pageActive || !IsLoaded || ViewModel.IsLoading) return;
+            var firstPresentation = RowsPanel.Visibility == Visibility.Collapsed && ViewModel.Rows.Count > 0;
             BuildRows();
-        });
+            // Keep the loading surface until the rows are ready. Let input run before
+            // revealing them, which can trigger WinUI's first layout and card realization.
+            if (firstPresentation)
+                DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, PublishRows);
+            else
+                PublishRows();
+        })) _rowsBuildQueued = false;
+    }
+
+    private void PublishRows()
+    {
+        if (_pageActive && IsLoaded && !_rowsBuildQueued) UpdatePageState();
     }
 
     private void BuildTasteProfile()
     {
+        if (!_pageActive || !IsLoaded) return;
         var profile = ViewModel.TasteProfile;
         if (profile == null)
         {
@@ -184,10 +207,7 @@ public sealed partial class RecommendationsPage : Page
             RowsPanel.Children.Remove(stale);
 
         if (ViewModel.Rows.Count == 0)
-        {
-            UpdateEmptyState();
             return;
-        }
 
         var rowIndex = 0;
         foreach (var row in ViewModel.Rows)
@@ -230,13 +250,6 @@ public sealed partial class RecommendationsPage : Page
             sectionRow.Section = section;
             RowsPanel.Children.Insert(rowIndex++, sectionRow);
         }
-
-        UpdateEmptyState();
-    }
-
-    private void UpdateEmptyState()
-    {
-        UpdatePageState();
     }
 
     private void UpdatePageState()
@@ -245,6 +258,7 @@ public sealed partial class RecommendationsPage : Page
         var hasError = loaded && !string.IsNullOrWhiteSpace(ViewModel.ErrorMessage);
         var hasContent = loaded && !hasError && ViewModel.Rows.Any(row => row.Items.Count > 0);
 
+        LoadingState.Visibility = loaded ? Visibility.Collapsed : Visibility.Visible;
         SiloPlayer.Controls.MediaItemCardActions.BindText(HeaderSubtitleText, "Text", element => element.Text = ViewModel.Rows.Count == 0 ? ""
             : SiloPlayer.Core.Localization.AppStrings.Get(ViewModel.Rows.Any(row => row.Type is "cluster" or "similar_users_liked") ? "web.recommendations.subtitlePersonal" : "web.recommendations.subtitleDefault"));
         HeaderSubtitleText.Visibility = hasContent ? Visibility.Visible : Visibility.Collapsed;

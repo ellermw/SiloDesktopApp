@@ -8,6 +8,7 @@ using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using SiloPlayer;
+using SiloPlayer.Controls;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Helpers;
@@ -20,6 +21,7 @@ internal static class RequestsForYouStallNativeFixture
     private const int DiscoveryRows = 10;
     private const int TitlesPerDiscoveryRow = 24;
     private const int ForYouRows = 4;
+    private const double ColdForYouGapLimitMs = 180;
     private const double GapLimitMs = 180;
 
     internal static async Task RunAsync(StackPanel parent)
@@ -72,6 +74,13 @@ internal static class RequestsForYouStallNativeFixture
                 var rows = (StackPanel)recommendations.FindName("RowsPanel");
                 await UntilAsync(() => recommendations.IsLoaded && rows.Children.Count == ForYouRows,
                     "cold For You recommendation rows");
+                await UntilAsync(() => rows.Visibility == Visibility.Visible && rows.Children.OfType<FrameworkElement>().All(row => row.IsLoaded),
+                    "For You rows published");
+                Require(((FrameworkElement)recommendations.FindName("LoadingState")).Visibility == Visibility.Collapsed,
+                    "For You must replace the loading surface with the completed rows.");
+                Require(rows.Children.Cast<SectionRow>().Select(row => row.Section?.Title)
+                    .SequenceEqual(Enumerable.Range(1, ForYouRows).Select(row => $"Recommendations {row}")),
+                    "For You must publish every row in server order.");
                 await UntilAsync(() => !requestsPage.IsLoaded, "Requests unload");
             });
 
@@ -163,6 +172,9 @@ internal static class RequestsForYouStallNativeFixture
             if (longestGapEndUtc != default)
                 Program.Log($"Dispatcher window [{phase}]: {(longestGapEndUtc - longestGap):O} to {longestGapEndUtc:O}.");
         }
+        if (phase == "Requests to cold For You (Requests held)")
+            Require(longestGap.TotalMilliseconds < ColdForYouGapLimitMs,
+                $"Cold For You interrupted the dispatcher for {longestGap.TotalMilliseconds:F1} ms (limit {ColdForYouGapLimitMs:F0} ms).");
         return longestGap.TotalMilliseconds;
     }
 
