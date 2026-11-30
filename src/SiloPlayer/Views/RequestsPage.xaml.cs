@@ -544,11 +544,14 @@ public sealed partial class RequestsPage : Page
         var height = width * 1.5 + 53.5;
         var cards = new ItemsRepeater
         {
-            Layout = new StackLayout { Orientation = Orientation.Horizontal, Spacing = 16 },
+            // Reacquire each visible index on measure. StackLayout can leave
+            // a hole when the page and rail jump together after recycling.
+            Layout = SectionRowLayout.Shared,
             HorizontalCacheLength = .25,
             ItemTemplate = (DataTemplate)Resources["DiscoveryCardTemplate"],
             MinHeight = height,
         };
+        SectionRowLayout.SetSpacing(cards, 16);
         cards.ElementPrepared += (_, args) =>
         {
             var slot = (SlicedContent)args.Element;
