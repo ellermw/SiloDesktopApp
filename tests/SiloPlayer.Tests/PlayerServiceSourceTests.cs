@@ -1149,16 +1149,30 @@ public sealed class PlayerServiceSourceTests
 
         Assert.Contains("else if (_postRollActive && !_postRollVideoEnded)", source, StringComparison.Ordinal);
         Assert.Contains("_videoWindow?.EnterPostRollPreview();", source, StringComparison.Ordinal);
-        // Every owner move and resize reaches HandleWindowMinimized: on the ended
-        // screen it must not show the finished video over the finishing artwork.
+        // Restoring the owner must not show video over the finished artwork.
         var restore = source[source.IndexOf("public void HandleWindowMinimized(bool minimized)", StringComparison.Ordinal)..];
         restore = restore[..restore.IndexOf("\n    }", StringComparison.Ordinal)];
         var ended = restore.IndexOf("else if (_postRollVideoEnded)", StringComparison.Ordinal);
         Assert.True(ended >= 0 && ended < restore.IndexOf("_videoWindow?.Show();", StringComparison.Ordinal),
-            "An owner move or resize on the ended screen must keep the finished video hidden.");
+            "Restoring the owner on the ended screen must keep the finished video hidden.");
         Assert.Contains("_closing = true;", source, StringComparison.Ordinal);
         Assert.Contains("_playbackManager.ProgressReportingFailed -= OnProgressReportingFailed;", source, StringComparison.Ordinal);
         Assert.DoesNotContain("if (State != PlayerState.Idle)\n        {\n            _playbackManager?.Dispose();", source.ReplaceLineEndings("\n"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void OwnerWindowGeometryAndMinimizeTransitionsUseSeparatePlaybackPaths()
+    {
+        var shell = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "SiloPlayer", "MainWindow.xaml.cs"));
+        var changed = shell[shell.IndexOf("private void OnAppWindowChanged", StringComparison.Ordinal)..
+            shell.IndexOf("private async void OnWindowClosing", StringComparison.Ordinal)];
+        Assert.Contains("if (minimized != _playbackOwnerMinimized)", changed);
+        Assert.Contains("_playerService.HandleWindowMinimized(minimized);", changed);
+        Assert.Contains("args.DidPositionChange && !args.DidSizeChange", changed);
+        Assert.Contains("_playerService.HandleWindowResize();", changed);
+        var resized = shell[shell.IndexOf("private void OnWindowSizeChanged", StringComparison.Ordinal)..
+            shell.IndexOf("private bool _responsiveShellLayoutQueued", StringComparison.Ordinal)];
+        Assert.Contains("_playerService.HandleWindowResize();", resized);
     }
 
     [Fact]

@@ -522,17 +522,23 @@ public sealed partial class MainWindow : Window
             ? new Microsoft.UI.Xaml.Media.SolidColorBrush(brush.Color) { Opacity = opacity }
             : (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources[resource];
 
+    private bool _playbackOwnerMinimized;
+
     private void OnAppWindowChanged(Microsoft.UI.Windowing.AppWindow sender, Microsoft.UI.Windowing.AppWindowChangedEventArgs args)
     {
-        if (args.DidPresenterChange || args.DidSizeChange || args.DidPositionChange)
+        if (!args.DidPresenterChange && !args.DidSizeChange && !args.DidPositionChange) return;
+        TrackNormalWindowBounds();
+        // An OverlappedPresenter can change state without changing presenter
+        // identity. Handle visibility only when its minimized state changes.
+        var minimized = sender.Presenter is Microsoft.UI.Windowing.OverlappedPresenter
+            { State: Microsoft.UI.Windowing.OverlappedPresenterState.Minimized };
+        if (minimized != _playbackOwnerMinimized)
         {
-            TrackNormalWindowBounds();
-            var p = AppWindow.Presenter as Microsoft.UI.Windowing.OverlappedPresenter;
-            if (p != null)
-            {
-                _playerService.HandleWindowMinimized(p.State == Microsoft.UI.Windowing.OverlappedPresenterState.Minimized);
-            }
+            _playbackOwnerMinimized = minimized;
+            _playerService.HandleWindowMinimized(minimized);
         }
+        else if (!minimized && args.DidPositionChange && !args.DidSizeChange)
+            _playerService.HandleWindowResize();
     }
 
     private async void OnWindowClosing(Microsoft.UI.Windowing.AppWindow sender, Microsoft.UI.Windowing.AppWindowClosingEventArgs args)
