@@ -74,7 +74,7 @@ internal static class RequestRemovalNativeFixture
         wire.DeleteGate = new(TaskCreationOptions.RunContinuationsAsynchronously); wire.DeleteMode = HttpStatusCode.Conflict;
         wire.OnDelete = id => wire.Mine["f1"] = Row("f1", "Failed one", status: "approved", outcome: "active");
         var reads = wire.MineReads;
-        Click(Remove(rig.Requests, "Failed one")); Primary(await rig.DialogAsync());
+        Click(Remove(rig.Requests, "Failed one")); await PrimaryAsync(await rig.DialogAsync());
         await Until(() => wire.Writes.Count == 1);
         await Until(() => Remove(rig.Requests, "Failed one").IsLoaded);
         var pending = Remove(rig.Requests, "Failed one");
@@ -94,12 +94,12 @@ internal static class RequestRemovalNativeFixture
 
         // Transient failure: recoverable. Then a retry succeeds and the list, discovery and title state are read again.
         wire.DeleteMode = HttpStatusCode.ServiceUnavailable; wire.OnDelete = null;
-        Click(Remove(rig.Requests, "Failed two")); Primary(await rig.DialogAsync());
+        Click(Remove(rig.Requests, "Failed two")); await PrimaryAsync(await rig.DialogAsync());
         await Until(() => wire.Writes.Count == 2 && Remove(rig.Requests, "Failed two") is { IsEnabled: true });
         await rig.ToastAsync(null);
         wire.DeleteMode = HttpStatusCode.NoContent; wire.OnDelete = id => wire.Mine.Remove(id);
         reads = wire.MineReads; var discoverReads = wire.DiscoverReads;
-        Click(Remove(rig.Requests, "Failed two")); Primary(await rig.DialogAsync());
+        Click(Remove(rig.Requests, "Failed two")); await PrimaryAsync(await rig.DialogAsync());
         await Until(() => wire.Writes.Count == 3 && !ButtonNames(rig.Requests).Contains("Remove request for Failed two"));
         await rig.ToastAsync("Request removed");
         if (wire.MineReads <= reads || wire.DiscoverReads <= discoverReads) throw new InvalidOperationException("Removal did not re-read the account list and discovery state from the server.");
@@ -123,14 +123,14 @@ internal static class RequestRemovalNativeFixture
         await Until(() => rig.Dialog() == null);
         await Task.Delay(120);
         Click(cancel);
-        Primary(await rig.DialogAsync());
+        await PrimaryAsync(await rig.DialogAsync());
         await Until(() => wire.Writes.Any(write => write.Path == "/api/v2/requests/r1/cancel"));
         if (wire.Writes.Count(write => write.Method == "DELETE") != deletes || wire.Writes.Single(write => write.Path.EndsWith("/cancel")).Method != "POST")
             throw new InvalidOperationException("Cancel and Remove are not separate requests.");
 
         // The owner retires with a profile switch: no stale success is reported and no list is read for the old owner.
         wire.DeleteGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        Click(Remove(rig.Requests, "Failed three")); Primary(await rig.DialogAsync());
+        Click(Remove(rig.Requests, "Failed three")); await PrimaryAsync(await rig.DialogAsync());
         await Until(() => wire.Writes.Count(write => write.Path == "/api/v2/requests/f3") == 1);
         await rig.NoToastAsync("Request removed"); reads = wire.MineReads;
         rig.Client.SetProfile("profile-b");
@@ -192,7 +192,7 @@ internal static class RequestRemovalNativeFixture
             if (state == "access") rig.Client.InvalidateAccessContext();
             if (state == "catch-up" && !rig.Client.TryInvalidateAccessContext(rig.Client.CaptureContext(), out _, transportCatchUp: true))
                 throw new InvalidOperationException("Transport catch-up did not invalidate the read context.");
-            Primary(dialog);
+            await PrimaryAsync(dialog);
             if (state is "eligible" or "access" or "catch-up")
             {
                 await Until(() => wire.Writes.Count == 1);
@@ -228,7 +228,7 @@ internal static class RequestRemovalNativeFixture
                 // Leaving the title, unlike a remount of its route, abandons the open confirmation.
                 rig.Navigation.NavigateImmediately(typeof(Page));
                 await Task.Delay(80);
-                Primary(dialog);
+                await PrimaryAsync(dialog);
                 await Task.Delay(200);
                 if (wire.Writes.Count != 0 || rig.ToastTexts().Any(text => text.Contains("Request cancelled")))
                     throw new InvalidOperationException("A detail cancellation abandoned by navigation was still sent or reported.");
@@ -239,7 +239,7 @@ internal static class RequestRemovalNativeFixture
                 if (phase == "cancel")
                 {
                     wire.CancelGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                    Primary(dialog);
+                    await PrimaryAsync(dialog);
                     await Until(() => wire.Writes.Count == 1);
                 }
                 if (catchUp)
@@ -257,7 +257,7 @@ internal static class RequestRemovalNativeFixture
                 {
                     if (!ReferenceEquals(dialog, rig.Dialog()) || wire.Writes.Count != 0)
                         throw new InvalidOperationException("Shell refresh dismissed or submitted the open detail cancellation confirmation.");
-                    Primary(dialog);
+                    await PrimaryAsync(dialog);
                 }
             }
             finally { wire.CancelGate?.TrySetResult(); }
@@ -283,7 +283,7 @@ internal static class RequestRemovalNativeFixture
             var mineReads = wire.MineReads;
             wire.DeleteGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
             wire.OnDelete = id => wire.Mine.Remove(id);
-            Click(Remove(rig.Requests, "Failed one")); Primary(await rig.DialogAsync());
+            Click(Remove(rig.Requests, "Failed one")); await PrimaryAsync(await rig.DialogAsync());
             try
             {
                 await Until(() => wire.Writes.Count == 1);
@@ -327,7 +327,7 @@ internal static class RequestRemovalNativeFixture
                     if (phase == "delete") wire.DeleteGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
                     else wire.StatusGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
                     var statusReads = wire.StatusReads;
-                    Primary(confirmation);
+                    await PrimaryAsync(confirmation);
                     await Until(() => wire.Writes.Count == 1 && (phase == "delete" || wire.StatusReads > statusReads));
                 }
                 if (phase == "missing-row") wire.Mine.Remove("f1");
@@ -348,7 +348,7 @@ internal static class RequestRemovalNativeFixture
                         (phase == "confirmation-pending" ? vm.IsLoadingMine : !vm.LoadCommand.IsRunning));
                     if (!ReferenceEquals(confirmation, rig.Dialog()) || wire.Writes.Count != 0)
                         throw new InvalidOperationException("Shell refresh dismissed or submitted the open removal confirmation.");
-                    Primary(confirmation);
+                    await PrimaryAsync(confirmation);
                     // Confirm before the reload can repopulate MyRequests: its temporary absence is not a vanished row.
                     if (phase == "confirmation-pending") await Until(() => wire.Writes.Count == 1);
                 }
@@ -389,7 +389,7 @@ internal static class RequestRemovalNativeFixture
             {
                 rig.Navigation.NavigateImmediately(typeof(Page));
                 await Task.Delay(80);
-                Primary(confirmation);
+                await PrimaryAsync(confirmation);
                 await Task.Delay(200);
                 if (wire.Writes.Count != 0) throw new InvalidOperationException("A confirmation abandoned by navigation still deleted the request.");
                 continue;
@@ -398,7 +398,7 @@ internal static class RequestRemovalNativeFixture
             var statusReads = wire.StatusReads;
             var mineReads = wire.MineReads;
             wire.OnDelete = id => wire.Mine.Remove(id);
-            Primary(confirmation);
+            await PrimaryAsync(confirmation);
             await Until(() => wire.StatusReads > statusReads);
             var vm = rig.Requests.ViewModel;
             var pending = Remove(rig.Requests, "Failed one");
@@ -564,7 +564,21 @@ internal static class RequestRemovalNativeFixture
         }
         finally { dialog.Closed -= OnClosed; }
     }
-    private static void Primary(ContentDialog dialog) => Click(Descendants(dialog).OfType<Button>().Single(button => (string?)button.Content == dialog.PrimaryButtonText));
+    private static async Task PrimaryAsync(ContentDialog dialog)
+    {
+        Button? FindPrimary() => Descendants(dialog).OfType<Button>()
+            .FirstOrDefault(button => button.Name == "PrimaryButton" && button.IsLoaded && button.IsEnabled);
+        var until = DateTime.UtcNow.AddSeconds(8);
+        while (FindPrimary() == null && DateTime.UtcNow < until) await Task.Delay(20);
+        if (FindPrimary() is { } primary)
+        {
+            Click(primary);
+            return;
+        }
+        var rendered = Descendants(dialog).OfType<Button>().Select(button =>
+            $"{button.Name} ({button.Content?.GetType().Name ?? "null"}: {button.Content}, loaded={button.IsLoaded}, enabled={button.IsEnabled})");
+        throw new TimeoutException("Request confirmation primary button did not become ready. Buttons: " + string.Join(", ", rendered));
+    }
     private static object? InvokePrivate(object target, string name, params object[] args) => target.GetType().GetMethod(name, BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(target, args);
     private static IEnumerable<DependencyObject> Descendants(DependencyObject root)
     {
