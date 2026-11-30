@@ -979,6 +979,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await EpisodeOrderDialogNativeFixture.RunAsync(preview: true);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "season-arranger")
+            {
+                await EpisodeOrderDialogNativeFixture.RunAsync(arranger: true);
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "conditional-editors")
             {
                 await ConditionalEditorsNativeFixture.RunAsync(parent);

@@ -27,7 +27,7 @@ internal sealed partial class EpisodeOrderDialog
         => AppStrings.Get("web.item.arrangeSeasons." + key,
             args.ToDictionary(arg => arg.Name, arg => (object?)arg.Value));
 
-    private void RenderPreview(EpisodeOrderEditorState state)
+    private void RenderPreview(EpisodeOrderEditorState state, bool? absolute = null, bool held = false)
     {
         if (_previewHost.Children.Count == 0)
         {
@@ -35,7 +35,8 @@ internal sealed partial class EpisodeOrderDialog
             _previewHost.Children.Add(_previewContent);
         }
 
-        var hasCurrentFit = _fitCache.TryGetValue(state.FitBasis, out var data);
+        var hasCurrentFit = _fitCache.TryGetValue(state.FitBasis, out var response);
+        var data = response?.Body;
         var loading = !hasCurrentFit && !_fitsFailed;
         _previewFeedback.Children.Clear();
         _previewFeedback.Visibility = hasCurrentFit ? Visibility.Collapsed : Visibility.Visible;
@@ -52,15 +53,15 @@ internal sealed partial class EpisodeOrderDialog
             if (loading) line.Children.Add(status);
         }
 
-        _previewContent.Opacity = loading ? .5 : 1;
-        _previewContent.IsHitTestVisible = hasCurrentFit && !_saving;
+        _previewContent.Opacity = loading || held ? .5 : 1;
+        _previewContent.IsHitTestVisible = hasCurrentFit && !_saving && !held;
         _previewContent.Visibility = (!hasCurrentFit && (_fitsFailed || _shownFits == null))
             ? Visibility.Collapsed : Visibility.Visible;
         foreach (var control in EditorDialogPresentation.Descendants<Control>(_previewContent))
-            if (control is Button or RadioButton) control.IsEnabled = hasCurrentFit && !_saving;
+            if (control is Button or RadioButton) control.IsEnabled = hasCurrentFit && !_saving && !held;
         if (!hasCurrentFit) return;
 
-        var key = (data!, state.Draft.Layout == "absolute", state.Structure, state.Draft.Files,
+        var key = (data!, absolute ?? state.Draft.Layout == "absolute", state.Structure, state.Draft.Files,
             state.ChosenOrder, _narrow, AppStrings.Language, _previewSeason, _showUnmatched);
         if (_previewKey == key) return;
         _previewKey = key;

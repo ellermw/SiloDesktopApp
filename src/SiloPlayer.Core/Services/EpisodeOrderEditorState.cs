@@ -62,7 +62,15 @@ public sealed class EpisodeOrderEditorState(ApiResponse<AdminEpisodeOrder> initi
 
     public void ChooseLayout(string layout)
     {
-        if (layout is "seasons" or "absolute") Update(Draft with { Layout = layout });
+        if (layout is "seasons" or "absolute" or "custom") Update(Draft with { Layout = layout });
+    }
+
+    public EpisodeOrderEditorState Copy() => (EpisodeOrderEditorState)MemberwiseClone();
+
+    public void OpenStoredArrangement(EpisodeOrderChoice choice)
+    {
+        _autoFiles = false;
+        Update(EpisodeOrderDraft.DraftOf(choice, LibraryProvider) with { Layout = "custom" });
     }
 
     private void Update(EpisodeOrderDraft next)
@@ -173,7 +181,7 @@ public sealed class EpisodeOrderEditorState(ApiResponse<AdminEpisodeOrder> initi
         new("seasons", Text("web.item.episodeOrder.layout.seasons"), Text("web.item.episodeOrder.layout.seasonsBody",
             ("provider", EpisodeOrderText.ProviderLabel(Structure)))),
         new("absolute", Text("web.item.episodeOrder.layout.absolute"), Text("web.item.episodeOrder.layout.absoluteBody")),
-        new("custom", Text("web.item.episodeOrder.layout.custom"), Text("web.item.episodeOrder.layout.customBody"), Enabled: false),
+        new("custom", Text("web.item.episodeOrder.layout.custom"), Text("web.item.episodeOrder.layout.customBody")),
     ];
 
     public string? TitleMatchText => EpisodeOrderText.FitOf(Fits, Draft.Files, Structure) is { TitledFiles: > 0 } fit

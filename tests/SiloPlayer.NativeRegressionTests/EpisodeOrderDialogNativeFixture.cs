@@ -29,7 +29,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
     private const string Saved = "The episode order is saved, but renumbering didn't start.";
     private const string Failed = "The order is saved, but renumbering The Gate failed. Refresh the series to try again.";
 
-    internal static async Task RunAsync(bool preview = false)
+    internal static async Task RunAsync(bool preview = false, bool arranger = false)
     {
         var slot = typeof(SiloPlayer.App).GetField("_services", BindingFlags.NonPublic | BindingFlags.Static)!;
         var original = (IServiceProvider)slot.GetValue(null)!;
@@ -72,12 +72,14 @@ internal static partial class EpisodeOrderDialogNativeFixture
             await Until(() => frame.XamlRoot != null, "fixture root");
 
             auth.SetCurrentUser(new() { Id = "admin", Role = "admin" });
-            if (preview)
+            if (preview || arranger)
             {
                 wire.CapabilitySupported = true;
-                wire.PreviewFixture = true;
+                wire.PreviewFixture = preview;
+                wire.ArrangerFixture = arranger;
                 var target = await Navigate(Series);
-                await RunPreviewAsync(root, window, settings, wire, ready => OpenAsync(target, waitForFit: ready));
+                if (preview) await RunPreviewAsync(root, window, settings, wire, ready => OpenAsync(target, waitForFit: ready));
+                else await RunArrangerAsync(root, window, settings, wire, target, toasts, ready => OpenAsync(target, waitForFit: ready));
                 return;
             }
             var page = await Navigate("series-legacy");
@@ -115,7 +117,8 @@ internal static partial class EpisodeOrderDialogNativeFixture
             Program.Log("PASS: Episode Order is under Manage after Split, visible to admins and curators, hidden from viewers and unsupported servers.");
 
             var dialog = await OpenAsync(page, fromMenu: true);
-            Check(!Primary(dialog).IsEnabled && !Radio(dialog, "episode-order-layout-custom").IsEnabled, "Untouched or deferred layout permits Apply.");
+            Check(!Primary(dialog).IsEnabled && Radio(dialog, "episode-order-layout-custom").IsEnabled,
+                "An untouched order permits Apply or Arrange myself is unavailable.");
             await CaptureDialogAsync(dialog, "episode-order-wide");
             CheckLayoutSwitch(dialog, wide: true);
             var popup = await OpenPickerAsync(dialog, "episode-order-picker", "episode-order-source-library");
@@ -295,6 +298,8 @@ internal static partial class EpisodeOrderDialogNativeFixture
             wire.JobGate?.TrySetResult();
             wire.ConflictReadGate?.TrySetResult();
             wire.PreviewGate?.TrySetResult();
+            wire.StoredGate?.TrySetResult();
+            wire.FreshGate?.TrySetResult();
             frame.Navigate(typeof(Page));
             frame.BackStack.Clear();
             toast.Unregister();
@@ -363,7 +368,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
             && button.ActualWidth > 0 && VisibleIn(button, surface)),
             "The corner close button is missing from the realized dialog.");
         var checkAllText = name is "episode-order-large" or "episode-order-extra-large" ||
-            name.StartsWith("preview-", StringComparison.Ordinal);
+            name.StartsWith("preview-", StringComparison.Ordinal) || name.StartsWith("arranger-", StringComparison.Ordinal);
         foreach (var text in Desc<TextBlock>(surface).Where(t => t.ActualWidth > 0 && t.ActualHeight > 0 && VisibleIn(t, surface) &&
             (checkAllText && InScrollViewport(t, surface) || !checkAllText && (t.Text.Contains("Watch history, progress") ||
                 t.Text.Contains("Discard your changes")
@@ -558,6 +563,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
             if (path.EndsWith("/custom-seasons"))
             {
                 FitQueries.Enqueue(request.RequestUri.Query);
+                if (ArrangerFixture) return await ArrangerRouteAsync(request, ct);
                 if (PreviewGate != null) await PreviewGate.Task.WaitAsync(ct);
                 if (PreviewFails) return Problem(500);
                 if (PreviewFixture) return Tagged(Json(PreviewResponse(request.RequestUri.Query)));

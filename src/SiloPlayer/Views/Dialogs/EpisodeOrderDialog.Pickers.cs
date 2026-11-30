@@ -50,6 +50,7 @@ internal sealed partial class EpisodeOrderDialog
         _pickerRow.Children.Add(_layoutOptions);
         _editorControls.Children.Add(_pickerRow);
         _editorControls.Children.Add(_previewHost);
+        _editorControls.Children.Add(_arrangerHost);
         _workspace.Children.Add(_editorControls);
         _orderScroll = Scroll(_orderOptions);
         _fileScroll = Scroll(_fileOptions);
@@ -104,7 +105,7 @@ internal sealed partial class EpisodeOrderDialog
         if (_orderFlyoutOpen) RenderOrderOptions();
         if (_fileFlyoutOpen) RenderFileOptions();
 
-        RenderPreview(state);
+        RenderLayoutBody(state);
     }
 
     private void SetPickerGrid()

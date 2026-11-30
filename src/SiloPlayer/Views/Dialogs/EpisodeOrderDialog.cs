@@ -55,8 +55,10 @@ internal sealed partial class EpisodeOrderDialog : ContentDialog
     private EpisodeOrderEditorState? _state;
     private CancellationTokenSource? _fitsRead;
     private EpisodeOrderChoice? _askedForFits;
-    private readonly Dictionary<EpisodeOrderChoice, AdminCustomSeasons> _fitCache = [];
-    private bool _readFailed, _fitsFailed, _saving, _allowClose, _confirming, _narrow, _readingConflict;
+    private readonly Dictionary<EpisodeOrderChoice, ApiResponse<AdminCustomSeasons>> _fitCache = [];
+    private bool _readFailed, _fitsFailed, _saving, _allowClose, _narrow, _readingConflict;
+    private DialogDecision? _decision;
+    private bool _confirming => _decision != null;
 
     internal EpisodeOrderDialog(string seriesId, string seriesTitle, CancellationToken navigation,
         Func<Task> refreshSeries, Action unsupported)
@@ -87,6 +89,7 @@ internal sealed partial class EpisodeOrderDialog : ContentDialog
         _root.Children.Add(_confirmation);
         _editor.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });
         _editor.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        _editor.RowDefinitions.Add(new() { Height = GridLength.Auto });
         _body.Children.Add(_notice);
         _body.Children.Add(_workspace);
         _scroll = Scroll(_body);
@@ -98,7 +101,9 @@ internal sealed partial class EpisodeOrderDialog : ContentDialog
         _footer.Padding = new Thickness(20, 12, 20, 0);
         _footer.Children.Add(IconText("history", _history));
         _footer.Children.Add(_unplaced);
-        Grid.SetRow(_footer, 1);
+        Grid.SetRow(_arrangerToolbar, 1);
+        _editor.Children.Add(_arrangerToolbar);
+        Grid.SetRow(_footer, 2);
         _editor.Children.Add(_footer);
         Content = _root;
         InitializePickers();
@@ -107,26 +112,37 @@ internal sealed partial class EpisodeOrderDialog : ContentDialog
         _root.Loaded += (_, _) => PrepareTemplate();
         PrimaryButtonClick += (sender, args) =>
         {
-            if (_confirming) { _allowClose = true; return; }
+            if (_decision is { } decision)
+            {
+                if (decision.Confirmed == null) { _allowClose = true; return; }
+                args.Cancel = true;
+                _decision = null;
+                Render();
+                DispatcherQueue.TryEnqueue(() => decision.Confirmed());
+                return;
+            }
             args.Cancel = true;
-            DispatcherQueue.TryEnqueue(() => _ = ApplyAsync());
+            DispatcherQueue.TryEnqueue(() => _ = RequestSaveAsync());
         };
         CloseButtonClick += (sender, args) =>
         {
             if (!_confirming) return;
             args.Cancel = true;
-            _confirming = false;
-            Render();
+            CancelDecision();
         };
         Closing += (_, args) =>
         {
             if (_allowClose) return;
             if (_saving) { args.Cancel = true; return; }
-            if (_confirming || _state?.Changed == true)
+            if (_confirming)
             {
                 args.Cancel = true;
-                _confirming = !_confirming;
-                Render();
+                CancelDecision();
+            }
+            else if (ArrangementEdited || _state?.Changed == true)
+            {
+                args.Cancel = true;
+                ConfirmDiscard(ArrangementEdited ? A("discardBody") : T("discardBody"));
             }
         };
         Opened += async (_, _) =>
@@ -182,6 +198,7 @@ internal sealed partial class EpisodeOrderDialog : ContentDialog
             _state = new(read);
             Render();
             QueueFits();
+            QueueArrangement();
         }
         catch (Exception) when (!Open || !Current) { }
         catch (Exception)
@@ -194,9 +211,26 @@ internal sealed partial class EpisodeOrderDialog : ContentDialog
     private void Edit(Action<EpisodeOrderEditorState> edit)
     {
         if (_state == null || _saving || !Open || !Current) return;
-        edit(_state);
-        Render();
-        QueueFits();
+        var previous = _state;
+        var proposed = previous.Copy();
+        edit(proposed);
+        BeforeSwitchToCustom(previous, proposed);
+        var changedBasis = previous.FitBasis != proposed.FitBasis;
+        void Commit()
+        {
+            if (!Open || !Current) return;
+            if (changedBasis)
+            {
+                _reopenStoredFrom = null;
+                _arrangementBasis = null;
+            }
+            _state = proposed;
+            QueueFits();
+            QueueArrangement();
+            Render();
+        }
+        if (changedBasis && ArrangementEdited) ConfirmDiscard(A("startOverBody"), Commit);
+        else Commit();
     }
 
     private void QueueFits()
@@ -208,7 +242,7 @@ internal sealed partial class EpisodeOrderDialog : ContentDialog
         _fitsFailed = false;
         if (_fitCache.TryGetValue(_askedForFits, out var cached))
         {
-            _state.AcceptFits(_askedForFits, cached);
+            _state.AcceptFits(_askedForFits, cached.Body);
             Render();
             QueueFits();
             return;
@@ -228,9 +262,8 @@ internal sealed partial class EpisodeOrderDialog : ContentDialog
             _fitsFailed = data == null;
             if (data != null)
             {
-                var fit = data.Body;
-                _fitCache[basis] = fit;
-                _state.AcceptFits(basis, fit);
+                _fitCache[basis] = data;
+                _state.AcceptFits(basis, data.Body);
             }
         }
         catch (Exception) when (read.IsCancellationRequested || !Current) { }
@@ -242,8 +275,9 @@ internal sealed partial class EpisodeOrderDialog : ContentDialog
                 _fitsRead = null;
                 if (Open && Current)
                 {
-                    Render();
                     QueueFits();
+                    QueueArrangement();
+                    Render();
                 }
             }
         }
@@ -251,11 +285,14 @@ internal sealed partial class EpisodeOrderDialog : ContentDialog
 
     private async Task ApplyAsync()
     {
-        if (!Open || !Current || _saving || _readingConflict || _state is not { CanApply: true } state) return;
+        if (!Open || !Current || _saving || _readingConflict || _state is not { } state) return;
+        var arrangement = CustomLayout ? _arrangement : null;
+        if (CustomLayout ? ArrangementBusy || arrangement?.CanSave != true : !state.CanApply) return;
         if (!_activity.TryStart(_identity, _seriesId)) return;
         var owner = _client.CaptureContext();
         _saving = true;
-        state.BeginSave();
+        if (arrangement != null) arrangement.BeginSave();
+        else state.BeginSave();
         Render();
         using var budget = new CancellationTokenSource(MaintenanceJobFollower.DefaultMaxWait);
         Action<string?, ToastContainer.ToastKind>? finishToast = null;
@@ -280,8 +317,10 @@ internal sealed partial class EpisodeOrderDialog : ContentDialog
         _auth.LoggedOut += Retire;
         try
         {
-            var result = await _api.SaveEpisodeOrderAndWaitAsync(owner, _seriesId, state.ETag!, state.Choice,
-                _ => DispatcherQueue.TryEnqueue(Accepted), budget.Token);
+            void OnSaved(EpisodeOrderJobReceipt _) => DispatcherQueue.TryEnqueue(Accepted);
+            var result = arrangement != null
+                ? await _api.SaveCustomSeasonsAndWaitAsync(owner, _seriesId, arrangement.ETag!, arrangement.BuildSave(), OnSaved, budget.Token)
+                : await _api.SaveEpisodeOrderAndWaitAsync(owner, _seriesId, state.ETag!, state.Choice, OnSaved, budget.Token);
             if (!Current) return;
             orderChanged = result.Outcome is EpisodeOrderSaveOutcome.Applied or EpisodeOrderSaveOutcome.RenumberFailed
                 or EpisodeOrderSaveOutcome.RenumberUnconfirmed or EpisodeOrderSaveOutcome.SavedNotApplied;
@@ -298,11 +337,12 @@ internal sealed partial class EpisodeOrderDialog : ContentDialog
             }
             if (!Open) return;
             if (result.Outcome == EpisodeOrderSaveOutcome.NotSupported) { _unsupported(); ForceClose(); return; }
-            state.ObserveSave(result);
+            if (arrangement != null) arrangement.ObserveSave(result);
+            else state.ObserveSave(result);
             if (result.Outcome == EpisodeOrderSaveOutcome.Conflict)
             {
                 orderChanged = true;
-                await ReadConflictAsync(state);
+                if (arrangement == null) await ReadConflictAsync(state);
             }
             else if (EpisodeOrderEditorState.FailureKey(result.Outcome) is { } failure)
                 _toast.Error(AppStrings.Get(failure));
@@ -350,11 +390,11 @@ internal sealed partial class EpisodeOrderDialog : ContentDialog
     private void Render()
     {
         _narrow = (XamlRoot?.Size.Width ?? 1100) < 680;
-        _title.Text = _confirming ? AppStrings.Get("web.item.arrangeSeasons.discardTitle") : T("title");
-        AutomationProperties.SetHelpText(this, _confirming ? T("discardBody") : T("description"));
+        _title.Text = _decision?.Title ?? T("title");
+        AutomationProperties.SetHelpText(this, _decision?.Body ?? T("description"));
         _subtitle.Visibility = _confirming ? Visibility.Collapsed : Visibility.Visible;
-        PrimaryButtonText = _confirming ? AppStrings.Get("web.item.arrangeSeasons.discard") : T("apply");
-        CloseButtonText = AppStrings.Get(_confirming ? "web.item.arrangeSeasons.keepEditing" : "common.cancel");
+        PrimaryButtonText = _decision?.Accept ?? (CustomLayout ? A("save") : T("apply"));
+        CloseButtonText = _decision?.Cancel ?? AppStrings.Get("common.cancel");
         var defaultButton = _confirming ? ContentDialogButton.Close : ContentDialogButton.Primary;
         if (DefaultButton != defaultButton) DefaultButton = defaultButton;
         IsPrimaryButtonEnabled = _confirming || !_saving && !_readingConflict && _state?.CanApply == true;
@@ -364,26 +404,28 @@ internal sealed partial class EpisodeOrderDialog : ContentDialog
         _confirmation.Visibility = _confirming ? Visibility.Visible : Visibility.Collapsed;
         _confirmation.Padding = new Thickness(20, 10, 20, 12);
         _confirmation.Children.Clear();
-        if (_confirming) _confirmation.Children.Add(Text(T("discardBody"), 14, muted: true));
-        _history.Text = T("footer");
-        _unplaced.Text = _state is { Unplaced: > 0 } state ? T("unplacedShort", ("count", state.Unplaced)) : "";
+        if (_decision != null) _confirmation.Children.Add(Text(_decision.Body, 14, muted: true));
+        _history.Text = CustomLayout ? A("footer") : T("footer");
+        _unplaced.Text = !CustomLayout && _state is { Unplaced: > 0 } state ? T("unplacedShort", ("count", state.Unplaced)) : "";
         _unplaced.Visibility = _unplaced.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         RenderNotice();
         RenderPickers();
+        RenderArrangementCommands();
         Reflow();
     }
 
     private void RenderNotice()
     {
-        _notice.Visibility = _state?.Notice == null ? Visibility.Collapsed : Visibility.Visible;
-        if (_state?.Notice == null) return;
+        var notice = CustomLayout ? (ArrangementBusy ? null : _arrangement?.Notice) : _state?.Notice;
+        _notice.Visibility = notice == null ? Visibility.Collapsed : Visibility.Visible;
+        if (notice == null) return;
         _notice.CornerRadius = new CornerRadius(12);
         _notice.Padding = new Thickness(14);
         _notice.BorderThickness = new Thickness(1);
         _notice.BorderBrush = Tinted("WarningBrush", .45);
         _notice.Background = Tinted("WarningBrush", .12);
-        var saved = _state.Notice == EpisodeOrderSaveOutcome.SavedNotApplied;
-        var message = saved ? T("savedNotApplied") : _state.HasConflictOrder
+        var saved = notice == EpisodeOrderSaveOutcome.SavedNotApplied;
+        var message = saved ? T("savedNotApplied") : CustomLayout ? A("conflictInline") : _state!.HasConflictOrder
             ? T("conflictInlineNow", ("order", EpisodeOrderText.EpisodeOrderSummary(_state.Saved))) : T("conflictInline");
         var label = Text(message, 13, bold: true);
         AutomationProperties.SetLiveSetting(label, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
