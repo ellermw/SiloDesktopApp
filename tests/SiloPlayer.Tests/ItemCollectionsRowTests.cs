@@ -21,6 +21,9 @@ public sealed class ItemCollectionsRowTests
          "preview_items":[{"content_id":"movie:thor","type":"movie","title":"Thor"},{"content_id":"movie:avengers","type":"movie","title":"The Avengers"}]}
         """;
     private const string None = "{\"items\":[],\"preview_items\":[]}";
+    // A guard against a hang, not a performance bound: at the start of a full parallel run the thread pool can take
+    // more than two seconds to schedule these continuations.
+    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(30);
 
     [Fact]
     public async Task TheRequestIsTheTitleCollectionsReadWithTheLibraryOnlyWhenThePageHasOne()
@@ -85,7 +88,7 @@ public sealed class ItemCollectionsRowTests
     {
         var wire = new Wire { Reply = TwoCollections, Hold = true }; using var http = new HttpClient(wire); var client = Client(http);
         var read = new CatalogApi(client).GetItemCollectionsAsync("film", 4);
-        await wire.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        await wire.Started.Task.WaitAsync(Patience);
         client.SetProfile("beta");
         wire.Release.TrySetResult();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read);
@@ -162,11 +165,11 @@ public sealed class ItemCollectionsRowTests
         var wire = new Wire { Reply = TwoCollections, Hold = true }; using var http = new HttpClient(wire);
         var vm = Vm(http, "movie", "film", 12);
         var read = vm.RefreshItemCollectionsAsync();
-        await wire.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        await wire.Started.Task.WaitAsync(Patience);
         Assert.False(read.IsCompleted); Assert.Null(vm.AlsoIn);
         vm.Item = new MediaItemDetail { ContentId = "other", Type = "movie" };
         wire.Release.TrySetResult();
-        await read.WaitAsync(TimeSpan.FromSeconds(2));
+        await read.WaitAsync(Patience);
         Assert.Null(vm.AlsoIn);
     }
 
@@ -176,10 +179,10 @@ public sealed class ItemCollectionsRowTests
         var wire = new Wire { Reply = TwoCollections, Hold = true }; using var http = new HttpClient(wire); var client = Client(http);
         var vm = Vm(http, "movie", "film", 12, client);
         var read = vm.RefreshItemCollectionsAsync();
-        await wire.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        await wire.Started.Task.WaitAsync(Patience);
         client.SetProfile("beta");
         wire.Release.TrySetResult();
-        await read.WaitAsync(TimeSpan.FromSeconds(2));
+        await read.WaitAsync(Patience);
         Assert.Null(vm.AlsoIn);
     }
 
@@ -189,11 +192,11 @@ public sealed class ItemCollectionsRowTests
         var wire = new Wire { Reply = TwoCollections, Hold = true }; using var http = new HttpClient(wire);
         var vm = Vm(http, "movie", "film", 12);
         var read = vm.RefreshItemCollectionsAsync();
-        await wire.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        await wire.Started.Task.WaitAsync(Patience);
         vm.CancelPendingLoads();
-        await wire.Cancelled.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        await wire.Cancelled.Task.WaitAsync(Patience);
         wire.Release.TrySetResult();
-        await read.WaitAsync(TimeSpan.FromSeconds(2));
+        await read.WaitAsync(Patience);
         Assert.Null(vm.AlsoIn);
         // A shown row goes with the page too.
         wire.Hold = false;
@@ -208,13 +211,13 @@ public sealed class ItemCollectionsRowTests
         var wire = new Wire { Reply = TwoCollections, Hold = true }; using var http = new HttpClient(wire);
         var vm = Vm(http, "movie", "film", 12);
         var first = vm.RefreshItemCollectionsAsync();
-        await wire.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        await wire.Started.Task.WaitAsync(Patience);
         wire.Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
         wire.Reply = OneCollection;
         var second = vm.RefreshItemCollectionsAsync();
-        await wire.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        await wire.Started.Task.WaitAsync(Patience);
         wire.Release.TrySetResult();
-        await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(2));
+        await Task.WhenAll(first, second).WaitAsync(Patience);
         Assert.Equal(ItemCollectionsRowMode.Preview, vm.AlsoIn?.Mode);
     }
 
