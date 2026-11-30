@@ -3450,9 +3450,10 @@ public partial class PlayerService : IDisposable
 
     private void StartPlaybackStallWatchdog()
     {
-        StopPlaybackStallWatchdog();
         _stallDetector.Reset(CurrentMediaPosition, DateTimeOffset.UtcNow);
-        _stallWatchdogTimer = new Timer(_ => CheckPlaybackStall(), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+        _stallRecoveryLastAttemptMs = 0;
+        var timer = new Timer(_ => CheckPlaybackStall(), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+        Interlocked.Exchange(ref _stallWatchdogTimer, timer)?.Dispose();
     }
 
     private void BeginMpvLoad(PreparedPlaybackTransport prepared, bool restorePaused)
@@ -3928,8 +3929,7 @@ public partial class PlayerService : IDisposable
 
     private void StopPlaybackStallWatchdog()
     {
-        _stallWatchdogTimer?.Dispose();
-        _stallWatchdogTimer = null;
+        Interlocked.Exchange(ref _stallWatchdogTimer, null)?.Dispose();
         _stallDetector.Reset();
         _stallRecoveryLastAttemptMs = 0;
     }
@@ -9051,9 +9051,7 @@ public partial class PlayerService : IDisposable
         else if (_postRollActive && !_postRollVideoEnded)
             _videoWindow?.EnterPostRollPreview();
         else if (_postRollVideoEnded)
-            // The ended screen owns the client area. Every owner move and
-            // resize arrives here; showing the finished video again would put
-            // the native popup over the finishing artwork and its actions.
+            // Restoring the owner must keep the finished canvas above video.
             _videoWindow?.Hide();
         else if (!IsAudiobook && (State == PlayerState.Expanded || State == PlayerState.Fullscreen))
             _videoWindow?.Show();
