@@ -351,7 +351,17 @@ internal static partial class EpisodeOrderDialogNativeFixture
     {
         var surface = Desc<Border>(dialog).Single(border => border.Name == "BackgroundElement");
         dialog.UpdateLayout();
-        await Task.Delay(70);
+        if (name.StartsWith("arranger-", StringComparison.Ordinal))
+        {
+            await Until(() =>
+            {
+                dialog.UpdateLayout();
+                return surface is { IsLoaded: true, ActualWidth: > 0, ActualHeight: > 0 }
+                    && Desc<Button>(surface).Any(button => button is { Name: "PrimaryButton", IsLoaded: true, ActualWidth: > 0 })
+                    && Desc<Button>(surface).Any(button => button is { Name: "CloseButton", IsLoaded: true, ActualWidth: > 0 });
+            }, name + " has laid-out dialog and footer", () => $"surface={surface.ActualWidth}×{surface.ActualHeight}");
+        }
+        else await Task.Delay(70);
         await MediaParityNativeFixture.CaptureAsync(surface, name + ".png");
         var primary = Primary(dialog);
         var cancel = Command(dialog, "CloseButton");
@@ -501,10 +511,11 @@ internal static partial class EpisodeOrderDialogNativeFixture
     private static void Select(RadioButton button) => ((ISelectionItemProvider)new RadioButtonAutomationPeer(button).GetPattern(PatternInterface.SelectionItem)).Select();
     private static void Click(Button button) => ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)).Invoke();
     private static void Check(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }
-    private static async Task Until(Func<bool> ready, string phase)
+    private static async Task Until(Func<bool> ready, string phase, Func<string>? observed = null)
     {
         for (var i = 0; i < 250; i++) { if (ready()) return; await Task.Delay(20); }
-        throw new TimeoutException("Episode Order did not settle: " + phase);
+        throw new TimeoutException("Episode Order did not settle: " + phase
+            + (observed == null ? "" : Environment.NewLine + "Observed: " + observed()));
     }
     private static IEnumerable<T> Desc<T>(DependencyObject? node) where T : DependencyObject
     {

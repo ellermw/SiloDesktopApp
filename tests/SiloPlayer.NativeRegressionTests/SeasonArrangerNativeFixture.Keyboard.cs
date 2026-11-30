@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -46,13 +47,17 @@ internal static partial class EpisodeOrderDialogNativeFixture
             (ReferenceEquals(FocusManager.GetFocusedElement(control.XamlRoot), control) ||
                 control.IsTabStop && control.Focus(FocusState.Keyboard) &&
                     ReferenceEquals(FocusManager.GetFocusedElement(control.XamlRoot), control)),
-            "keyboard focus on " + Microsoft.UI.Xaml.Automation.AutomationProperties.GetAutomationId(control));
+            "keyboard focus on " + ControlName(control), () =>
+            $"loaded={control.IsLoaded}, enabled={control.IsEnabled}, tabStop={control.IsTabStop}, " +
+            $"focused={ControlName(FocusManager.GetFocusedElement(control.XamlRoot))}");
     }
 
     private static async Task ArrangerKeyAsync(Control control, VirtualKey key, VirtualKey modifier = VirtualKey.None,
         Func<bool>? handled = null)
     {
         await ArrangerFocusAsync(control);
+        var dispatcher = control.DispatcherQueue;
+        var root = control.XamlRoot;
         var target = ArrangerKeyTarget();
         var systemKey = modifier == VirtualKey.Menu;
         var original = new byte[256];
@@ -76,9 +81,10 @@ internal static partial class EpisodeOrderDialogNativeFixture
             if (modified) Post(modifier, systemKey, down: true);
             Post(key, systemKey, down: true);
             Post(key, systemKey, down: false);
-            await Until(() => delivered || handled?.Invoke() == true,
-                $"native {modifier}+{key} on {Microsoft.UI.Xaml.Automation.AutomationProperties.GetAutomationId(control)}");
-            await Task.Delay(30);
+            await Until(() => handled?.Invoke() == true || delivered && (!modified || handled == null),
+                $"native {modifier}+{key} on {ControlName(control)}", () =>
+                $"key down delivered={delivered}, focused={ControlName(FocusManager.GetFocusedElement(root))}");
+            await DrainInputAsync(dispatcher);
         }
         finally
         {
@@ -89,7 +95,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
                 ArrangerSetKeyboardState(original);
             }
         }
-        if (modified) await Task.Delay(30);
+        if (modified) await DrainInputAsync(dispatcher);
 
         void Post(VirtualKey value, bool system, bool down)
         {
@@ -102,14 +108,27 @@ internal static partial class EpisodeOrderDialogNativeFixture
         }
     }
 
+    private static Task DrainInputAsync(DispatcherQueue dispatcher)
+    {
+        var drained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Check(dispatcher.TryEnqueue(DispatcherQueuePriority.Low, () => drained.TrySetResult()),
+            "The fixture dispatcher rejected the input drain.");
+        return drained.Task;
+    }
+
+    private static string ControlName(object? item) => item is FrameworkElement element
+        ? $"{element.GetType().Name} {AutomationProperties.GetAutomationId(element)}/{element.Name}"
+        : item?.GetType().Name ?? "(none)";
+
     private static async Task ArrangerTextAsync(TextBox input, string value)
     {
         await ArrangerKeyAsync(input, VirtualKey.A, VirtualKey.Control, () => input.SelectionLength == input.Text.Length);
-        await Until(() => input.SelectionLength == input.Text.Length, "Ctrl+A selects the current season name");
+        await Until(() => input.SelectionLength == input.Text.Length, "Ctrl+A selects the current season name",
+            () => $"selected {input.SelectionLength} of {input.Text.Length} characters");
         var hwnd = ArrangerKeyTarget();
         foreach (var character in value)
             Check(ArrangerPostMessage(hwnd, 0x0102, character, 1), "Could not post text to the owned rename field.");
-        await Until(() => input.Text == value, "posted characters in rename field");
+        await Until(() => input.Text == value, "posted characters in rename field", () => $"text='{input.Text}'");
     }
 
     private static async Task CheckArrangerTabCycleAsync(ContentDialog dialog, Control start, params string[] expected)
@@ -120,15 +139,18 @@ internal static partial class EpisodeOrderDialogNativeFixture
         var ids = new HashSet<string>(StringComparer.Ordinal);
         for (var step = 0; step < 80 && FocusManager.GetFocusedElement(root) is Control current && visited.Add(current); step++)
         {
-            Check(ArrangerContains(dialog, current), "Tab moved focus behind the arranger dialog.");
+            Check(ArrangerContains(dialog, current), $"Tab moved focus behind the arranger dialog to {ControlName(current)}.");
             ids.Add(AutomationProperties.GetAutomationId(current));
             ids.Add(current.Name);
             await ArrangerKeyAsync(current, VirtualKey.Tab,
                 handled: () => !ReferenceEquals(FocusManager.GetFocusedElement(root), current));
-            await Until(() => !ReferenceEquals(FocusManager.GetFocusedElement(root), current), "Tab advances within the arranger");
+            await Until(() => !ReferenceEquals(FocusManager.GetFocusedElement(root), current),
+                $"Tab advances from {ControlName(current)} within the arranger",
+                () => $"focused={ControlName(FocusManager.GetFocusedElement(root))}");
         }
-        Check(ReferenceEquals(FocusManager.GetFocusedElement(root), start), "Tab did not wrap inside the arranger.");
+        Check(ReferenceEquals(FocusManager.GetFocusedElement(root), start),
+            $"Tab did not wrap to {ControlName(start)}; reached {ControlName(FocusManager.GetFocusedElement(root))}.");
         var missing = expected.Where(id => !ids.Contains(id)).ToArray();
-        Check(missing.Length == 0, "Tab did not reach: " + string.Join(", ", missing));
+        Check(missing.Length == 0, $"Tab missed [{string.Join(", ", missing)}]; visited [{string.Join(", ", ids)}].");
     }
 }

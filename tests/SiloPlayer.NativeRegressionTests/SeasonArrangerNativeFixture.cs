@@ -7,6 +7,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Controls;
+using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Models.Catalog;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Views;
@@ -17,8 +18,19 @@ internal static partial class EpisodeOrderDialogNativeFixture
     private static async Task RunArrangerAsync(Grid root, Window window, SettingsService settings, Wire wire,
         ItemDetailPage page, ToastContainer toasts, Func<bool, Task<ContentDialog>> open)
     {
-        const string conflict = "Someone else changed this series' seasons since you opened them.";
-        const string startOverBody = "Your changes are lost, and the seasons start again from the order.";
+        static string A(string key) => AppStrings.Get("web.item.arrangeSeasons." + key);
+        var conflict = A("conflictInline");
+        var startOverBody = A("startOverBody");
+        var discardBody = A("discardBody");
+        var saveLabel = A("save");
+        var applyLabel = AppStrings.Get("web.item.episodeOrder.apply");
+        var discardLabel = A("discard");
+        var keepEditingLabel = A("keepEditing");
+        var readFailure = A("failed");
+        const string revisedLabel = "Season 1 · Revised prologue";
+        const string freshLabel = "Season 1 · Arrival";
+        const string progressTitle = "Renumbering The Gate…";
+        const string completionTitle = "Renumbered The Gate";
         const string prologueLabel = "Season 1 · Prologue";
         var capturedMovePicker = false;
         wire.StoredGate = Gate();
@@ -122,30 +134,37 @@ internal static partial class EpisodeOrderDialogNativeFixture
         await Until(() => dialog.PrimaryButtonText == "Save seasons" && HasText(dialog, "Prologue") && HasText(dialog, "Bridge"),
             "arranger edits kept across layouts");
         await CaptureDialogAsync(dialog, "arranger-restored-draft");
+        await Wait(() => Find<Button>(dialog, "episode-order-picker") is { IsLoaded: true, IsEnabled: true, ActualWidth: > 0 },
+            "base-order picker is ready after returning to Arrange myself");
         var sourceButton = Find<Button>(dialog, "episode-order-picker")!;
-        await ArrangerKeyAsync(sourceButton, VirtualKey.Space);
         var sourceMenu = (ScrollViewer)((Flyout)sourceButton.Flyout).Content;
-        await Until(() => sourceMenu.IsLoaded && Find<RadioButton>(sourceMenu, "episode-order-source-library") is { ActualWidth: > 0 },
-            "keyboard opened the source picker");
-        await ArrangerKeyAsync(Radio(sourceMenu, "episode-order-source-library"), VirtualKey.Space);
-        await Until(() => dialog.PrimaryButtonText == "Discard" && VisibleText(dialog, startOverBody), "base change guard");
+        await ArrangerKeyAsync(sourceButton, VirtualKey.Space, handled: () => sourceMenu.IsLoaded);
+        const string libraryId = "episode-order-source-library";
+        await Wait(() => Find<RadioButton>(sourceMenu, libraryId) is { IsLoaded: true, IsChecked: false, IsEnabled: true, ActualWidth: > 0 },
+            "keyboard opens the source picker with Library default available and unselected",
+            () => DescribeControls(sourceMenu));
+        await ArrangerKeyAsync(Radio(sourceMenu, libraryId), VirtualKey.Space, handled: () => DecisionVisible(startOverBody));
+        await ExpectDecisionAsync(startOverBody, "base change guard");
         await CaptureDialogAsync(dialog, "arranger-base-change-discard");
-        await ArrangerKeyAsync(Command(dialog, "CloseButton"), VirtualKey.Space);
-        await Until(() => dialog.PrimaryButtonText == "Save seasons" && VisibleText(dialog, prologueLabel), "base change canceled");
+        await PressFooterAsync("CloseButton");
+        await Wait(() => EditorVisible(saveLabel, "custom", enabled: true) && VisibleText(dialog, prologueLabel),
+            "Keep editing restores the Prologue draft after the base-order guard");
         await ChooseLayoutAsync("episode-order-layout-absolute");
-        await Until(() => dialog.PrimaryButtonText == "Apply order" && Primary(dialog).IsEnabled, "read-only apply available");
-        await ArrangerKeyAsync(Primary(dialog), VirtualKey.Space);
-        await Until(() => dialog.PrimaryButtonText == "Discard" && VisibleText(dialog, startOverBody), "read-only apply guard");
+        await Wait(() => EditorVisible(applyLabel, "absolute", enabled: true), "One season is selected and Apply order is enabled");
+        await PressFooterAsync();
+        await ExpectDecisionAsync(startOverBody, "read-only apply guard");
         await CaptureDialogAsync(dialog, "arranger-apply-discard");
-        await ArrangerKeyAsync(Command(dialog, "CloseButton"), VirtualKey.Space);
-        await Until(() => dialog.PrimaryButtonText == "Apply order", "read-only apply canceled");
+        await PressFooterAsync("CloseButton");
+        await Wait(() => EditorVisible(applyLabel, "absolute", enabled: true), "Keep editing restores the read-only choice");
         await ChooseLayoutAsync("episode-order-layout-custom");
-        await Until(() => dialog.PrimaryButtonText == "Save seasons" && VisibleText(dialog, prologueLabel), "canceled apply retained the arrangement");
-        await ArrangerKeyAsync(Command(dialog, "CloseButton"), VirtualKey.Space);
-        await Until(() => HasText(dialog, "The seasons stay as they were when you opened this."), "arranger discard confirmation");
+        await Wait(() => EditorVisible(saveLabel, "custom", enabled: true) && VisibleText(dialog, prologueLabel),
+            "Arrange myself retains Prologue after canceling the read-only apply");
+        await PressFooterAsync("CloseButton");
+        await ExpectDecisionAsync(discardBody, "arranger close guard");
         await CaptureDialogAsync(dialog, "arranger-discard");
-        await ArrangerKeyAsync(Command(dialog, "CloseButton"), VirtualKey.Space);
-        await Until(() => dialog.PrimaryButtonText == "Save seasons", "keep arranger edits");
+        await PressFooterAsync("CloseButton");
+        await Wait(() => EditorVisible(saveLabel, "custom", enabled: true) && VisibleText(dialog, prologueLabel),
+            "Keep editing returns to the editable arranger after canceling close");
         Check(wire.CustomWrites == 0 && wire.Writes == 0, "Canceling a draft decision submitted an order.");
         Program.Log("PASS: stored base, keyboard rename and escape, add, split, moves, clear, Specials, delete, discard and layout retention.");
 
@@ -154,137 +173,258 @@ internal static partial class EpisodeOrderDialogNativeFixture
             wire.NextCustomWrite = refusal;
             var before = wire.CustomWrites;
             var previousToast = Toast(toasts, Refused);
-            await ArrangerKeyAsync(Primary(dialog), VirtualKey.Space);
-            await Until(() => wire.CustomWrites == before + 1 && Primary(dialog).IsEnabled && Toast(toasts, Refused) is { } latest
-                && !ReferenceEquals(previousToast, latest), refusal);
-            await MediaParityNativeFixture.CaptureAsync(Toast(toasts, Refused)!, "arranger-" + refusal + ".png");
+            await PressFooterAsync();
+            await Wait(() => wire.CustomWrites == before + 1 && EditorVisible(saveLabel, "custom", enabled: true)
+                && ToastReady(Refused) is { } latest && !ReferenceEquals(previousToast, latest),
+                $"{refusal} displays a new '{Refused}' toast and leaves Save seasons available");
+            await MediaParityNativeFixture.CaptureAsync(ToastReady(Refused)!, "arranger-" + refusal + ".png");
         }
+        var conflictWrites = wire.CustomWrites;
         wire.NextCustomWrite = "conflict";
-        await ArrangerKeyAsync(Primary(dialog), VirtualKey.Space);
-        await Until(() => HasText(dialog, conflict) && Primary(dialog).IsEnabled, "arranger conflict");
+        await PressFooterAsync();
+        await Wait(() => wire.CustomWrites == conflictWrites + 1 && VisibleText(dialog, conflict)
+            && EditorVisible(saveLabel, "custom", enabled: true) && VisibleText(dialog, prologueLabel),
+            "a 412 after another editor saved displays the conflict and keeps this draft");
         var validator = wire.CurrentArrangementValidator;
         await CaptureDialogAsync(dialog, "arranger-conflict");
         wire.NextCustomWrite = "stored";
-        await ArrangerKeyAsync(Primary(dialog), VirtualKey.Space);
-        await Until(() => HasText(dialog, Saved) && Find<Button>(dialog, "episode-order-refresh") is { ActualWidth: > 0 }, "arrangement stored without renumbering");
-        Check(wire.LastIfMatch == validator, "Conflict retry used a stale validator.");
+        await PressFooterAsync();
+        await Wait(() => wire.CustomWrites == conflictWrites + 2 && VisibleText(dialog, Saved)
+            && Find<Button>(dialog, "episode-order-refresh") is { IsLoaded: true, IsEnabled: true, ActualWidth: > 0 }
+            && EditorVisible(saveLabel, "custom", enabled: true),
+            "conflict retry detects the stored arrangement and offers Refresh series");
+        Check(wire.LastIfMatch == validator, $"Conflict retry used {wire.LastIfMatch}; expected current validator {validator}.");
         var sent = wire.LastArrangement!;
         Check(sent.Provider == "tvdb" && sent.OrderId == "dvd" && sent.FileOrder == "tmdb" &&
             sent.Seasons.Select(s => s.Number).SequenceEqual([1L, 2L, 3L, 0L]) &&
             sent.Seasons[0] is { Title: "Prologue", Overview: "Stored notes", Poster.Source: "stored.jpg" } &&
             sent.Seasons[0].Episodes.SequenceEqual(["pilot"]) && sent.Seasons[1].Title == "Bridge" &&
             sent.Seasons[2].Episodes.SequenceEqual(["other", "second"]) && sent.Seasons[^1].Episodes.SequenceEqual(["behind"]),
-            "Arranger write lost its base, authored media, ordered episode keys or season numbering.");
+            "Arranger write lost its base, authored media, ordered episode keys or season numbering. Observed: " +
+                $"{sent.Provider}/{sent.OrderId}/{sent.FileOrder}, " + string.Join("; ", sent.Seasons
+                    .Select(season => $"{season.Number} {season.Title} [{string.Join(", ", season.Episodes)}]")));
         await CaptureDialogAsync(dialog, "arranger-saved-not-applied");
+        var refreshes = wire.Refreshes;
+        var recoveryDetailReads = wire.DetailReads;
         await ClickReadyAsync("episode-order-refresh");
-        await Until(() => wire.Refreshes == 1 && PopupDialog(root) == null, "saved arrangement refresh");
+        await Wait(() => wire.Refreshes == refreshes + 1 && PopupDialog(root) == null
+            && wire.DetailReads > recoveryDetailReads,
+            "Refresh series posts one quick refresh, closes the dialog and reloads the detail");
         Program.Log("PASS: refusal and wrong readback, conflict retry, exact custom seasons payload, and refresh after a verified stored arrangement.");
 
         dialog = await open(false);
-        await Until(() => HasText(dialog, "Prologue") && dialog.PrimaryButtonText == "Save seasons", "reopened stored arrangement");
-        Check(!Primary(dialog).IsEnabled, "Unedited stored arrangement is saveable.");
-        await ClickReadyAsync("arranger-rename-" + SeasonKey(ArrangeSeason("Prologue")));
+        await Wait(() => EditorVisible(saveLabel, "custom", enabled: false) && LiveSeason(prologueLabel) != null,
+            "the reopened stored Prologue has Save seasons disabled before any edits");
+        await ClickReadyAsync("arranger-rename-" + SeasonKey(LiveSeason(prologueLabel)!));
         await RenameAsync("Revised prologue", VirtualKey.Enter, "Revised prologue");
         await ClickReadyAsync("arranger-start-over");
-        await Until(() => VisibleText(dialog, startOverBody), "start over confirmation");
+        await ExpectDecisionAsync(startOverBody, "Start over guard");
         await CaptureDialogAsync(dialog, "arranger-start-over-confirm");
-        await ArrangerKeyAsync(Command(dialog, "CloseButton"), VirtualKey.Space);
-        await Until(() => HasText(dialog, "Revised prologue") && dialog.PrimaryButtonText == "Save seasons", "start over canceled");
+        await PressFooterAsync("CloseButton");
+        await Wait(() => EditorVisible(saveLabel, "custom", enabled: true) && LiveSeason(revisedLabel) != null,
+            "canceling Start over keeps Revised prologue");
         await ClickReadyAsync("arranger-start-over");
-        await Until(() => dialog.PrimaryButtonText == "Discard", "start over again");
+        await ExpectDecisionAsync(startOverBody, "reopened Start over guard");
+        var freshReads = wire.FreshReads;
         wire.FreshGate = Gate();
-        await ArrangerKeyAsync(Primary(dialog), VirtualKey.Space);
-        await Until(() => dialog.PrimaryButtonText == "Save seasons" && VisibleText(dialog, "Season 1 · Revised prologue")
-            && !Primary(dialog).IsEnabled && Find<Button>(dialog, "arranger-start-over")?.IsEnabled == false,
+        await PressFooterAsync();
+        await Wait(() => wire.FreshReads > freshReads && EditorVisible(saveLabel, "custom", enabled: false)
+            && LiveSeason(revisedLabel) is { IsEnabled: false } && Find<Button>(dialog, "arranger-start-over")?.IsEnabled == false,
             "previous arrangement remains disabled while the fresh starting point loads");
         await CaptureDialogAsync(dialog, "arranger-start-over-loading");
         wire.FreshGate.SetResult();
-        await Until(() => HasText(dialog, "Season 1 · Arrival") && !HasText(dialog, "Prologue") && Primary(dialog).IsEnabled,
+        await Wait(() => EditorVisible(saveLabel, "custom", enabled: true) && LiveSeason(freshLabel) is { IsEnabled: true }
+            && LiveSeason(revisedLabel) == null,
             "fresh arrangement ready to save without edits");
         await CaptureDialogAsync(dialog, "arranger-fresh");
         var detailReads = wire.DetailReads;
+        var saveWrites = wire.CustomWrites;
         wire.JobGate = Gate();
-        await ArrangerKeyAsync(Primary(dialog), VirtualKey.Space);
-        await Until(() => Toast(toasts, "Renumbering The Gate…") is { } && PopupDialog(root) == null &&
-            HasText(Summary(page), "Renumbering…"), "arrangement renumbering");
-        var progress = Toast(toasts, "Renumbering The Gate…")!;
+        await PressFooterAsync();
+        await Wait(() => wire.CustomWrites == saveWrites + 1 && ToastReady(progressTitle) != null && PopupDialog(root) == null
+            && SummaryVisible(page) && HasText(Summary(page), "Renumbering…"),
+            "Save seasons posts one write, closes the dialog and shows renumbering in the toast and series summary");
+        var progress = ToastReady(progressTitle)!;
         await MediaParityNativeFixture.CaptureAsync(progress, "arranger-renumbering.png");
         wire.JobGate.SetResult();
-        await Until(() => Toast(toasts, "Renumbered The Gate") != null && wire.DetailReads > detailReads &&
-            HasText(Summary(page), "arranged by hand"), "arrangement renumbered and detail reloaded");
-        Check(ReferenceEquals(progress, Toast(toasts, "Renumbered The Gate")), "Arranger opened a second toast for completion.");
+        await Wait(() => ToastReady(completionTitle) != null && wire.DetailReads > detailReads
+            && SummaryVisible(page) && HasText(Summary(page), "arranged by hand") && !HasText(Summary(page), "Renumbering…"),
+            "renumbering finishes and the reloaded detail shows its saved arrangement");
+        Check(ReferenceEquals(progress, ToastReady(completionTitle)), "Arranger opened a second toast for completion. " + Observe());
         await MediaParityNativeFixture.CaptureAsync(progress, "arranger-renumbered.png");
         await CaptureSummaryAsync(page, "arranger-series-summary");
         Program.Log("PASS: save enablement, start over, renumbering in place and series reload.");
 
         wire.StoredReadFails = true;
+        var readsBeforeFailure = wire.StoredReads;
         dialog = await open(false);
-        await Until(() => HasText(dialog, "Couldn't load the seasons."), "arranger read error");
+        await Wait(() => wire.StoredReads > readsBeforeFailure && VisibleText(dialog, readFailure)
+            && EditorVisible(saveLabel, "custom", enabled: false),
+            "the failed stored-arrangement read shows the catalog error and disables Save seasons");
         await CaptureDialogAsync(dialog, "arranger-read-failed");
-        await ArrangerKeyAsync(Command(dialog, "CloseButton"), VirtualKey.Space);
-        await Until(() => PopupDialog(root) == null, "arranger error closed");
+        await PressFooterAsync("CloseButton");
+        await Wait(() => PopupDialog(root) == null, "Cancel closes the read-error dialog");
         wire.StoredReadFails = false;
 
         dialog = await open(false);
-        await Until(() => Find<Button>(dialog, "arranger-start-over") is { ActualWidth: > 0 }, "stored arrangement after read failure");
+        await Wait(() => EditorVisible(saveLabel, "custom", enabled: false)
+            && Find<Button>(dialog, "arranger-start-over") is { IsLoaded: true, IsEnabled: true, ActualWidth: > 0 },
+            "reopening after the read error shows the stored arrangement");
+        freshReads = wire.FreshReads;
         await ClickReadyAsync("arranger-start-over");
-        await Until(() => Primary(dialog).IsEnabled, "fresh arrangement after direct start over");
+        await Wait(() => wire.FreshReads > freshReads && EditorVisible(saveLabel, "custom", enabled: true)
+            && LiveSeason(freshLabel) is { IsEnabled: true }, "clean Start over loads a fresh draft and enables Save seasons");
         wire.JobFails = true;
-        await ArrangerKeyAsync(Primary(dialog), VirtualKey.Space);
-        await Until(() => Toast(toasts, Failed) is { } && PopupDialog(root) == null, "arrangement renumbering failure");
-        await MediaParityNativeFixture.CaptureAsync(Toast(toasts, Failed)!, "arranger-renumber-failed.png");
+        saveWrites = wire.CustomWrites;
+        await PressFooterAsync();
+        await Wait(() => wire.CustomWrites == saveWrites + 1 && ToastReady(Failed) != null && PopupDialog(root) == null,
+            "the accepted save closes the editor and a failed renumber displays the catalog error");
+        await MediaParityNativeFixture.CaptureAsync(ToastReady(Failed)!, "arranger-renumber-failed.png");
         wire.JobFails = false;
 
         dialog = await open(false);
-        await Until(() => Find<Button>(dialog, "arranger-add") is { ActualWidth: > 0 }, "stored arrangement before discarding work");
+        await Wait(() => EditorVisible(saveLabel, "custom", enabled: false) && LiveSeason(freshLabel) != null,
+            "stored arrival arrangement loads before testing Discard");
         await ClickReadyAsync("arranger-add");
         await RenameAsync("Discard this season", VirtualKey.Enter, "Discard this season");
         var sentCount = wire.CustomWrites;
-        await ArrangerKeyAsync(Command(dialog, "CloseButton"), VirtualKey.Space);
-        await Until(() => dialog.PrimaryButtonText == "Discard" &&
-            VisibleText(dialog, "The seasons stay as they were when you opened this."), "confirm abandoning an edited arrangement");
-        await ArrangerKeyAsync(Primary(dialog), VirtualKey.Space);
-        await Until(() => PopupDialog(root) == null, "arrangement discarded");
-        Check(wire.CustomWrites == sentCount, "Discarding an arrangement sent it to the server.");
+        await PressFooterAsync("CloseButton");
+        await ExpectDecisionAsync(discardBody, "abandoning the edited arrangement");
+        await PressFooterAsync();
+        await Wait(() => PopupDialog(root) == null, "Discard closes the edited arrangement");
+        Check(wire.CustomWrites == sentCount, "Discarding an arrangement sent it to the server. " + Observe());
 
         wire.StoreSingleSeason();
         dialog = await open(false);
-        await Until(() => Find<CheckBox>(dialog, "arranger-select-other") is { IsLoaded: true, ActualWidth: > 0 },
-            "single-season keyboard fixture ready");
+        await Wait(() => EditorVisible(saveLabel, "custom", enabled: false) && LiveSeason("Season 1 · Only season") != null
+            && Find<CheckBox>(dialog, "arranger-select-other") is { IsLoaded: true, ActualWidth: > 0 },
+            "the one remaining regular season and its three episodes are ready");
         Check(!Desc<Button>(dialog).Any(button => AutomationProperties.GetAutomationId(button).StartsWith("arranger-delete-", StringComparison.Ordinal)),
-            "The last regular season can be deleted.");
+            "The last regular season can be deleted. " + Observe());
         await CaptureDialogAsync(dialog, "arranger-last-season");
         await ToggleAsync("pilot");
         await ToggleAsync("other", VirtualKey.Shift);
-        await Until(() => HasText(dialog, "3 selected") && Find<CheckBox>(dialog, "arranger-select-second")?.IsChecked == true,
+        await Wait(() => VisibleText(dialog, "3 selected") && new[] { "pilot", "second", "other" }.All(key =>
+            Find<CheckBox>(dialog, "arranger-select-" + key)?.IsChecked == true),
             "Shift+Space selects the intervening episode");
         await CaptureDialogAsync(dialog, "arranger-shift-range");
         await ClickReadyAsync("arranger-clear");
-        await ArrangerKeyAsync(Command(dialog, "CloseButton"), VirtualKey.Space);
-        await Until(() => PopupDialog(root) == null, "keyboard closed the last-season fixture");
+        await PressFooterAsync("CloseButton");
+        await Wait(() => PopupDialog(root) == null, "keyboard closed the last-season fixture");
 
         window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(460, 740));
-        await Until(() => root.XamlRoot.Size.Width < 500, "narrow arranger viewport");
+        await Wait(() => root.XamlRoot.Size.Width < 500, "fixture window has narrowed", () => $"root width={root.XamlRoot.Size.Width}");
         var style = settings.Load();
         foreach (var (size, expected, label) in new[] { ("default", 14d, "narrow"), ("large", 15.75, "large"), ("x-large", 17.5, "extra-large") })
         {
             style.UiTextScale = size;
             settings.Save(style);
             dialog = await open(false);
-            await Until(() => Find<Button>(dialog, "arranger-add") is { ActualWidth: > 0 }, "narrow arranger rows");
-            var scroll = PreviewScroll(dialog);
-            scroll.ChangeView(null, Math.Min(250, scroll.ScrollableHeight), null, true);
+            const string onlySeason = "Season 1 · Only season";
+            await Wait(() => EditorVisible(saveLabel, "custom", enabled: false) && LiveSeason(onlySeason) != null
+                && ArrangerScroll() is { ViewportHeight: > 0, ScrollableHeight: > 0 }, $"{label} arranger rows and scroll range are ready");
+            var scroll = ArrangerScroll()!;
+            await ScrollForCaptureAsync(scroll, () => LiveSeason(onlySeason), "season navigation");
             await CaptureDialogAsync(dialog, "arranger-seasons-" + label);
-            scroll.ChangeView(null, scroll.ScrollableHeight, null, true);
-            await Until(() => Find<CheckBox>(dialog, "arranger-select-pilot") is { ActualWidth: > 0 }, "realized narrow episode actions");
-            var pilot = Desc<TextBlock>(dialog).First(text => VisibleIn(text, dialog) && text.Text == "Pilot");
-            Check(Math.Abs(pilot.FontSize - expected) < .1 && Math.Abs(Primary(dialog).FontSize - 14) < .1, "Arranger scaled the template or applied the scale twice.");
+            await ScrollForCaptureAsync(scroll, () => Find<CheckBox>(dialog, "arranger-select-pilot"), "Pilot episode action");
+            var pilot = Desc<TextBlock>(dialog).FirstOrDefault(text => text.Text == "Pilot" && InViewport(text, scroll));
+            Check(pilot != null && Math.Abs(pilot.FontSize - expected) < .1 && Math.Abs(Footer("PrimaryButton")!.FontSize - 14) < .1,
+                $"{label}: expected Pilot font {expected} and unscaled footer 14; saw {pilot?.FontSize}/{Footer("PrimaryButton")?.FontSize}. " + Observe());
             await ToggleAsync("pilot");
+            await Wait(() => VisibleText(dialog, "1 selected") && Find<CheckBox>(dialog, "arranger-select-pilot")?.IsChecked == true,
+               $"{label} selection toolbar is laid out and Pilot is checked");
             await CaptureDialogAsync(dialog, "arranger-episodes-" + label);
-            await ArrangerKeyAsync(Command(dialog, "CloseButton"), VirtualKey.Space);
-            await Until(() => PopupDialog(root) == null, "narrow arranger closed");
+            await PressFooterAsync("CloseButton");
+            await Wait(() => PopupDialog(root) == null, $"{label} arranger closes without edits");
         }
         Program.Log("PASS: narrow, Large, and Extra Large arranger layout, move toolbar and pinned commands.");
+
+        Task Wait(Func<bool> ready, string expected, Func<string>? extra = null) =>
+            Until(ready, expected, () => Observe() + (extra == null ? "" : " " + extra()));
+
+        string Observe()
+        {
+            var focus = FocusManager.GetFocusedElement(root.XamlRoot) as FrameworkElement;
+            var overlay = PopupDialog(root);
+            var primary = Footer("PrimaryButton");
+            var visible = Desc<TextBlock>(dialog).Where(text => text.IsLoaded && text.ActualHeight > 0
+                && VisibleIn(text, dialog) && text.Text.Length > 0).Select(text => text.Text).Distinct().Take(24);
+            var messages = Desc<TextBlock>(toasts).Where(text => text.IsLoaded && text.Text.Length > 0).Select(text => text.Text).Distinct();
+            return $"dialog={ReferenceEquals(overlay, dialog)}, primary='{dialog.PrimaryButtonText}' " +
+                $"(ready={primary is { IsEnabled: true }}), cancel='{dialog.CloseButtonText}', " +
+                $"focus='{(focus == null ? "(none)" : AutomationProperties.GetAutomationId(focus) + "/" + focus.Name)}', " +
+                $"customWrites={wire.CustomWrites}, orderWrites={wire.Writes}, storedReads={wire.StoredReads}, " +
+                $"freshReads={wire.FreshReads}, refreshes={wire.Refreshes}, detailReads={wire.DetailReads}; " +
+                $"controls=[{DescribeControls(dialog)}]; text=[{string.Join(" | ", visible)}]; " +
+                $"toasts=[{string.Join(" | ", messages)}]; summary=[{string.Join(" | ", Desc<TextBlock>(Summary(page)).Select(text => text.Text))}]";
+        }
+
+        static string DescribeControls(DependencyObject owner)
+        {
+            var inputs = Desc<Control>(owner)
+                .Where(control => control is RadioButton or CheckBox or ComboBox && control.IsLoaded)
+                .Take(24)
+                .Select(control => $"{AutomationProperties.GetAutomationId(control)}=" + (control switch
+                {
+                    Microsoft.UI.Xaml.Controls.Primitives.ToggleButton toggle => toggle.IsChecked?.ToString() ?? "indeterminate",
+                    ComboBox combo => $"open:{combo.IsDropDownOpen}",
+                    _ => ""
+                }) + (control.IsEnabled ? "" : "(disabled)"));
+            return string.Join(", ", inputs);
+        }
+
+        Button? Footer(string name) => Desc<Button>(dialog).FirstOrDefault(button => button.Name == name
+            && button is { IsLoaded: true, ActualWidth: > 0, ActualHeight: > 0 } && VisibleIn(button, dialog));
+
+        async Task PressFooterAsync(string name = "PrimaryButton")
+        {
+            await Wait(() => ReferenceEquals(PopupDialog(root), dialog) && Footer(name) is { IsEnabled: true },
+                $"the visible {name} is enabled for keyboard activation");
+            await ArrangerKeyAsync(Footer(name)!, VirtualKey.Space);
+        }
+
+        bool EditorVisible(string verb, string layout, bool enabled) => ReferenceEquals(PopupDialog(root), dialog)
+            && dialog.PrimaryButtonText == verb && Footer("PrimaryButton")?.IsEnabled == enabled
+            && Find<RadioButton>(dialog, "episode-order-layout-" + layout) is { IsLoaded: true, IsChecked: true, ActualWidth: > 0 } radio
+            && VisibleIn(radio, dialog);
+
+        bool DecisionVisible(string body) => ReferenceEquals(PopupDialog(root), dialog) && dialog.PrimaryButtonText == discardLabel
+            && dialog.CloseButtonText == keepEditingLabel && VisibleText(dialog, body);
+
+        Task ExpectDecisionAsync(string body, string phase) => Wait(() => DecisionVisible(body)
+            && Footer("PrimaryButton") is { IsEnabled: true } && Footer("CloseButton") is { IsEnabled: true },
+            $"{phase} shows the full explanation '{body}' and both commands");
+
+        RadioButton? LiveSeason(string label) => Desc<RadioButton>(dialog).FirstOrDefault(radio =>
+            AutomationProperties.GetAutomationId(radio).StartsWith("arranger-season-", StringComparison.Ordinal)
+            && radio is { IsLoaded: true, ActualWidth: > 0 } && VisibleIn(radio, dialog)
+            && Desc<TextBlock>(radio).Any(text => text.Text == label));
+
+        Border? ToastReady(string title) => ((Panel)toasts.FindName("ToastStack")).Children.OfType<Border>()
+            .FirstOrDefault(border => border is { IsLoaded: true, ActualWidth: > 0, ActualHeight: > 0 }
+                && Desc<TextBlock>(border).Any(text => text.Text == title));
+
+        ScrollViewer? ArrangerScroll() => Desc<ScrollViewer>(dialog)
+            .FirstOrDefault(scroll => scroll is { IsLoaded: true, Padding.Right: 27, ActualHeight: > 0 } && VisibleIn(scroll, dialog));
+
+        bool InViewport(FrameworkElement item, ScrollViewer scroll)
+        {
+            if (!item.IsLoaded || item.ActualHeight <= 0 || !VisibleIn(item, dialog) || !ArrangerContains(scroll, item)) return false;
+            var top = item.TransformToVisual(scroll).TransformPoint(default).Y;
+            return top >= 0 && top + item.ActualHeight <= scroll.ViewportHeight + 1;
+        }
+
+        Task ScrollForCaptureAsync(ScrollViewer scroll, Func<FrameworkElement?> findTarget, string subject) => Wait(() =>
+        {
+            if (findTarget() is { IsLoaded: true, ActualHeight: > 0 } item)
+            {
+                if (InViewport(item, scroll)) return true;
+                item.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = .35 });
+            }
+            else scroll.ChangeView(null, scroll.ScrollableHeight, null, disableAnimation: true);
+            return false;
+        }, $"{subject} is fully visible in the current scroll viewport", () =>
+            $"scroll offset={scroll.VerticalOffset}, viewport={scroll.ViewportHeight}, extent={scroll.ExtentHeight}");
 
         RadioButton? FindSeason(string title) => Desc<RadioButton>(dialog).SingleOrDefault(radio =>
             AutomationProperties.GetAutomationId(radio).StartsWith("arranger-season-", StringComparison.Ordinal) &&
@@ -293,21 +433,23 @@ internal static partial class EpisodeOrderDialogNativeFixture
         static string SeasonKey(RadioButton radio) => AutomationProperties.GetAutomationId(radio)["arranger-season-".Length..];
         async Task ChooseLayoutAsync(string id)
         {
-            await Until(() => Find<RadioButton>(dialog, id) is { IsLoaded: true, IsEnabled: true, ActualWidth: > 0 }, "layout " + id);
+            await Wait(() => Find<RadioButton>(dialog, id) is { IsLoaded: true, IsEnabled: true, ActualWidth: > 0 }, "layout " + id);
             await ArrangerKeyAsync(Radio(dialog, id), VirtualKey.Space);
         }
         async Task ClickReadyAsync(string id)
         {
-            await Until(() => Find<Button>(dialog, id) is { IsLoaded: true, ActualWidth: > 0, IsEnabled: true },
+            await Wait(() => Find<Button>(dialog, id) is { IsLoaded: true, ActualWidth: > 0, IsEnabled: true } action && VisibleIn(action, dialog),
                 "command " + id);
             await ArrangerKeyAsync(Find<Button>(dialog, id)!, VirtualKey.Space);
         }
         async Task ToggleAsync(string key, VirtualKey modifier = VirtualKey.None)
         {
             var id = "arranger-select-" + key;
-            await Until(() => Find<CheckBox>(dialog, id) is { IsLoaded: true, ActualWidth: > 0 }, "episode control " + key);
+            await Wait(() => Find<CheckBox>(dialog, id) is { IsLoaded: true, ActualWidth: > 0 } check && VisibleIn(check, dialog), "episode control " + key);
             var check = Find<CheckBox>(dialog, id)!;
-            await ArrangerKeyAsync(check, VirtualKey.Space, modifier);
+            var previous = check.IsChecked;
+            await ArrangerKeyAsync(check, VirtualKey.Space, modifier, () => check.IsChecked != previous);
+            await Wait(() => check.IsChecked != previous, "Space changes episode selection for " + key);
             Check(ArrangerContains(dialog, FocusManager.GetFocusedElement(dialog.XamlRoot)), "Episode selection moved focus outside the dialog.");
         }
         async Task ActivateAsync(string id)
@@ -365,11 +507,11 @@ internal static partial class EpisodeOrderDialogNativeFixture
         }
         async Task RenameAsync(string value, VirtualKey key, string visibleAfter)
         {
-            await Until(() => Find<TextBox>(dialog, "arranger-rename-field") is { ActualWidth: > 0 }, "rename field focus and bounds");
+            await Wait(() => Find<TextBox>(dialog, "arranger-rename-field") is { IsLoaded: true, ActualWidth: > 0 }, "rename field focus and bounds");
             var input = Find<TextBox>(dialog, "arranger-rename-field")!;
             await ArrangerTextAsync(input, value);
             await ArrangerKeyAsync(input, key);
-            await Until(() => Find<TextBox>(dialog, "arranger-rename-field") == null
+            await Wait(() => Find<TextBox>(dialog, "arranger-rename-field") == null
                 && FindSeason(visibleAfter) is { IsLoaded: true, ActualWidth: > 0 }, "rename settled");
         }
     }
@@ -377,7 +519,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
     private sealed partial class Wire
     {
         internal bool ArrangerFixture, StoredReadFails;
-        internal int StoredReads, CustomWrites;
+        internal int StoredReads, FreshReads, CustomWrites;
         internal string NextCustomWrite = "";
         internal TaskCompletionSource? StoredGate, FreshGate;
         internal CustomSeasonsSave? LastArrangement;
@@ -391,6 +533,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
             {
                 if (query.Contains("start_over=true"))
                 {
+                    FreshReads++;
                     if (FreshGate != null) await FreshGate.Task.WaitAsync(ct);
                     var provider = query.Contains("provider=tvdb") ? "tvdb" : "";
                     var order = query.Contains("order_id=dvd") ? "dvd" : "";
