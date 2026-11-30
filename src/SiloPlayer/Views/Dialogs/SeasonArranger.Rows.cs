@@ -124,7 +124,7 @@ internal sealed partial class EpisodeOrderDialog
         private void PaintSeasonCard(string id, Grid row)
         {
             var active = _model.Active == id;
-            var dropping = _drag is { Started: true, Season: false };
+            var dropping = !active && _drag is { Started: true, Season: false };
             var over = dropping && ReferenceEquals(_drag?.Target?.Row, row);
             row.BorderBrush = Tinted("PrimaryTextBrush", over ? 1 : active && !dropping ? .30 : 0);
             row.Background = over || active ? Tinted("PrimaryTextBrush", over ? .15 : .10)

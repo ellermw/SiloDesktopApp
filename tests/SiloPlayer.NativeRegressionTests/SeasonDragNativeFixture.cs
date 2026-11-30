@@ -227,12 +227,12 @@ internal static partial class EpisodeOrderDialogNativeFixture
             }
             Microsoft.UI.Xaml.Shapes.Rectangle Outline(Grid row) =>
                 Find<Microsoft.UI.Xaml.Shapes.Rectangle>(row, "arranger-drop-outline")!;
-            void CheckSeasonDropState(Grid target, params Grid[] others)
+            void CheckSeasonDropState(Grid target, Grid active, params Grid[] others)
             {
                 Check(target.BorderBrush is SolidColorBrush { Opacity: 1 } && Highlighted(target)
-                    && Outline(target).Visibility == Visibility.Collapsed && others.All(row =>
+                    && Outline(target).Visibility == Visibility.Collapsed && Outline(active).Visibility == Visibility.Collapsed && others.All(row =>
                         Outline(row) is { Visibility: Visibility.Visible, StrokeDashArray.Count: > 0 }),
-                    "Episode drop targets need a dashed outline and a solid primary border under the pointer.");
+                    "Episode drop targets need a dashed outline, a solid primary border under the pointer, and no outline on the active source.");
             }
             IEnumerable<Grid> Realized() => Desc<Grid>(VisiblePart<ItemsRepeater>(dialog, "arranger-episodes"))
                 .Where(row => row.Tag is string && row.IsLoaded);
