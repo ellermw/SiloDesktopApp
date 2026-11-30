@@ -18,6 +18,8 @@ public class ApiException(string errorCode, string message, int statusCode, stri
     /// <summary>The problem's English <c>title</c> and <c>detail</c> exactly as sent; <see cref="Exception.Message"/> is unchanged.</summary>
     public string? ProblemTitle { get; init; }
     public string? ProblemDetail { get; init; }
+    /// <summary>The server's current validator when it rejects a guarded write.</summary>
+    public string? CurrentETag { get; init; }
     /// <summary>Every field-level error in order. Display through <c>ApiProblemText</c>; branch only on codes.</summary>
     public IReadOnlyList<ApiFieldError> FieldErrors { get; init; } = [];
 }
@@ -1220,16 +1222,13 @@ public partial class SiloApiClient
             try { _profileVerificationRequired?.Invoke(context); }
             catch { }
         }
-        var retryAfter = response.Headers.RetryAfter;
-        double? retrySeconds = retryAfter?.Delta?.TotalSeconds;
-        if (retrySeconds == null && retryAfter?.Date is { } retryAt)
-            retrySeconds = (retryAt - DateTimeOffset.UtcNow).TotalSeconds;
         throw new ApiException(code ?? "unknown", detail ?? $"HTTP {(int)response.StatusCode}", (int)response.StatusCode, location,
-            retrySeconds is { } seconds ? Math.Max(0, seconds) : null)
+            ReadRetryAfterSeconds(response))
         {
             ProblemType = problemType,
             ProblemTitle = problemTitle,
             ProblemDetail = problemDetail,
+            CurrentETag = response.Headers.ETag?.ToString(),
             FieldErrors = fieldErrors,
         };
     }
