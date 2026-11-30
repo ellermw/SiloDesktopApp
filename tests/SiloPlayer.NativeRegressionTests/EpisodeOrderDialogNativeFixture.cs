@@ -491,6 +491,8 @@ internal static partial class EpisodeOrderDialogNativeFixture
     {
         for (var parent = VisualTreeHelper.GetParent(item); parent != null && parent != surface; parent = VisualTreeHelper.GetParent(parent))
         {
+            // The ScrollBar's arrow glyphs are native chrome inside the gutter.
+            if (parent is Microsoft.UI.Xaml.Controls.Primitives.ScrollBar) return false;
             if (parent is not ScrollViewer scroll) continue;
             var at = item.TransformToVisual(scroll).TransformPoint(new Windows.Foundation.Point());
             if (at.Y < 0 || at.Y + item.ActualHeight > scroll.ActualHeight) return false;
