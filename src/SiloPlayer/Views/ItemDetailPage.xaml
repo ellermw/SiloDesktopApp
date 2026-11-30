@@ -1357,6 +1357,7 @@
                                 <FontIcon Glyph="&#xE76C;" FontSize="20" Foreground="{StaticResource PrimaryTextBrush}" />
                             </Button>
                         </Grid>
+                        <ContentControl x:Name="EpisodeOrderSummaryHost" Visibility="Collapsed" HorizontalContentAlignment="Stretch" />
                     </StackPanel>
 
                     <!-- Episodes (shown when a season is selected) -->
@@ -1411,8 +1412,6 @@
                             <Grid x:Name="EpisodesPanel" SizeChanged="EpisodesPanel_SizeChanged" />
                         </ScrollViewer>
                     </StackPanel>
-
-                    <ContentControl x:Name="EpisodeOrderSummaryHost" Visibility="Collapsed" HorizontalContentAlignment="Stretch" />
 
                     <!-- Sibling Episodes (shown when viewing an episode — other episodes in same season) -->
                     <StackPanel x:Name="SiblingEpisodesSection" Visibility="Collapsed" Spacing="20">

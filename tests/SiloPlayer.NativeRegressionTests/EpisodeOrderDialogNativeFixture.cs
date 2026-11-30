@@ -297,10 +297,11 @@ internal static class EpisodeOrderDialogNativeFixture
         await Task.Delay(70);
         foreach (var button in new[] { Primary(dialog), Command(dialog, "CloseButton") })
             Inside(button, surface);
-        foreach (var text in Desc<TextBlock>(surface).Where(t => t.ActualWidth > 0 && t.ActualHeight > 0 &&
-            (t.Text.Contains("Watch history, progress") || t.Text.Contains("won't be placed") || t.Text.Contains("Discard your changes"))))
+        foreach (var text in Desc<TextBlock>(surface).Where(t => t.ActualWidth > 0 && t.ActualHeight > 0 && VisibleIn(t, surface) &&
+            (t.Text.Contains("Watch history, progress") || t.Text.Contains("won't be placed") || t.Text.Contains("Discard your changes")
+                || t.Text.Contains("The series keeps its current episode order."))))
             Inside(text, surface);
-        var body = Desc<ScrollViewer>(surface).FirstOrDefault(view => view.ActualHeight > 0);
+        var body = Desc<ScrollViewer>(surface).FirstOrDefault(view => view.ActualHeight > 0 && VisibleIn(view, surface));
         if (body != null)
         {
             var bottom = body.TransformToVisual(surface).TransformPoint(new Windows.Foundation.Point()).Y + body.ActualHeight;
@@ -314,16 +315,28 @@ internal static class EpisodeOrderDialogNativeFixture
     private static async Task CaptureSummaryAsync(ItemDetailPage page, string name)
     {
         var summary = Summary(page);
-        summary.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
-        await Task.Delay(120);
-        await MediaParityNativeFixture.CaptureAsync(page, name + ".png");
+        summary.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = 0.8 });
+        await Until(() => summary.ActualHeight > 0, "summary layout");
+        await MediaParityNativeFixture.CaptureAsync(summary, name + ".png");
+    }
+
+    private static bool VisibleIn(FrameworkElement item, FrameworkElement surface)
+    {
+        for (DependencyObject? current = item; current != null; current = VisualTreeHelper.GetParent(current))
+        {
+            if (current is UIElement { Visibility: Visibility.Collapsed }) return false;
+            if (ReferenceEquals(current, surface)) return true;
+        }
+        return false;
     }
 
     private static void Inside(FrameworkElement item, FrameworkElement ancestor)
     {
         var at = item.TransformToVisual(ancestor).TransformPoint(new Windows.Foundation.Point());
         Check(at.X >= -1 && at.Y >= -1 && at.X + item.ActualWidth <= ancestor.ActualWidth + 1
-            && at.Y + item.ActualHeight <= ancestor.ActualHeight + 1, "Dialog content clips at the surface edge.");
+            && at.Y + item.ActualHeight <= ancestor.ActualHeight + 1,
+            $"Dialog content clips at the surface edge. Item {item.Name} {item.GetType().Name} at {at.X:0},{at.Y:0} " +
+            $"size {item.ActualWidth:0}x{item.ActualHeight:0} within {ancestor.ActualWidth:0}x{ancestor.ActualHeight:0}.");
     }
 
     private static ContentDialog? PopupDialog(FrameworkElement root) => VisualTreeHelper.GetOpenPopupsForXamlRoot(root.XamlRoot)

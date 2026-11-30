@@ -126,6 +126,12 @@ public sealed partial class ItemDetailPage
         }
         Grid.SetColumn(content, 1);
         row.Children.Add(content);
+        var section = ViewModel.Seasons.Count == 1 ? EpisodesSection : SeasonsSection;
+        if (!section.Children.Contains(EpisodeOrderSummaryHost))
+        {
+            (section == EpisodesSection ? SeasonsSection : EpisodesSection).Children.Remove(EpisodeOrderSummaryHost);
+            section.Children.Add(EpisodeOrderSummaryHost);
+        }
         EpisodeOrderSummaryHost.Content = row;
         EpisodeOrderSummaryHost.Visibility = Visibility.Visible;
         App.Services.GetService<AccessibilityService>()?.ApplySaved(row);
