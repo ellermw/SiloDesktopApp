@@ -363,7 +363,7 @@ internal static class SubtitleSidecarOwnershipNativeFixture
     internal static async Task RunBitmapOwnershipAsync(StackPanel parent)
     {
         var failures = new List<string>();
-        foreach (var choice in new[] { "bitmap-stolen-busy", "bitmap-retired-profile", "bitmap-access-refresh" })
+        foreach (var choice in new[] { "bitmap-stolen-busy", "bitmap-retired-profile", "bitmap-access-refresh", "bitmap-newer-quality" })
         {
             try { await CheckAcceptedReloadAsync(parent, choice); Program.Log("PASS: bitmap callback ownership " + choice); }
             catch (Exception ex) { failures.Add(choice + ": " + ex.Message); Program.Log("CASE FAIL: bitmap ownership " + choice + ": " + ex); }
@@ -407,7 +407,8 @@ internal static class SubtitleSidecarOwnershipNativeFixture
         subtitles.ReplacementMedia = await File.ReadAllBytesAsync(wave); subtitles.Release.TrySetResult();
         Set(service, "_activeTransportPlan", PlaybackTransportPlanner.Plan("direct", wave));
         mpv.LoadFile(wave); await Until(() => mpv.GetPropertyDouble("duration") > 0);
-        service.SetPaused(true); Call(service, "SendSubtitleListToOsc"); Call(service, "WireMpvEvents");
+        var startsPaused = choice is not ("bitmap-retired-profile" or "bitmap-newer-quality");
+        service.SetPaused(startsPaused); Call(service, "SendSubtitleListToOsc"); Call(service, "WireMpvEvents");
         var loaded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         void Loaded() => loaded.TrySetResult(); service.ContentLoaded += Loaded;
         var castChoice = choice.StartsWith("changed-file-cast", StringComparison.Ordinal);
@@ -586,18 +587,38 @@ internal static class SubtitleSidecarOwnershipNativeFixture
             Call(mpv, "Command", (object)new[] { "load-script", script });
             await ready.Task.WaitAsync(TimeSpan.FromSeconds(4));
             var beforeFile = (long)Get(service, "_playbackFileGeneration")!;
+            var beforeSession = manager.CurrentSession;
             try
             {
                 var bitmapPending = service.SetSubtitleTrackAndPersistAsync(3, track!.Language, track);
                 await wire.ReplanEntered.Task.WaitAsync(TimeSpan.FromSeconds(4));
+                Require(mpv.GetPropertyFlag("pause"), "The bitmap replan did not freeze the outgoing stream.");
+                Task? qualityPending = null;
+                var bitmapRevision = (long)Get(service, "_playbackBusyRevision")!;
                 if (choice == "bitmap-stolen-busy") Call(service, "BeginPlaybackBusy", true, null);
                 else if (choice == "bitmap-access-refresh")
                     Require(api.TryInvalidateAccessContext(api.CaptureContext(), out _), "Bitmap fixture did not advance the read cache epoch.");
+                else if (choice == "bitmap-newer-quality")
+                    qualityPending = (Task)Call(service, "SwitchQualityTierAsync", "480p", null, null)!;
                 else api.SetProfile("replacement-profile");
                 var successorRevision = (long)Get(service, "_playbackBusyRevision")!;
                 wire.ReplanRelease.TrySetResult();
                 await bitmapPending.WaitAsync(TimeSpan.FromSeconds(8));
                 mpv.SendScriptMessage("bitmap-drain"); await drained.Task.WaitAsync(TimeSpan.FromSeconds(4));
+                if (qualityPending != null)
+                {
+                    Require(successorRevision > bitmapRevision, "The newer quality choice did not claim busy before the bitmap reply.");
+                    await qualityPending.WaitAsync(TimeSpan.FromSeconds(8));
+                    subtitles.MediaRelease.TrySetResult();
+                    await loaded.Task.WaitAsync(TimeSpan.FromSeconds(6));
+                    await Until(() => !service.IsLoading && Get(service, "_loadedMediaInitCts") == null);
+                    Require((long)Get(service, "_playbackFileGeneration")! == beforeFile + 1 &&
+                        wire.LastReplanOperation == "quality_change" && wire.ReplanSelections.SequenceEqual(new[] { 2, -1 }) &&
+                        manager.CurrentSession?.IsSubtitleBurnedIn == false && wire.PreferenceWrites == 0 &&
+                        !mpv.GetPropertyFlag("pause"),
+                        "The newer quality choice lost its load, inherited the bitmap selection, or left playback paused.");
+                    return;
+                }
                 if (choice == "bitmap-access-refresh")
                 {
                     Require((long)Get(service, "_playbackFileGeneration")! > beforeFile,
@@ -611,11 +632,14 @@ internal static class SubtitleSidecarOwnershipNativeFixture
                 }
                 Require((long)Get(service, "_playbackFileGeneration")! == beforeFile && wire.PreferenceWrites == 0,
                     "Retired bitmap callback loaded a transport or persisted a choice after its owner departed.");
+                Require(ReferenceEquals(beforeSession, manager.CurrentSession),
+                    "Retired bitmap callback replaced the manager's current session.");
                 if (choice == "bitmap-stolen-busy")
                     Require((long)Get(service, "_playbackBusyRevision")! == successorRevision && service.IsLoading &&
                         (bool)Get(service, "_switchingContent")!, "Old bitmap completion replaced or released its successor's busy claim.");
                 else
-                    Require(!service.IsLoading && !(bool)Get(service, "_switchingContent")! && notices.IsEmpty,
+                    Require(!service.IsLoading && !(bool)Get(service, "_switchingContent")! &&
+                        !mpv.GetPropertyFlag("pause") && notices.IsEmpty,
                         "Profile-retired bitmap work stranded its own flags or published feedback to the replacement profile.");
             }
             finally

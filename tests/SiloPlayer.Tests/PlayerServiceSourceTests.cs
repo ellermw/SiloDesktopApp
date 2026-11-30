@@ -132,8 +132,9 @@ public sealed class PlayerServiceSourceTests
         Assert.Contains("manager.TryRecordLocalSubtitleSelection(session, requestedTrack, manager.IsSubtitleSelectionAutomatic)", method[..loop]);
         // The guarded API submits retained identity too, but refuses an
         // unmatched choice instead of reloading the previous burn-in grant.
-        Assert.Contains("manager.ReplanCurrentSubtitleAsync(position, ct)", method[loop..]);
-        Assert.Contains("manager.ReplanCurrentSubtitleForOwnerAsync(position, currentOwner.CanUseSession,", method[loop..]);
+        Assert.Contains("manager.ReplanCurrentSubtitleForOwnerAsync(position, CanUseReplanSession,", method[loop..]);
+        Assert.Contains("TryAdoptReplanSession, ct)", method[loop..]);
+        Assert.DoesNotContain("manager.ReplanCurrentSubtitleAsync(", method[loop..]);
         Assert.DoesNotContain("manager.ReplanRecordedSubtitleSelectionAsync(", method[loop..]);
         Assert.DoesNotContain("manager.TryRecordLocalSubtitleSelection(", method[loop..]);
         Assert.DoesNotContain("manager.ReplanSubtitleAsync(", method[loop..]);
@@ -229,13 +230,14 @@ public sealed class PlayerServiceSourceTests
         {
             var start = source.IndexOf(signature, StringComparison.Ordinal);
             Assert.True(start >= 0, $"Missing owner-scoped control: {signature}");
-            var drain = source.IndexOf("await CancelAndDrainTransportRestartsAsync(ct);", start, StringComparison.Ordinal);
+            var drain = source.IndexOf("await DrainBeforePlaybackSwitchAsync(ct,", start, StringComparison.Ordinal);
             var capturedScope = source.IndexOf("var authority = _activeAuthority;", start, StringComparison.Ordinal);
             var capturedManager = source.IndexOf("var manager = _playbackManager;", start, StringComparison.Ordinal);
             Assert.True(capturedScope > start && capturedManager > start && capturedScope < drain && capturedManager < drain);
             Assert.Contains("ReferenceEquals(authority, _activeAuthority)", source[capturedScope..drain]);
             Assert.Contains("ReferenceEquals(manager, _playbackManager)", source[capturedScope..drain]);
-            Assert.StartsWith("\n        if (!CurrentSwitch()", source[(drain + "await CancelAndDrainTransportRestartsAsync(ct);".Length)..].Replace("\r", ""));
+            var drainEnd = source.IndexOf("||", drain, StringComparison.Ordinal);
+            Assert.StartsWith("\n            !CurrentSwitch()", source[(drainEnd + 2)..].Replace("\r", ""));
         }
     }
 

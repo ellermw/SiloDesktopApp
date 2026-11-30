@@ -887,7 +887,11 @@ public partial class PlaybackManager : IDisposable
         PlaybackDecisionResponseV3 decision;
         try { decision = await _playbackApi.ReplanPlaybackV3Async(sessionId, request, ct).ConfigureAwait(false); }
         // A replan the server refuses with 410 must not fall through to a fresh start: the session is over.
-        catch (Exception ex) when (PlaybackSessionEndRules.Classify(ex) != null) { throw EndSession(sessionId, ex); }
+        catch (Exception ex) when (PlaybackSessionEndRules.Classify(ex) != null)
+        {
+            if (currentOwner?.Invoke() == false) throw new OperationCanceledException("Subtitle owner retired.", ex, ct);
+            throw EndSession(sessionId, ex);
+        }
         void CommitHistory()
         {
             if (recoveryAttempt != null) _recoveryAttemptHistory.CommitFailure(recoveryAttempt);

@@ -97,7 +97,9 @@ public partial class PlayerService
     private SubtitleSelectionOperation BeginSubtitleSelection()
     {
         var next = new SubtitleSelectionOperation();
-        var previous = Interlocked.Exchange(ref _subtitleSelectionOperation, next);
+        SubtitleSelectionOperation? previous;
+        lock (_subtitleTrackStateLock)
+            previous = Interlocked.Exchange(ref _subtitleSelectionOperation, next);
         previous?.Cancel(); previous?.Dispose();
         CancelSubtitleSelectionRead();
         return next;
