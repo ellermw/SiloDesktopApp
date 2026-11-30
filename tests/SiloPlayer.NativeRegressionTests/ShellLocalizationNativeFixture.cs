@@ -112,6 +112,7 @@ internal static class ShellLocalizationNativeFixture
                 serverVm.Servers.Add(new() { Name = "Office", Url = "https://office.invalid" });
                 await Settle(serverPage); await Task.Delay(200);
                 ScrollbarGutterProbe.Fits(ServerScroller(), true, 0, "Server list, two servers");
+                ScrollbarGutterProbe.Require(serverList.Padding.Right == 0, "Server list, two servers: the list keeps no right gutter while it fits (" + serverList.Padding.Right + ")");
                 await MediaParityNativeFixture.CaptureAsync(serverPage, "gutter-server-list-fits.png");
                 for (var i = 3; i <= 9; i++)
                     serverVm.Servers.Add(new() { Name = $"Family server {i} with a long display name", Url = $"https://family-{i}.reverse-proxy.example.invalid:8443" });
@@ -119,7 +120,8 @@ internal static class ShellLocalizationNativeFixture
                 {
                     ScrollbarGutterProbe.TextSize(serverPage, size); await Settle(serverPage);
                     ServerScroller().ChangeView(null, 0, null, true); await Task.Delay(200);
-                    await ScrollbarGutterProbe.OverflowAsync(ServerScroller(), true, $"Server list, nine servers, {size}");
+                    ScrollbarGutterProbe.Require(serverList.Padding.Right == 16, $"Server list, nine servers, {size}: the scrolling list reserves its 16px gutter ({serverList.Padding.Right})");
+                    await ScrollbarGutterProbe.OverflowAsync(ServerScroller(), true, $"Server list, nine servers, {size}", reservesGutter: false);
                     ServerScroller().ChangeView(null, ServerScroller().ScrollableHeight / 2, null, true); await Task.Delay(200);
                     ScrollbarGutterProbe.ShowBars(ServerScroller());
                     await MediaParityNativeFixture.CaptureAsync(serverPage, $"gutter-server-list-{size}.png");

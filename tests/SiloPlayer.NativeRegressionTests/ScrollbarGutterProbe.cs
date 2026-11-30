@@ -170,5 +170,5 @@ internal static class ScrollbarGutterProbe
         }
     }
 
-    private static void Require(bool ok, string message) { if (!ok) throw new InvalidOperationException(message); }
+    internal static void Require(bool ok, string message) { if (!ok) throw new InvalidOperationException(message); }
 }

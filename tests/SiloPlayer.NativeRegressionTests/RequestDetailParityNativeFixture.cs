@@ -82,12 +82,14 @@ internal static class RequestDetailParityNativeFixture
                     Recommendations = Enumerable.Range(0, count).Select(i => new RequestMediaResult { MediaType = "movie", TmdbId = 100 + i, Title = $"Recommended title number {i + 1}", Request = new() { Requestable = true } }).ToList(),
                 };
                 var panel = (StackPanel)railPage.FindName("RecommendationsPanel");
-                var rail = (ScrollViewer)panel.Parent;
+                ScrollViewer rail = null!;
+                ScrollViewer FindRail() { DependencyObject node = panel; while (node is not null and not ScrollViewer) node = VisualTreeHelper.GetParent(node); return (ScrollViewer?)node ?? throw new InvalidOperationException("the More Like This rail has no scroller in the visual tree"); }
                 var section = (FrameworkElement)railPage.FindName("RecommendationsSection");
                 var one = Rail(1);
                 Set(railPage, "_item", one); Set(railPage, "_features", Features()); Set(railPage, "_contentOwner", SiloPlayer.App.Services.GetRequiredService<RequestsApi>().CaptureDiscoveryOwner()); Invoke(railPage, "Render", one);
                 ((FrameworkElement)railPage.FindName("LoadingLayer")).Visibility = Visibility.Collapsed;
                 await LayoutAsync(railPage, 900, 800);
+                rail = FindRail();
                 ScrollbarGutterProbe.Fits(rail, false, 0, "More Like This rail, one card at 900px");
                 await MediaParityNativeFixture.CaptureAsync(section, "gutter-request-rail-fits.png");
                 var twelve = Rail(12);

@@ -179,6 +179,8 @@ internal static class Oct24TrackChoicesNativeFixture
             // Scrollbar gutter: the audio popover fits two tracks at its full 320px width and scrolls sixteen clear of its bar,
             // at default and Extra Large text.
             var audioButton = (FrameworkElement)page.FindName("AudioTracksButton");
+            // Kept inside the window (a windowed popup cannot be captured); the popover's own layout is unchanged.
+            flyout.ShouldConstrainToRootBounds = true;
             ScrollViewer audioScroller = null!;
             ScrollViewer FindAudioScroller() { DependencyObject node = panel; while (node is not null and not ScrollViewer) node = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(node); return (ScrollViewer?)node ?? throw new InvalidOperationException("the audio popover's scroller is not in the open flyout"); }
             FrameworkElement Popover() { DependencyObject node = audioScroller; while (node != null && node is not FlyoutPresenter) node = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(node); return node as FrameworkElement ?? audioScroller; }
