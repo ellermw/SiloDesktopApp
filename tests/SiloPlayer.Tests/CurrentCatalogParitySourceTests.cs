@@ -98,7 +98,7 @@ public sealed class CurrentCatalogParitySourceTests
         Assert.Contains("ElementPrepared=\"SearchLoadingRepeater_ElementPrepared\"", xaml);
         Assert.Contains("await EnsureInitializedAsync();", code);
         Assert.Contains("ViewModel.CancelPendingSearch();", code);
-        Assert.Contains("querySnapshot", code);
+        Assert.Contains("_searchDebounce.Tick += RunTypingSearch;", code);
         Assert.Contains("layout.MinItemWidth = _catalogCardWidth;", code);
         Assert.Contains("SearchLoadingGridLayout", code);
         Assert.Contains("public void CancelPendingSearch()", viewModel);

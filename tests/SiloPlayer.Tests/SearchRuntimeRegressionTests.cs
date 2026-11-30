@@ -133,7 +133,7 @@ public sealed class SearchRuntimeRegressionTests
     public void LocalCatalogResultsAreNotBlockedByOptionalDiscovery()
     {
         var source = ReadRepoFile("src", "SiloPlayer", "ViewModels", "SearchViewModel.cs");
-        var searchMethod = Slice(source, "private async Task SearchAsync()", "public void CancelPendingSearch()");
+        var searchMethod = Slice(source, "private async Task SearchAsync(bool? liveTyping", "private async Task SearchCompanionsAsync");
         var catalogPublish = source.IndexOf("var response = await catalogTask", StringComparison.Ordinal);
         var discoveryPublish = source.IndexOf("_ = SetOutsidePageAsync(1)", StringComparison.Ordinal);
 
@@ -159,7 +159,7 @@ public sealed class SearchRuntimeRegressionTests
         Assert.Contains("generation != _queryGeneration", source);
         Assert.Contains("key != BuildSearchKey(Query.Trim())", source);
         var replaceMedia = searchMethod.IndexOf("ReplaceMediaResults(response.Items)", StringComparison.Ordinal);
-        var searchOutside = searchMethod.IndexOf("SetOutsidePageAsync(1)", StringComparison.Ordinal);
+        var searchOutside = searchMethod.IndexOf("StartOutsideSearchAfterDelayAsync(querySnapshot,", StringComparison.Ordinal);
         Assert.True(replaceMedia >= 0 && searchOutside > replaceMedia);
     }
 
