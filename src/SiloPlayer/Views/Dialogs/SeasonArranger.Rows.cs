@@ -90,12 +90,14 @@ internal sealed partial class EpisodeOrderDialog
             AutomationProperties.SetAutomationId(row, "arranger-season-row-" + id);
             _seasonCards[id] = row;
             PaintSeasonCard(id, row);
-            row.PointerEntered += (_, args) =>
+            void ShowHover(object sender, PointerRoutedEventArgs args)
             {
                 if (args.Pointer.PointerDeviceType == PointerDeviceType.Touch) return;
                 _hoveredSeason = row;
                 PaintSeasonCard(id, row);
-            };
+            }
+            row.PointerEntered += ShowHover;
+            row.AddHandler(PointerMovedEvent, new PointerEventHandler(ShowHover), true);
             row.PointerExited += (_, _) =>
             {
                 if (ReferenceEquals(_hoveredSeason, row)) _hoveredSeason = null;
@@ -372,7 +374,15 @@ internal sealed partial class EpisodeOrderDialog
             }
             DependencyObject? KeyboardFocus() => row.XamlRoot is { } root &&
                 FocusManager.GetFocusedElement(root) is Control { FocusState: FocusState.Keyboard } focused ? focused : null;
-            row.PointerEntered += (_, args) => { hovered = args.Pointer.PointerDeviceType != PointerDeviceType.Touch; Update(KeyboardFocus()); };
+            void ShowHover(object sender, PointerRoutedEventArgs args)
+            {
+                var fine = args.Pointer.PointerDeviceType != PointerDeviceType.Touch;
+                if (hovered == fine) return;
+                hovered = fine;
+                Update(KeyboardFocus());
+            }
+            row.PointerEntered += ShowHover;
+            row.AddHandler(PointerMovedEvent, new PointerEventHandler(ShowHover), true);
             row.PointerExited += (_, _) => { hovered = false; Update(KeyboardFocus()); };
             row.GettingFocus += (_, args) => Update(args.FocusState == FocusState.Keyboard ? args.NewFocusedElement : null);
             row.LosingFocus += (_, args) => Update(args.FocusState == FocusState.Keyboard ? args.NewFocusedElement : null);
