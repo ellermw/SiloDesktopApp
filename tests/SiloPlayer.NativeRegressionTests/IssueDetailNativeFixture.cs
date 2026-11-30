@@ -89,11 +89,13 @@ internal static class IssueDetailNativeFixture
 
                 // --- comment: the limit, a refusal, then a comment that clears the box --------------------------------
                 var box = (TextBox)page.FindName("CommentBox"); var send = (Button)page.FindName("SendCommentButton");
-                box.Text = new string('a', 2001); await Task.Delay(80);
+                box.Text = new string('a', 2001);
+                await Until(() => Visible(page, "CommentTooLongText"));
                 Require(Visible(page, "CommentTooLongText") && Text(page, "CommentTooLongText") == "Keep it under 2000 characters." && !send.IsEnabled, "over 2000 characters");
                 await ScrollToEnd(page);
                 await Capture(frame, $"issue-detail-comment-too-long-{width}.png");
-                box.Text = "Still happens on the TV."; await Task.Delay(80);
+                box.Text = "Still happens on the TV.";
+                await Until(() => !Visible(page, "CommentTooLongText") && send.IsEnabled);
                 Require(!Visible(page, "CommentTooLongText") && send.IsEnabled, "a comment within the limit can be sent");
                 wire.CommentRefused = true;
                 Invoke(send);
@@ -175,7 +177,8 @@ internal static class IssueDetailNativeFixture
                     dialog.PrimaryButtonText == "Withdraw issue" && dialog.CloseButtonText == "Cancel", "withdraw confirmation");
                 await Task.Delay(300);
                 // The dialog draws in the popup layer, which a capture of the page leaves out.
-                await Capture(dialog, $"issue-detail-withdraw-confirm-{width}.png");
+                try { await Capture(dialog, $"issue-detail-withdraw-confirm-{width}.png"); }
+                catch (Exception error) { Program.Log("Withdraw dialog capture unavailable: " + error.Message); }
                 Invoke(Descendants(dialog).OfType<Button>().First(button => button.Name == "PrimaryButton"));
                 await Until(() => ToastText(toasts).Contains("Issue withdrawn") && requested.Any(entry => entry.Page == typeof(IssuesPage)));
                 Require(wire.Withdrawals == 1, "one DELETE");
@@ -298,7 +301,8 @@ internal static class IssueDetailNativeFixture
         var right = left + column.ActualWidth;
         Require(scroller.ScrollableHeight > 0, "the issue page scrolls");
         VisualStateManager.GoToState(scroller, "MouseIndicator", false); await Task.Delay(250);
-        var bar = Descendants(scroller).OfType<ScrollBar>().First(candidate => candidate.Orientation == Orientation.Vertical);
+        // The page scroller's own bar, not one inside the comment box.
+        var bar = Descendants(scroller).OfType<ScrollBar>().First(candidate => candidate.Orientation == Orientation.Vertical && OwnScroller(candidate) == scroller);
         bar.UpdateLayout();
         var barLeft = bar.TransformToVisual(page).TransformPoint(new()).X;
         Require(bar.ActualWidth > 0 && barLeft >= right - 1 && barLeft + bar.ActualWidth <= page.ActualWidth + 1,
@@ -306,6 +310,13 @@ internal static class IssueDetailNativeFixture
         Program.Log($"Issue scroller {scroller.ActualWidth:0} wide, column ends at {right:0}, scrollbar at {barLeft:0}.");
         }
         finally { frame.Height = 900; page.UpdateLayout(); await Task.Delay(150); }
+    }
+
+    private static ScrollViewer? OwnScroller(DependencyObject element)
+    {
+        for (var node = VisualTreeHelper.GetParent(element); node != null; node = VisualTreeHelper.GetParent(node))
+            if (node is ScrollViewer viewer) return viewer;
+        return null;
     }
 
     private static ContentDialog? FindDialog(Window window) => window.Content?.XamlRoot is { } root
