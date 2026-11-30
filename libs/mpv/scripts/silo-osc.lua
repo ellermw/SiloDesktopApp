@@ -7958,14 +7958,25 @@ local function setup_script_messages()
     end)
     local native_scope_order = {'subtitle','audio','quality','speed','party','chapters','more'}
     local function set_native_scope(kind, token)
+        local availability_changed = false
         if kind == 'audio' then
             -- Revocation must not silently reopen the ASS fallback.
+            local legacy = token == 'legacy'
+            availability_changed = not state.native_audio_capable or state.native_audio_legacy ~= legacy
             state.native_audio_capable = true
-            state.native_audio_legacy = token == 'legacy'
+            state.native_audio_legacy = legacy
+            if not legacy and state.audio_menu_visible then
+                state.audio_menu_visible = false
+                if state.keyboard_menu_kind == 'audio' then set_keyboard_transport_menu('audio', false) end
+                render_audio_menu()
+            end
         end
         local scope = token and #token == 32 and token:match('^%x+$') and token or nil
         local key = 'native_' .. kind .. '_scope'
-        if scope == state[key] then return end
+        if scope == state[key] then
+            if availability_changed then request_tick() end
+            return
+        end
         if kind == 'party' then
             state.watch_party_end_confirm = false
             state.watch_party_actions = {}
