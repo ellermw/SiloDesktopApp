@@ -140,7 +140,7 @@ internal static class IssuesListNativeFixture
                 Invoke(filters[0]);
                 await Until(() => Visible(page, "EmptyCard") && page.ViewModel.Filter == "all");
                 Require(Text(page, "EmptyTitleText") == "No issues yet" && Visible(page, "EmptyDetailText") &&
-                    Text(page, "EmptyDetailText") == "If something doesn't play right or looks wrong, choose Report an issue from a title's menu or the player.", "empty under All");
+                    Text(page, "EmptyDetailText") == "If something doesn't play right or looks wrong, choose Report an issue from a title's menu or the player.", $"empty under All: title '{Text(page, "EmptyTitleText")}', hint shown {Visible(page, "EmptyDetailText")}");
                 RequireUnclipped(page, width, "empty all");
                 await Capture(frame, $"issues-list-empty-all-{width}.png");
                 wire.EmptyAll = false;
@@ -345,7 +345,13 @@ internal static class IssuesListNativeFixture
     }
     internal static async Task Until(Func<bool> ready, int seconds = 8)
     {
-        for (var attempt = 0; attempt < seconds * 50; attempt++) { if (ready()) return; await Task.Delay(20); }
+        // Never judge a state before a layout pass: a card collapsed earlier can keep its old height until the next one,
+        // while the text shown inside it this turn still reads 0 (w03-c "empty under All").
+        for (var attempt = 0; attempt < seconds * 50; attempt++)
+        {
+            await Task.Delay(20);
+            if (ready()) { await Task.Delay(60); if (ready()) return; }
+        }
         throw new InvalidOperationException("Issues fixture did not settle.");
     }
     internal static IEnumerable<DependencyObject> Descendants(DependencyObject root)
