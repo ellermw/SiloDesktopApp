@@ -6501,7 +6501,7 @@ public partial class PlayerService : IDisposable
         var loadingOwner = _playbackCts;
         var ct = loadingOwner?.Token ?? CancellationToken.None;
         bool CurrentPlayback(bool matchFileGeneration = true) => !_closing && !ct.IsCancellationRequested &&
-            !authorityToken.IsCancellationRequested &&
+            !authorityToken.IsCancellationRequested && !manager.CurrentSessionEnded &&
             ReferenceEquals(authority, _activeAuthority) && authority.ApiClient.IsCurrentIdentityContext(identity) &&
             ReferenceEquals(manager, _playbackManager) && ReferenceEquals(mpv, _mpv) && ReferenceEquals(video, _videoWindow) &&
             ReferenceEquals(loadingOwner, _playbackCts) &&
@@ -6572,7 +6572,7 @@ public partial class PlayerService : IDisposable
         // The manager calls these under its inventory lock. Taking the player
         // busy or subtitle lock here would invert the final-load lock order.
         bool CanUseReplanSession(PlaybackStartResponse candidate) =>
-            (OwnsSubtitleChoice() || MayFollowNewerChoice()) &&
+            ReferenceEquals(candidate, manager.CurrentSession) && (OwnsSubtitleChoice() || MayFollowNewerChoice()) &&
             (CurrentPlayback() && OwnsReplanRevision() &&
                 (currentOwner?.CanUseSession(candidate) ?? (busyOwner == null || ReferenceEquals(candidate, replanSession))) ||
              PriorOwnerSubmittedLoad() && CurrentOwner(matchFileGeneration: false) && currentOwner == null);
