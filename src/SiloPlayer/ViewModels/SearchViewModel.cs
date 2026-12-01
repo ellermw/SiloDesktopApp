@@ -21,6 +21,7 @@ public partial class SearchViewModel : ObservableObject
     private readonly RequestsApi _requestsApi;
     private readonly SettingsApi _settingsApi;
     private readonly ItemDetailPrefetchCache? _detailPrefetchCache;
+    internal Func<TimeSpan, CancellationToken, Task> DelayCompanionReadsAsync { get; init; } = Task.Delay;
     private PendingCatalogWrites _pendingProgressSaves = new();
     private ApiIdentityContext? _progressSaveIdentity;
     private long _cardMutationRevision;
@@ -387,7 +388,7 @@ public partial class SearchViewModel : ObservableObject
         _catalogRead = (searchKey, language);
         // SearchPage has already waited 100 ms. Defer optional reads until
         // the query survives another 200 ms, without delaying local results.
-        var companionDelay = liveTyping == true ? Task.Delay(TimeSpan.FromMilliseconds(200), ct) : Task.CompletedTask;
+        var companionDelay = liveTyping == true ? DelayCompanionReadsAsync(TimeSpan.FromMilliseconds(200), ct) : Task.CompletedTask;
         try
         {
             // Local catalog results own the primary search surface. Optional
