@@ -238,7 +238,7 @@ internal static partial class AdminMonitorShellNativeFixture
         theme.ApplyTheme("midnight-cinema");
         try
         {
-            if (mode is "" or "indicator") await IndicatorAsync(window, server, realtime, auth, store);
+            if (mode is "" or "indicator") await RunShellCaseAsync(() => IndicatorAsync(window, server, realtime, auth, client, store));
             if (mode is "" or "insights") await InsightsAsync(window, server, auth, store, navigation, services.GetRequiredService<SettingsService>());
             // A hang here holds the shared build lease, so the whole case has a time limit.
             if (mode is "" or "insights-tabs") await InsightsTabsAsync(window, server, auth, navigation, services.GetRequiredService<ToastService>()).WaitAsync(TimeSpan.FromMinutes(6));
@@ -369,7 +369,7 @@ internal static partial class AdminMonitorShellNativeFixture
         Check(((SolidColorBrush)sidebar.Background).Color.Equals(oldBackground), "clearing the contrast palette restores the sidebar background");
     }
 
-    private static async Task IndicatorAsync(Window window, Server server, Realtime realtime, AuthService auth, ServerActivityStore store)
+    private static async Task IndicatorAsync(Window window, Server server, Realtime realtime, AuthService auth, SiloApiClient client, ServerActivityStore store)
     {
         var main = new ServerActivityButton { HideWhenEmpty = true };
         var admin = new ServerActivityButton { HideWhenEmpty = false };
@@ -404,10 +404,10 @@ internal static partial class AdminMonitorShellNativeFixture
 
         main.Suppressed = true;
         await Task.Delay(50);
-        Check(!main.IsTriggerShown, "covered by the full-window player: hidden");
+        Check(!main.IsTriggerShown && Field(main, "_reads") is null, "covered by the full-window player: hidden with no activity read lease");
         main.Suppressed = false;
         await Task.Delay(50);
-        Check(main.IsTriggerShown, "mini player context: shown");
+        Check(main.IsTriggerShown && Field(main, "_reads") is IDisposable, "mini player context: shown with an activity read lease");
 
         realtime.State(WebSocketState.Closed);
         await Task.Delay(3000);
@@ -429,6 +429,33 @@ internal static partial class AdminMonitorShellNativeFixture
         auth.SetCurrentUser(new UserInfo { Id = "1", Username = "synthetic-admin", Role = "admin" });
         await Until(() => store.Current.SessionsLoaded);
         Check(admin.IsTriggerShown, "regranted admin re-reads under a new epoch");
+
+        // Mount a route with no separate activity-store consumer so only the shell and its buttons can hold demand.
+        var frame = new Frame();
+        window.Content = frame;
+        Check(frame.Navigate(typeof(AdminShellPage), new AdminRouteRequest(AdminRoute.ServerLog)), "the indicator fixture opens the Admin shell");
+        var shell = (AdminShellPage)frame.Content;
+        var desktop = (ServerActivityButton)Field(shell, "_desktopActivity")!;
+        var narrow = (ServerActivityButton)Field(shell, "_narrowActivity")!;
+        await Until(() => !host.IsLoaded && shell.IsLoaded && (desktop.IsTriggerShown || narrow.IsTriggerShown));
+        Check(Field(shell, "_reads") is IDisposable && (desktop.IsTriggerShown || narrow.IsTriggerShown),
+            "the visible Admin shell holds live sidebar demand and shows an activity button");
+
+        var suppress = typeof(AdminShellPage).GetMethod("SetActivityButtonSuppressed", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        suppress.Invoke(shell, [true]);
+        Check(!desktop.IsTriggerShown && !narrow.IsTriggerShown && Field(store, "_demand") is 0,
+            "a suppressed Admin shell hides both buttons and releases all activity read demand");
+
+        var previousLease = Field(shell, "_lease");
+        client.InvalidateAccessContext();
+        bool Recaptured() => Field(shell, "_lease") is MonitorAuthorityLease { IsCurrent: true } lease && !ReferenceEquals(lease, previousLease);
+        await Until(Recaptured);
+        Check(Recaptured() && Field(store, "_demand") is 0, "recapturing authority while suppressed does not restore activity read demand");
+
+        suppress.Invoke(shell, [false]);
+        await Until(() => desktop.IsTriggerShown || narrow.IsTriggerShown);
+        Check((desktop.IsTriggerShown || narrow.IsTriggerShown) && Field(shell, "_reads") is IDisposable,
+            "a visible Admin shell restores its activity button and sidebar read lease");
     }
 
     private static async Task ActivityAsync(Window window, Server server, ServerActivityStore store)

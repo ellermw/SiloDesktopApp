@@ -235,6 +235,23 @@ public sealed class AdminDashboardStoreTests : IDisposable
     }
 
     [Fact]
+    public void HiddenDashboardStopsPostingTimerTicksUntilVisibleAgain()
+    {
+        using var store = Store();
+        _time.Advance(TimeSpan.FromSeconds(1));
+        var callbacks = _time.TimerCallbacks;
+        Assert.True(callbacks > 0);
+
+        store.SetActivity(visible: false, focused: false);
+        _time.Advance(TimeSpan.FromMinutes(1));
+        Assert.Equal(callbacks, _time.TimerCallbacks);
+
+        store.SetActivity(visible: true, focused: true);
+        _time.Advance(TimeSpan.FromSeconds(1));
+        Assert.Equal(callbacks + 1, _time.TimerCallbacks);
+    }
+
+    [Fact]
     public async Task PageLoopAndResourcePollsRunOnlyWhileVisibleAndFocused()
     {
         using var store = Store();

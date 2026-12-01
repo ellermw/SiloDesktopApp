@@ -107,7 +107,6 @@ public sealed class CollectionHeroBackdrop : Grid
     public bool ShowsPlaceholder => _placeholder.Source is WriteableBitmap && !ShowsArtwork;
     /// <summary>The real artwork is on screen.</summary>
     public bool ShowsArtwork => _image.Source is BitmapImage;
-    public bool PansSlowly => _image.EnableKenBurns;
 
     /// <summary>Shows a collection's backdrop, or collapses for one without. <paramref name="imageKey"/> names it in the image cache.</summary>
     public void Show(string? url, string? thumbhash, string imageKey)

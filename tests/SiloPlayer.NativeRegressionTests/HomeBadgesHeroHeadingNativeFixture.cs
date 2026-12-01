@@ -204,7 +204,7 @@ internal static class HomeBadgesHeroHeadingNativeFixture
     private static Border BuildBadge(string text, string id, string preset, OverlayStyle style)
         => (Border)typeof(SiloPlayer.App).Assembly.GetType("SiloPlayer.Controls.OverlayBadgeRenderer")!
             .GetMethod("Build", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
-            .Invoke(null, [text, id, new SiloPlayer.Services.OverlayItemConfig(true, SiloPlayer.Services.OverlayPosition.TopLeft), preset, 1.4, style, null, null, null])!;
+            .Invoke(null, [text, id, new SiloPlayer.Services.OverlayItemConfig(true, SiloPlayer.Services.OverlayPosition.TopLeft), preset, 1.4, style, null, null, null, null])!;
 
     private static string Short(string text) => text.Length > 28 ? text[..28] + "..." : text;
 

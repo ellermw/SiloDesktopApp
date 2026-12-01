@@ -53,10 +53,10 @@ internal static class WatchPartyTimingNativeFixture
             var sync = (WatchPartySyncController)Get(coordinator, "_sync")!;
             var wall = DateTimeOffset.UtcNow;
             void Command(string id, string action, double target, string state, DateTimeOffset execute) =>
-                Call(room, "HandleFrame", JsonSerializer.Serialize(new { type = "transport_command", command = new
+                Call(room, "HandleFrameAt", JsonSerializer.Serialize(new { type = "transport_command", command = new
                 { command_id = id, session_id = "timing-session", selection_revision = 3, action,
                     position_seconds = target, playback_state = state, execute_at = execute.ToString("O"),
-                    issued_at = wall.AddHours(-2).ToString("O") } }));
+                    issued_at = wall.AddHours(-2).ToString("O") } }), DateTimeOffset.UtcNow);
             Command("before-first-pong", "play", 100.625, "playing", wall.AddSeconds(1));
             Require(Math.Abs(mpv.GetPropertyDouble("speed") - 1) < .001, "Command ran before its initial clock deadline.");
             // The real pong handler removes server processing time and keeps the fastest sample.

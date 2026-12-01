@@ -463,7 +463,4 @@ public sealed partial class AdminPreparedFilesPage : Page, IAdminGutterScrollPag
         if (destructive) dialog.PrimaryButtonStyle = (Style)Application.Current.Resources["DestructiveButtonStyle"];
         return dialog;
     }
-
-    private static string LocationName(AdminDownloadStorage? storage, string key) =>
-        storage?.Locations.FirstOrDefault(x => x.Key == key)?.Name ?? key;
 }

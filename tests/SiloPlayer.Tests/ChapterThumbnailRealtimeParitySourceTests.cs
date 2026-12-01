@@ -45,6 +45,7 @@ public sealed class ChapterThumbnailRealtimeParitySourceTests
         Assert.Contains("Volatile.Write(ref chapters, Snapshot());", refresh);
         Assert.Contains("Volatile.Write(ref active, ActiveChapter(chapters, Position));", refresh);
         Assert.Contains("menu.UpdateChoices(Choices());", refresh);
+        Assert.Contains("else dispatcher?.TryEnqueue(Apply);", refresh);
         Assert.DoesNotContain("Seek", refresh);
     }
 

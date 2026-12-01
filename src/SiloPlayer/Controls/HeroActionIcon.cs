@@ -1,4 +1,3 @@
-using Microsoft.UI.Xaml.Markup;
 using Microsoft.UI.Xaml.Media;
 
 namespace SiloPlayer.Controls;
@@ -14,7 +13,7 @@ public static class HeroActionIcon
             "read" => "M12 7v14 M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z",
             _ => "M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z",
         };
-        var path = (Microsoft.UI.Xaml.Shapes.Path)XamlReader.Load($"<Path xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Data='{data}' StrokeThickness='2' StrokeStartLineCap='Round' StrokeEndLineCap='Round' StrokeLineJoin='Round' />");
+        var path = SiloPlayer.Controls.WebUiIcon.CreatePath(data);
         path.Stroke = foreground;
         if (action != "read") path.Fill = foreground;
         var canvas = new Canvas { Width = 24, Height = 24 }; canvas.Children.Add(path);

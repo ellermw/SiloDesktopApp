@@ -30,11 +30,13 @@ public static class ExternalTitleCard
 
     public static Grid Build(RequestMediaResult item, double width, Func<Task>? request = null,
         Func<Task>? watchlist = null, bool removeOnly = false, string? statusCaption = null, bool attention = false, string? statusBadge = null,
-        bool watchlistCard = false, Action? statusSearchAction = null, Func<string>? captionText = null, Func<string>? badgeText = null, SiloPlayer.Core.Api.RequestDiscoveryOwner? discoveryOwner = null)
+        bool watchlistCard = false, Action? statusSearchAction = null, Func<string>? captionText = null, Func<string>? badgeText = null,
+        SiloPlayer.Core.Api.RequestDiscoveryOwner? discoveryOwner = null, Func<bool>? isCurrentPresentation = null)
     {
         var api = App.Services.GetService<SiloPlayer.Core.Api.RequestsApi>();
         var owner = discoveryOwner ?? api?.CaptureDiscoveryOwner();
-        bool CanDiscover() => api == null || owner is { } context && api.IsCurrentDiscoveryOwner(context) && api.DiscoveryAllowed;
+        bool CanDiscover() => isCurrentPresentation?.Invoke() != false &&
+            (api == null || owner is { } context && api.IsCurrentDiscoveryOwner(context) && api.DiscoveryAllowed);
         var card = new Grid { Width = width, RowSpacing = 0 };
         card.RowDefinitions.Add(new RowDefinition { Height = new GridLength(width * 1.5) });
         card.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -110,7 +112,8 @@ public static class ExternalTitleCard
                 HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
             RoundedBadge.SetRadius(chip, 999);
             MediaItemCardActions.BindText(chip, "Name", element => AutomationProperties.SetName(element, SiloPlayer.Core.Localization.AppStrings.Get("web.requests.hub.openInLibraryFor", new Dictionary<string, object?> { ["title"] = item.Title })));
-            chip.Click += (_, _) => navigation.Navigate<ItemDetailPage>(libraryId); card.Children.Add(chip);
+            chip.Click += (_, _) => { if (isCurrentPresentation?.Invoke() != false) navigation.Navigate<ItemDetailPage>(libraryId); };
+            card.Children.Add(chip);
         }
         var state = item.Request.Status.Length > 0 || item.Request.State?.Length > 0 || item.Availability == "available";
         var overlayService = App.Services.GetService<CardOverlayService>();

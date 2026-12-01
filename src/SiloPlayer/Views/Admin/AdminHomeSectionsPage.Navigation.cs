@@ -18,7 +18,6 @@ public sealed partial class AdminHomeSectionsPage
     private readonly Dictionary<string, AdminHomeSectionCollectionLookup> _collectionNames = new(StringComparer.Ordinal);
     private bool _collectionsLoaded, _collectionsPartial, _librariesFailed;
     private AdminRouteRequest _route = new(AdminRoute.HomeSections);
-    private bool _syncPages;
     private string? _handledLinks;
     private string? _returnPath;
     private bool _linkedCollection;
@@ -165,9 +164,8 @@ public sealed partial class AdminHomeSectionsPage
 
     private void ClearPageNames()
     {
-        _collectionNames.Clear(); _collectionsLoaded = false; _libraries.Clear(); _syncPages = true;
-        try { _pages.Set([(AdminHomeSectionScope.Home, T("web.home.rows.pages.home"), "HomeSectionsPage_home", true)], AdminHomeSectionScope.Home); }
-        finally { _syncPages = false; }
+        _collectionNames.Clear(); _collectionsLoaded = false; _libraries.Clear();
+        _pages.Set([(AdminHomeSectionScope.Home, T("web.home.rows.pages.home"), "HomeSectionsPage_home", true)], AdminHomeSectionScope.Home);
         _scope = AdminHomeSectionScope.Home; _handledLinks = null;
     }
 

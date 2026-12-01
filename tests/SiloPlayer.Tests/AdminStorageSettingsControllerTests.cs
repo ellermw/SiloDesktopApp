@@ -395,8 +395,10 @@ public sealed class AdminStorageSettingsControllerTests
             items = new[] { new { id = "job-1", kind = "storage_transition", state,
                 storage_transition_result = new { phase, manual_restart_required = true } } },
         });
-        h.Time.Advance(TimeSpan.FromSeconds(2));
-        await Until(() => h.Controller.State.GetPersisted("artwork.storage_backend") == "s3" && !h.Controller.State.Loading, "committed settings");
+        // Publishing the copying state can precede releasing the jobs read slot.
+        // Let the next scheduled poll run if that slot was still held on the first tick.
+        await Until(() => (h.Controller.State.GetPersisted("artwork.storage_backend") == "s3" &&
+            !h.Controller.State.Loading) || Tick(h), "committed settings");
         await Until(() => h.Controller.IsRecoveryPolling && h.Count("GET /api/v2/admin/server/status") > statusReads &&
             h.Controller.State.ArtworkStorage?.Backend == "s3" && !h.Controller.State.StatusLoading, "recovery and status refresh");
         Assert.True(Volatile.Read(ref shellRefreshes) > 0);

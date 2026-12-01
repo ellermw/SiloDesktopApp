@@ -52,11 +52,6 @@ public sealed partial class MainWindow : Window
     private int _notificationUnreadCount;
     private bool _isNarrowShell;
     private readonly SidebarPresentationState _sidebarPresentation = new();
-    private bool _desktopSidebarOpen
-    {
-        get => _sidebarPresentation.BrowsingOpen;
-        set => _sidebarPresentation.BrowsingOpen = value;
-    }
     private bool DesktopSidebarIsOpen => ContentFrame.Content is SettingsPage || _sidebarPresentation.IsOpen;
     private bool _synchronizingDesktopPaneState;
     private long _paneOpenPropertyCallbackToken;
@@ -116,7 +111,7 @@ public sealed partial class MainWindow : Window
         _navigationService = App.Services.GetRequiredService<NavigationService>();
         _viewModel = App.Services.GetRequiredService<MainViewModel>();
         _settingsService = App.Services.GetRequiredService<SettingsService>();
-        _desktopSidebarOpen = _settingsService.Load().DesktopSidebarOpen;
+        _sidebarPresentation.BrowsingOpen = _settingsService.Load().DesktopSidebarOpen;
         _credentialStore = App.Services.GetRequiredService<CredentialStore>();
         _authService = App.Services.GetRequiredService<AuthService>();
         _authApi = App.Services.GetRequiredService<AuthApi>();
@@ -318,6 +313,7 @@ public sealed partial class MainWindow : Window
         {
             try
             {
+                ClosePaneBeforeCompactMode(desiredPaneDisplayMode);
                 NavView.PaneDisplayMode = desiredPaneDisplayMode;
                 _desktopPaneSynchronizationFailures = 0;
             }
@@ -559,6 +555,7 @@ public sealed partial class MainWindow : Window
             _playerService.HandleWindowResize();
 
         SyncHomeRealtimeActivity();
+        UpdateAdminActivityVisibility();
         ApplyPendingHomeCatchUp();
     }
 
@@ -1645,8 +1642,6 @@ public sealed partial class MainWindow : Window
         var user = _authService.CurrentUser ?? await _authApi.GetMeAsync(cancellationToken);
         if (!_authService.SetCurrentUser(user, restoreGeneration))
             return false;
-        settings.LastUsername = user.Username;
-        settings.LastUserRole = user.Role;
 
         if (user.PasswordChangeRequired)
         {
@@ -2490,7 +2485,6 @@ public sealed partial class MainWindow : Window
         if (focused is TextBox or PasswordBox or ComboBox)
             return;
 
-        var settings = App.Services.GetRequiredService<SettingsService>().Load();
         switch (sender.Key)
         {
             case Windows.System.VirtualKey.Space:
@@ -3026,7 +3020,10 @@ public sealed partial class MainWindow : Window
                 ? NavigationViewPaneDisplayMode.Left
                 : NavigationViewPaneDisplayMode.LeftCompact;
             if (NavView.PaneDisplayMode != desiredMode)
+            {
+                ClosePaneBeforeCompactMode(desiredMode);
                 NavView.PaneDisplayMode = desiredMode;
+            }
             if (NavView.IsPaneOpen != DesktopSidebarIsOpen)
                 NavView.IsPaneOpen = DesktopSidebarIsOpen;
             UpdateSidebarPanePresentation(DesktopSidebarIsOpen);
@@ -3045,6 +3042,14 @@ public sealed partial class MainWindow : Window
         {
             _synchronizingDesktopPaneState = false;
         }
+    }
+
+    private void ClosePaneBeforeCompactMode(NavigationViewPaneDisplayMode mode)
+    {
+        // LeftCompact changes WinUI's SplitView from inline to overlay. Close
+        // first so the mode switch does not move an open pane into the popup.
+        if (mode == NavigationViewPaneDisplayMode.LeftCompact && NavView.IsPaneOpen)
+            NavView.IsPaneOpen = false;
     }
 
     private int _desktopPaneSynchronizationFailures;
@@ -3372,7 +3377,7 @@ public sealed partial class MainWindow : Window
                 ? "ms-appx:///Assets/silo-wordmark-sidebar-light.png"
                 : "ms-appx:///Assets/silo-wordmark-sidebar.png"));
         var defaultMark = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(
-            new Uri("ms-appx:///Assets/silo-mark-transparent.png"));
+            new Uri("ms-appx:///Assets/silo-icon-1024.png"));
         SiloWordmarkImage.Source = defaultWordmark;
         MobileSiloWordmarkImage.Source = defaultWordmark;
         SiloMarkImage.Source = defaultMark;
