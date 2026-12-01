@@ -252,7 +252,7 @@ internal static class MediaToolsDialogsNativeFixture
         await WindowBound(profileDialog, () => Descendants<ScrollViewer>(profileDialog).First(viewer => viewer.MaxHeight == 690), "Profile editor", "gutter-profile-editor", 8);
 
         // Dialogs that read their rows through the app's services.
-        slot.SetValue(null, new GutterServices(original, client, auth));
+        var restore = slot.GetValue(null); slot.SetValue(null, new GutterServices(original, client, auth));
         try
         {
             wire.Collections = 2;
@@ -298,7 +298,7 @@ internal static class MediaToolsDialogsNativeFixture
                 (viewer, at) => { Check(results.Padding.Right == 16, at + ": the scrolling results list reserves its 16px gutter (" + results.Padding.Right + ")"); ScrollbarGutterSurfaces.Reachable([.. Descendants<Button>(search).Where(button => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(button) == "Close"), (Button)search.FindName("SearchButton")], viewer, at); }, reservesGutter: false);
         }
         finally { await Close(search, showing); }
-        slot.SetValue(null, new Services(original, client, auth));
+        slot.SetValue(null, restore);
         Program.Log("PASS: media tool, metadata, person, subtitle search, collection and history dialogs keep clear of their scrollbars.");
     }
     private sealed class GutterServices(IServiceProvider original, SiloApiClient client, AuthService auth) : IServiceProvider
