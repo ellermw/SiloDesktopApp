@@ -32,8 +32,12 @@
             helpers:AuthBackdrop.ReadabilityScrim="True"
             Visibility="{x:Bind ViewModel.LoginBackgroundUrl, Mode=OneWay, Converter={StaticResource NullToVis}}"
             IsHitTestVisible="False" />
+        <!-- As the WebUI's auth shell: the card is centered in a page at least the window's height, and the page scrolls when the
+             card is taller. Change server takes its own row below the card, so it never covers the card. -->
         <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto"
-                      HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center">
+                      HorizontalContentAlignment="Stretch">
+        <Grid x:Name="LoginShell">
+        <Grid.RowDefinitions><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
         <StackPanel x:Name="LoginLayout"
             HorizontalAlignment="Center"
             VerticalAlignment="Center"
@@ -324,9 +328,10 @@
             </Border>
 
         </StackPanel>
-        </ScrollViewer>
         <!-- Native selected-server navigation, independent of the centered auth card. -->
-        <Button Content="Back to Servers" loc:Localized.Content="common.changeServer" Style="{StaticResource GhostButtonStyle}"
+        <Button x:Name="ChangeServerButton" Grid.Row="1" Content="Back to Servers" loc:Localized.Content="common.changeServer" Style="{StaticResource GhostButtonStyle}"
             HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,8" Click="BackButton_Click" />
+        </Grid>
+        </ScrollViewer>
     </Grid>
 </Page>
