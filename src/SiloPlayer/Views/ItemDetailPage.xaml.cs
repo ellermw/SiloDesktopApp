@@ -4237,7 +4237,7 @@ public sealed partial class ItemDetailPage : Page
         });
 
         // Folder/ filename in mono. The path reads left to right; the folder and file names are isolated, so each reads in its own
-        // direction and two Arabic names can't trade places, with the 4px gap after the folder's slash (official #5639).
+        // direction and two Arabic names can't trade places (official #5639).
         var pathRow = new TextBlock
         {
             FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Consolas"),
@@ -4249,11 +4249,17 @@ public sealed partial class ItemDetailPage : Page
         {
             var folderRun = new Microsoft.UI.Xaml.Documents.Run
             {
-                Text = SiloPlayer.Core.Services.Admin.AdminPathText.Name(folderName) + "/",
+                Text = SiloPlayer.Core.Services.Admin.AdminPathText.Name(folderName),
                 Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SecondaryTextBrush"],
             };
             pathRow.Inlines.Add(folderRun);
-            pathRow.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = " " }); // a third of the 12px em: the official 4px me-1 gap
+            // The official 4px me-1 gap after the folder's slash: the slash's own tracking (333/1000 em is 4px at 12px), not a space
+            // character, which measures 7px in this monospace row.
+            pathRow.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run
+            {
+                Text = "/", CharacterSpacing = 333,
+                Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SecondaryTextBrush"],
+            });
             ToolTipService.SetToolTip(pathRow, folderPath);
         }
         pathRow.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run

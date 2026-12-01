@@ -105,15 +105,21 @@ internal static partial class BookDetailParityNativeFixture
 
             // Official #5639: the file location's Arabic folder and file names keep their places, left to right, with the gap after the folder.
             var arabicFolder = "كتب عربية"; var arabicFile = "رواية.m4b";
-            var locationRow = (Border)typeof(ItemDetailPage).GetMethod("BuildMediaLocationRow", BindingFlags.Instance | BindingFlags.NonPublic)!
-                .Invoke(page, [new SiloPlayer.Core.Models.Playback.FileVersion { FileId = 9, FilePath = "/books/Library/" + arabicFolder + "/" + arabicFile, FileName = arabicFile }, 1])!;
-            var locationHost = new Grid { Width = 600, Background = (Brush)Application.Current.Resources["AppBackgroundBrush"], Padding = new Thickness(16) };
-            locationHost.Children.Add(locationRow); owner.Children.Add(locationHost); locationHost.UpdateLayout(); await Task.Delay(100);
-            var locationPath = Descendants(locationRow).OfType<TextBlock>().Single(text => text.Inlines.OfType<Microsoft.UI.Xaml.Documents.Run>().Any(run => run.Text.Contains(arabicFile, StringComparison.Ordinal)));
-            if (!BidiPathOrder.LeftToRight(locationPath, arabicFolder, arabicFile[..5], "item location"))
+            Border LocationRow(string folder, string file) => (Border)typeof(ItemDetailPage).GetMethod("BuildMediaLocationRow", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(page, [new SiloPlayer.Core.Models.Playback.FileVersion { FileId = 9, FilePath = "/books/Library/" + folder + "/" + file, FileName = file }, 1])!;
+            TextBlock PathOf(Border row, string file) => Descendants(row).OfType<TextBlock>().Single(text => text.Inlines.OfType<Microsoft.UI.Xaml.Documents.Run>().Any(run => run.Text.Contains(file, StringComparison.Ordinal)));
+            var (arabicRow, latinRow) = (LocationRow(arabicFolder, arabicFile), LocationRow("Season 1", "Episode 01.mkv"));
+            var locationHost = new StackPanel { Width = 600, Spacing = 8, Background = (Brush)Application.Current.Resources["AppBackgroundBrush"], Padding = new Thickness(16) };
+            locationHost.Children.Add(arabicRow); locationHost.Children.Add(latinRow); owner.Children.Add(locationHost); locationHost.UpdateLayout(); await Task.Delay(100);
+            if (!BidiPathOrder.LeftToRight(PathOf(arabicRow, arabicFile), arabicFolder, arabicFile[..5], "item location"))
                 differences.Add("The file location's Arabic folder and file names traded places.");
-            var slash = BidiPathOrder.X(locationPath, "/"); var fileStart = Math.Min(BidiPathOrder.X(locationPath, arabicFile[..1]), BidiPathOrder.X(locationPath, ".m4b"));
-            Program.Log($"TRACE: item location slash at x={slash:0.0}, file name starts at x={fileStart:0.0}");
+            // The gap after the folder's slash is 4px (official me-1): the file name starts one slash advance plus 4px after the slash.
+            var latinPath = PathOf(latinRow, "Episode 01.mkv");
+            var slashGlyph = new TextBlock { Text = "/", FontFamily = latinPath.FontFamily, FontSize = latinPath.FontSize };
+            slashGlyph.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+            var gap = BidiPathOrder.X(latinPath, "E") - BidiPathOrder.X(latinPath, "/") - slashGlyph.DesiredSize.Width;
+            Program.Log($"TRACE: item location gap after the folder's slash {gap:0.00} px (slash advance {slashGlyph.DesiredSize.Width:0.00} px)");
+            if (Math.Abs(gap - 4) > 1) differences.Add($"The gap between the folder and the file name is {gap:0.0} px, expected 4 px.");
             await MediaParityNativeFixture.CaptureAsync(locationHost, "book-detail-location-arabic-600.png");
             owner.Children.Remove(locationHost);
 
