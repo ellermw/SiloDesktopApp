@@ -989,25 +989,35 @@ public sealed class LibraryBackgroundRefreshTests
         {
             await model.EnsureLetterIndexAsync();
             var letterReads = wire.LetterReads;
+            wire.HoldLetters = true;
             wire.LetterPosition = 501;
             wire.Titles.Insert(450, ("new-title", "Brand New"));
             var requests = wire.Requests.Count;
+            var counted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            model.PropertyChanged += (_, args) =>
+            {
+                if (args.PropertyName == nameof(model.DisplayTotalCount) && model.DisplayTotalCount == 1001)
+                    counted.TrySetResult();
+            };
             Reconnect(wire);
-            // No shell catch-up has run (for example while playback covers the route).
-            // A scroll must refresh held rows before loading an uncached range.
-            await model.LoadWindowAsync(700, 60);
-            await wire.Idle();
-            // Handler completion does not mean the view model has applied the
-            // asynchronous rail response. Join the existing read, without asking
-            // for a second request or relying on a fixed post-network delay.
-            var completedLetterReads = wire.LetterReads;
-            await model.EnsureLetterIndexAsync();
-            Assert.Equal(completedLetterReads, wire.LetterReads);
+            Task rail;
+            try
+            {
+                // No shell catch-up has run. Scrolling must refresh the held rows
+                // and start its own rail read, even if the HTTP request is delayed.
+                await model.LoadWindowAsync(700, 60);
+                await wire.LettersStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                rail = model.EnsureLetterIndexAsync();
+                Assert.False(rail.IsCompleted);
+            }
+            finally { wire.ReleaseLetters.TrySetResult(); }
+            await rail.WaitAsync(TimeSpan.FromSeconds(5));
+            await counted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(letterReads + 1, wire.LetterReads);
             Assert.DoesNotContain(0, totals);
             Assert.Equal(1001, model.TotalCount);
             Assert.Equal("item-499", model.GetWindowItem(500)?.ContentId);
             Assert.Equal("item-699", model.GetWindowItem(700)?.ContentId);
-            Assert.True(wire.LetterReads > letterReads);
             Assert.Equal(501, model.LetterIndex!.Letters.Single(letter => letter.Letter == "M").Position);
             var reads = wire.Requests.Skip(requests).Where(request => request.ContainsKey("skip_total")).ToList();
             Assert.Equal("700", reads[0]["seek"]);
