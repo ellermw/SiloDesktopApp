@@ -113,16 +113,17 @@ public sealed class ItemDetailWatchedMutationTests
             return Task.FromResult(new MediaItemDetail { ContentId = id });
         });
         // Exercise the app-lifetime subscriptions with only this client's
-        // publication; unrelated parallel tests can clear the default cache.
+        // publication for the item under test, isolated from parallel fixtures.
         scope.Client.SetBaseUrl("https://watched-navigation-fixture.invalid");
         var context = scope.Client.CaptureContext();
+        var contentId = scope.Vm.Item!.ContentId;
         var messenger = new WeakReferenceMessenger();
         DetailCacheInvalidation.Attach(cache, messenger);
         var revision = DetailCacheInvalidation.AttachUserStateRevision(messenger);
         var bridge = new object();
         WeakReferenceMessenger.Default.Register<MediaSurfaceChanged>(bridge, (_, message) =>
         {
-            if (message.Context == context) messenger.Send(message);
+            if (message.Context == context && message.ContentId == contentId) messenger.Send(message);
         });
         try
         {

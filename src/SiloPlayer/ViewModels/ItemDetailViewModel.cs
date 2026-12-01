@@ -756,7 +756,8 @@ public partial class ItemDetailViewModel : ObservableObject,
         {
             while (true)
             {
-                barrierToken.ThrowIfCancellationRequested();
+                // The initial GET can outlast the wait budget. Still accept saves
+                // that already settled; only waiting for pending work is bounded.
                 Task[] pending;
                 lock (_remoteStateGate)
                     pending = _initialProgressSaves.Where(save => ProgressAffectsDetail(save.Message, contentId, seriesId))
@@ -766,6 +767,7 @@ public partial class ItemDetailViewModel : ObservableObject,
                 lock (_remoteStateGate)
                     if (pending.Length == _initialProgressSaves.Count(save => ProgressAffectsDetail(save.Message, contentId, seriesId)))
                         return true;
+                barrierToken.ThrowIfCancellationRequested();
             }
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
