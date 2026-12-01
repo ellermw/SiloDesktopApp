@@ -204,6 +204,7 @@ internal sealed partial class EpisodeOrderDialog : ContentDialog
         if (!Open || !Current || _state == null || _state.FitBasis == _askedForFits) return;
         _askedForFits = _state.FitBasis;
         _fitsRead?.Cancel();
+        _fitsRead = null;
         _fitsFailed = false;
         if (_fitCache.TryGetValue(_askedForFits, out var cached))
         {
@@ -227,9 +228,7 @@ internal sealed partial class EpisodeOrderDialog : ContentDialog
             _fitsFailed = data == null;
             if (data != null)
             {
-                // The editor uses only the fit statistics. The later preview
-                // owns the episode lists and their artwork.
-                var fit = data.Body with { Seasons = [] };
+                var fit = data.Body;
                 _fitCache[basis] = fit;
                 _state.AcceptFits(basis, fit);
             }

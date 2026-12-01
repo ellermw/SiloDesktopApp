@@ -18,7 +18,6 @@ internal sealed partial class EpisodeOrderDialog
     private readonly StackPanel _fileValue = new() { Spacing = 3 };
     private readonly StackPanel _orderOptions = new() { Spacing = 10 };
     private readonly StackPanel _fileOptions = new() { Spacing = 5 };
-    private readonly StackPanel _previewStatus = new() { Spacing = 10, HorizontalAlignment = HorizontalAlignment.Center };
     private Button _orderTrigger = null!, _fileTrigger = null!, _compact = null!;
     private Flyout _orderFlyout = null!, _fileFlyout = null!;
     private ScrollViewer _orderScroll = null!, _fileScroll = null!;
@@ -50,7 +49,7 @@ internal sealed partial class EpisodeOrderDialog
         _pickerRow.Children.Add(_fileControls);
         _pickerRow.Children.Add(_layoutOptions);
         _editorControls.Children.Add(_pickerRow);
-        _editorControls.Children.Add(_previewStatus);
+        _editorControls.Children.Add(_previewHost);
         _workspace.Children.Add(_editorControls);
         _orderScroll = Scroll(_orderOptions);
         _fileScroll = Scroll(_fileOptions);
@@ -105,13 +104,7 @@ internal sealed partial class EpisodeOrderDialog
         if (_orderFlyoutOpen) RenderOrderOptions();
         if (_fileFlyoutOpen) RenderFileOptions();
 
-        _previewStatus.Children.Clear();
-        if (_fitsRead != null && state.Fits == null)
-        {
-            _previewStatus.Children.Add(new ProgressRing { Width = 20, Height = 20, IsActive = true });
-            _previewStatus.Children.Add(Text(T("preview.loading"), 13, muted: true));
-        }
-        else if (_fitsFailed) _previewStatus.Children.Add(Text(T("preview.failed"), 13, muted: true));
+        RenderPreview(state);
     }
 
     private void SetPickerGrid()
