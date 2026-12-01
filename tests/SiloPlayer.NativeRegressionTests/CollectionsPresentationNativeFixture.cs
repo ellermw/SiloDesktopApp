@@ -884,27 +884,31 @@ internal static partial class CollectionsPresentationNativeFixture
             var (frame, page) = await OpenWall(300, 900);
             await Until(() => OpenButtons(Board(page)).Count() >= 3);
             await Task.Delay(150); frame.UpdateLayout();
+            Border Card(string id) => Descendants<Border>(Board(page)).First(border => border.Tag is SiloPlayer.Core.Models.Collections.Collection { Id: var cardId } && cardId == id);
+            Button Chip(Border card, string name) => Descendants<Button>(card).Single(button => Auto.GetName(button).StartsWith(name, StringComparison.Ordinal));
+            // The handle shows on hover or focus; it is shown here so the capture has both chips. The capture comes first, so a failing
+            // layout is recorded too.
+            foreach (var id in new[] { "own-1", "own-2" }) Chip(Card(id), "Move ").Opacity = 1;
+            await Task.Delay(100);
+            await Capture(Board(page), "collections-corner-chips-300.png");
             foreach (var id in new[] { "own-1", "own-2" })
             {
-                var card = Descendants<Border>(Board(page)).First(border => border.Tag is SiloPlayer.Core.Models.Collections.Collection { Id: var cardId } && cardId == id);
-                var more = Descendants<Button>(card).Single(button => Auto.GetName(button).StartsWith("More for ", StringComparison.Ordinal));
-                var handle = Descendants<Button>(card).Single(button => Auto.GetName(button).StartsWith("Move ", StringComparison.Ordinal));
-                handle.Opacity = 1; // as on hover or focus, so the capture shows both chips
+                var card = Card(id);
+                var (more, handle) = (Chip(card, "More for "), Chip(card, "Move "));
                 Windows.Foundation.Rect Box(FrameworkElement element) => element.TransformToVisual(card).TransformBounds(new(0, 0, element.ActualWidth, element.ActualHeight));
                 var (left, right) = (Box(handle), Box(more));
-                Log( TRACE narrow chips {id}: card {card.ActualWidth:0.0}, handle {left.X:0.0}+{left.Width:0.0}, menu {right.X:0.0}+{right.Width:0.0}");
-                Check(card.ActualWidth < 88, : the 300 px wall draws a card narrower than the 88 px both chips need ({card.ActualWidth:0.0})");
-                Check(right.X - left.Right >= 4 - 0.5 && left.Width >= 24 - 0.5 && right.Width >= 24 - 0.5 && left.X >= 0 && right.Right <= card.ActualWidth + 0.5,
-                    : the handle and menu share the top edge with a 4 px gap, each at least 24 px (gap {right.X - left.Right:0.0}, {left.Width:0.0} and {right.Width:0.0})");
+                Log($"TRACE narrow chips {id}: card {card.ActualWidth:0.0}, handle {left.X:0.0}+{left.Width:0.0}, menu {right.X:0.0}+{right.Width:0.0}");
                 if (id == "own-2")
                 {
                     var title = Descendants<TextBlock>(card).First(text => text.Text == "Weekend picks 2" && text.FontSize == 14);
                     var titleBox = Box(title);
-                    Log( TRACE narrow chips placeholder title {titleBox.Y:0.0}..{titleBox.Bottom:0.0}, chips end {Math.Max(left.Bottom, right.Bottom):0.0}");
+                    Log($"TRACE narrow chips placeholder title {titleBox.Y:0.0}..{titleBox.Bottom:0.0}, chips end {Math.Max(left.Bottom, right.Bottom):0.0}");
                     Check(titleBox.Y >= Math.Max(left.Bottom, right.Bottom) - 0.5, "a card without artwork keeps its title below the corner chips");
                 }
+                Check(card.ActualWidth < 88, $"{id}: the 300 px wall draws a card narrower than the 88 px both chips need ({card.ActualWidth:0.0})");
+                Check(right.X - left.Right >= 4 - 0.5 && left.Width >= 24 - 0.5 && right.Width >= 24 - 0.5 && left.X >= 0 && right.Right <= card.ActualWidth + 0.5,
+                    $"{id}: the handle and menu share the top edge with a 4 px gap, each at least 24 px (gap {right.X - left.Right:0.0}, {left.Width:0.0} and {right.Width:0.0})");
             }
-            await Capture(Board(page), "collections-corner-chips-300.png");
             parent.Children.Remove(frame);
             wire.Reset(own: 0, shared: 0, libraries: 0);
             Log("PASS: narrow personal cards fit both corner chips above the title.");
