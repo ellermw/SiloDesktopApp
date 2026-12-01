@@ -325,10 +325,10 @@ public sealed class AdminBackupsRefreshTests
         var names = Model.LibraryNames(Parse(), [new("9", Hostile)]);
         var library = Parse(BackupJson.Section("libraries", BackupJson.Item("4", "library", "differs",
             extra: ",\"library\":{\"type\":\"movies\",\"paths\":[\"/media/a\\nb\",\"/x\\u202Ey\"]}"))).Sections![0].Items![0];
-        // Each folder path reads left to right as a unit, folder by folder (official #5639); only the app's own isolates are added.
+        // Each folder path reads left to right as a unit, folder by folder (official #5639); only the app's own direction marks are added.
         Assert.Equal(AdminPathText.Whole("/media/a b") + ", " + AdminPathText.Whole("/xy"), Model.RowSecondary(library, names));
-        Assert.Equal("⁦/⁨media⁩/⁨a b⁩⁩", AdminPathText.Whole("/media/a b"));
-        Assert.DoesNotContain("‮", Model.RowSecondary(library, names), StringComparison.Ordinal);
+        Assert.Equal("\u202A\u200E/\u200Emedia\u200E/\u200Ea b\u202C", AdminPathText.Whole("/media/a b"));
+        Assert.DoesNotContain("\u202E", Model.RowSecondary(library, names), StringComparison.Ordinal);
         var same = Parse(BackupJson.Section("libraries", BackupJson.Item("5", "library", "on_this_server", selectable: false,
             extra: ",\"library\":{\"type\":\"movies\",\"paths\":[\"/m\"],\"local_id\":\"9\"}"))).Sections![0].Items![0] with { Label = Hostile };
         var sentence = Model.RowSecondary(same, names);

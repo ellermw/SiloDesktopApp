@@ -4237,7 +4237,7 @@ public sealed partial class ItemDetailPage : Page
         });
 
         // Folder/ filename in mono. The path reads left to right; the folder and file names are isolated, so each reads in its own
-        // direction and two Arabic names can't trade places (official #5639).
+        // direction and two Arabic names can't trade places (official #5639): left-to-right marks hold the slash between them.
         var pathRow = new TextBlock
         {
             FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Consolas"),
@@ -4249,7 +4249,7 @@ public sealed partial class ItemDetailPage : Page
         {
             var folderRun = new Microsoft.UI.Xaml.Documents.Run
             {
-                Text = SiloPlayer.Core.Services.Admin.AdminPathText.Name(folderName),
+                Text = SiloPlayer.Core.Services.Admin.AdminPathText.Folder(folderName) + SiloPlayer.Core.Services.Admin.AdminPathText.LeftToRightMark,
                 Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SecondaryTextBrush"],
             };
             pathRow.Inlines.Add(folderRun);
@@ -4264,7 +4264,7 @@ public sealed partial class ItemDetailPage : Page
         }
         pathRow.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run
         {
-            Text = SiloPlayer.Core.Services.Admin.AdminPathText.Name(fileName),
+            Text = SiloPlayer.Core.Services.Admin.AdminPathText.LeftToRightMark + SiloPlayer.Core.Services.Admin.AdminPathText.Folder(fileName),
             Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["PrimaryTextBrush"],
         });
         textStack.Children.Add(pathRow);
