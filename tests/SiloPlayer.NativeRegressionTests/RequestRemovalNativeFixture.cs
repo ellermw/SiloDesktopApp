@@ -226,9 +226,10 @@ internal static class RequestRemovalNativeFixture
             if (phase == "departure")
             {
                 // Leaving the title, unlike a remount of its route, abandons the open confirmation.
+                var primary = await WaitForPrimaryAsync(dialog);
                 rig.Navigation.NavigateImmediately(typeof(Page));
                 await Task.Delay(80);
-                await PrimaryAsync(dialog);
+                ClickAbandonedPrimary(primary);
                 await Task.Delay(200);
                 if (wire.Writes.Count != 0 || rig.ToastTexts().Any(text => text.Contains("Request cancelled")))
                     throw new InvalidOperationException("A detail cancellation abandoned by navigation was still sent or reported.");
@@ -387,9 +388,10 @@ internal static class RequestRemovalNativeFixture
             var confirmation = await rig.DialogAsync();
             if (retirement == "confirmation")
             {
+                var primary = await WaitForPrimaryAsync(confirmation);
                 rig.Navigation.NavigateImmediately(typeof(Page));
                 await Task.Delay(80);
-                await PrimaryAsync(confirmation);
+                ClickAbandonedPrimary(primary);
                 await Task.Delay(200);
                 if (wire.Writes.Count != 0) throw new InvalidOperationException("A confirmation abandoned by navigation still deleted the request.");
                 continue;
@@ -564,20 +566,26 @@ internal static class RequestRemovalNativeFixture
         }
         finally { dialog.Closed -= OnClosed; }
     }
-    private static async Task PrimaryAsync(ContentDialog dialog)
+    private static async Task PrimaryAsync(ContentDialog dialog) => Click(await WaitForPrimaryAsync(dialog));
+    private static async Task<Button> WaitForPrimaryAsync(ContentDialog dialog)
     {
         Button? FindPrimary() => Descendants(dialog).OfType<Button>()
             .FirstOrDefault(button => button.Name == "PrimaryButton" && button.IsLoaded && button.IsEnabled);
         var until = DateTime.UtcNow.AddSeconds(8);
         while (FindPrimary() == null && DateTime.UtcNow < until) await Task.Delay(20);
-        if (FindPrimary() is { } primary)
-        {
-            Click(primary);
-            return;
-        }
+        if (FindPrimary() is { } primary) return primary;
         var rendered = Descendants(dialog).OfType<Button>().Select(button =>
             $"{button.Name} ({button.Content?.GetType().Name ?? "null"}: {button.Content}, loaded={button.IsLoaded}, enabled={button.IsEnabled})");
         throw new TimeoutException("Request confirmation primary button did not become ready. Buttons: " + string.Join(", ", rendered));
+    }
+    private static void ClickAbandonedPrimary(Button primary)
+    {
+        const int ElementNotEnabled = unchecked((int)0x80040200); // UIA_E_ELEMENTNOTENABLED
+        try { Click(primary); }
+        catch (Exception ex) when (ex.HResult == ElementNotEnabled && !primary.IsEnabled)
+        {
+            // A disabled primary already rejects the stale activation.
+        }
     }
     private static object? InvokePrivate(object target, string name, params object[] args) => target.GetType().GetMethod(name, BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(target, args);
     private static IEnumerable<DependencyObject> Descendants(DependencyObject root)
