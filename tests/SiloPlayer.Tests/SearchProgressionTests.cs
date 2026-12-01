@@ -94,26 +94,42 @@ public sealed class SearchProgressionTests
     public async Task LiveTypingReadsPeopleAndDiscoveryOnlyForTheSettledQuery()
     {
         using var wire = new Wire();
+        // Advance virtual time explicitly so a delayed test continuation cannot settle a prefix.
         var clock = new TypingClock();
-        var vm = wire.ViewModel(clock);
+        var delays = new List<(Task Delay, CancellationToken Token)>();
+        var vm = wire.ViewModel((duration, token) =>
+        {
+            var delay = Task.Delay(duration, clock, token);
+            delays.Add((delay, token));
+            return delay;
+        });
         bool People(string path) => path.StartsWith("/api/v2/catalog/people?", StringComparison.Ordinal);
         bool Discovery(string path) => path.StartsWith("/api/v2/requests/search?", StringComparison.Ordinal);
-        for (var i = 1; i <= 9; i++)
+        try
         {
-            vm.Query = "stargazer"[..i];
-            await vm.SearchCommand.ExecuteAsync(true);
-            Assert.Equal(i, wire.Paths.Count(p => p.StartsWith("/api/v2/catalog?")));
-            if (i < 9) clock.Advance(150);
+            for (var i = 1; i <= 9; i++)
+            {
+                vm.Query = "stargazer"[..i];
+                await vm.SearchCommand.ExecuteAsync(true);
+                Assert.Equal(i, delays.Count);
+                Assert.Equal(i, wire.Paths.Count(p => p.StartsWith("/api/v2/catalog?")));
+                Assert.DoesNotContain(wire.Paths, p => People(p) || Discovery(p));
+                if (i < 9) clock.Advance(150);
+            }
+
+            Assert.All(delays.Take(8), delay => Assert.True(delay.Token.IsCancellationRequested));
+            Assert.False(delays[^1].Token.IsCancellationRequested);
+            clock.Advance(199);
+            Assert.False(delays[^1].Delay.IsCompleted);
+            Assert.DoesNotContain(wire.Paths, p => People(p) || Discovery(p));
+            clock.Advance(1);
+            await Until(() => !vm.IsPeopleSearching && vm.OutsideSettled);
+
+            Assert.Equal(9, wire.Paths.Count(p => p.StartsWith("/api/v2/catalog?")));
+            Assert.Contains("&q=stargazer&", Assert.Single(wire.Paths.Where(People)));
+            Assert.Contains("?q=stargazer&", Assert.Single(wire.Paths.Where(Discovery)));
         }
-
-        clock.Advance(199);
-        Assert.DoesNotContain(wire.Paths, p => People(p) || Discovery(p));
-        clock.Advance(1);
-        await Until(() => !vm.IsPeopleSearching && vm.OutsideSettled);
-
-        Assert.Equal(9, wire.Paths.Count(p => p.StartsWith("/api/v2/catalog?")));
-        Assert.Contains("q=stargazer&", Assert.Single(wire.Paths.Where(People)));
-        Assert.Contains("q=stargazer&", Assert.Single(wire.Paths.Where(Discovery)));
+        finally { vm.CancelPendingSearch(); }
     }
 
     private static async Task Until(Func<bool> condition)
@@ -172,11 +188,11 @@ public sealed class SearchProgressionTests
         public bool DelayPeople;
         public bool PeopleScoped = true;
         public TaskCompletionSource<HttpResponseMessage> People = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public SearchViewModel ViewModel(TimeProvider? companionClock = null)
+        public SearchViewModel ViewModel(Func<TimeSpan, CancellationToken, Task>? delayCompanionSearch = null)
         {
             var client = new SiloApiClient(new HttpClient(this)); client.SetBaseUrl("https://search-fixture.invalid");
-            return new(new CatalogApi(client), new PeopleApi(client), new RequestsApi(client), new SettingsApi(client))
-                { CompanionSearchClock = companionClock ?? TimeProvider.System };
+            return new(new CatalogApi(client), new PeopleApi(client), new RequestsApi(client), new SettingsApi(client),
+                detailPrefetchCache: null, delayCompanionSearch: delayCompanionSearch ?? Task.Delay);
         }
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {

@@ -19,7 +19,7 @@ public sealed partial class CollectionEditorPage
     private RadioButton SyncedSourceTab(string label, bool selected)
     {
         var button = new RadioButton { Content = label, GroupName = "synced-source-" + GetHashCode(), IsChecked = selected,
-            MinWidth = 0, MinHeight = 0, Height = 29, Padding = new(14, 0, 14, 0), FontSize = 13, FontWeight = selected ? FontWeights.SemiBold : FontWeights.Medium,
+            MinWidth = 0, MinHeight = 29, Padding = new(14, 0, 14, 0), FontSize = 13, FontWeight = selected ? FontWeights.SemiBold : FontWeights.Medium,
             Foreground = CurrentBrush(selected ? "PrimaryTextBrush" : "SecondaryTextBrush") };
         button.Template = (ControlTemplate)Microsoft.UI.Xaml.Markup.XamlReader.Load("""
             <ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" TargetType="RadioButton">

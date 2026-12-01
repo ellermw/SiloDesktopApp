@@ -7,6 +7,7 @@
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     xmlns:controls="using:SiloPlayer.Controls"
+    xmlns:helpers="using:SiloPlayer.Helpers"
     xmlns:converters="using:SiloPlayer.Converters"
     xmlns:models="using:SiloPlayer.Core.Models.Home"
     xmlns:catalog="using:SiloPlayer.Core.Models.Catalog"
@@ -563,7 +564,7 @@
         <controls:SlideSheet x:Name="ResultFiltersSheet" Title="Filters" Canvas.ZIndex="40" TitleKey="web.catalog.filters.heading">
             <controls:SlideSheet.SheetContent>
                 <Grid RowDefinitions="*,Auto" RowSpacing="16">
-                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" helpers:ScrollbarGutter.Width="16">
                         <StackPanel Spacing="16" Padding="0,0,0,16">
                             <controls:QueryFilterEditor x:Name="SearchQueryFilters" />
                             <Button Visibility="Collapsed" x:Name="AdvancedSearchButton" Content="Advanced filters" HorizontalAlignment="Left" Click="AdvancedSearch_Click" />

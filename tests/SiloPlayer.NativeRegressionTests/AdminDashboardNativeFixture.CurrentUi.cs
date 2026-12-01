@@ -356,14 +356,16 @@ internal static partial class AdminDashboardNativeFixture
             {
                 server.MessageAttempts.Clear();
                 server.ReplayMessageDelivery = delivery;
-                var widget = WidgetFrame(page, DashboardRegistry.NowPlaying);
+                // The Dashboard's session menu is on Recent Activity rows (official RecentActivityWidget renders AdminSessionActions; Now Playing has none).
+                var widget = WidgetFrame(page, DashboardRegistry.RecentActivity);
                 widget.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
-                await Task.Delay(250);
-                var actions = Descendants(widget).OfType<Button>().First(button =>
-                    AutomationProperties.GetName(button) == AdminText.T("web.admin.sessions.playback.menu.ariaLabel"));
+                Button? Actions() => Descendants(widget).OfType<Button>().FirstOrDefault(button =>
+                    AutomationProperties.GetName(button) == AdminText.T("web.admin.sessions.playback.menu.ariaLabel") && button.Flyout is MenuFlyout);
+                await Until(() => Actions() is { IsLoaded: true, IsEnabled: true });
+                var actions = Actions() ?? throw new InvalidOperationException("Recent Activity shows no session actions.");
                 var menu = (MenuFlyout)actions.Flyout;
                 menu.ShowAt(actions);
-                await Task.Delay(150);
+                await Until(() => menu.IsOpen);
                 var message = menu.Items.OfType<MenuFlyoutItem>().Single(item => item.Text == AdminText.T("web.admin.sessions.playback.action.message"));
                 ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)new Microsoft.UI.Xaml.Automation.Peers.MenuFlyoutItemAutomationPeer(message)
                     .GetPattern(Microsoft.UI.Xaml.Automation.Peers.PatternInterface.Invoke)).Invoke();

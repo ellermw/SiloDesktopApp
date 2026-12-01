@@ -146,7 +146,7 @@ public sealed class AdminPreparedFilesController : IDisposable
             };
         }
         Raise();
-        StartLiveUpdates(owner);
+        StartLiveUpdates();
         // The overview feeds every tab and the queue feeds the tab badge, so both are read whichever tab opens.
         var loads = new List<Task> { LoadStorageAsync(owner), LoadPreparationsAsync(owner) };
         if (active is not ("storage" or "preparation")) loads.Add(LoadActiveAsync(owner, active));
@@ -793,7 +793,7 @@ public sealed class AdminPreparedFilesController : IDisposable
 
     // ---- Live updates -----------------------------------------------------------------------------
 
-    private void StartLiveUpdates(MonitorAuthorityLease owner)
+    private void StartLiveUpdates()
     {
         if (_realtime == null) return;
         lock (_gate)

@@ -327,10 +327,10 @@ public sealed class AdminAutoscanActivityController : IDisposable
         _state = history == AdminAutoscanHistory.Scans ? _state with { Scans = _state.Scans with { Fetching = true } }
             : _state with { Polls = _state.Polls with { Fetching = true } };
         _historyTask = history == AdminAutoscanHistory.Scans
-            ? ReadHistoryAsync(owner, history, cursors, filter, target, rewalk, seq, _historyRead, (cursor, onTarget, token) => _api.ReadScansAsync(owner, filter, cursor, token, onTarget),
+            ? ReadHistoryAsync(owner, cursors, filter, target, rewalk, seq, _historyRead, (cursor, onTarget, token) => _api.ReadScansAsync(owner, filter, cursor, token, onTarget),
                 (window, index, total) => _state with { Scans = _state.Scans with { Items = window, Total = total, PageIndex = index, Loaded = true, Fetching = false, Failure = null, Stale = false } },
                 failure => _state with { Scans = FailedHistory(_state.Scans, failure) })
-            : ReadHistoryAsync(owner, history, cursors, filter, target, rewalk, seq, _historyRead, (cursor, onTarget, token) => _api.ReadEventsAsync(owner, filter, cursor, token, onTarget),
+            : ReadHistoryAsync(owner, cursors, filter, target, rewalk, seq, _historyRead, (cursor, onTarget, token) => _api.ReadEventsAsync(owner, filter, cursor, token, onTarget),
                 (window, index, total) => _state with { Polls = _state.Polls with { Items = window, Total = total, PageIndex = index, Loaded = true, Fetching = false, Failure = null, Stale = false } },
                 failure => _state with { Polls = FailedHistory(_state.Polls, failure) });
     }
@@ -339,7 +339,7 @@ public sealed class AdminAutoscanActivityController : IDisposable
     private static AdminAutoscanHistoryState<T> FailedHistory<T>(AdminAutoscanHistoryState<T> view, AdminFailureKind failure) =>
         view.Stale ? view with { Items = [], Loaded = false, Fetching = false, Failure = failure, Stale = false } : view with { Fetching = false, Failure = failure };
 
-    private async Task ReadHistoryAsync<T>(MonitorAuthorityLease owner, AdminAutoscanHistory history, HistoryCursors cursors, AdminAutoscanActivityFilter filter,
+    private async Task ReadHistoryAsync<T>(MonitorAuthorityLease owner, HistoryCursors cursors, AdminAutoscanActivityFilter filter,
         int target, bool rewalk, long seq, CancellationTokenSource read,
         Func<string?, bool, CancellationToken, Task<AdminAutoscanActivityWindow<T>>> readPage,
         Func<IReadOnlyList<T>, int, long, AdminAutoscanActivityState> apply, Func<AdminFailureKind, AdminAutoscanActivityState> fail)

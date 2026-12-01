@@ -6,7 +6,6 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Markup;
 using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Controls;
-using SiloPlayer.Core.Models.Admin;
 using SiloPlayer.Core.Services.Admin;
 using U = SiloPlayer.Controls.AdminSettingsUi;
 using R = SiloPlayer.Core.Services.Admin.AdminStorageRules;
@@ -222,7 +221,7 @@ public sealed partial class AdminStorageSettingsPage
             if (_page._controller is { } controller) _page.Render(controller.State);
         }
 
-        internal void Render(AdminStorageSettingsState state, AdminArtworkStorageStatus status, bool visible, string? lockedBackend, bool publicBackendChangePending, bool editable)
+        internal void Render(AdminStorageSettingsState state, bool visible, string? lockedBackend, bool publicBackendChangePending, bool editable)
         {
             Group.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
             bool Managed(string key) => state.ManagedByEnv.Contains(key);

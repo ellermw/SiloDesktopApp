@@ -135,7 +135,7 @@ public sealed partial class WatchTogetherRoomPage : Page
         RoomHeaderActions.SizeChanged += (_, _) => UpdateHeaderWidth();
         for (var index = 0; index < ShelfPicker.Items.Count; index++)
         {
-            var chip = new Button { Content = ((ComboBoxItem)ShelfPicker.Items[index]).Content, Tag = index, CornerRadius = new CornerRadius(12), Height = 24, MinHeight = 0, Padding = new Thickness(12, 0, 12, 0), FontSize = 12, BorderThickness = new Thickness(0) };
+            var chip = new Button { Content = ((ComboBoxItem)ShelfPicker.Items[index]).Content, Tag = index, CornerRadius = new CornerRadius(12), MinHeight = 24, Padding = new Thickness(12, 0, 12, 0), FontSize = 12, BorderThickness = new Thickness(0) };
             chip.Click += (_, _) =>
             {
                 ShelfPicker.SelectedIndex = (int)chip.Tag;
@@ -977,7 +977,7 @@ public sealed partial class WatchTogetherRoomPage : Page
                 together && _nextUp.TryGetValue(item.ContentId, out var next) ? next.SeasonNumber : null);
             cards.Children.Add(button);
         }
-        shelf.Children.Add(new ScrollViewer { Content = cards, HorizontalScrollMode = ScrollMode.Enabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled });
+        shelf.Children.Add(SiloPlayer.Helpers.ScrollbarGutter.ReserveBottom(new ScrollViewer { Content = cards, HorizontalScrollMode = ScrollMode.Enabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled }));
         BrowseShelfRows.Children.Add(shelf);
     }
 

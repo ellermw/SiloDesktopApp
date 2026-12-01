@@ -528,7 +528,7 @@ public sealed class MainWindowSourceTests
         // Skeletons only until the first successful read (a loaded empty account does not flash them again).
         Assert.Contains("IsLoading = !PersonalLoaded", collectionsVm);
         Assert.Contains("IsLoading = Downloads.Count == 0", downloadsVm);
-        Assert.Contains("_loadInProgress", collectionsVm);
+        Assert.Contains("return running.ReloadCompletion.Task;", collectionsVm);
         Assert.Contains("_loadInProgress", downloadsVm);
         Assert.Contains("QueueDownloadBuild", downloadsPage);
         Assert.Contains("NavigationCacheMode.Required", favoritesPage);

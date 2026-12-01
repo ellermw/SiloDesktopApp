@@ -27,7 +27,7 @@
                 <TextBlock
                     x:Name="PageTitleText"
                     Text="{x:Bind ViewModel.Title, Mode=OneWay}"
-                    FontSize="30"
+                    FontSize="30" TextWrapping="Wrap"
                     FontWeight="Bold"
                     Foreground="{StaticResource PrimaryTextBrush}" />
                 <TextBlock
