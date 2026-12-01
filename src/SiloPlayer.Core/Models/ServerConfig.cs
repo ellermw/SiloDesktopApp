@@ -31,12 +31,9 @@ public class AppSettings
     public string? LastAppLanguageOverride { get; set; }
     /// <summary>Local launch choice: remember the last profile, or ask on every launch.</summary>
     public string ProfileLaunchMode { get; set; } = "remember";
-    public string? LastTheme { get; set; }
     public bool DesktopSidebarOpen { get; set; } = true;
     public double? LibraryPosterWidth { get; set; }
     public List<int> HiddenLibraryIds { get; set; } = [];
-    public string? LastUserRole { get; set; }
-    public string? LastUsername { get; set; }
 
     /// <summary>
     /// Player volume on a 0-100 scale. Persisted so the player doesn't
@@ -74,7 +71,6 @@ public class AppSettings
     /// <summary>Client-local `player.passout_threshold`: automatic episode advances
     /// before Silo waits for the viewer. Null uses the default; 0 never asks.</summary>
     public int? StillWatchingThreshold { get; set; }
-    public Dictionary<string, string> ThemeOverrides { get; set; } = [];
     /// <summary>Admin sidebar topics the admin opened or closed (WebUI `silo.admin-nav.open-topics`).</summary>
     public Dictionary<string, bool> AdminNavOpenTopics { get; set; } = [];
 }

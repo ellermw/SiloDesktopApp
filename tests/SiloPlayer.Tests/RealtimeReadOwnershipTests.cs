@@ -1311,7 +1311,9 @@ public sealed class RealtimeReadOwnershipTests
     [InlineData("season", true)]
     public async Task FailedPostFinalSaveInitialReadKeepsTheSnapshotAndInlineRetryAlsoRecoversLeaves(string type, bool sharedSave)
     {
-        using var f = new Fixture();
+        // Exercise the initial corrective read, not the deferred refresh that
+        // takes over if the real-time budget expires under a busy test runner.
+        using var f = new Fixture(controlInitialProgressDeadline: true);
         var id = type is "movie" or "episode" ? EpisodeA : Series;
         f.Wire.DetailType = type;
         f.Wire.HoldDetails = true;
@@ -1351,8 +1353,12 @@ public sealed class RealtimeReadOwnershipTests
     [Theory]
     [InlineData(1)]
     [InlineData(2)]
-    public async Task CorrectiveInitialReadRetriesAndPreservesTheSuccessfulSnapshotOnExhaustion(int failures)
+    public void CorrectiveInitialReadRetriesAndPreservesTheSuccessfulSnapshotOnExhaustion(int failures) => UiThread.Run(async () =>
     {
+        // The view model keeps its state on the context it was created on (the UI thread in the app) and posts a realtime receipt there from any other
+        // thread. Under xUnit the test resumes on another context after its first real await, so the receipt below was posted to a worker and could
+        // run after the held read was released and the load had committed without its corrective read (one read, not three). On one thread, as in the
+        // app, the receipt is recorded while the read is still held.
         using var f = new Fixture();
         f.Wire.HoldDetails = true;
         var loading = f.Vm.LoadInLibraryAsync(Series, 9);
@@ -1373,7 +1379,7 @@ public sealed class RealtimeReadOwnershipTests
         Assert.Equal(3, f.Wire.DetailReads);
         Assert.Equal(failures == 1 ? 2 : 0, f.Vm.Item.UserData!.WatchedCount);
         Assert.Equal(failures == 2, f.Vm.RemoteStateErrorMessage != null);
-    }
+    });
 
     [Fact]
     public async Task InitialDetailLoadCompletesWhileItsTrailingRealtimeReadIsStillPending()
@@ -1855,7 +1861,7 @@ public sealed class RealtimeReadOwnershipTests
         internal readonly ItemDetailPrefetchCache Cache;
         internal readonly Clock Clock = new();
         private readonly RealtimeMediaStateRefresh _refresh;
-        internal Fixture()
+        internal Fixture(bool controlInitialProgressDeadline = false)
         {
             _http = new(Wire); Client = new(_http); Client.SetBaseUrl("https://review-owned.invalid"); Client.SetProfile("profile");
             _auth = new(Client, new AuthApi(Client));
@@ -1863,7 +1869,8 @@ public sealed class RealtimeReadOwnershipTests
             Cache = new ItemDetailPrefetchCache(catalog, _auth);
             DetailCacheInvalidation.Attach(Cache, Messenger);
             Revision = DetailCacheInvalidation.AttachUserStateRevision(Messenger);
-            Vm = new(catalog, Cache);
+            Vm = new(catalog, Cache, localProgressTimeProvider: null,
+                initialProgressTimeProvider: controlInitialProgressDeadline ? Clock : null);
             Messenger.Register<ItemDetailViewModel, MediaStateInvalidated>(Vm, static (vm, message) => vm.Receive(message));
             Messenger.Register<ItemDetailViewModel, PlaybackProgressUpdated>(Vm, static (vm, message) => vm.Receive(message));
             _refresh = new(Client, action => action(), Messenger, Clock);

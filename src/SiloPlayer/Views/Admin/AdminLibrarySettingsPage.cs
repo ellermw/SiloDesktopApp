@@ -174,7 +174,9 @@ public sealed partial class AdminLibrarySettingsPage : Page, IAdminGutterScrollP
     private void FitScrollContent()
     {
         var available = _scroller.ActualWidth - _scrollContent.Margin.Left - _scrollContent.Margin.Right;
-        if (available > 0) _scrollContent.Width = Math.Min(_scrollContent.MaxWidth, available);
+        if (available <= 0) return;
+        _scrollContent.Width = Math.Min(_scrollContent.MaxWidth, available);
+        _body.Width = Math.Min(_body.MaxWidth, _scrollContent.Width);
     }
 
     private AdminSettingsRow Place(StackPanel fields, string key, string labelKey, string descriptionKey, FrameworkElement editor)

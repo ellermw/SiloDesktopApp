@@ -18,6 +18,8 @@ public class ApiException(string errorCode, string message, int statusCode, stri
     /// <summary>The problem's English <c>title</c> and <c>detail</c> exactly as sent; <see cref="Exception.Message"/> is unchanged.</summary>
     public string? ProblemTitle { get; init; }
     public string? ProblemDetail { get; init; }
+    /// <summary>The server's current ETag on a rejected conditional request, when provided.</summary>
+    public string? CurrentETag { get; init; }
     /// <summary>Every field-level error in order. Display through <c>ApiProblemText</c>; branch only on codes.</summary>
     public IReadOnlyList<ApiFieldError> FieldErrors { get; init; } = [];
 }
@@ -688,37 +690,6 @@ public partial class SiloApiClient
         return await SendAsync<T>(request, ct);
     }
 
-    public Task<T> PutJsonWithFileAsync<T>(
-        string path, object body, string fileFieldName, string fileName,
-        byte[] fileBytes, string contentType, CancellationToken ct = default)
-        => SendJsonWithFileAsync<T>(HttpMethod.Put, path, body, fileFieldName, fileName, fileBytes, contentType, ct);
-
-    private async Task<T> SendJsonWithFileAsync<T>(
-        HttpMethod method, string path, object body, string fileFieldName,
-        string fileName, byte[] fileBytes, string contentType, CancellationToken ct)
-    {
-        using var request = new HttpRequestMessage(method, BuildUrl(path));
-        AddHeaders(request);
-        using var jsonContent = CreateJsonContent(body);
-        var json = await jsonContent.ReadAsStringAsync(ct).ConfigureAwait(false);
-        var form = new MultipartFormDataContent();
-        form.Add(new StringContent(json, System.Text.Encoding.UTF8, "application/json"), "data");
-        var fileContent = new ByteArrayContent(fileBytes);
-        fileContent.Headers.ContentType = new MediaTypeHeaderValue(contentType);
-        form.Add(fileContent, fileFieldName, fileName);
-        request.Content = form;
-        return await SendAsync<T>(request, ct).ConfigureAwait(false);
-    }
-
-    public async Task<byte[]> GetBytesAsync(string path, CancellationToken ct = default)
-    {
-        using var request = new HttpRequestMessage(HttpMethod.Get, BuildUrl(path));
-        AddHeaders(request);
-        using var response = await SendWithRetryAsync(request, ct).ConfigureAwait(false);
-        if (!response.IsSuccessStatusCode) await ThrowApiException(response, request, ct).ConfigureAwait(false);
-        return await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
-    }
-
     public async Task<byte[]> SendRawBytesRequestAsync(ApiRequestContext context, HttpMethod method, string path, CancellationToken ct = default)
     {
         using var request = CreateContextBoundRequest(context, method, path, null);
@@ -1092,6 +1063,8 @@ public partial class SiloApiClient
                     Services.LocalLog.AppendLine("api_diagnostics.txt", summary + $" stage=transport elapsedMs={elapsed.ElapsedMilliseconds} error=device_bootstrap_transport_failed");
                 else if (path.StartsWith("/api/v2/admin/autoscan", StringComparison.Ordinal))
                     Services.LocalLog.AppendLine("api_diagnostics.txt", summary + $" stage=transport elapsedMs={elapsed.ElapsedMilliseconds} error=autoscan_transport_failed");
+                else if (path.StartsWith("/api/v2/admin/issue", StringComparison.Ordinal))
+                    Services.LocalLog.AppendLine("api_diagnostics.txt", summary + $" stage=transport elapsedMs={elapsed.ElapsedMilliseconds} error=admin_issues_transport_failed");
                 else if (path.StartsWith("/api/v2/admin/storage-transitions", StringComparison.Ordinal))
                     Services.LocalLog.AppendLine("api_diagnostics.txt", summary + $" stage=transport elapsedMs={elapsed.ElapsedMilliseconds} error=storage_transition_transport_failed");
                 else if (path.StartsWith("/api/v2/admin/settings", StringComparison.Ordinal) ||
@@ -1220,16 +1193,13 @@ public partial class SiloApiClient
             try { _profileVerificationRequired?.Invoke(context); }
             catch { }
         }
-        var retryAfter = response.Headers.RetryAfter;
-        double? retrySeconds = retryAfter?.Delta?.TotalSeconds;
-        if (retrySeconds == null && retryAfter?.Date is { } retryAt)
-            retrySeconds = (retryAt - DateTimeOffset.UtcNow).TotalSeconds;
         throw new ApiException(code ?? "unknown", detail ?? $"HTTP {(int)response.StatusCode}", (int)response.StatusCode, location,
-            retrySeconds is { } seconds ? Math.Max(0, seconds) : null)
+            ReadRetryAfterSeconds(response))
         {
             ProblemType = problemType,
             ProblemTitle = problemTitle,
             ProblemDetail = problemDetail,
+            CurrentETag = response.StatusCode == System.Net.HttpStatusCode.PreconditionFailed ? response.Headers.ETag?.ToString() : null,
             FieldErrors = fieldErrors,
         };
     }

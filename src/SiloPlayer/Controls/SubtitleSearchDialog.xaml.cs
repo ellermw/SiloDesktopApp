@@ -77,6 +77,7 @@ public sealed partial class SubtitleSearchDialog : ContentDialog
         _mediaFileId = mediaFileId;
         _playerMode = playerMode;
         this.InitializeComponent();
+        SiloPlayer.Helpers.ScrollbarGutter.Reserve(ResultsList); // Download buttons keep clear of the scrollbar while the results scroll
 
         if (!playerMode)
         {

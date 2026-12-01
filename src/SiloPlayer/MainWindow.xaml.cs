@@ -313,6 +313,7 @@ public sealed partial class MainWindow : Window
         {
             try
             {
+                ClosePaneBeforeCompactMode(desiredPaneDisplayMode);
                 NavView.PaneDisplayMode = desiredPaneDisplayMode;
                 _desktopPaneSynchronizationFailures = 0;
             }
@@ -554,6 +555,7 @@ public sealed partial class MainWindow : Window
             _playerService.HandleWindowResize();
 
         SyncHomeRealtimeActivity();
+        UpdateAdminActivityVisibility();
         ApplyPendingHomeCatchUp();
     }
 
@@ -1640,8 +1642,6 @@ public sealed partial class MainWindow : Window
         var user = _authService.CurrentUser ?? await _authApi.GetMeAsync(cancellationToken);
         if (!_authService.SetCurrentUser(user, restoreGeneration))
             return false;
-        settings.LastUsername = user.Username;
-        settings.LastUserRole = user.Role;
 
         if (user.PasswordChangeRequired)
         {
@@ -3020,7 +3020,10 @@ public sealed partial class MainWindow : Window
                 ? NavigationViewPaneDisplayMode.Left
                 : NavigationViewPaneDisplayMode.LeftCompact;
             if (NavView.PaneDisplayMode != desiredMode)
+            {
+                ClosePaneBeforeCompactMode(desiredMode);
                 NavView.PaneDisplayMode = desiredMode;
+            }
             if (NavView.IsPaneOpen != DesktopSidebarIsOpen)
                 NavView.IsPaneOpen = DesktopSidebarIsOpen;
             UpdateSidebarPanePresentation(DesktopSidebarIsOpen);
@@ -3039,6 +3042,14 @@ public sealed partial class MainWindow : Window
         {
             _synchronizingDesktopPaneState = false;
         }
+    }
+
+    private void ClosePaneBeforeCompactMode(NavigationViewPaneDisplayMode mode)
+    {
+        // LeftCompact changes WinUI's SplitView from inline to overlay. Close
+        // first so the mode switch does not move an open pane into the popup.
+        if (mode == NavigationViewPaneDisplayMode.LeftCompact && NavView.IsPaneOpen)
+            NavView.IsPaneOpen = false;
     }
 
     private int _desktopPaneSynchronizationFailures;
@@ -3366,7 +3377,7 @@ public sealed partial class MainWindow : Window
                 ? "ms-appx:///Assets/silo-wordmark-sidebar-light.png"
                 : "ms-appx:///Assets/silo-wordmark-sidebar.png"));
         var defaultMark = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(
-            new Uri("ms-appx:///Assets/silo-mark-transparent.png"));
+            new Uri("ms-appx:///Assets/silo-icon-1024.png"));
         SiloWordmarkImage.Source = defaultWordmark;
         MobileSiloWordmarkImage.Source = defaultWordmark;
         SiloMarkImage.Source = defaultMark;
@@ -3505,6 +3516,7 @@ public sealed partial class MainWindow : Window
         while (removeIndex < NavView.MenuItems.Count &&
                NavView.MenuItems[removeIndex] is not NavigationViewItemHeader)
         {
+            RetainRemovedNavigationItem(NavView.MenuItems[removeIndex]);
             NavView.MenuItems.RemoveAt(removeIndex);
         }
     }
@@ -3658,7 +3670,10 @@ public sealed partial class MainWindow : Window
         var headerIndex = NavView.MenuItems.IndexOf(AppsHeader);
         if (headerIndex < 0) return;
         while (NavView.MenuItems.Count > headerIndex + 1)
+        {
+            RetainRemovedNavigationItem(NavView.MenuItems[headerIndex + 1]);
             NavView.MenuItems.RemoveAt(headerIndex + 1);
+        }
 
         if (!CanExposeAuthenticatedNavigation)
         {

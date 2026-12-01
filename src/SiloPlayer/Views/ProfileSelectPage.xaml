@@ -31,7 +31,7 @@
         </StackPanel>
 
         <StackPanel x:Name="ExistingProfilesState" Spacing="32" HorizontalAlignment="Stretch" VerticalAlignment="Center" MaxWidth="1000" Visibility="Collapsed">
-            <TextBlock x:Name="ProfilePickerTitle" Text="Who's watching?" loc:Localized.Text="web.profiles.picker.title" FontSize="64" FontWeight="ExtraBold" Foreground="{StaticResource PrimaryTextBrush}" HorizontalAlignment="Center" />
+            <TextBlock x:Name="ProfilePickerTitle" Text="Who's watching?" loc:Localized.Text="web.profiles.picker.title" FontSize="64" FontWeight="ExtraBold" Foreground="{StaticResource PrimaryTextBrush}" HorizontalAlignment="Center" TextWrapping="Wrap" TextAlignment="Center" />
             <TextBlock Text="{x:Bind ViewModel.ErrorMessage, Mode=OneWay}" Visibility="{x:Bind ViewModel.ErrorMessage, Mode=OneWay, Converter={StaticResource NullToVis}}" Foreground="{StaticResource ErrorBrush}" HorizontalAlignment="Center" TextWrapping="Wrap" />
             <TextBlock Text="Please wait…" loc:Localized.Text="web.ui.loading" Visibility="{x:Bind ViewModel.IsManagementBusy, Mode=OneWay, Converter={StaticResource BoolToVis}}" Foreground="{StaticResource SecondaryTextBrush}" HorizontalAlignment="Center" AutomationProperties.LiveSetting="Polite" />
             <ItemsControl ItemsSource="{x:Bind ViewModel.PickerCards, Mode=OneWay}" IsEnabled="{x:Bind ViewModel.CanUseProfileCards, Mode=OneWay}" HorizontalAlignment="Center">

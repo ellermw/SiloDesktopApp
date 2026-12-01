@@ -7,6 +7,7 @@
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     xmlns:converters="using:SiloPlayer.Converters"
     xmlns:controls="using:SiloPlayer.Controls"
+    xmlns:helpers="using:SiloPlayer.Helpers"
     xmlns:models="using:SiloPlayer.Core.Models.Home"
     mc:Ignorable="d"
     Background="{StaticResource AppBackgroundBrush}"
@@ -273,7 +274,7 @@
         <controls:SlideSheet x:Name="WizardFiltersSheet" Title="Filters" Canvas.ZIndex="40">
             <controls:SlideSheet.SheetContent>
                 <Grid RowDefinitions="*,Auto" RowSpacing="16">
-                    <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" helpers:ScrollbarGutter.Width="16">
                         <StackPanel x:Name="FiltersAdvancedPanel" Spacing="16" Padding="0,0,0,16">
                             <StackPanel Spacing="8"><TextBlock Text="Media Type" FontSize="14" FontWeight="Medium" LineHeight="14" LineStackingStrategy="BlockLineHeight" /><ComboBox x:Name="SheetMediaScopeCombo" HorizontalAlignment="Left" MinWidth="0" SelectionChanged="SheetMediaScopeCombo_SelectionChanged" /></StackPanel>
                             <StackPanel Spacing="8">

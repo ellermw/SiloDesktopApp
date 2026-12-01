@@ -123,13 +123,16 @@ public sealed class CollectionsParitySourceTests
     public void CollectionsPageLabelsAndSyncsImportedCollections()
     {
         var root = FindRepositoryRoot();
-        var page = File.ReadAllText(Path.Combine(root, "src", "SiloPlayer", "Views", "CollectionsPage.xaml.cs"));
+        var card = File.ReadAllText(Path.Combine(root, "src", "SiloPlayer", "Views", "CollectionsPage.Posters.cs"));
         var vm = File.ReadAllText(Path.Combine(root, "src", "SiloPlayer", "ViewModels", "CollectionsViewModel.cs"));
 
-        Assert.Contains("FormatCollectionType", page);
-        Assert.Contains("CanSyncCollection", page);
-        Assert.Contains("Sync now", page);
-        Assert.Contains("ItemCount", page);
+        Assert.Contains("collection.CollectionType switch", card);
+        Assert.Contains("web.collections.types.kindManual", card);
+        Assert.Contains("web.collections.types.kindSmart", card);
+        Assert.Contains("web.collections.types.kindSynced", card);
+        Assert.Contains("CanSyncCollection", card);
+        Assert.Contains("Sync now", card);
+        Assert.Contains("ItemCount", card);
         Assert.Contains("SyncCollectionAsync", vm);
     }
 

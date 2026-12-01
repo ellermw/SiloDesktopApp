@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml.Media;
+using SiloPlayer.Core.Services;
 using Windows.Foundation;
 
 namespace SiloPlayer.Controls;
@@ -141,6 +142,7 @@ public sealed class SectionRowLayout : VirtualizingLayout
 
     protected override Size MeasureOverride(VirtualizingLayoutContext context, Size availableSize)
     {
+        using var timing = LibraryPerformanceTrace.Measure("section-row-measure", 2);
         var row = StateOf(context);
         row.Previous.Clear();
         foreach (var (index, _) in row.Realized) row.Previous.Add(index);
@@ -299,6 +301,7 @@ public sealed class SectionRowLayout : VirtualizingLayout
 
     private static UIElement Realize(VirtualizingLayoutContext context, Row row, int index, Size availableSize)
     {
+        using var timing = LibraryPerformanceTrace.Measure("section-row-realize-card", 2);
         var element = context.GetOrCreateElementAt(index);
         element.Measure(availableSize);
         row.MaxHeight = Math.Max(row.MaxHeight, element.DesiredSize.Height);

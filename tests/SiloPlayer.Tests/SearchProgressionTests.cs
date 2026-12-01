@@ -94,32 +94,81 @@ public sealed class SearchProgressionTests
     public async Task LiveTypingReadsPeopleAndDiscoveryOnlyForTheSettledQuery()
     {
         using var wire = new Wire();
-        // Keep the typing burst inside one debounce window even on a busy VM.
-        var settled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var vm = wire.ViewModel((delay, ct) =>
+        // Advance virtual time explicitly so a delayed test continuation cannot settle a prefix.
+        var clock = new TypingClock();
+        var delays = new List<(Task Delay, CancellationToken Token)>();
+        var vm = wire.ViewModel((duration, token) =>
         {
-            Assert.Equal(TimeSpan.FromMilliseconds(200), delay);
-            return settled.Task.WaitAsync(ct);
+            var delay = Task.Delay(duration, clock, token);
+            delays.Add((delay, token));
+            return delay;
         });
-        for (var i = 1; i <= 9; i++)
+        bool People(string path) => path.StartsWith("/api/v2/catalog/people?", StringComparison.Ordinal);
+        bool Discovery(string path) => path.StartsWith("/api/v2/requests/search?", StringComparison.Ordinal);
+        try
         {
-            vm.Query = "stargazer"[..i];
-            await vm.SearchCommand.ExecuteAsync(true);
+            for (var i = 1; i <= 9; i++)
+            {
+                vm.Query = "stargazer"[..i];
+                await vm.SearchCommand.ExecuteAsync(true);
+                Assert.Equal(i, delays.Count);
+                Assert.Equal(i, wire.Paths.Count(p => p.StartsWith("/api/v2/catalog?")));
+                Assert.DoesNotContain(wire.Paths, p => People(p) || Discovery(p));
+                if (i < 9) clock.Advance(150);
+            }
+
+            Assert.All(delays.Take(8), delay => Assert.True(delay.Token.IsCancellationRequested));
+            Assert.False(delays[^1].Token.IsCancellationRequested);
+            clock.Advance(199);
+            Assert.False(delays[^1].Delay.IsCompleted);
+            Assert.DoesNotContain(wire.Paths, p => People(p) || Discovery(p));
+            clock.Advance(1);
+            await Until(() => !vm.IsPeopleSearching && vm.OutsideSettled);
+
+            Assert.Equal(9, wire.Paths.Count(p => p.StartsWith("/api/v2/catalog?")));
+            Assert.Contains("&q=stargazer&", Assert.Single(wire.Paths.Where(People)));
+            Assert.Contains("?q=stargazer&", Assert.Single(wire.Paths.Where(Discovery)));
         }
-
-        Assert.Equal(9, wire.Paths.Count(p => p.StartsWith("/api/v2/catalog?")));
-        Assert.DoesNotContain(wire.Paths, IsCompanionSearch);
-        settled.SetResult();
-        await Until(() => !vm.IsPeopleSearching && vm.OutsideSettled);
-
-        Assert.Contains("q=stargazer", Assert.Single(wire.Paths.Where(p => p.StartsWith("/api/v2/catalog/people?"))));
-        Assert.Contains("q=stargazer", Assert.Single(wire.Paths.Where(p => p.Contains("/requests/search"))));
-
-        static bool IsCompanionSearch(string path) => path.StartsWith("/api/v2/catalog/people?") || path.Contains("/requests/search");
+        finally { vm.CancelPendingSearch(); }
     }
 
     private static async Task Until(Func<bool> condition)
     { var deadline = DateTime.UtcNow.AddSeconds(10); while (!condition()) { if (DateTime.UtcNow > deadline) throw new TimeoutException(); await Task.Delay(10); } }
+
+    private sealed class TypingClock : TimeProvider
+    {
+        private long _nowMs;
+        private readonly List<Timer> _timers = [];
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            Assert.Equal(TimeSpan.FromMilliseconds(200), dueTime);
+            Assert.Equal(Timeout.InfiniteTimeSpan, period);
+            var timer = new Timer(_nowMs + (long)dueTime.TotalMilliseconds, callback, state);
+            _timers.Add(timer);
+            return timer;
+        }
+
+        internal void Advance(int milliseconds)
+        {
+            _nowMs += milliseconds;
+            foreach (var timer in _timers.Where(timer => timer.DueMs <= _nowMs).ToArray())
+            {
+                _timers.Remove(timer);
+                timer.Fire();
+            }
+        }
+
+        private sealed class Timer(long dueMs, TimerCallback callback, object? state) : ITimer
+        {
+            private TimerCallback? _callback = callback;
+            internal long DueMs { get; } = dueMs;
+            internal void Fire() => Interlocked.Exchange(ref _callback, null)?.Invoke(state);
+            public void Dispose() => Interlocked.Exchange(ref _callback, null);
+            public ValueTask DisposeAsync() { Dispose(); return ValueTask.CompletedTask; }
+            public bool Change(TimeSpan dueTime, TimeSpan period) => throw new NotSupportedException();
+        }
+    }
 
     private sealed class RequestLog : IEnumerable<string>
     {
@@ -139,11 +188,11 @@ public sealed class SearchProgressionTests
         public bool DelayPeople;
         public bool PeopleScoped = true;
         public TaskCompletionSource<HttpResponseMessage> People = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public SearchViewModel ViewModel(Func<TimeSpan, CancellationToken, Task>? delayCompanionReadsAsync = null)
+        public SearchViewModel ViewModel(Func<TimeSpan, CancellationToken, Task>? delayCompanionSearch = null)
         {
             var client = new SiloApiClient(new HttpClient(this)); client.SetBaseUrl("https://search-fixture.invalid");
-            return new(new CatalogApi(client), new PeopleApi(client), new RequestsApi(client), new SettingsApi(client))
-            { DelayCompanionReadsAsync = delayCompanionReadsAsync ?? Task.Delay };
+            return new(new CatalogApi(client), new PeopleApi(client), new RequestsApi(client), new SettingsApi(client),
+                detailPrefetchCache: null, delayCompanionSearch: delayCompanionSearch ?? Task.Delay);
         }
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {

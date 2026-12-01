@@ -100,6 +100,11 @@ internal static class ProfileMenuNavigationNativeFixture
                 await SidebarPublicationNativeFixture.RunAsync(window, provider);
                 return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "sidebar-removed-rows")
+            {
+                await SidebarRemovedRowsNativeFixture.RunAsync(window, provider);
+                return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_UPDATES") == "1")
             {
                 await AppUpdateNativeFixture.CheckAsync(window, provider);
@@ -270,6 +275,8 @@ internal static class ProfileMenuNavigationNativeFixture
                 return SidebarReviewNativeFixture.RespondAsync(request, ct);
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") is "sidebar-publication" or "sidebar-detached-publication")
                 return SidebarPublicationNativeFixture.RespondAsync(request, ct);
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "sidebar-removed-rows")
+                return SidebarRemovedRowsNativeFixture.RespondAsync(request, ct);
             if (path == "/api/v2/auth/logout") Logouts++;
             var partyProbe = Environment.GetEnvironmentVariable("SILO_NATIVE_WATCH_PARTY_FREEZE") == "1";
             var itemCount = partyProbe ? 100 : 1;
