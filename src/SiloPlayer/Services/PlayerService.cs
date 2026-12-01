@@ -6573,11 +6573,11 @@ public partial class PlayerService : IDisposable
         }
         // The manager calls these under its inventory lock. Taking the player
         // busy or subtitle lock here would invert the final-load lock order.
+        // A submitted load retires this revision for both request and adoption.
         bool CanUseReplanSession(PlaybackStartResponse candidate) =>
+            CurrentPlayback() && OwnsReplanRevision() &&
             ReferenceEquals(candidate, manager.CurrentSession) && (OwnsSubtitleChoice() || MayFollowNewerChoice()) &&
-            (CurrentPlayback() && OwnsReplanRevision() &&
-                (currentOwner?.CanUseSession(candidate) ?? (busyOwner == null || ReferenceEquals(candidate, replanSession))) ||
-             PriorOwnerSubmittedLoad() && CurrentOwner(matchFileGeneration: false) && currentOwner == null);
+            (currentOwner?.CanUseSession(candidate) ?? (busyOwner == null || ReferenceEquals(candidate, replanSession)));
         bool TryAdoptReplanSession(PlaybackStartResponse previous, PlaybackStartResponse replacement)
         {
             if (!OwnsReplanRevision() || !CurrentPlayback() ||
@@ -6840,12 +6840,12 @@ public partial class PlayerService : IDisposable
                 lock (_playbackBusyLock)
                 {
                     var retireTentativeChoice = false;
+                    var priorLoadPending = PriorOwnerSubmittedLoad() && Volatile.Read(ref _fileLoadTimeoutCts) != null;
                     if (!loadStarted && !recoveryScheduled)
                     {
                         retireTentativeChoice = transportMutationAttempted && !OwnsReplanRevision() &&
                             CurrentOwner(matchFileGeneration: false) &&
-                            (fileGeneration == Volatile.Read(ref _playbackFileGeneration) ||
-                                PriorOwnerSubmittedLoad() && Volatile.Read(ref _fileLoadTimeoutCts) != null) &&
+                            (fileGeneration == Volatile.Read(ref _playbackFileGeneration) || priorLoadPending) &&
                             manager.CurrentSession?.MediaFileId == session.MediaFileId;
                         if (busyOwner != null && ReleasePlaybackBusy(busyOwner with { MatchSession = false }) != null &&
                             pausedForReplan)
@@ -6864,7 +6864,7 @@ public partial class PlayerService : IDisposable
                     }
                     if (transportMutationAttempted) _subtitleReplanPauseIntent = null;
                     if (overlayOwner != null) App.MainWindowInstance?.HideLoadingOverlay(overlayOwner);
-                    if (retireTentativeChoice) RefuseTentativeSubtitleSelection(showNotice: false);
+                    if (retireTentativeChoice) RefuseTentativeSubtitleSelection(showNotice: priorLoadPending);
                 }
             }
             finally { _transportRestartGate.Release(); }

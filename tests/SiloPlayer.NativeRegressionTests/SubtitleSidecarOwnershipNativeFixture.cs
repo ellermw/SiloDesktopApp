@@ -363,7 +363,8 @@ internal static class SubtitleSidecarOwnershipNativeFixture
     internal static async Task RunBitmapOwnershipAsync(StackPanel parent)
     {
         var failures = new List<string>();
-        foreach (var choice in new[] { "bitmap-stolen-busy", "bitmap-retired-profile", "bitmap-access-refresh", "bitmap-newer-quality" })
+        foreach (var choice in new[] { "bitmap-stolen-busy", "bitmap-retired-profile", "bitmap-access-refresh", "bitmap-newer-quality",
+            "bitmap-prior-load-before-request", "bitmap-prior-load-before-reply" })
         {
             try { await CheckAcceptedReloadAsync(parent, choice); Program.Log("PASS: bitmap callback ownership " + choice); }
             catch (Exception ex) { failures.Add(choice + ": " + ex.Message); Program.Log("CASE FAIL: bitmap ownership " + choice + ": " + ex); }
@@ -588,8 +589,60 @@ internal static class SubtitleSidecarOwnershipNativeFixture
             await ready.Task.WaitAsync(TimeSpan.FromSeconds(4));
             var beforeFile = (long)Get(service, "_playbackFileGeneration")!;
             var beforeSession = manager.CurrentSession;
+            var replanGuard = (SemaphoreSlim)Get(manager, "_replanGuard")!;
+            var guardHeld = false;
             try
             {
+                if (choice is "bitmap-prior-load-before-request" or "bitmap-prior-load-before-reply")
+                {
+                    var beforeRequest = choice == "bitmap-prior-load-before-request";
+                    // Model a quality owner that has prepared its transport but not yet submitted it.
+                    Call(service, "BeginPlaybackBusy", true, null);
+                    Set(service, "_qualitySwitchActive", true);
+                    var priorRevision = (long)Get(service, "_playbackBusyRevision")!;
+                    var prepare = (Task)Call(service, "PreparePlaybackTransportAsync", beforeSession!, version,
+                        subtitles.Origin + "/stream/direct/replacement.wav", 0d, CancellationToken.None)!;
+                    await prepare;
+                    var prepared = prepare.GetType().GetProperty("Result")!.GetValue(prepare)!;
+                    if (beforeRequest)
+                    {
+                        Require(await replanGuard.WaitAsync(TimeSpan.FromSeconds(4)), "Could not hold the manager's replan gate.");
+                        guardHeld = true;
+                    }
+                    var racedPick = service.SetSubtitleTrackAndPersistAsync(3, track!.Language, track);
+                    if (beforeRequest)
+                        await Until(() => Get(service, "_subtitleReplanPauseIntent") is bool);
+                    else
+                        await wire.ReplanEntered.Task.WaitAsync(TimeSpan.FromSeconds(4));
+                    Require(!racedPick.IsCompleted && (long)Get(service, "_playbackBusyRevision")! == priorRevision,
+                        "The bitmap pick did not reach the replan while borrowing the prior owner's busy revision.");
+
+                    var beforeSidecars = (long)Get(service, "_subtitleSidecarGeneration")!;
+                    Call(service, "ApplyPreparedTransport", prepared);
+                    Call(service, "BeginMpvLoad", prepared, startsPaused);
+                    await subtitles.MediaEntered.Task.WaitAsync(TimeSpan.FromSeconds(4));
+                    var watchdog = Get(service, "_fileLoadTimeoutCts");
+                    if (guardHeld) { replanGuard.Release(); guardHeld = false; }
+                    wire.ReplanRelease.TrySetResult();
+                    await racedPick.WaitAsync(TimeSpan.FromSeconds(8));
+                    Require(wire.Replans == (beforeRequest ? 0 : 1) && ReferenceEquals(beforeSession, manager.CurrentSession) &&
+                        (long)Get(service, "_playbackFileGeneration")! == beforeFile + 1,
+                        "A superseded bitmap replan sent a stale request or replaced the submitted load's plan.");
+                    Require(watchdog != null && ReferenceEquals(watchdog, Get(service, "_fileLoadTimeoutCts")) &&
+                        service.IsLoading && service.IsSwitchingContent && mpv.IsPaused,
+                        "The retired bitmap choice disturbed the prior owner's pending load.");
+                    mpv.SendScriptMessage("bitmap-drain"); await drained.Task.WaitAsync(TimeSpan.FromSeconds(4));
+                    Require(service.ActiveSubtitleServerIndex == -1 && manager.SubtitleSelectionForLoad == -1 &&
+                        wire.PreferenceWrites == 0 && notices.Any(n => n.Contains("Subtitle unavailable", StringComparison.Ordinal)),
+                        "The unexecuted bitmap choice was not rolled back with viewer feedback.");
+                    subtitles.MediaRelease.TrySetResult();
+                    await loaded.Task.WaitAsync(TimeSpan.FromSeconds(6));
+                    await Until(() => (long)Get(service, "_subtitleSidecarGeneration")! > beforeSidecars &&
+                        Get(service, "_loadedMediaInitCts") == null);
+                    Require(!service.IsLoading && mpv.IsPaused == startsPaused && wire.Replans == (beforeRequest ? 0 : 1),
+                        "The submitted load did not restore playback state or retried the retired subtitle pick.");
+                    return;
+                }
                 var bitmapPending = service.SetSubtitleTrackAndPersistAsync(3, track!.Language, track);
                 await wire.ReplanEntered.Task.WaitAsync(TimeSpan.FromSeconds(4));
                 Require(mpv.GetPropertyFlag("pause"), "The bitmap replan did not freeze the outgoing stream.");
@@ -646,6 +699,7 @@ internal static class SubtitleSidecarOwnershipNativeFixture
             }
             finally
             {
+                if (guardHeld) replanGuard.Release();
                 wire.ReplanRelease.TrySetResult(); subtitles.MediaRelease.TrySetResult();
                 service.ContentLoaded -= Loaded; mpv.ScriptMessageReceived -= Observe;
                 Call(service, "CancelPendingLoadedMediaInitialization"); Call(service, "CancelPendingFileLoadTimeout");
