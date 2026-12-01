@@ -732,11 +732,6 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await PausedPlaybackTimeoutNativeFixture.RunAsync();
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
-            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "expired-session-resume")
-            {
-                await ExpiredSessionResumeNativeFixture.RunAsync();
-                Program.Log("PASS: native regression run completed."); Exit(); return;
-            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") is "sidebar-publication" or "sidebar-detached-publication" ||
                 Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY")?.StartsWith("sidebar-review-", StringComparison.Ordinal) == true)
             {
@@ -815,6 +810,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "subtitle-unresolved")
             {
                 await SubtitleIdentityNativeFixture.RunAsync(_window, parent, unresolvedOnly: true);
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "expired-session-resume")
+            {
+                await ExpiredSessionResumeNativeFixture.RunAsync();
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "subtitle-identity")
