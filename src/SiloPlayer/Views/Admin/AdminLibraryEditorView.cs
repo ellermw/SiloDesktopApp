@@ -54,6 +54,7 @@ internal sealed class AdminLibraryEditorView : Grid
     private AdminLibraryEditorSection? _renderedSection;
     private string? _renderedSectionKey;
     private int? _focusAddedPath;
+    private bool _restoreNameAfterSave;
     private bool _syncing;
     private bool _closed;
     private CancellationTokenRegistration _retirement;
@@ -125,6 +126,7 @@ internal sealed class AdminLibraryEditorView : Grid
         _cancel.Click += (_, _) => CloseRequested?.Invoke();
         Grid.SetColumn(_cancel, 1); _footer.Children.Add(_cancel);
         _save = Action("", "LibraryEditorSave", style: "AccentButtonStyle", height: 36);
+        _save.AllowFocusWhenDisabled = true;
         _save.Click += (_, _) => _ = SubmitAsync();
         Grid.SetColumn(_save, 2); _footer.Children.Add(_save);
         Grid.SetRow(_footer, 2); _layout.Children.Add(_footer);
@@ -198,7 +200,7 @@ internal sealed class AdminLibraryEditorView : Grid
     }
 
     private Control? FocusFallback() =>
-        FocusInside() ? null : _save.IsEnabled ? _save : _cancel.IsEnabled ? _cancel : _close;
+        FocusInside() ? null : !_save.IsEnabled && _cancel.IsEnabled ? _cancel : _save;
 
     private (Control Control, RoutedEventHandler Handler)? _pendingFocus;
 
@@ -208,7 +210,7 @@ internal sealed class AdminLibraryEditorView : Grid
     /// Focus() there does nothing, while removing or disabling the focused control has already sent focus to the first control of the shell behind the dialog. The
     /// layout is brought up to date first, then <paramref name="find"/> resolves the target (a rebuilt control is only in the visual tree then); a control that is
     /// still not loaded takes focus from its own Loaded event. A newer target replaces a pending one. With <paramref name="onlyFromOutside"/>, focus already inside
-    /// the editor is left where it is. With <paramref name="recover"/>, an unavailable target falls back to an enabled dialog button if focus escaped.
+    /// the editor is left where it is. With <paramref name="recover"/>, an unavailable target falls back to a focusable footer button if focus escaped.
     /// </summary>
     private void FocusAfterLayout(Func<Control?> find, FocusState state, bool onlyFromOutside = false, bool recover = false) => Ui(() =>
     {
@@ -216,7 +218,8 @@ internal sealed class AdminLibraryEditorView : Grid
         UpdateLayout();
         if (_closed || (onlyFromOutside && FocusInside())) return;
         var target = find();
-        if (target is not { IsEnabled: true, Visibility: Visibility.Visible }) target = recover ? FocusFallback() : null;
+        if (target is not { Visibility: Visibility.Visible } || (!target.IsEnabled && !target.AllowFocusWhenDisabled))
+            target = recover ? FocusFallback() : null;
         if (target is not { } control) return;
         CancelPendingFocus();
         if (control.IsLoaded && control.XamlRoot != null) { ApplyFocus(); return; }
@@ -371,6 +374,14 @@ internal sealed class AdminLibraryEditorView : Grid
         var state = Session.State;
         if (state.Saved || state.Retired || !Session.IsCurrent) { CloseRequested?.Invoke(); return; }
         var focused = FocusedElement();
+        var restoreName = !state.Saving && _restoreNameAfterSave;
+        if (!state.Saving) _restoreNameAfterSave = false;
+        // Save stays mounted and focusable while disabled; move there before rebuilding the focused Name field.
+        else if (IsWithin(focused, _name) && _save.Focus(FocusState.Programmatic))
+        {
+            _restoreNameAfterSave = true;
+            focused = _save;
+        }
         var hadFocus = IsWithin(focused, this);
         var sectionHadFocus = IsWithin(focused, _sectionContent);
         var tabHadFocus = IsWithin(focused, _tabs);
@@ -425,12 +436,14 @@ internal sealed class AdminLibraryEditorView : Grid
         _focusAddedPath = null;
         if (addedPath is { } index && _section == AdminLibraryEditorSection.Folders && index < _paths.Count)
             FocusAfterLayout(() => _section == AdminLibraryEditorSection.Folders && index < _paths.Count ? _paths[index].Box : null, FocusState.Programmatic, recover: true);
+        else if (restoreName && state.CanSave && ReferenceEquals(focused, _save) && _section == AdminLibraryEditorSection.General)
+            FocusAfterLayout(() => ReferenceEquals(FocusedElement(), _save) && _section == AdminLibraryEditorSection.General ? _name : null, FocusState.Programmatic);
         else if (tabHadFocus)
             FocusAfterLayout(() => _tabs.Children.OfType<Button>().FirstOrDefault(button => AutomationProperties.GetAutomationId(button) == focusId) ?? SelectedTab(), FocusState.Keyboard, recover: true);
         else if (rebuilt && sectionHadFocus)
             FocusAfterLayout(switched ? SectionEntryFocus : () => focusId.Length > 0 ? AdminLibrariesPage.FindControl(_sectionContent, focusId) : null,
                 FocusState.Programmatic, recover: true);
-        else if (hadFocus && (!FocusInside() || focused is Control { IsEnabled: false }))
+        else if (hadFocus && (!FocusInside() || focused is Control { IsEnabled: false, AllowFocusWhenDisabled: false }))
             FocusAfterLayout(FocusFallback, FocusState.Programmatic, onlyFromOutside: true);
     }
 
