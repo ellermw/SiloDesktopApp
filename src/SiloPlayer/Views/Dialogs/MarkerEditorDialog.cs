@@ -7,19 +7,43 @@ using SiloPlayer.Core.Services;
 using SiloPlayer.Helpers;
 using System.Text.Json;
 using SiloPlayer.Core.Localization;
+using SiloPlayer.Core.Models.Playback;
 
 namespace SiloPlayer.Views.Dialogs;
 
-public sealed class MarkerEditorDialog : ItemScopedDialog
+public sealed partial class MarkerEditorDialog : ItemScopedDialog
 {
     private readonly Dictionary<string, (TextBox Start, TextBox End, Button Clear)> _fields = [];
     private JsonElement _original;
     private readonly MediaMarkerApi _api;
     private readonly StackPanel _history = new() { Spacing = 0 };
     private readonly StackPanel _historySection = new() { Spacing = 8 };
-    public MarkerEditorDialog(string id) : base(id, "Edit markers", "Set intro, recap, credits, and preview times. Use m:ss or h:mm:ss; leave both fields empty to remove a marker. Removed markers stay absent through detection and rescans until you set them again.", 672, "Save", AuthorizationPolicy.CanEditMarkers)
+    private readonly Button _editTitleMarkers = new()
+    {
+        Content = AppStrings.Get("desktop.markers.editTitleInstead", fallback: "Edit markers for the whole title instead"),
+        Visibility = Visibility.Collapsed,
+    };
+    public MarkerEditorDialog(string id) : this(id, [], null, null) { }
+
+    public MarkerEditorDialog(string id, IReadOnlyList<FileVersion> versions, IReadOnlyList<PlaybackVariant>? variants, int? defaultFileId)
+        : base(id, "Edit markers", "Set intro, recap, credits, and preview times. Use m:ss or h:mm:ss; leave both fields empty to remove a marker. Removed markers stay absent through detection and rescans until you set them again.", 672, "Save", AuthorizationPolicy.CanEditMarkers)
     {
         KeyHeading("web.markers.editTitle", "web.markers.dialog.description", "common.save");
+        ConfigureVersionPicker(versions, variants, defaultFileId);
+        if (_selectedFileId.HasValue)
+        {
+            Body.Children.Add(_editTitleMarkers);
+            _editTitleMarkers.Click += async (_, _) =>
+            {
+                if (_editTitleMarkers.Visibility != Visibility.Visible || !_selectedFileId.HasValue || Busy || !CanAct) return;
+                _selectedFileId = null;
+                if (_versionRow != null) _versionRow.Visibility = Visibility.Collapsed;
+                Body.Children.Insert(Body.Children.IndexOf(Status), Text(AppStrings.Get("desktop.markers.itemScope",
+                    fallback: "You’re editing the title’s marker settings, not the selected version’s."), muted: true));
+                // Start a new revision so late file history cannot replace title history.
+                await LoadSafelyAsync();
+            };
+        }
         _api = new(Client); var rows = new StackPanel { Spacing = 12, Margin = new Thickness(0, 4, 0, 4) };
         foreach (var kind in MarkerEditPlan.Kinds)
         {
@@ -32,30 +56,58 @@ public sealed class MarkerEditorDialog : ItemScopedDialog
             Grid.SetColumn(start, 1); Grid.SetColumn(end, 2); Grid.SetColumn(clear, 3); row.Children.Add(start); row.Children.Add(end); row.Children.Add(clear); rows.Children.Add(row); _fields.Add(kind, (start, end, clear));
         }
         Body.Children.Add(rows);
-        _historySection.Children.Add(Text(AppStrings.Get("web.markers.history.title", fallback: "Recent changes"))); _historySection.Children.Add(new ScrollViewer { Content = _history, MaxHeight = 192, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        _historySection.Children.Add(Text(AppStrings.Get("web.markers.history.title", fallback: "Recent changes"))); _historySection.Children.Add(SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = _history, MaxHeight = 192, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }));
         Body.Children.Add(new Border { Child = _historySection, BorderBrush = Brush("BorderBrush"), BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(0, 12, 0, 0), Visibility = AuthorizationPolicy.IsActingAdmin(Auth) ? Visibility.Visible : Visibility.Collapsed });
     }
     private TextBox Input(string kind, string edge)
     {
         var input = new TextBox { PlaceholderText = edge, Height = 36, MinHeight = 0, MinWidth = 0, FontSize = 14, Padding = new Thickness(12, 6, 12, 6) };
-        AutomationProperties.SetName(input, MarkerEditPlan.Label(kind) + " " + edge); input.TextChanged += (_, _) => Status.Text = ""; return input;
+        AutomationProperties.SetName(input, MarkerEditPlan.Label(kind) + " " + edge); input.TextChanged += (_, _) => { if (Ready) Status.Text = ""; }; return input;
     }
     protected override async Task LoadAsync()
     {
-        _original = await _api.GetMarkersAsync(Context, ItemId, Lifetime.Token); RequireAuthority();
+        var revision = LoadRevision;
+        var fileId = _selectedFileId;
+        _editTitleMarkers.Visibility = Visibility.Collapsed;
+        _original = default;
+        foreach (var field in _fields.Values) field.Start.Text = field.End.Text = "";
+        _history.Children.Clear();
+        if (AuthorizationPolicy.IsActingAdmin(Auth)) _ = LoadHistoryAsync(fileId, revision);
+        JsonElement markers;
+        try
+        {
+            markers = fileId is int file
+                ? await _api.GetFileMarkersAsync(Context, file, Lifetime.Token)
+                : await _api.GetMarkersAsync(Context, ItemId, Lifetime.Token);
+        }
+        catch (ApiException error) when (fileId.HasValue && error.StatusCode == 404)
+        {
+            if (revision != LoadRevision) return;
+            RequireAuthority();
+            // A 404 can mean the selected file is gone, not that the route is unsupported.
+            _editTitleMarkers.Visibility = Visibility.Visible;
+            throw new InvalidOperationException(AppStrings.Get("desktop.markers.versionLoadFailed",
+                fallback: "Could not load markers for the selected version."), error);
+        }
+        if (revision != LoadRevision) return;
+        RequireAuthority();
+        _original = markers;
         foreach (var (kind, field) in _fields)
         {
             var segment = _original.TryGetProperty(kind, out var marker) ? marker : default;
             field.Start.Text = MarkerEditPlan.Format(MarkerEditPlan.Edge(segment, "start")); field.End.Text = MarkerEditPlan.Format(MarkerEditPlan.Edge(segment, "end"));
         }
-        if (AuthorizationPolicy.IsActingAdmin(Auth)) _ = LoadHistoryAsync();
     }
-    private async Task LoadHistoryAsync()
+    private async Task LoadHistoryAsync(int? fileId, long revision)
     {
         _history.Children.Clear(); _history.Children.Add(Text(AppStrings.Get("web.item.menu.loading", fallback: "Loading…"), 13, true));
         try
         {
-            var response = await _api.GetHistoryAsync(Context, ItemId, Lifetime.Token); RequireAuthority(); if (!AuthorizationPolicy.IsActingAdmin(Auth)) return;
+            var response = fileId is int file
+                ? await _api.GetFileHistoryAsync(Context, file, Lifetime.Token)
+                : await _api.GetHistoryAsync(Context, ItemId, Lifetime.Token);
+            if (revision != LoadRevision || !AuthorizationPolicy.IsActingAdmin(Auth)) return;
+            RequireAuthority();
             _history.Children.Clear(); foreach (var row in response.GetProperty("history").EnumerateArray())
             {
                 string Value(string key) => row.TryGetProperty(key, out var value) && value.ValueKind != JsonValueKind.Null ? value.ToString() : "";
@@ -75,14 +127,17 @@ public sealed class MarkerEditorDialog : ItemScopedDialog
             if (_history.Children.Count == 0) _history.Children.Add(Text(AppStrings.Get("web.markers.history.empty", fallback: "No marker edits recorded."), 14, true));
         }
         catch (OperationCanceledException) { }
-        catch { if (CanAct) { _history.Children.Clear(); _history.Children.Add(Text("Could not load recent changes.", 13, true)); } }
+        catch { if (revision == LoadRevision && CanAct) { _history.Children.Clear(); _history.Children.Add(Text("Could not load recent changes.", 13, true)); } }
     }
     protected override async Task SubmitAsync()
     {
-        RequireAuthority(); var plan = MarkerEditPlan.Build(_original, _fields.ToDictionary(pair => pair.Key, pair => (pair.Value.Start.Text, pair.Value.End.Text)));
+        RequireAuthority();
+        var fileId = _selectedFileId;
+        var plan = MarkerEditPlan.Build(_original, _fields.ToDictionary(pair => pair.Key, pair => (pair.Value.Start.Text, pair.Value.End.Text)));
         if (plan.Count > 0)
         {
-            await _api.SetMarkersAsync(Context, ItemId, plan, Lifetime.Token);
+            if (fileId is int file) await _api.SetFileMarkersAsync(Context, file, plan, Lifetime.Token);
+            else await _api.SetMarkersAsync(Context, ItemId, plan, Lifetime.Token);
             // An accepted write retires cached markers even if dialog authority was revoked.
             if (Client.IsCurrentContext(Context))
                 WeakReferenceMessenger.Default.Send(new MediaSurfaceChanged(MediaSurfaceChangeKind.ItemMetadataRefreshed, ItemId, context: Context));
@@ -91,5 +146,9 @@ public sealed class MarkerEditorDialog : ItemScopedDialog
         // Hide after the command deferral releases the pending-close guard.
         DispatcherQueue.TryEnqueue(Hide);
     }
-    protected override void SetEditing(bool enabled) { foreach (var field in _fields.Values) { field.Start.IsEnabled = field.End.IsEnabled = field.Clear.IsEnabled = enabled; } }
+    protected override void SetEditing(bool enabled)
+    {
+        foreach (var field in _fields.Values) field.Start.IsEnabled = field.End.IsEnabled = field.Clear.IsEnabled = enabled;
+        if (_versionPicker != null) _versionPicker.IsEnabled = _selectedFileId.HasValue && !Busy && CanAct;
+    }
 }

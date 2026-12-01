@@ -187,7 +187,8 @@ public sealed class MpvOscScriptTests
         Assert.Contains("T(\"web.subtitles.menu.addSubtitles\")", script);
         Assert.Contains("T(\"web.subtitles.menu.appearance\")", script);
         Assert.Contains("T(\"web.subtitles.menu.translateWithAi\")", script);
-        Assert.Contains("local action_count = (state.subtitle_ai_available and 4 or 3) + sync_rows", script);
+        Assert.Contains("T(\"web.subtitles.menu.generateWithAi\")", script);
+        Assert.Contains("local action_count = (state.subtitle_ai_mode and 4 or 3) + sync_rows", script);
         Assert.Contains("if selected_sync.sync then sync_rows = sync_rows + 1 end", script);
         Assert.Contains("if selected_sync.reset then sync_rows = sync_rows + 1 end", script);
         Assert.Contains("if selected_sync.reload then sync_rows = sync_rows + 1 end", script);

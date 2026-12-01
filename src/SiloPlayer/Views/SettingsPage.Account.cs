@@ -58,7 +58,11 @@ public sealed partial class SettingsPage
             browser.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(280) });
             browser.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             var listSurface = SettingsSurface();
-            var listScroller = new ScrollViewer { Content = listSurface, MaxHeight = 520, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+            var listScroller = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = listSurface, MaxHeight = 520, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
+            // While the list scrolls its card follows the room beside the gutter instead of keeping the width it was measured at.
+            void FitListCard() => listSurface.MaxWidth = listScroller.Padding.Right > 0 && listScroller.ActualWidth > 0
+                ? Math.Max(0, listScroller.ActualWidth - listScroller.Padding.Left - listScroller.Padding.Right) : double.PositiveInfinity;
+            listScroller.RegisterPropertyChangedCallback(Control.PaddingProperty, (_, _) => FitListCard()); listScroller.SizeChanged += (_, _) => FitListCard();
             var listHost = (StackPanel)listSurface.Child;
             var detailScroller = new ScrollViewer { HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
             var detailHost = new StackPanel { Spacing = 12 };

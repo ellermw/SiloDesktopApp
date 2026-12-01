@@ -65,7 +65,9 @@ internal static partial class EpisodeQuickPlayNativeFixture
                 scope.Wire.ReleaseWatch.TrySetResult();
                 await Until(() => play.IsEnabled && scope.Wire.Starts.Count == 1 && scope.Player.State == PlayerState.Expanded);
                 Check(scope.Player.Manager?.CurrentSession != null && scope.Player.ErrorMessage == null
-                    && scope.Wire.Watches.All(uri => uri.Query == "?library_id=73")
+                    && scope.Wire.Watches.Count > 0
+                    && scope.Wire.Watches.All(uri => new Windows.Foundation.WwwFormUrlDecoder(uri.Query)
+                        .Any(parameter => parameter.Name == "library_id" && parameter.Value == "73"))
                     && scope.Wire.Starts.Single().GetProperty("profile_id").GetString() == "fixture",
                     handler + " did not complete the accepted box-set session under its viewer/library.");
                 Program.Log($"PASS: box-set {handler} during held /watch in {(minimized ? "Minimized" : "Idle")} retains mounted route/controls/history and starts the accepted session.");

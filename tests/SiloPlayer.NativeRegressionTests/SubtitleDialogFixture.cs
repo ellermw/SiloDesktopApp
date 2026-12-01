@@ -44,6 +44,16 @@ internal static class SubtitleDialogFixture
                         handler.CompleteStatus();
                     }
                     await WaitUntilAsync(() => (bool)loaded.GetValue(dialog)!);
+                    if (status == "enabled")
+                    {
+                        // The frame holds the whole body: the detail entry point is 720px wide, wider than WinUI's default dialog limit.
+                        await Task.Delay(400); dialog.UpdateLayout();
+                        var frame = Frame(dialog); var body = (FrameworkElement)dialog.FindName("DialogRoot");
+                        var held = body.TransformToVisual(frame).TransformBounds(new Windows.Foundation.Rect(0, 0, body.ActualWidth, body.ActualHeight));
+                        Require(held.X >= -.5 && held.Right <= frame.ActualWidth - held.X + .5,
+                            $"{(playerMode ? "player" : "detail")} dialog holds its whole body inside its padding (frame {frame.ActualWidth:0.#}px, body {held.X:0.#} to {held.Right:0.#})");
+                        await MediaParityNativeFixture.CaptureAsync(frame, $"subtitle-dialog-{(playerMode ? "player" : "detail")}.png");
+                    }
                     var expected = status == "disabled" ? Visibility.Collapsed : Visibility.Visible;
                     foreach (var name in new[] { "OnlineSearchHeading", "OnlineSearchControls", "OnlineSearchResults" })
                         Require(((FrameworkElement)dialog.FindName(name)).Visibility == expected, $"{name} visibility");
@@ -77,6 +87,17 @@ internal static class SubtitleDialogFixture
             owner.Width = originalWidth;
             owner.Height = originalHeight;
         }
+    }
+
+    private static FrameworkElement Frame(DependencyObject node)
+    {
+        for (var index = 0; index < Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(node); index++)
+        {
+            var child = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(node, index);
+            if (child is Border { Name: "BackgroundElement" } frame) return frame;
+            if (Frame(child) is { } found) return found;
+        }
+        return null!;
     }
 
     private static void Require(bool condition, string message)

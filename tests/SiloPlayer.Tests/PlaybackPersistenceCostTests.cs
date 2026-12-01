@@ -12,7 +12,8 @@ public sealed class PlaybackPersistenceCostTests
     {
         var handler = new CountingProgressHandler();
         var api = new SiloApiClient(new HttpClient(handler)); api.SetBaseUrl("https://example.test"); api.SetAccessToken("fixture");
-        using var manager = new PlaybackManager(new PlaybackApi(api), new CatalogApi(api), new AuthService(api, new AuthApi(api)), api);
+        using var manager = new PlaybackManager(new PlaybackApi(api), new CatalogApi(api), new AuthService(api, new AuthApi(api)), api)
+        { ProgressTimerClock = new PausedProgressClock() };
         await manager.StartSessionAsync(123, forceStartPosition: true);
 
         // The first report holds the progress guard; ten more seeks queue behind it.
@@ -34,7 +35,8 @@ public sealed class PlaybackPersistenceCostTests
     {
         var handler = new CountingProgressHandler();
         var api = new SiloApiClient(new HttpClient(handler)); api.SetBaseUrl("https://example.test"); api.SetAccessToken("fixture");
-        using var manager = new PlaybackManager(new PlaybackApi(api), new CatalogApi(api), new AuthService(api, new AuthApi(api)), api);
+        using var manager = new PlaybackManager(new PlaybackApi(api), new CatalogApi(api), new AuthService(api, new AuthApi(api)), api)
+        { ProgressTimerClock = new PausedProgressClock() };
         await manager.StartSessionAsync(123, forceStartPosition: true);
         var first = manager.ReportProgressNowAsync(10, false);
         await handler.FirstProgressStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -55,7 +57,8 @@ public sealed class PlaybackPersistenceCostTests
     {
         var handler = new CountingProgressHandler();
         var api = new SiloApiClient(new HttpClient(handler)); api.SetBaseUrl("https://example.test"); api.SetAccessToken("fixture");
-        using var manager = new PlaybackManager(new PlaybackApi(api), new CatalogApi(api), new AuthService(api, new AuthApi(api)), api);
+        using var manager = new PlaybackManager(new PlaybackApi(api), new CatalogApi(api), new AuthService(api, new AuthApi(api)), api)
+        { ProgressTimerClock = new PausedProgressClock() };
         await manager.StartSessionAsync(123, forceStartPosition: true);
         var first = manager.ReportProgressNowAsync(10, false);
         // Generous bounds for full-suite load; a passing run ends immediately.
@@ -66,6 +69,13 @@ public sealed class PlaybackPersistenceCostTests
         await Task.WhenAll(first, eligible).WaitAsync(TimeSpan.FromSeconds(30));
         Assert.Equal(20, handler.ProgressPositions[^1]);
         await manager.StopSessionAsync();
+    }
+
+    // The request-count tests exercise immediate reports, not periodic keepalives.
+    private sealed class PausedProgressClock : TimeProvider
+    {
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+            => base.CreateTimer(callback, state, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
     }
 
     [Fact]

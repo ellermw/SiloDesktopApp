@@ -84,7 +84,18 @@ internal static partial class AdminMonitorShellNativeFixture
                 var more = start + count < state.AccountCount;
                 return Json(System.Text.Json.JsonSerializer.Serialize(new { items, page = new { has_more = more, next_cursor = more ? "page-" + (start + count) : null } }));
             }
-            if (path == "/api/v2/admin/playback-history") return Json("{\"items\":[],\"page\":{\"has_more\":false}}");
+            if (path == "/api/v2/admin/playback-history/capabilities")
+                return Json("""
+                    {"allowed":true,"available":true,"client_identity":true,"client_ip":true,"device_identity":true,
+                     "end_reason":true,"end_reason_values":[],"ended_before":true,"lifecycle_seq":true,
+                     "revision":"fixture","rich_filters":true,"series_filter":true,"state":"available",
+                     "stream_decisions":true,"watch_measurement":true}
+                    """);
+            if (path == "/api/v2/admin/playback-history")
+            {
+                lock (state.Calls) state.Calls.Add(request.Method + " " + path + query);
+                return Json("{\"items\":[],\"page\":{\"has_more\":false}}");
+            }
             if (!path.StartsWith("/api/v2/admin/insights/", StringComparison.Ordinal)) return null;
             lock (state.Calls) state.Calls.Add(request.Method + " " + path + query);
             if (state.Unsupported) return Problem(HttpStatusCode.NotImplemented, "capability_unsupported");
@@ -618,22 +629,38 @@ internal static partial class AdminMonitorShellNativeFixture
         data.AccountCount = 10_001;
         data.FailNextAccounts = true;
         await Open(Request(("tab", "titles"), ("range", "7d")));
-        Button? AccountAction(string name) => Find<Button>(insights, "AdminInsightsFilter_" + name);
-        bool AccountOffered(int id) => (AccountAction("allAccounts")?.Flyout as MenuFlyout)?.Items
+        Button? AccountPicker() => Find<Button>(insights, "AdminInsightsFilter_allAccounts");
+        MenuFlyout? AccountMenu() => AccountPicker()?.Flyout as MenuFlyout;
+        MenuFlyoutItem? AccountAction(string name) => AccountMenu()?.Items.OfType<MenuFlyoutItem>()
+            .FirstOrDefault(item => item.Text == name);
+        bool AccountOffered(int id) => AccountMenu()?.Items
             .OfType<RadioMenuFlyoutItem>().Any(item => item.Text == "Account " + id) == true;
-        await Wait(() => AccountAction("accountsRetry")?.IsEnabled == true);
-        Check(Has(insights, "Could not load accounts.") && !AccountOffered(1), "a failed account read is distinguished from an empty account list");
-        Invoke(AccountAction("accountsRetry")!);
-        await Wait(() => AccountOffered(1) && AccountAction("accountsNext")?.IsEnabled == true);
-        Check(AccountOffered(1) && !AccountOffered(201) && AccountAction("accountsRetry") == null, "retry restores the first bounded account page");
+        async Task ChooseAccountAction(string label)
+        {
+            await Wait(() => AccountPicker() is { IsLoaded: true } && AccountAction(label)?.IsEnabled == true);
+            var picker = AccountPicker() ?? throw new InvalidOperationException("Accounts picker did not render.");
+            var menu = (MenuFlyout)picker.Flyout;
+            var action = AccountAction(label) ?? throw new InvalidOperationException("Accounts picker action did not render: " + label);
+            menu.ShowAt(picker);
+            await Wait(() => menu.IsOpen && action.IsLoaded);
+            ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)new Microsoft.UI.Xaml.Automation.Peers.MenuFlyoutItemAutomationPeer(action)
+                .GetPattern(Microsoft.UI.Xaml.Automation.Peers.PatternInterface.Invoke)).Invoke();
+        }
+        var retryAccounts = AdminInsightsText.T("web.admin.insights.retry");
+        const string nextAccounts = "Next page";
+        await Wait(() => AccountAction(retryAccounts)?.IsEnabled == true);
+        Check(Find<TextBlock>(insights, "AdminInsightsOptionStatus_allAccounts")?.Text == "Couldn’t load accounts. Retry or refresh."
+            && !AccountOffered(1), "a failed account read is distinguished from an empty account list");
+        await ChooseAccountAction(retryAccounts);
+        await Wait(() => AccountOffered(1) && AccountAction(nextAccounts)?.IsEnabled == true);
+        Check(AccountOffered(1) && !AccountOffered(201) && AccountAction(retryAccounts) == null, "retry restores the first bounded account page");
         for (var first = 201; first <= data.AccountCount; first += 200)
         {
-            if (AccountAction("accountsNext") is not { IsEnabled: true } next) break;
-            Invoke(next);
+            await ChooseAccountAction(nextAccounts);
             await Wait(() => AccountOffered(first));
             if (!AccountOffered(first)) break;
         }
-        Check(AccountOffered(10_001) && !AccountOffered(1) && AccountAction("accountsNext") == null,
+        Check(AccountOffered(10_001) && !AccountOffered(1) && AccountAction(nextAccounts) == null,
             "paging reaches account 10,001 without holding every earlier page in the picker");
         data.AccountCount = 0;
 
@@ -642,14 +669,20 @@ internal static partial class AdminMonitorShellNativeFixture
         Invoke(Find<Button>(shell, "AdminInsightsTitleHistory")!);
         await Wait(() => inner.Content is AdminPlaybackHistoryPage);
         var history = (AdminPlaybackHistoryPage)inner.Content;
-        Button? HistoryChip(string name) => Find<Button>(history, "AdminHistory" + name + "Filter");
-        var chipNames = new[] { "Series", "Library", "StartedAfter", "StartedBefore" };
-        await Wait(() => chipNames.All(name => HistoryChip(name)?.Visibility == Visibility.Visible));
-        Check(chipNames.All(name => HistoryChip(name)?.Visibility == Visibility.Visible), "History shows the series, library and both date bounds even with no matching plays");
-        Invoke(HistoryChip("StartedAfter")!);
-        await Wait(() => shell.CurrentRequest.Get("started_after") == null && HistoryChip("StartedAfter")?.Visibility != Visibility.Visible);
-        Check(shell.CurrentRequest.Get("started_after") == null && shell.CurrentRequest.Get("started_before") != null
-            && shell.CurrentRequest.Get("series_id") == "s0" && shell.CurrentRequest.Get("library_id") == "2", "removing one History bound preserves the rest of the drilldown");
+        Button? HistoryChip(string key) => Find<Button>(history, "AdminHistoryRemove_" + key);
+        bool HistoryScopesShown() => history.RenderedContent == "empty" &&
+            Find<ComboBox>(history, "AdminHistoryLibrary") is { IsEnabled: true, SelectedItem: ComboBoxItem { Tag: "2" } } &&
+            HistoryChip("title") is { IsLoaded: true, Visibility: Visibility.Visible } &&
+            HistoryChip("date_range") is { IsLoaded: true, Visibility: Visibility.Visible };
+        await Wait(HistoryScopesShown);
+        var historyRead = LastRead("/playback-history?");
+        Check(HistoryScopesShown() && new[] { "series_id=s0", "library_id=2", "started_after=", "started_before=" }
+            .All(scope => historyRead.Contains(scope, StringComparison.Ordinal)),
+            "History shows and sends the series, selected library and combined date range even with no matching plays");
+        Invoke(HistoryChip("date_range") ?? throw new InvalidOperationException("History date range chip did not render."));
+        await Wait(() => shell.CurrentRequest.Get("started_after") == null && HistoryChip("date_range") == null);
+        Check(shell.CurrentRequest.Get("started_after") == null && shell.CurrentRequest.Get("started_before") == null
+            && shell.CurrentRequest.Get("series_id") == "s0" && shell.CurrentRequest.Get("library_id") == "2", "removing the History date range preserves the rest of the drilldown");
 
         // ── Library ──────────────────────────────────────────
         await Open(Request(("tab", "library")));
@@ -667,11 +700,17 @@ internal static partial class AdminMonitorShellNativeFixture
 
         // ── Errors, retries, empties and an older server ─────
         await Open(Request(("tab", "library"), ("range", "30d")));
-        await Wait(() => Card("Library coverage") != null);
+        bool HasCoverage() => Card("Library coverage") is { IsLoaded: true } coverage && Has(coverage, "65% played");
+        await Wait(HasCoverage);
+        Check(HasCoverage(), "the last Library coverage result is visible before refresh");
         data.Fail = true;
-        Invoke(Find<Button>(insights, "AdminInsightsRefresh")!);
-        await Wait(() => HasStarting(insights, "Failed to load insights."));
-        Check(Card("Library coverage") != null && HasStarting(insights, "Failed to load insights."), "a failed Refresh keeps the last data and says it failed");
+        var libraryRefresh = Find<Button>(insights, "AdminInsightsRefresh")!;
+        var loadError = AdminInsightsText.T("web.admin.insights.loadError");
+        Invoke(libraryRefresh);
+        // The notice and rebuilt data body are separate visual subtrees.
+        bool FailedRefreshShown() => libraryRefresh.IsEnabled && HasStarting(insights, loadError) && HasCoverage();
+        await Wait(FailedRefreshShown);
+        Check(FailedRefreshShown(), "a failed Refresh keeps the last data and says it failed");
         await CaptureAsync(frame, "insights-library-refresh-failed-1440.png");
         await Open(Request(("tab", "titles"), ("range", "7d")));
         await Wait(() => Find<Border>(insights, "AdminInsightsSectionError") != null);

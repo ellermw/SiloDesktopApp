@@ -512,6 +512,18 @@ internal static class AdminStorageSettingsNativeFixture
             Check(Texts(review).Contains("Configure a private S3 bucket to preserve profile avatars."), "unavailable policies explain the missing private bucket");
             Check(!Button(review, "StorageReviewQueue").IsEnabled, "Queue is disabled for an unavailable policy");
             await CaptureAsync(review, "storage-review.png");
+            // Scrollbar gutter (X2): the review body fits a 1440x900 window with no gutter; in a 1440x480 one it scrolls clear of its bar with
+            // Cancel and Queue pinned below it, at default and Extra Large text.
+            {
+                var body = AdminStorageSettingsPage.ReviewScroller(review)!;
+                if (body.ScrollableHeight <= .5) ScrollbarGutterSurfaces.Fits(body, 0, "Storage review, 1440x900");
+                else Program.Log($"TRACE Storage review, 1440x900: the body already overflows by {body.ScrollableHeight:0.#}px; it has no fitting state here.");
+                window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1440, 480)); await Task.Delay(400); review.UpdateLayout();
+                var reviewButtons = new List<FrameworkElement> { Button(review, "StorageReviewCancel"), Button(review, "StorageReviewQueue") };
+                await ScrollbarGutterSurfaces.OverflowAsync(() => AdminStorageSettingsPage.ReviewScroller(review)!, (DependencyObject)body.Content, "Storage review, 1440x480", review, "gutter-storage-review",
+                    (viewer, at) => ScrollbarGutterSurfaces.Reachable(reviewButtons, viewer, at));
+                window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1440, 900)); await Task.Delay(300); review.UpdateLayout();
+            }
             fresh.IsChecked = true;
             await Until(() => controller.State.Review?.Policy == "start_fresh", "policy");
             await Task.Delay(100);
@@ -629,9 +641,9 @@ internal static class AdminStorageSettingsNativeFixture
                     invalidatedReview.Hide();
                     await Task.Delay(100);
                     Check(!invalidatedClosed.IsCompleted && ReferenceEquals(page.ReviewDialog, invalidatedReview) &&
-                        invalidatedReview.Content is ScrollViewer { Content: not null }, "user dismissal while queuing keeps the tracked review and content");
+                        AdminStorageSettingsPage.ReviewScroller(invalidatedReview) is { Content: not null }, "user dismissal while queuing keeps the tracked review and content");
                     invalidatedReview.Closing += (_, args) => Check(!args.Cancel && ReferenceEquals(page.ReviewDialog, invalidatedReview) &&
-                        invalidatedReview.Content is ScrollViewer { Content: not null }, "forced closure retains review ownership and content until Closed");
+                        AdminStorageSettingsPage.ReviewScroller(invalidatedReview) is { Content: not null }, "forced closure retains review ownership and content until Closed");
                     if (missingStatus)
                     {
                         server.MissingStatus = true;
@@ -645,7 +657,7 @@ internal static class AdminStorageSettingsNativeFixture
                     await invalidatedClosed.WaitAsync(TimeSpan.FromSeconds(6));
                     Check(controller.State.Queuing && controller.State.Review == null && page.ReviewDialog == null && ReferenceEquals(page.Controller, controller),
                         missingStatus ? "missing status closes the active review before Queue settles" : "commit notification closes the active review before Queue settles");
-                    Check(invalidatedReview.Content is ScrollViewer { Content: null }, "closed invalidated review releases its shared content");
+                    Check(AdminStorageSettingsPage.ReviewScroller(invalidatedReview) is { Content: null }, "closed invalidated review releases its shared content");
                     if (missingStatus)
                     {
                         Check(controller.State.DirtyKeys.Count == 0 && page.RequiresLeaveConfirmation && shell.RequiresLeaveConfirmation,

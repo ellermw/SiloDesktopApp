@@ -64,6 +64,7 @@ internal static class HomeRowsCollectionsNativeFixture
                 await HomeAsync(parent, width, opened);
                 await SettingsRowsAsync(parent, width);
                 await EditorAsync(parent, width);
+                if (width == 1440) await GutterAsync(parent, window);
                 await ServerRowAsync(parent, width);
             }
             await TimedOutLoadAsync(parent);
@@ -379,6 +380,75 @@ internal static class HomeRowsCollectionsNativeFixture
         encoder.SetPixelData(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied, (uint)bitmap.PixelWidth, (uint)bitmap.PixelHeight, 96, 96, (await bitmap.GetPixelsAsync()).ToArray());
         await encoder.FlushAsync();
         Program.Log($"TRACE {name} {bitmap.PixelWidth}x{bitmap.PixelHeight}");
+    }
+
+    // Scrollbar gutter: the row editor's form fits a 1440x1500 window with no gutter and scrolls in a 1440x520 one with its fields clear
+    // of the bar and Cancel/Save below it; the collections chooser (280px) fits two collections and scrolls twenty-five, at default
+    // and Extra Large text.
+    private static async Task GutterAsync(StackPanel parent, Window window)
+    {
+        var own = new SettingsSectionEntry { Id = "own-gutter", SectionType = "collection_posters", Title = "My shelves", ItemLimit = 20, IsCustom = true, Customized = true,
+            Config = HomeRowCollections.WithRefs(null, [new("library", "mcu")]) };
+        ScrollViewer Form(FrameworkElement root) => ScrollbarGutterSurfaces.Ancestor<ScrollViewer>(All<StackPanel>(root).Single(panel => panel.Name == "HomeRowCollectionsEditor"))!;
+        StackPanel Results(FrameworkElement root) => All<StackPanel>(root).Single(panel => panel.Name == "HomeRowCollectionsResults");
+        List<FrameworkElement> Footer(FrameworkElement root) => All<Button>(All<Grid>(root).Single(grid => grid.Name == "HomeRowForm").Children.OfType<StackPanel>().Last()).Cast<FrameworkElement>().ToList();
+        var loader = RecipeGalleryDialog.CollectionOptionsLoader;
+        RecipeGalleryDialog.CollectionOptionsLoader = _ => Task.FromResult(ManyCollections(2));
+        var (showing, root) = await OpenEditorAsync(parent, own);
+        try
+        {
+            await Until(() => All<Button>(Results(root)).Count() >= 2); await Task.Delay(200); root.UpdateLayout();
+            ScrollbarGutterSurfaces.Fits((ScrollViewer)Results(root).Parent, 0, "Home row collections chooser, two collections");
+            ScrollbarGutterSurfaces.Fits(Form(root), 0, "Home row editor form, 1440x1500");
+        }
+        finally { await CloseAsync(showing, root); RecipeGalleryDialog.CollectionOptionsLoader = loader; }
+        window.AppWindow.ResizeClient(new(1440, 520)); await Task.Delay(400);
+        (showing, root) = await OpenEditorAsync(parent, own);
+        try
+        {
+            await Until(() => All<Button>(Results(root)).Count() >= 7); await Task.Delay(200); root.UpdateLayout();
+            var shown = root;
+            await ScrollbarGutterSurfaces.OverflowAsync(() => Form(shown), Form(shown).Content as DependencyObject ?? shown, "Home row editor form, 1440x520", shown, "gutter-home-row-form",
+                (viewer, at) => ScrollbarGutterSurfaces.Reachable(Footer(shown), viewer, at));
+        }
+        finally { await CloseAsync(showing, root); window.AppWindow.ResizeClient(new(1440, 1500)); await Task.Delay(400); }
+        RecipeGalleryDialog.CollectionOptionsLoader = _ => Task.FromResult(ManyCollections(25));
+        (showing, root) = await OpenEditorAsync(parent, own);
+        try
+        {
+            await Until(() => All<Button>(Results(root)).Count() >= 25); await Task.Delay(200); root.UpdateLayout();
+            var shown = root;
+            await ScrollbarGutterSurfaces.OverflowAsync(() => (ScrollViewer)Results(shown).Parent, Results(shown), "Home row collections chooser, twenty-five collections", shown, "gutter-home-row-collections");
+        }
+        finally { await CloseAsync(showing, root); RecipeGalleryDialog.CollectionOptionsLoader = loader; }
+        // The row gallery's 500px card list: two rows of cards fit, eighteen scroll with its header Close outside the scroll area.
+        foreach (var count in new[] { 2, 18 })
+        {
+            var catalog = new RecipeCatalogResponse { AllowAdminOnlyRecipes = true, Categories = new() { ["hand_picked"] = Enumerable.Range(1, count).Select(index => new RecipeDefinition
+                { Type = "collection", Category = "hand_picked", Presets = [new() { Key = "collection_pick_" + index, DisplayName = $"Fixture row {index}", Icon = "📁", DescriptionShort = "Show one collection, with a description long enough to wrap onto a second line." }] }).ToList() } };
+            var gallery = RecipeGalleryDialog.ShowAsync(parent.XamlRoot, catalog, "Home");
+            ContentDialog? dialog = null;
+            await Until(() => (dialog = Popups(parent.XamlRoot).SelectMany(popup => All<ContentDialog>(popup)).FirstOrDefault()) != null);
+            await Task.Delay(400); dialog!.UpdateLayout();
+            var open = dialog;
+            ScrollViewer Cards() => All<ScrollViewer>(open).First(viewer => viewer.MaxHeight == 500);
+            try
+            {
+                if (count == 2) ScrollbarGutterSurfaces.Fits(Cards(), 0, "Home row gallery, two rows");
+                else await ScrollbarGutterSurfaces.OverflowAsync(Cards, (DependencyObject)Cards().Content, "Home row gallery, eighteen rows", open, "gutter-home-row-gallery",
+                    (viewer, at) => ScrollbarGutterSurfaces.Reachable(All<Button>(open).Where(button => AutomationProperties.GetName(button) == "Close").Cast<FrameworkElement>().ToList(), viewer, at));
+            }
+            finally { open.Hide(); await gallery; }
+        }
+        Program.Log("PASS: Home row editor form, collections chooser and row gallery keep clear of their scrollbars.");
+    }
+
+    private static HomeRowCollectionLoad ManyCollections(int count)
+    {
+        var movies = new SiloPlayer.Core.Models.Catalog.Library { Id = 2, Name = "Movies" };
+        var options = HomeRowCollections.BuildOptions([movies], [],
+            [Enumerable.Range(1, count).Select(index => new SiloPlayer.Core.Models.Catalog.LibraryCollection { Id = "many-" + index, Title = $"Fixture collection {index} with a longer title", CollectionType = "manual", ItemCount = 10 + index, PosterUrl = "https://posters.fixture/c-many-" + index }).ToArray()]);
+        return new(options, false);
     }
 
     private static HomeRowCollectionLoad Synthetic()
