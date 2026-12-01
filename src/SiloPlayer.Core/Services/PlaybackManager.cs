@@ -51,6 +51,8 @@ public partial class PlaybackManager : IDisposable
     public event Action<string, PlaybackSessionEndReason>? SessionEnded;
     private string? _endedSessionId;
     private PlaybackSessionEndReason _endedReason;
+    // The session a progress post or the recovery replan answered 404 for (official #5512): gone, so never reopened.
+    private string? _missingSessionId;
 
     /// <summary>
     /// Whether the player behind this manager leaves on the paused timeout's answer, so its starts may advertise
@@ -662,6 +664,10 @@ public partial class PlaybackManager : IDisposable
             return ReplanAsync("track_change", positionSeconds, _qualityPreferenceV3,
                 selectedTracks => { }, failure: null, ct);
 
+        // The server already said this attempt is gone: neither reopen its URL nor replan it (official #5512).
+        if (CurrentSessionMissing && _sessionId is { } missing)
+            throw new PlaybackSessionMissingException(missing);
+
         // A byte-stream interruption does not invalidate codec/container support.
         // Replanning marks original_http as failed and unnecessarily escalates to
         // remux. Reopen the same executable direct plan at the requested position.
@@ -688,11 +694,8 @@ public partial class PlaybackManager : IDisposable
             return Task.FromResult(session);
         }
 
-        return ReplanAsync(
-            "failure_recovery",
+        return RecoverByReplanAsync(
             positionSeconds,
-            _qualityPreferenceV3,
-            selectedTracks => { },
             new PlaybackFailureV3
             {
                 Classification = string.IsNullOrWhiteSpace(classification) ? "unknown" : classification,
@@ -700,6 +703,40 @@ public partial class PlaybackManager : IDisposable
             },
             ct);
     }
+
+    /// <summary>
+    /// The recovery replan is the owned control check for a transport that recovers by replanning (official #5512,
+    /// protocol v3 §6.2): its 404 means the attempt is gone (<see cref="PlaybackSessionMissingException"/>, so the player
+    /// starts a replacement), a 5xx is retried for the same attempt a bounded number of times, and a final 410 still
+    /// ends the session.
+    /// </summary>
+    private async Task<PlaybackStartResponse> RecoverByReplanAsync(double positionSeconds, PlaybackFailureV3 failure,
+        CancellationToken ct)
+    {
+        var sessionId = _sessionId;
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return await ReplanAsync("failure_recovery", positionSeconds, _qualityPreferenceV3,
+                    selectedTracks => { }, failure, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (sessionId != null && PlaybackSessionEndRules.IsSessionMissing(ex))
+            {
+                RecordMissingSession(sessionId);
+                throw new PlaybackSessionMissingException(sessionId, ex);
+            }
+            catch (ApiException ex) when (ex.StatusCode >= 500 && attempt <= RecoveryReplanRetries &&
+                !ct.IsCancellationRequested && string.Equals(_sessionId, sessionId, StringComparison.Ordinal))
+            {
+                LogToStateTrace($"Recovery replan answered {ex.StatusCode}; retrying the same attempt ({attempt}/{RecoveryReplanRetries}).");
+                await Task.Delay(RecoveryReplanRetryDelay * attempt, ct).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private const int RecoveryReplanRetries = 2;
+    private static readonly TimeSpan RecoveryReplanRetryDelay = TimeSpan.FromSeconds(1);
 
     /// <summary>
     /// Replans only when the server invalidated the plan that is still active.
@@ -1167,8 +1204,10 @@ public partial class PlaybackManager : IDisposable
             // would (official #5225). Nothing is re-armed: there is no session left to report to.
             throw EndSession(sessionId, ex);
         }
-        catch
+        catch (Exception ex)
         {
+            // A 404 says the attempt is gone; the check before a reopen reads it, even when this report carried that check.
+            if (sessionId != null && PlaybackSessionEndRules.IsSessionMissing(ex)) RecordMissingSession(sessionId);
             Interlocked.Exchange(ref _immediateProgressPending, 1);
             throw;
         }
@@ -1182,7 +1221,9 @@ public partial class PlaybackManager : IDisposable
     /// One progress post before a recovery that would reopen the same stream or start a fresh attempt without asking the
     /// server first (official protocol v3 §6.3: a media request answers 410 playback_session_ended even when the paused
     /// timeout ended the session, so only a session request learns why). Throws <see cref="PlaybackSessionEndedException"/>
-    /// when the server ended the session; a network failure or any other refusal lets recovery go on as before.
+    /// when the server ended the session, and <see cref="PlaybackSessionMissingException"/> when it answered 404: the
+    /// attempt is gone, so the caller starts a replacement instead of reopening its URL (official #5512). A network
+    /// failure, a 5xx or any other refusal answers nothing, and recovery keeps the same attempt as before.
     /// </summary>
     public async Task ConfirmSessionAsync(CancellationToken ct = default)
     {
@@ -1197,6 +1238,20 @@ public partial class PlaybackManager : IDisposable
         // A concurrent report may have carried this check and learned the end itself.
         if (string.Equals(_endedSessionId, sessionId, StringComparison.Ordinal))
             throw new PlaybackSessionEndedException(sessionId, _endedReason);
+        if (string.Equals(Volatile.Read(ref _missingSessionId), sessionId, StringComparison.Ordinal))
+            throw new PlaybackSessionMissingException(sessionId);
+    }
+
+    /// <summary>Whether a session request answered 404 for the current session (official #5512): it is gone.</summary>
+    public bool CurrentSessionMissing => _sessionId is { } current &&
+        string.Equals(Volatile.Read(ref _missingSessionId), current, StringComparison.Ordinal);
+
+    private void RecordMissingSession(string sessionId)
+    {
+        // A late answer for a session already replaced says nothing about the replacement.
+        if (!string.Equals(_sessionId, sessionId, StringComparison.Ordinal) ||
+            string.Equals(Interlocked.Exchange(ref _missingSessionId, sessionId), sessionId, StringComparison.Ordinal)) return;
+        LogToStateTrace($"Session {sessionId} is no longer on the server (404).");
     }
 
     /// <summary>
