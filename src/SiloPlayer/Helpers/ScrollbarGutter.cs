@@ -88,6 +88,7 @@ public static class ScrollbarGutter
             scroller.SetValue(AttachedProperty, true);
             scroller.RegisterPropertyChangedCallback(ScrollViewer.ScrollableHeightProperty, (sender, _) => Update((ScrollViewer)sender));
             scroller.RegisterPropertyChangedCallback(ScrollViewer.ScrollableWidthProperty, (sender, _) => Update((ScrollViewer)sender));
+            scroller.RegisterPropertyChangedCallback(ScrollViewer.HorizontalScrollBarVisibilityProperty, (sender, _) => Update((ScrollViewer)sender));
             scroller.RegisterPropertyChangedCallback(Control.PaddingProperty, (sender, _) => Update((ScrollViewer)sender));
             scroller.SizeChanged += (sender, _) => Update((ScrollViewer)sender);
             scroller.Loaded += (sender, _) => Update((ScrollViewer)sender);
@@ -112,7 +113,9 @@ public static class ScrollbarGutter
         }
         var floor = baseline.Value;
         var right = scroller.ScrollableHeight > .5 ? Math.Max(floor.Right, GetWidth(scroller)) : floor.Right;
-        var bottom = scroller.ScrollableWidth > .5 ? Math.Max(floor.Bottom, GetHeight(scroller)) : floor.Bottom;
+        // Carousel rails can overflow even though their horizontal scrollbar is hidden.
+        var bottom = scroller.ScrollableWidth > .5 && (scroller.HorizontalScrollBarVisibility is ScrollBarVisibility.Auto or ScrollBarVisibility.Visible)
+            ? Math.Max(floor.Bottom, GetHeight(scroller)) : floor.Bottom;
         var next = new Thickness(padding.Left, padding.Top, right, bottom);
         scroller.SetValue(WrittenProperty, next);
         if (!Same(padding, next)) scroller.Padding = next;
