@@ -60,13 +60,14 @@ internal static class UpstreamOct18UiNativeFixture
             Check(manage is not null, "Multiple administrator actions must be nested under Manage.");
             Check(Visible(manage!.Items).SequenceEqual(new[] { "Edit Metadata", "Match Item", "Refresh Metadata", "|", "Edit Markers", "Re-detect Credits", "Seek Previews", "Split Versions", "|", "Media Info", "View Play History" }),
                 "Manage must preserve upstream metadata/tool/inspection group order: " + string.Join(",", Visible(manage.Items)));
-            Check(Visible(menu.Items).SequenceEqual(new[] { "Reset Progress", "|", "Add to Watchlist", "Add to Collection", "Download", "Not Interested", "|", "Start a Watch Party", "|", "Manage" }),
-                "Overflow must separate Playback, Library, Party and Manage: " + string.Join(",", Visible(menu.Items)));
             Check(!AllActions(menu.Items).Any(item => item.Text.Contains("Subtitles")), "Subtitle search must leave More.");
             foreach (var width in new[] { 460d, 1280d })
             {
                 page.Width = width; page.UpdateLayout();
                 menu.ShowAt(page); await Task.Delay(80);
+                // Localized menu labels replace their fallbacks when the popup loads.
+                Check(Visible(menu.Items).SequenceEqual(new[] { "Play from Beginning", "Reset Progress", "|", "Add to Watchlist", "Add to Collection", "Download", "Not Interested", "|", "Start a Watch Party", "|", "Manage" }),
+                    "Overflow must separate Playback, Library, Party and Manage: " + string.Join(",", Visible(menu.Items)));
                 var peer = FrameworkElementAutomationPeer.FromElement(manage) ?? FrameworkElementAutomationPeer.CreatePeerForElement(manage);
                 Check(peer?.GetPattern(PatternInterface.ExpandCollapse) is IExpandCollapseProvider, "Native Manage must expose keyboard-accessible submenu expansion.");
                 ((IExpandCollapseProvider)peer!.GetPattern(PatternInterface.ExpandCollapse)!).Expand();
@@ -77,6 +78,7 @@ internal static class UpstreamOct18UiNativeFixture
                 menu.Hide(); await Task.Delay(40);
             }
             // A capability update can hide the only playback action after grouping.
+            Set(page, "_watchDetail", new WatchDetailResponse { UserData = new() });
             wire.SupportsReset = false; Call(page, "BuildMoreFlyout"); await Task.Delay(80);
             Check(Visible(menu.Items).First() == "Add to Watchlist", "An unavailable playback group must not leave a leading separator.");
             Check(AllActions(menu.Items).Single(item => item.Text == "Reset Progress").Visibility == Visibility.Collapsed,
