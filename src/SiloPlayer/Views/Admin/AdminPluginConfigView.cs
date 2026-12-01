@@ -1,6 +1,7 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Models.Admin;
 using SiloPlayer.Core.Services.Admin;
@@ -321,6 +322,17 @@ internal sealed class AdminPluginConfigView : UserControl, IDisposable
     {
         _serverErrors = errors;
         Refresh();
+    }
+
+    internal bool HasVisibleField(string key)
+    {
+        if (!_rows.TryGetValue(key, out var row)) return false;
+        for (DependencyObject? element = row.Row; element != null; element = VisualTreeHelper.GetParent(element))
+        {
+            if (element is UIElement { Visibility: Visibility.Collapsed }) return false;
+            if (ReferenceEquals(element, _root)) return true;
+        }
+        return false;
     }
 
     private AdminPluginConfigWrite? BuildWrite()

@@ -37,9 +37,10 @@ internal static partial class AdminIssueSettingsNativeFixture
     private sealed partial class Server : HttpMessageHandler
     {
         public TaskCompletionSource? LoadGate;
+        public TaskCompletionSource? KindsGate;
         public TaskCompletionSource? SaveGate;
         public TaskCompletionSource? TestGate;
-        public int SettingsReadStatus = 200, TrackersReadStatus = 200, SaveStatus = 200, TestMode;
+        public int SettingsReadStatus = 200, TrackersReadStatus = 200, KindsReadStatus = 200, SaveStatus = 200, TestMode;
         public bool Enabled = true, HasRows = true, HasPlugin = true, HasPrimary = true, HasSecondary = true, Tested;
         public string Destination = "primary", PrimaryTag = "\"primary-listed\"";
         private const string SecondaryTag = "\"secondary-listed\"";
@@ -69,7 +70,12 @@ internal static partial class AdminIssueSettingsNativeFixture
                 Revision++;
                 return SettingsAnswer();
             }
-            if (path == Trackers + "/available") return Json(HasPlugin ? TrackerKinds : """{"items":[]}""");
+            if (path == Trackers + "/available")
+            {
+                if (KindsGate is { } kinds) await kinds.Task.WaitAsync(ct);
+                return KindsReadStatus != 200 ? Problem(KindsReadStatus, "Tracker kinds read refused")
+                    : Json(HasPlugin ? TrackerKinds : """{"items":[]}""");
+            }
             if (path == Trackers)
             {
                 if (TrackersReadStatus != 200) return Problem(TrackersReadStatus, "Tracker read refused");
@@ -138,7 +144,8 @@ internal static partial class AdminIssueSettingsNativeFixture
     internal static async Task RunAsync(Window window)
     {
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var server = new Server { LoadGate = gate };
+        var kindsGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var server = new Server { LoadGate = gate, KindsGate = kindsGate, KindsReadStatus = 503 };
         using var http = new HttpClient(server);
         var client = new SiloApiClient(http);
         client.SetBaseUrl("https://fixture.invalid");
@@ -185,7 +192,18 @@ internal static partial class AdminIssueSettingsNativeFixture
             await CaptureWidthsAsync(window, host, Page(), "loading");
             server.LoadGate = null;
             gate.SetResult();
-            await Until(() => Shown(Page(), "IssuesTracker_secondary") && Shown(Page(), "IssuesEnabled"), "settings and tracker rows");
+            await Until(() => Shown(Page(), "IssuesEnabled") && Find<Button>(Page(), "IssuesTest_primary")?.IsEnabled == true,
+                "settings and tracker rows while kinds load");
+            Check(Find<Button>(Page(), "IssuesEdit_primary") is { IsEnabled: false }, "Edit waits for the tracker kinds");
+            server.KindsGate = null;
+            kindsGate.SetResult();
+            await Until(() => Shown(Page(), "IssuesRetryTrackerKinds"), "tracker kinds read error with a retry");
+            Check(Find<Button>(Page(), "IssuesEdit_primary") is { IsEnabled: false } &&
+                !HasText(Page(), "Tracker plugin unavailable", startsWith: true), "a failed kinds read blocks editing without implying a missing plugin");
+            server.KindsReadStatus = 200;
+            Click(Page(), "IssuesRetryTrackerKinds");
+            await Until(() => !Shown(Page(), "IssuesRetryTrackerKinds") && Find<Button>(Page(), "IssuesEdit_primary")?.IsEnabled == true,
+                "kinds retry restores editing without reopening the page");
 
             await ResizeAsync(window, host, 1440);
             await Until(() => SidebarHasIssues(shell), "visible Issues sidebar topic");
@@ -380,6 +398,7 @@ internal static partial class AdminIssueSettingsNativeFixture
         finally
         {
             gate.TrySetResult();
+            kindsGate.TrySetResult();
             toast.Unregister();
             outer.Content = null;
             window.Content = previousContent;

@@ -20,8 +20,10 @@ public sealed partial class AdminIssueSettingsPage
     {
         var controller = _controller;
         var root = XamlRoot;
-        if (controller == null || _dialog != null || root == null || !owner.IsCurrent || controller.State.Busy) return;
-        var kinds = controller.State.Kinds;
+        if (controller == null || _dialog != null || root == null) return;
+        var state = controller.State;
+        if (!ReferenceEquals(owner, state.Owner) || !state.CanOpenTrackerEditor) return;
+        var kinds = state.Kinds;
         if (row == null && kinds.Count == 0) return;
 
         using var draft = new AdminIssueTrackerEditorDraft(row, kinds);
@@ -101,7 +103,7 @@ public sealed partial class AdminIssueSettingsPage
         private readonly StackPanel _schemaHost = new();
         private readonly TextBlock _formError = Error("IssuesEditorFormError");
         private readonly StackPanel _conflict;
-        private readonly Dictionary<string, TextBlock> _errors = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, (StackPanel Row, TextBlock Error)> _errors = new(StringComparer.Ordinal);
         private IReadOnlyList<AdminIssueTrackerRequestServer> _servers = [];
         private AdminPluginConfigView? _schema;
         private bool _syncing;
@@ -255,11 +257,21 @@ public sealed partial class AdminIssueSettingsPage
             _conflict.Visibility = Visible(_draft.Conflict);
             _kind.IsEnabled = !_draft.Editing && !_draft.Saving;
             _name.IsEnabled = _request.IsEnabled = _url.IsEnabled = _key.IsEnabled = _match.IsEnabled = _enabled.IsEnabled = !_draft.Saving;
-            ShowError(_formError, _draft.FormError);
-            foreach (var (key, control) in _errors) ShowError(control, _draft.FieldErrors.GetValueOrDefault(key));
+            foreach (var (key, slot) in _errors) ShowError(slot.Error, _draft.FieldErrors.GetValueOrDefault(key));
             _schema?.SetBusy(_draft.Saving);
-            _schema?.SetServerErrors(_draft.FieldErrors.Where(field => field.Key.StartsWith("config.", StringComparison.Ordinal))
-                .ToDictionary(field => field.Key["config.".Length..], field => field.Value, StringComparer.Ordinal));
+            const string configPrefix = "config.";
+            _schema?.SetServerErrors(_draft.FieldErrors.Where(field => field.Key.StartsWith(configPrefix, StringComparison.Ordinal))
+                .ToDictionary(field => field.Key[configPrefix.Length..], field => field.Value, StringComparer.Ordinal));
+
+            var messages = new List<string>();
+            if (_draft.FormError is { } formError) messages.Add(formError);
+            foreach (var (key, message) in _draft.FieldErrors)
+            {
+                if (_errors.TryGetValue(key, out var slot) && slot.Row.Visibility == Visibility.Visible) continue;
+                if (key.StartsWith(configPrefix, StringComparison.Ordinal) && _schema?.HasVisibleField(key[configPrefix.Length..]) == true) continue;
+                messages.Add(message);
+            }
+            ShowError(_formError, string.Join("\n", messages));
         }
 
         private StackPanel Field(TextBlock label, Control control, string? errorKey = null, string? help = null)
@@ -268,7 +280,8 @@ public sealed partial class AdminIssueSettingsPage
             if (help != null) row.Children.Add(U.Text(help, 13, muted: true));
             if (errorKey != null)
             {
-                var error = _errors[errorKey] = Error("IssuesEditorError_" + errorKey);
+                var error = Error("IssuesEditorError_" + errorKey);
+                _errors[errorKey] = (row, error);
                 row.Children.Add(error);
             }
             return row;

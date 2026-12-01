@@ -26,7 +26,7 @@ internal static partial class AdminIssueSettingsNativeFixture
     {
         public string? EditTag;
         public bool PrimaryOptionalSecret = true, Created, WriteKeptSecrets, WriteClearedSecret, WriteBorrowed;
-        public bool WriteReplacedSecrets;
+        public bool WriteReplacedSecrets, HiddenEditErrors;
         public TaskCompletionSource? CreationGate;
         public int EditStatus = 200;
 
@@ -77,7 +77,13 @@ internal static partial class AdminIssueSettingsNativeFixture
             }
             if (EditStatus == 422)
             {
-                var rejected = Json("""
+                var rejected = Json(HiddenEditErrors ? """
+                    {"type":"validation_failed","detail":"Tracker validation failed.","errors":[
+                      {"location":"body.config","code":"invalid","detail":"Tracker config is invalid."},
+                      {"location":"body.config.unknown","code":"invalid","detail":"Unknown config field."},
+                      {"location":"body.match_by_email","code":"invalid","detail":"Email matching was refused."},
+                      {"location":"body.base_url","code":"invalid","detail":"Borrowed URL is invalid."}]}
+                    """ : """
                     {"type":"validation_failed","detail":"Tracker validation failed.","errors":[
                       {"location":"body.config.project","code":"invalid","detail":"Project does not exist."},
                       {"location":"body","code":"invalid","detail":"Check the tracker settings."}]}
@@ -220,6 +226,21 @@ internal static partial class AdminIssueSettingsNativeFixture
         Check(TextField(edit, SchemaPrefix + "project").Text == "Invalid project", "validation errors retain the draft");
         await Capture(edit, "form-error");
         await Capture(edit, "field-error", bottom: true);
+
+        request = Find<ComboBox>(edit, "IssuesEditorRequestServer")!;
+        await Until(() => request.Items.Count == 2, "edit borrowing options");
+        Choose(request, 1);
+        await Until(() => !Shown(edit, "IssuesEditorUrl"), "borrowed URL field is hidden");
+        server.HiddenEditErrors = true;
+        Invoke(DialogButton(edit, "Save"));
+        var formError = Find<TextBlock>(edit, "IssuesEditorFormError")!;
+        await Until(() => formError.Visibility == Visibility.Visible &&
+            formError.Text.Contains("Tracker config is invalid.", StringComparison.Ordinal) &&
+            formError.Text.Contains("Unknown config field.", StringComparison.Ordinal) &&
+            formError.Text.Contains("Email matching was refused.", StringComparison.Ordinal) &&
+            formError.Text.Contains("Borrowed URL is invalid.", StringComparison.Ordinal), "unmapped errors shown at the form level");
+        server.HiddenEditErrors = false;
+        Choose(request, 0);
 
         server.EditStatus = 412;
         Invoke(DialogButton(edit, "Save"));
