@@ -72,16 +72,15 @@ public sealed class EditPersonDialog : ContentDialog
         var narrow = width < 640;
         var formWidth = Math.Max(220, Math.Min(622, width - (narrow ? 92 : 82)));
         var bodyWidth = formWidth + (narrow ? 10 : 0);
-        // The scroller holds the width and the form fills it. Wide: a scrolling form narrows beside its gutter. Narrow: the scroller
-        // takes the gutter's 16px (10 of its own and 6 of the dialog's right inset), see FitForm.
+        // Keep the scroller inside the dialog's content area, including its scrollbar gutter.
         _narrow = narrow; _form.Width = double.NaN; if (!narrow) _form.Margin = new Thickness(0);
         var scroller = (ScrollViewer)Content;
-        scroller.Width = formWidth + (narrow ? NarrowBarRoom : 0); scroller.Margin = new Thickness(0, 0, narrow ? bodyWidth - formWidth - NarrowBarRoom : 0, 0);
+        scroller.Width = bodyWidth;
         FitForm();
         scroller.HorizontalContentAlignment = HorizontalAlignment.Stretch;
         if (Title is Grid header) header.Width = bodyWidth;
         _heading.TextAlignment = narrow ? TextAlignment.Center : TextAlignment.Left;
-        EditorDialogPresentation.ReflowCommands(this, narrow, new Thickness(24, 0, narrow ? 34 : 24, 24), buttonHeight: 36, stackNarrow: true);
+        EditorDialogPresentation.ReflowCommands(this, narrow, new Thickness(24, 0, 24 + (narrow ? NarrowBarRoom : 0), 24), buttonHeight: 36, stackNarrow: true);
         ((ScrollViewer)Content).MaxHeight = Math.Max(160, (XamlRoot?.Size.Height ?? 800) - 174);
         _form.RowDefinitions.Clear(); int row = 0, col = 0;
         foreach (var input in _groups.Values)
