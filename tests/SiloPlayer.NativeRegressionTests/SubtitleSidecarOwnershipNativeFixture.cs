@@ -889,7 +889,7 @@ internal static class SubtitleSidecarOwnershipNativeFixture
 
     internal static async Task RunBusyAsync(StackPanel parent)
     {
-        foreach (var scenario in new[] { "exhausted", "recovered", "recovered-playing", "viewer-pauses", "viewer-resumes", "viewer-seeks", "newer-off", "newer-track", "superseded-exhausted", "aba", "load", "profile", "close", "translation-completed", "translation-completed-reload", "timeout", "oversized-declared", "oversized-chunked", "not-found", "not-found-automatic", "no-context-load", "no-context-sync-stop", "oversized-recovered", "fallback-newer-off", "fallback-profile", "fallback-load", "fallback-sync-stop" })
+        foreach (var scenario in new[] { "exhausted", "recovered", "recovered-playing", "viewer-pauses", "viewer-resumes", "viewer-seeks", "newer-off", "newer-track", "superseded-exhausted", "aba", "load", "profile", "close", "translation-completed", "translation-completed-reload", "timeout", "oversized-declared", "oversized-chunked", "not-found", "not-found-automatic", "no-context-load", "no-context-sync-stop", "fallback-newer-off", "fallback-profile", "fallback-load", "fallback-sync-stop" })
         {
             await CheckBusyAsync(parent, scenario);
             Program.Log("PASS: busy sidecar " + scenario);
@@ -1503,7 +1503,7 @@ internal static class SubtitleSidecarOwnershipNativeFixture
     private static async Task CheckBusyAsync(StackPanel parent, string scenario)
     {
         var recovers = scenario.StartsWith("recovered", StringComparison.Ordinal) || scenario.StartsWith("viewer-", StringComparison.Ordinal);
-        var urlFallback = scenario is "timeout" or "oversized-recovered" || scenario.StartsWith("fallback-", StringComparison.Ordinal);
+        var urlFallback = scenario == "timeout" || scenario.StartsWith("fallback-", StringComparison.Ordinal);
         var fallbackRetired = scenario.StartsWith("fallback-", StringComparison.Ordinal);
         var readFailure = urlFallback || scenario is "oversized-declared" or "oversized-chunked" or "not-found" or "not-found-automatic";
         var translationReload = scenario == "translation-completed-reload";
@@ -1742,7 +1742,12 @@ internal static class SubtitleSidecarOwnershipNativeFixture
                 Require((int)Get(service, "_liveSubtitleSid")! == priorSid && (Get(service, "_liveSubtitlePath") as string) == livePath && File.Exists(livePath),
                     "Refused stored translation removed the live SID or its cue file.");
             if (translationCompleted || scenario is "exhausted" or "missing-native-503") Require(subtitles.EngRequests == 4, "Exhausted busy read exceeded its attempt budget.");
-            if (readFailure) Require(subtitles.EngRequests == 2, "Non-busy failure did not use exactly one managed fallback read.");
+            // Over 16 MiB a text sidecar is final (#94): the disk-streaming fallback has the same text limit.
+            var oversized = scenario is "oversized-declared" or "oversized-chunked";
+            if (oversized)
+                Require(subtitles.EngRequests == 1 && notices.Any(n => n.Contains("16 MiB download limit", StringComparison.Ordinal)),
+                    "An oversized text sidecar was read again or lost its download-limit notice.");
+            else if (readFailure) Require(subtitles.EngRequests == 2, "Non-busy failure did not use exactly one managed fallback read.");
             if (scenario is "newer-off" or "newer-track" or "load" or "profile" or "close" or "no-context-sync-stop") Require(subtitles.EngRequests == 1, "Retired busy read continued requesting.");
             using var logReader = new StreamReader(new FileStream(Path.Combine(Program.ResultDirectory, "mpv_log.txt"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
             var nativeLog = logReader.ReadToEnd();
@@ -3300,12 +3305,12 @@ internal static class SubtitleSidecarOwnershipNativeFixture
                             if (count == 1 || !HoldOnlyFirstSubtitle) { Entered.TrySetResult(); await Release.Task; }
                             if (OpaqueEnglish && count > 1) { FallbackEntered.TrySetResult(); await FallbackRelease.Task; }
                             if (count <= BusyResponses || count > BusyAfter || BusyChangedFile && request.Request.Url.AbsolutePath == "/changed-eng.srt") { request.Response.StatusCode = 503; request.Response.Headers["Retry-After"] = "1"; request.Response.Close(); return; }
-                            var fallbackCase = ReadFailure is "timeout" or "oversized-recovered" || ReadFailure?.StartsWith("fallback-", StringComparison.Ordinal) == true;
+                            var fallbackCase = ReadFailure == "timeout" || ReadFailure?.StartsWith("fallback-", StringComparison.Ordinal) == true;
                             if (fallbackCase && count > 1) { FallbackEntered.TrySetResult(); await FallbackRelease.Task; }
                             if (ReadFailure?.StartsWith("fallback-", StringComparison.Ordinal) == true && count == 1) { request.Response.StatusCode = 500; request.Response.Close(); return; }
                             if (ReadFailure is "not-found" or "not-found-automatic") { request.Response.StatusCode = 404; request.Response.Close(); return; }
                             if (ReadFailure == "timeout" && count == 1) await Task.Delay(TimeSpan.FromSeconds(10));
-                            if (ReadFailure is "oversized-declared" or "oversized-chunked" || ReadFailure == "oversized-recovered" && count == 1)
+                            if (ReadFailure is "oversized-declared" or "oversized-chunked")
                             {
                                 request.Response.ContentType = "application/x-subrip";
                                 if (ReadFailure == "oversized-chunked") request.Response.SendChunked = true;
