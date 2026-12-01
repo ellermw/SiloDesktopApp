@@ -103,16 +103,33 @@ public sealed class AdminIssueSettingsControllerTests
     }
 
     [Fact]
-    public async Task TrackerListAndKindsCanFailSeparatelyFromGeneral()
+    public async Task TrackerListAndKindsFailureDoesNotBlockSavingAnEnabledChange()
     {
         using var h = new Harness();
-        h.Override = request => request.RequestUri!.AbsolutePath.StartsWith(Trackers, StringComparison.Ordinal) ? Problem(503) : null;
+        h.Override = request =>
+        {
+            if (request.RequestUri!.AbsolutePath.StartsWith(Trackers, StringComparison.Ordinal)) return Problem(503);
+            if (request.Method != HttpMethod.Patch || request.RequestUri.AbsolutePath != Settings) return null;
+            Assert.Equal("\"saved\"", request.Headers.IfMatch.Single().ToString());
+            return AdminMonitorKit.Json("""{"enabled":false,"active_tracker_connection_id":"one","etag":"\"new\""}""");
+        };
         await h.Page.OpenAsync();
         Assert.True(h.Page.State.TrackersFailed);
         Assert.False(h.Page.State.KindsLoading);
         Assert.Empty(h.Page.State.Trackers);
         Assert.Empty(h.Page.State.Kinds);
         Assert.Equal(new AdminIssueSettingsDraft(true, "one"), h.Page.State.Draft);
+
+        h.Page.SetEnabled(false);
+        Assert.True(h.Page.State.CanSave);
+        await h.Page.SaveAsync();
+
+        Assert.Equal("\"new\"", h.Page.State.Settings!.ETag);
+        Assert.Equal(0, h.Page.State.Changes);
+        var index = Array.IndexOf(h.Kit.Http.Requests.ToArray(), "PATCH " + Settings);
+        using var body = JsonDocument.Parse(h.Kit.Http.Bodies.ToArray()[index]);
+        Assert.False(body.RootElement.GetProperty("enabled").GetBoolean());
+        Assert.Equal("one", body.RootElement.GetProperty("active_tracker_connection_id").GetString());
     }
 
     [Fact]

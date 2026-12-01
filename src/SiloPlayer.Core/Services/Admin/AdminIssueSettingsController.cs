@@ -84,7 +84,7 @@ public sealed record AdminIssueSettingsState
     public int Changes => (EnabledDirty ? 1 : 0) + (DestinationDirty ? 1 : 0);
     public bool Busy => Saving || Testing || Deleting;
     public bool CanSave => Owner?.IsCurrent == true && !Busy && !SettingsLoading && !SettingsFailed && !Conflict && Changes > 0 &&
-        Draft is { } draft && (draft.Destination == "" || Trackers.Any(row => row.Id == draft.Destination));
+        Draft is { } draft && (!DestinationDirty || draft.Destination == "" || Trackers.Any(row => row.Id == draft.Destination));
 }
 
 public sealed record AdminIssueSettingsNotice(string Text, bool Error);
