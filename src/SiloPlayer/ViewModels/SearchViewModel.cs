@@ -67,6 +67,7 @@ public partial class SearchViewModel : ObservableObject
         SetLocalizedMessage(nameof(OutsideError), () => null, value => OutsideError = value);
     }
     private CancellationTokenSource? _searchCts;
+    internal TimeProvider CompanionSearchClock { get; init; } = TimeProvider.System;
     private bool _peopleSearchPending;
     private bool _outsideSearchStarted;
     private CancellationTokenSource? _filtersCts;

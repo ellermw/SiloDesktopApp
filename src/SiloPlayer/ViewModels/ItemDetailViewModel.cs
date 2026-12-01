@@ -50,6 +50,7 @@ public partial class ItemDetailViewModel : ObservableObject,
     private Task _pendingLocalProgressSave = Task.CompletedTask;
     private readonly List<(PlaybackProgressUpdated Message, Task Settled)> _initialProgressSaves = [];
     private CancellationTokenSource? _progressSettlementCts;
+    internal TimeProvider InitialProgressClock { get; init; } = TimeProvider.System;
     private CancellationTokenSource? _remoteStateReadCts;
     private ApiRequestContext? _remoteStateReadContext;
     public long WatchedStateRevision => Volatile.Read(ref _watchedStateGeneration);
