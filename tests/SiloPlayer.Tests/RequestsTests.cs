@@ -40,7 +40,8 @@ public sealed class RequestsTests
         var api = new RequestsApi(client);
         var publications = 0;
         api.StatusChanged += () => Interlocked.Increment(ref publications);
-        var timeout = TimeSpan.FromSeconds(5);
+        // The handler gates the request order; this is only a deadlock guard on a busy VM.
+        var timeout = TimeSpan.FromSeconds(30);
         var first = api.GetStatusAsync();
         try
         {
@@ -58,7 +59,7 @@ public sealed class RequestsTests
             Assert.False((await first.WaitAsync(timeout)).RequestsEnabled);
             Assert.False((await second.WaitAsync(timeout)).RequestsEnabled);
             if (newer != null) Assert.False((await newer.WaitAsync(timeout)).RequestsEnabled);
-            Assert.False((await api.GetStatusAsync()).RequestsEnabled);
+            Assert.False((await api.GetStatusAsync().WaitAsync(timeout)).RequestsEnabled);
             Assert.Equal(1, publications);
             Assert.Equal(2, wire.Reads);
         }

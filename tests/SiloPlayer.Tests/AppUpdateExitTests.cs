@@ -174,6 +174,17 @@ public sealed class AppUpdateExitTests
         var app = Path.Combine(root, "SiloPlayer.exe"); var marker = Path.Combine(root, "still-running");
         var script = Path.Combine(root, "gate-check.ps1");
         static string Quote(string value) => "'" + value.Replace("'", "''") + "'";
+        // Keep the synthetic setup alive until the test has checked the gate.
+        var releaseName = "SiloSetupRelease-" + Guid.NewGuid().ToString("N");
+        using var release = new EventWaitHandle(false, EventResetMode.ManualReset, releaseName);
+        var setupCommand = $$"""
+            $ErrorActionPreference='Stop'
+            $release=[Threading.EventWaitHandle]::OpenExisting({{Quote(releaseName)}})
+            try {
+                if(-not $release.WaitOne(60000)){throw 'Synthetic setup was not released'}
+            } finally {$release.Dispose()}
+            """;
+        var encodedSetup = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(setupCommand));
         await File.WriteAllTextAsync(script, $$"""
             $ErrorActionPreference='Stop'
             $tokens=$null; $errors=$null
@@ -183,14 +194,15 @@ public sealed class AppUpdateExitTests
             . ([scriptblock]::Create($function.Extent.Text))
             $gate=[Threading.Mutex]::new($true,{{Quote(AppUpdateInstallGate.NameFor(app))}})
             try {
-                $setup=Start-Process (Join-Path $PSHOME 'powershell.exe') -WindowStyle Hidden -ArgumentList @('-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 2') -PassThru
+                $setup=Start-Process (Join-Path $PSHOME 'powershell.exe') -WindowStyle Hidden -ArgumentList @('-NoProfile','-NonInteractive','-EncodedCommand',{{Quote(encodedSetup)}}) -PassThru
                 try {
                     $long=$false; $warningFailed=$false
                     try {$long=Wait-UpdateSetup -Process $setup -WarningAfterMilliseconds 10 -OnLongRunning {
                         [IO.File]::WriteAllText({{Quote(marker)}},'waiting')
                         if({{(journalFails ? "$true" : "$false")}}){throw 'Synthetic journal failure'}
-                    } } catch {if(-not {{(journalFails ? "$true" : "$false")}}){throw};$warningFailed=$true}
+                    } } catch {if(-not {{(journalFails ? "$true" : "$false")}} -or $_.Exception.Message -ne 'Synthetic journal failure'){throw};$warningFailed=$true}
                     if((-not $long -and -not $warningFailed) -or -not $setup.HasExited){throw 'Setup wait ended early'}
+                    if($setup.ExitCode -ne 0){throw 'Synthetic setup failed'}
                 }finally{$setup.Dispose()}
             }finally{$gate.ReleaseMutex();$gate.Dispose()}
             """);
@@ -198,16 +210,25 @@ public sealed class AppUpdateExitTests
         { UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden, RedirectStandardError = true };
         foreach (var argument in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script }) start.ArgumentList.Add(argument);
         using var process = Process.Start(start)!;
+        var error = process.StandardError.ReadToEndAsync();
+        var timeout = TimeSpan.FromSeconds(30);
         try
         {
-            var until = DateTime.UtcNow.AddSeconds(8);
-            while (!File.Exists(marker) && !process.HasExited && DateTime.UtcNow < until) await Task.Delay(20);
-            Assert.True(File.Exists(marker), process.HasExited ? await process.StandardError.ReadToEndAsync() : "Setup timeout marker missing");
-            Assert.True(AppUpdateInstallGate.InstallationInProgress(app));
-            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
-            Assert.True(process.ExitCode == 0, await process.StandardError.ReadToEndAsync());
+            try
+            {
+                var elapsed = Stopwatch.StartNew();
+                while (!File.Exists(marker) && !process.HasExited && elapsed.Elapsed < timeout) await Task.Delay(20);
+                Assert.True(File.Exists(marker), process.HasExited ? await error : "Setup timeout marker missing");
+                Assert.True(AppUpdateInstallGate.InstallationInProgress(app));
+            }
+            finally
+            {
+                release.Set();
+                await process.WaitForExitAsync().WaitAsync(timeout);
+            }
+            Assert.True(process.ExitCode == 0, await error);
             Assert.False(AppUpdateInstallGate.InstallationInProgress(app));
         }
-        finally { await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10)); Directory.Delete(root, true); }
+        finally { Directory.Delete(root, true); }
     }
 }
