@@ -160,6 +160,7 @@ internal static partial class AdminIssueSettingsNativeFixture
             !Shown(add, "IssuesEditorUrl") && !Shown(add, "IssuesEditorApiKey"), "borrowing hides manual connection fields and plugin credentials remain masked");
         await Capture(add, "borrowing");
         await Capture(add, "masked", bottom: true);
+        var settingsReads = server.Requests.Count(line => line == "GET " + Settings);
         var creation = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         server.CreationGate = creation;
         try
@@ -172,6 +173,9 @@ internal static partial class AdminIssueSettingsNativeFixture
         await Closed();
         Check(server.WriteBorrowed && Shown(page, "IssuesTracker_created") && HasText(toasts, "Tracker saved"),
             "creation submits typed settings with the request connection and refreshes the list");
+        Check(server.Requests.Count(line => line == "GET " + Settings) > settingsReads &&
+            Find<ComboBox>(page, "IssuesDestination")!.Items.OfType<ComboBoxItem>().Any(item => item.Tag as string == "created"),
+            "creation refreshes General settings and offers the new tracker as a destination");
 
         var edit = await Open("IssuesEdit_primary");
         var required = Secret(edit, SchemaPrefix + "required_secret");
@@ -182,10 +186,15 @@ internal static partial class AdminIssueSettingsNativeFixture
             "Edit fixes the kind and leaves saved credentials blank, with no clear action for a required secret");
         await Capture(edit, "edit");
         await Capture(edit, "saved-secrets", bottom: true);
+        settingsReads = server.Requests.Count(line => line == "GET " + Settings);
+        var trackerReads = server.Requests.Count(line => line == "GET " + Trackers);
         Invoke(DialogButton(edit, "Save"));
         await Closed();
         Check(server.WriteKeptSecrets && !server.WriteClearedSecret && server.EditTag == "\"primary-listed\"",
             "a save that keeps credentials sends no secret settings and uses the validator from when the editor opened");
+        Check(server.Requests.Count(line => line == "GET " + Settings) > settingsReads &&
+            server.Requests.Count(line => line == "GET " + Trackers) > trackerReads,
+            "editing refreshes both the tracker list and General settings");
 
         edit = await Open("IssuesEdit_primary");
         Secret(edit, "IssuesEditorApiKey").Password = DummyApiKey;
