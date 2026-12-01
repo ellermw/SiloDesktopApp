@@ -149,7 +149,7 @@ internal static partial class EpisodeQuickPlayNativeFixture
         }
         finally { scope.Wire.ReleaseWatch.TrySetResult(); }
         await Until(() => prefetchedPlay.IsEnabled && scope.Wire.Starts.Count == 1);
-        Check(scope.Wire.Watches.Count == 1 && scope.Wire.Watches[0].Query == "?library_id=73" &&
+        Check(scope.Wire.Watches.Count == 1 && LibraryScoped(scope.Wire.Watches[0]) &&
             scope.Wire.Starts[0].GetProperty("start_position").GetDouble() == 91,
             "Scoped playback did not consume its matching library-scoped prefetch and normal resume position.");
     }
@@ -437,7 +437,7 @@ internal static partial class EpisodeQuickPlayNativeFixture
             await Until(() => play.IsEnabled);
         }
         Check(scope.Wire.Starts.Count == 1 && scope.Player.ContentId == "new-scoped-episode" &&
-            scope.Wire.Watches.Count == 2 && scope.Wire.Watches[1].Query == "?library_id=73",
+            scope.Wire.Watches.Count == 2 && LibraryScoped(scope.Wire.Watches[1]),
             "The superseded ordinary request reached /start or replaced the newer scoped episode.");
     }
 
@@ -462,7 +462,7 @@ internal static partial class EpisodeQuickPlayNativeFixture
         await ordinary.WaitAsync(TimeSpan.FromSeconds(3));
         await Until(() => play.IsEnabled);
         Check(scope.Wire.Starts.Count == 2 && scope.Wire.Watches.Count == 2 &&
-            scope.Wire.Watches[0].AbsolutePath.EndsWith("/accepted-scoped-episode") && scope.Wire.Watches[0].Query == "?library_id=73" &&
+            scope.Wire.Watches[0].AbsolutePath.EndsWith("/accepted-scoped-episode") && LibraryScoped(scope.Wire.Watches[0]) &&
             scope.Wire.Watches[1].AbsolutePath.EndsWith("/queued-ordinary") &&
             scope.Player.ContentId == "queued-ordinary" && scope.Player.Manager?.CurrentSession != null && scope.Player.ErrorMessage == null,
             "The accepted still action did not start before its queued ordinary successor.");
@@ -820,6 +820,10 @@ internal static partial class EpisodeQuickPlayNativeFixture
         }
         finally { parent.Children.Remove(page); parent.Children.Remove(card); parent.Children.Remove(outside); }
     }
+
+    // Watch reads carry backdrop_width as well since #144; the captured scope is the single library_id parameter.
+    private static bool LibraryScoped(Uri watch) =>
+        watch.Query.TrimStart('?').Split('&').Where(part => part.StartsWith("library_id=", StringComparison.Ordinal)).SequenceEqual(["library_id=73"]);
 
     /// <summary>
     /// A profile switch reloads the shell for the new profile (#81: MainWindow handles ProfileChanged), and those reads
