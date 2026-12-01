@@ -158,6 +158,7 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
     public bool DeferImageLoading { get; set; }
     public bool DeferOverlayLoading { get; set; }
     public bool SuppressImageLoading { get; set; }
+    internal Func<bool>? IsCurrentPresentation { get; set; }
     private DecodedArtworkCache.Key? _decodedArtworkKey;
     private readonly ArtworkReveal _reveal;
 
@@ -690,7 +691,7 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
 
     private bool ActivateCard()
     {
-        if (MediaItem == null) return false;
+        if (MediaItem == null || IsCurrentPresentation?.Invoke() == false) return false;
 
         if (MediaItem.Type == "box_set")
         {
@@ -762,7 +763,7 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
     private async void QueuePlaybackPrefetch()
     {
         var item = MediaItem;
-        if (item == null || item.Type == "box_set" || SelectionMode)
+        if (item == null || item.Type == "box_set" || SelectionMode || IsCurrentPresentation?.Invoke() == false)
             return;
 
         CancelPlaybackPrefetch();
@@ -774,7 +775,7 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
             // playback API traffic. A deliberate hover is early enough to hide
             // the watch-detail request behind the user's decision time.
             await Task.Delay(140, ct);
-            if (!ct.IsCancellationRequested && ReferenceEquals(MediaItem, item))
+            if (!ct.IsCancellationRequested && ReferenceEquals(MediaItem, item) && IsCurrentPresentation?.Invoke() != false)
             {
                 // Warm the same library scope the click will navigate with.
                 var libraryId = MediaNavigationContext.LibraryId(this);

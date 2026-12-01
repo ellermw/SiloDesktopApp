@@ -7,6 +7,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using SiloPlayer;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Helpers;
 using SiloPlayer.Services;
@@ -112,8 +113,19 @@ internal static class SettingsVisualOct24NativeFixture
             var bitrate = (ComboBox)page.FindName("MaxBitrateComboBox");
             Program.Log($"Unset bitrate: selected='{(bitrate.SelectedItem as ComboBoxItem)?.Content}', first tag type={((bitrate.Items[0] as ComboBoxItem)?.Tag)?.GetType().Name ?? "null"}");
             if (bitrate.SelectedItem is not ComboBoxItem { Content: "No limit" }) failures.Add("Unset bitrate has a blank select instead of No limit.");
-            frame.Content = page;
-            window.RestoreMainPane();
+            var firstSettingsFrame = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            void ObserveFirstFrame(object? sender, object args) => firstSettingsFrame.TrySetResult(
+                nav.IsPaneOpen && nav.PaneDisplayMode == NavigationViewPaneDisplayMode.Left && !browsingState.BrowsingOpen);
+            Microsoft.UI.Xaml.Media.CompositionTarget.Rendering += ObserveFirstFrame;
+            try
+            {
+                frame.Content = page;
+                window.RestoreMainPane();
+                Check(await firstSettingsFrame.Task.WaitAsync(TimeSpan.FromSeconds(3)),
+                    "Settings reached its first frame with the desktop pane still compact or the saved preference changed.");
+                Program.Log("PASS: the first Settings frame has an expanded pane and preserves the compact browsing preference.");
+            }
+            finally { Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= ObserveFirstFrame; }
             await Task.Delay(120);
             if (!nav.IsPaneOpen || browsingState.BrowsingOpen)
             {
@@ -251,7 +263,8 @@ internal static class SettingsVisualOct24NativeFixture
                 }
                 if (section == "HomeScreen")
                 {
-                    var heading = Descendants<TextBlock>((DependencyObject)page.FindName("HomeScreenPanel")).First(text => text.Text == "Home screen");
+                    var heading = Descendants<TextBlock>((DependencyObject)page.FindName("HomeScreenPanel"))
+                        .First(text => text.Text == AppStrings.Get("web.settings.homeScreen.title"));
                     if (heading.FontSize != 32) failures.Add("Home Screen ContentControl missed the shared current page-header layout.");
                     var home = (Border)page.FindName("HomePreferencesGroup");
                     if (home.Child is not Grid) failures.Add("Home Screen ContentControl missed shared section-column layout.");

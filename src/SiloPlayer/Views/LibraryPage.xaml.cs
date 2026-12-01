@@ -1491,6 +1491,7 @@ public sealed partial class LibraryPage : Page,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             Content = optionsHost,
         };
+        ScrollbarGutter.Reserve(optionsScroll); // facet checkboxes and counts stay clear of the scrollbar while it scrolls
         var footer = new Grid
         {
             ColumnDefinitions =

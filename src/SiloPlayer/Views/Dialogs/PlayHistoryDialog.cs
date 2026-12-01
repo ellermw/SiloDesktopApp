@@ -29,8 +29,8 @@ public sealed class PlayHistoryDialog : ContentDialog
         Title = AppStrings.Get("web.item.menu.viewPlayHistory"); CloseButtonText = AppStrings.Get("web.ui.close"); this.KeyedDialog(title: "web.item.menu.viewPlayHistory", close: "web.ui.close");
         SiloPlayer.Services.AppLocalization.Register(this, RefreshPagingLabel);
         var body = new StackPanel { Spacing = 16, HorizontalAlignment = HorizontalAlignment.Stretch }; body.Children.Add(_status); body.Children.Add(_rows); body.Children.Add(_more);
-        var scroll = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            HorizontalScrollMode = ScrollMode.Disabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        var scroll = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollMode = ScrollMode.Disabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, HorizontalContentAlignment = HorizontalAlignment.Stretch });
         Content = scroll; Opened += async (_, _) => { body.MaxWidth = Math.Max(0, Math.Min(850, (XamlRoot?.Size.Width ?? 1000) - 80)); scroll.MaxHeight = (XamlRoot?.Size.Height ?? 800) * .75; await Load(); };
         _more.Click += async (_, _) => await Load(); Closed += (_, _) => _lifetime.Cancel();
     }

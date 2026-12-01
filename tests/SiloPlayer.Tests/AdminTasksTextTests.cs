@@ -86,6 +86,8 @@ public sealed class AdminTasksTextTests
     {
         Assert.Equal("Queue Media Library Scans", AdminTasksText.TaskName(Task("scan_libraries")));
         Assert.Equal("Rebuild Catalog Search Index", AdminTasksText.TaskName(Task("rebuild_catalog_search_index")));
+        Assert.Equal("Process Issues", AdminTasksText.TaskName(Task("issue_work")));
+        Assert.Equal("Notifies reporters about issue updates and syncs status with the issue tracker", AdminTasksText.TaskDescription(Task("issue_work")));
         Assert.Equal("Server name", AdminTasksText.TaskName(Task("plugin:7:feed")));
         Assert.Equal("Server name", AdminTasksText.TaskName(Task("not_in_catalog")));
         Assert.Equal("Server description", AdminTasksText.TaskDescription(Task("plugin:7:feed")));

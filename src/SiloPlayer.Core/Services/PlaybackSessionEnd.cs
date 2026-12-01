@@ -21,6 +21,17 @@ public sealed class PlaybackSessionEndedException(string sessionId, PlaybackSess
 }
 
 /// <summary>
+/// The owned control check (a progress post or the recovery replan) learned the current attempt is gone for an ordinary
+/// reason: a 404 after an idle expiry, the client's own stop, an abort or an unknown id (official #5512). Unlike
+/// <see cref="PlaybackSessionEndedException"/> the player may start a replacement attempt at its position.
+/// </summary>
+public sealed class PlaybackSessionMissingException(string sessionId, Exception? inner = null)
+    : Exception("The server no longer has this playback session.", inner)
+{
+    public string SessionId { get; } = sessionId;
+}
+
+/// <summary>
 /// The paused-session timeout's client contract (official protocol v3 §6.3, silo-server #5180 and #5225): which starts
 /// advertise paused_timeout_v1, which answers end a session, and the notice the player shows when it leaves.
 /// </summary>
@@ -47,6 +58,16 @@ public static class PlaybackSessionEndRules
     /// answer is reported: the server answers playback_session_ended for every stopped attempt, an expiry included.
     /// </summary>
     public static bool TicketRefusalEndsPlayback(Exception? error) => error is ApiException { StatusCode: 410 } && Classify(error) == PlaybackSessionEndReason.PausedTimeout;
+
+    /// <summary>
+    /// Whether a failed session request (a progress post or a replan, never a media request) says the attempt is gone
+    /// for an ordinary reason: its 404 (official #5512; protocol v3 §2.5 step 3). A media 404, or a proxy's generic 410,
+    /// says nothing by itself; it only prompts that request. A 5xx or a network failure is not an answer either.
+    /// </summary>
+    public static bool IsSessionMissing(Exception? error) =>
+        error is ApiException { StatusCode: 404 } api && !Names(api, TransportSupersededCode);
+
+    private const string TransportSupersededCode = "playback_transport_superseded";
 
     /// <summary>
     /// Whether a start advertises paused_timeout_v1: only a video the viewer watches here, which leaves on the paused

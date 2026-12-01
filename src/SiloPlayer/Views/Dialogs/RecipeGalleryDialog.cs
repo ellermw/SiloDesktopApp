@@ -449,12 +449,12 @@ public static partial class RecipeGalleryDialog
         var cardHost = new StackPanel();
         cardHost.Children.Add(cards);
         cardHost.Children.Add(empty);
-        root.Children.Add(new ScrollViewer
+        root.Children.Add(SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer
         {
             MaxHeight = 500,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             Content = cardHost,
-        });
+        }));
         dialog.Content = root;
         // A language change while the gallery is open redraws its chips and cards; the search text stays.
         CollectionText.Dialog(dialog, () => { RenderCategories(); RenderCards(); });
