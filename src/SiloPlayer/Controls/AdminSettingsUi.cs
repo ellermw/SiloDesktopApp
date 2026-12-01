@@ -172,10 +172,8 @@ internal static class AdminSettingsUi
     {
         if (current() != null || !owner.IsCurrent) return null;
         var confirmed = false;
-        // The message scrolls on its own on a short window; Cancel and Discard stay pinned below it.
-        var content = new Grid { RowSpacing = 24 };
-        content.RowDefinitions.Add(new() { Height = new(1, GridUnitType.Star) }); content.RowDefinitions.Add(new() { Height = GridLength.Auto });
-        content.Children.Add(SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = Text(AdminText.T("web.shell.unsavedChanges.description")), HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }));
+        var content = new StackPanel { Spacing = 24 };
+        content.Children.Add(Text(AdminText.T("web.shell.unsavedChanges.description")));
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
         Button DialogAction(string key, string style) => new()
         {
@@ -186,7 +184,7 @@ internal static class AdminSettingsUi
         var discard = DialogAction("web.shell.unsavedChanges.discard", "DestructiveButtonStyle");
         AutomationProperties.SetName(cancel, AdminText.T("common.cancel"));
         AutomationProperties.SetName(discard, AdminText.T("web.shell.unsavedChanges.discard"));
-        actions.Children.Add(cancel); actions.Children.Add(discard); Grid.SetRow(actions, 1); content.Children.Add(actions);
+        actions.Children.Add(cancel); actions.Children.Add(discard); content.Children.Add(actions);
         var dialog = new ContentDialog { XamlRoot = host.XamlRoot, Title = AdminText.T("web.shell.unsavedChanges.title"), Content = content };
         // Own the two actions so their order and size do not depend on native command
         // template internals. Escape/light dismissal never confirms a discard.
