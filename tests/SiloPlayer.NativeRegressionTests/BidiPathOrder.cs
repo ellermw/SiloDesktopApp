@@ -21,11 +21,12 @@ internal static class BidiPathOrder
     /// <summary>Whether <paramref name="first"/> is drawn left of <paramref name="second"/>; the positions go to the log.</summary>
     internal static async Task<bool> LeftToRightAsync(TextBlock block, string first, string second, string label)
     {
-        // A block set through TextBlock.Text gives no character positions, even redrawn with a run. The same text in the same font and
-        // direction, in one run of a fresh block shown on the same window, lays out the same way and does.
+        // A block set through TextBlock.Text holds one implicit run that gives no character positions (x=0), even redrawn. The same
+        // text in the same font and direction, in an explicit run of a fresh block shown on the same window, lays out the same way and
+        // does. A block built from several explicit runs is measured where it is drawn.
         var measured = block;
         Microsoft.UI.Xaml.Controls.Primitives.Popup? shown = null;
-        if (!block.Inlines.OfType<Run>().Any())
+        if (block.Inlines.Count <= 1)
         {
             measured = new TextBlock { FontFamily = block.FontFamily, FontSize = block.FontSize, FontWeight = block.FontWeight, FlowDirection = block.FlowDirection };
             measured.Inlines.Add(new Run { Text = block.Text });
