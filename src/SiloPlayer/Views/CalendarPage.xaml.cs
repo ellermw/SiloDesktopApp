@@ -523,13 +523,13 @@ public sealed partial class CalendarPage : Page
         container.Children.Add(headingGrid);
 
         // --- Horizontal scroll row of event cards ---
-        var scroller = SiloPlayer.Helpers.ScrollbarGutter.ReserveBottom(new ScrollViewer
+        var scroller = new ScrollViewer
         {
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
             VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
             HorizontalScrollMode = ScrollMode.Enabled,
             VerticalScrollMode = ScrollMode.Disabled,
-        });
+        };
 
         var cardsPanel = new StackPanel
         {
