@@ -16,7 +16,7 @@
         </Grid.RowDefinitions>
 
         <!-- Matches the WebUI's compact sticky reader toolbar. -->
-        <!-- One row while the shown tools leave the title its room; otherwise the tools take a second row and the title the whole first row (LayoutReaderToolbar). -->
+        <!-- One row while the tools leave the title its room; otherwise the tools take a second row and the title the whole first row (LayoutReaderToolbar). -->
         <Grid x:Name="ReaderToolbar" Grid.Row="0" Padding="16,6" Background="{StaticResource AppBackgroundBrush}" ColumnSpacing="8" RowSpacing="6" SizeChanged="ReaderToolbar_SizeChanged">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
@@ -47,14 +47,14 @@
                 </Button>
                 <TextBlock x:Name="HeaderProgressText" Text="0%" Width="48" FontSize="12" Opacity="0.65"
                            TextAlignment="Center" VerticalAlignment="Center" />
-                <ComboBox x:Name="FileSelector" Visibility="Collapsed" Width="190" Height="34"
+                <ComboBox x:Name="FileSelector" Visibility="Collapsed" MinWidth="0" MaxWidth="190" Height="34"
                           ToolTipService.ToolTip="Reader file" AutomationProperties.Name="Reader file" loc:Localized.ToolTip="web.reader.toolbar.fileSelect" loc:Localized.Name="web.reader.toolbar.fileSelect" SelectionChanged="FileSelector_SelectionChanged" />
             </StackPanel>
 
             <StackPanel x:Name="ReaderActionsCluster" Grid.Column="3" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                <Button x:Name="HighlightButton" Visibility="Collapsed" ToolTipService.ToolTip="Highlight selection" loc:Localized.ToolTip="web.reader.toolbar.highlightSelection" loc:Localized.Name="web.reader.toolbar.highlightSelection"
-                        AutomationProperties.Name="Highlight selection" Click="Highlight_Click" Height="34" Padding="9,0">
-                    <StackPanel Orientation="Horizontal" Spacing="5"><FontIcon Glyph="&#xE7E6;" FontSize="14" /><TextBlock Text="Highlight" loc:Localized.Text="web.reader.toolbar.highlight" FontSize="12" /></StackPanel>
+                <Button x:Name="HighlightButton" Opacity="0" IsEnabled="False" IsHitTestVisible="False" ToolTipService.ToolTip="Highlight selection" loc:Localized.ToolTip="web.reader.toolbar.highlightSelection" loc:Localized.Name="web.reader.toolbar.highlightSelection"
+                        AutomationProperties.Name="Highlight selection" AutomationProperties.AccessibilityView="Raw" Click="Highlight_Click" Height="34" Padding="9,0">
+                    <StackPanel Orientation="Horizontal" Spacing="5"><FontIcon Glyph="&#xE7E6;" FontSize="14" /><TextBlock x:Name="HighlightLabel" Text="Highlight" loc:Localized.Text="web.reader.toolbar.highlight" FontSize="12" /></StackPanel>
                 </Button>
                 <Button x:Name="BookmarkButton" ToolTipService.ToolTip="Add bookmark" AutomationProperties.Name="Add bookmark" loc:Localized.ToolTip="web.reader.toolbar.addBookmark" loc:Localized.Name="web.reader.toolbar.addBookmark" Click="Bookmark_Click" Width="32" Height="32" MinHeight="32" Padding="0" Background="Transparent" BorderThickness="0" />
                 <Button x:Name="ReadingRulerToolbarButton" ToolTipService.ToolTip="Reading ruler" AutomationProperties.Name="Toggle reading ruler" loc:Localized.ToolTip="web.reader.toolbar.rulerTitle" Click="ReadingRulerToolbar_Click" Width="32" Height="32" MinHeight="32" Padding="0" Background="Transparent" BorderThickness="0"><FontIcon Glyph="&#xE8D2;" FontSize="16" /></Button>

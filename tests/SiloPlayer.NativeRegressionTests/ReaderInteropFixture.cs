@@ -338,8 +338,9 @@ internal static class ReaderInteropFixture
                 if (readerHandler.Bookmarks[^1].Location != saved.Location)
                     throw new InvalidOperationException("Bookmark and progress locations diverged.");
                 Program.Log($"PASS: actual EbookReaderPage {format} restored {readerHandler.RestoreLocation}, saved {saved.Location}, progress {saved.Progress}, created matching bookmark.");
-                foreach (var width in new[] { 1280d, 900d, 600d, 460d })
+                foreach (var width in new[] { 1280d, 900d, 640d, 600d, 460d })
                 {
+                    if (width == 640 && format != "epub") continue;
                     Call(page, "OpenPanel", "contents");
                     page.Width = width; page.Height = 720;
                     page.Measure(new Windows.Foundation.Size(width, 720)); page.Arrange(new Windows.Foundation.Rect(0, 0, width, 720)); page.UpdateLayout();
@@ -389,17 +390,53 @@ internal static class ReaderInteropFixture
                     if (format == "epub")
                     {
                         ReaderToolbarCheck(page, $"{variant} {width:0}", expectStacked: false);
-                        if (width == 900)
+                        var highlight = (Button)page.FindName("HighlightButton");
+                        async Task SetSelectionAsync(string text)
                         {
-                            var nextChapter = (Button)page.FindName("NextChapterButton"); var highlight = (Button)page.FindName("HighlightButton"); var files = (FrameworkElement)page.FindName("FileSelector");
-                            ((TextBlock)page.FindName("NextChapterLabel")).Text = "Chapter 12: The Long Road Back to the Harbour";
-                            nextChapter.Visibility = highlight.Visibility = files.Visibility = Visibility.Visible;
+                            var selected = text.Length > 0;
+                            await web.ExecuteScriptAsync($"chrome.webview.postMessage(JSON.stringify({{type:'selection',hostGeneration:{generation},text:{JsonSerializer.Serialize(text)}}}))");
+                            await WaitAsync(() => highlight.Opacity == (selected ? 1 : 0) && highlight.IsEnabled == selected && highlight.IsHitTestVisible == selected,
+                                "Reader Highlight did not follow the selection.");
+                            page.UpdateLayout();
+                        }
+                        if (width is 900 or 640)
+                        {
+                            var nextChapter = (Button)page.FindName("NextChapterButton");
+                            var label = (TextBlock)page.FindName("NextChapterLabel");
+                            var files = (ComboBox)page.FindName("FileSelector");
+                            var download = (Button)page.FindName("DownloadButton");
+                            var downloadMinWidth = download.MinWidth;
+                            // Exercise the narrower file picker even with a short English File label.
+                            if (width == 640) download.MinWidth = 144;
+                            label.Text = "Chapter 12: The Long Road Back to the Harbour";
+                            nextChapter.Visibility = files.Visibility = Visibility.Visible;
                             page.UpdateLayout(); await Task.Delay(150); page.UpdateLayout();
-                            ReaderToolbarCheck(page, $"{variant} 900 crowded", expectStacked: true);
-                            await MediaParityNativeFixture.CaptureAsync(page, $"media-reader-toolbar-crowded-{variant}-900.png");
-                            nextChapter.Visibility = highlight.Visibility = files.Visibility = Visibility.Collapsed;
+                            ReaderToolbarCheck(page, $"{variant} {width:0} crowded before selection", expectStacked: true);
+                            await SetSelectionAsync("Selected reader text");
+                            ReaderToolbarCheck(page, $"{variant} {width:0} crowded", expectStacked: true);
+                            if (width == 900)
+                                await MediaParityNativeFixture.CaptureAsync(page, $"media-reader-toolbar-crowded-{variant}-900.png");
+                            else if (label.Visibility != Visibility.Collapsed || files.ActualWidth < 96 || files.ActualWidth >= files.MaxWidth)
+                                throw new InvalidOperationException($"Crowded reader toolbar did not compact the next-chapter label and file picker: {label.Visibility}, {files.ActualWidth:0.#}px.");
+                            await SetSelectionAsync("");
+                            download.MinWidth = downloadMinWidth;
+                            nextChapter.Visibility = files.Visibility = Visibility.Collapsed;
                             page.UpdateLayout(); await Task.Delay(150); page.UpdateLayout();
-                            ReaderToolbarCheck(page, $"{variant} 900 quiet again", expectStacked: false);
+                            ReaderToolbarCheck(page, $"{variant} {width:0} quiet again", expectStacked: false);
+                        }
+                        if (width == 460)
+                        {
+                            var surface = (FrameworkElement)page.FindName("ReadingSurface");
+                            double ReadingTop() => surface.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).Y;
+                            var top = ReadingTop();
+                            var height = web.ActualHeight;
+                            await SetSelectionAsync("Selected reader text");
+                            ReaderToolbarCheck(page, $"{variant} 460 with selection", expectStacked: false);
+                            if (Math.Abs(ReadingTop() - top) > .5 || Math.Abs(web.ActualHeight - height) > .5)
+                                throw new InvalidOperationException("Selecting reader text moved or resized the WebView.");
+                            await SetSelectionAsync("");
+                            if (Math.Abs(ReadingTop() - top) > .5 || Math.Abs(web.ActualHeight - height) > .5)
+                                throw new InvalidOperationException("Clearing the reader selection moved or resized the WebView.");
                         }
                     }
                     using var preview = File.Create(Path.Combine(Program.ResultDirectory, $"media-reader-document-{variant}-{width:0}.png"));
