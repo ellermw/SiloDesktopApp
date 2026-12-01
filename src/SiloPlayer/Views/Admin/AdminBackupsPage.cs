@@ -314,6 +314,40 @@ public sealed partial class AdminBackupsPage : Page, IAdminGutterScrollPage, IAd
         return button;
     }
 
+    /// <summary>
+    /// A restore library heading (official RestoreChoose LibraryGroupRows): the name in the foreground, then its count, muted, which
+    /// brightens on hover as the step's other disclosures do (official #5607). The text changes colour; no hover fill is drawn.
+    /// </summary>
+    private static Button LibraryHeading(string name, string counts, string id, bool open, Action toggle)
+    {
+        var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        content.Children.Add(AdminMonitorUi.Icon(open ? "chevron-down" : "chevron-right", 14, UiKit.Brush("SecondaryTextBrush")));
+        var text = Text("", 13);
+        text.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = name, FontWeight = Microsoft.UI.Text.FontWeights.Medium });
+        // The name's 4 px end margin (me-1) and the space after it: the space is tracked 4 px wider (308/1000 of 13 px).
+        text.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = " ", CharacterSpacing = 308 });
+        var count = new Microsoft.UI.Xaml.Documents.Run { Text = counts, Foreground = UiKit.Brush("SecondaryTextBrush") };
+        text.Inlines.Add(count);
+        content.Children.Add(text);
+        var button = new Button { Content = content, Padding = new(4, 2, 4, 2), Background = new SolidColorBrush(Colors.Transparent), BorderThickness = new(0), MinHeight = 0 };
+        foreach (var state in new[] { "PointerOver", "Pressed" }) button.Resources["ButtonBackground" + state] = new SolidColorBrush(Colors.Transparent);
+        // The count follows the button's own hover state (its CommonStates group), so it brightens exactly while the button shows hover.
+        var following = false;
+        button.Loaded += (_, _) =>
+        {
+            if (following || VisualTreeHelper.GetChildrenCount(button) == 0 || VisualTreeHelper.GetChild(button, 0) is not FrameworkElement root) return;
+            var states = VisualStateManager.GetVisualStateGroups(root).FirstOrDefault(group => group.Name == "CommonStates");
+            if (states == null) return;
+            following = true;
+            states.CurrentStateChanged += (_, change) =>
+                count.Foreground = UiKit.Brush(change.NewState?.Name is "PointerOver" or "Pressed" ? "PrimaryTextBrush" : "SecondaryTextBrush");
+        };
+        AutomationProperties.SetName(button, name + " " + counts);
+        AutomationProperties.SetAutomationId(button, id);
+        button.Click += (_, _) => toggle();
+        return button;
+    }
+
     private static CheckBox Check(string label, string id, bool? value, bool enabled, Action<bool> changed)
     {
         var box = new CheckBox { Content = label, IsChecked = value, IsEnabled = enabled, IsThreeState = false, MinWidth = 0 };

@@ -638,6 +638,30 @@ internal static class AdminBackupsNativeFixture
             Check(account.Name.IsTextTrimmed && account.Detail.IsTextTrimmed && account.Name.ActualWidth <= accountRoom * .45 + 1.5 && account.Detail.ActualWidth <= accountRoom * .55 + 1.5
                 && account.Name.ActualWidth > accountRoom * .35 && account.Detail.ActualWidth > accountRoom * .45,
                 "a long account name and email share their line 9:11, each ending in an ellipsis (" + Describe(account) + ")");
+            // Official #5607: a library heading's name is in the foreground and its count muted, brightening while the pointer is over the heading.
+            var heading = Descendants(restorePage).OfType<Button>().FirstOrDefault(button => AutomationProperties.GetAutomationId(button).StartsWith("RestoreLibrary-", StringComparison.Ordinal));
+            Check(heading != null, "the Choose step shows a library heading");
+            var headingRuns = Descendants(heading!).OfType<TextBlock>().SelectMany(text => text.Inlines.OfType<Microsoft.UI.Xaml.Documents.Run>()).ToArray();
+            var headingText = Descendants(heading!).OfType<TextBlock>().First(text => text.Inlines.Count == 3);
+            Check(headingRuns.Length == 3 && ReferenceEquals(headingText.Foreground, Application.Current.Resources["PrimaryTextBrush"]) && headingRuns[0].FontWeight.Weight == 500
+                && ReferenceEquals(headingRuns[2].Foreground, Application.Current.Resources["SecondaryTextBrush"]), "the heading's name is foreground medium and its count muted");
+            // The name's 4 px end margin plus a space (official me-1 and " "): the count starts one space advance and 4 px after the name.
+            var nameEnd = headingRuns[1].ContentStart.GetCharacterRect(Microsoft.UI.Xaml.Documents.LogicalDirection.Forward).X;
+            var countStart = headingRuns[2].ContentStart.GetCharacterRect(Microsoft.UI.Xaml.Documents.LogicalDirection.Forward).X;
+            var headingGap = countStart - nameEnd;
+            Program.Log($"TRACE restore heading gap {headingGap:0.00} px (name ends {nameEnd:0.0}, count starts {countStart:0.0})");
+            double Natural(string sample) { var probe = new TextBlock { Text = sample, FontFamily = headingText.FontFamily, FontSize = headingText.FontSize, UseLayoutRounding = false }; probe.Measure(new(double.PositiveInfinity, double.PositiveInfinity)); return probe.DesiredSize.Width; }
+            var space = Natural("x x") - Natural("xx");
+            Program.Log($"TRACE restore heading space advance {space:0.00} px");
+            Check(Math.Abs(headingGap - space - 4) < 0.75, $"the count starts a space and 4 px after the name ({headingGap:0.00} px, space {space:0.00} px)");
+            heading!.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false }); await Task.Delay(200);
+            // The count follows the heading's hover state, which the pointer sets; the state is set directly here so the check does not
+            // depend on the lane's real pointer.
+            VisualStateManager.GoToState(heading, "PointerOver", false); await Task.Delay(100);
+            Check(ReferenceEquals(headingRuns[2].Foreground, Application.Current.Resources["PrimaryTextBrush"]), "the heading's count brightens while the heading shows hover");
+            await MediaParityNativeFixture.CaptureAsync(outer, "backups-restore-heading-hover-1440.png");
+            VisualStateManager.GoToState(heading, "Normal", false); await Task.Delay(100);
+            Check(ReferenceEquals(headingRuns[2].Foreground, Application.Current.Resources["SecondaryTextBrush"]), "the count is muted again when hover ends");
             await CaptureWidths(outer, "restore-choose");
             window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(560, 900));
             Check(await Reaches(() => Find<CheckBox>(restorePage, "RestoreItem-libraries-lib-1")?.Content is StackPanel { Orientation: Orientation.Vertical }), "a narrow restore row stacks the name above its detail");
