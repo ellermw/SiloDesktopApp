@@ -562,18 +562,32 @@ public sealed class LibraryBackgroundRefreshTests
             if (churn) { wire.ChangeSnapshotAt = 560; wire.SnapshotChangesRemaining = 20; }
             else wire.FailWindowAt = 560;
 
+            // Handler completion can precede the model's publication of the decoded response.
+            var lettersSettled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            model.PropertyChanged += (_, args) =>
+            {
+                if (args.PropertyName == nameof(model.IsLetterIndexLoading) && !model.IsLetterIndexLoading &&
+                    Volatile.Read(ref wire.LetterReads) == 2)
+                    lettersSettled.TrySetResult();
+            };
             var result = await model.RefreshInPlaceAsync(500, 60, kind: LibraryViewModel.CatalogRefreshKind.ContentChanged);
 
             Assert.Equal(churn ? LibraryViewModel.CatalogRefreshResult.Deferred : LibraryViewModel.CatalogRefreshResult.Failed, result);
-            await wire.Idle();
+            await lettersSettled.Task.WaitAsync(TimeSpan.FromSeconds(3));
             Assert.Equal(2, wire.LetterReads);
             Assert.Equal(1, wire.CountReads);
             Assert.NotNull(model.LetterIndex);
             Assert.False(model.IsLetterIndexLoading);
             Assert.False(model.LetterIndexFailed);
             var reads = wire.Requests.Count;
+            var countSettled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            model.PropertyChanged += (_, args) =>
+            {
+                if (args.PropertyName == nameof(model.IsExactCountLoading) && !model.IsExactCountLoading)
+                    countSettled.TrySetResult();
+            };
             await model.LoadWindowAsync(500, 60);
-            await wire.Idle();
+            await countSettled.Task.WaitAsync(TimeSpan.FromSeconds(3));
             Assert.Equal(2, wire.CountReads);
             var recovery = wire.Requests.Skip(reads).ToArray();
             Assert.Equal(2, recovery.Length);
