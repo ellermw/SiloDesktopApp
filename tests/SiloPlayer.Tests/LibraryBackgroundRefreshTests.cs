@@ -82,7 +82,8 @@ public sealed class LibraryBackgroundRefreshTests
         {
             await wire.Idle();
             wire.HoldWindowAt = pausedAt;
-            var requestStart = wire.Requests.Count;
+            int requestStart;
+            lock (wire.Requests) requestStart = wire.Requests.Count;
             var refresh = model.RefreshInPlaceAsync(500, 60, kind: LibraryViewModel.CatalogRefreshKind.ContentChanged);
             await wire.ChunkStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
             var renderedAfterMutation = new ConcurrentQueue<bool>();
@@ -573,13 +574,11 @@ public sealed class LibraryBackgroundRefreshTests
             // The HTTP handler becoming idle does not mean the view model
             // has finished deserializing and publishing the replacement reads.
             var lettersFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var countFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             model.PropertyChanged += (_, args) =>
             {
-                if (args.PropertyName == nameof(model.IsLetterIndexLoading) && !model.IsLetterIndexLoading && wire.LetterReads == 2)
+                if (args.PropertyName == nameof(model.IsLetterIndexLoading) && !model.IsLetterIndexLoading &&
+                    Volatile.Read(ref wire.LetterReads) == 2)
                     lettersFinished.TrySetResult();
-                if (args.PropertyName == nameof(model.IsExactCountLoading) && !model.IsExactCountLoading && wire.CountReads == 2)
-                    countFinished.TrySetResult();
             };
             var result = await model.RefreshInPlaceAsync(500, 60, kind: LibraryViewModel.CatalogRefreshKind.ContentChanged);
 
@@ -591,8 +590,14 @@ public sealed class LibraryBackgroundRefreshTests
             Assert.False(model.IsLetterIndexLoading);
             Assert.False(model.LetterIndexFailed);
             var reads = wire.Requests.Count;
+            var countSettled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            model.PropertyChanged += (_, args) =>
+            {
+                if (args.PropertyName == nameof(model.IsExactCountLoading) && !model.IsExactCountLoading && wire.CountReads == 2)
+                    countSettled.TrySetResult();
+            };
             await model.LoadWindowAsync(500, 60);
-            await countFinished.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await countSettled.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal(2, wire.CountReads);
             var recovery = wire.Requests.Skip(reads).ToArray();
             Assert.Equal(2, recovery.Length);

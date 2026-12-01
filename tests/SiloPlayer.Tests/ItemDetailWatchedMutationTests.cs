@@ -12,6 +12,12 @@ using SiloPlayer.ViewModels;
 
 namespace SiloPlayer.Tests;
 
+[CollectionDefinition("Global watched-state invalidation", DisableParallelization = true)]
+public sealed class GlobalWatchedStateInvalidationCollection { }
+
+// The app-lifetime cache uses the global messenger. A catch-up broadcast
+// from another fixture can clear it while this class is counting its reads.
+[Collection("Global watched-state invalidation")]
 public sealed class ItemDetailWatchedMutationTests
 {
     [Theory]

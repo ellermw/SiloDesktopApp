@@ -126,8 +126,10 @@ public sealed class SearchProgressionTests
             await Until(() => !vm.IsPeopleSearching && vm.OutsideSettled);
 
             Assert.Equal(9, wire.Paths.Count(p => p.StartsWith("/api/v2/catalog?")));
-            Assert.Contains("&q=stargazer&", Assert.Single(wire.Paths.Where(People)));
-            Assert.Contains("?q=stargazer&", Assert.Single(wire.Paths.Where(Discovery)));
+            var people = Assert.Single(wire.Paths.Where(People));
+            var discovery = Assert.Single(wire.Paths.Where(Discovery));
+            Assert.Contains("q=stargazer", people.Split('?', 2)[1].Split('&'));
+            Assert.Contains("q=stargazer", discovery.Split('?', 2)[1].Split('&'));
         }
         finally { vm.CancelPendingSearch(); }
     }

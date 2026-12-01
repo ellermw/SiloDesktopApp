@@ -11,4 +11,11 @@ public static class ReconnectBackoff
 
     public static int AfterConnection(int currentDelayMs, int initialDelayMs, TimeSpan connectedFor) =>
         connectedFor >= HealthyConnection ? initialDelayMs : currentDelayMs;
+
+    internal static TimeSpan EventsDelay(int ordinaryDelayMs, double jitter, double? retryAfterSeconds)
+    {
+        var jitteredMs = ordinaryDelayMs * (1 - jitter / 2);
+        var retryAfterMs = Math.Clamp(retryAfterSeconds ?? 0, 0, 60) * 1000;
+        return TimeSpan.FromMilliseconds(Math.Max(jitteredMs, retryAfterMs));
+    }
 }

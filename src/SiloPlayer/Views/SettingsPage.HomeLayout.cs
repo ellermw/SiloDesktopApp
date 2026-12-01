@@ -260,7 +260,7 @@ public sealed partial class SettingsPage
                 XamlRoot = XamlRoot, DefaultButton = ContentDialogButton.Close, IsPrimaryButtonEnabled = summary.HasChanges };
             var applyError = new TextBlock { TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed,
                 Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["ErrorBrush"] };
-            preview.Content = new ScrollViewer { MaxHeight = 450, Content = new StackPanel { Spacing = 12, Children = { summary.Root, applyError } } };
+            preview.Content = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { MaxHeight = 450, Content = new StackPanel { Spacing = 12, Children = { summary.Root, applyError } } });
             var applying = false;
             summary.Changed += () => { if (!applying) preview.IsPrimaryButtonEnabled = summary.HasChanges; };
             preview.Closing += (_, args) => { if (applying && _layoutTransferActive && api.IsCurrentContext(context)) args.Cancel = true; };

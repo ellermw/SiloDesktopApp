@@ -5,6 +5,7 @@ Published release history. The [current download](README.md#download) and [Lates
 ## Unreleased
 
 - Faster launches: on supported installations, the launcher can skip re-reading unchanged app files after the first confirmed launch. To get this improvement on an existing installation, run this release’s full Windows installer over your current installation. The in-app incremental update does not replace the launcher.
+- Edit markers for a specific version on servers that support file-scoped marker editing. Servers without that endpoint still use the original title-level marker editor.
 
 ## 1.2.516 — current
 

@@ -19,7 +19,8 @@ public sealed class UserOnlyClientArchitectureTests
                 || segment.Contains("SetupWizard", StringComparison.OrdinalIgnoreCase)
                 || segment.Contains("Impersonation", StringComparison.OrdinalIgnoreCase)
                 || segment.Contains("MarkerEditor", StringComparison.OrdinalIgnoreCase)))
-            .Where(path => path != "src/SiloPlayer/Views/Dialogs/MarkerEditorDialog.cs")
+            .Where(path => path is not ("src/SiloPlayer/Views/Dialogs/MarkerEditorDialog.cs" or
+                "src/SiloPlayer/Views/Dialogs/MarkerEditorDialog.Versions.cs"))
             .Where(path => !approved.Contains(path)).ToArray();
         Assert.Empty(unexpected);
         Assert.All(approved, path => Assert.True(File.Exists(Path.Combine(root, path)), path));

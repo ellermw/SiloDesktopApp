@@ -58,6 +58,7 @@ internal static class CollectionsAcceptanceNativeFixture
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "collections-title-search")
             {
                 await Case("manual title search keyboard/recovery and item-kind labels", () => ManualSearchAsync(frame, window, wire));
+                await Case("collection editor title results keep clear of their scrollbar", () => GutterAsync(frame, window, wire));
                 if (Failures.Count != 0) throw new InvalidOperationException(string.Join("; ", Failures));
                 Program.Log("PASS: collection title search rows, keyboard, recovery and item-kind labels.");
                 return;
@@ -1148,6 +1149,26 @@ internal static class CollectionsAcceptanceNativeFixture
         return draft.Count == baseline.Count && draft.All(pair => baseline.TryGetValue(pair.Key, out var value) && value == pair.Value);
     }
 
+    // Scrollbar gutter: the collection editor title results fit two titles with no gutter and their full width, and scroll sixteen with
+    // their rows clear of the bar and nothing cut, at default and Extra Large text.
+    private static async Task GutterAsync(Frame frame, Window window, Wire wire)
+    {
+        try
+        {
+            await Viewport(frame, window, 1280);
+            var page = new CollectionEditorPage(); frame.Content = page; Set(page, "_editorActive", true);
+            await (Task)Call(page, "InitializeNewEditorAsync", "manual")!; await Layout();
+            Set(page, "_manualSearchOpen", true);
+            var panel = (StackPanel)page.FindName("SearchResultsPanel");
+            ScrollViewer Results() => All<ScrollViewer>(page).Single(s => ReferenceEquals(s.Content, panel));
+            wire.SearchSecond = true; await page.ViewModel.SearchItemsCommand.ExecuteAsync("title"); await Layout();
+            ScrollbarGutterSurfaces.Fits(Results(), 0, "Collection editor title results, two titles");
+            wire.SearchMany = true; await page.ViewModel.SearchItemsCommand.ExecuteAsync("many"); await Layout();
+            ((FrameworkElement)Read(page, "_manualSearchResults")!).StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = .5, AnimationDesired = false }); await Layout();
+            await ScrollbarGutterSurfaces.OverflowAsync(Results, panel, "Collection editor title results, sixteen titles", frame, "gutter-collection-title-results");
+        }
+        finally { wire.SearchSecond = wire.SearchMany = false; frame.Content = null; }
+    }
     private static async Task Viewport(Frame frame, Window window, int width)
     { window.AppWindow.ResizeClient(new(width, 900)); frame.Width = width; await Layout(); var actual = window.AppWindow.ClientSize; Check(actual.Width == width && actual.Height == 900 && Math.Abs(frame.XamlRoot.Size.Width - width) < 1, "collection fixture viewport is clamped or mislabeled"); }
     private static async Task Layout() { await Task.Delay(250); }
@@ -1224,7 +1245,7 @@ internal static class CollectionsAcceptanceNativeFixture
         internal string SmartSortField = "added_at", SmartSortOrder = "desc";
         internal string SmartQueryMatch = "all"; internal QueryGroup[] SmartQueryGroups = [];
         internal TaskCompletionSource<HttpResponseMessage>? PreviewGate;
-        internal TaskCompletionSource<HttpResponseMessage>? SearchGate, PosterGate, TitleSearchGate; internal int SearchCalls, TopCalls, AddCalls, RemoveCalls, SaveCalls, Deletes, PosterCalls; internal string? SearchQuery; internal bool RejectManual, SearchSecond, SearchBooks, RejectTitleSearch, EmptyTitleSearch; internal string ImportedName = "Imported fixture";
+        internal TaskCompletionSource<HttpResponseMessage>? SearchGate, PosterGate, TitleSearchGate; internal int SearchCalls, TopCalls, AddCalls, RemoveCalls, SaveCalls, Deletes, PosterCalls; internal string? SearchQuery; internal bool RejectManual, SearchSecond, SearchBooks, SearchMany, RejectTitleSearch, EmptyTitleSearch; internal string ImportedName = "Imported fixture";
         internal static object List(string id, string name) => new { id = id == "top" ? 2 : 1, name, user_name = "Fixture", mediatype = "movie", items = 12, likes = 3, url = "https://mdblist.com/lists/fixture/" + id };
         private object Collection(string id) => id == "smart"
             ? new { id, name = "Smart fixture", collection_type = "smart", creator_profile_id = "fixture", query_definition = new { library_ids = Array.Empty<int>(), match = SmartQueryMatch, groups = SmartQueryGroups, sort = new { field = SmartSortField, order = SmartSortOrder } } }
@@ -1279,7 +1300,8 @@ internal static class CollectionsAcceptanceNativeFixture
                 if (RejectTitleSearch) return Reply(new { message = "Fixture title search rejected" }, HttpStatusCode.ServiceUnavailable);
                 var titles = new List<object>();
                 if (!EmptyTitleSearch) { titles.Add(new { content_id = "new", title = "New title", type = "movie", year = 2026 }); if (SearchSecond) titles.Add(new { content_id = "second", title = "Second title", type = "episode", year = 2025 });
-                    if (SearchBooks) { titles.Add(new { content_id = "book-1", title = "Ebook title", type = "ebook", year = 2024 }); titles.Add(new { content_id = "book-2", title = "Audiobook title", type = "audiobook", year = 2023 }); titles.Add(new { content_id = "book-3", title = "Manga title", type = "manga", year = 2022 }); titles.Add(new { content_id = "other-1", title = "Comic title", type = "comic", year = 2021 }); } }
+                    if (SearchBooks) { titles.Add(new { content_id = "book-1", title = "Ebook title", type = "ebook", year = 2024 }); titles.Add(new { content_id = "book-2", title = "Audiobook title", type = "audiobook", year = 2023 }); titles.Add(new { content_id = "book-3", title = "Manga title", type = "manga", year = 2022 }); titles.Add(new { content_id = "other-1", title = "Comic title", type = "comic", year = 2021 }); }
+                    if (SearchMany) for (var n = 0; n < 14; n++) titles.Add(new { content_id = $"many-{n}", title = $"Fixture title {n} with a longer name than most", type = "movie", year = 2000 + n }); }
                 return Reply(new { items = titles, page = new { has_more = false } });
             }
             return Reply(new { items = Array.Empty<object>(), libraries = Array.Empty<object>(), page = new { has_more = false } });

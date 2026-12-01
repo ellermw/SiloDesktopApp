@@ -16,6 +16,8 @@ public partial class PlayerService
     internal static class OscLocalization
     {
         internal const string MessageName = "osc-set-locale";
+        internal const string GenerateSubtitlesKey = "web.subtitles.menu.generateWithAi";
+        internal const string GenerateSubtitlesFallback = "Generate subtitles with AI…";
 
         /// <summary>Catalog keys the OSC draws, with the placeholders the OSC fills itself.</summary>
         internal static readonly IReadOnlyList<(string Key, string[] Placeholders)> Texts =
@@ -126,6 +128,7 @@ public partial class PlayerService
             ("web.subtitles.menu.resetDelay", []),
             ("web.subtitles.menu.addSubtitles", []),
             ("web.subtitles.menu.translateWithAi", []),
+            (GenerateSubtitlesKey, []),
             ("web.subtitles.menu.appearance", []),
             ("bufferingQuality.prompt.title", []),
             ("bufferingQuality.cantLower", []),
@@ -174,7 +177,7 @@ public partial class PlayerService
                 // Placeholders stay literal for the OSC to fill with live values.
                 var template = placeholders.Length == 0 ? null
                     : placeholders.ToDictionary(name => name, name => (object?)("{" + name + "}"), StringComparer.Ordinal);
-                var value = locale.Get(key, template, fallback: "");
+                var value = locale.Get(key, template, fallback: key == GenerateSubtitlesKey ? GenerateSubtitlesFallback : "");
                 if (placeholders.All(name => value.Contains("{" + name + "}", StringComparison.Ordinal))) Add(key, value);
             }
             foreach (var (key, max) in Counts)

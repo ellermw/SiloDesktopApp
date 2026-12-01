@@ -118,6 +118,7 @@ public sealed class DashboardDataStore : IDisposable
     private ITimer? _realtimeTimer;
     private bool _realtimeRefreshing;
     private bool _refreshing;
+    private readonly object _libraryActionsGate = new();
     private readonly HashSet<string> _startingLibraries = new(StringComparer.Ordinal);
     private readonly HashSet<string> _cancellingLibraries = new(StringComparer.Ordinal);
     private volatile bool _visible = true;
@@ -188,9 +189,9 @@ public sealed class DashboardDataStore : IDisposable
     public DateTimeOffset? LastUpdatedAt { get; private set; }
     public bool ScansHydrated { get; private set; }
     public IReadOnlyList<DashboardActiveScan> ActiveScans => _activeScanOrder.Select(id => _activeScans[id]).ToArray();
-    public string? ScanStartingLibraryId => _startingLibraries.FirstOrDefault();
-    public bool IsStartingLibraryScan(string id) => _startingLibraries.Contains(id);
-    public bool IsCancellingLibraryScans(string id) => _cancellingLibraries.Contains(id);
+    public string? ScanStartingLibraryId { get { lock (_libraryActionsGate) return _startingLibraries.FirstOrDefault(); } }
+    public bool IsStartingLibraryScan(string id) { lock (_libraryActionsGate) return _startingLibraries.Contains(id); }
+    public bool IsCancellingLibraryScans(string id) { lock (_libraryActionsGate) return _cancellingLibraries.Contains(id); }
     public bool ScanAllPending { get; private set; }
     public bool AttentionSaving { get; private set; }
 
@@ -831,7 +832,9 @@ public sealed class DashboardDataStore : IDisposable
 
     public async Task StartLibraryScanAsync(string libraryId)
     {
-        if (!IsCurrent || !_startingLibraries.Add(libraryId)) return;
+        if (!IsCurrent) return;
+        lock (_libraryActionsGate)
+            if (!_startingLibraries.Add(libraryId)) return;
         Raise("actions");
         try
         {
@@ -845,13 +848,16 @@ public sealed class DashboardDataStore : IDisposable
         catch (Exception) { }
         finally
         {
-            if (!_disposed) { _startingLibraries.Remove(libraryId); Raise("actions"); }
+            lock (_libraryActionsGate) _startingLibraries.Remove(libraryId);
+            Raise("actions");
         }
     }
 
     public async Task CancelLibraryScansAsync(string libraryId)
     {
-        if (!IsCurrent || !_cancellingLibraries.Add(libraryId)) return;
+        if (!IsCurrent) return;
+        lock (_libraryActionsGate)
+            if (!_cancellingLibraries.Add(libraryId)) return;
         Raise("actions");
         try
         {
@@ -865,7 +871,8 @@ public sealed class DashboardDataStore : IDisposable
         catch (Exception) { }
         finally
         {
-            if (!_disposed) { _cancellingLibraries.Remove(libraryId); Raise("actions"); }
+            lock (_libraryActionsGate) _cancellingLibraries.Remove(libraryId);
+            Raise("actions");
         }
     }
 

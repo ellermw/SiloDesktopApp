@@ -95,6 +95,19 @@ public sealed class AdminIssueCountStore : IDisposable
         return result;
     }
 
+    /// <summary>Reads after an accepted settings write, including when an earlier count read was in flight.</summary>
+    internal async Task RefreshAfterWriteAsync(MonitorAuthorityLease caller)
+    {
+        Task<AdminIssueCounts>? previous;
+        lock (_gate) previous = _read;
+        if (previous != null)
+        {
+            try { await previous.WaitAsync(caller.Token).ConfigureAwait(false); }
+            catch (Exception) when (caller.IsCurrent) { } // A pre-write refusal does not decide the new read.
+        }
+        await GetAsync(caller, force: true).ConfigureAwait(false);
+    }
+
     private async Task<AdminIssueCounts> ReadAsync(long epoch)
     {
         await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);

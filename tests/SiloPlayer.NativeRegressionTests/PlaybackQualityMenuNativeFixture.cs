@@ -682,7 +682,7 @@ internal static class PlaybackQualityMenuNativeFixture
                 wire.HoldSuccessfulReplan = !wire.HoldFailedReplan;
                 var initialFile = (long)Get(service, "_playbackFileGeneration")!;
                 var initialError = service.ErrorMessage;
-                var heldMenu = await Open(); Call(heldMenu, "Input", "end"); Call(heldMenu, "Input", "up");
+                var heldMenu = await Open(); MoveTo(heldMenu, "quality:720p"); // Speed leads the panel since #284.
                 Require(((ListView)Get(heldMenu, "_list")!).SelectedItem is ListViewItem { Tag: "quality:720p" },
                     "Held successor case did not select the real server quality.");
                 Call(heldMenu, "Input", "activate");
@@ -758,7 +758,7 @@ internal static class PlaybackQualityMenuNativeFixture
             {
                 wire.HoldFailedReplan = true;
                 var initialFile = (long)Get(service, "_playbackFileGeneration")!;
-                var pendingMenu = await Open(); Call(pendingMenu, "Input", "end"); Call(pendingMenu, "Input", "up");
+                var pendingMenu = await Open(); MoveTo(pendingMenu, "quality:720p"); // Speed leads the panel since #284.
                 Require(((ListView)Get(pendingMenu, "_list")!).SelectedItem is ListViewItem { Tag: "quality:720p" },
                     "Retirement case did not select the real server quality.");
                 Call(pendingMenu, "Input", "activate");

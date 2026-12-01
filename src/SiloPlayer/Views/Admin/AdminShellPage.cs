@@ -66,6 +66,8 @@ public sealed partial class AdminShellPage : Page
     private readonly AdminNavTopicState _topics;
     private readonly AdminPageRegistry _registry;
     private readonly IReadOnlyList<IAdminNavBadgeSource> _badgeSources;
+    private readonly AdminIssueSettingsAvailability? _issueSettingsAvailability;
+    private bool? _issueSettingsSupported;
     private MonitorAuthorityLease? _lease;
     private IDisposable? _reads;
     private AdminRoute _route = AdminRoute.Dashboard;
@@ -101,6 +103,7 @@ public sealed partial class AdminShellPage : Page
             _navigation = App.Services.GetService<NavigationService>();
             _settings = App.Services.GetService<SettingsService>();
             _theme = App.Services.GetService<ThemeService>();
+            _issueSettingsAvailability = App.Services.GetService<AdminIssueSettingsAvailability>();
         }
         catch (InvalidOperationException) { }
         _sidebarPalette.Refresh();
@@ -334,6 +337,7 @@ public sealed partial class AdminShellPage : Page
         if (_store != null) _store.Changed += OnStoreChanged;
         foreach (var source in _badgeSources) source.Changed += OnBadgeChanged;
         if (_theme != null) _theme.PaletteChanged += OnPaletteChanged;
+        if (_issueSettingsAvailability != null) _issueSettingsAvailability.Changed += OnIssueAvailabilityChanged;
         _sidebarPalette.Refresh();
         Recapture();
     }
@@ -402,6 +406,7 @@ public sealed partial class AdminShellPage : Page
         if (_store != null) _store.Changed -= OnStoreChanged;
         foreach (var source in _badgeSources) source.Changed -= OnBadgeChanged;
         if (_theme != null) _theme.PaletteChanged -= OnPaletteChanged;
+        if (_issueSettingsAvailability != null) _issueSettingsAvailability.Changed -= OnIssueAvailabilityChanged;
         _desktopActivity.Eligible = false;
         _narrowActivity.Eligible = false;
     }
@@ -460,6 +465,34 @@ public sealed partial class AdminShellPage : Page
         _ = LoadBrandingAsync(_lease);
         _ = LoadServerStatusAsync(_lease, force: true);
         _ = LoadPluginAppsAsync(_lease);
+        if (_issueSettingsAvailability != null)
+        {
+            RefreshIssueAvailability();
+            _ = _issueSettingsAvailability.ProbeAsync(_lease);
+        }
+    }
+
+    private void OnIssueAvailabilityChanged() => DispatcherQueue.TryEnqueue(RefreshIssueAvailability);
+
+    private void RefreshIssueAvailability()
+    {
+        if (!_active || _issueSettingsAvailability?.Current == _issueSettingsSupported) return;
+        _issueSettingsSupported = _issueSettingsAvailability?.Current;
+        if (_desktopSidebar is { } desktop)
+        {
+            _desktopSidebarHost.Children.Remove(desktop.Root);
+            _desktopSidebar = null;
+        }
+        if (_drawerSidebar is { } drawer)
+        {
+            _drawerPanelHost.Children.Remove(drawer.Root);
+            _drawerSidebar = BuildSidebar(embedded: true);
+            _drawerPanelHost.Children.Insert(0, _drawerSidebar.Root);
+        }
+        RefreshSidebars();
+        _refreshPluginSearch?.Invoke();
+        if (_issueSettingsSupported == false && _route == AdminRoute.IssueSettings)
+            Navigate(new AdminRouteRequest(AdminRoute.Dashboard));
     }
 
     /// <summary>WebUI RequireAdmin sends a non-admin principal back to the app.</summary>
@@ -1031,7 +1064,7 @@ public sealed partial class AdminShellPage : Page
         {
             var entries = section.Entries.Where(entry => entry switch
             {
-                AdminNavLeaf leaf => _registry.IsRegistered(leaf.Route),
+                AdminNavLeaf leaf => _registry.IsVisible(leaf.Route),
                 AdminNavTopic topic => _registry.HasAny(topic),
                 _ => false,
             }).ToArray();
@@ -1261,7 +1294,7 @@ public sealed partial class AdminShellPage : Page
                 if (open && leaves == null)
                 {
                     var children = new StackPanel { Spacing = 1 };
-                    foreach (var leaf in topic.Leaves.Where(leaf => _registry.IsRegistered(leaf.Route)))
+                    foreach (var leaf in topic.Leaves.Where(leaf => _registry.IsVisible(leaf.Route)))
                         children.Children.Add(SubItem(leaf.Route, embedded, leafUpdates));
                     leaves = new Border
                     {
@@ -1277,7 +1310,7 @@ public sealed partial class AdminShellPage : Page
             }
             foreach (var update in leafUpdates) update();
         });
-        updates.Add(TrackBadge(trailing, () => AdminNavigation.TopicBadge(topic, _topics.IsOpen(topic.Id), _registry.IsRegistered, BadgeOf), 0));
+        updates.Add(TrackBadge(trailing, () => AdminNavigation.TopicBadge(topic, _topics.IsOpen(topic.Id), _registry.IsVisible, BadgeOf), 0));
         return entry;
     }
 
@@ -1517,7 +1550,7 @@ public sealed partial class AdminShellPage : Page
         void Render()
         {
             // Registered pages only, grouped by section loose pages and by topic, so "Settings" always reads under its topic.
-            var groups = AdminNavigation.SearchGroups(query.Text, _registry.IsRegistered);
+            var groups = AdminNavigation.SearchGroups(query.Text, _registry.IsVisible);
             var groupOf = groups.SelectMany(found => found.Pages.Select(page => (page.Route, found.LabelKey))).ToDictionary(pair => pair.Route, pair => pair.LabelKey);
             matches = groups.SelectMany(found => found.Pages).ToArray(); buttons.Clear(); results.Children.Clear();
             pluginMatches = SearchPluginApps(query.Text);
