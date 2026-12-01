@@ -83,7 +83,7 @@
                         Visibility="{x:Bind ViewModel.ErrorMessage, Mode=OneWay, Converter={StaticResource NullToVis}}">
                         <TextBlock
                             Text="{x:Bind ViewModel.ErrorMessage, Mode=OneWay}"
-                            Foreground="{StaticResource ErrorBrush}"
+                            Foreground="{StaticResource ErrorLabelBrush}"
                             TextWrapping="Wrap"
                             FontSize="13" />
                     </Border>

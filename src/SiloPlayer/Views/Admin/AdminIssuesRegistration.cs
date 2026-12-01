@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin;
@@ -15,6 +16,8 @@ public static class AdminIssuesRegistration
             api.ReportingSettingsChanged += provider.GetRequiredService<IssueStatusStore>().Reset;
             return api;
         });
+        services.TryAddSingleton<AdminRequestsApi>();
+        services.TryAddSingleton<AdminPluginsApi>();
         services.AddSingleton<AdminIssueCountStore>();
         services.AddSingleton<AdminIssueSettingsAvailability>();
         services.AddTransient<AdminIssueSettingsController>();

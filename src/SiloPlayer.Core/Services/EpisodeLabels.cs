@@ -14,7 +14,7 @@ public static class EpisodeLabels
     public static string Label(string? mode, string? airDate, int season, int episode, Func<DateTime, string> formatDate)
         => AirDate(mode, airDate, formatDate) ?? Code(season, episode);
 
-    private static string Code(int season, int episode) => AppStrings.Get("web.detail.episodeCode",
+    public static string Code(long season, long episode) => AppStrings.Get("web.detail.episodeCode",
         new Dictionary<string, object?>
         {
             ["season"] = season.ToString("D2", CultureInfo.InvariantCulture),

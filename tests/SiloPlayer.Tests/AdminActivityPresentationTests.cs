@@ -174,8 +174,8 @@ public sealed class AdminActivityPresentationTests
         Assert.Null(P.GetPlaybackSessionSubtitle(Session()));
         Assert.Equal("1:02:03 / 2:00:00", P.FormatPlaybackPosition(Session(x => { x.PositionSeconds = 3723.9; x.FileDuration = 7200; })));
         Assert.Equal("0:05", P.FormatPlaybackPosition(Session(x => { x.PositionSeconds = 5; x.FileDuration = null; })));
-        Assert.Equal("8.0 Mbps", P.FormatSessionBitrate(8000));
-        Assert.Equal("640 kbps", P.FormatSessionBitrate(640));
+        Assert.Equal("8.0 Mbps", P.FormatSessionBitrate(8000));
+        Assert.Equal("640 kbps", P.FormatSessionBitrate(640));
         Assert.Null(P.FormatSessionBitrate(0));
         Assert.Equal("1:01", P.GetElapsed("2026-11-14T10:00:00Z", DateTimeOffset.Parse("2026-11-14T10:01:01Z")));
     }

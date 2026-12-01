@@ -7,6 +7,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Input;
 using SiloPlayer.Controls;
+using SiloPlayer.Controls.Admin;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Admin;
 using SiloPlayer.Core.Services.Admin;
@@ -79,15 +80,15 @@ public sealed partial class AdminScheduledTasksPage
         unavailableActions.Children.Add(_detailRetry); unavailableActions.Children.Add(_allTasks);
         _unavailable.Children.Add(_unavailableTitle); _unavailable.Children.Add(_unavailableText); _unavailable.Children.Add(unavailableActions);
 
-        var crumbs = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        // The breadcrumb wraps at large text instead of running past the edge; each chevron stays with the crumb after it, and a long task
+        // name breaks inside its own line (official #5643).
+        var crumbs = new DashboardWrapPanel { Spacing = 6, RowSpacing = 4 };
         AutomationProperties.SetName(crumbs, AdminTasksText.Message("web.admin.tasks.detail.breadcrumb.label"));
         AutomationProperties.SetLandmarkType(crumbs, AutomationLandmarkType.Navigation);
         crumbs.Children.Add(Crumb(AdminTasksText.Message("web.admin.tasks.detail.breadcrumb.admin"), "TaskCrumbAdmin", new AdminRouteRequest(AdminRoute.Dashboard)));
-        crumbs.Children.Add(AdminMonitorUi.Icon("chevron-right", 14, AdminMonitorUi.Muted));
-        crumbs.Children.Add(Crumb(AdminTasksText.Message("web.admin.tasks.detail.breadcrumb.tasks"), "TaskCrumbTasks", new AdminRouteRequest(AdminRoute.ScheduledTasks)));
-        crumbs.Children.Add(AdminMonitorUi.Icon("chevron-right", 14, AdminMonitorUi.Muted));
-        _crumbName.FontWeight = FontWeights.Medium; _crumbName.TextTrimming = TextTrimming.CharacterEllipsis; _crumbName.TextWrapping = TextWrapping.NoWrap;
-        crumbs.Children.Add(_crumbName);
+        crumbs.Children.Add(ChevronWith(Crumb(AdminTasksText.Message("web.admin.tasks.detail.breadcrumb.tasks"), "TaskCrumbTasks", new AdminRouteRequest(AdminRoute.ScheduledTasks))));
+        _crumbName.FontWeight = FontWeights.Medium; _crumbName.TextWrapping = TextWrapping.Wrap;
+        crumbs.Children.Add(ChevronWith(_crumbName));
         var titles = new StackPanel { Spacing = 8 };
         titles.Children.Add(crumbs);
         AutomationProperties.SetAutomationId(_detailTitle, "TaskTitle");
@@ -166,6 +167,16 @@ public sealed partial class AdminScheduledTasksPage
         _loadOlder.Click += async (_, _) => { if (_detail != null) await _detail.LoadOlderAsync(); };
         _historySection.Children.Add(_loadOlder);
         _detailContent.Children.Add(_historySection);
+    }
+
+    /// <summary>A breadcrumb separator grouped with the crumb after it, so a crumb that wraps takes its chevron along.</summary>
+    private static Grid ChevronWith(FrameworkElement crumb)
+    {
+        var group = new Grid { ColumnSpacing = 6 };
+        group.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); group.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        var chevron = AdminMonitorUi.Icon("chevron-right", 14, AdminMonitorUi.Muted); chevron.VerticalAlignment = VerticalAlignment.Center;
+        group.Children.Add(chevron); Grid.SetColumn(crumb, 1); group.Children.Add(crumb);
+        return group;
     }
 
     private static HyperlinkButton Crumb(string label, string id, AdminRouteRequest target)

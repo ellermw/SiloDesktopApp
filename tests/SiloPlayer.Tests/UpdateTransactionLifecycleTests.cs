@@ -131,17 +131,51 @@ public sealed class UpdateTransactionLifecycleTests : IDisposable
     public void MissingNormalCloseOrHelperDeathPreservesLiveParentAndCanRetrySameTarget(string failure)
     {
         using var env = Create(); env.CloseFailure = failure;
+        var stagedDirectory = Path.Combine(Root, "versions", NewVersion);
+        var checkedDirectories = new List<string>();
+        env.AdditionalVersionUse = directory => { checkedDirectories.Add(directory); return false; };
         using var cancellation = new CancellationTokenSource();
         if (failure == "canceled-token") env.OnStaged = cancellation.Cancel;
         var result = Run(env, cancellation.Token);
         Assert.False(result.Succeeded); Assert.False(result.Activated);
         Assert.True(env.ParentAlive); AssertOldActive();
-        Assert.False(Directory.Exists(Path.Combine(Root, "versions", NewVersion)));
+        Assert.Equal(stagedDirectory, Assert.Single(checkedDirectories));
+        Assert.False(Directory.Exists(stagedDirectory));
         // The retry reuses the same target version, after real journal and
         // inventory cleanup, without needing to delete a populated target.
         env.ResetForRetry();
         var retried = Run(env, restart: false);
         Assert.True(retried.Succeeded); Assert.True(retried.Activated);
+        Assert.Equal(NewVersion, SideBySideInstallation.ReadState(Root)!.ActiveVersion);
+    }
+
+    [Fact]
+    public void FailedClosePreservesStagedVersionUntilTheProcessProbeAllowsRetry()
+    {
+        using var env = Create(); env.CloseFailure = "cancel";
+        var stagedDirectory = Path.Combine(Root, "versions", NewVersion);
+        env.AdditionalVersionUse = directory => directory == stagedDirectory;
+
+        var result = Run(env);
+
+        Assert.False(result.Succeeded);
+        AssertOldActive();
+        Assert.True(env.ParentAlive);
+        Assert.True(File.Exists(Path.Combine(stagedDirectory, "SiloPlayer.exe")));
+
+        env.ResetForRetry();
+        var blocked = Run(env, restart: false);
+        Assert.False(blocked.Succeeded);
+        AssertOldActive();
+        Assert.True(env.ParentAlive);
+        Assert.True(File.Exists(Path.Combine(stagedDirectory, "SiloPlayer.exe")));
+
+        env.ResetForRetry();
+        env.AdditionalVersionUse = null;
+        var retried = Run(env, restart: false);
+        Assert.True(retried.Succeeded, retried.Error?.ToString());
+        Assert.True(retried.Activated);
+        Assert.NotEqual(result.TransactionId, retried.TransactionId);
         Assert.Equal(NewVersion, SideBySideInstallation.ReadState(Root)!.ActiveVersion);
     }
 

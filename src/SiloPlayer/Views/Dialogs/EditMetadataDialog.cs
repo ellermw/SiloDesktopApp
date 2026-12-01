@@ -397,7 +397,9 @@ public sealed partial class EditMetadataDialog : ContentDialog
         if (_state.FieldLockMap.TryGetValue(key, out var field))
         {
             // A toggle, so assistive technology reads whether the field is locked (the WebUI's aria-pressed); it looks as the ghost button did.
-            var button = new ToggleButton { Padding = new Thickness(4, 0, 4, 0), Height = 18, MinHeight = 0, MinWidth = 0, FontSize = 10, HorizontalAlignment = HorizontalAlignment.Right, Style = (Style)Application.Current.Resources["GhostToggleButtonStyle"] };
+            // A 24px target whose padding keeps the focus ring off the icon (official #5609); the negative margins keep the label row's height
+            // and put the icon flush with the field's end edge.
+            var button = new ToggleButton { Padding = new Thickness(6, 0, 6, 0), Height = 24, MinHeight = 0, MinWidth = 24, Margin = new Thickness(0, -3, -6, -3), FontSize = 10, HorizontalAlignment = HorizontalAlignment.Right, Style = (Style)Application.Current.Resources["GhostToggleButtonStyle"] };
             // The lock follows the toggle's state, so a click, a key and assistive technology's Toggle all change it alike; repainting the
             // state RefreshLocks computes finds nothing to change.
             void ApplyToggle()

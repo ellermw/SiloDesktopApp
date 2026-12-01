@@ -548,6 +548,8 @@ public sealed class AdminLibrariesTests
         Assert.Equal(["movies", "series", "mixed", "audiobooks", "ebooks", "manga", "podcasts"], P.Types.Select(type => type.Value));
         Assert.Equal("series", P.FindType("TVShows")!.Value);
         Assert.Equal("weird", P.TypeLabel("weird"));
+        // Official a4d6cff61: unmatched statuses are labelled; any other shows as sent.
+        Assert.Equal(["Unmatched", "Pending", "Ambiguous", "someday", ""], new[] { "unmatched", "pending", "ambiguous", "someday", null }.Select(P.UnmatchedStatusLabel));
         Assert.Equal(["movie", "series", "season", "episode", "audiobook", "ebook"], P.ContentLevels("mixed"));
         Assert.Equal("Podcast Episode", P.ContentLevelLabel("podcast_episode"));
         Assert.Equal("Some Level", P.ContentLevelLabel("some_level"));

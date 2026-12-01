@@ -662,6 +662,13 @@ public sealed partial class AdminSignInSettingsPage : Page, IAdminGutterScrollPa
             case AdminSignInEditor.Multiline: input = AdminAccessPageUi.Multiline(shownLabel, id, "", Math.Clamp(field.Rows, 3, 10) * 24); break;
             default: input = U.Input(shownLabel, id, field.Placeholder, field.Control == "NUMBER"); break;
         }
+        // The setup form's text fields (one line, number, secret and multi-line) are the shared Input and Textarea, so they draw the
+        // --input edge, not the settings rows' lighter one (official #5549).
+        if (input is TextBox or PasswordBox)
+        {
+            var edge = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["InputBorderBrush"];
+            input.BorderBrush = edge; input.Resources["TextControlBorderBrushPointerOver"] = edge;
+        }
         AutomationProperties.SetAutomationId(input, id); AutomationProperties.SetName(input, shownLabel); AutomationProperties.SetHelpText(input, shownDescription);
         var length = field.Validation is { MaxLength: > 0 } validation ? Math.Min(validation.MaxLength, 65536) : 65536;
         if (input is TextBox boundedText) boundedText.MaxLength = length;

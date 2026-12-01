@@ -493,7 +493,7 @@ public sealed partial class AdminBackupsPage
                 {
                     var key = "library:" + section.Id + ":" + group.Key;
                     var open = !_restoreOpen.Contains(key);
-                    block.Children.Add(Disclosure(group.Name + " · " + Model.StateCountsText(Model.CountStates(group.Items)), "RestoreLibrary-" + section.Id + "-" + group.Key, open, () => ToggleOpen(key)));
+                    block.Children.Add(LibraryHeading(group.Name, Model.StateCountsText(Model.CountStates(group.Items)), "RestoreLibrary-" + section.Id + "-" + group.Key, open, () => ToggleOpen(key)));
                     if (open) block.Children.Add(Rows(section.Id!, group.Items, selection, names, false));
                 }
             else if (groups.Restorable.Count > 0) block.Children.Add(Rows(section.Id!, groups.Restorable, selection, names, false));

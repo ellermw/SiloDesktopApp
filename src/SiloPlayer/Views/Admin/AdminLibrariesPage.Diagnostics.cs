@@ -422,7 +422,7 @@ public sealed partial class AdminLibrariesPage
                 {
                     var rows = state.Items.Select(item => (IReadOnlyList<UIElement>)new UIElement[]
                     {
-                        TitleWithYear(item), Text(item.LibraryName, 14), Badge(item.ContentType, BadgeTone.Outline), Badge(item.Status), Actions(item, state, false),
+                        TitleWithYear(item), Text(item.LibraryName, 14), Badge(SiloPlayer.Core.Localization.ItemTypeLabels.Label(item.ContentType), BadgeTone.Outline), Badge(P.UnmatchedStatusLabel(item.Status)), Actions(item, state, false),
                     }).ToArray();
                     _rows.Content = TableFrame(GridTable(Columns(), rows, state.Items.Count == 0 ? (state.Loading ? T("common.loading") : empty) : null));
                 }
@@ -435,7 +435,7 @@ public sealed partial class AdminLibrariesPage
                         var card = new StackPanel { Spacing = 12 };
                         card.Children.Add(TitleWithYear(item));
                         card.Children.Add(Fields((T("web.admin.libraries.column.library"), Text(item.LibraryName, 12)),
-                            (T("web.admin.libraries.column.type"), Badge(item.ContentType, BadgeTone.Outline)), (T("web.admin.libraries.column.status"), Badge(item.Status))));
+                            (T("web.admin.libraries.column.type"), Badge(SiloPlayer.Core.Localization.ItemTypeLabels.Label(item.ContentType), BadgeTone.Outline)), (T("web.admin.libraries.column.status"), Badge(P.UnmatchedStatusLabel(item.Status)))));
                         card.Children.Add(Actions(item, state, true));
                         list.Children.Add(Card(card));
                     }

@@ -350,6 +350,39 @@ internal static class AdminScheduledTasksNativeFixture
             detail.UpdateLayout();
             CheckInsideCorners(Crumb(detail, "TaskCrumbTasks"), Crumb(detail, "TaskCrumbTasks").Padding, "a breadcrumb link");
 
+            // Official #5643: at Extra Large text on a narrow window the breadcrumb wraps, each chevron stays with its crumb, and a long task
+            // name breaks inside the page instead of running past its edge.
+            var crumbName = (TextBlock)Field(detail, "_crumbName")!;
+            var shownName = crumbName.Text;
+            var textScale = new AccessibilityService(new SettingsService(Path.Combine(Program.ResultDirectory, "tasks-text-scale")), themeService);
+            try
+            {
+                textScale.Apply("x-large", "default", false, detail);
+                window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(360, 900));
+                await Task.Delay(1500);
+                // The text scale and resize re-render the detail, which puts the task's own name back: set the long name once it has settled.
+                crumbName.Text = "Actualiser les métadonnées de toutes les bibliothèques et reconstruire les vignettes manquantes";
+                detail.UpdateLayout();
+                await Task.Delay(200);
+                detail.UpdateLayout();
+                var crumbRow = (Panel)VisualTreeHelper.GetParent(Crumb(detail, "TaskCrumbAdmin"));
+                var rowLeft = crumbRow.TransformToVisual(detail).TransformPoint(new Windows.Foundation.Point(0, 0)).X;
+                var nameBox = crumbName.TransformToVisual(detail).TransformBounds(new Windows.Foundation.Rect(0, 0, crumbName.ActualWidth, crumbName.ActualHeight));
+                var chevronGroup = (Grid)VisualTreeHelper.GetParent(crumbName);
+                Program.Log($"TRACE breadcrumb x-large 360: row {crumbRow.ActualWidth:0}x{crumbRow.ActualHeight:0} at x={rowLeft:0}, name {nameBox.Width:0}x{nameBox.Height:0} at x={nameBox.X:0}, page {detail.ActualWidth:0}, font {crumbName.FontSize:0.0}, name '{crumbName.Text}'");
+                Check(crumbName.FontSize >= 17.4 && crumbName.TextWrapping == TextWrapping.Wrap && !crumbName.IsTextTrimmed, "the task name keeps Extra Large text and wraps instead of being cut");
+                Check(nameBox.Right <= detail.ActualWidth + 1 && nameBox.Height > crumbName.FontSize * 2, "a long task name breaks inside the page at Extra Large text on a narrow window");
+                Check(chevronGroup.Children.Count == 2 && chevronGroup.Children[0] is Viewbox, "the chevron before the task name stays with it");
+                await CaptureAsync(detail, "tasks-breadcrumb-x-large-360.png");
+            }
+            finally
+            {
+                textScale.Apply("default", "default", false, detail);
+                crumbName.Text = shownName;
+                window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1440, 900));
+                await Task.Delay(400);
+            }
+
             // The Libraries link of the scan_libraries note: Libraries is unregistered here, so the page shows no link; build the linked form
             // the page builds when it is registered, show it in the page and test it.
             var buildNote = typeof(AdminScheduledTasksPage).GetMethod("BuildScanNote", BindingFlags.Static | BindingFlags.NonPublic)!;

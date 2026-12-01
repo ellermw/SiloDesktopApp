@@ -157,6 +157,7 @@ public static class AdminIssuesText
         ["web.admin.issues.trackers.editor.url"] = "URL",
         ["web.admin.issues.trackers.editor.urlOptional"] = "URL (optional)",
         ["web.admin.issues.trackers.empty"] = "No trackers yet. Issues stay in Silo.",
+        ["web.admin.issues.trackers.kindsLoadFailed"] = "Couldn't load the available tracker plugins.",
         ["web.admin.issues.trackers.label"] = "Issue trackers",
         ["web.admin.issues.trackers.loadFailed"] = "Couldn't load the tracker connections.",
         ["web.admin.issues.trackers.noPlugin"] = "No issue tracker plugins are installed. Find one in <link>Plugins</link>.",

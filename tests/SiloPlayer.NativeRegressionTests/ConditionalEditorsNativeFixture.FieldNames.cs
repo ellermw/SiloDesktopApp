@@ -52,6 +52,7 @@ internal static partial class ConditionalEditorsNativeFixture
             var locks = Field<List<(string Field, ToggleButton Button)>>(dialog, "_lockButtons");
             Check(locks.Count > 0, $"{size}: the movie editor has lock toggles.");
             var effective = state.EffectiveLocks(Movie().LockedFields);
+            var measuredLocks = 0;
             foreach (var (key, button) in locks)
             {
                 var expectedName = "Lock " + labels[key].Text;
@@ -60,7 +61,14 @@ internal static partial class ConditionalEditorsNativeFixture
                 var locked = effective.Contains(state.FieldLockMap[key]);
                 Check(peer.GetName() == expectedName, $"{size}: the {key} lock is named '{peer.GetName()}', expected '{expectedName}'.");
                 Check(toggle is not null && (toggle.ToggleState == ToggleState.On) == locked, $"{size}: the {key} lock reports {toggle?.ToggleState}, locked is {locked}.");
+                // Official #5609: at least a 24px target, without growing the label row (18px) above its field.
+                var row = (FrameworkElement)Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(button);
+                if (button.ActualHeight == 0) continue; // a field in a section that isn't shown
+                measuredLocks++;
+                Check(button.ActualHeight >= 24 - 0.5 && button.ActualWidth >= 24 - 0.5 && Math.Abs(row.ActualHeight - 18) < 0.5,
+                    $"{size}: the {key} lock is a {button.ActualWidth:0.#}x{button.ActualHeight:0.#} target in a {row.ActualHeight:0.#}px label row, expected 24px or more in 18px.");
             }
+            Check(measuredLocks > 0, $"{size}: a shown lock toggle was measured.");
             var title = locks.First(pair => pair.Field == "title").Button;
             var titlePeer = FrameworkElementAutomationPeer.CreatePeerForElement(title);
             var before = ((IToggleProvider)titlePeer.GetPattern(PatternInterface.Toggle)!).ToggleState;

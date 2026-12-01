@@ -250,12 +250,16 @@ public sealed class AdminPluginConfigDraft : IDisposable
 
     public bool IsManaged(string key) => _managed.Contains(key);
     public bool AllManaged => Fields.Count > 0 && Fields.All(item => _managed.Contains(item.Key));
+    internal bool HasEditedValues { get; private set; }
 
     public static bool IsSecret(AdminPluginField field) => field.Secret || field.Control == "PASSWORD";
 
     public void Set(AdminPluginField field, object? value)
     {
         if (_disposed || _managed.Contains(field.Key) || !_values.ContainsKey(field.Key)) return;
+        var previous = _values[field.Key];
+        if (!(previous is List<string> a && value is List<string> b ? a.SequenceEqual(b) : Equals(previous, value)))
+            HasEditedValues = true;
         _values[field.Key] = Copy(value);
         // A typed replacement for a saved secret cancels a pending clear.
         if (_clear.Contains(field.Key) && value is string text && text.Trim().Length > 0) { _clear.Remove(field.Key); _clearOrder.Remove(field.Key); }
@@ -460,7 +464,9 @@ public sealed class AdminPluginConfigDraft : IDisposable
     /// merges into the stored entry; a blank secret is left out, which keeps the stored one; clearing a secret is
     /// the separate clear_secrets list. Managed fields are never sent. The caller checks <see cref="Errors"/> first.
     /// </summary>
-    public AdminPluginConfigWrite Build()
+    public AdminPluginConfigWrite Build() => Build(explicitClears: true);
+
+    internal AdminPluginConfigWrite Build(bool explicitClears)
     {
         var write = new AdminPluginConfigWrite { Key = Schema.Key, ClearSecrets = [.. ClearSecrets] };
         if (_disposed) return write; // a disposed draft holds nothing to send
@@ -476,7 +482,7 @@ public sealed class AdminPluginConfigDraft : IDisposable
             var (defined, value) = Coerce(field, raw);
             if (!defined)
             {
-                if (!field.Secret && field.Control != "PASSWORD") write.Value[field.Key] = JsonSerializer.SerializeToElement(Cleared(field));
+                if (explicitClears && !IsSecret(field)) write.Value[field.Key] = JsonSerializer.SerializeToElement(Cleared(field));
                 continue;
             }
             write.Value[field.Key] = JsonSerializer.SerializeToElement(value);
