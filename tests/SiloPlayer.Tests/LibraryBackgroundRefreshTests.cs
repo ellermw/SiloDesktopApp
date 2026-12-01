@@ -82,7 +82,8 @@ public sealed class LibraryBackgroundRefreshTests
         {
             await wire.Idle();
             wire.HoldWindowAt = pausedAt;
-            var requestStart = wire.Requests.Count;
+            int requestStart;
+            lock (wire.Requests) requestStart = wire.Requests.Count;
             var refresh = model.RefreshInPlaceAsync(500, 60, kind: LibraryViewModel.CatalogRefreshKind.ContentChanged);
             await wire.ChunkStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
             var renderedAfterMutation = new ConcurrentQueue<bool>();
