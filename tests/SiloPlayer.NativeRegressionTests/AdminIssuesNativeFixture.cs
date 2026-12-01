@@ -90,7 +90,7 @@ internal static class AdminIssuesNativeFixture
             created_at = "2026-11-29T10:30:00Z", updated_at = "2026-11-30T11:30:00Z",
         };
 
-+        private static string DetailJson()
+        private static string DetailJson()
         {
             var issue = System.Text.Json.Nodes.JsonNode.Parse(JsonSerializer.Serialize(Row("primary")))!.AsObject();
             issue["resolution_note"] = "We are checking the source.";
