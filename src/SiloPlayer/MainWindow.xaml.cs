@@ -1829,6 +1829,13 @@ public sealed partial class MainWindow : Window
                 ApplyPendingAccessRefresh();
                 return;
             }
+            if (ContentFrame.Content is IssueDetailPage)
+            {
+                // Keep the comment draft, scroll position and any Withdraw confirmation mounted.
+                _pendingDetailCatchUp = true;
+                ApplyPendingAccessRefresh();
+                return;
+            }
             if (ContentFrame.Content is HomePage home)
             {
                 // The events socket reconnects every few minutes during long
@@ -1928,16 +1935,20 @@ public sealed partial class MainWindow : Window
             _playerService.State is PlayerState.Expanded or PlayerState.Fullscreen) return;
         using var stall = UiStallLog.Shared.Measure("access-refresh", UiStallMonitor.LocationOf(ContentFrame.Content));
         // Access changes still remount the route. Reconnect alone preserves a
-        // healthy detail; a failed initial load needs the normal navigation retry.
-        var preserveDetail = !_pendingAccessRefresh && !_pendingDetailCatchUpRequiresRemount
-            && (ContentFrame.Content is ItemDetailPage detail && detail.CanPreserveOnReconnect
-                || ContentFrame.Content is LibraryPage retainedLibrary && retainedLibrary.CanPreserveOnReconnect);
+        // healthy catalog detail or an issue detail, which can retry in place.
+        var catchUpIssue = _pendingDetailCatchUp && !_pendingAccessRefresh ? ContentFrame.Content as IssueDetailPage : null;
+        var preserveDetail = !_pendingAccessRefresh && (catchUpIssue != null
+            || (!_pendingDetailCatchUpRequiresRemount
+                && (ContentFrame.Content is ItemDetailPage detail && detail.CanPreserveOnReconnect
+                    || ContentFrame.Content is LibraryPage retainedLibrary && retainedLibrary.CanPreserveOnReconnect)));
         // A retained library rereads its loaded windows in place (merged, not reset).
         if (preserveDetail && _pendingDetailCatchUp && ContentFrame.Content is LibraryPage catchUpLibrary)
             _ = catchUpLibrary.CatchUpAfterReconnectAsync();
         _pendingAccessRefresh = false;
         _pendingDetailCatchUp = false;
         _pendingDetailCatchUpRequiresRemount = false;
+        if (catchUpIssue != null)
+            _ = RunShellWorkAsync("issue_detail_catch_up", catchUpIssue.CatchUpAfterReconnectAsync);
         if (shellHydrationStarted || !string.Equals(_hydratedShellKey, GetAuthenticatedShellKey(), StringComparison.Ordinal))
         {
             // A new request authority needs the complete hydration once. Show
@@ -2667,6 +2678,7 @@ public sealed partial class MainWindow : Window
             var type when type == typeof(CollectionsPage) => FindNavigationItemByStringTag("Collections"),
             var type when type == typeof(DownloadsPage) => FindNavigationItemByStringTag("Downloads"),
             var type when type == typeof(IssuesPage) => FindNavigationItemByStringTag("Issues"),
+            var type when type == typeof(IssueDetailPage) => FindNavigationItemByStringTag("Issues"),
             var type when type == typeof(LibraryPage) => FindLibraryNavigationItem(parameter),
             var type when type == typeof(CollectionBrowsePage) => FindCollectionNavigationItem(parameter),
             var type when type == typeof(PluginRoutePage) => FindPluginNavigationItem(parameter),

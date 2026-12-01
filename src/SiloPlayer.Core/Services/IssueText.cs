@@ -50,13 +50,15 @@ public static class IssueText
         _ => T("web.issues.activity.updated"),
     };
 
-    /// <summary>Who wrote a timeline entry: You, Admin or Server, or the name the server sent for another author.</summary>
+    /// <summary>
+    /// Who wrote a timeline entry (IssueDetail.tsx <c>authorLabel</c>): You; the admin's name, else Admin; anything else
+    /// Server. Viewers never see the issue tracker: the server sends its entries as the admin's.
+    /// </summary>
     public static string AuthorLabel(IssueActivityEntry entry) => entry.Author switch
     {
         "you" => T("web.issues.activity.author.you"),
-        "admin" => T("web.issues.activity.author.admin"),
-        "system" => T("web.issues.activity.author.system"),
-        _ => entry.AuthorName is { Length: > 0 } name ? name : entry.Author,
+        "admin" => entry.AuthorName is { Length: > 0 } name ? name : T("web.issues.activity.author.admin"),
+        _ => T("web.issues.activity.author.system"),
     };
 
     /// <summary>"S01E03", as the episode cards show it; null without both numbers.</summary>

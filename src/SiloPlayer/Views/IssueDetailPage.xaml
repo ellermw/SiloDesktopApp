@@ -1,0 +1,155 @@
+<Page xmlns:loc="using:SiloPlayer.Services"
+    x:Class="SiloPlayer.Views.IssueDetailPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:SiloPlayer.Controls"
+    Background="{StaticResource AppBackgroundBrush}"
+    SizeChanged="Page_SizeChanged" loc:Localized.Direction="True">
+
+    <!-- pages/IssueDetail.tsx at bc17dc056. The scroller spans the page, so its scrollbar sits at the window edge; the
+         mx-auto max-w-3xl px-4 sm:px-6 column is centred inside it (Page_SizeChanged). -->
+    <ScrollViewer x:Name="PageScroller" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+        <StackPanel x:Name="Column" HorizontalAlignment="Center" Margin="0,48,0,48">
+            <!-- ghost sm, text-muted-foreground -ms-2 mb-4: ArrowLeft + "All issues" -->
+            <Button x:Name="BackButton" Click="Back_Click" Style="{StaticResource GhostButtonStyle}" MinHeight="32" Padding="10,6" Margin="-8,0,0,16"
+                    HorizontalAlignment="Left" Foreground="{StaticResource SecondaryTextBrush}">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                    <ContentPresenter x:Name="BackIcon" VerticalAlignment="Center" />
+                    <TextBlock Text="All issues" loc:Localized.Text="web.issues.detail.back" VerticalAlignment="Center" />
+                </StackPanel>
+            </Button>
+
+            <!-- RequireIssuesEnabled -->
+            <TextBlock x:Name="GateLoadingText" Text="Loading..." loc:Localized.Text="web.ui.loading" FontSize="14" LineHeight="20"
+                       LineStackingStrategy="BlockLineHeight" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite" />
+            <StackPanel x:Name="GateErrorPanel" Spacing="12" Visibility="Collapsed">
+                <TextBlock x:Name="GateErrorText" FontSize="14" LineHeight="20" LineStackingStrategy="BlockLineHeight" TextWrapping="Wrap"
+                           AutomationProperties.LiveSetting="Assertive" />
+                <Button x:Name="GateRetryButton" Click="GateRetry_Click" Style="{StaticResource OutlineButtonStyle}" MinHeight="32" Padding="12,6"
+                        HorizontalAlignment="Left" Content="Try again" loc:Localized.Content="common.tryAgain" />
+            </StackPanel>
+
+            <!-- Loading: h-8 w-2/3, h-24, h-40 skeletons, space-y-3 -->
+            <StackPanel x:Name="LoadingPanel" Spacing="12" Visibility="Collapsed">
+                <Border x:Name="LoadingTitle" Height="32" CornerRadius="10" HorizontalAlignment="Left" Background="{StaticResource SurfaceBrush}" Opacity="0.55" />
+                <Border Height="96" CornerRadius="10" Background="{StaticResource SurfaceBrush}" Opacity="0.55" />
+                <Border Height="160" CornerRadius="10" Background="{StaticResource SurfaceBrush}" Opacity="0.55" />
+            </StackPanel>
+
+            <!-- Load error: bordered card, px-4 py-10, centred gap-3; a 404 has no retry -->
+            <Border x:Name="ErrorCard" Visibility="Collapsed" Padding="16,40" CornerRadius="12" BorderThickness="1"
+                    BorderBrush="{StaticResource BorderBrush}" Background="{StaticResource CardBackgroundBrush}">
+                <StackPanel Spacing="12" HorizontalAlignment="Center">
+                    <TextBlock x:Name="ErrorText" FontSize="14" LineHeight="20" LineStackingStrategy="BlockLineHeight" TextWrapping="Wrap"
+                               TextAlignment="Center" AutomationProperties.LiveSetting="Assertive" />
+                    <Button x:Name="RetryButton" Click="Retry_Click" Style="{StaticResource OutlineButtonStyle}" MinHeight="32" Padding="12,6"
+                            HorizontalAlignment="Center" Content="Try again" loc:Localized.Content="common.tryAgain" />
+                </StackPanel>
+            </Border>
+
+            <!-- The report: space-y-6 -->
+            <StackPanel x:Name="ReportPanel" Spacing="24" Visibility="Collapsed">
+                <!-- header space-y-2: badge + category, then the title (linked) and its detail, or the receipt -->
+                <StackPanel x:Name="HeaderPanel" Spacing="8">
+                    <controls:WrapPanel HorizontalSpacing="8" VerticalSpacing="8">
+                        <ContentPresenter x:Name="BadgeHost" VerticalAlignment="Center" />
+                        <TextBlock x:Name="CategoryText" FontSize="14" LineHeight="20" LineStackingStrategy="BlockLineHeight" VerticalAlignment="Center"
+                                   Foreground="{StaticResource SecondaryTextBrush}" />
+                    </controls:WrapPanel>
+                    <TextBlock x:Name="ReceiptTitle" Text="A title you can no longer open" loc:Localized.Text="web.issues.receipt.title" FontSize="24" LineHeight="32"
+                               LineStackingStrategy="BlockLineHeight" FontWeight="SemiBold" TextWrapping="Wrap" AutomationProperties.HeadingLevel="Level1" />
+                    <TextBlock x:Name="ReceiptDetail" Text="You can no longer open this title, so only the issue's status is shown." loc:Localized.Text="web.issues.receipt.detail"
+                               FontSize="14" LineHeight="20" LineStackingStrategy="BlockLineHeight" TextWrapping="Wrap" Foreground="{StaticResource SecondaryTextBrush}" />
+                    <HyperlinkButton x:Name="TitleLink" Click="TitleLink_Click" Padding="0" MinHeight="0" HorizontalAlignment="Left" Background="Transparent"
+                                     BorderThickness="0" Foreground="{StaticResource PrimaryTextBrush}" AutomationProperties.HeadingLevel="Level1">
+                        <TextBlock x:Name="TitleLinkText" Foreground="{StaticResource PrimaryTextBrush}" FontSize="24" LineHeight="32" LineStackingStrategy="BlockLineHeight" FontWeight="SemiBold" TextWrapping="Wrap"
+                                   TextReadingOrder="DetectFromContent" />
+                    </HyperlinkButton>
+                    <TextBlock x:Name="TitlePlain" FontSize="24" LineHeight="32" LineStackingStrategy="BlockLineHeight" FontWeight="SemiBold" TextWrapping="Wrap"
+                               TextReadingOrder="DetectFromContent" AutomationProperties.HeadingLevel="Level1" />
+                    <TextBlock x:Name="DetailText" FontSize="14" LineHeight="20" LineStackingStrategy="BlockLineHeight" TextWrapping="Wrap"
+                               TextReadingOrder="DetectFromContent" Foreground="{StaticResource SecondaryTextBrush}" />
+                </StackPanel>
+
+                <!-- dl: border bg-card rounded-lg p-4, grid-cols-2 sm:grid-cols-3 gap-4 -->
+                <Border x:Name="FactsCard" Padding="16" CornerRadius="12" BorderThickness="1" BorderBrush="{StaticResource BorderBrush}"
+                        Background="{StaticResource CardBackgroundBrush}">
+                    <Grid x:Name="FactsGrid" ColumnSpacing="16" RowSpacing="16" />
+                </Border>
+
+                <!-- What you said -->
+                <StackPanel x:Name="DescriptionSection" Spacing="4">
+                    <TextBlock Text="What you said" loc:Localized.Text="web.issues.detail.yourDescription" FontSize="14" LineHeight="20"
+                               LineStackingStrategy="BlockLineHeight" FontWeight="SemiBold" AutomationProperties.HeadingLevel="Level2" />
+                    <TextBlock x:Name="DescriptionText" FontSize="14" LineHeight="20" LineStackingStrategy="BlockLineHeight" TextWrapping="Wrap"
+                               TextReadingOrder="DetectFromContent" IsTextSelectionEnabled="True" />
+                    <TextBlock x:Name="PlaybackText" Text="Playback details were included." loc:Localized.Text="web.issues.detail.playbackAttached"
+                               FontSize="12" LineHeight="16" LineStackingStrategy="BlockLineHeight" TextWrapping="Wrap" Foreground="{StaticResource SecondaryTextBrush}" />
+                </StackPanel>
+                <TextBlock x:Name="PlaybackOnlyText" Text="Playback details were included." loc:Localized.Text="web.issues.detail.playbackAttached"
+                           FontSize="12" LineHeight="16" LineStackingStrategy="BlockLineHeight" TextWrapping="Wrap" Foreground="{StaticResource SecondaryTextBrush}" />
+
+                <!-- Admin note: bg-muted/50 rounded-lg p-4 space-y-1 -->
+                <Border x:Name="AdminNoteCard" Padding="16" CornerRadius="12">
+                    <StackPanel Spacing="4">
+                        <TextBlock Text="Admin note" loc:Localized.Text="web.issues.detail.adminNote" FontSize="14" LineHeight="20"
+                                   LineStackingStrategy="BlockLineHeight" FontWeight="SemiBold" AutomationProperties.HeadingLevel="Level2" />
+                        <TextBlock x:Name="AdminNoteText" FontSize="14" LineHeight="20" LineStackingStrategy="BlockLineHeight" TextWrapping="Wrap"
+                                   TextReadingOrder="DetectFromContent" IsTextSelectionEnabled="True" />
+                    </StackPanel>
+                </Border>
+
+                <!-- Updates: ol border-s ps-4 space-y-4 -->
+                <StackPanel x:Name="TimelineSection" Spacing="12">
+                    <TextBlock Text="Updates" loc:Localized.Text="web.issues.detail.timeline" FontSize="14" LineHeight="20"
+                               LineStackingStrategy="BlockLineHeight" FontWeight="SemiBold" AutomationProperties.HeadingLevel="Level2" />
+                    <Border BorderThickness="1,0,0,0" BorderBrush="{StaticResource BorderBrush}" Padding="16,0,0,0">
+                        <StackPanel x:Name="TimelineHost" Spacing="16" />
+                    </Border>
+                </StackPanel>
+
+                <!-- Reopen: border bg-card rounded-lg p-4, flex-wrap items-center justify-between gap-3 -->
+                <Border x:Name="ReopenCard" Padding="16" CornerRadius="12" BorderThickness="1" BorderBrush="{StaticResource BorderBrush}"
+                        Background="{StaticResource CardBackgroundBrush}">
+                    <Grid x:Name="ReopenGrid" ColumnSpacing="12" RowSpacing="12">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                        <TextBlock Text="Still happening? Reopen it." loc:Localized.Text="web.issues.detail.reopenHint" FontSize="14" LineHeight="20"
+                                   LineStackingStrategy="BlockLineHeight" TextWrapping="Wrap" VerticalAlignment="Center" />
+                        <Button x:Name="ReopenButton" Grid.Column="1" Click="Reopen_Click" Style="{StaticResource OutlineButtonStyle}" MinHeight="32" Padding="12,6"
+                                VerticalAlignment="Center" Content="Reopen" loc:Localized.Content="web.issues.detail.reopen" />
+                    </Grid>
+                </Border>
+
+                <!-- Comment form: space-y-2 -->
+                <StackPanel x:Name="CommentForm" Spacing="8">
+                    <TextBlock x:Name="CommentLabel" Text="Add a comment" loc:Localized.Text="web.issues.detail.commentLabel" FontSize="14" LineHeight="14"
+                               LineStackingStrategy="BlockLineHeight" FontWeight="Medium" />
+                    <TextBox x:Name="CommentBox" Style="{StaticResource DarkTextBoxStyle}" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="64" Padding="12,8"
+                             Background="Transparent" PlaceholderText="Only you and the admins see comments" loc:Localized.Placeholder="web.issues.detail.commentPlaceholder"
+                             TextChanged="CommentBox_TextChanged" />
+                    <TextBlock x:Name="CommentTooLongText" FontSize="12" LineHeight="16" LineStackingStrategy="BlockLineHeight" TextWrapping="Wrap"
+                               Foreground="{StaticResource ErrorBrush}" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite" />
+                    <Button x:Name="SendCommentButton" Click="SendComment_Click" Style="{StaticResource AccentButtonStyle}" MinHeight="32" Padding="12,6"
+                            HorizontalAlignment="Left" IsEnabled="False" Content="Send comment" loc:Localized.Content="web.issues.detail.commentSend" />
+                </StackPanel>
+
+                <!-- grid gap-4 sm:grid-cols-2: the two exits, each with its hint (flex-col items-start gap-1) -->
+                <Grid x:Name="ExitGrid" ColumnSpacing="16" RowSpacing="16">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                    <StackPanel x:Name="FixedAction" Spacing="4" HorizontalAlignment="Left">
+                        <Button x:Name="FixedButton" Click="Fixed_Click" Style="{StaticResource OutlineButtonStyle}" HorizontalAlignment="Left"
+                                Content="It's fixed for me" loc:Localized.Content="web.issues.detail.fixedForMe" />
+                        <TextBlock Text="Tells the admins it works for you now." loc:Localized.Text="web.issues.detail.fixedForMeHint" FontSize="12" LineHeight="16"
+                                   LineStackingStrategy="BlockLineHeight" TextWrapping="Wrap" Foreground="{StaticResource SecondaryTextBrush}" />
+                    </StackPanel>
+                    <StackPanel x:Name="WithdrawAction" Grid.Column="1" Spacing="4" HorizontalAlignment="Left">
+                        <Button x:Name="WithdrawButton" Click="Withdraw_Click" Style="{StaticResource GhostButtonStyle}" HorizontalAlignment="Left" Margin="-12,0,0,0"
+                                Foreground="{StaticResource ErrorBrush}" Content="Withdraw issue" loc:Localized.Content="web.issues.detail.withdraw" />
+                        <TextBlock Text="Removes your report and your comments from this server." loc:Localized.Text="web.issues.detail.withdrawHint" FontSize="12" LineHeight="16"
+                                   LineStackingStrategy="BlockLineHeight" TextWrapping="Wrap" Foreground="{StaticResource SecondaryTextBrush}" />
+                    </StackPanel>
+                </Grid>
+            </StackPanel>
+        </StackPanel>
+    </ScrollViewer>
+</Page>
