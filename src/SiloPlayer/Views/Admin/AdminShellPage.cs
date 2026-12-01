@@ -329,6 +329,7 @@ public sealed partial class AdminShellPage : Page
     {
         if (_attached || _authority == null) return;
         _attached = true;
+        if (App.MainWindowInstance is { } window) SetActivityButtonSuppressed(window.IsAdminActivitySuppressed);
         _authority.AvailabilityChanged += OnAvailabilityChanged;
         if (_store != null) _store.Changed += OnStoreChanged;
         foreach (var source in _badgeSources) source.Changed += OnBadgeChanged;
@@ -451,7 +452,7 @@ public sealed partial class AdminShellPage : Page
     {
         try { _lease = _authority!.Capture(); }
         catch (OperationCanceledException) { LeaveAdmin(); return; }
-        _reads = _store?.AcquireReads();
+        SynchronizeActivityReads();
         _desktopActivity.Eligible = true;
         _narrowActivity.Eligible = true;
         if (_store != null) _sessionCount = _store.Current.Sessions.Count;
@@ -804,8 +805,21 @@ public sealed partial class AdminShellPage : Page
     internal void SetActivityButtonSuppressed(bool suppressed)
     {
         _activityButtonSuppressed = suppressed;
+        SynchronizeActivityReads();
         _desktopActivity.Suppressed = suppressed || _narrow;
         _narrowActivity.Suppressed = suppressed || !_narrow;
+    }
+
+    private void SynchronizeActivityReads()
+    {
+        // The sidebar's live session badge is also hidden when the host is suppressed.
+        if (_active && !_activityButtonSuppressed && _lease?.IsCurrent == true)
+            _reads ??= _store?.AcquireReads();
+        else
+        {
+            _reads?.Dispose();
+            _reads = null;
+        }
     }
 
     private void ApplyResponsiveLayout(double width)

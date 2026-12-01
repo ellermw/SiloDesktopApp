@@ -490,7 +490,7 @@ public sealed class ServerActivityStore : IDisposable
                 trailingDelay = EventCoalescing - (now - last);
             }
         }
-        if (startNow) _ = StartRead(resource, force: true);
+        if (startNow) _ = StartRead(resource, force: true, requireDemand: true);
         else if (trailingDelay is { } delay) ScheduleTrailing(resource, delay);
     }
 
@@ -514,7 +514,7 @@ public sealed class ServerActivityStore : IDisposable
                     state.Trailing = null;
                     state.LastEventRefresh = _scheduler.UtcNow;
                 }
-                _ = StartRead(resource, force: true);
+                _ = StartRead(resource, force: true, requireDemand: true);
             });
             if (fired) timer.Dispose();
             else state.Trailing = timer;
@@ -523,7 +523,7 @@ public sealed class ServerActivityStore : IDisposable
 
     private void RefreshStale()
     {
-        foreach (var resource in Enum.GetValues<Resource>()) _ = StartRead(resource, force: false);
+        foreach (var resource in Enum.GetValues<Resource>()) _ = StartRead(resource, force: false, requireDemand: true);
     }
 
     private bool IsFreshNoLock(Resource resource)
@@ -540,7 +540,7 @@ public sealed class ServerActivityStore : IDisposable
         };
     }
 
-    private Task StartRead(Resource resource, bool force)
+    private Task StartRead(Resource resource, bool force, bool requireDemand = false)
     {
         MonitorAuthorityLease? lease;
         long version;
@@ -549,6 +549,11 @@ public sealed class ServerActivityStore : IDisposable
             lease = _lease;
             if (lease == null || _disposed) return Task.CompletedTask;
             var state = _resources[resource];
+            if (requireDemand && _demand == 0)
+            {
+                state.Stale = true;
+                return Task.CompletedTask;
+            }
             if (!force && IsFreshNoLock(resource)) return Task.CompletedTask;
             // A newer read supersedes an older one; the older result is dropped.
             if (!force && state.InFlight is { IsCompleted: false } running) return running;
@@ -672,7 +677,7 @@ public sealed class ServerActivityStore : IDisposable
         var timer = _scheduler.Schedule(delay, () =>
         {
             lock (_gate) if (!ReferenceEquals(_lease, lease)) return;
-            _ = StartRead(Resource.Preparations, force: true);
+            _ = StartRead(Resource.Preparations, force: true, requireDemand: true);
         });
         lock (_gate)
         {
@@ -694,7 +699,7 @@ public sealed class ServerActivityStore : IDisposable
                 if (ServerActivityPresentation.ActivePreparationCount(_preparations?.Counts) == 0) return;
             }
             ScheduleMaintenance(lease);
-            _ = StartRead(Resource.Preparations, force: true);
+            _ = StartRead(Resource.Preparations, force: true, requireDemand: true);
         });
         lock (_gate)
         {

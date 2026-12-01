@@ -220,13 +220,16 @@ public sealed partial class MainWindow
         }
     }
 
+    internal bool IsAdminActivitySuppressed =>
+        !IsShellWindowVisible ||
+        _playerService is { State: PlayerState.Expanded or PlayerState.Fullscreen } ||
+        PlayingNextOverlay.Visibility == Visibility.Visible ||
+        LoadingOverlay.Visibility == Visibility.Visible ||
+        AudiobookNowListeningControl.Visibility == Visibility.Visible;
+
     private void UpdateAdminActivityVisibility()
     {
-        var covered = !IsShellWindowVisible ||
-                      _playerService is { State: PlayerState.Expanded or PlayerState.Fullscreen } ||
-                      PlayingNextOverlay.Visibility == Visibility.Visible ||
-                      LoadingOverlay.Visibility == Visibility.Visible ||
-                      AudiobookNowListeningControl.Visibility == Visibility.Visible;
+        var covered = IsAdminActivitySuppressed;
         MainServerActivityButton.Suppressed = covered;
         MobileServerActivityButton.Suppressed = covered;
         if (ContentFrame.Content is AdminShellPage shell) shell.SetActivityButtonSuppressed(covered);
