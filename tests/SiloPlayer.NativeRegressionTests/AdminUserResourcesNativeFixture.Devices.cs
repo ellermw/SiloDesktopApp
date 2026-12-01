@@ -30,6 +30,8 @@ internal static partial class AdminUserResourcesNativeFixture
             await c.OpenAsync(new AdminRouteRequest(AdminRoute.Devices), "Devices (empty)");
             await Until(() => All(c.Frame).OfType<AdminDevicesPage>().Any() && HasText(c.Devices, T("web.admin.devices.empty.noDevicesTitle")), "an empty fleet says so");
             s.Reset(); s.Fail("GET", "/api/v2/admin/devices", 500);
+            s.Devices.OfType<JsonObject>().Single(device => device["device_id"]!.GetValue<string>() == "phone")["last_updated"] =
+                DateTimeOffset.UtcNow.AddDays(10).ToString("O");
             await c.OpenAsync(new AdminRouteRequest(AdminRoute.Devices), "Devices (failed read)");
             await Until(() => All(c.Frame).OfType<AdminDevicesPage>().Any() && Has(c.Devices, "DeviceRetry"), "a failed fleet read offers a retry");
             Check(Has(c.Devices, "ResourceReload"), "page-level Reload stays reachable");
@@ -55,6 +57,8 @@ internal static partial class AdminUserResourcesNativeFixture
             var success = (SolidColorBrush)resources["SuccessLabelBrush"];
             Check(ReferenceEquals(recent[2].Foreground, success) && !ReferenceEquals(older[2].Foreground, success),
                 "only the device seen in the last 24 hours uses the success label brush");
+            Check(!ReferenceEquals(Metadata("Device_7_phone")[2].Foreground, success),
+                "a future last-seen timestamp does not use the success label brush");
             using var themeClient = new HttpClient();
             var themeSettings = new SettingsService(System.IO.Path.Combine(Program.ResultDirectory, "device-contrast"));
             var theme = new ThemeService(themeSettings, new SettingsApi(new SiloApiClient(themeClient)));

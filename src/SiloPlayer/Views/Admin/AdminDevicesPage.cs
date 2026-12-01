@@ -302,7 +302,7 @@ public sealed partial class AdminDevicesPage : Page, IAdminPageSuspension
         metadata.Inlines.Add(new Run { Text = AdminNameText.SingleLine(AdminDevicePresentation.PlatformLabel(device.Text("device_platform"))) });
         metadata.Inlines.Add(new Run { Text = "\u2002" + D("separator") + "\u2002", Foreground = Brush("TertiaryTextBrush") });
         var lastSeen = new Run { Text = RelativeUpdated(device.Text("last_updated")) };
-        if (AdminDevicePresentation.Recency(device, DateTimeOffset.UtcNow) == "<24h")
+        if (AdminDevicePresentation.Age(device, DateTimeOffset.UtcNow) is >= 0 and < 1)
             lastSeen.Foreground = Brush("SuccessLabelBrush");
         Typography.SetNumeralAlignment(lastSeen, FontNumeralAlignment.Tabular);
         metadata.Inlines.Add(lastSeen);
