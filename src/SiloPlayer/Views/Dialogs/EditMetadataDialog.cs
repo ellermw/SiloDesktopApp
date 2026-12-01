@@ -436,7 +436,7 @@ public sealed partial class EditMetadataDialog : ContentDialog
         var input = new TextBox { Text = _state.Fields[key]?.ToString() ?? "", FontSize = 14, Height = 36, MinHeight = 36, Style = (Style)Application.Current.Resources["DarkTextBoxStyle"], CornerRadius = new CornerRadius(10) };
         _textInputs[key] = input;
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetLabeledBy(input, _labelBlocks[key]);
-        if (key == "overview") { input.AcceptsReturn = true; input.TextWrapping = TextWrapping.Wrap; input.Height = input.MinHeight = 100; input.Padding = new Thickness(12, 10, 12, 10); input.BorderBrush = new SolidColorBrush(Microsoft.UI.Colors.Transparent); }
+        if (key == "overview") { input.AcceptsReturn = true; input.TextWrapping = TextWrapping.Wrap; input.Height = input.MinHeight = 100; input.Padding = new Thickness(12, 10, 12, 10); }
         if (key.EndsWith("_date")) input.PlaceholderText = "YYYY-MM-DD";
         input.TextChanged += (_, _) => { if (_updatingForm) return; CaptureVisibleValue(key, input.Text); RefreshLocks(); };
         group.Children.Add(input); panel.Children.Add(group);
