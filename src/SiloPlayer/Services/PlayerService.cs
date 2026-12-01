@@ -8956,7 +8956,8 @@ public partial class PlayerService : IDisposable
         var capabilitySession = manager?.CurrentSession;
         var generation = Volatile.Read(ref _playRequestGeneration);
         var fileGeneration = Volatile.Read(ref _playbackFileGeneration);
-        var available = false;
+        var canTranslateTrack = false;
+        var canTranscribeAudio = false;
         try
         {
             var status = await authority.PlaybackApi.GetSubtitleAiStatusAsync(ct);
@@ -8964,11 +8965,10 @@ public partial class PlayerService : IDisposable
             var currentVersion = session == null
                 ? null
                 : Versions.FirstOrDefault(version => version.FileId == session.MediaFileId);
-            var canTranslate = status.Enabled &&
+            canTranslateTrack = status.Enabled &&
                 session?.SubtitleUrls.Any(IsTranslatableSubtitleSource) == true;
-            var canTranscribe = status.TranscribeEnabled &&
+            canTranscribeAudio = status.TranscribeEnabled &&
                 currentVersion?.AudioTracks?.Count > 0;
-            available = canTranslate || canTranscribe;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -8982,8 +8982,9 @@ public partial class PlayerService : IDisposable
             !authority.ApiClient.IsCurrentIdentityContext(context) || !ReferenceEquals(manager, _playbackManager) ||
             !ReferenceEquals(capabilitySession, manager?.CurrentSession) || generation != Volatile.Read(ref _playRequestGeneration) ||
             fileGeneration != Volatile.Read(ref _playbackFileGeneration)) return;
-        _nativeSubtitleAiCapability = new(authority, context, capabilitySession, fileGeneration, available);
-        _mpv?.SendScriptMessage("osc-set-subtitle-ai-available", available ? "true" : "false");
+        var capability = new NativeSubtitleAiCapability(authority, context, capabilitySession, fileGeneration, canTranslateTrack, canTranscribeAudio);
+        _nativeSubtitleAiCapability = capability;
+        _mpv?.SendScriptMessage("osc-set-subtitle-ai-mode", capability.Mode);
     }
 
     private void ToggleFullscreenFromOsc()
