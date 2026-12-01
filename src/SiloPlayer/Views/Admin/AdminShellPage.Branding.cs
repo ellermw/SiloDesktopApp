@@ -27,8 +27,8 @@ public sealed partial class AdminShellPage
 
     private Image ServerWordmark(bool light)
     {
-        var fallback = new BitmapImage(new Uri(light
-            ? "ms-appx:///Assets/silo-wordmark-sidebar-light.png" : "ms-appx:///Assets/silo-wordmark-sidebar.png"));
+        var fallback = WordmarkBitmap(light
+            ? "ms-appx:///Assets/silo-wordmark-sidebar-light.png" : "ms-appx:///Assets/silo-wordmark-sidebar.png");
         var image = new Image { Source = _serverWordmark ?? fallback, Width = 112, Height = 48, Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Left };
         AutomationProperties.SetAutomationId(image, "AdminServerWordmark");
         AutomationProperties.SetName(image, _serverBrandName ?? "");
@@ -36,6 +36,13 @@ public sealed partial class AdminShellPage
         image.ImageFailed += (_, _) => { if (!failed) { failed = true; image.Source = fallback; } };
         return image;
     }
+
+    private static BitmapImage WordmarkBitmap(string source) => new()
+    {
+        DecodePixelType = DecodePixelType.Logical,
+        DecodePixelWidth = 112,
+        UriSource = new Uri(source),
+    };
 
     /// <summary>
     /// The image cache names every body .img and a wordmark URL may have no
@@ -56,7 +63,7 @@ public sealed partial class AdminShellPage
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return null; }
         }, ct);
-        if (svg == null) return new BitmapImage(new Uri(path));
+        if (svg == null) return WordmarkBitmap(path);
         var source = new SvgImageSource();
         try
         {

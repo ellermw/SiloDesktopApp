@@ -103,7 +103,7 @@ public sealed class AdminLibrariesTests
             var created = await api.CreateAsync(lease, new AdminLibraryWrite
             {
                 Name = "New", Paths = ["/media/new"], Type = "movies", Enabled = false, MetadataLanguage = "en", AutoTranslateMetadata = true,
-                TrailerKinds = ["trailer"], RealtimeMonitoring = true,
+                TrailerKinds = ["trailer"], RealtimeMonitoring = true, EpisodeOrderProvider = "tmdb",
             });
             Assert.Equal("7", created.Id);
             Assert.Equal("POST /api/v2/libraries", kit.Http.Requests.Single());
@@ -113,6 +113,7 @@ public sealed class AdminLibrariesTests
             Assert.DoesNotContain("auto_translate_metadata", names);
             Assert.DoesNotContain("trickplay_enabled", names);
             Assert.DoesNotContain("box_sets_enabled", names);
+            Assert.DoesNotContain("episode_order_provider", names);
             Assert.Contains("realtime_monitoring", names);
             Assert.Equal("/media/new", json.RootElement.GetProperty("paths")[0].GetString());
             Assert.DoesNotContain(json.RootElement.EnumerateObject(), property => property.Value.ValueKind == JsonValueKind.Null);

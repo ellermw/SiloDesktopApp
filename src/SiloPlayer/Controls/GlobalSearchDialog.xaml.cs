@@ -55,7 +55,6 @@ public sealed partial class GlobalSearchDialog : ContentDialog
     private readonly SearchSelectionState _selection = new();
     private readonly ImeCompositionState _imeComposition;
     private string _renderedQuery = "";
-    private bool _hasMore;
     private bool _searchFailed;
     private bool _peopleFirst;
     private bool _peoplePending;
@@ -252,7 +251,6 @@ public sealed partial class GlobalSearchDialog : ContentDialog
             _results.Clear();
             _requestResults.Clear();
             _peopleResults.Clear();
-            _hasMore = false;
             _searchFailed = false;
             Render();
             return;
@@ -288,7 +286,6 @@ public sealed partial class GlobalSearchDialog : ContentDialog
             _results.Clear();
             _results.AddRange(response.Items);
             _catalogPending = false;
-            _hasMore = response.HasMore;
             _searchFailed = false;
             Render();
         }
@@ -298,7 +295,6 @@ public sealed partial class GlobalSearchDialog : ContentDialog
             if (!IsCurrentSearchOwner(cts, query)) return;
             _results.Clear();
             _catalogPending = false;
-            _hasMore = false;
             _searchFailed = true;
             Render();
         }
@@ -385,7 +381,6 @@ public sealed partial class GlobalSearchDialog : ContentDialog
         _requestResults.Clear();
         _peopleResults.Clear();
         _selection.Replace([]);
-        _hasMore = false;
         _searchFailed = false;
         SearchBox.Text = string.Empty;
         _debounceTimer?.Stop();

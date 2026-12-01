@@ -9,6 +9,46 @@ namespace SiloPlayer.Tests;
 public sealed class CatalogApiTests
 {
     [Fact]
+    public async Task HiddenLibrariesHaveASeparateCacheThatIsClearedWithVisibleLibraries()
+    {
+        using var handler = new CaptureHandler();
+        using var http = new HttpClient(handler);
+        var client = new SiloApiClient(http);
+        client.SetBaseUrl("https://example.test");
+        var catalog = new CatalogApi(client);
+
+        var visible = await catalog.GetLibrariesAsync();
+        var hidden = await catalog.GetLibrariesAsync(includeHidden: true);
+        Assert.Equal("?include_hidden=true", handler.LastUri!.Query);
+        Assert.NotSame(visible, hidden);
+        for (var i = 0; i < 10; i++) Assert.Same(hidden, await catalog.GetLibrariesAsync(includeHidden: true));
+        Assert.Same(visible, await catalog.GetLibrariesAsync());
+
+        catalog.InvalidateLibraryCache();
+        Assert.NotSame(hidden, await catalog.GetLibrariesAsync(includeHidden: true));
+        Assert.NotSame(visible, await catalog.GetLibrariesAsync());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LibraryReadFinishesButIsNotCachedWhenInvalidatedInFlight(bool includeHidden)
+    {
+        using var handler = new CaptureHandler();
+        using var http = new HttpClient(handler);
+        var client = new SiloApiClient(http);
+        client.SetBaseUrl("https://example.test");
+        var catalog = new CatalogApi(client);
+
+        handler.BeforeReply = catalog.InvalidateLibraryCache;
+        var invalidated = await catalog.GetLibrariesAsync(includeHidden: includeHidden);
+
+        var fresh = await catalog.GetLibrariesAsync(includeHidden: includeHidden);
+        Assert.NotSame(invalidated, fresh);
+        Assert.Same(fresh, await catalog.GetLibrariesAsync(includeHidden: includeHidden));
+    }
+
+    [Fact]
     public async Task GetCatalogAsync_SendsPersonalSourceAndPaginationSnapshot()
     {
         var handler = new CaptureHandler();
@@ -142,7 +182,6 @@ public sealed class CatalogApiTests
 
         await new CatalogApi(client).GetFiltersAsync(
             source: "query",
-            q: "Here Comes The Boom",
             type: "video");
 
         var query = Uri.UnescapeDataString(handler.LastUri!.Query);
@@ -178,10 +217,14 @@ public sealed class CatalogApiTests
     private sealed class CaptureHandler : HttpMessageHandler
     {
         public Uri? LastUri { get; private set; }
+        public Action? BeforeReply { get; set; }
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             LastUri = request.RequestUri;
+            var beforeReply = BeforeReply;
+            BeforeReply = null;
+            beforeReply?.Invoke();
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent("{\"items\":[],\"total\":0,\"total_exact\":true,\"has_more\":false}")

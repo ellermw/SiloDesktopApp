@@ -262,7 +262,7 @@ public sealed class NotInterestedTests
     }
 
     [Fact]
-    public async Task ActualMarkAndListRoutesPreserveOpaqueCursorAndHandleNoContentAndAbsentMark()
+    public async Task ActualMarkAndListRoutesPreserveOpaqueCursorAndHandleNoContent()
     {
         var requests = new List<string>();
         using var http = new HttpClient(new Wire(request =>
@@ -279,7 +279,6 @@ public sealed class NotInterestedTests
         Assert.True(Assert.Single(page.Items).UserState!.NotInterested);
         Assert.Equal("next", page.Page!.NextCursor);
         Assert.Contains("GET /api/v2/not-interested?limit=50&cursor=opaque%20%2B%2F%3F%3D", requests);
-        Assert.Null(await api.GetNotInterestedMarkAsync(context, "movie:one"));
         await api.SetNotInterestedAsync(context, "movie:one/part", "movie", true);
         await api.SetNotInterestedAsync(context, "movie:one/part", "movie", false);
         Assert.Contains("PUT /api/v2/not-interested/movie%3Aone%2Fpart", requests);

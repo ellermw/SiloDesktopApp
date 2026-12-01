@@ -466,6 +466,59 @@ public sealed class PlaybackTrackIntentTests
         Assert.Equal(intent, scope.Manager.CaptureLocalSubtitleIntent());
         Assert.Equal(-1, scope.Manager.SubtitleSelectionForLoad);
     }
+
+    [Theory]
+    [InlineData("busy-replaced", false)]
+    [InlineData("profile-changed", false)]
+    [InlineData("playback-canceled", false)]
+    [InlineData("access-refreshed", true)]
+    public async Task SubtitleReplanPublishesOnlyForItsCurrentPlaybackOwner(string change, bool acceptsGrant)
+    {
+        using var scope = new Fixture();
+        var session = await scope.Manager.StartSessionAsync(42);
+        var previousUrl = scope.Manager.StreamUrl;
+        scope.Manager.RecordLocalSubtitleSelection(1);
+        scope.Wire.BlockNext = true;
+        using var playback = new CancellationTokenSource();
+        var identity = scope.Api.CaptureIdentityContext();
+        var busyCurrent = true;
+        var adoptions = 0;
+        bool Current() => busyCurrent && !playback.IsCancellationRequested && scope.Api.IsCurrentIdentityContext(identity);
+        var pending = scope.Manager.ReplanCurrentSubtitleForOwnerAsync(8,
+            candidate => Current() && ReferenceEquals(candidate, session),
+            (previous, _) =>
+            {
+                Assert.Same(session, previous);
+                adoptions++;
+                return Current();
+            }, playback.Token);
+        await scope.Wire.Entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        switch (change)
+        {
+            case "busy-replaced": busyCurrent = false; break;
+            case "profile-changed": scope.Api.SetProfile("replacement"); break;
+            case "playback-canceled": playback.Cancel(); break;
+            case "access-refreshed":
+                Assert.True(scope.Api.TryInvalidateAccessContext(scope.Api.CaptureContext(), out _));
+                break;
+        }
+        scope.Wire.Release.TrySetResult();
+        if (acceptsGrant)
+        {
+            var granted = await pending;
+            Assert.NotSame(session, granted);
+            Assert.Same(granted, scope.Manager.CurrentSession);
+            Assert.Equal(1, adoptions);
+        }
+        else
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+            Assert.Same(session, scope.Manager.CurrentSession);
+            Assert.Equal(previousUrl, scope.Manager.StreamUrl);
+            Assert.Equal(0, adoptions);
+        }
+    }
+
     [Fact]
     public async Task MediaFileLifetimeRetiresAcrossDepartureAndReturnButNotSameFileReplans()
     {
@@ -1871,13 +1924,14 @@ public sealed class PlaybackTrackIntentTests
     private sealed class Fixture : IDisposable
     {
         public readonly Wire Wire = new();
+        public readonly SiloApiClient Api;
         public readonly PlaybackManager Manager;
         private readonly AuthService _auth;
         public Fixture()
         {
-            var client = new SiloApiClient(new HttpClient(Wire)); client.SetBaseUrl("https://intent.invalid");
-            _auth = new(client, new AuthApi(client));
-            Manager = new(new PlaybackApi(client), new CatalogApi(client), _auth, client);
+            Api = new(new HttpClient(Wire)); Api.SetBaseUrl("https://intent.invalid");
+            _auth = new(Api, new AuthApi(Api));
+            Manager = new(new PlaybackApi(Api), new CatalogApi(Api), _auth, Api);
             Manager.UseWatchDetail(new()
             {
                 ContentId = "episode", SeriesId = "series",

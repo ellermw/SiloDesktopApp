@@ -126,7 +126,7 @@ public sealed partial class SettingsPage
         var sections = HomeRowsGroup;
         ((StackPanel)HomeScreenPanel.Content).Children.Remove(sections);
         var content = new StackPanel { MaxWidth = 768, Spacing = 20, Margin = new Thickness(24), HorizontalAlignment = HorizontalAlignment.Center };
-        content.Children.Add(_customizeHomeHeading = new TextBlock { Text = heading, FontSize = 30, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        content.Children.Add(_customizeHomeHeading = new TextBlock { Text = heading, FontSize = 30, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
         content.Children.Add(_customizeHomeCopy = new TextBlock { Text = copy, TextWrapping = TextWrapping.Wrap });
         content.Children.Add(sections);
         var export = new Button { Content = L("web.settings.homeScreen.export", "Export layout"), HorizontalAlignment = HorizontalAlignment.Left };

@@ -104,39 +104,47 @@ public sealed class UserDialogParitySourceTests
     [Fact]
     public void PlayerSubtitleAiActionIsOnlyShownWhenTheCurrentWebUiWouldShowIt()
     {
-        var source = ReadRepoFile("src", "SiloPlayer", "Controls", "PlayerOverlay.xaml.cs");
+        var service = ReadRepoFile("src", "SiloPlayer", "Services", "PlayerService.cs");
+        var menu = ReadRepoFile("src", "SiloPlayer", "Services", "PlayerService.NativeSubtitles.cs");
 
-        Assert.Contains("private SubtitleAiStatus? _subtitleAiStatus", source);
-        Assert.Contains("if (CanShowSubtitleAi())", source);
-        Assert.Contains("status.Enabled", source);
-        Assert.Contains("IsTranslatableSubtitleSource", source);
-        Assert.Contains("status.TranscribeEnabled", source);
-        Assert.Contains("RefreshSubtitleAiCapabilityAsync", source);
+        Assert.Contains("GetSubtitleAiStatusAsync(ct)", service);
+        Assert.Contains("var canTranslate = status.Enabled", service);
+        Assert.Contains("session?.SubtitleUrls.Any(IsTranslatableSubtitleSource) == true", service);
+        Assert.Contains("var canTranscribe = status.TranscribeEnabled", service);
+        Assert.Contains("currentVersion?.AudioTracks?.Count > 0", service);
+        Assert.Contains("available = canTranslate || canTranscribe;", service);
+        Assert.Contains("ai.Visibility = NativeSubtitleAiAvailable ? Visibility.Visible : Visibility.Collapsed;", menu);
+        Assert.Contains("if (id == \"ai\" && !NativeSubtitleAiAvailable) return;", menu);
     }
 
     [Fact]
-    public void PlayerUtilityMenusUseOpaqueStructuredFlyoutsInsteadOfGenericWindowsMenus()
+    public void PlayerUtilityMenusUseOpaqueStructuredNativeSurfaces()
     {
-        var markup = ReadRepoFile("src", "SiloPlayer", "Controls", "PlayerOverlay.xaml");
-        var source = ReadRepoFile("src", "SiloPlayer", "Controls", "PlayerOverlay.xaml.cs");
+        var menu = ReadRepoFile("src", "SiloPlayer", "Services", "PlaybackMenus", "PlaybackChoiceMenu.cs");
+        var style = ReadRepoFile("src", "SiloPlayer", "Services", "PlaybackMenus", "PlaybackMenuStyle.cs");
+        var dispatch = ReadRepoFile("src", "SiloPlayer", "Services", "PlayerService.NativeMenus.cs");
+        var subtitles = ReadRepoFile("src", "SiloPlayer", "Services", "PlayerService.NativeSubtitles.cs");
+        var player = ReadRepoFile("src", "SiloPlayer", "Services", "PlayerService.cs");
+        var audiobook = ReadRepoFile("src", "SiloPlayer", "Controls", "AudiobookNowListening.xaml.cs");
 
-        Assert.Contains("x:Name=\"AudioListPanel\"", markup);
-        Assert.Contains("x:Name=\"SubtitleListPanel\"", markup);
-        Assert.Contains("x:Name=\"QualityListPanel\"", markup);
-        Assert.Contains("x:Name=\"SpeedListPanel\"", markup);
-        Assert.Contains("x:Name=\"SleepListPanel\"", markup);
-        Assert.Contains("Background=\"#F0000000\"", markup);
-        Assert.DoesNotContain("<MenuFlyout x:Name=\"SubtitleFlyout\"", markup);
-        Assert.Contains("CreatePlayerMenuBadge(codecLabel)", source);
-        Assert.Contains("CreatePlayerMenuBadge(channelLabel)", source);
-        Assert.Contains("Text = \"DELAY\"", source);
-        Assert.Contains("Subtitle delay 100ms earlier", source);
-        Assert.Contains("Subtitle delay 100ms later", source);
-        Assert.Contains("Reset subtitle delay", source);
-        Assert.Contains("activeSubtitleIndex >= 0 && _subtitleDelayMs", source);
-        Assert.Contains("captionsAction", source);
-        Assert.Contains("SubtitleFlyout.Hide();", source);
-        Assert.Contains("SubtitleButton.Focus(FocusState.Programmatic)", source);
+        Assert.Contains("Background = PlaybackMenuStyle.Panel", menu);
+        Assert.Contains("SleepButton.Flyout = sleep;", audiobook);
+        Assert.Contains("_player.SetAudiobookSleepTimer(", audiobook);
+        Assert.Contains("Brush Panel => Rgb(255, 16, 16, 19)", style);
+        Assert.DoesNotContain("new MenuFlyout", menu);
+        Assert.Contains("new PlaybackAudioChoice(index, title, metadata, VersionRanking.AudioTrackLabel(track), channels", dispatch);
+        foreach (var kind in new[] { "Audio", "Subtitle", "Quality", "Speed" })
+            Assert.Contains($"CreateNative{kind}Menu(owner, request, Finish)", dispatch);
+        Assert.Contains("track.Codec?.ToUpperInvariant()", subtitles);
+        Assert.Contains("var delayStatus = PlaybackMenuStyle.Label", subtitles);
+        Assert.Contains("Subtitle delay 100ms earlier", subtitles);
+        Assert.Contains("Subtitle delay 100ms later", subtitles);
+        Assert.Contains("Reset subtitle delay", subtitles);
+        Assert.Contains("ExecutedSubtitleIndex >= 0 && SubtitlePreferencesLoaded", subtitles);
+        Assert.Contains("menu?.Close(PlaybackMenuCloseReason.Selection);", subtitles);
+        Assert.Contains("HandoffNativeSubtitleDialogAsync(id, request, dialogOwner, InventoryCurrent)", subtitles);
+        Assert.Contains("NotifySubtitleDialogClosed(owner, request);", subtitles);
+        Assert.Contains("RestorePlaybackUiSnapshot(snapshot, restorePlayerInput);", player);
     }
 
     [Fact]
@@ -189,15 +197,14 @@ public sealed class UserDialogParitySourceTests
     {
         var api = ReadRepoFile("src", "SiloPlayer.Core", "Api", "PlaybackApi.cs");
         var models = ReadRepoFile("src", "SiloPlayer.Core", "Models", "Playback", "SubtitleAiModels.cs");
-        var overlay = ReadRepoFile("src", "SiloPlayer", "Controls", "PlayerOverlay.xaml.cs");
+        var dialog = ReadRepoFile("src", "SiloPlayer", "Controls", "SubtitleSearchDialog.xaml.cs");
 
         Assert.Contains("SubtitleProviderStatus", models);
-        Assert.Contains("GetSubtitleProviderStatusAsync", api);
         Assert.Contains("/api/v2/subtitles/providers/status", api);
-        Assert.Contains("private SubtitleProviderStatus _subtitleProviderStatus", overlay);
-        Assert.Contains("if (_subtitleProviderStatus.Enabled)", overlay);
-        Assert.Contains("GetSubtitleProviderStatusAsync", overlay);
-        Assert.Contains("ex.StatusCode == 404", overlay);
+        var capability = Slice(api, "public async Task<bool> CanSearchSubtitlesAsync(", "public Task<SubtitleAiStartResponse>");
+        Assert.Contains("enabled = (await GetSubtitleProviderStatusAsync(ct))?.Enabled != false;", capability);
+        Assert.Matches("catch \\(Exception\\)\\s*\\{\\s*enabled = true;", capability);
+        Assert.Contains("CanSearchSubtitlesAsync(", dialog);
     }
 
     [Fact]

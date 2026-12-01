@@ -14,7 +14,7 @@ using static SiloPlayer.Views.Admin.LogsNativeUi;
 
 namespace SiloPlayer.Views.Admin;
 
-public sealed partial class AdminDiagnosticsPage : Page
+public sealed partial class AdminDiagnosticsPage : Page, IAdminGutterScrollPage
 {
     private readonly AdminMonitorApi _api;
     private readonly AdminMonitorAuthority _authority;
@@ -42,6 +42,7 @@ public sealed partial class AdminDiagnosticsPage : Page
     private bool _syncing;
     public DiagnosticsController? Controller => _controller;
     public StackPanel MonitorScrollContent => _body;
+    FrameworkElement IAdminGutterScrollPage.ScrollContent => _body;
 
     public AdminDiagnosticsPage() : this(App.Services.GetRequiredService<AdminMonitorApi>(), App.Services.GetRequiredService<AdminMonitorAuthority>()) { }
     public AdminDiagnosticsPage(AdminMonitorApi api, AdminMonitorAuthority authority)
@@ -62,7 +63,7 @@ public sealed partial class AdminDiagnosticsPage : Page
         var filterPanel = Stack(8); filterPanel.Children.Add(filters); filterPanel.Children.Add(_validation); _validation.Visibility = Visibility.Collapsed; _body.Children.Add(Panel(filterPanel, 24, 16, true));
         _body.Children.Add(_reports); _body.Children.Add(_pagination);
         _pagination.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); _pagination.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); _pagination.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        var root = new Grid(); var scroll = new ScrollViewer { Content = _body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled }; root.Children.Add(scroll); _sheet = new(scroll, 768) { MonospaceTitle = true }; _sheet.Closed += () => { _download?.Cancel(); _controller?.CloseDetail(); }; root.Children.Add(_sheet); _feedback = new(this); root.Children.Add(_feedback); Content = root;
+        var root = new Grid(); var scroll = new ScrollViewer { Content = _body, HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled }; root.Children.Add(scroll); _sheet = new(scroll, 768) { MonospaceTitle = true }; _sheet.Closed += () => { _download?.Cancel(); _controller?.CloseDetail(); }; root.Children.Add(_sheet); _feedback = new(this); root.Children.Add(_feedback); Content = root;
         Loaded += (_, _) => Open(); Unloaded += (_, _) => Close();
     }
     protected override void OnNavigatedTo(NavigationEventArgs args)

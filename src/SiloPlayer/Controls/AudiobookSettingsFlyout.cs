@@ -37,7 +37,7 @@ internal static class AudiobookSettingsFlyout
             var choices = new WrapPanel { HorizontalSpacing = 4, VerticalSpacing = 4 };
             foreach (var seconds in SeekPreferences.Choices)
             {
-                var choice = new Button { Tag = seconds, Height = 22, MinHeight = 0, MinWidth = 0, Padding = new Thickness(8, 0, 8, 0), FontSize = 12, CornerRadius = new CornerRadius(11), BorderThickness = new Thickness(0) };
+                var choice = new Button { Tag = seconds, MinHeight = 22, MinWidth = 0, Padding = new Thickness(8, 0, 8, 0), FontSize = 12, CornerRadius = new CornerRadius(11), BorderThickness = new Thickness(0) };
                 var args = new Dictionary<string, object?> { ["seconds"] = seconds };
                 Text(() =>
                 {

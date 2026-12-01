@@ -15,7 +15,7 @@ public sealed class EditPersonDialog : ContentDialog
     private readonly Dictionary<string, TextBox> _inputs = [];
     private readonly Dictionary<string, string> _original = [];
     private readonly Dictionary<string, StackPanel> _groups = [];
-    private readonly TextBlock _heading = new TextBlock { Text = "Edit Person Metadata", FontSize = 18, Height = 18, LineHeight = 18, LineStackingStrategy = LineStackingStrategy.BlockLineHeight, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
+    private readonly TextBlock _heading = new TextBlock { Text = "Edit Person Metadata", FontSize = 18, LineHeight = 18, LineStackingStrategy = LineStackingStrategy.BlockLineHeight, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
     private readonly Grid _form = new() { RowSpacing = 16, ColumnSpacing = 16 };
     private bool _pending;
     public bool HasSaved { get; private set; }
@@ -45,7 +45,7 @@ public sealed class EditPersonDialog : ContentDialog
     private void Add(string key, string labelKey, string? value, bool full = false)
     {
         var group = new StackPanel { Spacing = 6, Tag = full }; _groups[key] = group;
-        group.Children.Add(new TextBlock { FontSize = 14, Height = 14, LineHeight = 14,
+        group.Children.Add(new TextBlock { FontSize = 14, LineHeight = 14,
             LineStackingStrategy = LineStackingStrategy.BlockLineHeight, FontWeight = Microsoft.UI.Text.FontWeights.Medium }.Keyed(labelKey));
         var input = new TextBox { Text = value ?? "", FontSize = 14, Tag = full, Height = 36, MinHeight = 36,
             Style = (Style)Application.Current.Resources["DarkTextBoxStyle"], CornerRadius = new CornerRadius(10) };

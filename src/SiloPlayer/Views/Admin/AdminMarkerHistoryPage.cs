@@ -20,11 +20,12 @@ namespace SiloPlayer.Views.Admin;
 /// before → after range, actor and request. No marker editing, deletion,
 /// redetection or contribution action exists on this page.
 /// </summary>
-public sealed partial class AdminMarkerHistoryPage : Page, IAdminPageSuspension
+public sealed partial class AdminMarkerHistoryPage : Page, IAdminPageSuspension, IAdminGutterScrollPage
 {
     private readonly AdminMarkerHistoryApi? _api;
     private readonly AdminMonitorAuthority? _authority;
     private readonly StackPanel _body = Stack(24);
+    FrameworkElement IAdminGutterScrollPage.ScrollContent => _body;
     private readonly ComboBox _limit;
     private readonly Button _refresh;
     private readonly StackPanel _content = Stack(0);
@@ -76,7 +77,7 @@ public sealed partial class AdminMarkerHistoryPage : Page, IAdminPageSuspension
         });
         _body.MaxWidth = AdminShellPage.ContentMaxWidth;
         _body.HorizontalAlignment = HorizontalAlignment.Stretch;
-        Content = new ScrollViewer { Content = _body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Padding = new(0, 0, 0, 24) };
+        Content = new ScrollViewer { Content = _body, HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Padding = new(0, 0, 0, 24) };
         Loaded += (_, _) => { if (_navigated) Activate(); };
         Unloaded += (_, _) => DispatcherQueue.TryEnqueue(() => { if (!IsLoaded) Deactivate(dispose: false); });
         RenderClosed();

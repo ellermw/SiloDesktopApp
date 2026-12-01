@@ -52,8 +52,8 @@ public sealed class SubtitleReviewRegressionTests
         Assert.Contains("_liveSubtitleOperationOwner?.IsCurrentForAi == false", live);
         Assert.Contains("if (_switchingContent || IsLoading) _restorePausedAfterLoad = false;", live);
         Assert.Contains("else if (_mpv?.IsPaused == true) _mpv.Play();", live);
-        var overlay = File.ReadAllText(Path.Combine(TestRepository.Root, "src", "SiloPlayer", "Controls", "PlayerOverlay.xaml.cs"));
-        Assert.Contains("bool currentOwner() => operationOwner.IsCurrentForAi;", overlay);
+        var dialog = File.ReadAllText(Path.Combine(TestRepository.Root, "src", "SiloPlayer", "Services", "PlaybackSubtitleAiDialog.cs"));
+        Assert.Contains("bool currentOwner() => operationOwner.IsCurrentForAi;", dialog);
     }
 
     [Fact]
@@ -183,21 +183,23 @@ public sealed class SubtitleReviewRegressionTests
         var burn = Between(Read("PlayerService.cs"), "private async Task<SubtitleTransportResult> SetBitmapSubtitleBurnInAsync(",
             "private void MarkSubtitleSelectionDeferred(");
         var superseded = Between(burn, "if (!ReferenceEquals(manualChoice, Volatile.Read(ref _subtitleSelectionOperation)))",
-            "lock (_playbackBusyLock)");
+            "var version = Versions.FirstOrDefault");
         Assert.Contains("lock (_subtitleTrackStateLock)", superseded);
         Assert.Contains("Volatile.Read(ref _subtitleSelectionOperation) is { Accepted: true } latest", superseded);
         Assert.Contains("IsCurrentSubtitleChoice(latest)", superseded);
         Assert.Contains("_pendingSubtitlePreferenceOwner is { NeedsDeferredExecution: true } deferred", superseded);
         Assert.Contains("ReferenceEquals(latest.PreferenceOwner, deferred) && !ReferenceEquals(deferred, preferenceOwner)", superseded);
         Assert.Contains("if (hasDeferredChoice)", superseded);
-        Assert.Contains("return RefuseOrRecoverSubtitleSelection(SubtitleTransportResult.Superseded);", superseded);
+        Assert.Contains("if (!CurrentOwner() || !OwnsReplanRevision()) return SubtitleTransportResult.Superseded;", superseded);
+        Assert.Contains("if (!HasOtherTransportOwner() && (_switchingContent || IsLoading))", superseded);
+        Assert.Contains("busyOwner = BeginPlaybackBusy();", superseded);
+        Assert.Contains("reconcileDeferredSelection = true;", superseded);
         Assert.Contains("return SubtitleTransportResult.Superseded;", superseded);
-        var refusal = Between(burn, "void RefuseTentativeSubtitleSelection(", "SubtitleTransportResult RefuseOrRecoverSubtitleSelection(");
-        Assert.Contains("!loadStarted && HasOtherTransportOwner()", refusal);
-        Assert.Contains("SetSwitchingContent(false);", refusal);
-        Assert.Contains("IsLoading = false;", refusal);
-        Assert.Contains("reconcileDeferredSelection = true;", refusal);
-        Assert.Contains("await ReconcileDeferredSubtitleSelectionAsync(manager, session);", burn);
+        var cleanup = burn[burn.IndexOf("if (!loadStarted && !recoveryScheduled)", StringComparison.Ordinal)..];
+        Assert.Contains("ReleasePlaybackBusy(busyOwner with { MatchSession = false })", cleanup);
+        Assert.Contains("finally { _transportRestartGate.Release(); }", cleanup);
+        Assert.Contains("if (reconcileDeferredSelection && CurrentOwner())", cleanup);
+        Assert.Contains("await ReconcileDeferredSubtitleSelectionAsync(manager, session);", cleanup);
     }
 
     [Fact]

@@ -57,6 +57,7 @@ internal static class MatchSplitScopeNativeFixture
                 await Case("card pre-dialog permission departure", () => CardPermissionDepartureAsync(owner, wire, auth));
                 await Case("Match inventory pages stop after demotion", () => InventoryDemotionAsync(owner, wire, auth, split: false));
                 await Case("Split inventory pages stop after demotion", () => InventoryDemotionAsync(owner, wire, auth, split: true));
+                await Case("Match item title row and labels at Large and Extra Large text", () => MatchTextSizeAsync(owner, wire));
                 if (failures.Count > 0) throw new AggregateException(failures);
                 return;
             }
@@ -240,6 +241,31 @@ internal static class MatchSplitScopeNativeFixture
             Check(wire.Last("split").Body.GetProperty("target").GetProperty("unmatched").GetBoolean(), "Unmatched preview lost target");
             Invoke(All<Button>(dialog).Single(button => button.Name == "PrimaryButton")); await Until(() => dialog.HasSaved); await showing;
             Check(wire.Last("split").Body.GetProperty("target").GetProperty("unmatched").GetBoolean(), "Unmatched commit requires a search target");
+        }
+        finally { dialog.Hide(); await showing; }
+    }
+    private static async Task MatchTextSizeAsync(FrameworkElement owner, Wire wire)
+    {
+        // A long title beside its year and type badge; the whole dialog at Large and Extra Large text: nothing cut, nothing pushed out.
+        wire.Files = [("1", 2), ("2", 7), ("3", 2)];
+        var dialog = new MatchItemDialog("fixture", "The Extraordinary and Remarkably Long Adventures of the Fixture Film", 2026, "movie", 2, null, null) { XamlRoot = owner.XamlRoot };
+        var showing = dialog.ShowAsync(); await Task.Delay(140);
+        try
+        {
+            await Until(() => Search(dialog).IsEnabled); await Task.Delay(200);
+            var title = (TextBlock)dialog.FindName("CurrentTitleText"); var year = (TextBlock)dialog.FindName("CurrentYearText");
+            var row = (Grid)title.Parent; var badge = row.Children.OfType<Border>().Single();
+            foreach (var size in new[] { "large", "x-large" })
+            {
+                TextClipProbe.TextSize(dialog, size); await Task.Delay(200); dialog.UpdateLayout();
+                TextClipProbe.NotCut(dialog, $"Match item dialog, {size}");
+                TextClipProbe.Apart(title, year, row, $"Match item title and year, {size}");
+                TextClipProbe.Apart(year, badge, row, $"Match item year and type badge, {size}");
+                TextClipProbe.InsideWidth((FrameworkElement)row.Parent, $"Match item title row inside its box, {size}");
+                Check(year.Text == "(2026)" && year.ActualWidth > 0 && badge.ActualWidth > 0, $"Match item year and badge stay visible beside a long title at {size}");
+                await MediaParityNativeFixture.CaptureAsync(dialog, $"clip-match-item-{size}.png");
+            }
+            TextClipProbe.TextSize(dialog, "default");
         }
         finally { dialog.Hide(); await showing; }
     }

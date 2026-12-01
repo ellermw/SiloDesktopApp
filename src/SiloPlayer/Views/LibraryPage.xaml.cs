@@ -7,6 +7,7 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Xaml.Navigation;
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using System.Text.Json;
 using SiloPlayer.Core.Models.Catalog;
 using SiloPlayer.Core.Api;
@@ -188,6 +189,9 @@ public sealed partial class LibraryPage : Page,
         _eventChannel = App.Services.GetRequiredService<EventChannelClient>();
         _authService = App.Services.GetRequiredService<AuthService>();
         this.InitializeComponent();
+        RecommendedPanel.RegisterPropertyChangedCallback(VisibilityProperty, (_, _) =>
+            RecommendedHeroCarousel.SetHostActive(RecommendedPanel.Visibility == Visibility.Visible));
+        RecommendedHeroCarousel.SetHostActive(RecommendedPanel.Visibility == Visibility.Visible);
         Loaded += LibraryPage_Loaded;
         Unloaded += LibraryPage_Unloaded;
         SiloPlayer.Services.AppLocalization.Register(this, RefreshLibraryLocalization);
@@ -873,11 +877,12 @@ public sealed partial class LibraryPage : Page,
             var contentChanged = eventName is "catalog.library.changed" or "library.changed" or "library.item_added" or
                 "catalog.item.changed" or "metadata.updated";
             // The server sends a string id; scans of other libraries must not refresh this grid.
-            var libraryId = contentChanged ? CatalogEventScope.LibraryId(data) : null;
+            var libraryId = CatalogEventScope.LibraryId(data);
             DispatcherQueue.TryEnqueue(() =>
             {
                 if (!_isNavigated || visit != _libraryVisit || context != _stateSettings.CaptureContext()) return;
-                QueueRecommendedRefresh();
+                if (ViewModel.Library is { } library && CatalogEventScope.Refreshes(libraryId, library.Id))
+                    QueueRecommendedRefresh(catalogEvent: true);
                 if (contentChanged) QueueCatalogContentRefresh(context, libraryId);
             });
             return;
@@ -903,7 +908,12 @@ public sealed partial class LibraryPage : Page,
         });
     }
 
-    private void QueueRecommendedRefresh()
+    private static readonly TimeSpan RecommendedRefreshDebounce = TimeSpan.FromMilliseconds(350);
+    private bool _recommendedReadStarted;
+    private bool _recommendedRefreshAgainCatalog, _recommendedRefreshAgainUser;
+    private long? _lastRecommendedCatalogRead;
+
+    private void QueueRecommendedRefresh(bool catalogEvent = false)
     {
         if (!_recommendedLoaded)
             return;
@@ -914,26 +924,36 @@ public sealed partial class LibraryPage : Page,
             return;
         }
 
-        // Restarting a confirming reread on every event would keep the quarantined
-        // surface hidden while events keep arriving. Coalesce into one follow-up.
-        if (_recommendedCardsAwaitingConfirmation && _recommendationsRefreshCts is not null)
+        // Keep the first deadline. Changes during the actual read need one follow-up.
+        if (_recommendationsRefreshCts is not null)
         {
-            _recommendedRefreshAgain = true;
+            if (_recommendedReadStarted)
+            {
+                if (catalogEvent) _recommendedRefreshAgainCatalog = true;
+                else _recommendedRefreshAgainUser = true;
+            }
             return;
         }
 
         var owner = new CancellationTokenSource();
-        var previous = Interlocked.Exchange(ref _recommendationsRefreshCts, owner);
-        previous?.Cancel();
-        previous?.Dispose();
-        _ = QueueRecommendedRefreshAsync(owner);
+        _recommendationsRefreshCts = owner;
+        _ = QueueRecommendedRefreshAsync(owner, catalogEvent);
     }
 
-    private async Task QueueRecommendedRefreshAsync(CancellationTokenSource owner)
+    private async Task QueueRecommendedRefreshAsync(CancellationTokenSource owner, bool catalogEvent)
     {
         try
         {
-            await Task.Delay(TimeSpan.FromMilliseconds(350), owner.Token);
+            var delay = RecommendedRefreshDebounce;
+            if (catalogEvent)
+            {
+                // Batch the first catalog event; pace later batches from the last catalog read's start.
+                var remaining = HomeRealtimeRefreshGate.DefaultCatalogWindow;
+                if (_lastRecommendedCatalogRead is { } last)
+                    remaining -= Stopwatch.GetElapsedTime(last);
+                if (remaining > delay) delay = remaining;
+            }
+            await Task.Delay(delay, owner.Token);
             if (!ReferenceEquals(_recommendationsRefreshCts, owner)
                 || owner.IsCancellationRequested
                 || !_isNavigated
@@ -942,6 +962,8 @@ public sealed partial class LibraryPage : Page,
                 return;
             }
 
+            _recommendedReadStarted = true;
+            if (catalogEvent) _lastRecommendedCatalogRead = Stopwatch.GetTimestamp();
             var succeeded = await RefreshRecommendationsInPlaceAsync(owner.Token);
             if (ReferenceEquals(_recommendationsRefreshCts, owner))
                 _recommendedRefreshGate.Complete(succeeded);
@@ -958,10 +980,13 @@ public sealed partial class LibraryPage : Page,
                 if (_recommendedCardsAwaitingConfirmation)
                     _recommendedRefreshGate.Complete(false);
                 owner.Dispose();
-                if (_recommendedRefreshAgain)
+                _recommendedReadStarted = false;
+                if (_recommendedRefreshAgainCatalog || _recommendedRefreshAgainUser)
                 {
-                    _recommendedRefreshAgain = false;
-                    QueueRecommendedRefresh();
+                    // A user change takes precedence when both classes are pending.
+                    var followUpCatalog = !_recommendedRefreshAgainUser;
+                    _recommendedRefreshAgainCatalog = _recommendedRefreshAgainUser = false;
+                    QueueRecommendedRefresh(followUpCatalog);
                 }
             }
         }
@@ -969,7 +994,9 @@ public sealed partial class LibraryPage : Page,
 
     private void CancelRecommendedRefresh()
     {
-        _recommendedRefreshAgain = false;
+        _recommendedReadStarted = false;
+        _recommendedRefreshAgainCatalog = _recommendedRefreshAgainUser = false;
+        _lastRecommendedCatalogRead = null;
         var pending = Interlocked.Exchange(ref _recommendationsRefreshCts, null);
         pending?.Cancel();
         pending?.Dispose();
@@ -1464,6 +1491,7 @@ public sealed partial class LibraryPage : Page,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             Content = optionsHost,
         };
+        ScrollbarGutter.Reserve(optionsScroll); // facet checkboxes and counts stay clear of the scrollbar while it scrolls
         var footer = new Grid
         {
             ColumnDefinitions =

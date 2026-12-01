@@ -39,7 +39,7 @@ public sealed class HomeHeroCurrentParityTests
         // Official #4923: the viewer's Pause and the hover/focus hold are separate.
         // A hero scrolled out of view is held the same way (WebUI HeroBanner pauses off screen) and never
         // touches the viewer's own Pause.
-        Assert.Contains("private bool IsAutoAdvancePaused => _isPaused || _isPointerOver || _isKeyboardFocusWithin || _isOffScreen;", code);
+        Assert.Contains("private bool IsAutoAdvancePaused => _isPaused || _isPointerOver || _isKeyboardFocusWithin || _isOffScreen || !_hostActive;", code);
         Assert.Contains("_isOffScreen = !onScreen;", code);
         var normalized = code.ReplaceLineEndings("\n");
         Assert.Contains("if (_isOffScreen)\n        {\n            StopAutoAdvance();\n            PauseProgressRail();\n        }", normalized);

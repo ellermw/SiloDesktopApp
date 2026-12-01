@@ -301,21 +301,34 @@ public sealed partial class AdminCollectionsPage
         var body = Stack(12); var templateHost = Stack(12);
         var search = new TextBox { PlaceholderText = "Search templates", MaxLength = 256 }; body.Children.Add(search); body.Children.Add(templateHost);
         var dialog = new ContentDialog { Title = "Collection templates", Content = new ScrollViewer { Content = body, MaxHeight = 450 }, CloseButtonText = "Cancel" };
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(140) };
+        var available = (catalog["categories"] as JsonArray ?? []).OfType<JsonObject>()
+            .SelectMany(category => (category["templates"] as JsonArray ?? []).OfType<JsonObject>())
+            .Where(template => Controller.Capabilities?.ImportSources.Contains(template["source"]?.ToString() ?? "") == true)
+            .Select(template => (Template: template, Title: template["title"]?.ToString() ?? ""))
+            .ToArray();
         void RenderTemplates()
         {
+            var query = search.Text;
             templateHost.Children.Clear();
-            var templates = (catalog["categories"] as JsonArray ?? []).OfType<JsonObject>().SelectMany(c => (c["templates"] as JsonArray ?? []).OfType<JsonObject>())
-                .Where(t => Controller.Capabilities?.ImportSources.Contains(t["source"]?.ToString() ?? "") == true && (t["title"]?.ToString() ?? "").Contains(search.Text, StringComparison.CurrentCultureIgnoreCase)).Take(201).ToArray();
-            foreach (var template in templates.Take(200))
+            var templates = available.Where(entry => entry.Title.Contains(query, StringComparison.CurrentCultureIgnoreCase)).Take(201).ToArray();
+            foreach (var (template, title) in templates.Take(200))
             {
-                templateHost.Children.Add(ActionButton(template["title"]?.ToString() ?? "Template", "CollectionTemplate_" + template["id"], () => { dialog.Tag = template; dialog.Hide(); return Task.CompletedTask; }));
+                templateHost.Children.Add(ActionButton(template["title"]?.ToString() ?? "Template", "CollectionTemplate_" + template["id"], () =>
+                {
+                    if (title.Contains(search.Text, StringComparison.CurrentCultureIgnoreCase)) { dialog.Tag = template; dialog.Hide(); }
+                    return Task.CompletedTask;
+                }));
                 if (template["description"] != null) templateHost.Children.Add(Text(template["description"]!.ToString(), 13, true));
             }
             if (templates.Length > 200) templateHost.Children.Add(Text("More templates match. Refine your search.", 13, true));
             if (templates.Length == 0) templateHost.Children.Add(Text("No templates match."));
         }
-        search.TextChanged += (_, _) => RenderTemplates(); RenderTemplates();
-        await ShowAsync(dialog);
+        RenderTemplates();
+        timer.Tick += (_, _) => { timer.Stop(); RenderTemplates(); };
+        search.TextChanged += (_, _) => { timer.Stop(); timer.Start(); };
+        try { await ShowAsync(dialog); }
+        finally { timer.Stop(); }
         if (Current(owner) && dialog.Tag is JsonObject chosen)
         {
             // Open a real new editor and seed its draft after the normal libraries/capabilities read.

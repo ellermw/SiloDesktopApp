@@ -712,10 +712,10 @@ internal static class AdminUsersUi
                 if (weights[index] > 0 && (columns[index].Width.IsStar || Math.Abs(columns[index].Width.Value - widths[index]) >= 0.5)) columns[index].Width = new GridLength(widths[index]);
             if (total > 0 && (double.IsNaN(grid.Width) || Math.Abs(grid.Width - total) >= 0.5)) grid.Width = total;
         }
-        EventHandler<object> refresh = (_, _) => Fit();
-        scroller.SizeChanged += (_, _) => Fit();
-        grid.Loaded += (_, _) => { Fit(); grid.LayoutUpdated -= refresh; grid.LayoutUpdated += refresh; };
-        grid.Unloaded += (_, _) => grid.LayoutUpdated -= refresh;
+        scroller.SizeChanged += (_, args) => { if (args.NewSize.Width != args.PreviousSize.Width) Fit(); };
+        grid.Loaded += (_, _) => Fit();
+        foreach (var cell in grid.Children.OfType<FrameworkElement>().Where(cell => columns[Grid.GetColumn(cell)].Width.IsAuto))
+            cell.SizeChanged += (_, args) => { if (args.NewSize.Width != args.PreviousSize.Width) Fit(); };
         return scroller;
     }
 
