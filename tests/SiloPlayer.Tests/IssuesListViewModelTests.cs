@@ -374,6 +374,25 @@ public sealed class IssuesPageGateTests
     }
 
     [Fact]
+    public async Task RevalidationKeepsTheGateOpenUntilFreshStatusArrives()
+    {
+        var (h, store) = Create(_ => IssueWire.Json(IssueFixtures.StatusAvailable));
+        using var _h = h; using var _s = store;
+        var gate = new IssuesPageGate(store);
+        await gate.EvaluateAsync();
+
+        var answer = new TaskCompletionSource<HttpResponseMessage>();
+        h.Wire.RespondAsync = _ => answer.Task;
+        var refresh = gate.EvaluateAsync(refresh: true);
+        Assert.Equal(IssuesGateState.Open, gate.State);
+        answer.SetResult(IssueWire.Json(IssueFixtures.StatusNotAllowed));
+        await refresh;
+
+        Assert.Equal(2, h.Wire.Calls.Count);
+        Assert.Equal(IssuesGateState.Closed, gate.State);
+    }
+
+    [Fact]
     public async Task AnAnswerReadAfterAFailureOpensThePage()
     {
         var fail = false;

@@ -1829,6 +1829,13 @@ public sealed partial class MainWindow : Window
                 ApplyPendingAccessRefresh();
                 return;
             }
+            if (ContentFrame.Content is IssueDetailPage)
+            {
+                // Keep the comment draft, scroll position and any Withdraw confirmation mounted.
+                _pendingDetailCatchUp = true;
+                ApplyPendingAccessRefresh();
+                return;
+            }
             if (ContentFrame.Content is HomePage home)
             {
                 // The events socket reconnects every few minutes during long
@@ -1928,16 +1935,19 @@ public sealed partial class MainWindow : Window
             _playerService.State is PlayerState.Expanded or PlayerState.Fullscreen) return;
         using var stall = UiStallLog.Shared.Measure("access-refresh", UiStallMonitor.LocationOf(ContentFrame.Content));
         // Access changes still remount the route. Reconnect alone preserves a
-        // healthy detail; a failed initial load needs the normal navigation retry.
-        var preserveDetail = !_pendingAccessRefresh && !_pendingDetailCatchUpRequiresRemount
+        // healthy catalog detail or an issue detail, which can retry in place.
+        var catchUpIssue = _pendingDetailCatchUp && !_pendingAccessRefresh ? ContentFrame.Content as IssueDetailPage : null;
+        var preserveDetail = catchUpIssue != null || (!_pendingAccessRefresh && !_pendingDetailCatchUpRequiresRemount
             && (ContentFrame.Content is ItemDetailPage detail && detail.CanPreserveOnReconnect
-                || ContentFrame.Content is LibraryPage retainedLibrary && retainedLibrary.CanPreserveOnReconnect);
+                || ContentFrame.Content is LibraryPage retainedLibrary && retainedLibrary.CanPreserveOnReconnect));
         // A retained library rereads its loaded windows in place (merged, not reset).
         if (preserveDetail && _pendingDetailCatchUp && ContentFrame.Content is LibraryPage catchUpLibrary)
             _ = catchUpLibrary.CatchUpAfterReconnectAsync();
         _pendingAccessRefresh = false;
         _pendingDetailCatchUp = false;
         _pendingDetailCatchUpRequiresRemount = false;
+        if (catchUpIssue != null)
+            _ = RunShellWorkAsync("issue_detail_catch_up", catchUpIssue.CatchUpAfterReconnectAsync);
         if (shellHydrationStarted || !string.Equals(_hydratedShellKey, GetAuthenticatedShellKey(), StringComparison.Ordinal))
         {
             // A new request authority needs the complete hydration once. Show

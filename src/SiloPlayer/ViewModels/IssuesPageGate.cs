@@ -40,12 +40,12 @@ public sealed class IssuesPageGate(IssueStatusStore status)
         Set(IssuesGateState.Loading, null);
     }
 
-    /// <summary>Checks the status (reusing a fresh answer) before opening. A cancelled visit does not publish a result.</summary>
-    public async Task EvaluateAsync(CancellationToken ct = default)
+    /// <summary>Checks the status before opening, or revalidates it without hiding a known answer. A cancelled visit does not publish a result.</summary>
+    public async Task EvaluateAsync(CancellationToken ct = default, bool refresh = false)
     {
         if (ct.IsCancellationRequested) return;
-        Reset();
-        var read = status.GetAsync(ct);
+        if (!refresh || status.Current == null) Reset();
+        var read = refresh ? status.GetFreshAsync(ct) : status.GetAsync(ct);
         _statusRead = read;
         Exception? error = null;
         try { await read; }

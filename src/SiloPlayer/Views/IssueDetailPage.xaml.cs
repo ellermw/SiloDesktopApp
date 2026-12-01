@@ -96,6 +96,16 @@ public sealed partial class IssueDetailPage : Page
 
     private void ViewModel_PropertyChanged(object? sender, PropertyChangedEventArgs e) => Render();
 
+    internal async Task CatchUpAfterReconnectAsync()
+    {
+        if (_visit is not { IsCancellationRequested: false } visit) return;
+        var hadStartedReading = ViewModel.ReportId != null;
+        await _gate.EvaluateAsync(visit.Token, refresh: true);
+        // Opening the gate starts the first read; a pending action owns its own reread.
+        if (!visit.IsCancellationRequested && _gate.State == IssuesGateState.Open && hadStartedReading && !ViewModel.IsActionPending)
+            await ViewModel.RefreshAsync();
+    }
+
     private async void GateRetry_Click(object sender, RoutedEventArgs e)
     {
         if (_visit is not { IsCancellationRequested: false } visit) return;
@@ -130,7 +140,7 @@ public sealed partial class IssueDetailPage : Page
 
     private async void Withdraw_Click(object sender, RoutedEventArgs e)
     {
-        if (_confirming || ViewModel.IsActionPending || XamlRoot == null) return;
+        if (_confirming || ViewModel.IsActionPending || XamlRoot == null || _visit is not { IsCancellationRequested: false } visit) return;
         // ConfirmDialog variant="destructive": "Withdraw this issue?" / "Your issue and comments will be deleted." / Withdraw issue / Cancel.
         var dialog = MediaItemCardActions.Localize(new ContentDialog
         {
@@ -143,11 +153,12 @@ public sealed partial class IssueDetailPage : Page
         _confirming = true;
         try { choice = await dialog.ShowAsync(); }
         finally { _confirming = false; }
-        if (choice != ContentDialogResult.Primary || _visit is not { IsCancellationRequested: false }) return;
+        if (choice != ContentDialogResult.Primary || visit.IsCancellationRequested) return;
         var outcome = await ViewModel.WithdrawAsync();
         Toast(outcome);
-        // On success the issue is gone: the list replaces this page in history.
-        if (outcome.Withdrawn) App.Services.GetRequiredService<NavigationService>().NavigateReplacingCurrentEntry<IssuesPage>();
+        // On success replace this issue entry, not the page the viewer may have moved to.
+        if (outcome.Withdrawn && !visit.IsCancellationRequested)
+            App.Services.GetRequiredService<NavigationService>().NavigateReplacingCurrentEntry<IssuesPage>();
     }
 
     private static void Toast(IssueActionOutcome outcome)
