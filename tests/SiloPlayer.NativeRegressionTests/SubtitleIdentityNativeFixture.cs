@@ -2079,9 +2079,16 @@ internal static partial class SubtitleIdentityNativeFixture
                 }
                 Call(service, "WireMpvEvents");
                 var initializationGeneration = (long)Get(service, "_loadedMediaInitGeneration")!;
-                var reloaded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                void Reloaded() => reloaded.TrySetResult();
+                var loadHandlerFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var contentLoaded = false;
+                void Reloaded() => contentLoaded = true;
+                void NativeFileLoaded()
+                {
+                    // The player's FileLoaded handler starts initialization after raising ContentLoaded.
+                    if (contentLoaded) loadHandlerFinished.TrySetResult();
+                }
                 service.ContentLoaded += Reloaded;
+                mpv.FileLoaded += NativeFileLoaded;
                 try
                 {
                     var prepare = (Task)Call(service, "PreparePlaybackTransportAsync", replacement, version,
@@ -2094,14 +2101,18 @@ internal static partial class SubtitleIdentityNativeFixture
                             !(bool)Get(service, "_resumeAfterLiveSubtitleBuffer")! && (long)Get(service, "_liveSubtitleJobId")! == 0 &&
                             Get(service, "_liveSubtitleOperationOwner") == null && !File.Exists(livePath),
                             "Accepting a different media file did not immediately retire AI buffering and its resume CTS.");
-                    await reloaded.Task.WaitAsync(TimeSpan.FromSeconds(6));
+                    await loadHandlerFinished.Task.WaitAsync(TimeSpan.FromSeconds(6));
                     var deadline = DateTime.UtcNow.AddSeconds(5);
                     while (((long)Get(service, "_loadedMediaInitGeneration")! <= initializationGeneration ||
                         Get(service, "_loadedMediaInitCts") != null) && DateTime.UtcNow < deadline) await Task.Delay(20);
                     Require((long)Get(service, "_loadedMediaInitGeneration")! > initializationGeneration &&
                         Get(service, "_loadedMediaInitCts") == null, "AI replacement initialization did not finish.");
                 }
-                finally { service.ContentLoaded -= Reloaded; }
+                finally
+                {
+                    mpv.FileLoaded -= NativeFileLoaded;
+                    service.ContentLoaded -= Reloaded;
+                }
                 if (retirement != null)
                 {
                     var pausedControlDeadline = DateTime.UtcNow.AddSeconds(4);
