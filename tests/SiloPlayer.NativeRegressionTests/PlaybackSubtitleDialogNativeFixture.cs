@@ -103,7 +103,7 @@ internal static partial class PlaybackAudioMenuNativeFixture
                 foreach (var (x, titleBarDrag) in new[] { (screen.Left + 30, false), (screen.Left - 120, false), (screen.Left - 90, true) })
                 {
                     if (titleBarDrag)
-                        OwnerSetWindowPos(WinRT.Interop.WindowNative.GetWindowHandle(window), IntPtr.Zero, x, screen.Top + 30, 0, 0,
+                        SubtitleSetWindowPos(WinRT.Interop.WindowNative.GetWindowHandle(window), IntPtr.Zero, x, screen.Top + 30, 0, 0,
                             0x0001 /* SWP_NOSIZE */ | 0x0004 /* SWP_NOZORDER */ | 0x0010 /* SWP_NOACTIVATE */);
                     else window.AppWindow.Move(new(x, screen.Top + 30));
                     video.SynchronizePosition();
@@ -146,7 +146,7 @@ internal static partial class PlaybackAudioMenuNativeFixture
     private static extern uint GetDpiForWindow(IntPtr hwnd);
 
     [DllImport("user32.dll", EntryPoint = "SetWindowPos")]
-    private static extern bool OwnerSetWindowPos(IntPtr hwnd, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
+    private static extern bool SubtitleSetWindowPos(IntPtr hwnd, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
 
     internal static async Task RunSubtitleDialogsAsync(Window outer)
     {
@@ -370,7 +370,7 @@ internal static partial class PlaybackAudioMenuNativeFixture
                         await Until(CoversVideo, "AI modal kept a 150% host resize outside the video window.");
 
                         // Simulate the DPI resize from inside a follow notification, even on a single monitor.
-                        var videoWindow = AppWindow.GetFromWindowId(Microsoft.UI.Win32Interop.GetWindowIdFromWindow(video.Hwnd));
+                        // Keep the mpv HWND unwrapped for the off-display checks below, as in production.
                         var requestedNestedResize = false;
                         void ResizeDuringFollow(AppWindow sender, AppWindowChangedEventArgs args)
                         {
@@ -382,8 +382,11 @@ internal static partial class PlaybackAudioMenuNativeFixture
                         host.Changed += ResizeDuringFollow;
                         try
                         {
-                            var size = videoWindow.Size;
-                            videoWindow.Resize(new(size.Width + 32, size.Height + 32));
+                            Require(GetWindowRect(video.Hwnd, out var videoBounds), "Cannot read the video bounds for the nested resize.");
+                            Require(SubtitleSetWindowPos(video.Hwnd, IntPtr.Zero, 0, 0,
+                                videoBounds.Right - videoBounds.Left + 32, videoBounds.Bottom - videoBounds.Top + 32,
+                                0x0002 /* SWP_NOMOVE */ | 0x0004 /* SWP_NOZORDER */ | 0x0010 /* SWP_NOACTIVATE */),
+                                "Cannot resize the video window for the nested host resize.");
                             await Until(() => requestedNestedResize && CoversVideo(),
                                 "AI modal did not recover from a nested host resize during owner coverage.");
                         }
