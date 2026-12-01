@@ -4569,7 +4569,8 @@ public sealed partial class ItemDetailPage : Page
             // helps nobody: play the trailer in the viewer's browser instead.
             if (opened != _trailerOpened || TrailerOverlay.Visibility != Visibility.Visible) return;
             CloseTrailerModal();
-            _ = Windows.System.Launcher.LaunchUriAsync(new Uri(TrailerEmbedPolicy.WatchUrl(video.SiteKey)));
+            if (ExternalBrowserUrlPolicy.TryGetSafeUri(TrailerEmbedPolicy.WatchUrl(video.SiteKey), out var target))
+                _ = Windows.System.Launcher.LaunchUriAsync(target);
         }
     }
 

@@ -104,7 +104,7 @@ public sealed class TrailerWebPlayer(Border host)
         core.NewWindowRequested += (_, e) =>
         {
             e.Handled = true;
-            if (Uri.TryCreate(e.Uri, UriKind.Absolute, out var target) && target.Scheme == Uri.UriSchemeHttps)
+            if (ExternalBrowserUrlPolicy.TryGetSafeUri(e.Uri, out var target) && target.Scheme == Uri.UriSchemeHttps)
                 Windows.System.Launcher.LaunchUriAsync(target).AsTask();
         };
         core.NavigationStarting += (_, e) =>
