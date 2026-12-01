@@ -124,6 +124,20 @@ public sealed partial class MpvPlayer : IDisposable
     private const ulong UD_EOF_REACHED      = 4;
     private const ulong UD_PAUSED_FOR_CACHE = 5;
     private const ulong UD_TRACK_LIST       = 6;
+    private const ulong UD_VOLUME = 7;
+    private const ulong UD_SPEED = 8;
+    private double _observedVolume = 100;
+    private double _observedSpeed = 1;
+
+    public double ObservedVolume => Volatile.Read(ref _observedVolume);
+    public double ObservedSpeed => Volatile.Read(ref _observedSpeed);
+
+    private void ObserveTrackAndPlaybackControls()
+    {
+        mpv_observe_property(_mpvHandle, UD_TRACK_LIST, "track-list", MPV_FORMAT_NONE);
+        mpv_observe_property(_mpvHandle, UD_VOLUME, "volume", MPV_FORMAT_DOUBLE);
+        mpv_observe_property(_mpvHandle, UD_SPEED, "speed", MPV_FORMAT_DOUBLE);
+    }
 
     // ── Initialization ───────────────────────────────────────────────────
 
@@ -241,7 +255,7 @@ public sealed partial class MpvPlayer : IDisposable
         mpv_observe_property(_mpvHandle, UD_PAUSE, "pause", MPV_FORMAT_FLAG);
         mpv_observe_property(_mpvHandle, UD_EOF_REACHED, "eof-reached", MPV_FORMAT_FLAG);
         mpv_observe_property(_mpvHandle, UD_PAUSED_FOR_CACHE, "paused-for-cache", MPV_FORMAT_FLAG);
-        mpv_observe_property(_mpvHandle, UD_TRACK_LIST, "track-list", MPV_FORMAT_NONE);
+        ObserveTrackAndPlaybackControls();
         ObserveDiagnostics();
 
         // Start background event loop thread
@@ -430,7 +444,7 @@ public sealed partial class MpvPlayer : IDisposable
         mpv_observe_property(_mpvHandle, UD_PAUSE, "pause", MPV_FORMAT_FLAG);
         mpv_observe_property(_mpvHandle, UD_EOF_REACHED, "eof-reached", MPV_FORMAT_FLAG);
         mpv_observe_property(_mpvHandle, UD_PAUSED_FOR_CACHE, "paused-for-cache", MPV_FORMAT_FLAG);
-        mpv_observe_property(_mpvHandle, UD_TRACK_LIST, "track-list", MPV_FORMAT_NONE);
+        ObserveTrackAndPlaybackControls();
         ObserveDiagnostics();
 
         // Start event loop thread
@@ -1117,6 +1131,15 @@ public sealed partial class MpvPlayer : IDisposable
         {
             case UD_TRACK_LIST:
                 Interlocked.Increment(ref _trackListRevision);
+                break;
+            case UD_VOLUME:
+            case UD_SPEED:
+                if (prop.Format == MPV_FORMAT_DOUBLE && prop.Data != IntPtr.Zero)
+                {
+                    var value = Marshal.PtrToStructure<double>(prop.Data);
+                    if (ev.ReplyUserdata == UD_VOLUME) Volatile.Write(ref _observedVolume, value);
+                    else Volatile.Write(ref _observedSpeed, value);
+                }
                 break;
             case UdDiagnosticIdle:
                 if (prop.Format == MPV_FORMAT_FLAG && prop.Data != IntPtr.Zero)
