@@ -49,6 +49,7 @@ public partial class ItemDetailViewModel : ObservableObject,
     private Task _pendingLocalProgressSave = Task.CompletedTask;
     private readonly List<(PlaybackProgressUpdated Message, Task Settled)> _initialProgressSaves = [];
     private CancellationTokenSource? _progressSettlementCts;
+    internal TimeProvider InitialProgressClock { get; init; } = TimeProvider.System;
     private CancellationTokenSource? _remoteStateReadCts;
     private ApiRequestContext? _remoteStateReadContext;
     public long WatchedStateRevision => Volatile.Read(ref _watchedStateGeneration);
@@ -1201,8 +1202,8 @@ public partial class ItemDetailViewModel : ObservableObject,
 
         try
         {
-            using var progressWait = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            progressWait.CancelAfter(TimeSpan.FromSeconds(5));
+            using var progressBudget = new CancellationTokenSource(TimeSpan.FromSeconds(5), InitialProgressClock);
+            using var progressWait = CancellationTokenSource.CreateLinkedTokenSource(ct, progressBudget.Token);
             var progressSettled = await WaitForInitialProgressSettlementAsync(contentId, null, progressWait.Token, ct);
             if (!Current()) return;
             var settledProgressSaves = _detailPrefetchCache.CaptureSettledProgressSaves();

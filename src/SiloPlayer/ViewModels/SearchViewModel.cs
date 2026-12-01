@@ -66,6 +66,7 @@ public partial class SearchViewModel : ObservableObject
         SetLocalizedMessage(nameof(OutsideError), () => null, value => OutsideError = value);
     }
     private CancellationTokenSource? _searchCts;
+    internal TimeProvider CompanionSearchClock { get; init; } = TimeProvider.System;
     private bool _peopleSearchPending;
     private bool _outsideSearchStarted;
     private CancellationTokenSource? _filtersCts;
@@ -387,7 +388,7 @@ public partial class SearchViewModel : ObservableObject
         _catalogRead = (searchKey, language);
         // SearchPage has already waited 100 ms. Defer optional reads until
         // the query survives another 200 ms, without delaying local results.
-        var companionDelay = liveTyping == true ? Task.Delay(TimeSpan.FromMilliseconds(200), ct) : Task.CompletedTask;
+        var companionDelay = liveTyping == true ? Task.Delay(TimeSpan.FromMilliseconds(200), CompanionSearchClock, ct) : Task.CompletedTask;
         try
         {
             // Local catalog results own the primary search surface. Optional
