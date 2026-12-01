@@ -17,6 +17,43 @@ internal static class AudiobookMiniBarNarrowNativeFixture
 {
     private const BindingFlags Private = BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
 
+    internal static async Task CaptureSidebarAsync(SiloPlayer.MainWindow window, PlayerService player)
+    {
+        var root = (FrameworkElement)window.Content;
+        var nav = (NavigationView)root.FindName("NavView");
+        var frame = (Frame)root.FindName("ContentFrame");
+        var mini = (MiniPlayerBar)root.FindName("MiniPlayerBarControl");
+        typeof(PlayerService).GetProperty(nameof(PlayerService.IsAudiobook))!.SetValue(player, true);
+        typeof(PlayerService).GetProperty(nameof(PlayerService.Title))!.SetValue(player, "Fixture audiobook");
+        player.SetState(PlayerState.Minimized);
+        foreach (var expanded in new[] { true, false })
+        {
+            typeof(SiloPlayer.MainWindow).GetMethod("RememberDesktopSidebarState", Private)!.Invoke(window, [expanded]);
+            typeof(SiloPlayer.MainWindow).GetMethod("ApplyResponsiveShellLayout", Private)!.Invoke(window, [false]);
+            await Task.Delay(500);
+            root.UpdateLayout();
+            if (!nav.IsPaneVisible || nav.IsPaneOpen != expanded || mini.Visibility != Visibility.Visible)
+                throw new InvalidOperationException("The fixture did not reach the requested pane and audiobook state.");
+            var sidebar = expanded ? "expanded" : "collapsed";
+            var contentBounds = Bounds(frame, root);
+            var miniBounds = Bounds(mini, root);
+            Program.Log($"TRACE mini sidebar {sidebar}: content starts at {contentBounds.Left:F0}; mini bar starts at {miniBounds.Left:F0}.");
+            await MediaParityNativeFixture.CaptureAsync(root, $"audiobook-mini-sidebar-{sidebar}.png");
+            if (Math.Abs(contentBounds.Left - miniBounds.Left) > 1 || Math.Abs(contentBounds.Bottom - miniBounds.Top) > 1
+                || Math.Abs(miniBounds.Right - root.ActualWidth) > 1 || Math.Abs(miniBounds.Bottom - root.ActualHeight) > 1)
+                throw new InvalidOperationException($"The audiobook mini bar must dock beneath the content beside the {sidebar} sidebar.");
+            Program.Log($"PASS: the audiobook mini bar meets the {sidebar} sidebar and reserves only its own space.");
+        }
+        player.SetState(PlayerState.Idle);
+        typeof(PlayerService).GetProperty(nameof(PlayerService.IsAudiobook))!.SetValue(player, false);
+        player.SetState(PlayerState.Minimized);
+        await Task.Delay(150);
+        if (Math.Abs(Bounds(mini, root).Width - root.ActualWidth) > 1 || nav.Margin.Bottom != 132)
+            throw new InvalidOperationException("The video mini bar must return to its full-width dock after an audiobook.");
+        Program.Log("PASS: the video mini bar returns to its full-width dock after audiobook playback.");
+        player.SetState(PlayerState.Idle);
+    }
+
     internal static async Task RunAsync(StackPanel parent)
     {
         var differences = new List<string>();

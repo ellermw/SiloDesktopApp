@@ -534,6 +534,7 @@
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
 
                 <!-- Current WebUI mobile shell: rounded glass header with menu,
@@ -651,6 +652,7 @@
 
                 <!-- Page content -->
                 <Frame x:Name="ContentFrame" Grid.Row="1" CacheSize="16" />
+                <Grid x:Name="AudiobookMiniPlayerDock" Grid.Row="2" />
 
             </Grid>
         </NavigationView>
@@ -703,11 +705,10 @@
                                         Visibility="Collapsed" Canvas.ZIndex="55"
                                         HorizontalAlignment="Stretch" VerticalAlignment="Stretch" />
 
-        <!-- Layer 3: Mini player bar (bottom-docked, initially hidden) -->
-        <controls:MiniPlayerBar x:Name="MiniPlayerBarControl"
-                                 Visibility="Collapsed"
-                                 Canvas.ZIndex="60"
-                                 VerticalAlignment="Bottom" />
+        <!-- Layer 3: Video mini player dock. Audiobooks dock beside the sidebar. -->
+        <Grid x:Name="VideoMiniPlayerDock" Canvas.ZIndex="60" VerticalAlignment="Bottom">
+            <controls:MiniPlayerBar x:Name="MiniPlayerBarControl" Visibility="Collapsed" />
+        </Grid>
         <controls:BufferingQualityPillControl Canvas.ZIndex="65"
                                              VerticalAlignment="Bottom" HorizontalAlignment="Center"
                                              Margin="16,0,16,88" />

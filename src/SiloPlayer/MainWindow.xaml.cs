@@ -177,12 +177,6 @@ public sealed partial class MainWindow : Window
         _playerService = App.Services.GetRequiredService<PlayerService>();
         _subtitleAiDialog = new PlaybackSubtitleAiDialog(_playerService, DispatcherQueue);
         _playerService.StateChanged += OnPlayerStateChanged;
-        MiniPlayerBarControl.SizeChanged += (_, args) =>
-        {
-            // The audiobook bar sets its own height, which grows when its tools wrap to a second row.
-            if (_playerService.State == PlayerState.Minimized && _playerService.IsAudiobook)
-                NavView.Margin = new Thickness(0, 0, 0, args.NewSize.Height);
-        };
         _authService.LoggedOut += OnAuthLoggedOut;
         _authService.UserChanged += OnAccountAuthorityChanged;
         _authService.ProfileChanged += OnAccountAuthorityChanged;
@@ -3175,9 +3169,15 @@ public sealed partial class MainWindow : Window
                 AudiobookNowListeningControl.Visibility = Visibility.Collapsed;
                 AudiobookNowListeningControl.Deactivate();
                 if (!IsAdminShellActive) NavView.IsPaneVisible = CanExposeAuthenticatedNavigation;
+                var dock = _playerService.IsAudiobook ? AudiobookMiniPlayerDock : VideoMiniPlayerDock;
+                if (MiniPlayerBarControl.Parent is Panel previousDock && previousDock != dock)
+                {
+                    previousDock.Children.Remove(MiniPlayerBarControl);
+                    dock.Children.Add(MiniPlayerBarControl);
+                }
                 MiniPlayerBarControl.Visibility = Visibility.Visible;
                 MiniPlayerBarControl.Activate();
-                NavView.Margin = new Thickness(0, 0, 0, _playerService.IsAudiobook ? MiniPlayerBarControl.Height : 132);
+                NavView.Margin = new Thickness(0, 0, 0, _playerService.IsAudiobook ? 0 : 132);
                 ApplyResponsiveShellLayout();
                 break;
         }
