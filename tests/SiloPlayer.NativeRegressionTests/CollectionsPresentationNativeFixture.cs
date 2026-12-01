@@ -53,6 +53,7 @@ internal static partial class CollectionsPresentationNativeFixture
         {
             await fixture.ViewportAdmissionAsync();
             await fixture.WallFullWidthAndPosterSizeAsync();
+            await fixture.NarrowCornerChipsAsync();
             await fixture.ShowPillsAsync();
             await fixture.IncludedPersonalCollectionsAsync();
             await fixture.EmptyStatesAsync();
@@ -874,6 +875,45 @@ internal static partial class CollectionsPresentationNativeFixture
             Log("PASS: collection picker retains selectable healthy sources after personal, library-tab or library-discovery failures and awaits every personal read.");
         }
 
+        // Official d01262d97 (#5612): on a personal card too narrow for the drag handle and the menu side by side (a 300 px page), both chips
+        // shrink to share the top edge with a 4 px gap (never below 24 px), and a card without artwork keeps its title below them.
+        internal async Task NarrowCornerChipsAsync()
+        {
+            wire.Reset(own: 3, shared: 0, libraries: 0); wire.NoPosterId = "own-2";
+            await presentation.SaveCardPresentationAsync(new() { PosterSize = "standard", Caption = "title_metadata" });
+            var (frame, page) = await OpenWall(300, 900);
+            await Until(() => OpenButtons(Board(page)).Count() >= 3);
+            await Task.Delay(150); frame.UpdateLayout();
+            Border Card(string id) => Descendants<Border>(Board(page)).First(border => border.Tag is SiloPlayer.Core.Models.Collections.Collection { Id: var cardId } && cardId == id);
+            Button Chip(Border card, string name) => Descendants<Button>(card).Single(button => Auto.GetName(button).StartsWith(name, StringComparison.Ordinal));
+            // The handle shows on hover or focus; it is shown here so the capture has both chips. The capture comes first, so a failing
+            // layout is recorded too.
+            foreach (var id in new[] { "own-1", "own-2" }) Chip(Card(id), "Move ").Opacity = 1;
+            await Task.Delay(100);
+            await Capture(Board(page), "collections-corner-chips-300.png");
+            foreach (var id in new[] { "own-1", "own-2" })
+            {
+                var card = Card(id);
+                var (more, handle) = (Chip(card, "More for "), Chip(card, "Move "));
+                Windows.Foundation.Rect Box(FrameworkElement element) => element.TransformToVisual(card).TransformBounds(new(0, 0, element.ActualWidth, element.ActualHeight));
+                var (left, right) = (Box(handle), Box(more));
+                Log($"TRACE narrow chips {id}: card {card.ActualWidth:0.0}, handle {left.X:0.0}+{left.Width:0.0}, menu {right.X:0.0}+{right.Width:0.0}");
+                if (id == "own-2")
+                {
+                    var title = Descendants<TextBlock>(card).First(text => text.Text == "Weekend picks 2" && text.FontSize == 14);
+                    var titleBox = Box(title);
+                    Log($"TRACE narrow chips placeholder title {titleBox.Y:0.0}..{titleBox.Bottom:0.0}, chips end {Math.Max(left.Bottom, right.Bottom):0.0}");
+                    Check(titleBox.Y >= Math.Max(left.Bottom, right.Bottom) - 0.5, "a card without artwork keeps its title below the corner chips");
+                }
+                Check(card.ActualWidth < 88, $"{id}: the 300 px wall draws a card narrower than the 88 px both chips need ({card.ActualWidth:0.0})");
+                Check(right.X - left.Right >= 4 - 0.5 && left.Width >= 24 - 0.5 && right.Width >= 24 - 0.5 && left.X >= 0 && right.Right <= card.ActualWidth + 0.5,
+                    $"{id}: the handle and menu share the top edge with a 4 px gap, each at least 24 px (gap {right.X - left.Right:0.0}, {left.Width:0.0} and {right.Width:0.0})");
+            }
+            parent.Children.Remove(frame);
+            wire.Reset(own: 0, shared: 0, libraries: 0);
+            Log("PASS: narrow personal cards fit both corner chips above the title.");
+        }
+
         // ===== Helpers =====
         private async Task<(Frame Frame, CollectionsPage Page)> OpenWall(double width, double height, CollectionsNavigationArgs? args = null)
         {
@@ -973,6 +1013,8 @@ internal static partial class CollectionsPresentationNativeFixture
         internal readonly Dictionary<int, TaskCompletionSource<bool>> RestGates = [];
         internal bool Imports = true, FailLibraries, FailSync, FailDelete;
         internal string? FirstOwnType;
+        /// <summary>A personal collection drawn without artwork (its placeholder title), for the corner chips over a narrow card.</summary>
+        internal string? NoPosterId;
         internal string SyncStatus = "success", SyncMessage = "";
         internal TaskCompletionSource<bool>? PersonalGate, ServerGate, TabGate, BackdropGate, SyncGate, DeleteGate;
         internal readonly List<string> SyncRequests = [], DeleteRequests = [], CatalogRequests = [];
@@ -995,18 +1037,18 @@ internal static partial class CollectionsPresentationNativeFixture
             FailPersonal = FailServer = FailLibraryTab = false; PersonalGate = ServerGate = TabGate = BackdropGate = null; PersonalReads = ServerReads = 0;
             lock (_tabReads) _tabReads.Clear();
             BackdropRequests.Clear(); _described.Clear(); _groups.Clear(); PersonalSnapshot = null; lock (Paths) Paths.Clear();
-            Imports = true; FailLibraries = FailSync = FailDelete = false; FirstOwnType = null; SyncStatus = "success"; SyncMessage = ""; SyncGate = DeleteGate = null; SnapshotReads = 0;
+            Imports = true; FailLibraries = FailSync = FailDelete = false; FirstOwnType = null; NoPosterId = null; SyncStatus = "success"; SyncMessage = ""; SyncGate = DeleteGate = null; SnapshotReads = 0;
             lock (SyncRequests) { SyncRequests.Clear(); DeleteRequests.Clear(); CatalogRequests.Clear(); }
         }
         internal void Described(string id, int libraryId, string description, bool backdrop) => _described[id] = (libraryId, description, backdrop);
 
-        private static object Collection(string id, string name, string creator, string type = "manual", bool shared = false, int items = 5)
-            => new { id, creator_profile_id = creator, profile_id = creator, name, collection_type = type, is_shared = shared, item_count = items, poster_url = Origin + "/poster/" + id + ".png" };
+        private static object Collection(string id, string name, string creator, string type = "manual", bool shared = false, int items = 5, bool poster = true)
+            => new { id, creator_profile_id = creator, profile_id = creator, name, collection_type = type, is_shared = shared, item_count = items, poster_url = poster ? Origin + "/poster/" + id + ".png" : null };
         private static object Card(string id, string title, int items = 8) => new { id, title, item_count = items, poster_url = Origin + "/poster/" + id + ".png" };
 
         private object[] Personal()
         {
-            var own = Enumerable.Range(1, _own).Select(n => Collection("own-" + n, "Weekend picks " + n, "me", n == 1 && FirstOwnType != null ? FirstOwnType : n % 2 == 0 ? "smart" : "manual", n == 1)).ToList();
+            var own = Enumerable.Range(1, _own).Select(n => Collection("own-" + n, "Weekend picks " + n, "me", n == 1 && FirstOwnType != null ? FirstOwnType : n % 2 == 0 ? "smart" : "manual", n == 1, poster: "own-" + n != NoPosterId)).ToList();
             var list = own.Cast<object>().ToList();
             if (_shared > 0) list.Add(Collection("sh-1", "Family movie night", "other", shared: true));
             return list.ToArray();
