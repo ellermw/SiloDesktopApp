@@ -242,6 +242,32 @@ public sealed class PlaybackExpiredSessionTests
     }
 
     [Fact]
+    public async Task AQueuedSeekCannotReplaceTheFailedPlanBetweenRecoveryRetries()
+    {
+        var wire = new ExpiryWire { Delivery = _ => Hls };
+        using var manager = Manager(wire);
+        var original = await manager.StartSessionAsync(42, 0, forceStartPosition: true);
+        wire.QueueReplanAnswers("session-1", 503);
+        var release = wire.HoldReplan("session-1");
+
+        var recovery = manager.RecoverPlaybackFailureAsync(59, "decoder_or_transport_error", "playback-error");
+        await wire.ReplanHeld.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var seek = manager.ReplanSeekAsync(120);
+        release.TrySetResult();
+
+        var recovered = await recovery.WaitAsync(TimeSpan.FromSeconds(10));
+        var sought = await seek.WaitAsync(TimeSpan.FromSeconds(10));
+        var replans = wire.ReplanBodies("session-1");
+        Assert.Equal(3, replans.Length);
+        Assert.Equal("failure_recovery", replans[0].GetProperty("operation").GetString());
+        Assert.Equal(original.PlanId, replans[0].GetProperty("failed_plan_id").GetString());
+        Assert.Equal(replans[0].GetRawText(), replans[1].GetRawText());
+        Assert.Equal("seek_reanchor", replans[2].GetProperty("operation").GetString());
+        Assert.Equal(recovered.PlanId, replans[2].GetProperty("failed_plan_id").GetString());
+        Assert.Same(sought, manager.CurrentSession);
+    }
+
+    [Fact]
     public async Task ARecoveryReplanThatKeepsAnswering503StopsAfterABoundedRetryAndStartsNothing()
     {
         var wire = new ExpiryWire { Delivery = _ => Hls };

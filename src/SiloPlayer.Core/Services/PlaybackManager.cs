@@ -713,25 +713,23 @@ public partial class PlaybackManager : IDisposable
     private async Task<PlaybackStartResponse> RecoverByReplanAsync(double positionSeconds, PlaybackFailureV3 failure,
         CancellationToken ct)
     {
-        var sessionId = _sessionId;
-        for (var attempt = 1; ; attempt++)
+        var failedSession = CurrentSession;
+        bool IsCurrentOwner() => !ct.IsCancellationRequested && ReferenceEquals(CurrentSession, failedSession) &&
+            ReferenceEquals(_currentPlanV3, failedSession?.ProtocolPlan) &&
+            string.Equals(_sessionId, failedSession?.SessionId, StringComparison.Ordinal);
+
+        // A 5xx leaves the outcome uncertain. Keep other replans out until this
+        // logical request has a result, without taking ownership of a successor.
+        await _replanGuard.WaitAsync(ct).ConfigureAwait(false);
+        try
         {
-            try
-            {
-                return await ReplanAsync("failure_recovery", positionSeconds, _qualityPreferenceV3,
-                    selectedTracks => { }, failure, ct).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (sessionId != null && PlaybackSessionEndRules.IsSessionMissing(ex))
-            {
-                RecordMissingSession(sessionId);
-                throw new PlaybackSessionMissingException(sessionId, ex);
-            }
-            catch (ApiException ex) when (ex.StatusCode >= 500 && attempt <= RecoveryReplanRetries &&
-                !ct.IsCancellationRequested && string.Equals(_sessionId, sessionId, StringComparison.Ordinal))
-            {
-                LogToStateTrace($"Recovery replan answered {ex.StatusCode}; retrying the same attempt ({attempt}/{RecoveryReplanRetries}).");
-                await Task.Delay(RecoveryReplanRetryDelay * attempt, ct).ConfigureAwait(false);
-            }
+            EnsureBufferingReplanOwner();
+            return await ReplanCoreForOwnerAsync("failure_recovery", positionSeconds, _qualityPreferenceV3,
+                selectedTracks => { }, failure, ct, IsCurrentOwner, tryAdopt: null, retryRecovery: true).ConfigureAwait(false);
+        }
+        finally
+        {
+            _replanGuard.Release();
         }
     }
 
@@ -829,9 +827,9 @@ public partial class PlaybackManager : IDisposable
     private async Task<PlaybackStartResponse> ReplanCoreForOwnerAsync(string operation, double positionSeconds,
         string qualityPreference, Action<PlaybackSelectedTracksV3> mutateSelectedTracks,
         PlaybackFailureV3? failure, CancellationToken ct, Func<bool>? currentOwner,
-        Func<PlaybackStartResponse, bool>? tryAdopt, bool inventoryRefresh = false)
+        Func<PlaybackStartResponse, bool>? tryAdopt, bool inventoryRefresh = false, bool retryRecovery = false)
     {
-        if (currentOwner?.Invoke() == false) throw new OperationCanceledException("Subtitle owner retired.", ct);
+        if (currentOwner?.Invoke() == false) throw new OperationCanceledException("Playback replan owner changed.", ct);
         var plan = _currentPlanV3
             ?? throw new InvalidOperationException("The active playback session does not have a protocol-v3 plan.");
         var sessionId = _sessionId
@@ -922,9 +920,33 @@ public partial class PlaybackManager : IDisposable
 
         ConfigureConnectionReplan(request, inventoryRefresh);
         PlaybackDecisionResponseV3 decision;
-        try { decision = await _playbackApi.ReplanPlaybackV3Async(sessionId, request, ct).ConfigureAwait(false); }
-        // A replan the server refuses with 410 must not fall through to a fresh start: the session is over.
-        catch (Exception ex) when (PlaybackSessionEndRules.Classify(ex) != null) { throw EndSession(sessionId, ex); }
+        for (var attempt = 1; ; attempt++)
+        {
+            if (retryRecovery && currentOwner?.Invoke() == false)
+                throw new OperationCanceledException("Playback replan owner changed.", ct);
+            try
+            {
+                // Retry the exact request, including its replan ID and failed plan.
+                decision = await _playbackApi.ReplanPlaybackV3Async(sessionId, request, ct).ConfigureAwait(false);
+                break;
+            }
+            // A final 410 must not fall through to a fresh start: the session is over.
+            catch (Exception ex) when (PlaybackSessionEndRules.Classify(ex) != null) { throw EndSession(sessionId, ex); }
+            catch (Exception ex) when (retryRecovery && PlaybackSessionEndRules.IsSessionMissing(ex))
+            {
+                RecordMissingSession(sessionId);
+                throw new PlaybackSessionMissingException(sessionId, ex);
+            }
+            catch (ApiException ex) when (retryRecovery && ex.StatusCode >= 500)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (currentOwner?.Invoke() == false)
+                    throw new OperationCanceledException("Playback replan owner changed.", ct);
+                if (attempt > RecoveryReplanRetries) throw;
+                LogToStateTrace($"Recovery replan answered {ex.StatusCode}; retrying the same attempt ({attempt}/{RecoveryReplanRetries}).");
+                await Task.Delay(RecoveryReplanRetryDelay * attempt, ct).ConfigureAwait(false);
+            }
+        }
         void CommitHistory()
         {
             if (recoveryAttempt != null) _recoveryAttemptHistory.CommitFailure(recoveryAttempt);
@@ -954,7 +976,7 @@ public partial class PlaybackManager : IDisposable
         }
         else lock (_trackIntentGate)
         {
-            if (!currentOwner()) throw new OperationCanceledException("Subtitle owner retired.", ct);
+            if (!currentOwner()) throw new OperationCanceledException("Playback replan owner changed.", ct);
             response = AdoptProtocolV3Decision(decision, playbackAttemptId, request.QualityPreference, request.BandwidthCapKbps);
             var streamUrl = PlaybackDeliveryUrl.Resolve(_apiClient.BaseUrl, response.StreamUrl);
             var previousSession = CurrentSession;

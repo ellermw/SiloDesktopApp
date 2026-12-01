@@ -4183,6 +4183,11 @@ public partial class PlayerService : IDisposable
                 {
                     if (!AcceptMissingSession(manager, missing)) return;
                 }
+                catch (OperationCanceledException) when (!ReferenceEquals(manager.CurrentSession, session))
+                {
+                    // A competing operation owns playback now; recovery must not fail its plan.
+                    return;
+                }
             }
             if (replannedSession != null && !sessionMissing)
             {
