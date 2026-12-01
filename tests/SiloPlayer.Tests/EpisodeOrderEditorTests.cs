@@ -120,9 +120,11 @@ public sealed class EpisodeOrderEditorTests
     {
         var editor = Editor();
         Assert.False(editor.CanApply);
-        Assert.False(editor.Layouts.Single(option => option.Value == "custom").Enabled);
+        Assert.True(editor.Layouts.Single(option => option.Value == "custom").Enabled);
         editor.ChooseLayout("custom");
-        Assert.False(editor.Changed);
+        Assert.True(editor.Changed);
+        Assert.Equal("custom", editor.Choice.Layout);
+        Assert.False(editor.CanApply);
         editor.ChooseLayout("absolute");
         Assert.True(editor.CanApply);
         Assert.Equal(new EpisodeOrderChoice(Layout: "absolute"), editor.Choice);
@@ -133,6 +135,32 @@ public sealed class EpisodeOrderEditorTests
         savedArrangement.ChooseLayout("seasons");
         Assert.True(savedArrangement.Changed);
         Assert.False(savedArrangement.CanApply);
+    }
+
+    [Fact]
+    public void AProposedBaseChangeDoesNotReplaceTheDraftAndStoredCustomUsesItsOwnBase()
+    {
+        var editor = Editor();
+        var proposed = editor.Copy();
+        proposed.ChooseLayout("custom");
+        proposed.OpenStoredArrangement(new("tvdb", "dvd", "tmdb", "custom"));
+        Assert.Equal(new(), editor.Choice);
+        Assert.Equal(new EpisodeOrderChoice("tvdb", "dvd", "tmdb", "custom"), proposed.Choice);
+        Assert.True(proposed.ShowFiles);
+        Assert.False(proposed.CanApply);
+    }
+
+    [Theory]
+    [InlineData("tvdb", "dvd")]
+    [InlineData("", "")]
+    public void StoredArrangementMatchesFitBasisWithExplicitStructureFileOrder(string provider, string order)
+    {
+        var choice = new EpisodeOrderChoice(provider, order, "tvdb", "custom");
+        var editor = new EpisodeOrderEditorState(new(Initial with { Choice = choice }, "\"1\""));
+
+        Assert.Equal("", editor.FitBasis.FileOrder);
+        Assert.True(editor.MatchesFitBasis(choice));
+        Assert.False(editor.MatchesFitBasis(choice with { FileOrder = "tmdb" }));
     }
 
     [Fact]

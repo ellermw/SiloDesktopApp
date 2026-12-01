@@ -1,0 +1,142 @@
+using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Models.Catalog;
+using SiloPlayer.Core.Services;
+
+namespace SiloPlayer.Tests;
+
+public sealed class SeasonArrangementEditorTests
+{
+    private static SeasonArrangementEditor Editor(bool stored = true, bool fresh = false, string? tag = "\"1\"")
+    {
+        static CustomSeasonEpisode Episode(string key, int season, int number) => new(key, key, season, number, null, null, false, null);
+        var response = new AdminCustomSeasons(stored, new("tvdb", "dvd", "tmdb", "custom"), "tvdb",
+            [new(1, "Custom title", "Overview", "Provider 1", "", new("hero.webp"), "/uploaded.png", "/provider.png",
+                [Episode("a", 1, 1), Episode("b", 1, 2), Episode("c", 1, 3)]),
+             new(2, "", "", "Provider 2", "", null, null, null, [Episode("d", 2, 1)]),
+             new(0, "", "", "", "", null, null, null, [Episode("s", 0, 1)])], 0, 0, [], []);
+        return new(new ApiResponse<AdminCustomSeasons>(response, tag), fresh);
+    }
+
+    [Theory]
+    [InlineData(true, false, false)]
+    [InlineData(false, false, true)]
+    [InlineData(true, true, true)]
+    public void AStoredArrangementMustBeEditedButAFreshArrangementCanBeSaved(bool stored, bool fresh, bool canSave)
+    {
+        var editor = Editor(stored, fresh);
+        Assert.Equal(canSave, editor.CanSave);
+        Assert.False(editor.Edited);
+        Assert.False(Editor(stored, fresh, null).CanSave);
+        Assert.Equal(4, editor.EpisodeCount);
+        Assert.Equal("Custom title", editor.DisplayTitle(editor.Active));
+        Assert.Equal("Provider 2", editor.DisplayTitle(editor.Seasons[1].Id));
+    }
+
+    [Fact]
+    public void AddRenameAndSplitKeepStableSeasonsAndSendAuthoredMetadata()
+    {
+        var editor = Editor();
+        var first = editor.Active;
+        Assert.Null(editor.SplitAt("a"));
+        editor.Rename(first, " Revised ");
+        var split = editor.SplitAt("b")!;
+        Assert.Equal(split, editor.Active);
+        Assert.Equal(["b", "c"], editor.ActiveEpisodes);
+        Assert.Equal(2, editor.Number(split));
+        var added = editor.Add();
+        Assert.Equal(added, editor.Active);
+        Assert.Empty(editor.ActiveEpisodes);
+        Assert.True(editor.Edited);
+        var save = editor.BuildSave();
+        Assert.Equal(new EpisodeOrderChoice("tvdb", "dvd", "tmdb", "custom"), editor.Basis);
+        Assert.Equal(("tvdb", "dvd", "tmdb"), (save.Provider, save.OrderId, save.FileOrder));
+        Assert.Equal([1L, 2L, 3L, 4L, 0L], save.Seasons.Select(season => season.Number));
+        Assert.Equal(("Revised", "Overview", "hero.webp"),
+            (save.Seasons[0].Title, save.Seasons[0].Overview, save.Seasons[0].Poster!.Source));
+        Assert.Equal(["a"], save.Seasons[0].Episodes);
+        Assert.Equal(["s"], save.Seasons[^1].Episodes);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void DeleteChoosesPreviousOrNextAndPreservesOrdering(int index)
+    {
+        var editor = Editor();
+        var deleted = editor.Seasons[index].Id;
+        var remaining = editor.Seasons[1 - index].Id;
+        Assert.True(editor.Activate(deleted));
+        Assert.Equal(remaining, editor.Heir(deleted));
+        Assert.True(editor.Delete(deleted));
+        Assert.Equal(remaining, editor.Active);
+        Assert.Equal(["a", "b", "c", "d"], editor.ActiveEpisodes);
+        Assert.False(editor.Delete(remaining));
+        Assert.False(editor.Delete(ArrangeSeasons.Specials));
+    }
+
+    [Fact]
+    public void SelectionSupportsRangeClearAndMovingToSeasonsSpecialsAndANewSeason()
+    {
+        var editor = Editor();
+        var first = editor.Active;
+        Assert.Null(editor.MoveSelected(ArrangeSeasons.Specials));
+        editor.SetSelected("a", true);
+        editor.SetSelected("c", true, range: true);
+        Assert.Equal(3, editor.Selected.Count);
+        editor.Clear();
+        editor.SetSelected("c", true);
+        editor.SetSelected("b", true);
+        Assert.Null(editor.MoveSelected(first));
+        Assert.Null(editor.MoveSelected("unknown"));
+        Assert.Equal((2, ArrangeSeasons.Specials), editor.MoveSelected(ArrangeSeasons.Specials)!.Value);
+        Assert.Equal(["a"], editor.ActiveEpisodes);
+        Assert.Equal(["s", "b", "c"], editor.Specials);
+        editor.Activate(ArrangeSeasons.Specials);
+        Assert.Null(editor.SplitAt("b"));
+        editor.SetSelected("b", true);
+        var moved = editor.MoveSelected(SeasonArrangementEditor.NewSeason)!.Value;
+        Assert.Equal(3, editor.Number(moved.Target));
+        Assert.Equal(["b"], editor.ActiveEpisodes);
+        editor.SetSelected("b", true);
+        editor.MoveSelected(first);
+        Assert.Empty(editor.ActiveEpisodes);
+        Assert.Equal(["a", "b"], editor.Seasons[0].EpisodeKeys);
+    }
+
+    [Fact]
+    public void ANewSeasonFromSelectionIsInsertedAfterItsSourceAndStartsWithTheSelectedEpisodes()
+    {
+        var editor = Editor();
+        var source = editor.Active;
+        var remaining = editor.Seasons[1].Id;
+        editor.SetSelected("d", true);
+        editor.SetSelected("b", true);
+        var moved = editor.MoveSelected(SeasonArrangementEditor.NewSeason)!.Value;
+        Assert.Equal([source, moved.Target, remaining], editor.Seasons.Select(season => season.Id));
+        Assert.Equal(["a", "c"], editor.Seasons[0].EpisodeKeys);
+        Assert.Equal(["b"], editor.ActiveEpisodes);
+        Assert.Empty(editor.Selected);
+    }
+
+    [Theory]
+    [InlineData(EpisodeOrderSaveOutcome.Conflict, true)]
+    [InlineData(EpisodeOrderSaveOutcome.SavedNotApplied, true)]
+    [InlineData(EpisodeOrderSaveOutcome.NotSupported, false)]
+    [InlineData(EpisodeOrderSaveOutcome.Refused, false)]
+    [InlineData(EpisodeOrderSaveOutcome.SaveFailed, false)]
+    [InlineData(EpisodeOrderSaveOutcome.Applied, false)]
+    [InlineData(EpisodeOrderSaveOutcome.RenumberFailed, false)]
+    [InlineData(EpisodeOrderSaveOutcome.RenumberUnconfirmed, false)]
+    public void SaveOutcomesAdoptOnlyTheValidatorsThatCanBeRetried(EpisodeOrderSaveOutcome outcome, bool adopt)
+    {
+        var editor = Editor();
+        editor.Rename(editor.Active, "Apart");
+        editor.ObserveSave(new(outcome, "\"2\""));
+        Assert.Equal(adopt ? "\"2\"" : "\"1\"", editor.ETag);
+        Assert.Equal(adopt ? outcome : (EpisodeOrderSaveOutcome?)null, editor.Notice);
+        Assert.Equal("Apart", editor.BuildSave().Seasons[0].Title);
+        editor.BeginSave();
+        Assert.Null(editor.Notice);
+        Assert.True(editor.CanSave);
+    }
+}

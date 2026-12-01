@@ -14,9 +14,12 @@ namespace SiloPlayer.Views.Dialogs;
 
 internal sealed partial class EpisodeOrderDialog
 {
-    private readonly StackPanel _previewHost = new() { Spacing = 10 };
-    private readonly StackPanel _previewContent = new() { Spacing = 10 };
-    private readonly StackPanel _previewFeedback = new() { Spacing = 10 };
+    private readonly Grid _previewHost = new();
+    private readonly Grid _previewContent = new();
+    private readonly StackPanel _previewFeedback = new() { Spacing = 10, Margin = new Thickness(0, 0, 0, 10) };
+    private readonly StackPanel _previewDetails = new() { Spacing = 10 };
+    private ScrollViewer? _previewDetailsScroll;
+    private Grid? _previewPanes;
     private AdminCustomSeasons? _shownFits;
     private (AdminCustomSeasons Data, bool Absolute, string Structure, string Files, string Order,
         bool Narrow, string Language, long? Season, bool ShowFiles)? _previewKey;
@@ -27,18 +30,15 @@ internal sealed partial class EpisodeOrderDialog
         => AppStrings.Get("web.item.arrangeSeasons." + key,
             args.ToDictionary(arg => arg.Name, arg => (object?)arg.Value));
 
-    private void RenderPreview(EpisodeOrderEditorState state)
+    private void RenderPreview(EpisodeOrderEditorState state, bool? absolute = null, bool held = false)
     {
-        if (_previewHost.Children.Count == 0)
-        {
-            _previewHost.Children.Add(_previewFeedback);
-            _previewHost.Children.Add(_previewContent);
-        }
+        MountPreview();
 
-        var hasCurrentFit = _fitCache.TryGetValue(state.FitBasis, out var data);
+        var hasCurrentFit = _fitCache.TryGetValue(state.FitBasis, out var response);
+        var data = response?.Body;
         var loading = !hasCurrentFit && !_fitsFailed;
         _previewFeedback.Children.Clear();
-        _previewFeedback.Visibility = hasCurrentFit ? Visibility.Collapsed : Visibility.Visible;
+        _previewFeedback.Visibility = hasCurrentFit && !held ? Visibility.Collapsed : Visibility.Visible;
         if (!hasCurrentFit)
         {
             var status = Text(T(_fitsFailed ? "preview.failed" : "preview.loading"), 14, muted: true);
@@ -51,26 +51,32 @@ internal sealed partial class EpisodeOrderDialog
             _previewFeedback.Children.Add(loading ? line : status);
             if (loading) line.Children.Add(status);
         }
+        else if (held)
+        {
+            _previewFeedback.Children.Add(new ProgressRing { Width = 16, Height = 16, IsActive = true,
+                HorizontalAlignment = HorizontalAlignment.Center, IsHitTestVisible = false });
+        }
 
-        _previewContent.Opacity = loading ? .5 : 1;
-        _previewContent.IsHitTestVisible = hasCurrentFit && !_saving;
+        _previewContent.Opacity = loading || held ? .5 : 1;
+        _previewContent.IsHitTestVisible = hasCurrentFit && !_saving && !held;
         _previewContent.Visibility = (!hasCurrentFit && (_fitsFailed || _shownFits == null))
             ? Visibility.Collapsed : Visibility.Visible;
         foreach (var control in EditorDialogPresentation.Descendants<Control>(_previewContent))
-            if (control is Button or RadioButton) control.IsEnabled = hasCurrentFit && !_saving;
+            if (control is Button or RadioButton) control.IsEnabled = hasCurrentFit && !_saving && !held;
         if (!hasCurrentFit) return;
 
-        var key = (data!, state.Draft.Layout == "absolute", state.Structure, state.Draft.Files,
+        var key = (data!, absolute ?? state.Draft.Layout == "absolute", state.Structure, state.Draft.Files,
             state.ChosenOrder, _narrow, AppStrings.Language, _previewSeason, _showUnmatched);
         if (_previewKey == key) return;
         _previewKey = key;
         _shownFits = data;
-        _previewContent.Children.Clear();
+        _previewDetails.Children.Clear();
+        if (_previewPanes != null) _previewContent.Children.Remove(_previewPanes);
 
         var preview = new EpisodeOrderPreview(data!, key.Item2, state.Structure, state.Draft.Files);
         if (!preview.HasProvider)
         {
-            _previewContent.Children.Add(PreviewNotice(T("preview.empty"), false));
+            _previewDetails.Children.Add(PreviewNotice(T("preview.empty"), false));
             return;
         }
         var stats = new StackPanel { Spacing = 5, Margin = new Thickness(0, 0, 0, 8) };
@@ -98,24 +104,23 @@ internal sealed partial class EpisodeOrderDialog
             }
             statsContent = statsGrid;
         }
-        _previewContent.Children.Add(new Border { BorderBrush = Brush("BorderBrush"),
+        _previewDetails.Children.Add(new Border { BorderBrush = Brush("BorderBrush"),
             BorderThickness = new Thickness(0, 0, 0, 1), Child = statsContent });
 
         if (preview.FellBack)
-            _previewContent.Children.Add(PreviewNotice(T("preview.fallback",
+            _previewDetails.Children.Add(PreviewNotice(T("preview.fallback",
                 ("provider", EpisodeOrderText.ProviderLabel(state.Structure)),
                 ("other", EpisodeOrderText.ProviderLabel(preview.Provider))), false));
         if (preview.Mismatched > 0)
-            _previewContent.Children.Add(PreviewNotice(T("preview.titleMismatch", ("count", preview.Mismatched)), true,
+            _previewDetails.Children.Add(PreviewNotice(T("preview.titleMismatch", ("count", preview.Mismatched)), true,
                 Text(T("preview.titleMismatchBody"), 12, muted: true), ReadFilesAs(preview.TitleSuggestion, state)));
         if (preview.Missing > 0)
-            _previewContent.Children.Add(PreviewNotice(T("preview.unmatchedTitle", ("count", preview.Missing)), true,
+            _previewDetails.Children.Add(PreviewNotice(T("preview.unmatchedTitle", ("count", preview.Missing)), true,
                 UnmatchedFiles(preview, state), ReadFilesAs(preview.PlacementSuggestion, state)));
 
         if (preview.SelectSeason(_previewSeason) is not { } selected) return;
-        var panes = new Grid { ColumnSpacing = 20, RowSpacing = 14 };
+        var panes = new Grid { ColumnSpacing = 20, RowSpacing = 14, Margin = new Thickness(0, 10, 0, 0) };
         var sidebar = new StackPanel { Spacing = 5 };
-        Heading(sidebar, A("seasons"), 14);
         foreach (var season in preview.Seasons)
         {
             var name = ArrangeSeasons.SeasonLabel(season.Number, season.Title);
@@ -166,46 +171,88 @@ internal sealed partial class EpisodeOrderDialog
         AutomationProperties.SetAutomationId(repeater, "episode-order-preview-episodes");
         episodes.Children.Add(repeater);
         PlaceEpisodePanes(panes, sidebar, episodes);
+        Grid.SetRow(panes, 1);
+        _previewPanes = panes;
         _previewContent.Children.Add(panes);
+        LimitPreviewDetails();
     }
 
-    private void PlaceEpisodePanes(Grid panes, FrameworkElement sidebar, FrameworkElement episodes)
+    private void MountPreview()
     {
+        if (_previewDetailsScroll == null)
+        {
+            _previewHost.RowDefinitions.Add(new() { Height = GridLength.Auto });
+            _previewHost.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });
+            _previewContent.RowDefinitions.Add(new() { Height = GridLength.Auto });
+            _previewContent.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });
+            Grid.SetRow(_previewContent, 1);
+            _previewHost.Children.Add(_previewFeedback);
+            _previewHost.Children.Add(_previewContent);
+            _previewDetailsScroll = Scroll(_previewDetails);
+            _previewDetailsScroll.Padding = new Thickness(0, 0, 16, 0);
+            AutomationProperties.SetAutomationId(_previewDetailsScroll, "episode-order-preview-details-scroll");
+            _previewDetailsScroll.Content = null;
+            _previewContent.SizeChanged += (_, _) => LimitPreviewDetails();
+        }
+
+        if (_narrow && !_previewContent.Children.Contains(_previewDetails))
+        {
+            _previewContent.Children.Remove(_previewDetailsScroll);
+            _previewDetailsScroll.Content = null;
+            _previewContent.Children.Insert(0, _previewDetails);
+        }
+        else if (!_narrow && !_previewContent.Children.Contains(_previewDetailsScroll))
+        {
+            _previewContent.Children.Remove(_previewDetails);
+            _previewDetailsScroll.Content = _previewDetails;
+            _previewContent.Children.Insert(0, _previewDetailsScroll);
+        }
+    }
+
+    private void LimitPreviewDetails()
+    {
+        if (_narrow || _previewDetailsScroll == null || _previewContent.ActualHeight <= 0) return;
+        // In a short wide dialog the notices may scroll in their own region
+        // instead of displacing the pickers or using up both list viewports.
+        _previewDetailsScroll.MaxHeight = Math.Max(0, _previewContent.ActualHeight - (_previewPanes == null ? 0 : 104));
+    }
+
+    private ScrollViewer? PlaceEpisodePanes(Grid panes, FrameworkElement sidebar, FrameworkElement episodes)
+    {
+        var navigation = new Grid();
+        navigation.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        navigation.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });
+        var heading = Text(A("seasons"), 14, bold: true);
+        heading.Margin = new Thickness(0, 0, 0, 5);
+        AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level2);
+        AutomationProperties.SetAutomationId(heading, "episode-order-seasons-heading");
+        navigation.Children.Add(heading);
+        panes.Children.Add(navigation);
         if (_narrow)
         {
-            panes.Height = double.NaN;
             panes.RowDefinitions.Add(new() { Height = GridLength.Auto });
             panes.RowDefinitions.Add(new() { Height = GridLength.Auto });
+            Grid.SetRow(sidebar, 1);
+            navigation.Children.Add(sidebar);
             Grid.SetRow(episodes, 1);
-            panes.Children.Add(sidebar);
             panes.Children.Add(episodes);
-            return;
+            return null;
         }
 
         panes.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star), MaxWidth = 420 });
         panes.ColumnDefinitions.Add(new() { Width = new GridLength(2, GridUnitType.Star) });
         var seasonsScroll = Scroll(sidebar);
         seasonsScroll.Padding = new Thickness(0, 0, 12, 0);
-        panes.Children.Add(seasonsScroll);
+        AutomationProperties.SetAutomationId(seasonsScroll, "episode-order-season-scroll");
+        Grid.SetRow(seasonsScroll, 1);
+        navigation.Children.Add(seasonsScroll);
         var episodesScroll = Scroll(episodes);
         episodesScroll.IsTabStop = true;
         episodesScroll.Padding = new Thickness(0, 0, 12, 0);
         AutomationProperties.SetAutomationId(episodesScroll, "episode-order-episode-scroll");
         Grid.SetColumn(episodesScroll, 1);
         panes.Children.Add(episodesScroll);
-        // Fit the two wide panes below the dynamically wrapping header and
-        // notices. The outer scroll remains available in a short window.
-        const double minimumPaneHeight = 230;
-        panes.Height = minimumPaneHeight;
-        void FitPanes(object? sender, object args)
-        {
-            if (!panes.IsLoaded || panes.Children.Count == 0 || _scroll.ViewportHeight <= 0) return;
-            var top = panes.TransformToVisual(_body).TransformPoint(default).Y;
-            var height = Math.Max(minimumPaneHeight, _scroll.ViewportHeight - top - 2);
-            if (Math.Abs(panes.Height - height) > 1) panes.Height = height;
-        }
-        panes.Loaded += (_, _) => panes.LayoutUpdated += FitPanes;
-        panes.Unloaded += (_, _) => panes.LayoutUpdated -= FitPanes;
+        return episodesScroll;
     }
 
     private void Heading(StackPanel panel, string label, double size)
@@ -230,7 +277,7 @@ internal sealed partial class EpisodeOrderDialog
         return list;
     }
 
-    private FrameworkElement EpisodeSummary(EpisodeOrderPreviewRow row, string provider)
+    private FrameworkElement EpisodeSummary(EpisodeOrderPreviewRow row, string provider, bool arranged = false)
     {
         var episode = row.Episode;
         var code = EpisodeLabels.Code(row.Season, row.Number);
@@ -255,39 +302,64 @@ internal sealed partial class EpisodeOrderDialog
         }
         if (episode.AirDate is { } date)
             label.Inlines.Add(new Run { Text = "  " + date.ToString("yyyy", System.Globalization.CultureInfo.InvariantCulture) });
-        var title = Text(episode.Title, 14, bold: true);
-        var detail = new StackPanel { Spacing = 2, Children = { title } };
+        var title = Text(episode.Title, 14);
+        title.FontWeight = Microsoft.UI.Text.FontWeights.Medium;
+        title.MaxLines = 1;
+        title.TextTrimming = TextTrimming.CharacterEllipsis;
+        var titleLine = new Grid { ColumnSpacing = 8 };
+        titleLine.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+        titleLine.ColumnDefinitions.Add(new() { Width = GridLength.Auto, MaxWidth = 150 * _textScale });
+        titleLine.Children.Add(title);
+        var detail = new StackPanel { Spacing = 1, Children = { titleLine } };
         if (episode.PlacedAutomatically)
         {
             var auto = Text(A("placedAutomatically"), 10, bold: true);
             auto.Foreground = Brush("AccentBrush");
-            detail.Children.Add(new Border { Child = auto, Padding = new Thickness(5, 2, 5, 2),
-                CornerRadius = new CornerRadius(4), HorizontalAlignment = HorizontalAlignment.Left, Background = Tinted("AccentBrush", .15) });
+            var placed = new Border { Child = ArtworkLine(WebUiIcon.Create("sparkles", 12, Brush("AccentBrush")), 4, auto),
+                Padding = new Thickness(6, 2, 6, 2), CornerRadius = new CornerRadius(4), Background = Tinted("AccentBrush", .15) };
+            Grid.SetColumn(placed, 1);
+            titleLine.Children.Add(placed);
         }
+        label.MaxLines = 1;
+        label.TextTrimming = TextTrimming.CharacterEllipsis;
         detail.Children.Add(label);
         var file = Text(episode.File ?? A("noFile"), 12, muted: true);
+        var fileLine = new Grid { MinHeight = Math.Ceiling(18 * _textScale) };
+        file.VerticalAlignment = VerticalAlignment.Center;
         if (string.IsNullOrEmpty(episode.File))
         {
             file.Text = A("noFile");
             file.FontStyle = Windows.UI.Text.FontStyle.Italic;
-            detail.Children.Add(file);
+            fileLine.Children.Add(file);
         }
         else
         {
             file.FontSize = 11 * _textScale;
             file.FontFamily = new FontFamily("Consolas");
-            detail.Children.Add(IconText("film", file));
+            file.MaxLines = 1;
+            file.TextTrimming = TextTrimming.CharacterEllipsis;
+            var location = IconText("film", file);
+            location.VerticalAlignment = VerticalAlignment.Center;
+            ToolTipService.SetToolTip(location, episode.File);
+            fileLine.Children.Add(location);
         }
+        detail.Children.Add(fileLine);
         var summary = new Grid { ColumnSpacing = 10 };
-        summary.ColumnDefinitions.Add(new() { Width = GridLength.Auto, MinWidth = 24 });
+        const double positionWidth = 32;
+        summary.ColumnDefinitions.Add(new() { Width = new GridLength(positionWidth) });
         summary.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
         var position = Text(row.Number.ToString(AppStrings.FormatCulture), 14, muted: true, bold: true);
+        position.Width = positionWidth;
         position.VerticalAlignment = VerticalAlignment.Center;
         position.TextAlignment = TextAlignment.Center;
+        position.TextWrapping = TextWrapping.NoWrap;
+        Microsoft.UI.Xaml.Documents.Typography.SetNumeralAlignment(position, FontNumeralAlignment.Tabular);
+        AutomationProperties.SetAutomationId(position, "episode-order-position");
         summary.Children.Add(position);
         var details = ArtworkLine(_narrow ? null : FrameArtwork(episode.StillUrl, 78, 44), 12, detail);
         Grid.SetColumn(details, 1);
         summary.Children.Add(details);
+        if (arranged) return summary;
         return new Border { Child = summary, Padding = new Thickness(10, 8, 8, 8),
             BorderThickness = new Thickness(0, 0, 0, 1), BorderBrush = Brush("BorderBrush") };
     }
@@ -366,6 +438,7 @@ internal sealed partial class EpisodeOrderDialog
         names.Margin = new Thickness(0, 0, 10, 0);
         var scroll = Scroll(names);
         scroll.MaxHeight = 160;
+        AutomationProperties.SetAutomationId(scroll, "episode-order-preview-files-scroll");
         list.Children.Add(scroll);
         return list;
     }

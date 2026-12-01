@@ -29,7 +29,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
     private const string Saved = "The episode order is saved, but renumbering didn't start.";
     private const string Failed = "The order is saved, but renumbering The Gate failed. Refresh the series to try again.";
 
-    internal static async Task RunAsync(bool preview = false)
+    internal static async Task RunAsync(bool preview = false, bool arranger = false)
     {
         var slot = typeof(SiloPlayer.App).GetField("_services", BindingFlags.NonPublic | BindingFlags.Static)!;
         var original = (IServiceProvider)slot.GetValue(null)!;
@@ -72,12 +72,20 @@ internal static partial class EpisodeOrderDialogNativeFixture
             await Until(() => frame.XamlRoot != null, "fixture root");
 
             auth.SetCurrentUser(new() { Id = "admin", Role = "admin" });
-            if (preview)
+            if (preview || arranger)
             {
                 wire.CapabilitySupported = true;
                 wire.PreviewFixture = true;
                 var target = await Navigate(Series);
-                await RunPreviewAsync(root, window, settings, wire, ready => OpenAsync(target, waitForFit: ready));
+                Task<ContentDialog> OpenFixtureAsync(bool ready) => OpenAsync(target, waitForFit: ready);
+                if (preview) await RunPreviewAsync(root, window, settings, wire, OpenFixtureAsync);
+                else
+                {
+                    await CheckShortWidePreviewAsync(root, window, settings, OpenFixtureAsync);
+                    wire.PreviewFixture = false;
+                    wire.ArrangerFixture = true;
+                    await RunArrangerAsync(root, window, settings, wire, target, toasts, OpenFixtureAsync);
+                }
                 return;
             }
             var page = await Navigate("series-legacy");
@@ -115,7 +123,8 @@ internal static partial class EpisodeOrderDialogNativeFixture
             Program.Log("PASS: Episode Order is under Manage after Split, visible to admins and curators, hidden from viewers and unsupported servers.");
 
             var dialog = await OpenAsync(page, fromMenu: true);
-            Check(!Primary(dialog).IsEnabled && !Radio(dialog, "episode-order-layout-custom").IsEnabled, "Untouched or deferred layout permits Apply.");
+            Check(!Primary(dialog).IsEnabled && Radio(dialog, "episode-order-layout-custom").IsEnabled,
+                "An untouched order permits Apply or Arrange myself is unavailable.");
             await CaptureDialogAsync(dialog, "episode-order-wide");
             CheckLayoutSwitch(dialog, wide: true);
             var popup = await OpenPickerAsync(dialog, "episode-order-picker", "episode-order-source-library");
@@ -295,6 +304,8 @@ internal static partial class EpisodeOrderDialogNativeFixture
             wire.JobGate?.TrySetResult();
             wire.ConflictReadGate?.TrySetResult();
             wire.PreviewGate?.TrySetResult();
+            wire.StoredGate?.TrySetResult();
+            wire.FreshGate?.TrySetResult();
             frame.Navigate(typeof(Page));
             frame.BackStack.Clear();
             toast.Unregister();
@@ -346,8 +357,26 @@ internal static partial class EpisodeOrderDialogNativeFixture
     {
         var surface = Desc<Border>(dialog).Single(border => border.Name == "BackgroundElement");
         dialog.UpdateLayout();
-        await Task.Delay(70);
+        if (name.StartsWith("arranger-", StringComparison.Ordinal))
+        {
+            await Until(() =>
+            {
+                dialog.UpdateLayout();
+                return surface is { IsLoaded: true, ActualWidth: > 0, ActualHeight: > 0 }
+                    && Desc<Button>(surface).Any(button => button is { Name: "PrimaryButton", IsLoaded: true, ActualWidth: > 0 })
+                    && Desc<Button>(surface).Any(button => button is { Name: "CloseButton", IsLoaded: true, ActualWidth: > 0 });
+            }, name + " has laid-out dialog and footer", () => $"surface={surface.ActualWidth}×{surface.ActualHeight}");
+        }
+        else await Task.Delay(70);
         await MediaParityNativeFixture.CaptureAsync(surface, name + ".png");
+        if (dialog.XamlRoot.Size.Width >= 680 &&
+            (name.StartsWith("arranger-", StringComparison.Ordinal) || name.StartsWith("preview-", StringComparison.Ordinal)))
+        {
+            if (VisiblePart<FrameworkElement>(dialog, "episode-order-confirmation") is { } confirmation)
+                CheckConfirmationBounds(dialog, confirmation, surface, name);
+            else
+                CheckWideChrome(dialog, name);
+        }
         var primary = Primary(dialog);
         var cancel = Command(dialog, "CloseButton");
         foreach (var button in new[] { primary, cancel })
@@ -363,7 +392,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
             && button.ActualWidth > 0 && VisibleIn(button, surface)),
             "The corner close button is missing from the realized dialog.");
         var checkAllText = name is "episode-order-large" or "episode-order-extra-large" ||
-            name.StartsWith("preview-", StringComparison.Ordinal);
+            name.StartsWith("preview-", StringComparison.Ordinal) || name.StartsWith("arranger-", StringComparison.Ordinal);
         foreach (var text in Desc<TextBlock>(surface).Where(t => t.ActualWidth > 0 && t.ActualHeight > 0 && VisibleIn(t, surface) &&
             (checkAllText && InScrollViewport(t, surface) || !checkAllText && (t.Text.Contains("Watch history, progress") ||
                 t.Text.Contains("Discard your changes")
@@ -376,6 +405,83 @@ internal static partial class EpisodeOrderDialogNativeFixture
             Check(bottom <= Primary(dialog).TransformToVisual(surface).TransformPoint(new Windows.Foundation.Point()).Y + 1,
                 "Apply is inside the scroll area.");
             Check(body.ScrollableWidth < 1, "Dialog scrolls horizontally.");
+        }
+    }
+
+    private static T? VisiblePart<T>(ContentDialog dialog, string id) where T : FrameworkElement =>
+        Desc<T>(dialog).FirstOrDefault(part => AutomationProperties.GetAutomationId(part) == id
+            && part is { IsLoaded: true, ActualWidth: > 0, ActualHeight: > 0 } && VisibleIn(part, dialog));
+
+    private static Windows.Foundation.Rect Bounds(FrameworkElement item, FrameworkElement ancestor)
+    {
+        var origin = item.TransformToVisual(ancestor).TransformPoint(default);
+        return new(origin.X, origin.Y, item.ActualWidth, item.ActualHeight);
+    }
+
+    private static void CheckConfirmationBounds(ContentDialog dialog, FrameworkElement confirmation, Border surface, string phase)
+    {
+        var body = Bounds(confirmation, surface);
+        var header = Bounds(VisiblePart<FrameworkElement>(dialog, "episode-order-header")!, surface);
+        var commands = Bounds(Primary(dialog), surface);
+        Check(body.Top >= header.Bottom - 1 && body.Bottom <= commands.Top + 1,
+            $"{phase}: confirmation {body} intersects header {header} or commands {commands}.");
+        foreach (var text in Desc<TextBlock>(confirmation)) Inside(text, confirmation);
+    }
+
+    private static Dictionary<string, Windows.Foundation.Rect> CheckWideChrome(ContentDialog dialog, string phase,
+        bool expectArrangement = false, bool expectSeasons = false)
+    {
+        dialog.UpdateLayout();
+        var surface = Desc<Border>(dialog).Single(border => border.Name == "BackgroundElement");
+        var body = VisiblePart<FrameworkElement>(dialog, "episode-order-body")!;
+        var header = Bounds(VisiblePart<FrameworkElement>(dialog, "episode-order-header")!, surface);
+        var viewport = Bounds(body, surface);
+        var commands = Bounds(Primary(dialog), surface);
+        var parts = new Dictionary<string, Windows.Foundation.Rect>();
+        var file = VisiblePart<Button>(dialog, "episode-order-files") ?? VisiblePart<Button>(dialog, "episode-order-files-compact");
+        Add("episode order", VisiblePart<Button>(dialog, "episode-order-picker"));
+        Add("file naming", file);
+        foreach (var layout in new[] { "seasons", "absolute", "custom" })
+            Add(layout, VisiblePart<RadioButton>(dialog, "episode-order-layout-" + layout));
+        if (VisiblePart<FrameworkElement>(dialog, "episode-order-notice") is { } notice) Add("notice", notice);
+        var summary = VisiblePart<FrameworkElement>(dialog, "arranger-summary");
+        if (summary != null || expectArrangement)
+        {
+            Add("summary and Start over", summary);
+            Inside(VisiblePart<Button>(dialog, "arranger-start-over")!, summary!);
+        }
+        var seasons = VisiblePart<TextBlock>(dialog, "episode-order-seasons-heading");
+        if (seasons != null || expectArrangement || expectSeasons) Add("Seasons heading", seasons);
+        return parts;
+
+        void Add(string name, FrameworkElement? item)
+        {
+            Check(item != null, $"{phase}: fixed {name} was missing.");
+            var bounds = Bounds(item!, surface);
+            Check(bounds.Left >= viewport.Left - 1 && bounds.Right <= viewport.Right + 1
+                && bounds.Top >= Math.Max(viewport.Top, header.Bottom) - 1
+                && bounds.Bottom <= Math.Min(viewport.Bottom, commands.Top) + 1,
+                $"{phase}: {name} {bounds} clips against body {viewport}, header {header} or commands {commands}.");
+            foreach (var previous in parts)
+                Check(bounds.Left + 1 >= previous.Value.Right || bounds.Right - 1 <= previous.Value.Left
+                    || bounds.Top + 1 >= previous.Value.Bottom || bounds.Bottom - 1 <= previous.Value.Top,
+                    $"{phase}: {name} {bounds} overlaps {previous.Key} {previous.Value}.");
+            for (var parent = VisualTreeHelper.GetParent(item!); parent != surface && parent != null; parent = VisualTreeHelper.GetParent(parent))
+                Check(parent is not ScrollViewer { ScrollableHeight: > 1 },
+                    $"{phase}: fixed {name} is inside a scrolling viewport.");
+            parts.Add(name, bounds);
+        }
+    }
+
+    private static void CheckUnmoved(IReadOnlyDictionary<string, Windows.Foundation.Rect> before,
+        IReadOnlyDictionary<string, Windows.Foundation.Rect> after, string phase)
+    {
+        foreach (var (name, old) in before)
+        {
+            Check(after.TryGetValue(name, out var current), $"{phase}: {name} disappeared.");
+            Check(Math.Abs(old.X - current.X) <= 1 && Math.Abs(old.Y - current.Y) <= 1
+                && Math.Abs(old.Width - current.Width) <= 1 && Math.Abs(old.Height - current.Height) <= 1,
+                $"{phase}: {name} moved or resized from {old} to {current}.");
         }
     }
 
@@ -496,10 +602,11 @@ internal static partial class EpisodeOrderDialogNativeFixture
     private static void Select(RadioButton button) => ((ISelectionItemProvider)new RadioButtonAutomationPeer(button).GetPattern(PatternInterface.SelectionItem)).Select();
     private static void Click(Button button) => ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)).Invoke();
     private static void Check(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }
-    private static async Task Until(Func<bool> ready, string phase)
+    private static async Task Until(Func<bool> ready, string phase, Func<string>? observed = null)
     {
         for (var i = 0; i < 250; i++) { if (ready()) return; await Task.Delay(20); }
-        throw new TimeoutException("Episode Order did not settle: " + phase);
+        throw new TimeoutException("Episode Order did not settle: " + phase
+            + (observed == null ? "" : Environment.NewLine + "Observed: " + observed()));
     }
     private static IEnumerable<T> Desc<T>(DependencyObject? node) where T : DependencyObject
     {
@@ -558,6 +665,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
             if (path.EndsWith("/custom-seasons"))
             {
                 FitQueries.Enqueue(request.RequestUri.Query);
+                if (ArrangerFixture) return await ArrangerRouteAsync(request, ct);
                 if (PreviewGate != null) await PreviewGate.Task.WaitAsync(ct);
                 if (PreviewFails) return Problem(500);
                 if (PreviewFixture) return Tagged(Json(PreviewResponse(request.RequestUri.Query)));
