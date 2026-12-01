@@ -116,7 +116,7 @@ public sealed partial class SettingsPage
                 iconRow.Children.Add(toggle);
                 body.Children.Add(iconRow);
             }
-            if (_cardOverlayService.AdvancedAvailable && _cardOverlayService.SupportsImages
+            if (_cardOverlayService.AdvancedAvailable
                 && (_cardOverlayService.Images.Count > 0 || config.Image != null || config.ValueImages?.Count > 0))
                 body.Children.Add(BuildBadgeImageControls(id, config, owner));
             var popup = ScrollbarGutter.Reserve(new ScrollViewer

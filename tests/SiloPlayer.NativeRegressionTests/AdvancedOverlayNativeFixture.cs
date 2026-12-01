@@ -281,6 +281,8 @@ internal static class AdvancedOverlayNativeFixture
         await UntilAsync(() => service.GetDocument().Items["resolution"].Position == OverlayPosition.BottomRight && wire.Saves > writesBeforeAdjust,
             "the selected position did not reach the profile settings API");
         Check(markers.Count(marker => marker.IsChecked == true) == 1 && popup.IsLoaded, "choosing a new position saves it and keeps Adjust open");
+        Check(Descendants(popup).OfType<TextBlock>().Any(text => text.Visibility == Visibility.Visible && text.Text == "Shortcut buttons cover the bottom corners while they show."),
+            "bottom position shows the shortcut hint while shortcuts are on");
         var imageControls = Descendants(popup).OfType<StackPanel>().Single(element => Microsoft.UI.Xaml.Automation.AutomationProperties.GetAutomationId(element) == "BadgeAdjustImages");
         var imageChoice = imageControls.Children.OfType<ComboBox>().First(); imageChoice.SelectedIndex = 1;
         Check(((CardOverlayPrefs)Get(page, "_cardOverlayDraft")!).Items["resolution"].Image == service.Images[0].Ref, "actual image-library selector updates the image preference");
@@ -308,6 +310,23 @@ internal static class AdvancedOverlayNativeFixture
             await PauseAsync(surface);
         }
         await UntilAsync(() => Descendants(preview).OfType<Border>().Any(border => border.Tag as string == "resolution" && border.Child is Image));
+        var imageLibrary = service.Images;
+        var supportsImages = service.SupportsImages;
+        typeof(CardOverlayService).GetProperty(nameof(CardOverlayService.Images))!.SetValue(service, Array.Empty<OverlayLibraryImage>());
+        typeof(CardOverlayService).GetProperty(nameof(CardOverlayService.SupportsImages))!.SetValue(service, false);
+        try
+        {
+            flyout.ShowAt(adjust); await Task.Delay(150);
+            var iconImage = Descendants((ScrollViewer)flyout.Content).OfType<ComboBox>().First();
+            Check((iconImage.SelectedItem as ComboBoxItem)?.Content as string == "Removed image" && iconImage.Items.Count == 2,
+                "a badge referring to a removed image offers the built-in icon even when the image library is unavailable");
+        }
+        finally
+        {
+            flyout.Hide();
+            typeof(CardOverlayService).GetProperty(nameof(CardOverlayService.Images))!.SetValue(service, imageLibrary);
+            typeof(CardOverlayService).GetProperty(nameof(CardOverlayService.SupportsImages))!.SetValue(service, supportsImages);
+        }
         ((CancellationTokenSource?)Get(page, "_overlaySaveCts"))?.Cancel();
         await MediaParityNativeFixture.CaptureAsync(surface, "advanced-settings-preview.png");
         var writes = wire.Saves;
