@@ -1,5 +1,6 @@
 using System.Net;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Services;
 using SiloPlayer.ViewModels;
 
 namespace SiloPlayer.Tests;
@@ -69,6 +70,65 @@ public sealed class CollectionPageLoadingBehaviorTests
         Assert.Empty(vm.GetServerCollectionCards());
         Assert.Equal(0, Assert.Single(vm.ServerLibraries).TotalCount);
         Assert.Equal(2, wire.ServerRequests);
+    }
+
+    [Fact]
+    public async Task ReturningAfterRemovingAnItemRefreshesTheServerCardCountAndPoster()
+    {
+        using var wire = new Wire { IncludePersonalCollection = true };
+        var client = wire.Client();
+        var api = new CollectionsApi(client);
+        var vm = new CollectionsViewModel(api, new CatalogApi(client), requestClient: client);
+        await vm.LoadCollectionsOnVisitAsync();
+        var original = Assert.Single(vm.GetServerCollectionCards()).Collection;
+        Assert.Equal(1, original.ItemCount);
+        Assert.Equal("/poster-movie.png", original.PosterUrl);
+        await vm.LoadCollectionsOnVisitAsync();
+        Assert.Equal(1, wire.ServerRequests);
+
+        await api.RemoveCollectionItemAsync("one", "movie");
+        await vm.LoadCollectionsOnVisitAsync();
+
+        Assert.Equal(2, wire.ServerRequests);
+        var card = Assert.Single(vm.GetServerCollectionCards()).Collection;
+        Assert.Equal(0, card.ItemCount);
+        Assert.Equal("/poster-empty.png", card.PosterUrl);
+    }
+
+    [Fact]
+    public async Task ReturningAfterAnAdminCollectionWriteRefreshesTheServerWallButPreviewDoesNot()
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        using var lease = authority.Capture();
+        var serverRequests = 0;
+        kit.Http.Respond = (request, _) =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path == "/api/v2/collections/server")
+            {
+                serverRequests++;
+                return Task.FromResult(AdminMonitorKit.Json(Wire.ServerBody));
+            }
+            if (path == "/api/v2/admin/collections/one/items/movie" && request.Method == HttpMethod.Put)
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent));
+            return Task.FromResult(AdminMonitorKit.Json("""{"items":[],"total":0}"""));
+        };
+        var admin = new AdminCollectionsApi(kit.Client);
+        var vm = new CollectionsViewModel(new CollectionsApi(kit.Client), new CatalogApi(kit.Client), requestClient: kit.Client);
+        await vm.LoadCollectionsOnVisitAsync();
+        var original = Assert.Single(vm.ServerLibraries);
+        await admin.PreviewAsync(lease, new());
+        await admin.ApplyBundleAsync(lease, "starter", ["1"], preview: true, replace: false);
+        await vm.LoadCollectionsOnVisitAsync();
+        Assert.Equal(1, serverRequests);
+        Assert.Same(original, Assert.Single(vm.ServerLibraries));
+
+        await admin.MembershipAsync(lease, "one", "movie", add: true);
+        await vm.LoadCollectionsOnVisitAsync();
+
+        Assert.Equal(2, serverRequests);
+        Assert.NotSame(original, Assert.Single(vm.ServerLibraries));
     }
 
     [Fact]
@@ -202,10 +262,10 @@ public sealed class CollectionPageLoadingBehaviorTests
 
     private sealed class Wire : HttpMessageHandler
     {
-        public const string ServerBody = "{\"libraries\":[{\"library_id\":1,\"library_name\":\"Movies\",\"total_count\":1,\"collections\":[{\"id\":\"one\",\"title\":\"One\"}]}]}";
+        public const string ServerBody = """{"libraries":[{"library_id":1,"library_name":"Movies","total_count":1,"collections":[{"id":"one","title":"One","item_count":1,"poster_url":"/poster-movie.png"}]}]}""";
         public bool FailServer, HoldServer, HoldPersonal, HoldCapabilities, HangCollectionReads, TimeOutCollectionReads;
         public bool IncludePersonalCollection;
-        private bool _created, _deleted;
+        private bool _created, _deleted, _itemRemoved;
         public TaskCompletionSource Created { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<HttpResponseMessage> Personal { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int PersonalRequests { get; private set; }
@@ -241,7 +301,14 @@ public sealed class CollectionPageLoadingBehaviorTests
                 if (FailServer) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("{\"message\":\"unavailable\"}") });
                 return Task.FromResult(Success(_deleted
                     ? """{"libraries":[{"library_id":1,"library_name":"Movies","total_count":0,"collections":[]}]}"""
-                    : ServerBody));
+                    : _itemRemoved
+                        ? """{"libraries":[{"library_id":1,"library_name":"Movies","total_count":1,"collections":[{"id":"one","title":"One","item_count":0,"poster_url":"/poster-empty.png"}]}]}"""
+                        : ServerBody));
+            }
+            if (path == "/api/v2/collections/one/items/movie" && request.Method == HttpMethod.Delete)
+            {
+                _itemRemoved = true;
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent));
             }
             if (IncludePersonalCollection && path == "/api/v2/collections/one")
             {
