@@ -94,18 +94,36 @@ public sealed class SearchProgressionTests
     public async Task LiveTypingReadsPeopleAndDiscoveryOnlyForTheSettledQuery()
     {
         using var wire = new Wire();
-        var vm = wire.ViewModel();
-        for (var i = 1; i <= 9; i++)
+        var delays = new List<(TaskCompletionSource Gate, CancellationToken Token)>();
+        var vm = wire.ViewModel((duration, token) =>
         {
-            vm.Query = "stargazer"[..i];
-            await vm.SearchCommand.ExecuteAsync(true);
-            if (i < 9) await Task.Delay(150);
-        }
-        await Until(() => !vm.IsPeopleSearching && vm.OutsideSettled);
+            Assert.Equal(TimeSpan.FromMilliseconds(200), duration);
+            var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            delays.Add((gate, token));
+            return gate.Task.WaitAsync(token);
+        });
+        try
+        {
+            for (var i = 1; i <= 9; i++)
+            {
+                vm.Query = "stargazer"[..i];
+                await vm.SearchCommand.ExecuteAsync(true);
+                Assert.Equal(i, delays.Count);
+                Assert.Equal(i, wire.Paths.Count(p => p.StartsWith("/api/v2/catalog?")));
+                Assert.DoesNotContain(wire.Paths, p => p.StartsWith("/api/v2/catalog/people?") || p.Contains("/requests/search"));
+            }
 
-        Assert.Equal(9, wire.Paths.Count(p => p.StartsWith("/api/v2/catalog?")));
-        Assert.Single(wire.Paths.Where(p => p.StartsWith("/api/v2/catalog/people?")));
-        Assert.Single(wire.Paths.Where(p => p.Contains("/requests/search")));
+            Assert.All(delays.Take(8), delay => Assert.True(delay.Token.IsCancellationRequested));
+            Assert.False(delays[^1].Token.IsCancellationRequested);
+            delays[^1].Gate.SetResult();
+            await Until(() => !vm.IsPeopleSearching && vm.OutsideSettled);
+
+            var people = Assert.Single(wire.Paths.Where(p => p.StartsWith("/api/v2/catalog/people?")));
+            var discovery = Assert.Single(wire.Paths.Where(p => p.Contains("/requests/search")));
+            Assert.Contains("&q=stargazer&", people);
+            Assert.Contains("?q=stargazer&", discovery);
+        }
+        finally { vm.CancelPendingSearch(); }
     }
 
     private static async Task Until(Func<bool> condition)
@@ -129,10 +147,11 @@ public sealed class SearchProgressionTests
         public bool DelayPeople;
         public bool PeopleScoped = true;
         public TaskCompletionSource<HttpResponseMessage> People = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public SearchViewModel ViewModel()
+        public SearchViewModel ViewModel(Func<TimeSpan, CancellationToken, Task>? delay = null)
         {
             var client = new SiloApiClient(new HttpClient(this)); client.SetBaseUrl("https://search-fixture.invalid");
-            return new(new CatalogApi(client), new PeopleApi(client), new RequestsApi(client), new SettingsApi(client));
+            return new(new CatalogApi(client), new PeopleApi(client), new RequestsApi(client), new SettingsApi(client))
+            { DelayCompanionSearchAsync = delay ?? Task.Delay };
         }
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
