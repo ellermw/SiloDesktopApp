@@ -324,7 +324,8 @@ public sealed partial class AdminBackupsPage : Page, IAdminGutterScrollPage, IAd
         content.Children.Add(AdminMonitorUi.Icon(open ? "chevron-down" : "chevron-right", 14, UiKit.Brush("SecondaryTextBrush")));
         var text = Text("", 13);
         text.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = name, FontWeight = Microsoft.UI.Text.FontWeights.Medium });
-        text.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = " " });
+        // The name's 4 px end margin (me-1) and the space after it: the space is tracked 4 px wider (308/1000 of 13 px).
+        text.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = " ", CharacterSpacing = 308 });
         var count = new Microsoft.UI.Xaml.Documents.Run { Text = counts, Foreground = UiKit.Brush("SecondaryTextBrush") };
         text.Inlines.Add(count);
         content.Children.Add(text);
