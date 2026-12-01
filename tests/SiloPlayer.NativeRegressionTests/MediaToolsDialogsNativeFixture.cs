@@ -11,6 +11,7 @@ using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Catalog;
 using SiloPlayer.Core.Services;
+using SiloPlayer.Controls;
 using SiloPlayer.Views.Dialogs;
 
 internal static class MediaToolsDialogsNativeFixture
@@ -32,6 +33,7 @@ internal static class MediaToolsDialogsNativeFixture
             await DetectAsync(owner, wire);
             await SplitAsync(owner, wire);
             await LargeSplitAsync(owner, wire);
+            await GuttersAsync(owner, window, wire, client, auth, slot, original);
             using (var navigation = new CancellationTokenSource())
             {
                 var abandoned = new MarkerEditorDialog("fixture") { XamlRoot = owner.XamlRoot }; abandoned.BindNavigation(navigation.Token); var abandonedShowing = abandoned.ShowAsync(); await Task.Delay(100); var writesBefore = wire.Writes.Count;
@@ -145,6 +147,160 @@ internal static class MediaToolsDialogsNativeFixture
         }
         finally { dialog.Hide(); await showing; wire.FileCount = 2; }
     }
+    // Scrollbar gutters on the viewer's modal dialogs: each scroller fits short content with no gutter and its full width, and
+    // scrolls long content (or a short window) with its rows clear of the bar, nothing cut and the dialog's buttons outside the
+    // scroll area and inside the window, at default and Extra Large text.
+    private static async Task GuttersAsync(Grid owner, Window window, Wire wire, SiloApiClient client, AuthService auth, FieldInfo slot, IServiceProvider original)
+    {
+        void Size(int width, int height) { window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(width, height)); owner.UpdateLayout(); }
+        async Task<Windows.Foundation.IAsyncOperation<ContentDialogResult>> Open(ContentDialog dialog)
+        {
+            dialog.XamlRoot = owner.XamlRoot; var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            dialog.Opened += (_, _) => opened.TrySetResult();
+            var showing = dialog.ShowAsync(); await opened.Task.WaitAsync(TimeSpan.FromSeconds(8)); await Task.Delay(300); dialog.UpdateLayout();
+            return showing;
+        }
+        async Task Close(ContentDialog dialog, Windows.Foundation.IAsyncOperation<ContentDialogResult> showing) { dialog.Hide(); await showing; await Task.Delay(100); }
+        Action<ScrollViewer, string> Buttons(ContentDialog dialog, params FrameworkElement[] more) =>
+            (viewer, at) => ScrollbarGutterSurfaces.Reachable(ScrollbarGutterSurfaces.Commands(dialog).Concat(more).ToList(), viewer, at);
+        async Task Short(ContentDialog dialog, ScrollViewer viewer, string label, string name, params FrameworkElement[] more)
+        {
+            Size(1100, 420); await Task.Delay(300); dialog.UpdateLayout();
+            ScrollbarGutterSurfaces.Reachable(ScrollbarGutterSurfaces.Commands(dialog).Concat(more).ToList(), viewer, label + ", 1100x420 window");
+            await MediaParityNativeFixture.CaptureAsync(dialog, name + "-420.png");
+            Size(1100, 900); await Task.Delay(300);
+        }
+        ScrollViewer Find(ContentDialog dialog, double maxHeight) => Descendants<ScrollViewer>(dialog).Single(viewer => viewer.MaxHeight == maxHeight);
+
+        // Marker editor (ItemScopedDialog body and its 192px history list).
+        Size(1100, 900); await Task.Delay(200);
+        var marker = new MarkerEditorDialog("fixture"); var showing = await Open(marker);
+        ScrollbarGutterSurfaces.Fits((ScrollViewer)marker.Content, 0, "Marker editor body, 1100x900");
+        ScrollbarGutterSurfaces.Fits(Find(marker, 192), 0, "Marker editor history, one change");
+        Size(1100, 420); await Task.Delay(300); marker.UpdateLayout();
+        await ScrollbarGutterSurfaces.OverflowAsync(() => (ScrollViewer)marker.Content, (DependencyObject)((ScrollViewer)marker.Content).Content, "Marker editor body, 1100x420",
+            marker, "gutter-marker-editor", Buttons(marker));
+        Size(1100, 900); await Close(marker, showing);
+        wire.HistoryCount = 12;
+        marker = new MarkerEditorDialog("fixture"); showing = await Open(marker);
+        await Until(() => Find(marker, 192).ScrollableHeight > .5);
+        await ScrollbarGutterSurfaces.OverflowAsync(() => Find(marker, 192), Find(marker, 192).Content as DependencyObject ?? marker, "Marker editor history, twelve changes", marker, "gutter-marker-history");
+        await Close(marker, showing); wire.HistoryCount = 1;
+
+        // Seek previews (320px file list).
+        var seek = new SeekPreviewsDialog("fixture", new Dictionary<string, string> { ["1"] = "Fixture.mkv" }); showing = await Open(seek);
+        ScrollbarGutterSurfaces.Fits(Find(seek, 320), 0, "Seek previews, one file");
+        await Close(seek, showing);
+        wire.SeekFiles = 10;
+        seek = new SeekPreviewsDialog("fixture", Enumerable.Range(1, 10).ToDictionary(index => index.ToString(), index => $"Fixture.Season.01.Episode.{index:00}.1080p.mkv")); showing = await Open(seek);
+        await Until(() => Find(seek, 320).ScrollableHeight > .5);
+        await ScrollbarGutterSurfaces.OverflowAsync(() => Find(seek, 320), (DependencyObject)Find(seek, 320).Content, "Seek previews, ten files", seek, "gutter-seek-previews", Buttons(seek));
+        await Close(seek, showing); wire.SeekFiles = 1;
+
+        // Split versions: the 256px file list (12px inset) and the 224px match candidates.
+        var split = new SplitVersionsDialog(new MediaItemDetail { ContentId = "fixture", Title = "Fixture movie", Type = "movie" }, 1); showing = await Open(split);
+        ScrollViewer Files() => Find(split, 256);
+        await Until(() => Descendants<CheckBox>(split).Any(check => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(check) == "Select /folder/A.mkv"));
+        ScrollbarGutterSurfaces.Fits(Files(), 12, "Split versions files, two files");
+        wire.Candidates = 2;
+        await (Task)typeof(SplitVersionsDialog).GetMethod("SearchAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(split, null)!; await Task.Delay(200); split.UpdateLayout();
+        ScrollbarGutterSurfaces.Fits(Find(split, 224), 0, "Split versions candidates, two candidates");
+        wire.Candidates = 12;
+        await (Task)typeof(SplitVersionsDialog).GetMethod("SearchAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(split, null)!; await Task.Delay(200); split.UpdateLayout();
+        await ScrollbarGutterSurfaces.OverflowAsync(() => Find(split, 224), (DependencyObject)Find(split, 224).Content, "Split versions candidates, twelve candidates", split, "gutter-split-candidates");
+        await Close(split, showing); wire.Candidates = 0;
+        wire.FileCount = 30;
+        split = new SplitVersionsDialog(new MediaItemDetail { ContentId = "fixture", Title = "Long series", Type = "series" }, 1); showing = await Open(split);
+        await Until(() => Descendants<CheckBox>(split).Any(check => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(check) == "Select /folder/0.mkv"));
+        await ScrollbarGutterSurfaces.OverflowAsync(Files, (DependencyObject)Files().Content, "Split versions files, thirty files", split, "gutter-split-files", Buttons(split));
+        await Short(split, (ScrollViewer)split.Content, "Split versions", "gutter-split-files");
+        await Close(split, showing); wire.FileCount = 2;
+
+        // Dialogs whose body is bounded by the window: they fit a tall window and scroll in a short one.
+        async Task WindowBound(ContentDialog dialog, Func<ScrollViewer> viewer, string label, string name, double padding = 0, params FrameworkElement[] more)
+        {
+            Size(1100, 1300); await Task.Delay(300);
+            var shown = await Open(dialog);
+            try
+            {
+                if (viewer().ScrollableHeight <= .5) ScrollbarGutterSurfaces.Fits(viewer(), padding, label + ", 1100x1300");
+                else Program.Log($"TRACE {label}: overflows even in a 1100x1300 window (range {viewer().ScrollableHeight:0.#}); it has no fitting state.");
+                Size(1100, 440); await Task.Delay(400); dialog.UpdateLayout();
+                await ScrollbarGutterSurfaces.OverflowAsync(viewer, (DependencyObject)viewer().Content, label + ", 1100x440", dialog, name, Buttons(dialog, more));
+            }
+            finally { Size(1100, 900); await Close(dialog, shown); }
+        }
+        var refresh = new RefreshMetadataDialog(_ => Task.CompletedTask);
+        await WindowBound(refresh, () => (ScrollViewer)typeof(RefreshMetadataDialog).GetField("_scroller", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(refresh)!,
+            "Refresh Metadata", "gutter-refresh-metadata", 0, (Button)typeof(RefreshMetadataDialog).GetField("_cancelButton", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(refresh)!);
+        var person = new EditPersonDialog(new() { Name = "Fixture person", Bio = string.Join(" ", Enumerable.Repeat("A long biography sentence that wraps across the field.", 8)) });
+        await WindowBound(person, () => (ScrollViewer)person.Content, "Edit person", "gutter-edit-person");
+        var created = new NewCollectionDialog(new CollectionsApi(client), client);
+        await WindowBound(created, () => (ScrollViewer)created.Content, "New collection", "gutter-new-collection");
+        // Profile editor: its 690px body keeps the 8px inset it had as a margin while it fits.
+        var editor = typeof(ProfileEditorDialog).GetConstructors(BindingFlags.NonPublic | BindingFlags.Instance).Single()
+            .Invoke([owner.XamlRoot, new SiloPlayer.Core.Models.Auth.Profile { Id = "fixture", Name = "Primary", IsPrimary = true },
+                Enumerable.Range(1, 6).Select(index => new Library { Id = index, Name = $"Fixture library {index}", Type = "movies", SortOrder = index }).ToList(), false, new AuthApi(client), true, false, false]);
+        var profileDialog = (ContentDialog)typeof(ProfileEditorDialog).GetField("_dialog", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(editor)!;
+        await WindowBound(profileDialog, () => Descendants<ScrollViewer>(profileDialog).First(viewer => viewer.MaxHeight == 690), "Profile editor", "gutter-profile-editor", 8);
+
+        // Dialogs that read their rows through the app's services.
+        slot.SetValue(null, new GutterServices(original, client, auth));
+        try
+        {
+            wire.Collections = 2;
+            var add = new AddToCollectionDialog("fixture", "Fixture movie"); showing = await Open(add);
+            var collections = (ScrollViewer)add.FindName("CollectionsScroller");
+            await Until(() => collections.Visibility == Visibility.Visible); await Task.Delay(200);
+            ScrollbarGutterSurfaces.Fits(collections, 0, "Add to collection, two collections");
+            await Close(add, showing);
+            wire.Collections = 24;
+            add = new AddToCollectionDialog("fixture", "Fixture movie"); showing = await Open(add);
+            collections = (ScrollViewer)add.FindName("CollectionsScroller");
+            await Until(() => collections.Visibility == Visibility.Visible && collections.ScrollableHeight > .5);
+            await ScrollbarGutterSurfaces.OverflowAsync(() => collections, (DependencyObject)collections.Content, "Add to collection, twenty-four collections", add, "gutter-add-to-collection", Buttons(add));
+            await Close(add, showing);
+
+            wire.PlayRows = 2;
+            var history = new PlayHistoryDialog("fixture"); showing = await Open(history);
+            await Until(() => Descendants<TextBlock>(history).Any(text => text.Text.Contains("Profile 2")));
+            ScrollbarGutterSurfaces.Fits((ScrollViewer)history.Content, 0, "Play history, two plays");
+            await Close(history, showing);
+            wire.PlayRows = 30;
+            history = new PlayHistoryDialog("fixture"); showing = await Open(history);
+            await Until(() => Descendants<TextBlock>(history).Any(text => text.Text.Contains("Profile 30")));
+            await ScrollbarGutterSurfaces.OverflowAsync(() => (ScrollViewer)history.Content, (DependencyObject)((ScrollViewer)history.Content).Content, "Play history, thirty plays", history, "gutter-play-history", Buttons(history));
+            await Close(history, showing);
+        }
+        finally { wire.Collections = 0; wire.PlayRows = 0; }
+
+        // Subtitle search results: a ListView that takes its gutter on its own padding while it scrolls.
+        var search = new SubtitleSearchDialog(42, "en", playerMode: false); showing = await Open(search);
+        try
+        {
+            var results = (ListView)search.FindName("ResultsList");
+            ScrollViewer List() => Descendants<ScrollViewer>(results).First();
+            FrameworkElement Row(int index) => (FrameworkElement)typeof(SubtitleSearchDialog).GetMethod("BuildResultRow", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(search,
+                [new SiloPlayer.Core.Api.SubtitleSearchResult { Provider = "subdl", SubtitleId = "fixture-" + index, Language = "en", Format = "srt", Score = 80 + index, Downloads = 1000 + index, ReleaseName = $"Fixture.Movie.2026.1080p.WEB-DL.Release.{index}" }])!;
+            results.Items.Add(Row(1)); await Task.Delay(250); search.UpdateLayout();
+            ScrollbarGutterSurfaces.Fits(List(), 0, "Subtitle search results, one result");
+            Check(results.Padding.Right == 0, "Subtitle search results reserve a gutter while they fit");
+            for (var index = 2; index <= 14; index++) results.Items.Add(Row(index));
+            await Task.Delay(300); search.UpdateLayout();
+            await ScrollbarGutterSurfaces.OverflowAsync(List, results, "Subtitle search results, fourteen results", search, "gutter-subtitle-search",
+                (viewer, at) => { Check(results.Padding.Right == 16, at + ": the scrolling results list reserves its 16px gutter (" + results.Padding.Right + ")"); ScrollbarGutterSurfaces.Reachable([.. Descendants<Button>(search).Where(button => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(button) == "Close"), (Button)search.FindName("SearchButton")], viewer, at); }, reservesGutter: false);
+        }
+        finally { await Close(search, showing); }
+        slot.SetValue(null, new Services(original, client, auth));
+        Program.Log("PASS: media tool, metadata, person, subtitle search, collection and history dialogs keep clear of their scrollbars.");
+    }
+    private sealed class GutterServices(IServiceProvider original, SiloApiClient client, AuthService auth) : IServiceProvider
+    {
+        private readonly CollectionsApi _collections = new(client);
+        private readonly PlaybackApi _playback = new(client);
+        private readonly SettingsApi _settings = new(client);
+        public object? GetService(Type type) => type == typeof(SiloApiClient) ? client : type == typeof(AuthService) ? auth : type == typeof(CollectionsApi) ? _collections : type == typeof(PlaybackApi) ? _playback : type == typeof(SettingsApi) ? _settings : original.GetService(type);
+    }
     private static void Check(bool value, string message) { if (!value) throw new InvalidOperationException(message); }
     private static void Invoke(Button button) => ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)).Invoke();
     private static async Task Until(Func<bool> ready) { for (var i = 0; i < 160; i++) { if (ready()) return; await Task.Delay(20); } throw new TimeoutException("Media tools did not settle"); }
@@ -154,10 +310,21 @@ internal static class MediaToolsDialogsNativeFixture
     private sealed class Wire : HttpMessageHandler
     {
         public List<MediaSurfaceChanged> Notices = [];
-        public List<Write> Writes = []; public TaskCompletionSource? Gate; public bool SeekOff; public int FileCount = 2;
+        public List<Write> Writes = []; public TaskCompletionSource? Gate; public bool SeekOff; public int FileCount = 2, HistoryCount = 1, SeekFiles = 1, Candidates, Collections, PlayRows;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var path = request.RequestUri!.AbsolutePath; var isWrite = request.Method != HttpMethod.Get; JsonElement body = default;
+            static HttpResponseMessage Json(object value) => new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(value)) };
+            if (path.EndsWith("/history") && HistoryCount > 1)
+                return Json(new { history = Enumerable.Range(0, HistoryCount).Select(index => new { created_at = "2026-10-09T16:04:00Z", username = "Fixture", segment = index % 2 == 0 ? "intro" : "credits", action = "set", before = (object?)null, after = new { start_seconds = 90 + index, end_seconds = 110 + index } }) });
+            if (path.EndsWith("/trickplay") && SeekFiles > 1)
+                return Json(new { files = Enumerable.Range(1, SeekFiles).Select(index => new { file_id = index.ToString(), state = "ready", thumbnail_count = 100, thumbnail_width = 320, interval_ms = 10000 }) });
+            if (path.EndsWith("/match/search") && Candidates > 0)
+                return Json(new { truncated = false, candidates = Enumerable.Range(1, Candidates).Select(index => new { title = $"Fixture candidate {index} with a longer title", year = 2000 + index, content_type = "movie", provider_ids = new Dictionary<string, string> { ["tmdb"] = (1000 + index).ToString() } }) });
+            if (path == "/api/v2/collections" && Collections > 0)
+                return Json(new { items = Enumerable.Range(1, Collections).Select(index => new { id = $"collection-{index}", name = $"Fixture collection {index} with a longer name", collection_type = "manual", creator_profile_id = "fixture" }), groups = Array.Empty<object>() });
+            if (path == "/api/v2/admin/playback-history")
+                return Json(new { items = Enumerable.Range(1, PlayRows).Select(index => new { username = "Fixture", profile_name = $"Profile {index}", title = "Fixture movie", started_at = "2026-10-09T16:04:00Z", play_method = "DirectPlay", end_position_seconds = 600 + index }), page = new { has_more = false } });
             if (path.EndsWith("/files") && FileCount > 2)
                 return new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { items = Enumerable.Range(0, FileCount).Select(index => new { id = index.ToString(), library_id = "1", observed_root_path = "/folder", file_path = $"/folder/{index}.mkv" }), page = new { has_more = false } })) };
             if (isWrite) { body = JsonSerializer.Deserialize<JsonElement>(request.Content == null ? "{}" : await request.Content.ReadAsStringAsync(ct)); Writes.Add(new(path, body)); if (Gate != null) await Gate.Task.WaitAsync(ct); }

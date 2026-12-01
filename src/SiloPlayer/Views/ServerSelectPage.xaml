@@ -56,9 +56,11 @@
                             <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
                                 <TextBlock
                                     Text="{Binding Name}"
+                                    TextTrimming="CharacterEllipsis"
                                     Style="{StaticResource BodyTextStyle}" />
                                 <TextBlock
                                     Text="{Binding Url}"
+                                    TextTrimming="CharacterEllipsis"
                                     Style="{StaticResource CaptionTextStyle}" />
                             </StackPanel>
                             <Button

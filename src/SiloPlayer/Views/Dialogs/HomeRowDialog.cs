@@ -16,7 +16,7 @@ public static class HomeRowDialog
         sheet.RowDefinitions.Add(new() { Height = GridLength.Auto }); sheet.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) }); sheet.RowDefinitions.Add(new() { Height = GridLength.Auto });
         var header = new TextBlock { Text = title(), FontSize = 20, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
         sheet.Children.Add(header);
-        var scroller = new ScrollViewer { Content = content, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled }; Grid.SetRow(scroller, 1); sheet.Children.Add(scroller);
+        var scroller = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = content, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled }); Grid.SetRow(scroller, 1); sheet.Children.Add(scroller);
         var error = new TextBlock { TextWrapping = TextWrapping.Wrap };
         var save = new Button { Content = saveLabel(), Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
         using var locale = SiloPlayer.Services.AppLocalization.Register(sheet, () => { header.Text = title(); save.Content = saveLabel(); });

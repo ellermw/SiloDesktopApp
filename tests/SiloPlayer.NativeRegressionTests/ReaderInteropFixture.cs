@@ -338,8 +338,9 @@ internal static class ReaderInteropFixture
                 if (readerHandler.Bookmarks[^1].Location != saved.Location)
                     throw new InvalidOperationException("Bookmark and progress locations diverged.");
                 Program.Log($"PASS: actual EbookReaderPage {format} restored {readerHandler.RestoreLocation}, saved {saved.Location}, progress {saved.Progress}, created matching bookmark.");
-                foreach (var width in new[] { 1280d, 900d, 460d })
+                foreach (var width in new[] { 1280d, 900d, 640d, 600d, 460d })
                 {
+                    if (width == 640 && format != "epub") continue;
                     Call(page, "OpenPanel", "contents");
                     page.Width = width; page.Height = 720;
                     page.Measure(new Windows.Foundation.Size(width, 720)); page.Arrange(new Windows.Foundation.Rect(0, 0, width, 720)); page.UpdateLayout();
@@ -384,6 +385,60 @@ internal static class ReaderInteropFixture
                         }
                     }
                     await MediaParityNativeFixture.CaptureAsync(page, $"media-reader-populated-{variant}-{width:0}.png");
+                    // Toolbar: the quiet toolbar (no next-chapter, file picker or Highlight) is one row at every supported width, nothing
+                    // runs off or overlaps; a crowded one at 900 takes a second row and gives the title the whole first row.
+                    if (format == "epub")
+                    {
+                        ReaderToolbarCheck(page, $"{variant} {width:0}", expectStacked: false);
+                        var highlight = (Button)page.FindName("HighlightButton");
+                        async Task SetSelectionAsync(string text)
+                        {
+                            var selected = text.Length > 0;
+                            await web.ExecuteScriptAsync($"chrome.webview.postMessage(JSON.stringify({{type:'selection',hostGeneration:{generation},text:{JsonSerializer.Serialize(text)}}}))");
+                            await WaitAsync(() => highlight.Opacity == (selected ? 1 : 0) && highlight.IsEnabled == selected && highlight.IsHitTestVisible == selected,
+                                "Reader Highlight did not follow the selection.");
+                            page.UpdateLayout();
+                        }
+                        if (width is 900 or 640)
+                        {
+                            var nextChapter = (Button)page.FindName("NextChapterButton");
+                            var label = (TextBlock)page.FindName("NextChapterLabel");
+                            var files = (ComboBox)page.FindName("FileSelector");
+                            var download = (Button)page.FindName("DownloadButton");
+                            var downloadMinWidth = download.MinWidth;
+                            // Exercise the narrower file picker even with a short English File label.
+                            if (width == 640) download.MinWidth = 144;
+                            label.Text = "Chapter 12: The Long Road Back to the Harbour";
+                            nextChapter.Visibility = files.Visibility = Visibility.Visible;
+                            page.UpdateLayout(); await Task.Delay(150); page.UpdateLayout();
+                            ReaderToolbarCheck(page, $"{variant} {width:0} crowded before selection", expectStacked: true);
+                            await SetSelectionAsync("Selected reader text");
+                            ReaderToolbarCheck(page, $"{variant} {width:0} crowded", expectStacked: true);
+                            if (width == 900)
+                                await MediaParityNativeFixture.CaptureAsync(page, $"media-reader-toolbar-crowded-{variant}-900.png");
+                            else if (label.Visibility != Visibility.Collapsed || files.ActualWidth < 96 || files.ActualWidth >= files.MaxWidth)
+                                throw new InvalidOperationException($"Crowded reader toolbar did not compact the next-chapter label and file picker: {label.Visibility}, {files.ActualWidth:0.#}px.");
+                            await SetSelectionAsync("");
+                            download.MinWidth = downloadMinWidth;
+                            nextChapter.Visibility = files.Visibility = Visibility.Collapsed;
+                            page.UpdateLayout(); await Task.Delay(150); page.UpdateLayout();
+                            ReaderToolbarCheck(page, $"{variant} {width:0} quiet again", expectStacked: false);
+                        }
+                        if (width == 460)
+                        {
+                            var surface = (FrameworkElement)page.FindName("ReadingSurface");
+                            double ReadingTop() => surface.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).Y;
+                            var top = ReadingTop();
+                            var height = web.ActualHeight;
+                            await SetSelectionAsync("Selected reader text");
+                            ReaderToolbarCheck(page, $"{variant} 460 with selection", expectStacked: false);
+                            if (Math.Abs(ReadingTop() - top) > .5 || Math.Abs(web.ActualHeight - height) > .5)
+                                throw new InvalidOperationException("Selecting reader text moved or resized the WebView.");
+                            await SetSelectionAsync("");
+                            if (Math.Abs(ReadingTop() - top) > .5 || Math.Abs(web.ActualHeight - height) > .5)
+                                throw new InvalidOperationException("Clearing the reader selection moved or resized the WebView.");
+                        }
+                    }
                     using var preview = File.Create(Path.Combine(Program.ResultDirectory, $"media-reader-document-{variant}-{width:0}.png"));
                     await web.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, preview.AsRandomAccessStream());
                     Call(page, "OpenPanel", "settings");
@@ -408,26 +463,29 @@ internal static class ReaderInteropFixture
             var annotationCount = readerHandler.Bookmarks.Count;
             client.InvalidateAccessContext();
             InvokeButton(AnnotationDeleteButton());
-            await Task.Delay(100);
-            if (readerHandler.AnnotationDeleteAttempts != 0 || readerHandler.Bookmarks.Count != annotationCount)
-                throw new InvalidOperationException("Stale annotation revision bypassed its validator.");
+            await WaitAsync(() => readerHandler.AnnotationDeleteAttempts == 1, "Access-only invalidation should retain the reader's annotation validator.");
+            if (readerHandler.LastAnnotationDeleteTag != "\"fixture\"")
+                throw new InvalidOperationException("Annotation delete omitted its reviewed If-Match after access-only invalidation.");
             await (Task)Call(page, "LoadAnnotationsAsync")!;
             page.UpdateLayout();
             InvokeButton(AnnotationDeleteButton());
-            await WaitAsync(() => readerHandler.AnnotationDeleteAttempts == 1, "Actual annotation Delete input did not reach the API after reloading validators.");
-            await Task.Delay(100);
-            if (readerHandler.Bookmarks.Count != annotationCount)
+            await WaitAsync(() => readerHandler.AnnotationDeleteAttempts == 2, "Actual annotation Delete input did not reach the API after reloading validators.");
+            if (readerHandler.LastAnnotationDeleteTag != "\"fixture\"" || readerHandler.Bookmarks.Count != annotationCount ||
+                ((List<EbookReaderAnnotation>)Get(page, "_annotations")!).Count != annotationCount)
                 throw new InvalidOperationException("Failed annotation deletion removed an annotation.");
-            Program.Log("PASS: actual annotation Delete input survives retired validators and API precondition errors.");
+            Program.Log("PASS: actual annotation Delete retains If-Match after access-only invalidation and preserves annotations on 412.");
             var before = readerHandler.ProgressWrites;
+            var delete = AnnotationDeleteButton();
             client.SetProfile("replacement-profile");
+            InvokeButton(delete);
             await (Task)Call(page, "SaveProgressAsync")!;
             if (readerHandler.ProgressWrites != before) throw new InvalidOperationException("Departing reader wrote into replacement profile.");
             var previousBookmarks = readerHandler.Bookmarks.Count;
             Call(page, "Bookmark_Click", null, new RoutedEventArgs());
             await Task.Delay(200);
-            if (readerHandler.Bookmarks.Count != previousBookmarks) throw new InvalidOperationException("Departing reader created bookmark in replacement profile.");
-            Program.Log("PASS: actual EbookReaderPage rejects stale-profile progress save.");
+            if (readerHandler.Bookmarks.Count != previousBookmarks || readerHandler.AnnotationDeleteAttempts != 2)
+                throw new InvalidOperationException("Departing reader changed annotations in the replacement profile.");
+            Program.Log("PASS: actual EbookReaderPage rejects stale-profile progress, bookmark and annotation deletion.");
         }
         finally
         {
@@ -460,6 +518,45 @@ internal static class ReaderInteropFixture
 
     private static object? Get(object value, string name) => value.GetType().GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(value);
     private static void Set(object value, string name, object? fieldValue) => value.GetType().GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(value, fieldValue);
+    private static void ReaderToolbarCheck(EbookReaderPage page, string label, bool expectStacked)
+    {
+        var toolbar = (Grid)page.FindName("ReaderToolbar");
+        var titleStack = (FrameworkElement)page.FindName("TitleStack");
+        var actions = (FrameworkElement)page.FindName("ReaderActionsCluster");
+        var parts = new[] { titleStack, (FrameworkElement)page.FindName("ReaderProgressCluster"), actions, (FrameworkElement)page.FindName("DownloadButton") }
+            .Where(part => part.Visibility == Visibility.Visible && part.ActualWidth > 0).ToArray();
+        Windows.Foundation.Rect Bounds(FrameworkElement element) => element.TransformToVisual(toolbar).TransformBounds(new(0, 0, element.ActualWidth, element.ActualHeight));
+        var stacked = Grid.GetRow(actions) == 1;
+        var header = (TextBlock)page.FindName("HeaderProgressText");
+        Program.Log($"TRACE reader toolbar {label}: width {toolbar.ActualWidth:0.#}, height {toolbar.ActualHeight:0.#}, stacked {stacked}, title {titleStack.ActualWidth:0.#}, header position {header.Visibility}, parts "
+            + string.Join("; ", parts.Select(part => $"{part.Name} [{Bounds(part).X:0.#}..{Bounds(part).X + Bounds(part).Width:0.#} row {Grid.GetRow(part)}]")));
+        if (stacked != expectStacked) throw new InvalidOperationException($"Reader toolbar {label}: {(stacked ? "took a second row" : "stayed one row")}, expected {(expectStacked ? "two rows" : "one row")}.");
+        var inside = toolbar.ActualWidth - toolbar.Padding.Right + 1;
+        foreach (var part in parts)
+        {
+            var rect = Bounds(part);
+            if (rect.X < toolbar.Padding.Left - 1 || rect.X + rect.Width > inside) throw new InvalidOperationException($"Reader toolbar {label}: {part.Name} runs past the toolbar ({rect.X:0.#}..{rect.X + rect.Width:0.#} of {toolbar.ActualWidth:0.#}).");
+            foreach (var other in parts.Where(other => !ReferenceEquals(other, part)))
+            {
+                var o = Bounds(other);
+                if (Math.Min(rect.X + rect.Width, o.X + o.Width) - Math.Max(rect.X, o.X) > .5 && Math.Min(rect.Y + rect.Height, o.Y + o.Height) - Math.Max(rect.Y, o.Y) > .5)
+                    throw new InvalidOperationException($"Reader toolbar {label}: {part.Name} overlaps {other.Name}.");
+            }
+        }
+        foreach (var cluster in parts.OfType<Panel>())
+            foreach (var child in cluster.Children.OfType<FrameworkElement>().Where(child => child.Visibility == Visibility.Visible && child.ActualWidth > 0))
+            {
+                var rect = Bounds(child);
+                if (rect.X + rect.Width > inside) throw new InvalidOperationException($"Reader toolbar {label}: {child.Name} in {cluster.Name} is cut at the toolbar edge.");
+            }
+        if (stacked)
+        {
+            var full = toolbar.ActualWidth - toolbar.Padding.Left - toolbar.Padding.Right - 36 - toolbar.ColumnSpacing;
+            if (titleStack.ActualWidth + titleStack.Margin.Left + titleStack.Margin.Right < full - 1)
+                throw new InvalidOperationException($"Reader toolbar {label}: on two rows the title has {titleStack.ActualWidth:0.#}px, not the whole first row ({full:0.#}).");
+        }
+        Program.Log($"PASS: reader toolbar {label}: {(stacked ? "two rows, title across the first" : "one row")}, every part inside and apart.");
+    }
     private static object? Call(object value, string name, params object?[] args) => value.GetType().GetMethod(name, BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(value, args);
     private static async Task WaitAsync(Func<bool> condition, string message)
     {
@@ -472,6 +569,7 @@ internal static class ReaderInteropFixture
         public EbookReaderProgressInput? LastProgress { get; private set; }
         public int ProgressWrites { get; private set; }
         public int AnnotationDeleteAttempts { get; private set; }
+        public string? LastAnnotationDeleteTag { get; private set; }
         public List<EbookReaderAnnotation> Bookmarks { get; } = [];
         private static readonly JsonSerializerOptions Options = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower, NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowReadingFromString };
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -488,6 +586,7 @@ internal static class ReaderInteropFixture
             }
             if (request.Method == HttpMethod.Delete && request.RequestUri.AbsolutePath.Contains("/annotations/", StringComparison.Ordinal))
             {
+                LastAnnotationDeleteTag = request.Headers.IfMatch.SingleOrDefault()?.ToString();
                 AnnotationDeleteAttempts++;
                 return new HttpResponseMessage(HttpStatusCode.PreconditionFailed)
                 {

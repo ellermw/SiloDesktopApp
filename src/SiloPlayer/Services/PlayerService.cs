@@ -1883,6 +1883,9 @@ public partial class PlayerService : IDisposable
     /// </summary>
     private bool CaptureUserPausedState()
     {
+        // A switch queued during a subtitle replan must inherit the viewer's
+        // intent even if the native player is still frozen by the old replan.
+        if (_subtitleReplanPauseIntent is bool subtitlePause) return subtitlePause;
         lock (_liveSubtitleLock)
             if (_liveSubtitleResumeCts != null && _resumeAfterLiveSubtitleBuffer) return false;
         var mpv = _mpv;
@@ -6264,8 +6267,8 @@ public partial class PlayerService : IDisposable
             ReferenceEquals(manager, _playbackManager) && ReferenceEquals(selectionMpv, _mpv) && selectionContent == ContentId &&
             selectionPlayGeneration == Volatile.Read(ref _playRequestGeneration) &&
             selectionFileGeneration == Volatile.Read(ref _playbackFileGeneration) && CurrentSelection();
-        await CancelAndDrainTransportRestartsAsync(ct);
-        if (!CurrentSwitch() || (acceptSelection != null && !acceptSelection())) return;
+        if (!await DrainBeforePlaybackSwitchAsync(ct, preemptSubtitleReplan: true) ||
+            !CurrentSwitch() || (acceptSelection != null && !acceptSelection())) return;
         var wasPaused = CaptureUserPausedState();
         var currentPos = CurrentMediaPosition;
         if (manager.CurrentSession is { } survivingSession)
@@ -6500,12 +6503,18 @@ public partial class PlayerService : IDisposable
         var roomGeneration = Volatile.Read(ref _roomPlaybackGeneration);
         var loadingOwner = _playbackCts;
         var ct = loadingOwner?.Token ?? CancellationToken.None;
-        bool CurrentOwner(bool matchFileGeneration = true) => currentOwner?.IsCurrent != false && !_closing && !ct.IsCancellationRequested && !authorityToken.IsCancellationRequested &&
+        using var replanCts = CancellationTokenSource.CreateLinkedTokenSource(ct, authorityToken);
+        var replanToken = replanCts.Token;
+        bool CurrentPlayback(bool matchFileGeneration = true) => !_closing && !replanToken.IsCancellationRequested &&
+            !manager.CurrentSessionEnded &&
             ReferenceEquals(authority, _activeAuthority) && authority.ApiClient.IsCurrentIdentityContext(identity) &&
             ReferenceEquals(manager, _playbackManager) && ReferenceEquals(mpv, _mpv) && ReferenceEquals(video, _videoWindow) &&
+            ReferenceEquals(loadingOwner, _playbackCts) &&
             content == ContentId && playGeneration == Volatile.Read(ref _playRequestGeneration) &&
             (!matchFileGeneration || fileGeneration == Volatile.Read(ref _playbackFileGeneration)) &&
             roomGeneration == Volatile.Read(ref _roomPlaybackGeneration) && _playbackTerminalState == null;
+        bool CurrentOwner(bool matchFileGeneration = true) => CurrentPlayback(matchFileGeneration) &&
+            currentOwner?.IsCurrent != false;
         if (!CurrentOwner()) return SubtitleTransportResult.Superseded;
         // Capture this pick before draining: a newer deferred choice can arrive
         // while the canceled seek is still releasing the restart gate.
@@ -6513,51 +6522,94 @@ public partial class PlayerService : IDisposable
         var preferenceOwner = _pendingSubtitlePreferenceOwner;
         var choiceVersion = Volatile.Read(ref _legacySubtitleChoiceVersion);
         var manualChoice = Volatile.Read(ref _subtitleSelectionOperation);
-        await CancelAndDrainTransportRestartsAsync(ct);
-        if (!CurrentOwner()) return SubtitleTransportResult.Superseded;
+        var entryBusyRevision = Volatile.Read(ref _playbackBusyRevision);
+        try
+        {
+            await CancelAndDrainTransportRestartsAsync(replanToken);
+            if (!CurrentOwner()) return SubtitleTransportResult.Superseded;
+            await _transportRestartGate.WaitAsync(replanToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (replanToken.IsCancellationRequested) { return SubtitleTransportResult.Superseded; }
         int? requestedIndex = track?.Index ?? postLoadSubtitleIndex;
-        var requestedTrack = track ?? postLoadTrack ?? (requestedIndex.HasValue
-            ? session.SubtitleUrls.FirstOrDefault(candidate => candidate.Index == requestedIndex) : null);
         var transportMutationAttempted = false;
         var transportPreparationAttempted = false;
         var subtitlePlanAdopted = false;
         var loadStarted = false;
+        var recoveryScheduled = false;
         var reconcileDeferredSelection = false;
-        await _transportRestartGate.WaitAsync(ct).ConfigureAwait(false);
+        var pausedForReplan = false;
+        var position = 0d;
+        object? overlayOwner = null;
+        PlaybackBusyOwner? busyOwner = null;
+        var replanSession = session;
         // BeginMpvLoad freezes the outgoing stream. A subtitle replan during
         // that load must retain its viewer intent, not the temporary freeze.
-        var wasPaused = (_switchingContent || IsLoading) && _restorePausedAfterLoad is bool pendingPause
-            ? pendingPause : CaptureUserPausedState();
+        var wasPaused = false;
         bool PauseIntent() => IsWatchTogetherPlayback ? _roomPlaybackPaused : _subtitleReplanPauseIntent ?? wasPaused;
         // Only a live operation or submitted load owns transient state. The
         // seek just drained above may have left flags, but has no successor.
         bool HasOtherTransportOwner() => Volatile.Read(ref _fileLoadTimeoutCts) != null ||
             _prematureEofRecoveryActive || _qualitySwitchActive || _subtitleVersionSwitchActive ||
             Volatile.Read(ref _audioSwitchOperations) > 0;
-        void RefuseTentativeSubtitleSelection(bool preserveTransportForRecovery)
+        bool OwnsReplanRevision() => Volatile.Read(ref _playbackBusyRevision) == (busyOwner?.Revision ?? entryBusyRevision);
+        bool PriorOwnerSubmittedLoad() => busyOwner == null &&
+            Volatile.Read(ref _mpvLoadParentBusyRevision) == entryBusyRevision &&
+            Volatile.Read(ref _playbackBusyRevision) == Volatile.Read(ref _mpvLoadBusyRevision);
+        bool OwnsSubtitleChoice() => ReferenceEquals(manualChoice, Volatile.Read(ref _subtitleSelectionOperation)) &&
+            choiceVersion == Volatile.Read(ref _legacySubtitleChoiceVersion);
+        bool MayFollowNewerChoice() => Volatile.Read(ref _subtitleSelectionOperation) is { Accepted: true } latest &&
+            IsCurrentSubtitleChoice(latest) && ReferenceEquals(latest.PreferenceOwner, _pendingSubtitlePreferenceOwner);
+        bool FollowNewerChoice()
         {
-            // A watchdog may have appeared while awaiting the manager's gate.
-            // Never infer an owner from loading flags left by a canceled seek.
-            var preserveTransportState = preserveTransportForRecovery || !loadStarted && HasOtherTransportOwner();
-            if (!preserveTransportState)
+            if (!MayFollowNewerChoice())
             {
-                _prematureEofRecoveryActive = false;
-                _prematureEofRecoveryPosition = 0;
-                SetSwitchingContent(false);
-                IsLoading = false;
+                reconcileDeferredSelection = true;
+                return false;
             }
+            // The intermediate grant may carry a new file's inventory. Only
+            // the newly accepted choice can continue into another replan/load.
+            manualChoice = Volatile.Read(ref _subtitleSelectionOperation);
+            choiceVersion = Volatile.Read(ref _legacySubtitleChoiceVersion);
+            currentOwner = null;
+            if (busyOwner != null) busyOwner = BeginPlaybackBusy();
+            return true;
+        }
+        // The manager calls these under its inventory lock. Taking the player
+        // busy or subtitle lock here would invert the final-load lock order.
+        // A submitted load retires this revision for both request and adoption.
+        bool CanUseReplanSession(PlaybackStartResponse candidate) =>
+            CurrentPlayback() && OwnsReplanRevision() &&
+            ReferenceEquals(candidate, manager.CurrentSession) && (OwnsSubtitleChoice() || MayFollowNewerChoice()) &&
+            (currentOwner?.CanUseSession(candidate) ?? (busyOwner == null || ReferenceEquals(candidate, replanSession)));
+        bool TryAdoptReplanSession(PlaybackStartResponse previous, PlaybackStartResponse replacement)
+        {
+            if (!OwnsReplanRevision() || !CurrentPlayback() ||
+                (!OwnsSubtitleChoice() && !MayFollowNewerChoice()) ||
+                currentOwner?.TryAdoptSession(previous, replacement) == false) return false;
+            replanSession = replacement;
+            if (busyOwner != null) busyOwner = busyOwner with { Session = replacement };
+            subtitlePlanAdopted = true;
+            return true;
+        }
+        void RefuseTentativeSubtitleSelection(bool showNotice)
+        {
             lock (_subtitleTrackStateLock)
             {
                 if (ReferenceEquals(preferenceOwner, _pendingSubtitlePreferenceOwner) &&
-                    manager.CaptureLocalSubtitleIntent() == selectionIntent)
+                    manager.CaptureLocalSubtitleIntent() == selectionIntent && OwnsSubtitleChoice())
                 {
-                    var initialOwner = CurrentInitialSubtitleOwner();
+                    var previousIntent = preferenceOwner?.PreviousIntent ?? CurrentInitialSubtitleOwner()?.PreviousIntent;
                     RestoreExecutedSubtitleSelection(reapply: false);
-                    if (preferenceOwner?.PreviousIntent == null && initialOwner?.PreviousIntent == null)
+                    // No prior viewer selection is file-independent. The
+                    // generic rollback only restores a matching file, so an
+                    // interrupted first pick otherwise leaks into quality/audio.
+                    if (previousIntent is { HasSelection: false })
+                        manager.RestoreLocalSubtitleIntent(previousIntent);
+                    else if (previousIntent == null)
                         manager.RestoreLocalSubtitleIntent(new(true, _executedSubtitleTrack,
                             session.MediaFileId, selectionIntent.IsAutomatic));
                     _pendingAutomaticSubtitleSelection = null;
-                    ShowSubtitleSelectionUnavailable();
+                    if (showNotice) ShowSubtitleSelectionUnavailable();
                 }
                 else
                 {
@@ -6566,14 +6618,6 @@ public partial class PlayerService : IDisposable
                     reconcileDeferredSelection = true;
                 }
             }
-            if (preserveTransportState) return;
-            mpv.SendScriptMessage("osc-set-loading", "false");
-            mpv.SendScriptMessage("osc-set-transport-reloading", "false");
-            if (loadingOwner != null)
-                App.MainWindowInstance?.HideLoadingOverlay(loadingOwner);
-            var restorePaused = PauseIntent();
-            _restorePausedAfterLoad = null;
-            RestorePlaybackStateAfterSubtitleChange(restorePaused, CurrentMediaPosition, allowSeek: false);
         }
         SubtitleTransportResult RefuseOrRecoverSubtitleSelection(SubtitleTransportResult refusal)
         {
@@ -6584,9 +6628,9 @@ public partial class PlayerService : IDisposable
             // this request is rejected before adoption. Its pending native load
             // owns recovery and pause; only our own accepted plan requires repair.
             var recoverTransport = transportPreparationAttempted || subtitlePlanAdopted;
-            if (!loadStarted)
-                RefuseTentativeSubtitleSelection(preserveTransportForRecovery: recoverTransport);
+            RefuseTentativeSubtitleSelection(showNotice: true);
             if (!recoverTransport) return refusal;
+            recoveryScheduled = true;
             _prematureEofRecoveryActive = true;
             SetSwitchingContent(true);
             IsLoading = true;
@@ -6605,7 +6649,7 @@ public partial class PlayerService : IDisposable
         {
             // A newer manual pick owns the choice before its prefetch accepts
             // an index or manager intent. Do not start an older queued replan.
-            if (!CurrentOwner() || manager.CurrentSession != session || _mpv == null)
+            if (!CurrentOwner() || !OwnsReplanRevision() || manager.CurrentSession != session)
                 return SubtitleTransportResult.Superseded;
             if (!ReferenceEquals(manualChoice, Volatile.Read(ref _subtitleSelectionOperation)))
             {
@@ -6619,13 +6663,24 @@ public partial class PlayerService : IDisposable
                         _pendingSubtitlePreferenceOwner is { NeedsDeferredExecution: true } deferred &&
                         ReferenceEquals(latest.PreferenceOwner, deferred) && !ReferenceEquals(deferred, preferenceOwner);
                 if (hasDeferredChoice)
-                    return RefuseOrRecoverSubtitleSelection(SubtitleTransportResult.Superseded);
+                {
+                    lock (_playbackBusyLock)
+                    {
+                        if (!CurrentOwner() || !OwnsReplanRevision()) return SubtitleTransportResult.Superseded;
+                        if (!HasOtherTransportOwner() && (_switchingContent || IsLoading))
+                            busyOwner = BeginPlaybackBusy();
+                        reconcileDeferredSelection = true;
+                    }
+                }
                 return SubtitleTransportResult.Superseded;
             }
+            var version = Versions.FirstOrDefault(v => v.FileId == session.MediaFileId)
+                ?? Versions.FirstOrDefault(v => v.FileId == (_requestedMediaFileId ?? 0))
+                ?? throw new InvalidOperationException("The subtitle source version is unavailable.");
             lock (_playbackBusyLock)
             lock (_subtitleTrackStateLock)
             {
-                if (!CurrentOwner() || manager.CurrentSession != session || _mpv == null)
+                if (!CurrentOwner() || !OwnsReplanRevision() || manager.CurrentSession != session)
                     return SubtitleTransportResult.Superseded;
                 // A newer text draft retires this worker before it has readable
                 // bytes, so the active index alone cannot attest ownership.
@@ -6635,174 +6690,187 @@ public partial class PlayerService : IDisposable
                     _activeSubtitleServerIndex != (requestedIndex ?? -1) ||
                     track != null && !session.SubtitleUrls.Contains(track))
                     return RefuseOrRecoverSubtitleSelection(SubtitleTransportResult.Superseded);
+                var requestedTrack = track ?? postLoadTrack ?? (requestedIndex.HasValue
+                    ? session.SubtitleUrls.FirstOrDefault(candidate => candidate.Index == requestedIndex) : null);
                 // Admit the initial file-local choice exactly once. Subsequent
                 // grants can change files and must reuse this retained identity.
                 if (requestedIndex.HasValue && requestedTrack == null ||
                     !manager.TryRecordLocalSubtitleSelection(session, requestedTrack, manager.IsSubtitleSelectionAutomatic))
                     return SubtitleTransportResult.Superseded;
-            }
-            var version = Versions.FirstOrDefault(v => v.FileId == session.MediaFileId)
-                ?? Versions.FirstOrDefault(v => v.FileId == (_requestedMediaFileId ?? 0))
-                ?? throw new InvalidOperationException("The subtitle source version is unavailable.");
-            var position = CurrentMediaPosition;
-            transportMutationAttempted = true;
-            _subtitleReplanPauseIntent = PauseIntent();
-            lock (_playbackBusyLock)
-            {
-                // A subtitle pick can queue behind a quality/audio/version replan.
-                // Reassigning its busy flags would retire that operation's revision
-                // before either plan is accepted, stranding its pending native load.
-                // Borrow the existing busy state until our own plan starts a load.
+                position = CurrentMediaPosition;
+                wasPaused = (_switchingContent || IsLoading) && _restorePausedAfterLoad is bool pendingPause
+                    ? pendingPause : CaptureUserPausedState();
+                transportMutationAttempted = true;
+                _subtitleReplanPauseIntent = PauseIntent();
+                // A previous load keeps its own busy flags and freeze until
+                // this replan actually has an accepted replacement to submit.
                 if (!HasOtherTransportOwner())
                 {
-                    SetSwitchingContent(true);
-                    IsLoading = true;
+                    busyOwner = BeginPlaybackBusy();
+                    pausedForReplan = true;
+                    mpv.Pause();
+                    if (!_sessionHasFramed && loadingOwner != null && App.MainWindowInstance is { } window)
+                        window.ShowLoadingOverlay(overlayOwner = new object());
                 }
             }
 
-            _mpv.Pause();
-            if (!_sessionHasFramed && loadingOwner != null)
-                App.MainWindowInstance?.ShowLoadingOverlay(loadingOwner);
-
-            PlaybackStartResponse replanned;
-            PreparedPlaybackTransport preparedV3;
-            int resolvedIndex;
             while (true)
             {
-                selectionIntent = manager.CaptureLocalSubtitleIntent();
-                preferenceOwner = _pendingSubtitlePreferenceOwner;
+                lock (_playbackBusyLock)
+                lock (_subtitleTrackStateLock)
+                {
+                    if (!CurrentOwner() || !OwnsReplanRevision()) return SubtitleTransportResult.Superseded;
+                    if (!OwnsSubtitleChoice() && !FollowNewerChoice()) return SubtitleTransportResult.Superseded;
+                    selectionIntent = manager.CaptureLocalSubtitleIntent();
+                    preferenceOwner = _pendingSubtitlePreferenceOwner;
+                }
                 // An unmatched newer choice must refuse/recover, not reload
                 // the previously granted (but still unloaded) burn-in plan.
-                var replacement = currentOwner == null
-                    ? await manager.ReplanCurrentSubtitleAsync(position, ct).ConfigureAwait(false)
-                    : await manager.ReplanCurrentSubtitleForOwnerAsync(position, currentOwner.CanUseSession,
-                        currentOwner.TryAdoptSession, ct).ConfigureAwait(false);
-                ct.ThrowIfCancellationRequested();
-                if (!CurrentOwner()) return SubtitleTransportResult.Superseded;
-                if (replacement == null)
-                {
-                    // A newer pick may have arrived while the manager's gate
-                    // was queued. Give it an executor without sending a stale
-                    // combined index. Recover if an earlier retry changed transport.
-                    if (manager.CaptureLocalSubtitleIntent() != selectionIntent) continue;
-                    return RefuseOrRecoverSubtitleSelection(SubtitleTransportResult.Superseded);
-                }
-                replanned = replacement;
-                if (!CurrentOwner() || manager.CurrentSession != replanned) return SubtitleTransportResult.Superseded;
-                subtitlePlanAdopted = true;
-                // The returned inventory may have rebound the same intent to a
-                // different combined index. Bound retries using that inventory.
-                _subtitleReplanAttempt = new(replanned, manager.SubtitleSelectionForLoad);
-                if (manager.CaptureLocalSubtitleIntent() != selectionIntent)
-                {
-                    // The manager resolves the newer choice against the grant's
-                    // inventory. An outgoing combined index is no longer valid.
-                    var latest = manager.SubtitleSelectionForLoad;
-                    requestedIndex = latest >= 0 ? latest : null;
-                    continue;
-                }
-                // The same accepted owner may be remapped by an alternate-file
-                // grant. Adopt its mapped index without issuing another replan.
-                var grantedIndex = manager.SubtitleSelectionForLoad;
-                requestedIndex = grantedIndex < 0 ? null : grantedIndex;
-                var replannedVersion = Versions.FirstOrDefault(v => v.FileId == replanned.MediaFileId) ?? version;
-                var streamUrl = manager.StreamUrl
-                    ?? throw new InvalidOperationException("No stream URL was returned for the subtitle switch.");
-                transportPreparationAttempted = true;
-                preparedV3 = await PreparePlaybackTransportAsync(replanned, replannedVersion, streamUrl, position, ct).ConfigureAwait(false);
-                ct.ThrowIfCancellationRequested();
-                if (!CurrentOwner() || manager.CurrentSession != replanned) return SubtitleTransportResult.Superseded;
-                var retry = false;
+                var replanned = await manager.ReplanCurrentSubtitleForOwnerAsync(position, CanUseReplanSession,
+                    TryAdoptReplanSession, replanToken).ConfigureAwait(false);
+                replanToken.ThrowIfCancellationRequested();
+                Task<PreparedPlaybackTransport> preparation;
                 lock (_playbackBusyLock)
                 lock (_subtitleTrackStateLock)
                 {
-                    if (!CurrentOwner() || manager.CurrentSession != replanned)
+                    if (!CurrentOwner() || !OwnsReplanRevision() || manager.CurrentSession != replanSession)
                         return SubtitleTransportResult.Superseded;
-                    retry = manager.CaptureLocalSubtitleIntent() != selectionIntent;
-                    resolvedIndex = manager.SubtitleSelectionForLoad;
-                    if (!retry)
+                    if (!OwnsSubtitleChoice())
                     {
-                        var resolvedTracks = replanned.SubtitleUrls.Where(t => !t.Unplayable && t.Index == resolvedIndex).Take(2).ToArray();
-                        var pendingOwner = _pendingSubtitlePreferenceOwner;
-                        // Transfer only a still-live save claim for this exact
-                        // retained choice. Exhausted reads never gain one again.
-                        if (pendingOwner != null && !pendingOwner.Token.IsCancellationRequested &&
-                            ReferenceEquals(pendingOwner.Authority, authority) && ReferenceEquals(pendingOwner.Manager, manager) &&
-                            authority.ApiClient.IsCurrentContext(pendingOwner.Context) &&
-                            pendingOwner.MediaFileId == selectionIntent.MediaFileId &&
-                            _pendingSubtitlePreferenceIndex == (selectionIntent.Track?.Index ?? -1) &&
-                            (selectionIntent.Track == null ? resolvedIndex < 0 : resolvedTracks.Length == 1))
-                        {
-                            _pendingSubtitlePreferenceOwner = pendingOwner with { MediaFileId = replanned.MediaFileId };
-                            _pendingSubtitlePreferenceIndex = resolvedIndex;
-                        }
-                        _activeSubtitleServerIndex = resolvedIndex;
-                        _pendingInitialServerSubtitleIndex = resolvedIndex;
-                        _pendingInitialSubtitleFileId = replanned.MediaFileId;
+                        if (FollowNewerChoice()) continue;
+                        return SubtitleTransportResult.Superseded;
                     }
+                    if (replanned == null)
+                    {
+                        if (manager.CaptureLocalSubtitleIntent() != selectionIntent) continue;
+                        return RefuseOrRecoverSubtitleSelection(SubtitleTransportResult.Superseded);
+                    }
+                    // Bound retries against the accepted inventory, not the
+                    // outgoing file's combined index.
+                    _subtitleReplanAttempt = new(replanned, manager.SubtitleSelectionForLoad);
+                    if (manager.CaptureLocalSubtitleIntent() != selectionIntent) continue;
+                    if (busyOwner != null && !ResumePlaybackBusy(busyOwner)) return SubtitleTransportResult.Superseded;
+                    var replannedVersion = Versions.FirstOrDefault(v => v.FileId == replanned.MediaFileId) ?? version;
+                    var streamUrl = manager.StreamUrl
+                        ?? throw new InvalidOperationException("No stream URL was returned for the subtitle switch.");
+                    transportPreparationAttempted = true;
+                    preparation = PreparePlaybackTransportAsync(replanned, replannedVersion, streamUrl, position, replanToken);
                 }
-                if (!retry) break;
-                // Only this still-current accepted plan owns these unused
-                // proxies. A replacement owner retires its own resources.
-                StopDirectStreamProxy(); StopHlsProxy();
-                var latestMapped = manager.SubtitleSelectionForLoad;
-                requestedIndex = latestMapped < 0 ? null : latestMapped;
+                var prepared = await preparation.ConfigureAwait(false);
+                replanToken.ThrowIfCancellationRequested();
+                lock (_playbackBusyLock)
+                lock (_subtitleTrackStateLock)
+                {
+                    if (!CurrentOwner() || !OwnsReplanRevision() || manager.CurrentSession != replanned)
+                        return SubtitleTransportResult.Superseded;
+                    var newerChoice = !OwnsSubtitleChoice();
+                    if (newerChoice && !FollowNewerChoice()) return SubtitleTransportResult.Superseded;
+                    if (newerChoice || manager.CaptureLocalSubtitleIntent() != selectionIntent)
+                    {
+                        StopDirectStreamProxy(); StopHlsProxy();
+                        continue;
+                    }
+                    busyOwner ??= BeginPlaybackBusy();
+                    if (!ResumePlaybackBusy(busyOwner)) return SubtitleTransportResult.Superseded;
+                    var resolvedIndex = manager.SubtitleSelectionForLoad;
+                    var resolvedTracks = replanned.SubtitleUrls.Where(t => !t.Unplayable && t.Index == resolvedIndex).Take(2).ToArray();
+                    var pendingOwner = _pendingSubtitlePreferenceOwner;
+                    // Transfer only a still-live save claim for this exact
+                    // retained choice. Exhausted reads never gain one again.
+                    if (pendingOwner != null && !pendingOwner.Token.IsCancellationRequested &&
+                        ReferenceEquals(pendingOwner.Authority, authority) && ReferenceEquals(pendingOwner.Manager, manager) &&
+                        authority.ApiClient.IsCurrentContext(pendingOwner.Context) &&
+                        pendingOwner.MediaFileId == selectionIntent.MediaFileId &&
+                        _pendingSubtitlePreferenceIndex == (selectionIntent.Track?.Index ?? -1) &&
+                        (selectionIntent.Track == null ? resolvedIndex < 0 : resolvedTracks.Length == 1))
+                    {
+                        _pendingSubtitlePreferenceOwner = pendingOwner with { MediaFileId = replanned.MediaFileId };
+                        preferenceOwner = _pendingSubtitlePreferenceOwner;
+                        _pendingSubtitlePreferenceIndex = resolvedIndex;
+                    }
+                    _activeSubtitleServerIndex = resolvedIndex;
+                    _pendingInitialServerSubtitleIndex = resolvedIndex;
+                    _pendingInitialSubtitleFileId = replanned.MediaFileId;
+                    ApplyPreparedTransport(prepared);
+                    PlayMethod = replanned.PlayMethod;
+                    PrepareSubtitleFileForReload(session, replanned, resolvedIndex);
+                    BeginOwnedMpvLoad(prepared, restorePaused: PauseIntent(),
+                        acceptLoad: generation =>
+                        {
+                            fileGeneration = generation;
+                            busyOwner = busyOwner! with { FileGeneration = generation };
+                        },
+                        acceptBusy: owner => busyOwner = owner);
+                    loadStarted = true;
+                    if (!CurrentOwner() || !OwnsReplanRevision() || !OwnsSubtitleChoice())
+                        return SubtitleTransportResult.Superseded;
+                    var finalTrack = replanned.SubtitleUrls.FirstOrDefault(candidate => candidate.Index == resolvedIndex);
+                    if (replanned.IsSubtitleBurnedIn && finalTrack != null &&
+                        (!string.IsNullOrWhiteSpace(replanned.SelectedSubtitleTrackId)
+                            ? finalTrack.TrackId == replanned.SelectedSubtitleTrackId
+                            : finalTrack.Index == replanned.SelectedSubtitleTrackIndex))
+                        mpv.ShowOsdText($"{finalTrack.Label} · burned in", 2500);
+                    else if (!replanned.IsSubtitleBurnedIn && (finalTrack == null || !IsUnsupportedBitmapSubtitle(finalTrack)))
+                        mpv.ShowOsdText("Bitmap subtitles off", 2500);
+                    SendQualityInfoToOsc();
+                    return SubtitleTransportResult.ReloadScheduled;
+                }
             }
-            ApplyPreparedTransport(preparedV3);
-            PlayMethod = replanned.PlayMethod;
-            PrepareSubtitleFileForReload(session, replanned, resolvedIndex);
-            BeginOwnedMpvLoad(preparedV3, restorePaused: PauseIntent(),
-                acceptLoad: generation => fileGeneration = generation);
-            loadStarted = true;
-            if (!CurrentOwner()) return SubtitleTransportResult.Superseded;
-            var finalTrack = replanned.SubtitleUrls.FirstOrDefault(candidate => candidate.Index == resolvedIndex);
-            if (replanned.IsSubtitleBurnedIn && finalTrack != null &&
-                (!string.IsNullOrWhiteSpace(replanned.SelectedSubtitleTrackId)
-                    ? finalTrack.TrackId == replanned.SelectedSubtitleTrackId
-                    : finalTrack.Index == replanned.SelectedSubtitleTrackIndex))
-                _mpv.ShowOsdText($"{finalTrack.Label} · burned in", 2500);
-            else if (!replanned.IsSubtitleBurnedIn && (finalTrack == null || !IsUnsupportedBitmapSubtitle(finalTrack)))
-                _mpv.ShowOsdText("Bitmap subtitles off", 2500);
-            SendQualityInfoToOsc();
-            return SubtitleTransportResult.ReloadScheduled;
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) { return SubtitleTransportResult.Superseded; }
         catch (Exception ex)
         {
-            if (!CurrentOwner())
+            lock (_playbackBusyLock)
+            lock (_subtitleTrackStateLock)
             {
-                // A quality/audio load can start while this pick waits at the
-                // manager's gate. Rejection still retires our tentative choice,
-                // but never the successor load's flags, pause or watchdog.
-                lock (_playbackBusyLock)
-                lock (_subtitleTrackStateLock)
+                if (!CurrentOwner() || !OwnsReplanRevision() || !OwnsSubtitleChoice())
                 {
-                    if (CurrentOwner(matchFileGeneration: false) && transportMutationAttempted &&
-                        !transportPreparationAttempted && !subtitlePlanAdopted && !loadStarted &&
-                        manager.CurrentSession?.MediaFileId == session.MediaFileId &&
-                        ReferenceEquals(preferenceOwner, _pendingSubtitlePreferenceOwner) &&
-                        manager.CaptureLocalSubtitleIntent() == selectionIntent)
-                        RefuseTentativeSubtitleSelection(preserveTransportForRecovery: true);
+                    if (CurrentOwner() && OwnsReplanRevision())
+                        reconcileDeferredSelection = true;
+                    return SubtitleTransportResult.Superseded;
                 }
-                return SubtitleTransportResult.Superseded;
-            }
-            LogToFile("player_subtitle_error.txt", ex.ToString());
-            if (transportMutationAttempted && !_closing && ReferenceEquals(_playbackManager, manager))
-            {
-                return RefuseOrRecoverSubtitleSelection(SubtitleTransportResult.Failed);
-            }
-            else
-            {
-                // Preparation failed before this operation claimed playback.
-                // It has no pause/position/busy state to restore.
+                if (loadStarted) return SubtitleTransportResult.ReloadScheduled;
+                LogToFile("player_subtitle_error.txt", ex.ToString());
+                if (transportMutationAttempted)
+                    return RefuseOrRecoverSubtitleSelection(SubtitleTransportResult.Failed);
                 ShowNotice("Subtitle switch failed", ex.Message, "error");
                 RefusePendingSubtitleSelectionWithoutLoad();
             }
         }
         finally
         {
-            if (transportMutationAttempted) _subtitleReplanPauseIntent = null;
-            _transportRestartGate.Release();
+            try
+            {
+                lock (_playbackBusyLock)
+                {
+                    var retireTentativeChoice = false;
+                    var priorLoadPending = PriorOwnerSubmittedLoad() && Volatile.Read(ref _fileLoadTimeoutCts) != null;
+                    if (!loadStarted && !recoveryScheduled)
+                    {
+                        retireTentativeChoice = transportMutationAttempted && !OwnsReplanRevision() &&
+                            CurrentOwner(matchFileGeneration: false) &&
+                            (fileGeneration == Volatile.Read(ref _playbackFileGeneration) || priorLoadPending) &&
+                            manager.CurrentSession?.MediaFileId == session.MediaFileId;
+                        if (busyOwner != null && ReleasePlaybackBusy(busyOwner with { MatchSession = false }) != null &&
+                            pausedForReplan)
+                            _restorePausedAfterLoad = null;
+                        // A queued switch can take the busy flags before it
+                        // enters the restart gate. This worker still owns its
+                        // native pause until a different file/load replaces it.
+                        if (pausedForReplan && !_closing && _playbackTerminalState == null &&
+                            ReferenceEquals(authority, _activeAuthority) && ReferenceEquals(manager, _playbackManager) &&
+                            ReferenceEquals(mpv, _mpv) && ReferenceEquals(video, _videoWindow) &&
+                            ReferenceEquals(loadingOwner, _playbackCts) && content == ContentId &&
+                            playGeneration == Volatile.Read(ref _playRequestGeneration) &&
+                            fileGeneration == Volatile.Read(ref _playbackFileGeneration) &&
+                            roomGeneration == Volatile.Read(ref _roomPlaybackGeneration))
+                            RestorePlaybackStateAfterSubtitleChange(PauseIntent(), position, allowSeek: false);
+                    }
+                    if (transportMutationAttempted) _subtitleReplanPauseIntent = null;
+                    if (overlayOwner != null) App.MainWindowInstance?.HideLoadingOverlay(overlayOwner);
+                    if (retireTentativeChoice) RefuseTentativeSubtitleSelection(showNotice: priorLoadPending);
+                }
+            }
+            finally { _transportRestartGate.Release(); }
             if (reconcileDeferredSelection && CurrentOwner())
                 await ReconcileDeferredSubtitleSelectionAsync(manager, session);
         }
@@ -8456,7 +8524,7 @@ public partial class PlayerService : IDisposable
                 {
                     var tier = args[1];
                     DispatchLegacyPlaybackSwitch(dispatch, quality: true,
-                        current => SwitchQualityTierCoreAsync(tier, acceptSelection: current));
+                        current => SwitchQualityTierCoreAsync(tier, acceptSelection: current, alreadyClaimed: true));
                 }
                 break;
             case "silo-seek-absolute":
@@ -8580,7 +8648,7 @@ public partial class PlayerService : IDisposable
         => SwitchQualityTierCoreAsync(tierId, bufferingReplan, bufferingExpectedSession);
 
     private async Task SwitchQualityTierCoreAsync(string tierId, PlaybackBufferingReplan? bufferingReplan = null,
-        PlaybackStartResponse? bufferingExpectedSession = null, Func<bool>? acceptSelection = null)
+        PlaybackStartResponse? bufferingExpectedSession = null, Func<bool>? acceptSelection = null, bool alreadyClaimed = false)
     {
         if (_playbackTerminalState != null) return;
         if (acceptSelection != null && !acceptSelection()) return;
@@ -8600,8 +8668,8 @@ public partial class PlayerService : IDisposable
             ReferenceEquals(manager, _playbackManager) && ReferenceEquals(selectionMpv, _mpv) && selectionContent == ContentId &&
             selectionPlayGeneration == Volatile.Read(ref _playRequestGeneration) &&
             selectionFileGeneration == Volatile.Read(ref _playbackFileGeneration);
-        await CancelAndDrainTransportRestartsAsync(ct);
-        if (!CurrentSwitch() || (acceptSelection != null && !acceptSelection())) return;
+        if (!await DrainBeforePlaybackSwitchAsync(ct, preemptSubtitleReplan: !alreadyClaimed && bufferingReplan == null) ||
+            !CurrentSwitch() || (acceptSelection != null && !acceptSelection())) return;
         if (bufferingExpectedSession != null && !ReferenceEquals(bufferingExpectedSession, manager.CurrentSession)) return;
         _offeredRoomQuality = _offeredFromQuality = null;
         _mpv?.SendScriptMessage("osc-room-quality-offer", "");
@@ -8956,7 +9024,8 @@ public partial class PlayerService : IDisposable
         var capabilitySession = manager?.CurrentSession;
         var generation = Volatile.Read(ref _playRequestGeneration);
         var fileGeneration = Volatile.Read(ref _playbackFileGeneration);
-        var available = false;
+        var canTranslateTrack = false;
+        var canTranscribeAudio = false;
         try
         {
             var status = await authority.PlaybackApi.GetSubtitleAiStatusAsync(ct);
@@ -8964,11 +9033,10 @@ public partial class PlayerService : IDisposable
             var currentVersion = session == null
                 ? null
                 : Versions.FirstOrDefault(version => version.FileId == session.MediaFileId);
-            var canTranslate = status.Enabled &&
+            canTranslateTrack = status.Enabled &&
                 session?.SubtitleUrls.Any(IsTranslatableSubtitleSource) == true;
-            var canTranscribe = status.TranscribeEnabled &&
+            canTranscribeAudio = status.TranscribeEnabled &&
                 currentVersion?.AudioTracks?.Count > 0;
-            available = canTranslate || canTranscribe;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -8982,8 +9050,9 @@ public partial class PlayerService : IDisposable
             !authority.ApiClient.IsCurrentIdentityContext(context) || !ReferenceEquals(manager, _playbackManager) ||
             !ReferenceEquals(capabilitySession, manager?.CurrentSession) || generation != Volatile.Read(ref _playRequestGeneration) ||
             fileGeneration != Volatile.Read(ref _playbackFileGeneration)) return;
-        _nativeSubtitleAiCapability = new(authority, context, capabilitySession, fileGeneration, available);
-        _mpv?.SendScriptMessage("osc-set-subtitle-ai-available", available ? "true" : "false");
+        var capability = new NativeSubtitleAiCapability(authority, context, capabilitySession, fileGeneration, canTranslateTrack, canTranscribeAudio);
+        _nativeSubtitleAiCapability = capability;
+        _mpv?.SendScriptMessage("osc-set-subtitle-ai-mode", capability.Mode);
     }
 
     private void ToggleFullscreenFromOsc()

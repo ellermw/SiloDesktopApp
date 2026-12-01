@@ -50,12 +50,16 @@ internal static partial class AdminMonitorShellNativeFixture
             throw new InvalidOperationException($"Button '{name}' was missing from {root.GetType().Name}.");
         Button Tab(string tab) => Find<Button>(insights, "AdminInsightsTab_" + tab)!;
         bool HasFilter(string filter) => Find<FrameworkElement>(insights, "AdminInsightsFilter_" + filter) != null;
-        MenuFlyout Picker(string key) => (MenuFlyout)Find<Button>(insights, "AdminInsightsFilter_" + key)!.Flyout;
-        MenuFlyoutItem? Option(string key, string text) => Picker(key).Items.OfType<MenuFlyoutItem>().FirstOrDefault(item => item.Text == text);
+        // A picker read (Next page, Refresh) redraws the toolbar: its new button is in the visual tree only after the next layout pass, so every lookup is null-safe.
+        MenuFlyout? Picker(string key) => Find<Button>(insights, "AdminInsightsFilter_" + key)?.Flyout as MenuFlyout;
+        MenuFlyoutItem? Option(string key, string text) => Picker(key)?.Items.OfType<MenuFlyoutItem>().FirstOrDefault(item => item.Text == text);
         async Task SelectOption(string key, string text)
         {
-            Picker(key).ShowAt(Find<Button>(insights, "AdminInsightsFilter_" + key)!);
-            await Task.Delay(150);
+            await Until(() => Option(key, text) != null);
+            var button = Find<Button>(insights, "AdminInsightsFilter_" + key) ?? throw new InvalidOperationException("Missing picker " + key);
+            var flyout = Picker(key) ?? throw new InvalidOperationException("Missing picker menu " + key);
+            flyout.ShowAt(button);
+            await Until(() => flyout.IsOpen);
             var item = Option(key, text) ?? throw new InvalidOperationException("Missing picker option " + text);
             ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)new Microsoft.UI.Xaml.Automation.Peers.MenuFlyoutItemAutomationPeer(item)
                 .GetPattern(Microsoft.UI.Xaml.Automation.Peers.PatternInterface.Invoke)).Invoke();
@@ -180,10 +184,12 @@ internal static partial class AdminMonitorShellNativeFixture
         Invoke(Named(activity, "Cards"));
         await Until(() => Find<Button>(table, "AdminActivityCardOpen:synthetic-2") != null);
         Invoke(Find<Button>(table, "AdminActivityCardOpen:synthetic-2")!);
-        await Until(() => Find<Grid>(shell, "AdminActivityCardDetails")?.Visibility == Visibility.Visible);
+        await Until(() => Find<Grid>(shell, "AdminActivityCardDetails") is { Visibility: Visibility.Visible } sheet &&
+            FindNamed(sheet, "Session actions") is { IsLoaded: true, IsEnabled: true });
         var liveSheet = Find<Grid>(shell, "AdminActivityCardDetails")!;
         var sessionActions = Named(liveSheet, "Session actions");
         Check(sessionActions.Focus(FocusState.Keyboard), "the card details footer accepts keyboard focus");
+        await Until(() => ReferenceEquals(FocusManager.GetFocusedElement(frame.XamlRoot), sessionActions));
         server.SessionCount = 4;
         await store.RefreshSessionsAsync();
         await Until(() => activity.RenderedSessionIds.Count == 4);

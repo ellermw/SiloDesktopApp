@@ -9,6 +9,7 @@ public partial class PlayerService
     private readonly object _playbackBusyLock = new();
     private long _playbackBusyRevision;
     private long _mpvLoadBusyRevision;
+    private long _mpvLoadParentBusyRevision;
     private volatile bool _isLoading;
     private long _roomPlaybackGeneration;
     private CancellationTokenSource? _soloVersionSwitchCts;
@@ -110,9 +111,32 @@ public partial class PlayerService
     {
         lock (_playbackBusyLock)
         {
+            _mpvLoadParentBusyRevision = _playbackBusyRevision;
             var owner = BeginPlaybackBusy();
             _mpvLoadBusyRevision = owner.Revision;
             return owner;
+        }
+    }
+
+    private async Task<bool> DrainBeforePlaybackSwitchAsync(CancellationToken ct, bool preemptSubtitleReplan)
+    {
+        PlaybackBusyOwner? claim = null;
+        lock (_playbackBusyLock)
+        {
+            // A viewer's switch must retire the subtitle claim before waiting
+            // for the restart gate. Legacy OSC selections already claim busy
+            // before dispatch, and automatic quality waits for the viewer.
+            if (preemptSubtitleReplan && _subtitleReplanPauseIntent.HasValue)
+                claim = BeginPlaybackBusy(loading: false) with { MatchSession = false };
+        }
+        try
+        {
+            await CancelAndDrainTransportRestartsAsync(ct);
+            return claim == null || OwnsPlaybackBusy(claim);
+        }
+        finally
+        {
+            if (claim != null) ReleasePlaybackBusy(claim);
         }
     }
 

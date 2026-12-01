@@ -12,7 +12,10 @@ internal sealed class DashboardManualTime : TimeProvider
     private readonly List<ManualTimer> _timers = [];
     private DateTimeOffset _now = new(2026, 11, 14, 12, 0, 0, TimeSpan.Zero);
 
-    public override DateTimeOffset GetUtcNow() => _now;
+    public override DateTimeOffset GetUtcNow()
+    {
+        lock (_timers) return _now;
+    }
 
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
     {
@@ -25,17 +28,25 @@ internal sealed class DashboardManualTime : TimeProvider
 
     public void Advance(TimeSpan by)
     {
-        var target = _now + by;
+        var target = GetUtcNow() + by;
         while (true)
         {
             ManualTimer? next;
-            lock (_timers) next = _timers.Where(t => t.Due != null && t.Due <= target).OrderBy(t => t.Due).FirstOrDefault();
-            if (next == null) break;
-            _now = next.Due!.Value;
-            TimerCallbacks++;
+            lock (_timers)
+            {
+                next = _timers.Where(t => t.Due != null && t.Due <= target).OrderBy(t => t.Due).FirstOrDefault();
+                if (next == null)
+                {
+                    _now = target;
+                    return;
+                }
+                _now = next.Due!.Value;
+                next.ScheduleNext();
+                TimerCallbacks++;
+            }
+            // Timer callbacks can take the controller lock and dispose a timer.
             next.Fire();
         }
-        _now = target;
     }
 
     private sealed class ManualTimer(DashboardManualTime owner, TimerCallback callback, object? state) : ITimer
@@ -54,11 +65,9 @@ internal sealed class DashboardManualTime : TimeProvider
             return true;
         }
 
-        public void Fire()
-        {
-            lock (owner._timers) Due = _period > TimeSpan.Zero && _period != Timeout.InfiniteTimeSpan ? owner._now + _period : null;
-            callback(state);
-        }
+        public void ScheduleNext() => Due = _period > TimeSpan.Zero && _period != Timeout.InfiniteTimeSpan ? owner._now + _period : null;
+
+        public void Fire() => callback(state);
 
         public void Dispose()
         {

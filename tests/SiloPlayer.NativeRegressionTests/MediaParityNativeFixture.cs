@@ -9,8 +9,10 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media.Imaging;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Models.Catalog;
 using SiloPlayer.Core.Models.Playback;
+using SiloPlayer.Core.Services;
 using SiloPlayer.Services;
 using SiloPlayer.Views;
 using SiloPlayer.ViewModels;
@@ -168,9 +170,10 @@ internal static class MediaParityNativeFixture
             var extras = new Grid();
             for (var index = 0; index < 3; index++) extras.Children.Add(new Border());
             Invoke(page, "ReflowExtras", extras, width);
-            if (extras.ColumnDefinitions.Count != (width < 640 ? 1 : width < 1024 ? 2 : 3)
-                || Grid.GetRow((FrameworkElement)extras.Children[2]) != (width < 640 ? 2 : width < 1024 ? 1 : 0))
-                throw new InvalidOperationException("Native extras don't reflow into one/two/three columns.");
+            var columns = ExtraCardPresentation.ColumnCount(width);
+            var third = (FrameworkElement)extras.Children[2];
+            if (extras.ColumnDefinitions.Count != columns || Grid.GetRow(third) != 2 / columns || Grid.GetColumn(third) != 2 % columns)
+                throw new InvalidOperationException($"Native extras did not reflow into {columns} columns at {width}px.");
             await CaptureAsync(page, $"media-tv-{width:0}x{height:0}.png");
             parent.Children.Remove(page);
         }
@@ -362,7 +365,7 @@ internal static class MediaParityNativeFixture
             {
                 var page = new EbookReaderPage { Width = 460, Height = 720 };
                 Set(page, "_readerSettingsDirectory", Path.Combine(Program.ResultDirectory, "reader-settings-local"));
-                Set(page, "_readerContext", api.CaptureContext()); Set(page, "_contentId", "fixture-book"); Set(page, "_initialized", true);
+                Set(page, "_readerIdentity", api.CaptureIdentityContext()); Set(page, "_contentId", "fixture-book"); Set(page, "_initialized", true);
                 pages.Add(page); parent.Children.Add(page); return page;
             }
             Task Save(EbookReaderPage page, double font)
@@ -377,7 +380,8 @@ internal static class MediaParityNativeFixture
             if (!handler.Writes.SequenceEqual(new[] { 150d })) throw new InvalidOperationException("Native reader doesn't coalesce rapid changes to the latest configuration.");
             handler.Fail = true; await Save(page, 161);
             var feedback = (TextBlock)page.FindName("ReaderSyncStatus");
-            if (feedback.Visibility != Visibility.Visible || !feedback.Text.Contains("Could not sync")) throw new InvalidOperationException("Native reader doesn't expose save failure recovery feedback.");
+            if (feedback.Visibility != Visibility.Visible || feedback.Text != AppStrings.Get("web.reader.sync.settingsFailed"))
+                throw new InvalidOperationException("Native reader doesn't expose current save failure recovery feedback.");
             await LayoutAsync(page, 460, 720); await CaptureAsync(page, "media-reader-save-failure.png");
             var restored = Create();
             Set(restored, "_ebooksApi", new EbooksApi(client)); // Reopening offline starts without an ETag, just like a new reader.

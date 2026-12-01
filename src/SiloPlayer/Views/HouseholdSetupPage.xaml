@@ -29,7 +29,7 @@
                         HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="0">
                 <StackPanel HorizontalAlignment="Center" Spacing="12" Margin="0,0,0,40">
                     <TextBlock Text="Who’s watching?" loc:Localized.Text="web.onboarding.householdSetup.title" FontSize="38" FontWeight="ExtraBold"
-                               CharacterSpacing="-40" HorizontalAlignment="Center" />
+                               CharacterSpacing="-40" HorizontalAlignment="Center" TextWrapping="Wrap" TextAlignment="Center" />
                     <TextBlock Text="Everyone gets their own history, watchlist, and recommendations. Add the whole household now or later — this is your account either way." loc:Localized.Text="web.onboarding.householdSetup.description"
                                MaxWidth="448" FontSize="14" LineHeight="24" TextAlignment="Center"
                                TextWrapping="Wrap" Foreground="{StaticResource SecondaryTextBrush}" />
