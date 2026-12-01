@@ -68,6 +68,7 @@ public sealed class EventChannelClient : IDisposable
         // Stamped before the ticket mint, so the setup covers the ticket round trip and the upgrade.
         internal DateTimeOffset ConnectStartedAt { get; init; } = connectedAt;
         internal int? LifetimeSeconds { get; } = lifetimeSeconds;
+        internal DateTimeOffset? HelloAt { get; set; }
         internal DateTimeOffset? EndedAt { get; set; }
         internal bool Abrupt { get; set; }
         internal bool CloseReceived { get; set; }
@@ -81,7 +82,8 @@ public sealed class EventChannelClient : IDisposable
     // Environment.TickCount64 is monotonic, and on Windows it still counts sleep and
     // hibernation. Its resolution is the system timer tick, so either end of a span can be
     // one tick off; the lower lifetime bound allows two ticks for that.
-    private static DateTimeOffset MonotonicNow() => DateTimeOffset.UnixEpoch.AddMilliseconds(Environment.TickCount64);
+    internal Func<DateTimeOffset> MonotonicNow { get; set; } =
+        static () => DateTimeOffset.UnixEpoch.AddMilliseconds(Environment.TickCount64);
     private static readonly TimeSpan MonotonicResolution = TimeSpan.FromMilliseconds(32);
 
     private bool IsPlannedEnd(ConnectionRecord? connection, out string why)
@@ -499,7 +501,8 @@ public sealed class EventChannelClient : IDisposable
             double? retryAfterSeconds = null;
             try
             {
-                await ConnectAndRunOnce(ct, catchUp, () => opened = true, () => backoffMs = 1000);
+                await ConnectAndRunOnce(ct, catchUp, () => opened = true,
+                    sinceHello => backoffMs = ReconnectBackoff.AfterConnection(backoffMs, 1000, sinceHello));
             }
             catch (OperationCanceledException ex) when (!ct.IsCancellationRequested && IsTimeout(ex))
             {
@@ -583,7 +586,7 @@ public sealed class EventChannelClient : IDisposable
             if (!ct.IsCancellationRequested) _pendingTransportCatchUp = pending;
     }
 
-    private async Task ConnectAndRunOnce(CancellationToken ct, bool catchUp, Action onConnected, Action? onHello)
+    private async Task ConnectAndRunOnce(CancellationToken ct, bool catchUp, Action onConnected, Action<TimeSpan>? onHelloSessionEnded)
     {
         string[] channelsSnapshot;
         lock (_lock)
@@ -662,13 +665,18 @@ public sealed class EventChannelClient : IDisposable
 
         try
         {
-            await ReceiveLoop(ws, context, ct, connection, onHello);
+            await ReceiveLoop(ws, context, ct, connection);
         }
         finally
         {
+            // Measure health from the first hello to the end of receiving, excluding cleanup.
+            // An accept-hello-close loop is not a healthy session and must keep backing off.
+            var endedAt = MonotonicNow();
+            connection.EndedAt = endedAt;
+            if (connection.HelloAt is { } helloAt) onHelloSessionEnded?.Invoke(endedAt - helloAt);
+
             // Only a connection that opened records an end; failed attempts keep the previous one.
             // A cancelled loop has been replaced and must not overwrite its successor's record.
-            connection.EndedAt = MonotonicNow();
             lock (_lock)
             {
                 if (!ct.IsCancellationRequested)
@@ -707,8 +715,7 @@ public sealed class EventChannelClient : IDisposable
         ClientWebSocket ws,
         ApiRequestContext context,
         CancellationToken ct,
-        ConnectionRecord connection,
-        Action? onHello)
+        ConnectionRecord connection)
     {
         var buffer = new byte[16 * 1024];
         var messageBuffer = new StringBuilder();
@@ -749,7 +756,9 @@ public sealed class EventChannelClient : IDisposable
             var json = messageBuffer.ToString();
             messageBuffer.Clear();
 
-            if (await DispatchFrame(ws, json, ct)) onHello?.Invoke();
+            // Timestamp hello before dispatch sends the subscribe response.
+            var receivedAt = connection.HelloAt ?? MonotonicNow();
+            if (await DispatchFrame(ws, json, ct)) connection.HelloAt ??= receivedAt;
         }
     }
 

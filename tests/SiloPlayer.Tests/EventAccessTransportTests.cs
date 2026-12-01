@@ -65,17 +65,30 @@ public sealed class EventAccessTransportTests
     }
 
     [Fact]
-    public async Task AnOpenSocketKeepsBackoffUntilItReceivesHello()
+    public async Task BackoffKeepsGrowingUntilASessionStaysHealthyAfterHello()
     {
         await using var fixture = await Fixture.StartAsync();
         fixture.RefuseTicket = ticket => ticket == 1 ? (503, null) : null;
         fixture.CloseFirstSocketBeforeHello = true;
+        long clockTicks = 0;
+        fixture.Events.MonotonicNow = () => DateTimeOffset.UnixEpoch.AddTicks(Volatile.Read(ref clockTicks));
         var waits = CaptureReconnectWaits(fixture, jitter: 0);
         using var subscription = fixture.Events.Subscribe("notifications");
         Assert.Equal(1000, await NextReconnectWaitAsync(waits));
         Assert.Equal(2000, await NextReconnectWaitAsync(waits));
+
         var connected = await fixture.NextAsync(TimeSpan.FromSeconds(20));
-        await connected.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "after hello", CancellationToken.None);
+        await connected.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "just after hello", CancellationToken.None);
+        Assert.Equal(4000, await NextReconnectWaitAsync(waits));
+
+        connected = await fixture.NextAsync(TimeSpan.FromSeconds(20));
+        Interlocked.Add(ref clockTicks, TimeSpan.FromSeconds(29).Ticks);
+        await connected.CloseOutputAsync((WebSocketCloseStatus)1013, "try again later", CancellationToken.None);
+        Assert.Equal(8000, await NextReconnectWaitAsync(waits));
+
+        connected = await fixture.NextAsync(TimeSpan.FromSeconds(20));
+        Interlocked.Add(ref clockTicks, TimeSpan.FromSeconds(30).Ticks);
+        await connected.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "after a healthy session", CancellationToken.None);
         Assert.Equal(1000, await NextReconnectWaitAsync(waits));
         await fixture.NextAsync(TimeSpan.FromSeconds(20));
     }
