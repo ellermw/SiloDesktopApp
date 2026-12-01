@@ -38,6 +38,7 @@ public abstract class ItemScopedDialog : ContentDialog
         Status.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) => Status.Visibility = string.IsNullOrEmpty(Status.Text) ? Visibility.Collapsed : Visibility.Visible);
         Body.Children.Add(_descriptionText = Text(description, 14, true)); Body.Children.Add(Status);
         _scroll = new() { Content = Body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollMode = ScrollMode.Disabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        SiloPlayer.Helpers.ScrollbarGutter.Reserve(_scroll); // row actions keep clear of the scrollbar while the body scrolls
         Content = _scroll; PrimaryButtonText = primary; CloseButtonText = AppStrings.Get("common.cancel"); DefaultButton = ContentDialogButton.Primary; IsPrimaryButtonEnabled = false;
         this.KeyedDialog(close: "common.cancel");
         EditorDialogPresentation.Configure(this, width, new Thickness(24));

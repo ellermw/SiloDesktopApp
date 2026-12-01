@@ -238,10 +238,32 @@ public sealed partial class AdminAutoscanActivityTests
         Assert.NotNull(controller.State.Scans.Failure); Assert.Empty(controller.State.Scans.Items); Assert.False(controller.State.Scans.Stale);
         harness.Wire.Reply = null; await controller.ReloadHistoryAsync();
         Assert.Null(controller.State.Scans.Failure); Assert.Equal("scan-25", controller.State.Scans.Items[0].Id); Assert.False(controller.State.Scans.Stale);
-        // A change of the number of rows keeps the shown rows until the new page arrives; a new search does not (those rows no longer match).
-        var sized = controller.FilterAsync("", "", 50); Assert.True(controller.State.Scans.Stale); Assert.Equal(25, controller.State.Scans.Items.Count); await sized;
+        // Hold each reply while checking the in-flight state; an immediate reply can publish first.
+        TaskCompletionSource HoldScanRead()
+        {
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            harness.Wire.Reply = request => request.RequestUri is { } uri && uri.AbsolutePath == HistoryPrefix + "scans"
+                ? ReplyAfterReleaseAsync(uri) : null!;
+            return release;
+
+            async Task<HttpResponseMessage> ReplyAfterReleaseAsync(Uri uri)
+            {
+                await release.Task.ConfigureAwait(false);
+                return Json(Wire.Rows(uri, Scan, harness.Wire.Total));
+            }
+        }
+        var sizeReply = HoldScanRead();
+        var sized = controller.FilterAsync("", "", 50);
+        try { Assert.True(controller.State.Scans.Stale); Assert.Equal(25, controller.State.Scans.Items.Count); }
+        finally { sizeReply.SetResult(); }
+        await sized;
         Assert.Equal(50, controller.State.Scans.Items.Count); Assert.False(controller.State.Scans.Stale);
-        var searched = controller.FilterAsync("zoo", "", 50); Assert.Empty(controller.State.Scans.Items); Assert.False(controller.State.Scans.Loaded); await searched;
+
+        var searchReply = HoldScanRead();
+        var searched = controller.FilterAsync("zoo", "", 50);
+        try { Assert.Empty(controller.State.Scans.Items); Assert.False(controller.State.Scans.Loaded); }
+        finally { searchReply.SetResult(); }
+        await searched;
     }
 
     // ---- D1: no mis-encoded text in this family's files -------------------------------------------------------------------

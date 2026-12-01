@@ -274,6 +274,11 @@ internal static partial class AdminUserResourcesNativeFixture
                 await CaptureAsync(c.Frame, $"admin-device-detail-layout-{width}.png");
             }
             c.Window.AppWindow.ResizeClient(new(1440, 900));
+            // Scrollbar gutter: the device's settings list (always taller than its region) scrolls with its rows, sliders and resets clear of
+            // the bar, at default and Extra Large text.
+            await Until(() => Math.Abs(c.Frame.ActualWidth - 1440) < 1, "device width is back to 1440px"); await Task.Delay(300);
+            Program.Log($"TRACE Admin device settings list: range {Find<ScrollViewer>(c.Devices, "DeviceRowsScroll").ScrollableHeight:0.#}px at 1440x900; it has no fitting state with the full settings list.");
+            await ScrollbarGutterSurfaces.OverflowAsync(() => Find<ScrollViewer>(c.Devices, "DeviceRowsScroll"), Find<ScrollViewer>(c.Devices, "DeviceRowsScroll"), "Admin device settings list, 1440x900", c.Frame, "gutter-admin-device-rows");
         });
 
         await ScenarioAsync(c, "devices: a late fleet read preserves the next slider drag or keyboard write", async () =>

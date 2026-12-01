@@ -127,6 +127,21 @@ internal static partial class PlaybackHudCompletionNativeFixture
                 Call(window,"OnShowPlayingNextRequested",true); await Task.Delay(100);
                 Check(!IsWindowVisible(video.Hwnd), "EOF left the native popup over the next-item actions.");
                 await Capture(root,"postroll-ended.png",service);
+                // Scrollbar gutter: the ended Playing Next column fits a 1440x900 window with no gutter and scrolls in a 1100x460 one with
+                // its text and actions clear of the bar, at default and Extra Large text.
+                var nextScroller=(ScrollViewer)root.FindName("PlayingNextScroller");
+                window.AppWindow.ResizeClient(new(1440,900)); await Task.Delay(450); root.UpdateLayout();
+                ScrollbarGutterSurfaces.Fits(nextScroller,0,"Playing Next, ended, 1440x900");
+                await Capture(root,"gutter-playing-next-fits.png");
+                window.AppWindow.ResizeClient(new(1100,460)); await Task.Delay(450); root.UpdateLayout();
+                var nextHero=(FrameworkElement)root.FindName("PlayingNextHero");
+                await ScrollbarGutterSurfaces.OverflowAsync(()=>nextScroller,nextScroller,"Playing Next, ended, 1100x460",root,"gutter-playing-next",
+                    (viewer,at)=>{
+                        var right=nextHero.TransformToVisual(viewer).TransformBounds(new(0,0,nextHero.ActualWidth,nextHero.ActualHeight)).Right;
+                        var room=viewer.ActualWidth-viewer.Padding.Right;
+                        Check(right<=room+.5,$"{at}: the gutter cut the picture ({right:0.#} of {room:0.#}).");
+                    });
+                window.AppWindow.ResizeClient(new(800,700)); await Task.Delay(300);
             }
             else if(mode=="reload-next")
             {

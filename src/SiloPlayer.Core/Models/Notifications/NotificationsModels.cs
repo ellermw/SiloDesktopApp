@@ -301,34 +301,6 @@ public sealed class NotificationWebhookTestResult
     public string? Message { get; set; }
 }
 
-public sealed class ServerNotificationChannel
-{
-    public string Id { get; set; } = "";
-    public string Name { get; set; } = "";
-    public string Type { get; set; } = "discord";
-    public string UrlHost { get; set; } = "";
-    public bool Enabled { get; set; }
-    public bool NotifyNewMovies { get; set; }
-    public bool NotifyNewEpisodes { get; set; }
-    public bool NotifyRequestSubmitted { get; set; }
-    public bool NotifyRequestApproved { get; set; }
-    public bool NotifyRequestDeclined { get; set; }
-    public bool NotifyRequestFulfilled { get; set; }
-    public int ConsecutiveFailures { get; set; }
-    public string? DisabledReason { get; set; }
-    public string? LastSuccessAt { get; set; }
-    public string? LastFailureAt { get; set; }
-    public int? LastFailureStatus { get; set; }
-    public string? LastFailureMessage { get; set; }
-    public string CreatedAt { get; set; } = "";
-    public string? SigningSecret { get; set; }
-}
-
-public sealed class ServerNotificationChannelsResponse
-{
-    public List<ServerNotificationChannel> Channels { get; set; } = [];
-}
-
 public sealed class SigningSecretResponse
 {
     public string SigningSecret { get; set; } = "";

@@ -122,7 +122,7 @@
         <StackPanel x:Name="LoadingState"
                     Padding="40,2,40,24"
                     Spacing="40"
-                    Visibility="{x:Bind ViewModel.IsLoading, Mode=OneWay, Converter={StaticResource BoolToVis}}">
+                    Visibility="Collapsed">
                 <StackPanel Spacing="12">
                     <controls:SkeletonText Width="180" Height="18" HorizontalAlignment="Left" />
                     <StackPanel Orientation="Horizontal" Spacing="12">

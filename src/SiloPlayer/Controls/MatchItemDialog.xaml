@@ -24,20 +24,23 @@
             Background="{StaticResource SurfaceRaisedBrush}"
             CornerRadius="8"
             Padding="12,8">
-            <StackPanel Orientation="Horizontal" Spacing="8">
+            <!-- Left-aligned, the grid hugs its content, so the year and badge sit beside a short title and a long title ends in an ellipsis before them. -->
+            <Grid HorizontalAlignment="Left" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
                 <TextBlock
                     x:Name="CurrentTitleText"
                     FontSize="14"
                     FontWeight="Medium"
                     Foreground="{StaticResource PrimaryTextBrush}"
                     TextTrimming="CharacterEllipsis"
-                    MaxWidth="450" />
+                    MinWidth="0" />
                 <TextBlock
                     x:Name="CurrentYearText"
+                    Grid.Column="1"
                     FontSize="14"
                     Foreground="{StaticResource SecondaryTextBrush}"
                     VerticalAlignment="Center" />
                 <Border
+                    Grid.Column="2"
                     Background="{StaticResource CardBackgroundBrush}"
                     BorderBrush="{StaticResource BorderBrush}"
                     BorderThickness="1"
@@ -48,7 +51,7 @@
                         FontSize="10"
                         Foreground="{StaticResource SecondaryTextBrush}" />
                 </Border>
-            </StackPanel>
+            </Grid>
         </Border>
 
         <ContentControl x:Name="LibraryScopeHost" HorizontalContentAlignment="Stretch" IsTabStop="False" />
@@ -57,7 +60,7 @@
              (movies) or library roots (series). Mirrors webui MediaLocations +
              FolderPathsList used inside MatchItemDialog. -->
         <StackPanel x:Name="LocalMediaSection" Spacing="12" Visibility="Collapsed">
-            <TextBlock Text="Local media" loc:Localized.Text="web.item.match.localMedia" FontSize="16" FontWeight="SemiBold" Height="24" LineHeight="24" LineStackingStrategy="BlockLineHeight"
+            <TextBlock Text="Local media" loc:Localized.Text="web.item.match.localMedia" FontSize="16" FontWeight="SemiBold" LineHeight="24" LineStackingStrategy="BlockLineHeight"
                        Foreground="{StaticResource PrimaryTextBrush}" />
             <StackPanel x:Name="LocalMediaPanel" Spacing="6" />
             <TextBlock x:Name="LocalMediaEmpty" FontSize="12"

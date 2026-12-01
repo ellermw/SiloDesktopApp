@@ -36,6 +36,7 @@ internal static class PartyPickerNativeFixture
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "episode-air-date-party")
             {
                 await CheckEpisodeDates(page, handler);
+                await CheckGutters(page);
                 return;
             }
 
@@ -180,6 +181,71 @@ internal static class PartyPickerNativeFixture
         if (payload != "sports · Nov 20, 2026")
             throw new InvalidOperationException("The party suggestion did not send an English date.");
         Program.Log("PASS: numbered and dated Watch Together picker rows, confirmation, and English suggestion subtitle.");
+    }
+
+    // Scrollbar gutter: the episode list, the rail's activity list and the narrow People/Activity sheet each fit short content with no
+    // gutter and scroll long content with their rows clear of the bar, at default and Extra Large text.
+    private static async Task CheckGutters(WatchTogetherRoomPage page)
+    {
+        await Select(page, "resume-series"); page.UpdateLayout(); await Task.Delay(250);
+        ScrollbarGutterSurfaces.Fits(Named<ScrollViewer>(page, "PickerEpisodeScroll"), 8, "Watch Together episode list, two episodes");
+        await Select(page, "long-series"); page.UpdateLayout(); await Task.Delay(250);
+        await ScrollbarGutterSurfaces.OverflowAsync(() => Named<ScrollViewer>(page, "PickerEpisodeScroll"), Named<ScrollViewer>(page, "PickerEpisodeScroll"),
+            "Watch Together episode list, thirty episodes", page, "gutter-party-episodes");
+
+        async Task<ContentDialog> OpenSheet()
+        {
+            Invoke(page, "RailSheetButton_Click", null, null);
+            ContentDialog? found = null;
+            for (var n = 0; n < 200 && found == null; n++)
+            {
+                found = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot).Select(popup => popup.Child).OfType<ContentDialog>().FirstOrDefault();
+                if (found == null) await Task.Delay(25);
+            }
+            if (found == null) throw new InvalidOperationException("The People and activity sheet did not open.");
+            await Task.Delay(350); found.UpdateLayout();
+            return found;
+        }
+        static void Tab(ContentDialog dialog, int index)
+        {
+            var tabs = (Grid)((Grid)dialog.Content).Children[0];
+            var button = tabs.Children.OfType<Button>().ElementAt(index);
+            ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(button)
+                .GetPattern(Microsoft.UI.Xaml.Automation.Peers.PatternInterface.Invoke)!).Invoke();
+        }
+        static ScrollViewer Pane(ContentDialog dialog, int index) => ((Grid)dialog.Content).Children.OfType<ScrollViewer>().ElementAt(index);
+        var add = page.GetType().GetMethod("AddActivity", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        void Activity(string text) => add.Invoke(page, [(Func<string>)(() => text)]);
+        Invoke(page, "ActivityTab_Click", null, null);
+        Activity("Host joined the room"); Activity("Guest joined the room");
+        page.UpdateLayout(); await Task.Delay(200);
+        var activity = Named<ScrollViewer>(page, "ActivityScroller");
+        ScrollbarGutterSurfaces.Fits(activity, 0, "Watch Together activity, two entries");
+        // The sheet with the two fixture people and two entries: both panes fit.
+        var members = page.ViewModel.Room!.Members;
+        var sheet = await OpenSheet();
+        ScrollbarGutterSurfaces.Fits(Pane(sheet, 0), 0, $"Watch Together people sheet, {members.Count} people");
+        Tab(sheet, 1); await Task.Delay(250); sheet.UpdateLayout();
+        ScrollbarGutterSurfaces.Fits(Pane(sheet, 1), 0, "Watch Together activity sheet, two entries");
+        sheet.Hide(); await Task.Delay(300);
+        for (var n = 1; n <= 40; n++) Activity($"Guest {n} picked an episode for the room and asked everyone to get ready");
+        page.UpdateLayout(); await Task.Delay(200);
+        await ScrollbarGutterSurfaces.OverflowAsync(() => activity, activity, "Watch Together activity, forty-two entries", page, "gutter-party-activity");
+        Invoke(page, "PeopleTab_Click", null, null);
+        sheet = await OpenSheet();
+        Tab(sheet, 1); await Task.Delay(250); sheet.UpdateLayout();
+        var open = sheet;
+        await ScrollbarGutterSurfaces.OverflowAsync(() => Pane(open, 1), (Grid)open.Content, "Watch Together activity sheet, forty-two entries", open,
+            "gutter-party-sheet-activity", (viewer, at) => ScrollbarGutterSurfaces.Reachable(ScrollbarGutterSurfaces.Commands(open), viewer, at));
+        sheet.Hide(); await Task.Delay(300);
+        for (var n = 3; n <= 18; n++)
+            members.Add(new WatchTogetherRoomMember { UserId = n, ProfileId = $"guest-{n}", DisplayName = $"Guest {n} with a longer display name", Connected = true });
+        sheet = await OpenSheet(); open = sheet;
+        await ScrollbarGutterSurfaces.OverflowAsync(() => Pane(open, 0), (Grid)open.Content, $"Watch Together people sheet, {members.Count} people", open,
+            "gutter-party-sheet-people", (viewer, at) => ScrollbarGutterSurfaces.Reachable(ScrollbarGutterSurfaces.Commands(open), viewer, at));
+        sheet.Hide(); await Task.Delay(300);
+        members.RemoveRange(2, members.Count - 2);
+        Program.Log("PASS: Watch Together episode list, activity and People/Activity sheet keep clear of their scrollbars.");
     }
 
     private static Task Select(WatchTogetherRoomPage page, string series, int? season = null)

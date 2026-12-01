@@ -260,6 +260,8 @@ internal static class AdminLibrarySettingsNativeFixture
                 window.AppWindow.ResizeClient(new(width, height)); await Task.Delay(200); outer.UpdateLayout();
                 var scroller = (ScrollViewer)Field(page, "_scroller")!;
                 Check(scroller.ExtentWidth <= scroller.ViewportWidth + 1, $"Library settings have no horizontal overflow at {width}x{height}");
+                AdminSettingsColumnProbe.CheckLayout(Check, page.ScrollContent, $"Library & Metadata at {width}x{height}", true,
+                    Select(page, R.FallbackLanguage), Toggle(page, R.ScopeVersionsToLibrary), Toggle(page, R.RealtimeMonitoring));
                 foreach (var control in Descendants(page).OfType<Control>().Where(control => AutomationProperties.GetAutomationId(control).StartsWith("LibrarySettings_", StringComparison.Ordinal) && control.IsLoaded))
                     Check(AutomationProperties.GetName(control).Length > 0, AutomationProperties.GetAutomationId(control) + " has an accessible name");
                 await CaptureAsync(outer, $"library-settings-{width}x{height}.png");

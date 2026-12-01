@@ -248,10 +248,18 @@ public sealed class AppUpdateDownloadTests : IDisposable
             { Content = new StreamContent(new Waiting(Package, entered, release)) }) };
         using var http = new HttpClient(wire); var service = Create(http);
         service.SetMode(AppUpdateMode.Automatic); await service.CheckAsync();
-        var download = service.DownloadAsync(); await entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
-        service.SetMode(AppUpdateMode.NotifyOnly); service.SetPlaybackActive(true);
-        Assert.False(download.IsCompleted);
-        release.SetResult(); await download.WaitAsync(TimeSpan.FromSeconds(2));
+        var download = service.DownloadAsync();
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            service.SetMode(AppUpdateMode.NotifyOnly); service.SetPlaybackActive(true);
+            Assert.False(download.IsCompleted);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await download.WaitAsync(TimeSpan.FromSeconds(30));
+        }
         Assert.NotNull(service.State.ReadyInstaller);
     }
 

@@ -1225,6 +1225,7 @@ _webhookPlexAuthCts?.Cancel();
     {
         _watchProviderRead?.Cancel();
         _playbackSectionRefresh?.Cancel();
+        PlaybackConnectionPanel.SetHostActive(false);
         StopHouseholdSessionsPolling();
         RetireWebhookOwnership();
         DeactivateDevices();
@@ -1387,6 +1388,7 @@ _webhookPlexAuthCts?.Cancel();
         if (tag != "Interface") ++_overlayLoadGeneration;
         InterfacePanel.Visibility = tag == "Interface" ? Visibility.Visible : Visibility.Collapsed;
         PlaybackPanel.Visibility = tag == "Playback" ? Visibility.Visible : Visibility.Collapsed;
+        PlaybackConnectionPanel.SetHostActive(tag == "Playback");
         LibrariesPanel.Visibility = tag == "Libraries" ? Visibility.Visible : Visibility.Collapsed;
         SubtitlesPanel.Visibility = tag == "Subtitles" ? Visibility.Visible : Visibility.Collapsed;
         HomeScreenPanel.Visibility = tag == "HomeScreen" ? Visibility.Visible : Visibility.Collapsed;
@@ -5996,7 +5998,8 @@ _webhookPlexAuthCts?.Cancel();
     {
         if (CaptureWebhookOwner() is not { } owner) return;
         var secondaryBrush = (Brush)Application.Current.Resources["SecondaryTextBrush"];
-        var content = new StackPanel { Width = 500, Spacing = 16 };
+        // The scroller holds the 500px width, so a scrolling body narrows beside its gutter instead of running under the bar.
+        var content = new StackPanel { Spacing = 16 };
 
         content.Children.Add(new TextBlock
         {
@@ -6116,7 +6119,7 @@ _webhookPlexAuthCts?.Cancel();
         var dialog = new ContentDialog
         {
             Title = item.Summary,
-            Content = new ScrollViewer { Content = content, MaxHeight = 560 },
+            Content = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = content, Width = 500, MaxHeight = 560 }),
             CloseButtonText = L("web.ui.close", "Close"),
             XamlRoot = XamlRoot,
         };

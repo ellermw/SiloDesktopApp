@@ -32,7 +32,7 @@ public sealed class MarkerEditorDialog : ItemScopedDialog
             Grid.SetColumn(start, 1); Grid.SetColumn(end, 2); Grid.SetColumn(clear, 3); row.Children.Add(start); row.Children.Add(end); row.Children.Add(clear); rows.Children.Add(row); _fields.Add(kind, (start, end, clear));
         }
         Body.Children.Add(rows);
-        _historySection.Children.Add(Text(AppStrings.Get("web.markers.history.title", fallback: "Recent changes"))); _historySection.Children.Add(new ScrollViewer { Content = _history, MaxHeight = 192, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        _historySection.Children.Add(Text(AppStrings.Get("web.markers.history.title", fallback: "Recent changes"))); _historySection.Children.Add(SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = _history, MaxHeight = 192, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }));
         Body.Children.Add(new Border { Child = _historySection, BorderBrush = Brush("BorderBrush"), BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(0, 12, 0, 0), Visibility = AuthorizationPolicy.IsActingAdmin(Auth) ? Visibility.Visible : Visibility.Collapsed });
     }
     private TextBox Input(string kind, string edge)

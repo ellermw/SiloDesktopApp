@@ -175,8 +175,7 @@ internal static class AdminMonitorUi
     public static Viewbox Icon(string name, double size, Brush foreground, double strokeThickness = 2)
     {
         var canvas = new Canvas { Width = 24, Height = 24 };
-        var path = (Microsoft.UI.Xaml.Shapes.Path)XamlReader.Load(
-            $"<Path xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Data='{IconPath(name)}' StrokeStartLineCap='Round' StrokeEndLineCap='Round' StrokeLineJoin='Round'/>");
+        var path = SiloPlayer.Controls.WebUiIcon.CreatePath(IconPath(name));
         path.Stroke = foreground;
         path.StrokeThickness = strokeThickness;
         canvas.Children.Add(path);
