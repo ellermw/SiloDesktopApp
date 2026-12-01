@@ -50,6 +50,7 @@ internal static class BrowseQuickVisualNativeFixture
                     var closing = active.ShowAsync().AsTask();
                     await Task.Delay(100);
                     await Field<Task>(active, "_scopeLoadTask");
+                    if (state == "requests-library") await PlaceholderProbeAsync(active, width);
                     if (state != "initial")
                     {
                         ((TextBox)active.FindName("SearchBox")).Text = "Alpha";
@@ -134,6 +135,38 @@ internal static class BrowseQuickVisualNativeFixture
     private static T Field<T>(object target, string name) => (T)target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(target)!;
     private static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject
     { for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++) { var child = VisualTreeHelper.GetChild(root, i); if (child is T item) yield return item; foreach (var nested in Descendants<T>(child)) yield return nested; } }
+    /// <summary>
+    /// Official 66665a81c (#5470): a search placeholder too long for its box. Global search's request placeholder in the shipped languages
+    /// with the longest one (Polish, Ukrainian, Russian), at this width: logs whether the placeholder is cut, and how, and captures it.
+    /// </summary>
+    private static async Task PlaceholderProbeAsync(GlobalSearchDialog dialog, int width)
+    {
+        var box = (TextBox)dialog.FindName("SearchBox");
+        try
+        {
+            foreach (var language in new[] { "en", "pl", "uk", "ru" })
+            {
+                SiloPlayer.Core.Localization.LocaleService.Shared.Apply(SiloPlayer.Core.Localization.LocaleService.Shared.Create(
+                    SiloPlayer.Core.Localization.AppLocaleResolution.Resolve(language, ["en-US"], "en-US")));
+                typeof(GlobalSearchDialog).GetMethod("RefreshSearchPlaceholder", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(dialog, null);
+                dialog.UpdateLayout(); await Task.Delay(80); dialog.UpdateLayout();
+                var shown = Descendants<TextBlock>(box).First(text => text.Name == "PlaceholderTextContentPresenter");
+                var natural = new TextBlock { Text = shown.Text, FontSize = shown.FontSize, FontFamily = shown.FontFamily, FontWeight = shown.FontWeight };
+                natural.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+                var room = shown.ActualWidth - shown.Padding.Left - shown.Padding.Right;
+                var cut = natural.DesiredSize.Width > room + 0.5;
+                Program.Log($"PLACEHOLDER PROBE {language}/{width}: '{shown.Text}' needs {natural.DesiredSize.Width:0.0} px, has {room:0.0} px; {(cut ? "CUT" : "fits")}; trimming={shown.TextTrimming}, trimmed={shown.IsTextTrimmed}");
+                if (cut) await Capture((FrameworkElement)dialog.Content, $"quick-placeholder-{language}-{width}.png");
+            }
+        }
+        finally
+        {
+            SiloPlayer.Core.Localization.LocaleService.Shared.Apply(SiloPlayer.Core.Localization.LocaleService.Shared.Create(
+                SiloPlayer.Core.Localization.AppLocaleResolution.Resolve("en", ["en-US"], "en-US")));
+            typeof(GlobalSearchDialog).GetMethod("RefreshSearchPlaceholder", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(dialog, null);
+        }
+    }
+
     private static async Task Capture(FrameworkElement element, string name)
     {
         var bitmap = new RenderTargetBitmap(); await bitmap.RenderAsync(element);
