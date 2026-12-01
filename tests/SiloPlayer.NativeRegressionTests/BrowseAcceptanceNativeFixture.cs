@@ -95,6 +95,7 @@ internal static class BrowseAcceptanceNativeFixture
             [typeof(LibraryViewModel)] = () => new LibraryViewModel(catalog),
             [typeof(SearchViewModel)] = () => new SearchViewModel(catalog, new PeopleApi(client), new RequestsApi(client), settings),
             [typeof(SettingsApi)] = () => settings, [typeof(CardOverlayService)] = () => overlays,
+            [typeof(NotificationsApi)] = () => new NotificationsApi(client),
             [typeof(NotificationsViewModel)] = () => new NotificationsViewModel(new NotificationsApi(client)),
             [typeof(NavigationService)] = () => navigation,
             [typeof(CalendarViewModel)] = () => new CalendarViewModel(catalog, localSettings),
@@ -501,13 +502,18 @@ internal static class BrowseAcceptanceNativeFixture
     private static async Task ImportedDraftAsync(StackPanel parent, Wire wire)
     {
         var page = new CollectionEditorPage { Width = 460, Height = 900 }; parent.Children.Add(page); Set(page, "_editorActive", true); await (Task)Call(page, "LoadEditorAsync", "imported")!; await Layout(page, 460, 900);
-        var dock = (FrameworkElement)page.FindName("CollectionDirtyDock"); if (dock.Visibility != Visibility.Collapsed) throw new InvalidOperationException("Unchanged imported draft shows dirty dock.");
+        var dock = (FrameworkElement)page.FindName("CollectionDirtyDock");
+        var actions = (FrameworkElement)page.FindName("EditorActions");
+        var count = (TextBlock)page.FindName("CollectionDirtyCount");
+        var scroll = (ScrollViewer)page.FindName("CollectionEditorScroll");
+        bool UsesInlineActions() => actions.Visibility == Visibility.Visible && dock.Visibility == Visibility.Collapsed && scroll.Padding.Bottom == 0;
+        if (!UsesInlineActions()) throw new InvalidOperationException("The imported editor did not mount its inline actions.");
         page.ViewModel.Name = "Changed imported name"; await Layout(page, 460, 900);
-        if (dock.Visibility != Visibility.Visible || ((TextBlock)page.FindName("CollectionDirtyCount")).Text != "1 change" || ((ScrollViewer)page.FindName("CollectionEditorScroll")).Padding.Bottom < 100) throw new InvalidOperationException("Imported edit did not show its one-change dock with reserved scroll space.");
+        if (!UsesInlineActions() || count.Text != "1 change") throw new InvalidOperationException("Imported edit did not retain inline actions for its one staged change.");
         wire.FailSave = true; await page.ViewModel.SaveCommand.ExecuteAsync(null); await Layout(page, 460, 900);
-        if (page.ViewModel.ErrorMessage == null || dock.Visibility != Visibility.Visible || page.ViewModel.Name != "Changed imported name") throw new InvalidOperationException("Imported save failure discarded draft or hid dirty recovery.");
+        if (page.ViewModel.ErrorMessage == null || !UsesInlineActions() || count.Text != "1 change" || page.ViewModel.Name != "Changed imported name") throw new InvalidOperationException("Imported save failure discarded draft or hid inline recovery actions.");
         Call(page, "Discard_Click", page, new RoutedEventArgs()); await Wait(() => page.ViewModel.Name == "Imported fixture" && !page.ViewModel.IsLoading); await Layout(page, 460, 900);
-        if (dock.Visibility != Visibility.Collapsed) throw new InvalidOperationException("Discard failed to restore imported baseline.");
+        if (!UsesInlineActions() || count.Text != "0 changes") throw new InvalidOperationException("Discard failed to restore imported baseline.");
         page.ViewModel.Description = "Saved description"; wire.FailSave = false; await page.ViewModel.SaveCommand.ExecuteAsync(null); await Layout(page, 460, 900);
         if (page.ViewModel.ErrorMessage != null || wire.SavedDescription != "Saved description") throw new InvalidOperationException("Imported retry did not save the current draft.");
         await Capture(page, "browse-acceptance-imported-draft.png"); parent.Children.Remove(page);
@@ -517,7 +523,9 @@ internal static class BrowseAcceptanceNativeFixture
     {
         var template = new CollectionTemplate { Id = "fixture-template", Title = "A current pick with a longer truncated title", Source = "tmdb", DefaultLimit = 100, DefaultSyncSchedule = "0 0 * * *", MediaKind = "movie" };
         var type = typeof(CollectionsPage).Assembly.GetType("SiloPlayer.Controls.CollectionPickRow")!;
-        var row = (RadioButton)type.GetMethod("Create", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, [template, false, "current-pick-fixture"])!;
+        var factory = type.GetMethod("Create", BindingFlags.Static | BindingFlags.NonPublic, null,
+            [typeof(CollectionTemplate), typeof(bool), typeof(string)], null)!;
+        var row = (RadioButton)factory.Invoke(null, [template, false, "current-pick-fixture"])!;
         parent.Children.Add(row); await Layout(row, 380, 90);
         try
         {
@@ -559,17 +567,19 @@ internal static class BrowseAcceptanceNativeFixture
             auth.SetCurrentUser(new() { Id = "fixture", Role = role is "admin" or "secondary" ? "admin" : "user", Permissions = role == "curator" ? [AuthorizationPolicy.MetadataCuration] : [] });
             auth.SelectProfile("acceptance", profile: new() { Id = "acceptance", Name = "Fixture", IsPrimary = role == "admin" });
             var menu = MediaItemMenu.Build(new MediaItem { ContentId = "menu-one", Type = "movie", Title = "Menu movie", PositionSeconds = 10, ProgressUpdatedAt = "2026-10-01T00:00:00Z", UserState = new() }, MediaItemMenu.Surface.ContinueWatching);
-            var names = menu.Items.OfType<MenuFlyoutItem>().Select(item => item.Text).ToArray();
-            if (names.Contains("Edit Metadata") != (role is "curator" or "admin") || names.Contains("Play History") != (role == "admin") || names.Contains("Refresh Metadata") != (role is "curator" or "admin") || !names.Contains("Remove from Continue Watching")) throw new InvalidOperationException($"Native {role} menu exposed incorrect maintenance/dismissal actions.");
+            var actions = menu.Items.OfType<MenuFlyoutItem>().Where(item => item.Visibility == Visibility.Visible);
+            var names = actions.Select(item => item.Text).ToArray();
+            if (names.Contains("Edit Metadata") != (role is "curator" or "admin") || names.Contains(SiloPlayer.Core.Localization.AppStrings.Get("web.item.menu.viewPlayHistory")) != (role == "admin") || names.Contains("Refresh Metadata") != (role is "curator" or "admin") || !names.Contains("Remove from Continue Watching")) throw new InvalidOperationException($"Native {role} menu exposed incorrect maintenance/dismissal actions: {string.Join(", ", names)}.");
             menu.ShowAt(anchor); await Task.Delay(180);
             var presenter = VisualTreeHelper.GetOpenPopupsForXamlRoot(parent.XamlRoot)
                 .SelectMany(popup => new DependencyObject[] { popup.Child }.Concat(Descendants<DependencyObject>(popup.Child)))
                 .OfType<MenuFlyoutPresenter>().Single();
             if (!presenter.IsLoaded || presenter.ActualWidth <= 0 || presenter.ActualHeight <= 0) throw new InvalidOperationException($"Native {role} menu was not rendered.");
-            var rowHeights = menu.Items.OfType<MenuFlyoutItem>().Select(item => item.ActualHeight).ToArray();
+            var visibleActions = actions.ToArray();
+            var rowHeights = visibleActions.Select(item => item.ActualHeight).ToArray();
             Program.Log($"Native {role} menu row heights: {string.Join(",", rowHeights)}.");
             if (rowHeights.Any(height => Math.Abs(height - 32) > .5)) throw new InvalidOperationException($"Native {role} media menu rows differ from official32px items: {string.Join(",", rowHeights)}.");
-            foreach (var row in menu.Items.OfType<MenuFlyoutItem>())
+            foreach (var row in visibleActions)
             {
                 var caption = Descendants<TextBlock>(row).Single(text => text.Text == row.Text);
                 var icon = Descendants<Viewbox>(row).Single(part => part.Name == "IconRoot" && part.Visibility == Visibility.Visible);
@@ -584,7 +594,7 @@ internal static class BrowseAcceptanceNativeFixture
             Program.Log($"Native {role} menu separator heights: {string.Join(",", separatorHeights)}.");
             if (separatorHeights.Any(height => Math.Abs(height - 9) > .5)) throw new InvalidOperationException($"Native {role} media menu separator spacing differs from official9px block: {string.Join(",", separatorHeights)}.");
             var visibleNames = Descendants<TextBlock>(presenter).Select(text => text.Text).ToArray();
-            if (!names.All(visibleNames.Contains)) throw new InvalidOperationException($"Native {role} menu lost action captions while mounted.");
+            if (!visibleActions.All(row => visibleNames.Contains(row.Text))) throw new InvalidOperationException($"Native {role} menu lost action captions while mounted.");
             Program.Log($"PASS: mounted {role} menu {presenter.ActualWidth}x{presenter.ActualHeight}: {string.Join(", ", names)}.");
             menu.Hide(); await Task.Delay(60);
         }
@@ -683,14 +693,17 @@ internal static class BrowseAcceptanceNativeFixture
             var content = (FrameworkElement)flyout.Content;
             var presenter = VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot).SelectMany(popup => new DependencyObject[] { popup.Child }.Concat(Descendants<DependencyObject>(popup.Child))).OfType<FlyoutPresenter>().Single();
             Program.Log($"Native notification preferences: outer={presenter.ActualWidth}, content={content.ActualWidth}.");
-            if (Math.Abs(presenter.ActualWidth - 320) > 1 || Math.Abs(content.ActualWidth - 288) > 1) throw new InvalidOperationException("Native notification preferences differ from320px outer/288px content.");
+            var innerWidth = presenter.ActualWidth - presenter.Padding.Left - presenter.Padding.Right
+                - presenter.BorderThickness.Left - presenter.BorderThickness.Right;
+            if (Math.Abs(presenter.ActualWidth - 320) > 1 || Math.Abs(content.ActualWidth - innerWidth) > 1)
+                throw new InvalidOperationException("Native notification preferences do not fill the 320px popup between its border and padding.");
             wire.FailNotificationPreference = true;
-            var favorites = (ToggleSwitch)page.FindName("NextUpToggle");
-            ((IToggleProvider)new ToggleSwitchAutomationPeer(favorites).GetPattern(PatternInterface.Toggle)).Toggle();
+            var nextUp = (ToggleSwitch)page.FindName("NextUpToggle");
+            ((IToggleProvider)new ToggleSwitchAutomationPeer(nextUp).GetPattern(PatternInterface.Toggle)).Toggle();
             await Wait(() => ((TextBlock)page.FindName("PreferenceErrorText")).Visibility == Visibility.Visible);
-            if (!favorites.IsOn) throw new InvalidOperationException("Failed native preference write did not reconcile the authoritative enabled value.");
+            if (!nextUp.IsOn) throw new InvalidOperationException("Failed native preference write did not reconcile the authoritative enabled value.");
             await Capture(page, "browse-notification-recovery.png");
-            Program.Log("PASS: actual native unread failure/Reload, cutoff/pending Mark all, preference320/288 popup and failed-toggle reconciliation.");
+            Program.Log("PASS: actual native unread failure/Reload, cutoff/pending Mark all, 320px preferences popup and failed-toggle reconciliation.");
         }
         finally { wire.FailNotificationRead = wire.FailNotificationPreference = false; wire.HoldReadAll?.TrySetResult(); wire.HoldReadAll = null; flyout?.Hide(); page.ViewModel.CancelPendingLoad(); await NotificationFixtureUi.DetachAsync(page, () => parent.Children.Remove(page)); }
     }

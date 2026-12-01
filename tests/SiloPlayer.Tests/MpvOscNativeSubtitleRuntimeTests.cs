@@ -3,6 +3,44 @@ namespace SiloPlayer.Tests;
 public sealed partial class MpvOscRuntimeTests
 {
     [Fact]
+    public void OpenLegacySubtitleMenuUpdatesTheAiModeAndLocaleAndDropsItOnFileChange()
+    {
+        var result = CaptureStats(1920, 1080, 1920, 1080, false, setup: """
+            local s = osc_test_state
+            local subtitles = native_handlers['osc-set-subtitles']
+            local mode = native_handlers['osc-set-subtitle-ai-mode']
+            subtitles('[]', '42')
+            s.osc_disabled, s.subtitle_menu_visible, s.current_alpha = false, true, 1
+            osc_test_layout(); osc_test_render_subtitles()
+            local function has_label(label)
+                return s.subtitle_menu_overlay.data:find(label, 1, true) ~= nil
+            end
+            local function has_action()
+                for _, row in ipairs(s.subtitle_menu_items) do if row.action == 'ai' then return true end end
+                return false
+            end
+            assert(not has_action(), 'AI was visible before capability')
+            mode('translate')
+            assert(has_action() and has_label('Translate with AI'), 'Translate mode did not repaint the open menu')
+            mode('generate')
+            assert(has_action() and has_label('Generate subtitles with AI') and not has_label('Translate with AI'),
+                'Generate mode did not replace the Translate label')
+            native_handlers['osc-set-locale']('2', 'de', 'ltr', 'web.subtitles.menu.generateWithAi', 'Untertitel generieren')
+            assert(s.subtitle_menu_visible and has_action() and has_label('Untertitel generieren'),
+                'Locale update did not localize the open Generate action')
+            mode('')
+            assert(not has_action(), 'A disabled capability did not remove the action')
+            mode('generate')
+            subtitles('[]', '43')
+            assert(not s.subtitle_menu_visible, 'A file change kept the old menu open')
+            s.subtitle_menu_visible = true; osc_test_render_subtitles()
+            assert(not has_action(), 'The old file AI action leaked onto the replacement file')
+            mp.set_property('user-data/native-subtitle-ai', 'modes, locale and file passed')
+            """, rawAss: true, resultProperty: "user-data/native-subtitle-ai", beforeScript: NativeSubtitleProbe);
+        Assert.Equal("modes, locale and file passed", result);
+    }
+
+    [Fact]
     public void NativeSubtitleDialogHandoffRetainsInputOwnershipAfterTheMenuCloses()
     {
         var output = CaptureStats(1920, 1080, 1920, 1080, false, setup: """

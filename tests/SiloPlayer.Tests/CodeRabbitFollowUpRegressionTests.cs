@@ -96,12 +96,12 @@ public sealed class CodeRabbitFollowUpRegressionTests
     public void CollectionImdbBadgeUsesTheSameValidatedValueAsTheAppliedRule()
     {
         var source = ReadRepoFile("src", "SiloPlayer", "Views", "CollectionBrowsePage.xaml.cs");
-        var rules = ExtractMethod(source, "private List<QueryRule> BuildExtraRules");
-        var badges = ExtractMethod(source, "private List<FilterBadge> BuildActiveFilterBadges");
+        var badges = ExtractMethod(source, "private void UpdateActiveFilterBadge");
 
-        Assert.Contains("TryReadMinimumRating(out var minimumRating)", rules, StringComparison.Ordinal);
-        Assert.Contains("TryReadMinimumRating(out var minimumRating)", badges, StringComparison.Ordinal);
-        Assert.DoesNotContain("AddText(\"IMDb\", \"rating_imdb\", MinimumRatingBox.Text)", badges, StringComparison.Ordinal);
+        // The badges and the applied request are both read from the one applied query.
+        Assert.Contains("CatalogFilterBadges.Create(_browseQuery, _mediaScope)", badges, StringComparison.Ordinal);
+        Assert.Contains("queryGroups: _browseQuery.Groups", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("AddText(\"IMDb\", \"rating_imdb\", MinimumRatingBox.Text)", source, StringComparison.Ordinal);
     }
 
     [Fact]

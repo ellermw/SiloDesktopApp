@@ -54,10 +54,3 @@ public static class UpdateHostProtocol
             throw new InvalidDataException("Invalid update message.");
     }
 }
-
-public static class UpdateWindowPlacement
-{
-    // Native physical coordinates throughout; never mix XAML DIPs with screen pixels.
-    public static (int X,int Y) Center(int x,int y,int width,int height,int dialogWidth,int dialogHeight) =>
-        (checked(x+(width-dialogWidth)/2),checked(y+(height-dialogHeight)/2));
-}

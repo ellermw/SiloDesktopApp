@@ -635,7 +635,7 @@ public sealed class EventAccessTransportTests
         await Until(() => fixture.AccountReads == 1);
         Assert.False(fixture.Api.IsCurrentContext(oldReads)); // Browse reads still retire.
         // Accelerate the actual production keepalive callback, preserving its three-failure policy.
-        var timer = (Timer)typeof(PlaybackManager).GetField("_progressTimer", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(manager)!;
+        var timer = (ITimer)typeof(PlaybackManager).GetField("_progressTimer", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(manager)!;
         var before = fixture.ProgressReads;
         timer.Change(TimeSpan.Zero, TimeSpan.FromMilliseconds(20));
         await Until(() => reconnect.Task.IsCompleted || fixture.ProgressReads >= before + 3);

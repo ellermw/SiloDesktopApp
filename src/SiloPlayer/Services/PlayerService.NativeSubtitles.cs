@@ -56,12 +56,17 @@ public partial class PlayerService
 
     private Action<string>? _nativeSubtitleAction;
     private sealed record NativeSubtitleAiCapability(PlaybackAuthorityScope Authority,
-        SiloPlayer.Core.Api.ApiIdentityContext Context, PlaybackStartResponse? Session, long FileGeneration, bool Available);
+        SiloPlayer.Core.Api.ApiIdentityContext Context, PlaybackStartResponse? Session, long FileGeneration,
+        bool CanTranslateTrack, bool CanTranscribeAudio)
+    {
+        public string Mode => CanTranslateTrack ? "translate" : CanTranscribeAudio ? "generate" : "";
+    }
     private NativeSubtitleAiCapability? _nativeSubtitleAiCapability;
-    private bool NativeSubtitleAiAvailable => _nativeSubtitleAiCapability is { Available: true } capability &&
+    private string NativeSubtitleAiMode => _nativeSubtitleAiCapability is { } capability &&
         ReferenceEquals(capability.Authority, _activeAuthority) && capability.Authority.ApiClient.IsCurrentIdentityContext(capability.Context) &&
         ReferenceEquals(capability.Session, _playbackManager?.CurrentSession) &&
-        capability.FileGeneration == Volatile.Read(ref _playbackFileGeneration);
+        capability.FileGeneration == Volatile.Read(ref _playbackFileGeneration) ? capability.Mode : "";
+    private bool NativeSubtitleAiAvailable => NativeSubtitleAiMode.Length != 0;
 
     private readonly record struct NativeSubtitleIdentity(int Index, int File, string? Track, string? Sync,
         string Language, string? Codec, string Label, string? Source, string? Delivery,
@@ -221,7 +226,13 @@ public partial class PlayerService
         footer.Children.Add(syncStatus);
         footer.Children.Add(PlaybackMenuStyle.Divider());
         footer.Children.Add(Tool("plus", Key("web.subtitles.menu.addSubtitles", "Add Subtitles…"), Key("web.subtitles.search.title", "Add Subtitles"), "add"));
-        var ai = Tool("translate", Key("web.subtitles.menu.translateWithAi", "Translate with AI…"), Key("web.subtitles.translate.titleTranslate", "Translate subtitles with AI"), "ai"); footer.Children.Add(ai);
+        string AiTitle(string mode) => mode == "generate"
+            ? HudText(OscLocalization.GenerateSubtitlesKey, OscLocalization.GenerateSubtitlesFallback)
+            : HudText("web.subtitles.menu.translateWithAi", "Translate with AI…");
+        string AiName(string mode) => mode == "generate" ? AiTitle(mode)
+            : HudText("web.subtitles.translate.titleTranslate", "Translate subtitles with AI");
+        var aiButton = Button(() => AiTitle(NativeSubtitleAiMode), () => AiName(NativeSubtitleAiMode), "ai");
+        var ai = PlaybackMenuStyle.ToolRow("translate", aiButton); footer.Children.Add(ai);
         footer.Children.Add(Tool("sliders-horizontal", Key("web.subtitles.menu.appearance", "Appearance…"), Key("web.subtitles.menu.appearance", "Appearance…"), "appearance"));
         bool CanChangeDelay() => ExecutedSubtitleIndex >= 0 && SubtitlePreferencesLoaded;
         (string? Key, string Status, bool Busy, bool Sync, bool Reset, bool Reload) ActiveTiming()
@@ -291,6 +302,13 @@ public partial class PlayerService
             reload.Visibility = timing.Reload ? Visibility.Visible : Visibility.Collapsed;
             timingLine.Visibility = timing.Sync || timing.Reset || timing.Reload ? Visibility.Visible : Visibility.Collapsed;
             ai.Visibility = NativeSubtitleAiAvailable ? Visibility.Visible : Visibility.Collapsed;
+            var aiMode = NativeSubtitleAiMode;
+            if (aiMode.Length != 0)
+            {
+                var title = AiTitle(aiMode); var name = AiName(aiMode);
+                if (!Equals(aiButton.Content, title)) aiButton.Content = title;
+                if (AutomationProperties.GetName(aiButton) != name) AutomationProperties.SetName(aiButton, name);
+            }
             bool availabilityChanged;
             try { availabilityChanged = RefreshAvailability(); }
             catch (ObjectDisposedException) { menu?.Close(PlaybackMenuCloseReason.OwnerRetired); return; }

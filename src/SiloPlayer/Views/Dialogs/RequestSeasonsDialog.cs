@@ -108,7 +108,7 @@ public static class RequestSeasonsDialog
             });
             checks.Add(check); check.Toggled += (_, _) => { if (suppress || !check.IsEnabled) return; state.SetSeason((int)check.Tag, check.IsOn); Update(); };
         }
-        if (state.Seasons.Count > 0) body.Children.Add(new Border { Child = new ScrollViewer { Content = rows, MaxHeight = Math.Min(root.Size.Height * .6, 448) }, CornerRadius = new CornerRadius(6), BorderBrush = Brush("BorderBrush"), BorderThickness = new Thickness(1) });
+        if (state.Seasons.Count > 0) body.Children.Add(new Border { Child = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = rows, MaxHeight = Math.Min(root.Size.Height * .6, 448) }), CornerRadius = new CornerRadius(6), BorderBrush = Brush("BorderBrush"), BorderThickness = new Thickness(1) });
         SiloPlayer.Services.AppLocalization.Register(dialog, Update);
         Update(); return (dialog, checks);
     }

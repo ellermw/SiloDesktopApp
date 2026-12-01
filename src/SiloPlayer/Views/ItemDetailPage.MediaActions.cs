@@ -105,7 +105,12 @@ public sealed partial class ItemDetailPage
         }
         if (admin) Add(() => SiloPlayer.Core.Localization.AppStrings.Get("web.detail.actions.viewPlayHistory"), "history", "history", async () => await new PlayHistoryDialog(item.ContentId) { XamlRoot = XamlRoot }.ShowAsync(), AuthorizationPolicy.IsActingAdmin);
         if (item.Type is "movie" or "episode" && AuthorizationPolicy.CanEditMarkers(auth))
-            Add(() => SiloPlayer.Core.Localization.AppStrings.Get("web.detail.actions.editMarkers"), "edit-markers", "tags", () => ShowItemActionAsync(item, new MarkerEditorDialog(item.ContentId)), AuthorizationPolicy.CanEditMarkers);
+            Add(() => SiloPlayer.Core.Localization.AppStrings.Get("web.detail.actions.editMarkers"), "edit-markers", "tags", () =>
+            {
+                var watch = _watchDetail is { Versions.Count: > 0 } current && current.ContentId == item.ContentId ? current : null;
+                return ShowItemActionAsync(item, new MarkerEditorDialog(item.ContentId,
+                    watch?.Versions ?? item.Versions, watch?.PlaybackVariants ?? item.PlaybackVariants, _selectedVersion?.FileId));
+            }, AuthorizationPolicy.CanEditMarkers);
         if (admin && (item.Type == "series" || item.Type == "movie" && item.Versions.Count > 1))
             Add(() => SiloPlayer.Core.Localization.AppStrings.Get("web.detail.actions.splitVersions"), "split", "scissors", () => ShowItemActionAsync(item, new SplitVersionsDialog(item, ViewModel.LibraryId)), AuthorizationPolicy.IsActingAdmin);
         if (admin && currentCapabilities && _offerSeekPreviews)

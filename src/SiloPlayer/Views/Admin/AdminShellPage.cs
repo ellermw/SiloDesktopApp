@@ -60,6 +60,7 @@ public sealed partial class AdminShellPage : Page
     private readonly Frame _frame = new();
     private readonly UiStallNavigation _stallNavigation = new();
     private readonly StackPanel _restartBannerHost = new() { Visibility = Visibility.Collapsed };
+    private bool _activityButtonSuppressed;
     private readonly ServerActivityButton _desktopActivity = new();
     private readonly ServerActivityButton _narrowActivity = new() { ButtonSize = 44 };
     private readonly AdminNavTopicState _topics;
@@ -328,6 +329,7 @@ public sealed partial class AdminShellPage : Page
     {
         if (_attached || _authority == null) return;
         _attached = true;
+        if (App.MainWindowInstance is { } window) SetActivityButtonSuppressed(window.IsAdminActivitySuppressed);
         _authority.AvailabilityChanged += OnAvailabilityChanged;
         if (_store != null) _store.Changed += OnStoreChanged;
         foreach (var source in _badgeSources) source.Changed += OnBadgeChanged;
@@ -450,7 +452,7 @@ public sealed partial class AdminShellPage : Page
     {
         try { _lease = _authority!.Capture(); }
         catch (OperationCanceledException) { LeaveAdmin(); return; }
-        _reads = _store?.AcquireReads();
+        SynchronizeActivityReads();
         _desktopActivity.Eligible = true;
         _narrowActivity.Eligible = true;
         if (_store != null) _sessionCount = _store.Current.Sessions.Count;
@@ -801,6 +803,26 @@ public sealed partial class AdminShellPage : Page
         return button;
     }
 
+    internal void SetActivityButtonSuppressed(bool suppressed)
+    {
+        _activityButtonSuppressed = suppressed;
+        SynchronizeActivityReads();
+        _desktopActivity.Suppressed = suppressed || _narrow;
+        _narrowActivity.Suppressed = suppressed || !_narrow;
+    }
+
+    private void SynchronizeActivityReads()
+    {
+        // The sidebar's live session badge is also hidden when the host is suppressed.
+        if (_active && !_activityButtonSuppressed && _lease?.IsCurrent == true)
+            _reads ??= _store?.AcquireReads();
+        else
+        {
+            _reads?.Dispose();
+            _reads = null;
+        }
+    }
+
     private void ApplyResponsiveLayout(double width)
     {
         if (width <= 0) return;
@@ -809,8 +831,7 @@ public sealed partial class AdminShellPage : Page
         _narrow = narrow;
         _desktopSidebarHost.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
         _narrowHeader.Visibility = narrow ? Visibility.Visible : Visibility.Collapsed;
-        _desktopActivity.Suppressed = narrow;
-        _narrowActivity.Suppressed = !narrow;
+        SetActivityButtonSuppressed(_activityButtonSuppressed);
         if (!narrow) CloseDrawer();
 
         // Gutter: 1rem / 1.5rem (≥640) / 2rem (≥1024) / 2.5rem (≥1280); lg:pt-16 lg:pb-8; ms-[240px].

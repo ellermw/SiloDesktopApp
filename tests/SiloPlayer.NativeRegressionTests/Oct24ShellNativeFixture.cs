@@ -52,10 +52,9 @@ internal static class Oct24ShellNativeFixture
             var nav = Named<NavigationView>("NavView");
             var loaded = (RoutedEventHandler)typeof(MainWindow).GetMethod("NavView_Loaded", instance)!.CreateDelegate(typeof(RoutedEventHandler), window);
             nav.Loaded -= loaded; // Never run the installed-account startup path in this fixture.
-            nav.IsPaneVisible = true; // The fixture identity is already authenticated.
             window.AppWindow.Move(new(-20000, -20000));
             window.AppWindow.ResizeClient(new(1920, 1080)); window.AppWindow.Show(false);
-            await Task.Delay(180);
+            window.ShowMainNavigation();
             var navigation = provider.GetRequiredService<NavigationService>();
             navigation.Navigate(typeof(Page));
             // Reproduce the exact callback boundary from the logged failure:
@@ -63,14 +62,14 @@ internal static class Oct24ShellNativeFixture
             // Deliberately mismatch the native mode and requested preference,
             // invoke that handler directly, then allow its queued repair.
             var presentation = (SidebarPresentationState)typeof(MainWindow).GetField("_sidebarPresentation", instance)!.GetValue(window)!;
+            presentation.BrowsingOpen = false;
+            window.RestoreMainPane();
+            await WaitForPaneAsync(nav, NavigationViewPaneDisplayMode.LeftCompact, false, "Set up a compact browsing pane");
             presentation.BrowsingOpen = true;
-            nav.PaneDisplayMode = NavigationViewPaneDisplayMode.LeftCompact;
             var beforeOpening = nav.PaneDisplayMode;
             typeof(MainWindow).GetMethod("NavView_PaneOpening", instance)!.Invoke(window, [nav, null]);
             Check(nav.PaneDisplayMode == beforeOpening, "PaneOpening synchronously mutated native pane display mode.");
-            await Task.Delay(60);
-            Check(nav.PaneDisplayMode == NavigationViewPaneDisplayMode.Left && nav.IsPaneOpen,
-                "Queued PaneOpening repair did not reconcile the explicit pane preference.");
+            await WaitForPaneAsync(nav, NavigationViewPaneDisplayMode.Left, true, "Reconcile the queued PaneOpening request");
             for (var i = 0; i < 12; i++)
             {
                 var state = (SidebarPresentationState)typeof(MainWindow).GetField("_sidebarPresentation", instance)!.GetValue(window)!;
@@ -78,14 +77,40 @@ internal static class Oct24ShellNativeFixture
                 window.RestoreMainPane();
                 navigation.NavigateImmediately(typeof(Page), i);
                 window.AppWindow.ResizeClient(new(i % 3 == 0 ? 600 : 1920, 1080));
-                await Task.Delay(35);
+                if (i % 3 == 0)
+                    await WaitForPaneAsync(nav, NavigationViewPaneDisplayMode.LeftMinimal, false, "Switch to the narrow pane");
                 window.AppWindow.ResizeClient(new(1920, 1080));
                 window.RestoreMainPane();
-                await Task.Delay(35);
-                Check(nav.IsPaneOpen == state.IsOpen, "Frame navigation lost explicit desktop pane preference.");
-                Check(nav.PaneDisplayMode == (state.IsOpen ? NavigationViewPaneDisplayMode.Left : NavigationViewPaneDisplayMode.LeftCompact), "Frame navigation stranded pane display mode.");
+                await WaitForPaneAsync(nav, state.IsOpen ? NavigationViewPaneDisplayMode.Left : NavigationViewPaneDisplayMode.LeftCompact,
+                    state.IsOpen, "Restore the saved desktop pane after navigation and resize");
             }
             Program.Log("PASS: direct PaneOpening callback defers mode mutation; authenticated shell navigation and repeated compact/expanded/responsive pane transitions.");
+            await EpisodeQuickPlayNativeFixture.VerifyDesktopSidebarToggleAsync(window, nav, presentation);
+            var frame = navigation.Frame!;
+            var firstSettingsFrame = new TaskCompletionSource<(bool Open, double Offset)>(TaskCreationOptions.RunContinuationsAsynchronously);
+            void ObserveSettingsFrame(object? sender, object args)
+            {
+                if (frame.Content is SettingsPage { IsLoaded: true })
+                    firstSettingsFrame.TrySetResult((nav.IsPaneOpen && nav.PaneDisplayMode == NavigationViewPaneDisplayMode.Left,
+                        frame.TransformToVisual(root).TransformPoint(new(0, 0)).X));
+            }
+            Microsoft.UI.Xaml.Media.CompositionTarget.Rendering += ObserveSettingsFrame;
+            try
+            {
+                Check(navigation.Navigate<SettingsPage>(), "The Settings route was rejected.");
+                var (open, offset) = await firstSettingsFrame.Task.WaitAsync(TimeSpan.FromSeconds(4));
+                Check(open && !presentation.BrowsingOpen,
+                    $"First routed Settings frame still used the compact pane state. Offset={offset}.");
+            }
+            finally { Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= ObserveSettingsFrame; }
+            // WinUI's existing SplitView animation interpolates the content inset
+            // even when the first composition frame already has the open state.
+            bool HasExpandedInset() => frame.TransformToVisual(root).TransformPoint(new(0, 0)).X >= nav.OpenPaneLength - 1;
+            for (var attempt = 0; attempt < 150 && !HasExpandedInset(); attempt++) await Task.Delay(20);
+            Check(HasExpandedInset(), "The routed Settings page did not settle to the full desktop sidebar width.");
+            Check(navigation.Navigate<Page>(), "The return to browsing was rejected.");
+            await WaitForPaneAsync(nav, NavigationViewPaneDisplayMode.LeftCompact, false, "Restore the compact browsing pane after Settings");
+            Program.Log("PASS: routed Settings has the expanded pane state at its first frame, settles to the full inset, and restores compact browsing on exit.");
         }
         finally
         {
@@ -93,6 +118,13 @@ internal static class Oct24ShellNativeFixture
             mainProperty.SetValue(null, previousMain);
             servicesField.SetValue(null, previous);
         }
+    }
+
+    private static async Task WaitForPaneAsync(NavigationView nav, NavigationViewPaneDisplayMode mode, bool open, string operation)
+    {
+        bool Ready() => nav.IsLoaded && nav.IsPaneVisible && nav.PaneDisplayMode == mode && nav.IsPaneOpen == open;
+        for (var attempt = 0; attempt < 150 && !Ready(); attempt++) await Task.Delay(20);
+        Check(Ready(), $"{operation} did not finish. Expected {mode}, open={open}; saw {nav.PaneDisplayMode}, open={nav.IsPaneOpen}, visible={nav.IsPaneVisible}.");
     }
 
     private static void Check(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }

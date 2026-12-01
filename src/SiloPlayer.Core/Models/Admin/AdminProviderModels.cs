@@ -360,6 +360,7 @@ public sealed class AdminPluginConfigSchema
     public string Description { get; set; } = "";
     public string JsonSchema { get; set; } = "";
     public bool Required { get; set; }
+    public AdminPluginForm? AdminForm { get; set; }
 }
 public sealed class AdminPluginConfigValue
 {

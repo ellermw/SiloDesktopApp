@@ -36,6 +36,7 @@ public partial class PlayerService
         var members = new StackPanel { Spacing = 8 };
         var memberScroll = new ScrollViewer { Content = members, MaxHeight = 160, IsTabStop = true,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        SiloPlayer.Helpers.ScrollbarGutter.Reserve(memberScroll); // viewer badges stay clear of the scrollbar while it scrolls
         AutomationProperties.SetName(memberScroll, HudText("web.player.watchTogether.viewersLabel", "Viewers"));
         footer.Children.Add(summary); footer.Children.Add(policy); footer.Children.Add(error); footer.Children.Add(memberScroll);
         XamlRoot? footerRoot = null;

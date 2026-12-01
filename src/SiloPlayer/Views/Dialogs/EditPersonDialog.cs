@@ -15,7 +15,7 @@ public sealed class EditPersonDialog : ContentDialog
     private readonly Dictionary<string, TextBox> _inputs = [];
     private readonly Dictionary<string, string> _original = [];
     private readonly Dictionary<string, StackPanel> _groups = [];
-    private readonly TextBlock _heading = new TextBlock { Text = "Edit Person Metadata", FontSize = 18, Height = 18, LineHeight = 18, LineStackingStrategy = LineStackingStrategy.BlockLineHeight, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
+    private readonly TextBlock _heading = new TextBlock { Text = "Edit Person Metadata", FontSize = 18, LineHeight = 18, LineStackingStrategy = LineStackingStrategy.BlockLineHeight, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
     private readonly Grid _form = new() { RowSpacing = 16, ColumnSpacing = 16 };
     private bool _pending;
     public bool HasSaved { get; private set; }
@@ -38,14 +38,18 @@ public sealed class EditPersonDialog : ContentDialog
         Add("birth_date", "web.item.editPerson.birthDate", person.BirthDate); Add("death_date", "web.item.editPerson.deathDate", person.DeathDate);
         Add("birthplace", "web.item.editPerson.birthplace", person.Birthplace); Add("homepage", "web.item.editPerson.homepage", person.Homepage);
         Add("tmdb_id", "web.item.dialog.tmdbId", person.TmdbId); Add("imdb_id", "web.item.dialog.imdbId", person.ImdbId); Add("tvdb_id", "web.item.dialog.tvdbId", person.TvdbId);
-        Content = new ScrollViewer { Content = _form, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        Content = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = _form, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        var body = (ScrollViewer)Content;
+        void FitForm() => _form.MaxWidth = body.Padding.Right > 0 && body.ActualWidth > 0
+            ? Math.Max(0, body.ActualWidth - body.Padding.Left - body.Padding.Right - _form.Margin.Left - _form.Margin.Right) : double.PositiveInfinity;
+        body.RegisterPropertyChangedCallback(Control.PaddingProperty, (_, _) => FitForm()); body.SizeChanged += (_, _) => FitForm();
         Opened += (_, _) => Reflow(); SizeChanged += (_, _) => Reflow();
         PrimaryButtonClick += Save;
     }
     private void Add(string key, string labelKey, string? value, bool full = false)
     {
         var group = new StackPanel { Spacing = 6, Tag = full }; _groups[key] = group;
-        group.Children.Add(new TextBlock { FontSize = 14, Height = 14, LineHeight = 14,
+        group.Children.Add(new TextBlock { FontSize = 14, LineHeight = 14,
             LineStackingStrategy = LineStackingStrategy.BlockLineHeight, FontWeight = Microsoft.UI.Text.FontWeights.Medium }.Keyed(labelKey));
         var input = new TextBox { Text = value ?? "", FontSize = 14, Tag = full, Height = 36, MinHeight = 36,
             Style = (Style)Application.Current.Resources["DarkTextBoxStyle"], CornerRadius = new CornerRadius(10) };
@@ -57,11 +61,14 @@ public sealed class EditPersonDialog : ContentDialog
     {
         var width = XamlRoot?.Size.Width ?? 800;
         var narrow = width < 640;
-        _form.Width = Math.Max(220, Math.Min(622, width - (narrow ? 92 : 82)));
-        var bodyWidth = _form.Width + (narrow ? 10 : 0);
+        var formWidth = Math.Max(220, Math.Min(622, width - (narrow ? 92 : 82)));
+        var bodyWidth = formWidth + (narrow ? 10 : 0);
+        // The scroller holds the width and the form fills it (less the narrow layout's 10px), so a scrolling form narrows beside its
+        // gutter instead of running under the bar; a form that fits keeps its width.
+        _form.Width = double.NaN; _form.Margin = new Thickness(0, 0, narrow ? 10 : 0, 0);
         var scroller = (ScrollViewer)Content;
         scroller.Width = bodyWidth;
-        scroller.HorizontalContentAlignment = HorizontalAlignment.Left;
+        scroller.HorizontalContentAlignment = HorizontalAlignment.Stretch;
         if (Title is Grid header) header.Width = bodyWidth;
         _heading.TextAlignment = narrow ? TextAlignment.Center : TextAlignment.Left;
         EditorDialogPresentation.ReflowCommands(this, narrow, new Thickness(24, 0, narrow ? 34 : 24, 24), buttonHeight: 36, stackNarrow: true);

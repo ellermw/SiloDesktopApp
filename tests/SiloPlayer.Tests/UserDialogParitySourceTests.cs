@@ -108,11 +108,12 @@ public sealed class UserDialogParitySourceTests
         var menu = ReadRepoFile("src", "SiloPlayer", "Services", "PlayerService.NativeSubtitles.cs");
 
         Assert.Contains("GetSubtitleAiStatusAsync(ct)", service);
-        Assert.Contains("var canTranslate = status.Enabled", service);
+        Assert.Contains("canTranslateTrack = status.Enabled", service);
         Assert.Contains("session?.SubtitleUrls.Any(IsTranslatableSubtitleSource) == true", service);
-        Assert.Contains("var canTranscribe = status.TranscribeEnabled", service);
+        Assert.Contains("canTranscribeAudio = status.TranscribeEnabled", service);
         Assert.Contains("currentVersion?.AudioTracks?.Count > 0", service);
-        Assert.Contains("available = canTranslate || canTranscribe;", service);
+        Assert.Contains("fileGeneration, canTranslateTrack, canTranscribeAudio)", service);
+        Assert.Contains("CanTranslateTrack ? \"translate\" : CanTranscribeAudio ? \"generate\"", menu);
         Assert.Contains("ai.Visibility = NativeSubtitleAiAvailable ? Visibility.Visible : Visibility.Collapsed;", menu);
         Assert.Contains("if (id == \"ai\" && !NativeSubtitleAiAvailable) return;", menu);
     }
