@@ -54,8 +54,19 @@ internal static class PlaybackDialogHost
     {
         0x0021 /* WM_MOUSEACTIVATE */ => new IntPtr(4) /* MA_NOACTIVATEANDEAT */,
         0x024B /* WM_POINTERACTIVATE */ => new IntPtr(3) /* PA_NOACTIVATE */,
+        0x0024 /* WM_GETMINMAXINFO */ => AllowNarrowScrim(hwnd, wParam, lParam),
         _ => DefSubclassProc(hwnd, message, wParam, lParam),
     };
+
+    // A scrim covers only the strip of video on its display, which can be narrower than Windows'
+    // minimum window size (136 px at 96 DPI). Clamped, it spilled onto the dialog's display.
+    private static IntPtr AllowNarrowScrim(IntPtr hwnd, IntPtr wParam, IntPtr lParam)
+    {
+        var result = DefSubclassProc(hwnd, 0x0024, wParam, lParam);
+        Marshal.WriteInt32(lParam, 24, 1); // MINMAXINFO.ptMinTrackSize.x
+        Marshal.WriteInt32(lParam, 28, 1); // MINMAXINFO.ptMinTrackSize.y
+        return result;
+    }
 
     [DllImport("user32.dll")]
     private static extern bool GetWindowRect(IntPtr hWnd, out Rect rect);

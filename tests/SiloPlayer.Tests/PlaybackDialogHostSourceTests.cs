@@ -38,5 +38,10 @@ public sealed class PlaybackDialogHostSourceTests
         Assert.Contains("var areas = DisplayArea.FindAll();", host, StringComparison.Ordinal);
         Assert.Contains("for (var index = 0; index < areas.Count; index++)", host, StringComparison.Ordinal);
         Assert.Contains("var screen = areas[index].OuterBounds;", host, StringComparison.Ordinal);
+        // A strip narrower than Windows' minimum window size keeps its exact width instead of spilling onto the
+        // dialog's display.
+        Assert.Contains("0x0024 /* WM_GETMINMAXINFO */ => AllowNarrowScrim(hwnd, wParam, lParam),", host, StringComparison.Ordinal);
+        Assert.Contains("Marshal.WriteInt32(lParam, 24, 1); // MINMAXINFO.ptMinTrackSize.x", host, StringComparison.Ordinal);
+        Assert.Contains("Marshal.WriteInt32(lParam, 28, 1); // MINMAXINFO.ptMinTrackSize.y", host, StringComparison.Ordinal);
     }
 }
