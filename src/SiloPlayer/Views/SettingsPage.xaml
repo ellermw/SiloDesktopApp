@@ -46,6 +46,14 @@
         <SolidColorBrush x:Key="SettingsPanelBrush" Color="{Binding Color, Source={StaticResource SurfaceBrush}}" Opacity="0.9" />
         <SolidColorBrush x:Key="SettingsBorderBrush" Color="{Binding Color, Source={StaticResource BorderBrush}}" Opacity="0.72" />
 
+        <ControlTemplate x:Key="BadgeAdjustOptionTemplate" TargetType="RadioButton">
+            <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{TemplateBinding CornerRadius}"
+                    Padding="{TemplateBinding Padding}">
+                <ContentPresenter Content="{TemplateBinding Content}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+            </Border>
+        </ControlTemplate>
+
         <!-- Current SettingsGroup: sections sit on the page, divided by hairlines. -->
         <Style x:Key="SettingsGroupStyle" TargetType="Border">
             <Setter Property="Background" Value="Transparent" />

@@ -119,6 +119,7 @@ public sealed class CurrentSettingsParitySourceTests
     {
         var service = ReadRepoFile("src", "SiloPlayer", "Services", "CardOverlayService.cs");
         var page = ReadRepoFile("src", "SiloPlayer", "Views", "SettingsPage.xaml.cs");
+        var adjust = ReadRepoFile("src", "SiloPlayer", "Views", "SettingsPage.OverlayAdjust.cs");
         var poster = ReadRepoFile("src", "SiloPlayer", "Controls", "PosterCard.xaml.cs");
 
         Assert.Contains("string? AccentColor", service);
@@ -128,7 +129,9 @@ public sealed class CurrentSettingsParitySourceTests
         Assert.Contains("public async Task SaveAsync(CardOverlayPrefs", service);
         Assert.Contains("OverlayAccentOptions", page);
         Assert.Contains("BuildCardOverlayPresetCards", page);
-        Assert.Contains("BuildCardOverlayAccentFlyout", page);
+        Assert.Contains("BuildBadgeAdjust", page);
+        Assert.Contains("BuildBadgeColors(config.AccentColor", adjust);
+        Assert.Contains("item with { AccentColor = value }", adjust);
         Assert.Contains("OverlayBadgeRenderer.Build", poster);
     }
 

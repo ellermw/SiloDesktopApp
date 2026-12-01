@@ -246,17 +246,44 @@ internal static class AdvancedOverlayNativeFixture
         Invoke(lookHost.Children.OfType<Button>().Single(button => button.Content as string == "Use preset look"));
         await UntilAsync(() => ((CardOverlayPrefs)Get(page, "_cardOverlayDraft")!).Style == new OverlayStyle(), "native preset-look reset did not clear style overrides");
         Check(true, "actual preset-look reset restores all preset defaults");
+        ((CancellationTokenSource?)Get(page, "_overlaySaveCts"))?.Cancel();
+        await UntilAsync(() => Get(page, "_overlaySaveCts") == null);
         var rowBuilder = typeof(SettingsPage).GetMethod("BuildCardOverlayRow", BindingFlags.NonPublic | BindingFlags.Instance)!;
         var row = (Grid)rowBuilder.Invoke(page, [OverlayRegistry.All.Single(def => def.Id == "resolution"), service.GetDocument().Items["resolution"]])!;
         surface.Children.Add(row); await PauseAsync(surface);
-        var images = row.Children.OfType<StackPanel>().SelectMany(panel => panel.Children.OfType<Button>()).Single(button => button.Content as string == "Images");
-        var flyout = (Flyout)images.Flyout; flyout.ShowAt(images); await Task.Delay(80);
-        var imageControls = (StackPanel)((ScrollViewer)flyout.Content).Content;
+        foreach (var scale in new[] { "default", "x-large" })
+        {
+            TextClipProbe.TextSize(row, scale);
+            await MediaParityNativeFixture.CaptureAsync(row, $"badge-adjust-row-{scale}.png");
+        }
+        TextClipProbe.TextSize(row, "default");
+        var adjust = row.Children.OfType<StackPanel>().SelectMany(panel => panel.Children.OfType<Button>()).Single();
+        var writesBeforeAdjust = wire.Saves;
+        var flyout = (Flyout)adjust.Flyout; flyout.ShowAt(adjust); await Task.Delay(150);
+        var popup = (ScrollViewer)flyout.Content;
+        var diagram = Descendants(popup).OfType<Canvas>().Single(element => Microsoft.UI.Xaml.Automation.AutomationProperties.GetAutomationId(element) == "BadgeAdjustPosition");
+        var markers = diagram.Children.OfType<RadioButton>().ToArray();
+        Check(markers.Length == 5 && markers.Count(marker => marker.IsChecked == true) == 1
+            && markers.All(marker => marker.ActualWidth > 0 && marker.ActualHeight > 0)
+            && diagram.Children.OfType<Microsoft.UI.Xaml.Shapes.Ellipse>().Count() == 1, "Adjust shows the five selectable positions and the reserved watch-status corner");
+        foreach (var scale in new[] { "default", "x-large" })
+        {
+            TextClipProbe.TextSize(popup, scale);
+            await MediaParityNativeFixture.CaptureAsync(popup, $"badge-adjust-popover-{scale}.png");
+            TextClipProbe.NotCut((Grid)((Border)diagram.Parent).Parent, "badge position copy " + scale);
+        }
+        TextClipProbe.TextSize(popup, "default");
+        Check(wire.Saves == writesBeforeAdjust, "opening Adjust does not save an override");
+        markers.Single(marker => Equals(marker.Tag, OverlayPosition.BottomRight)).IsChecked = true;
+        await UntilAsync(() => service.GetDocument().Items["resolution"].Position == OverlayPosition.BottomRight && wire.Saves > writesBeforeAdjust,
+            "the selected position did not reach the profile settings API");
+        Check(markers.Count(marker => marker.IsChecked == true) == 1 && popup.IsLoaded, "choosing a new position saves it and keeps Adjust open");
+        var imageControls = Descendants(popup).OfType<StackPanel>().Single(element => Microsoft.UI.Xaml.Automation.AutomationProperties.GetAutomationId(element) == "BadgeAdjustImages");
         var imageChoice = imageControls.Children.OfType<ComboBox>().First(); imageChoice.SelectedIndex = 1;
         Check(((CardOverlayPrefs)Get(page, "_cardOverlayDraft")!).Items["resolution"].Image == service.Images[0].Ref, "actual image-library selector updates the image preference");
         imageControls.Children.OfType<TextBox>().Single().Text = "2160p";
         imageControls.Children.OfType<ComboBox>().Last().SelectedIndex = 1;
-        var add = imageControls.Children.OfType<Button>().Single(button => button.Content as string == "Add value image");
+        var add = imageControls.Children.OfType<Button>().Single(button => button.Content as string == "Add the value image");
         Check(add.IsEnabled, "exact raw key and image enable explicit native assignment");
         Invoke(add);
         await Task.Delay(40);
