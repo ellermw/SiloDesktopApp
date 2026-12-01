@@ -17,6 +17,66 @@ internal static class AudiobookMiniBarNarrowNativeFixture
 {
     private const BindingFlags Private = BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
 
+    internal static async Task CaptureSidebarAsync(SiloPlayer.MainWindow window, PlayerService player)
+    {
+        var root = (FrameworkElement)window.Content;
+        var nav = (NavigationView)root.FindName("NavView");
+        var frame = (Frame)root.FindName("ContentFrame");
+        var mini = (MiniPlayerBar)root.FindName("MiniPlayerBarControl");
+        var audiobookDock = (Grid)root.FindName("AudiobookMiniPlayerDock");
+        var videoDock = (Grid)root.FindName("VideoMiniPlayerDock");
+        var isAudiobook = typeof(PlayerService).GetProperty(nameof(PlayerService.IsAudiobook))!;
+
+        async Task SwitchModeAsync(bool audiobook)
+        {
+            isAudiobook.SetValue(player, audiobook);
+            var presentationChanged = (Action)typeof(PlayerService).GetField(nameof(PlayerService.AudiobookPresentationChanged), Private)!.GetValue(player)!;
+            presentationChanged();
+            await Task.Delay(150);
+            root.UpdateLayout();
+            if (player.State != PlayerState.Minimized || mini.Visibility != Visibility.Visible)
+                throw new InvalidOperationException("Switching media type must leave the mini bar visible and minimized.");
+        }
+
+        void AssertAudiobookDock(string sidebar)
+        {
+            var contentBounds = Bounds(frame, root);
+            var miniBounds = Bounds(mini, root);
+            Program.Log($"TRACE mini sidebar {sidebar}: content starts at {contentBounds.Left:F0}; mini bar starts at {miniBounds.Left:F0}.");
+            if (!ReferenceEquals(mini.Parent, audiobookDock) || nav.Margin.Bottom != 0
+                || Math.Abs(contentBounds.Left - miniBounds.Left) > 1 || Math.Abs(contentBounds.Bottom - miniBounds.Top) > 1
+                || Math.Abs(miniBounds.Right - root.ActualWidth) > 1 || Math.Abs(miniBounds.Bottom - root.ActualHeight) > 1)
+                throw new InvalidOperationException($"The audiobook mini bar must dock beneath the content beside the {sidebar} sidebar.");
+        }
+
+        isAudiobook.SetValue(player, true);
+        typeof(PlayerService).GetProperty(nameof(PlayerService.Title))!.SetValue(player, "Fixture audiobook");
+        player.SetState(PlayerState.Minimized);
+        foreach (var expanded in new[] { true, false })
+        {
+            typeof(SiloPlayer.MainWindow).GetMethod("RememberDesktopSidebarState", Private)!.Invoke(window, [expanded]);
+            typeof(SiloPlayer.MainWindow).GetMethod("ApplyResponsiveShellLayout", Private)!.Invoke(window, [false]);
+            await Task.Delay(500);
+            root.UpdateLayout();
+            if (!nav.IsPaneVisible || nav.IsPaneOpen != expanded || mini.Visibility != Visibility.Visible)
+                throw new InvalidOperationException("The fixture did not reach the requested pane and audiobook state.");
+            var sidebar = expanded ? "expanded" : "collapsed";
+            await MediaParityNativeFixture.CaptureAsync(root, $"audiobook-mini-sidebar-{sidebar}.png");
+            AssertAudiobookDock(sidebar);
+            Program.Log($"PASS: the audiobook mini bar meets the {sidebar} sidebar and reserves only its own space.");
+        }
+        await SwitchModeAsync(false);
+        var videoBounds = Bounds(mini, root);
+        if (!ReferenceEquals(mini.Parent, videoDock) || nav.Margin.Bottom != 132
+            || Math.Abs(videoBounds.Width - root.ActualWidth) > 1 || Math.Abs(videoBounds.Bottom - root.ActualHeight) > 1)
+            throw new InvalidOperationException("The video mini bar must return to its full-width dock after an audiobook.");
+        Program.Log("PASS: the video mini bar returns to its full-width dock after audiobook playback.");
+        await SwitchModeAsync(true);
+        AssertAudiobookDock("collapsed");
+        Program.Log("PASS: the audiobook mini bar returns to its content dock after video playback.");
+        player.SetState(PlayerState.Idle);
+    }
+
     internal static async Task RunAsync(StackPanel parent)
     {
         var differences = new List<string>();

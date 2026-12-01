@@ -761,6 +761,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 Exit();
                 return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "audiobook-mini-sidebar")
+            {
+                await ProfileMenuNavigationNativeFixture.RunAsync();
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "profile-menu-navigation")
             {
                 await ProfileMenuNavigationNativeFixture.RunAsync();
