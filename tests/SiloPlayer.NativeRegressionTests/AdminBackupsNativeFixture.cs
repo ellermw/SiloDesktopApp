@@ -646,13 +646,13 @@ internal static class AdminBackupsNativeFixture
             Check(headingRuns.Length == 3 && ReferenceEquals(headingText.Foreground, Application.Current.Resources["PrimaryTextBrush"]) && headingRuns[0].FontWeight.Weight == 500
                 && ReferenceEquals(headingRuns[2].Foreground, Application.Current.Resources["SecondaryTextBrush"]), "the heading's name is foreground medium and its count muted");
             heading!.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false }); await Task.Delay(200);
-            if (await PointerOverAsync(window, heading))
-            {
-                Check(ReferenceEquals(headingRuns[2].Foreground, Application.Current.Resources["PrimaryTextBrush"]), "the heading's count brightens under the pointer");
-                await MediaParityNativeFixture.CaptureAsync(outer, "backups-restore-heading-hover-1440.png");
-                Check(await PointerOverAsync(window, null) && ReferenceEquals(headingRuns[2].Foreground, Application.Current.Resources["SecondaryTextBrush"]), "the count is muted again when the pointer leaves");
-            }
-            else Program.Log("SKIP: the pointer could not be placed over the restore library heading; hover not checked.");
+            // The count follows the heading's hover state, which the pointer sets; the state is set directly here so the check does not
+            // depend on the lane's real pointer.
+            VisualStateManager.GoToState(heading, "PointerOver", false); await Task.Delay(100);
+            Check(ReferenceEquals(headingRuns[2].Foreground, Application.Current.Resources["PrimaryTextBrush"]), "the heading's count brightens while the heading shows hover");
+            await MediaParityNativeFixture.CaptureAsync(outer, "backups-restore-heading-hover-1440.png");
+            VisualStateManager.GoToState(heading, "Normal", false); await Task.Delay(100);
+            Check(ReferenceEquals(headingRuns[2].Foreground, Application.Current.Resources["SecondaryTextBrush"]), "the count is muted again when hover ends");
             await CaptureWidths(outer, "restore-choose");
             window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(560, 900));
             Check(await Reaches(() => Find<CheckBox>(restorePage, "RestoreItem-libraries-lib-1")?.Content is StackPanel { Orientation: Orientation.Vertical }), "a narrow restore row stacks the name above its detail");
@@ -1016,34 +1016,6 @@ internal static class AdminBackupsNativeFixture
         window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1440, 900));
         await Task.Delay(300);
     }
-
-    /// <summary>Moves the real pointer over <paramref name="target"/> (or off the window when null); false when the window can't take it.</summary>
-    private static async Task<bool> PointerOverAsync(Window window, FrameworkElement? target)
-    {
-        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
-        HoverSetForegroundWindow(hwnd);
-        var point = new HoverPoint();
-        if (target != null)
-        {
-            var scale = target.XamlRoot.RasterizationScale;
-            var at = target.TransformToVisual(null).TransformPoint(new Windows.Foundation.Point(target.ActualWidth / 2, target.ActualHeight / 2));
-            point = new HoverPoint { X = (int)Math.Round(at.X * scale), Y = (int)Math.Round(at.Y * scale) };
-            if (!HoverClientToScreen(hwnd, ref point)) return false;
-        }
-        else if (!HoverClientToScreen(hwnd, ref point)) return false; // the window corner, off every heading
-        else { point.X += 5; point.Y += 5; }
-        if (!HoverSetCursorPos(point.X, point.Y)) return false;
-        await Task.Delay(250);
-        return target == null || HoverGetAncestor(HoverWindowFromPoint(point), 2) == hwnd;
-    }
-
-    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
-    private struct HoverPoint { public int X, Y; }
-    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "ClientToScreen")] private static extern bool HoverClientToScreen(nint hwnd, ref HoverPoint point);
-    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "SetCursorPos")] private static extern bool HoverSetCursorPos(int x, int y);
-    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "SetForegroundWindow")] private static extern bool HoverSetForegroundWindow(nint hwnd);
-    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "WindowFromPoint")] private static extern nint HoverWindowFromPoint(HoverPoint point);
-    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "GetAncestor")] private static extern nint HoverGetAncestor(nint window, uint flag);
 
     private static Window App_Window = null!;
 

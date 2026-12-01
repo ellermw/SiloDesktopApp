@@ -330,8 +330,17 @@ public sealed partial class AdminBackupsPage : Page, IAdminGutterScrollPage, IAd
         content.Children.Add(text);
         var button = new Button { Content = content, Padding = new(4, 2, 4, 2), Background = new SolidColorBrush(Colors.Transparent), BorderThickness = new(0), MinHeight = 0 };
         foreach (var state in new[] { "PointerOver", "Pressed" }) button.Resources["ButtonBackground" + state] = new SolidColorBrush(Colors.Transparent);
-        button.PointerEntered += (_, _) => count.Foreground = UiKit.Brush("PrimaryTextBrush");
-        button.PointerExited += (_, _) => count.Foreground = UiKit.Brush("SecondaryTextBrush");
+        // The count follows the button's own hover state (its CommonStates group), so it brightens exactly while the button shows hover.
+        var following = false;
+        button.Loaded += (_, _) =>
+        {
+            if (following || VisualTreeHelper.GetChildrenCount(button) == 0 || VisualTreeHelper.GetChild(button, 0) is not FrameworkElement root) return;
+            var states = VisualStateManager.GetVisualStateGroups(root).FirstOrDefault(group => group.Name == "CommonStates");
+            if (states == null) return;
+            following = true;
+            states.CurrentStateChanged += (_, change) =>
+                count.Foreground = UiKit.Brush(change.NewState?.Name is "PointerOver" or "Pressed" ? "PrimaryTextBrush" : "SecondaryTextBrush");
+        };
         AutomationProperties.SetName(button, name + " " + counts);
         AutomationProperties.SetAutomationId(button, id);
         button.Click += (_, _) => toggle();
