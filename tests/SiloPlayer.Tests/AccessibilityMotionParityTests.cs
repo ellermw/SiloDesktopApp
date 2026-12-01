@@ -227,8 +227,9 @@ public sealed class AccessibilityMotionParityTests
         var tokens = Regex.Matches(service, @"private static readonly string\[\] System\w+Tokens\s*=\s*\[(?<list>[^\]]*)\]")
             .SelectMany(m => Regex.Matches(m.Groups["list"].Value, "\"(?<t>\\w+)\"").Select(t => t.Groups["t"].Value))
             .ToArray();
-        Assert.Equal(35, tokens.Length); // 30 palette tokens plus the five red roles (Error, ErrorLabel, ErrorTint, DestructiveFill, DestructiveForeground)
+        Assert.Equal(36, tokens.Length); // 30 palette tokens, five destructive roles, and the success label.
         Assert.Contains("InputBorder", tokens);
+        Assert.Contains("SuccessLabel", tokens);
 
         foreach (var token in tokens)
         {
