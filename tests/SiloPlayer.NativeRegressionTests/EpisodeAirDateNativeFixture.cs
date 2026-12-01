@@ -89,16 +89,8 @@ internal static class EpisodeAirDateNativeFixture
                 "Hero metadata used the wrong episode identity.");
         }
 
-        var tonight = new WatchTonightDialog();
-        var sports = new SwipeCard { Type = "episode", SeriesTitle = "NBA", Title = Game, SeasonNumber = 2026, EpisodeNumber = 296,
-            EpisodeLabels = "air_date", AirDate = Date };
-        var pilot = new SwipeCard { Type = "episode", SeriesTitle = "Numbered series", Title = Pilot, SeasonNumber = 1, EpisodeNumber = 5, AirDate = Date };
-        Require(Descendants((DependencyObject)Call(tonight, "BuildBackFace", sports)!).OfType<TextBlock>().Any(text => text.Text == Joined)
-            && Descendants((DependencyObject)Call(tonight, "BuildBackFace", pilot)!).OfType<TextBlock>().Any(text => text.Text.StartsWith("S1 E5")),
-            "Watch Tonight did not preserve the two episode label styles.");
-
         host.Children.Remove(panel);
-        Program.Log($"PASS: browse and Continue Watching cards, hero and Watch Tonight episode labels at {width}px.");
+        Program.Log($"PASS: browse and Continue Watching cards and hero episode labels at {width}px.");
     }
 
     private static async Task CheckDetail(Grid host, int width, int height, string? mode)

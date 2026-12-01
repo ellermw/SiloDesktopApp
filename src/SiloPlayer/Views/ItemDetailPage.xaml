@@ -1283,9 +1283,9 @@
 
                     <!-- Seasons (for series only) -->
                     <StackPanel x:Name="SeasonsSection" Visibility="Collapsed" Spacing="12">
-                        <Grid Margin="0,0,0,8">
-                            <TextBlock Text="Seasons" Style="{StaticResource TitleTextStyle}" FontSize="20" LineHeight="28" LineStackingStrategy="BlockLineHeight"  loc:Localized.Text="web.detail.seasons.heading"/>
-                            <TextBlock x:Name="SeasonsTotalText" HorizontalAlignment="Right"
+                        <Grid Margin="0,0,0,8" ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                            <TextBlock Text="Seasons" Style="{StaticResource TitleTextStyle}" MinWidth="0" TextTrimming="CharacterEllipsis" FontSize="20" LineHeight="28" LineStackingStrategy="BlockLineHeight"  loc:Localized.Text="web.detail.seasons.heading"/>
+                            <TextBlock x:Name="SeasonsTotalText" Grid.Column="1" HorizontalAlignment="Right"
                                        VerticalAlignment="Bottom" FontSize="14"
                                        Foreground="{StaticResource SecondaryTextBrush}" />
                         </Grid>
@@ -1361,9 +1361,9 @@
 
                     <!-- Episodes (shown when a season is selected) -->
                     <StackPanel x:Name="EpisodesSection" Visibility="Collapsed" Spacing="12">
-                        <Grid>
-                            <TextBlock x:Name="EpisodesHeader" Style="{StaticResource TitleTextStyle}" FontSize="18" />
-                            <TextBlock x:Name="EpisodesTotalText"
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                            <TextBlock x:Name="EpisodesHeader" Style="{StaticResource TitleTextStyle}" FontSize="18" MinWidth="0" TextTrimming="CharacterEllipsis" />
+                            <TextBlock x:Name="EpisodesTotalText" Grid.Column="1"
                                        HorizontalAlignment="Right"
                                        VerticalAlignment="Center"
                                        FontSize="14"

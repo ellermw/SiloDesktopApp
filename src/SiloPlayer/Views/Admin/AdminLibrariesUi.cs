@@ -164,8 +164,7 @@ internal static class AdminLibrariesUi
     {
         var data = PathData(name);
         if (data == null) return WebUiIcon.Create(name, size, foreground);
-        var path = (Microsoft.UI.Xaml.Shapes.Path)XamlReader.Load("<Path xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Data='" + data +
-            "' StrokeThickness='2' StrokeStartLineCap='Round' StrokeEndLineCap='Round' StrokeLineJoin='Round'/>");
+        var path = SiloPlayer.Controls.WebUiIcon.CreatePath(data);
         var brush = foreground ?? Brush("PrimaryTextBrush");
         path.Stroke = brush;
         if (fill) path.Fill = brush;

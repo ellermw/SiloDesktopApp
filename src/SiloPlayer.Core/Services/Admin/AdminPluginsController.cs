@@ -82,7 +82,6 @@ public sealed class AdminPluginsController : IDisposable
 
     public AdminPluginsState State { get { lock (_gate) return _state; } }
     public MonitorAuthorityLease? Owner => _lifetime.Owner;
-    public string? DetailPluginId => _detailPluginId;
     public event Action? Changed;
     public event Action? Retired;
 

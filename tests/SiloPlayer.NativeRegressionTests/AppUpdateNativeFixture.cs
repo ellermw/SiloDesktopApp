@@ -77,13 +77,14 @@ internal static partial class AppUpdateNativeFixture
             Directory.CreateDirectory(updates.CacheDirectory);
             var result = Path.Combine(updates.CacheDirectory, "last-result.json");
             await File.WriteAllTextAsync(result, JsonSerializer.Serialize(new { state = "installed", message = "Update installed successfully.", version = typeof(App).Assembly.GetName().Version!.ToString(4) }));
-            var read = typeof(MainWindow).GetMethod("ReadUpdateResult", BindingFlags.Instance | BindingFlags.NonPublic)!;
-            read.Invoke(window, null);
+            var read = typeof(MainWindow).GetMethod("ReadUpdateResultAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            Task ReadResultAsync() => (Task)read.Invoke(window, null)!;
+            await ReadResultAsync();
             var installed = ReleaseVersion.FromAssembly(typeof(App).Assembly);
             var text = "Silo was updated successfully to " + installed.Text + (installed.IsPrerelease ? " (Beta)" : "") + ".";
             await Until(() => Descendants<TextBlock>(root).Any(x => x.Text == text));
             if (File.Exists(result)) throw new InvalidOperationException("Full-update success feedback was not consumed.");
-            read.Invoke(window, null);
+            await ReadResultAsync();
             if (Descendants<TextBlock>(root).Count(x => x.Text == text) != 1) throw new InvalidOperationException("Success feedback repeated.");
             await Task.Delay(400); // Capture after the existing260ms toast entry animation.
             DependencyObject successToast = Descendants<TextBlock>(root).Single(x => x.Text == text);
@@ -97,11 +98,11 @@ internal static partial class AppUpdateNativeFixture
                 var feedback = new Dictionary<string, object?> { ["state"] = "installed", ["message"] = message };
                 if (recorded is not null) feedback["version"] = recorded;
                 await File.WriteAllTextAsync(result, JsonSerializer.Serialize(feedback));
-                read.Invoke(window, null);
+                await ReadResultAsync();
                 var warning = "Previous update: " + message;
                 await Until(() => Descendants<TextBlock>(root).Any(x => x.Text == warning));
                 if (File.Exists(result)) throw new InvalidOperationException("Unverified full-update result was not consumed.");
-                read.Invoke(window, null);
+                await ReadResultAsync();
                 if (Descendants<TextBlock>(root).Count(x => x.Text == warning) != 1)
                     throw new InvalidOperationException("Unverified update feedback repeated.");
             }

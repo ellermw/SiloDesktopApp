@@ -224,6 +224,75 @@ internal static class Oct24TrackChoicesNativeFixture
                 await CaptureInWindowAsync($"gutter-detail-audio-{size}.png", $"Item Detail audio popover, sixteen tracks, {size}", overflowing: true);
                 ScrollbarGutterProbe.TextSize(audioScroller, "default");
             }
+
+            // Text size: the version menu (Auto and four files) at Large and Extra Large text: no item cuts its label.
+            var menuVersions = new List<FileVersion>
+            {
+                version, otherVersion,
+                new() { FileId = 61, Resolution = "1080p", EditionKey = "", AudioTracks = [new() { Language = "en", Default = true }] },
+                new() { FileId = 62, Resolution = "480p", EditionKey = "", AudioTracks = [new() { Language = "en", Default = true }] },
+            };
+            Call(page, "BuildVersionFlyout", menuVersions, false, null, null);
+            var menu = (MenuFlyout)page.FindName("VersionFlyout");
+            Require(menu.Items.OfType<MenuFlyoutItem>().Count() >= 4, "the version menu lists Auto and the files: " + menu.Items.Count);
+            foreach (var size in new[] { "large", "x-large" })
+            {
+                menu.ShowAt(page); await Task.Delay(300);
+                var presenter = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot).Select(popup => popup.Child).Where(child => child != null)
+                    .SelectMany(child => TextClipProbe.Descendants(child!).Prepend(child!)).OfType<MenuFlyoutPresenter>().First();
+                TextClipProbe.TextSize(presenter, size); await Task.Delay(150); presenter.UpdateLayout();
+                TextClipProbe.NotCut(presenter, $"Version menu, {size}");
+                foreach (var menuItem in TextClipProbe.Descendants(presenter).OfType<MenuFlyoutItem>())
+                    Require(menuItem.ActualHeight + .5 >= menuItem.DesiredSize.Height, $"menu item '{menuItem.Text}' is shorter than its content at {size}");
+                TextClipProbe.TextSize(presenter, "default"); menu.Hide(); await Task.Delay(200);
+                // A menu opens in a popup window a capture cannot render: the same labels in the app's menu-item style are checked again
+                // and captured on a menu presenter in the app window.
+                var copy = new MenuFlyoutPresenter { HorizontalAlignment = HorizontalAlignment.Left };
+                foreach (var source in menu.Items)
+                    copy.Items.Add(source switch
+                    {
+                        ToggleMenuFlyoutItem toggle => new ToggleMenuFlyoutItem { Text = toggle.Text, IsChecked = toggle.IsChecked },
+                        MenuFlyoutItem item => new MenuFlyoutItem { Text = item.Text },
+                        _ => new MenuFlyoutSeparator(),
+                    });
+                parent.Children.Add(copy);
+                try
+                {
+                    copy.UpdateLayout(); await Task.Delay(200);
+                    TextClipProbe.TextSize(copy, size); await Task.Delay(150); copy.UpdateLayout();
+                    TextClipProbe.NotCut(copy, $"Version menu in the window, {size}");
+                    await MediaParityNativeFixture.CaptureAsync(copy, $"clip-version-menu-{size}.png");
+                }
+                finally { parent.Children.Remove(copy); }
+            }
+
+            // Text size: Item Detail season and episode headings at 460px with their counts, Large and Extra Large: neither is cut and
+            // the heading never runs under its count.
+            var seasonsCount = (TextBlock)page.FindName("SeasonsTotalText"); var episodesCount = (TextBlock)page.FindName("EpisodesTotalText");
+            var episodesHeading = (TextBlock)page.FindName("EpisodesHeader");
+            var seasonsHeading = ((Grid)seasonsCount.Parent).Children.OfType<TextBlock>().First(text => !ReferenceEquals(text, seasonsCount));
+            var shownSections = new List<UIElement>();
+            foreach (var section in new[] { (UIElement)page.FindName("SeasonsSection"), (UIElement)page.FindName("EpisodesSection") })
+                for (DependencyObject? node = section; node != null && !ReferenceEquals(node, page); node = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(node))
+                    if (node is UIElement hidden && hidden.Visibility == Visibility.Collapsed) { hidden.Visibility = Visibility.Visible; shownSections.Add(hidden); }
+            seasonsCount.Text = "12 seasons"; episodesCount.Text = "24 episodes";
+            episodesHeading.Text = "Season 4: The Long Way Home Through the Northern Mountains";
+            var detailWidth = page.Width; page.Width = 460; page.UpdateLayout(); await Task.Delay(200);
+            foreach (var size in new[] { "large", "x-large" })
+            {
+                TextClipProbe.TextSize((DependencyObject)seasonsCount.Parent, size); TextClipProbe.TextSize((DependencyObject)episodesCount.Parent, size);
+                page.UpdateLayout(); await Task.Delay(150);
+                TextClipProbe.NotCut((DependencyObject)seasonsCount.Parent, $"Seasons heading and count at 460px, {size}");
+                TextClipProbe.NotCut((DependencyObject)episodesCount.Parent, $"Episodes heading and count at 460px, {size}");
+                TextClipProbe.Apart(seasonsHeading, seasonsCount, page, $"Seasons heading and its count at 460px, {size}");
+                TextClipProbe.Apart(episodesHeading, episodesCount, page, $"Episodes heading and its count at 460px, {size}");
+                ((FrameworkElement)page.FindName("SeasonsSection")).StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = 0 });
+                await Task.Delay(200);
+                await MediaParityNativeFixture.CaptureAsync(page, $"clip-detail-season-episode-headings-{size}.png");
+            }
+            TextClipProbe.TextSize((DependencyObject)seasonsCount.Parent, "default"); TextClipProbe.TextSize((DependencyObject)episodesCount.Parent, "default");
+            foreach (var hidden in shownSections) hidden.Visibility = Visibility.Collapsed;
+            page.Width = detailWidth;
         }
         finally
         {

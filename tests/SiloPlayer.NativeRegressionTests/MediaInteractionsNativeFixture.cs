@@ -314,7 +314,7 @@ internal static class MediaInteractionsNativeFixture
         if (readyBody.RootElement.GetProperty("type").GetString() != "lobby_ready" || !readyBody.RootElement.GetProperty("ready").GetBoolean()) throw new InvalidOperationException("Guest readiness isn't sent over its actual socket.");
         var snapshot = Snapshot(); snapshot.Members[1].LobbyReady = true;
         await SendAsync(hostServer, JsonSerializer.Serialize(new { type = "snapshot", room = snapshot }, Json));
-        Invoke(host, "HandleFrame", await ReceiveAsync(hostSocket));
+        Invoke(host, "HandleFrameAt", await ReceiveAsync(hostSocket), DateTimeOffset.UtcNow);
         if (host.Room?.Members[1].LobbyReady != true) throw new InvalidOperationException("Host doesn't consume guest readiness from real socket snapshot.");
         host.Room!.Phase = "playing"; host.Room.SelfCanControlTransport = true; host.AttachSession("fixture-session"); await ReceiveAsync(hostServer);
         host.RequestTransport("pause", 123, false);
@@ -322,9 +322,9 @@ internal static class MediaInteractionsNativeFixture
         if (request.RootElement.GetProperty("action").GetString() != "pause") throw new InvalidOperationException("Host native transport does not emit pause request.");
         string? applied = null; guest.TransportCommandReceived += command => applied = command.Action;
         await SendAsync(guestServer, "{\"type\":\"transport_command\",\"action\":\"pause\",\"position_seconds\":123,\"is_paused\":true}");
-        Invoke(guest, "HandleFrame", await ReceiveAsync(guestSocket));
+        Invoke(guest, "HandleFrameAt", await ReceiveAsync(guestSocket), DateTimeOffset.UtcNow);
         if (applied != "pause") throw new InvalidOperationException("Guest does not apply host transport callback.");
-        await SendAsync(guestServer, "{\"type\":\"error\",\"message\":\"Fixture permission rejection\"}"); Invoke(guest, "HandleFrame", await ReceiveAsync(guestSocket));
+        await SendAsync(guestServer, "{\"type\":\"error\",\"message\":\"Fixture permission rejection\"}"); Invoke(guest, "HandleFrameAt", await ReceiveAsync(guestSocket), DateTimeOffset.UtcNow);
         if (guest.ErrorMessage != "Fixture permission rejection") throw new InvalidOperationException("Socket rejection isn't visible to the guest.");
         Set(host, "_ws", null); Set(guest, "_ws", null); listener.Stop();
         Program.Log("PASS: isolated host/guest actual ClientWebSocket exchange: readiness snapshot, host pause request, guest command callback and rejected command feedback.");

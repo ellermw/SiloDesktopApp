@@ -179,6 +179,110 @@ internal static class OscHudStatesNativeFixture
         Program.Log($"PASS: {snapshots} video-pipeline snapshots across two loads and {loggedRestarts} playback restarts.");
     }
 
+
+    internal static async Task VerifyOscTickLifecycleAsync(Window owner)
+    {
+        using var video = new MpvVideoWindow();
+        using var player = new MpvPlayer();
+        owner.AppWindow.MoveAndResize(new RectInt32(-20000, -20000, 960, 540));
+        video.Create(WinRT.Interop.WindowNative.GetWindowHandle(owner));
+        video.Show();
+        player.InitializeWithWindow(video.Hwnd);
+        video.SetMpv(player);
+        var script = Path.Combine(Program.AppDirectory, "libs", "mpv", "scripts", "silo-osc.lua");
+        var observer = Path.Combine(Program.ResultDirectory, "osc-tick-observer.lua");
+        var reports = new ConcurrentDictionary<string, TaskCompletionSource<string[]>>();
+        var cursorVisibility = 0;
+        player.ScriptMessageReceived += message =>
+        {
+            if (message.Length == 6 && message[0] == "silo-osc-ticks" && reports.TryRemove(message[1], out var report))
+                report.TrySetResult(message);
+            else if (message is ["silo-cursor-visible"]) Volatile.Write(ref cursorVisibility, 1);
+            else if (message is ["silo-cursor-hidden"]) Volatile.Write(ref cursorVisibility, -1);
+        };
+        await File.WriteAllTextAsync(observer, await File.ReadAllTextAsync(script) + """
+
+            local ticks = 0
+            local original = render_osc
+            render_osc = function(...) ticks = ticks + 1; return original(...) end
+            mp.register_script_message('osc-tick-fixture-query', function(request)
+                mp.commandv('script-message', 'silo-osc-ticks', request, tostring(ticks),
+                    tostring(state.tick_timer:is_enabled()), tostring(state.current_alpha),
+                    tostring(#(state.playback_failure_actions or {}) == 2))
+            end)
+            """);
+        Command(player, "load-script", observer);
+        async Task<(int Count, bool Enabled, double Alpha, bool FailureCard)> Read()
+        {
+            var id = Guid.NewGuid().ToString("N");
+            var reply = reports[id] = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            player.SendScriptMessage("osc-tick-fixture-query", id);
+            var message = await reply.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            return (int.Parse(message[2]), bool.Parse(message[3]),
+                double.Parse(message[4], System.Globalization.CultureInfo.InvariantCulture), bool.Parse(message[5]));
+        }
+        async Task<int> CountAsync(bool enabled)
+        {
+            await Task.Delay(150);
+            var start = await Read();
+            await Task.Delay(1000);
+            var end = await Read();
+            Require(end.Enabled == enabled, "Unexpected Lua redraw timer state.");
+            return end.Count - start.Count;
+        }
+        var initial = await CountAsync(false);
+        var clip = Path.Combine(Program.ResultDirectory, "osc-lifecycle.y4m");
+        GenerateClip(clip, 48, 900);
+        async Task LoadClip()
+        {
+            var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void Restarted() => ready.TrySetResult();
+            player.PlaybackRestarted += Restarted;
+            try
+            {
+                player.LoadFile(clip);
+                await ready.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            finally { player.PlaybackRestarted -= Restarted; }
+        }
+        await LoadClip();
+        var visible = await CountAsync(true);
+        player.SendScriptMessage("osc-set-visibility", "false");
+        var disabled = await CountAsync(false);
+        player.SendScriptMessage("osc-set-visibility", "true");
+        player.SendScriptMessage("osc-hide");
+        await Task.Delay(450);
+        Require((await Read()).Alpha < .1, "OSC did not fade normally after it resumed.");
+        player.SendScriptMessage("osc-mouse-move", "450", "290", "true");
+        await Task.Delay(450);
+        Require((await Read()).Alpha > .95, "First pointer move did not fade the resumed OSC in.");
+        player.Pause();
+        player.Stop();
+        var idle = await CountAsync(false);
+        Require(initial == 0 && disabled == 0 && idle == 0 && visible >= 20,
+            $"Unexpected redraws per second: prewarm={initial}, visible={visible}, disabled={disabled}, stopped={idle}.");
+        Require((await Read()).Alpha == 0, "The transport HUD was left visible after stopping playback.");
+
+        player.Play();
+        await LoadClip();
+        player.SendScriptMessage("osc-hide");
+        await Task.Delay(450);
+        Require((await Read()).Alpha < .1 && Volatile.Read(ref cursorVisibility) == -1,
+            "The HUD and cursor must be hidden before the load failure.");
+        var loadFailed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        player.PlaybackError += _ => loadFailed.TrySetResult();
+        player.LoadFile(Path.Combine(Program.ResultDirectory, $"missing-{Guid.NewGuid():N}.y4m"));
+        await loadFailed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await Until(() => player.GetPropertyFlag("idle-active"));
+        player.SendScriptMessage("osc-show-playback-failure", """{"can_retry":true}""");
+        player.SendScriptMessage("osc-mouse-move", "450", "290", "true");
+        var failed = await CountAsync(false);
+        Require((await Read()).FailureCard && Volatile.Read(ref cursorVisibility) == 1,
+            "The Retry/Exit card did not have a visible cursor after a pointer move.");
+        Require(failed == 0, "The failure card should not cause periodic HUD redraws while idle.");
+        Program.Log($"PASS: OSC redraws/s prewarm={initial}, visible={visible}, disabled={disabled}, stopped={idle}, failed={failed}; fade and failure-card cursor preserved.");
+    }
+
     internal static async Task RunAsync(Window owner, string? reviewCase = null, bool introOnly = false)
     {
         if (reviewCase is not (null or "all" or "fit" or "exit" or "minimize"))

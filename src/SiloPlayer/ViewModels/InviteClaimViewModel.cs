@@ -181,10 +181,6 @@ public partial class InviteClaimViewModel(
                 throw new InvalidOperationException("The authentication session changed before the invitation completed.");
 
             settingsService.AddServer(_navigation.ServerUrl, Invitation.ServerName);
-            var settings = settingsService.Load();
-            settings.LastUsername = response.User.Username;
-            settings.LastUserRole = response.User.Role;
-            settingsService.Save(settings);
             InvitationAccepted?.Invoke();
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }

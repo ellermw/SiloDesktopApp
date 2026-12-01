@@ -134,9 +134,11 @@ public sealed partial class RequestsPage : Page
         _visitIdentity = api.CaptureIdentityContext(); _visitRequestsAllowed = api.ProfileRequestsAllowed;
         ViewModel.PropertyChanged += RequestsStateChanged;
         App.Services.GetRequiredService<AuthService>().ProfileChanged += ProfileAuthorityChanged;
-        _downloadRefreshOwner = new CancellationTokenSource();
+        var owner = _downloadRefreshOwner = new CancellationTokenSource();
         _downloadRefreshTimer.Start();
         await ViewModel.LoadCommand.ExecuteAsync(null);
+        // The data can finish loading for the cache. Only the mounted visit builds controls.
+        if (!ReferenceEquals(owner, _downloadRefreshOwner) || !IsLoaded) return;
         if (_renderedDataVersion != ViewModel.DataVersion)
         {
             Render();
@@ -750,15 +752,6 @@ public sealed partial class RequestsPage : Page
         }
         finally { if (ReferenceEquals(_libraryCheckOwner, owner)) _libraryChecks.Remove(contentId); }
     }
-
-    private static TextBlock TitleText(string text) => new()
-    {
-        Text = text,
-        FontSize = 14,
-        FontWeight = FontWeights.SemiBold,
-        Foreground = Brush("PrimaryTextBrush"),
-        TextTrimming = TextTrimming.CharacterEllipsis,
-    };
 
     private static Brush Brush(string key) => (Brush)Application.Current.Resources[key];
 

@@ -13,36 +13,6 @@
     Loaded="Page_Loaded"
     SizeChanged="Page_SizeChanged">
 
-    <Page.Resources>
-        <!-- WebUI: h-10 rounded-xl, white primary button, 45% opacity while disabled. -->
-        <Style x:Key="RequestSearchButtonStyle" TargetType="Button">
-            <Setter Property="Background" Value="{StaticResource PrimaryTextBrush}" />
-            <Setter Property="Foreground" Value="{StaticResource AppBackgroundBrush}" />
-            <Setter Property="BorderThickness" Value="0" />
-            <Setter Property="CornerRadius" Value="12" />
-            <Setter Property="Height" Value="40" />
-            <Setter Property="Padding" Value="20,0" />
-            <Setter Property="FontWeight" Value="Medium" />
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="Button">
-                        <Border x:Name="Root" Background="{TemplateBinding Background}" CornerRadius="{TemplateBinding CornerRadius}">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" Content="{TemplateBinding Content}" />
-                            <VisualStateManager.VisualStateGroups>
-                                <VisualStateGroup x:Name="CommonStates">
-                                    <VisualState x:Name="Normal" />
-                                    <VisualState x:Name="PointerOver"><VisualState.Setters><Setter Target="Root.Opacity" Value="0.88" /></VisualState.Setters></VisualState>
-                                    <VisualState x:Name="Pressed"><VisualState.Setters><Setter Target="Root.Opacity" Value="0.72" /></VisualState.Setters></VisualState>
-                                    <VisualState x:Name="Disabled"><VisualState.Setters><Setter Target="Root.Opacity" Value="0.45" /></VisualState.Setters></VisualState>
-                                </VisualStateGroup>
-                            </VisualStateManager.VisualStateGroups>
-                        </Border>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-    </Page.Resources>
-
     <ScrollViewer x:Name="PageScrollViewer" VerticalScrollBarVisibility="Auto">
         <StackPanel x:Name="PageContent" Padding="40,24,40,40" Spacing="16">
             <Grid x:Name="RequestsHeader" ColumnSpacing="24" RowSpacing="16">

@@ -56,9 +56,9 @@ public partial class CatalogApi(SiloApiClient client)
             $"/api/v2/catalog/items/{Uri.EscapeDataString(contentId)}/translate-description",
             new Dictionary<string, object?> { ["target_language"] = targetLanguage },
             ct);
-    private List<Library>? _librariesCache;
-    private DateTime _librariesCachedAt = DateTime.MinValue;
-    private ApiRequestContext? _librariesContext;
+    private readonly object _librariesGate = new();
+    private readonly Dictionary<bool, (ApiRequestContext Context, DateTime LoadedAt, List<Library> Values)> _libraryLists = new();
+    private int _libraryCacheGeneration;
     private static readonly TimeSpan LibraryCacheDuration = TimeSpan.FromMinutes(5);
 
     public async Task<List<Library>> GetLibrariesAsync(CapturedProfileAuthority authority, CancellationToken ct = default)
@@ -67,24 +67,39 @@ public partial class CatalogApi(SiloApiClient client)
 
     public async Task<List<Library>> GetLibrariesAsync(CancellationToken ct = default, bool includeHidden = false)
     {
+        ct.ThrowIfCancellationRequested();
         var context = client.CaptureContext();
-        if (!includeHidden && _librariesCache != null && _librariesContext == context && DateTime.UtcNow - _librariesCachedAt < LibraryCacheDuration)
-            return _librariesCache;
+        int generation;
+        lock (_librariesGate)
+        {
+            if (_libraryLists.TryGetValue(includeHidden, out var cached) && cached.Context == context &&
+                DateTime.UtcNow - cached.LoadedAt < LibraryCacheDuration && client.IsCurrentContext(context))
+                return cached.Values;
+            generation = _libraryCacheGeneration;
+        }
 
-        var libraries = (await client.GetAsync<BrowseCollection<Library>>("/api/v2/user/libraries" + (includeHidden ? "?include_hidden=true" : ""), ct)).Items;
-        if (!client.IsCurrentContext(context)) throw new OperationCanceledException("Library context changed.", ct);
-        if (includeHidden) return libraries;
-        _librariesCache = libraries;
-        _librariesContext = context;
-        _librariesCachedAt = DateTime.UtcNow;
-        return _librariesCache;
+        var path = "/api/v2/user/libraries" + (includeHidden ? "?include_hidden=true" : "");
+        var libraries = (await client.SendRequestAsync<BrowseCollection<Library>>(context, HttpMethod.Get, path, null, ct)).Items;
+        ct.ThrowIfCancellationRequested();
+        lock (_librariesGate)
+        {
+            if (!client.IsCurrentContext(context))
+                throw new OperationCanceledException("Library context changed.", ct);
+            // A same-context invalidation clears reusable snapshots, not the caller's read.
+            if (generation == _libraryCacheGeneration)
+                _libraryLists[includeHidden] = (context, DateTime.UtcNow, libraries);
+        }
+        return libraries;
     }
 
     public event Action? LibraryCacheInvalidated;
     public void InvalidateLibraryCache()
     {
-        _librariesCache = null;
-        _librariesCachedAt = DateTime.MinValue;
+        lock (_librariesGate)
+        {
+            _libraryLists.Clear();
+            _libraryCacheGeneration++;
+        }
         LibraryCacheInvalidated?.Invoke();
     }
 
@@ -156,7 +171,6 @@ public partial class CatalogApi(SiloApiClient client)
         string? source = null,
         string? scope = null,
         string? sectionId = null,
-        string? q = null,
         string? type = null,
         string? collectionId = null,
         string? personId = null,
