@@ -157,7 +157,8 @@ internal static class SubtitleCueAuthorityNativeFixture
                 await server.GateReached.Task.WaitAsync(TimeSpan.FromSeconds(5));
                 Require(!reload.IsCompleted, "The corrected read was not held before the newer choice.");
             }
-            Require((bool)Call(service, "SelectSubtitleSidecar", other)!, "Could not switch to the cached other track.");
+            // SelectSubtitleSidecar takes its caller's current-selection check (#75); these direct selections are current.
+            Require((bool)Call(service, "SelectSubtitleSidecar", other, (Func<bool>)(() => true))!, "Could not switch to the cached other track.");
             Set(service, "_activeSubtitleServerIndex", other.Index);
             server.Release.TrySetResult();
             await reload.WaitAsync(TimeSpan.FromSeconds(5));
@@ -165,7 +166,7 @@ internal static class SubtitleCueAuthorityNativeFixture
                 "An old corrected read replaced the newer choice or registered discarded bytes.");
             // A direct cached selection must refuse the stale SID too, even
             // before the asynchronous selection preflight downloads new cues.
-            Require(!(bool)Call(service, "SelectSubtitleSidecar", track)! && mpv.GetPropertyDouble("sid") == otherSid,
+            Require(!(bool)Call(service, "SelectSubtitleSidecar", track, (Func<bool>)(() => true))! && mpv.GetPropertyDouble("sid") == otherSid,
                 "Selecting the old track silently reused its stale-timing SID.");
             server.Mode = "normal";
             var reads = server.Headers.Count;
@@ -173,14 +174,14 @@ internal static class SubtitleCueAuthorityNativeFixture
             Require(server.Headers.Count == reads + 1 && files.TryGetValue(track.Index, out var path) &&
                 File.ReadAllBytes(path).SequenceEqual(corrected) && mpv.GetPropertyDouble("sid") == otherSid,
                 "Reselecting a timing-invalidated track did not fetch fresh corrected cues before switching.");
-            Require((bool)Call(service, "SelectSubtitleSidecar", track)!, "Fresh corrected cues could not be selected.");
+            Require((bool)Call(service, "SelectSubtitleSidecar", track, (Func<bool>)(() => true))!, "Fresh corrected cues could not be selected.");
             Set(service, "_activeSubtitleServerIndex", track.Index);
             var newSid = sids[track.Index];
             Require(newSid != previousSid && mpv.GetPropertyDouble("sid") == newSid && mpv.IsPaused &&
                 !mpv.GetSubtitleTrackIds(externalOnly: true).Contains(previousSid),
                 "Fresh selection reused the stale SID, retained it in mpv, or changed pause.");
             await ((Task)Call(service, "PrefetchSubtitleSidecarAsync", track)!).WaitAsync(TimeSpan.FromSeconds(5));
-            Require((bool)Call(service, "SelectSubtitleSidecar", track)! && sids[track.Index] == newSid && server.Headers.Count == reads + 1,
+            Require((bool)Call(service, "SelectSubtitleSidecar", track, (Func<bool>)(() => true))! && sids[track.Index] == newSid && server.Headers.Count == reads + 1,
                 "The successful replacement remained stale instead of being reusable.");
             Program.Log($"PASS: {(fail ? "failed" : "switched-away")} corrected read retains applied captions and reselects only fresh cues.");
         }
