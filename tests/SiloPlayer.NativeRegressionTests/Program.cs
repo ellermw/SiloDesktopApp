@@ -1472,7 +1472,7 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
             }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "advanced-overlays")
             {
-                await AdvancedOverlayNativeFixture.RunAsync(parent);
+                await AdvancedOverlayNativeFixture.RunAsync(parent, _window);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ACCESS_NAVIGATION") == "1" || Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "access-navigation")

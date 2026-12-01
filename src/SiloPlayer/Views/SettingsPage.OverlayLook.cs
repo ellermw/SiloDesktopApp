@@ -109,13 +109,27 @@ public sealed partial class SettingsPage
         {
             if (_cardOverlayDraft is not null && _cardOverlayService.IsCurrentImageOwner(owner)) UpdateCardOverlayItem(id, _cardOverlayDraft.Items[id] with { Image = reference });
         }));
+        var supportsValueImages = id is "resolution" or "hdr" or "resolution_hdr" or "resolution_hdr_audio" or "audio" or "audio_channels" or "video_codec"
+            or "container" or "aspect_ratio" or "release_type" or "edition" or "content_rating" or "original_language" or "studio" or "network" or "show_status";
         var values = config.ValueImages ?? new Dictionary<string, string>();
+        if (supportsValueImages || values.Count > 0)
+        {
+            contents.Children.Add(new StackPanel
+            {
+                Spacing = 6,
+                Children =
+                {
+                    BadgeAdjustText(L("web.settings.overlays.images.valueImages", "Images for values"), heading: true),
+                    BadgeAdjustText(L("web.settings.overlays.images.valueImagesHelp", "Replaces the whole badge while it shows that value.")),
+                },
+            });
+        }
         foreach (var pair in values.Take(32))
         {
             var key = pair.Key;
             contents.Children.Add(Picker(L("web.settings.overlays.images.imageFor", "Image for " + key, Args(("value", key))), L("web.settings.overlays.images.noImage", "No image"), pair.Value, reference => Assign(key, reference)));
         }
-        if (id is "resolution" or "hdr" or "resolution_hdr" or "resolution_hdr_audio" or "audio" or "audio_channels" or "video_codec" or "container" or "aspect_ratio" or "release_type" or "edition" or "content_rating" or "original_language" or "studio" or "network" or "show_status")
+        if (supportsValueImages)
         {
             var keyBox = new TextBox { Header = L("web.settings.overlays.images.value", "Value"), MaxLength = 64 };
             contents.Children.Add(keyBox);

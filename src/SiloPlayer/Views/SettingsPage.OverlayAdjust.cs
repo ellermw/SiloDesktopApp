@@ -8,22 +8,43 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Services;
+using SiloPlayer.Helpers;
 using SiloPlayer.Services;
 
 namespace SiloPlayer.Views;
 
 public sealed partial class SettingsPage
 {
+    private const double BadgeAdjustWidth = 320;
+    private const double BadgeAdjustPadding = 16;
+    private const double BadgeAdjustChrome = 2 * (BadgeAdjustPadding + 1);
+
     private Button BuildBadgeAdjust(OverlayDef definition, string badgeLabel)
     {
         var id = definition.Id;
         var owner = _cardOverlayService.CaptureImageOwner();
+        var presenter = new Style(typeof(FlyoutPresenter))
+        {
+            Setters =
+            {
+                new Setter(Control.BackgroundProperty, BadgeAdjustBrush("PopoverBrush")),
+                new Setter(Control.BorderBrushProperty, BadgeAdjustBrush("BorderBrush")),
+                new Setter(Control.BorderThicknessProperty, new Thickness(1)),
+                new Setter(Control.CornerRadiusProperty, new CornerRadius(12)),
+                new Setter(Control.PaddingProperty, new Thickness(BadgeAdjustPadding)),
+                new Setter(FrameworkElement.MinWidthProperty, 0d),
+                new Setter(FrameworkElement.MaxWidthProperty, BadgeAdjustWidth),
+            },
+        };
         var flyout = new Flyout
         {
             AreOpenCloseAnimationsEnabled = false,
+            FlyoutPresenterStyle = presenter,
             Placement = FlowDirection == FlowDirection.RightToLeft
                 ? FlyoutPlacementMode.BottomEdgeAlignedLeft : FlyoutPlacementMode.BottomEdgeAlignedRight,
         };
+        var adjustLabel = BadgeAdjustText(L("web.settings.cardOverlay.adjust", "Adjust"));
+        adjustLabel.FontSize = 14;
         var adjust = new Button
         {
             Style = (Style)Application.Current.Resources["GhostButtonStyle"],
@@ -32,13 +53,31 @@ public sealed partial class SettingsPage
             Content = new StackPanel
             {
                 Orientation = Orientation.Horizontal, Spacing = 6,
-                Children = { WebUiIcon.Create("sliders-horizontal", 16), BadgeAdjustText(L("web.settings.cardOverlay.adjust", "Adjust")) },
+                Children = { WebUiIcon.Create("sliders-horizontal", 16), adjustLabel },
             },
         };
         var automationName = L("web.settings.cardOverlay.adjustLabel", "Adjust " + badgeLabel, Args(("badge", badgeLabel)));
         AutomationProperties.SetName(adjust, automationName);
         AutomationProperties.SetAutomationId(adjust, "BadgeAdjust_" + id);
         ToolTipService.SetToolTip(adjust, automationName);
+        XamlRoot? root = null;
+        void Resize(XamlRoot sender)
+        {
+            adjustLabel.Visibility = sender.Size.Width >= 640 ? Visibility.Visible : Visibility.Collapsed;
+            if (flyout.Content is ScrollViewer viewer) SizeBadgeAdjust(viewer, sender);
+        }
+        void RootChanged(XamlRoot sender, XamlRootChangedEventArgs args) => Resize(sender);
+        adjust.Loaded += (_, _) =>
+        {
+            root = adjust.XamlRoot;
+            root.Changed += RootChanged;
+            Resize(root);
+        };
+        adjust.Unloaded += (_, _) =>
+        {
+            if (root != null) root.Changed -= RootChanged;
+            root = null;
+        };
         flyout.Opening += (_, _) =>
         {
             flyout.Content = null;
@@ -52,7 +91,9 @@ public sealed partial class SettingsPage
             }
 
             var body = new StackPanel { Spacing = 16 };
-            body.Children.Add(BadgeAdjustText(badgeLabel, heading: true));
+            var title = BadgeAdjustText(badgeLabel, heading: true);
+            title.FontWeight = FontWeights.SemiBold;
+            body.Children.Add(title);
             body.Children.Add(BuildBadgePositionDiagram(config.Position, value => Change(item => item with { Position = value })));
             body.Children.Add(BuildBadgeColors(config.AccentColor, value => Change(item => item with { AccentColor = value })));
             if (OverlaySupportsIcon(id))
@@ -78,18 +119,23 @@ public sealed partial class SettingsPage
             if (_cardOverlayService.AdvancedAvailable && _cardOverlayService.SupportsImages
                 && (_cardOverlayService.Images.Count > 0 || config.Image != null || config.ValueImages?.Count > 0))
                 body.Children.Add(BuildBadgeImageControls(id, config, owner));
-            var popup = new ScrollViewer
+            var popup = ScrollbarGutter.Reserve(new ScrollViewer
             {
                 Content = body,
-                Width = Math.Min(288, Math.Max(180, adjust.XamlRoot.Size.Width - 48)),
-                MaxHeight = Math.Max(80, adjust.XamlRoot.Size.Height * .8 - 32),
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            };
+            });
+            SizeBadgeAdjust(popup, adjust.XamlRoot);
             popup.Loaded += (_, _) => App.Services.GetService<AccessibilityService>()?.ApplySaved(popup);
             flyout.Content = popup;
         };
         return adjust;
+    }
+
+    private static void SizeBadgeAdjust(ScrollViewer viewer, XamlRoot root)
+    {
+        viewer.Width = Math.Max(1, Math.Min(BadgeAdjustWidth, root.Size.Width - 32) - BadgeAdjustChrome);
+        viewer.MaxHeight = Math.Max(1, root.Size.Height * .8 - BadgeAdjustChrome);
     }
 
     private Grid BuildBadgePositionDiagram(OverlayPosition position, Action<OverlayPosition> change)
@@ -99,13 +145,13 @@ public sealed partial class SettingsPage
         var transparent = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
         var accent = BadgeAdjustBrush("AccentBrush");
         var title = L("web.settings.cardOverlay.position", "Position");
-        var artwork = new Canvas { Width = 80, Height = 120, FlowDirection = FlowDirection.LeftToRight };
+        var artwork = new Canvas { FlowDirection = FlowDirection.LeftToRight };
         AutomationProperties.SetName(artwork, title);
         AutomationProperties.SetAutomationId(artwork, "BadgeAdjustPosition");
         if (modern)
         {
             var watched = new Ellipse { Width = 14, Height = 14, Stroke = input, StrokeThickness = 1, StrokeDashArray = [2, 2] };
-            Canvas.SetLeft(watched, 61); Canvas.SetTop(watched, 4);
+            Canvas.SetLeft(watched, 60); Canvas.SetTop(watched, 4);
             artwork.Children.Add(watched);
         }
 
@@ -130,15 +176,15 @@ public sealed partial class SettingsPage
         Add(OverlayPosition.TopLeft, L("web.settings.overlays.position.topLeft", "Top Left"), 4, 4);
         if (modern)
         {
-            Add(OverlayPosition.LeftEdge, L("web.settings.overlays.position.leftEdge", "Left Edge"), 0, 46, 12, 28);
-            Add(OverlayPosition.RightEdge, L("web.settings.overlays.position.rightEdge", "Right Edge"), 67, 46, 12, 28);
+            Add(OverlayPosition.LeftEdge, L("web.settings.overlays.position.leftEdge", "Left Edge"), 0, 45, 12, 28);
+            Add(OverlayPosition.RightEdge, L("web.settings.overlays.position.rightEdge", "Right Edge"), 66, 45, 12, 28);
         }
         else Add(OverlayPosition.TopRight, L("web.settings.overlays.position.topRight", "Top Right"), 47, 4);
-        Add(OverlayPosition.BottomLeft, L("web.settings.overlays.position.bottomLeft", "Bottom Left"), 4, 99);
-        Add(OverlayPosition.BottomRight, L("web.settings.overlays.position.bottomRight", "Bottom Right"), 47, 99);
+        Add(OverlayPosition.BottomLeft, L("web.settings.overlays.position.bottomLeft", "Bottom Left"), 4, 98);
+        Add(OverlayPosition.BottomRight, L("web.settings.overlays.position.bottomRight", "Bottom Right"), 46, 98);
         var diagram = new Border
         {
-            Child = artwork, BorderBrush = BadgeAdjustBrush("BorderBrush"), BorderThickness = new Thickness(1),
+            Child = artwork, Width = 80, Height = 120, BorderBrush = BadgeAdjustBrush("BorderBrush"), BorderThickness = new Thickness(1),
             Background = BadgeAdjustBrush("MutedBrush"), CornerRadius = new CornerRadius(6), VerticalAlignment = VerticalAlignment.Top,
         };
         var text = new StackPanel { Spacing = 4, Children = { BadgeAdjustText(title, heading: true), BadgeAdjustText(L("web.settings.cardOverlay.positionHint", "Pick a corner or a side. Badges in the same place stack. The top-right corner shows whether you watched it.")) } };
@@ -177,12 +223,16 @@ public sealed partial class SettingsPage
             else
             {
                 option.Padding = new Thickness(10, 4, 10, 4);
-                option.Content = BadgeAdjustText(label);
+                var pill = BadgeAdjustText(label);
+                pill.FontSize = 12;
+                pill.FontWeight = FontWeights.Medium;
+                option.Content = pill;
             }
             void Paint(bool active)
             {
                 option.BorderBrush = BadgeAdjustBrush(active ? "AccentBrush" : "BorderBrush");
                 if (value != null && option.Content is FrameworkElement check) check.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
+                if (value == null && option.Content is TextBlock pill) pill.Foreground = BadgeAdjustBrush(active ? "PrimaryTextBrush" : "SecondaryTextBrush");
             }
             Paint(option.IsChecked == true);
             option.Checked += (_, _) => { Paint(true); change(value); };
@@ -207,7 +257,7 @@ public sealed partial class SettingsPage
     private static TextBlock BadgeAdjustText(string text, bool heading = false) => new()
     {
         Text = text, FontSize = heading ? 14 : 13, TextWrapping = TextWrapping.Wrap,
-        FontWeight = heading ? FontWeights.SemiBold : FontWeights.Normal,
+        FontWeight = heading ? FontWeights.Medium : FontWeights.Normal,
         Foreground = BadgeAdjustBrush(heading ? "PrimaryTextBrush" : "SecondaryTextBrush"),
     };
 
