@@ -94,6 +94,7 @@ public sealed class SearchProgressionTests
     public async Task LiveTypingReadsPeopleAndDiscoveryOnlyForTheSettledQuery()
     {
         using var wire = new Wire();
+        // Hold the debounce while typing so a delayed test continuation cannot settle a prefix.
         var delays = new List<(TaskCompletionSource Gate, CancellationToken Token)>();
         var vm = wire.ViewModel((duration, token) =>
         {
@@ -147,11 +148,11 @@ public sealed class SearchProgressionTests
         public bool DelayPeople;
         public bool PeopleScoped = true;
         public TaskCompletionSource<HttpResponseMessage> People = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public SearchViewModel ViewModel(Func<TimeSpan, CancellationToken, Task>? delay = null)
+        public SearchViewModel ViewModel(Func<TimeSpan, CancellationToken, Task>? delayCompanionSearch = null)
         {
             var client = new SiloApiClient(new HttpClient(this)); client.SetBaseUrl("https://search-fixture.invalid");
-            return new(new CatalogApi(client), new PeopleApi(client), new RequestsApi(client), new SettingsApi(client))
-            { DelayCompanionSearchAsync = delay ?? Task.Delay };
+            return new(new CatalogApi(client), new PeopleApi(client), new RequestsApi(client), new SettingsApi(client),
+                detailPrefetchCache: null, delayCompanionSearch: delayCompanionSearch ?? Task.Delay);
         }
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
