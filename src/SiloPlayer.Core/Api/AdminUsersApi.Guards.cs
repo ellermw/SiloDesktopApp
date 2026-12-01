@@ -56,6 +56,42 @@ public sealed partial class AdminUsersApi
         throw new InvalidDataException("The readback collection is partial.");
     }
 
+    private async Task<IReadOnlyList<AdminUsersReadback>> ReadSettingValuesAsync(
+        MonitorAuthorityLease lease, string path, CancellationToken ct)
+    {
+        var pages = new List<AdminUsersReadback>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        string? cursor = null;
+        do
+        {
+            var page = await PageAsync(lease, path, 200, cursor, ct: ct).ConfigureAwait(false);
+            pages.Add(new(AdminPaging.WithPage(path, 200, cursor), page.Envelope));
+            cursor = page.NextCursor;
+            if (cursor != null && !seen.Add(cursor)) throw new InvalidDataException("Invalid readback continuation.");
+        } while (cursor != null && pages.Count < 10);
+        RequireCompleteChain(path, pages);
+        return pages;
+    }
+
+    private static bool IsConfirmedSettingRemoval(AdminUsersWrite write, IReadOnlyList<AdminUsersReadback> reviewed,
+        IReadOnlyList<AdminUsersReadback> current)
+    {
+        var key = write.SettingKey!;
+        var companion = AdminDevicePresentation.IntroSkipCompanion(key);
+        bool IsRemovedRow(JsonObject row) => (row.Text("key") == key || row.Text("key") == companion) &&
+            AdminUserSettingIdentity.FromRow(row) == write.Identity;
+        var rows = current.SelectMany(page => page.Body.Items()).OfType<JsonObject>().ToArray();
+        if (rows.Any(IsRemovedRow)) return false;
+
+        // Page boundaries can move when a row disappears. Only the reviewed setting and its alias may differ.
+        var remaining = reviewed.SelectMany(page => page.Body.Items()).OfType<JsonObject>().Where(row => !IsRemovedRow(row)).ToArray();
+        var revision = reviewed[0].Body["revision"];
+        if (!reviewed.Concat(current).All(page => JsonNode.DeepEquals(page.Body["revision"], revision)) ||
+            remaining.Length != rows.Length || !remaining.Zip(rows).All(pair => JsonNode.DeepEquals(pair.First, pair.Second)))
+            throw new AdminUsersReviewRequiredException();
+        return true;
+    }
+
     private async Task GuardNestedWriteAsync(MonitorAuthorityLease lease, AdminUserReview fresh, AdminUsersWrite write, JsonObject? body, CancellationToken token)
     {
         var root = UserPath(fresh.User.Text("id"));

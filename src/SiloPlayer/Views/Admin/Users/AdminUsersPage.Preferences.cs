@@ -400,7 +400,10 @@ public sealed partial class AdminUsersPage
     private async Task ResetSettingAsync(AdminUserSettingIdentity identity, JsonObject row)
     {
         var generation = _generation;
-        var baselines = await SettingReadbacksAsync(generation);
+        RequireGeneration(generation);
+        if (_rows.GetValueOrDefault("settings") is not { Complete: true } state) throw new InvalidOperationException("Load a complete bounded settings snapshot before editing.");
+        // The submit guard compares with the collection the admin saw, including a row removed elsewhere.
+        var baselines = state.Baselines.ToArray();
         var definition = (Document("manifest")?["definitions"] as JsonArray ?? []).OfType<JsonObject>().FirstOrDefault(item => item.Text("key") == row.Text("key"));
         var setting = definition?.Text("label", row.Text("key")) ?? row.Text("key");
         var place = identity.Scope == "account" ? T("admin.native.users.prefs.placeAccount") : T("admin.native.users.prefs.placeLevel", ("level", LevelName(identity)), ("profile", LevelProfile(identity)));
