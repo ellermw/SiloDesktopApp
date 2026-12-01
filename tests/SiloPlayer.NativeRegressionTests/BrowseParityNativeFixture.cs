@@ -35,6 +35,7 @@ internal static class BrowseParityNativeFixture
         var overrides = new Dictionary<Type, Func<object>>
         {
             [typeof(CatalogApi)] = () => catalog, [typeof(SettingsApi)] = () => settings, [typeof(CollectionsApi)] = () => collections,
+            [typeof(HomeApi)] = () => new HomeApi(api),
             [typeof(PeopleApi)] = () => people, [typeof(AuthService)] = () => auth, [typeof(UICustomizationService)] = () => presentation,
             [typeof(RequestsApi)] = () => new RequestsApi(api),
             [typeof(SiloApiClient)] = () => api,
@@ -112,7 +113,7 @@ internal static class BrowseParityNativeFixture
         Invoke(editor, "ShowMode", false); Invoke(editor, "ShowMode", true);
         if (draft.Match != "any" || draft.Groups.Count != 2 || draft.Groups[0].Rules[1].Value?.ToString() != "Al Pacino") throw new InvalidOperationException("Native mode switch lost grouped query state.");
         await CaptureAsync(editor, "browse-query-editor-narrow.png");
-        var yearField = Descendants<ComboBox>(editor).Single(combo => combo.SelectedItem?.ToString() == "Year");
+        var yearField = Descendants<ComboBox>(editor).Single(combo => combo.SelectedItem is ComboBoxItem { Content: "Year" });
         var rangeInputs = Descendants<TextBox>(editor).Where(box => box.PlaceholderText is "From" or "To").ToArray();
         var fieldTop = yearField.TransformToVisual(editor).TransformPoint(new(0, 0)).Y;
         var rangeTops = rangeInputs.Select(box => box.TransformToVisual(editor).TransformPoint(new(0, 0)).Y).ToArray();
@@ -297,7 +298,11 @@ internal static class BrowseParityNativeFixture
                 query.Groups.Clear();
                 query.Groups.Add(new() { Match = "any", Rules = [new() { Field = "year", Op = "gte", Value = 1980 }, new() { Field = "year", Op = "lte", Value = 1999 }] });
                 Invoke(page, "UpdateQueryFilterChips"); await LayoutAsync(page, 460, 800);
-                if (Field<WrapPanel>(page, "_queryChips").Children.Count != 2) throw new InvalidOperationException("Independent OR bounds must not be presented as one AND range.");
+                if (Field<WrapPanel>(page, "_queryChips").Children.Count != 0 ||
+                    ((TextBlock)page.FindName("FilterCountText")).Text != "2" ||
+                    ((FrameworkElement)page.FindName("FilterCountBadge")).Visibility != Visibility.Visible ||
+                    query.Groups is not [{ Match: "any", Rules: [{ Field: "year", Op: "gte", Value: 1980 }, { Field: "year", Op: "lte", Value: 1999 }] }])
+                    throw new InvalidOperationException("Advanced OR year rules must stay intact and counted without Guided chips.");
                 Invoke(page, "ClearQueryFilters"); await LayoutAsync(page, 460, 800);
                 if (Field<WrapPanel>(page, "_queryChips").Children.Count != 0 || ((FrameworkElement)page.FindName("FilterCountBadge")).Visibility != Visibility.Collapsed) throw new InvalidOperationException("Catalog clear-all retained chips/count.");
             }
@@ -362,7 +367,11 @@ internal static class BrowseParityNativeFixture
     {
         var page = new CollectionEditorPage { Width = 460, Height = 800 }; parent.Children.Add(page);
         page.ViewModel.CollectionType = "manual"; Invoke(page, "UpdateSectionVisibility"); await LayoutAsync(page, 460, 800);
-        if (((FrameworkElement)page.FindName("ImportedDisplayOptions")).Visibility != Visibility.Visible) throw new InvalidOperationException("Manual collection display filters are hidden.");
+        var showOnly = Field<StackPanel>(page, "_showOnly");
+        var displayFilters = Descendants<ComboBox>(showOnly).Where(combo => combo.Name is "WatchFilterCombo" or "MediaFilterCombo").ToArray();
+        if (showOnly.Visibility != Visibility.Visible || displayFilters.Length != 2 ||
+            displayFilters.Any(combo => !combo.IsLoaded || combo.ActualHeight <= 0))
+            throw new InvalidOperationException("Manual collection Show only filters are hidden.");
         await CaptureAsync(page, "browse-manual-collection-narrow.png"); parent.Children.Remove(page);
         var wizard = new SmartCollectionWizardPage { Width = 1280, Height = 800 }; Set(wizard, "_loaded", true); parent.Children.Add(wizard);
         Invoke(wizard, "PopulateStaticCombos"); Invoke(wizard, "BuildRulesPanel"); Invoke(wizard, "UpdatePreviewState"); Invoke(wizard, "ShowStep", 1); await LayoutAsync(wizard, 1280, 800);
@@ -466,13 +475,14 @@ internal static class BrowseParityNativeFixture
     private static async Task CollectionPagingAsync(StackPanel parent, Handler wire)
     {
         var page = new CollectionBrowsePage { Width = 460, Height = 800 };
+        Set(page, "_isNavigated", true);
         Set(page, "_currentArgs", new CollectionBrowsePage.NavArgs { CollectionId = "paging-fixture", IsUserCollection = true });
-        await (Task)Invoke(page, "LoadFirstPageAsync")!;
+        await (Task)Invoke(page, "LoadFirstPageAsync", false)!;
         await (Task)Invoke(page, "LoadMoreAsync")!;
         if (!wire.CollectionQueries.Last().Contains("cursor=first-window"))
             throw new InvalidOperationException("Collection subsequent window omitted the captured server window cursor.");
         wire.CollectionQueries.Clear();
-        await (Task)Invoke(page, "LoadFirstPageAsync")!;
+        await (Task)Invoke(page, "LoadFirstPageAsync", false)!;
         var heldContext = new HeldContext();
         var uiContext = SynchronizationContext.Current;
         Task oldPage;
@@ -486,7 +496,7 @@ internal static class BrowseParityNativeFixture
         heldContext.DrainOne();
         if (!heldContext.HasCallbacks) throw new InvalidOperationException("Collection fixture did not hold its page continuation.");
         wire.NewCollectionWindow = true;
-        await (Task)Invoke(page, "LoadFirstPageAsync")!;
+        await (Task)Invoke(page, "LoadFirstPageAsync", false)!;
         heldContext.Drain(); await oldPage;
         var items = Field<System.Collections.ObjectModel.ObservableCollection<MediaItem>>(page, "_items");
         if (items.Count != 1 || items[0].ContentId != "new-window")
@@ -620,8 +630,8 @@ internal static class BrowseParityNativeFixture
             // The native tree's observed text/caret host is inside the
             // ScrollContentPresenter at y14. Character bounds are relative to
             // that host; include its actual transform into the48px input row.
-            if (renderedCharacterY < 12 || renderedCharacterY > 17 || frame.CornerRadius.TopLeft != 8)
-                throw new InvalidOperationException($"Quick focused input is not centered/chrome-free: renderedCharacterY={renderedCharacterY}, outer radius={frame.CornerRadius.TopLeft}; expected centered48px row and radius8.");
+            if (renderedCharacterY < 12 || renderedCharacterY > 17 || frame.CornerRadius.TopLeft != 12)
+                throw new InvalidOperationException($"Quick focused input is not centered/chrome-free: renderedCharacterY={renderedCharacterY}, outer radius={frame.CornerRadius.TopLeft}; expected centered48px row and radius12.");
             if (editableInput.PlaceholderText != "Search library or find titles to request...") throw new InvalidOperationException($"Quick request-enabled native input lost its discovery caption: {editableInput.PlaceholderText}.");
             if (!Descendants<Border>(dialog).Any(border => border.Width == 40 && border.Height == 40 && border.CornerRadius.TopLeft == 20 && border.Child is TextBlock { Text: "FP" })) throw new InvalidOperationException("Quick search circular initials fallback missing.");
             wire.RequestSearchCalls = 0; Set(dialog, "_mediaScope", "audiobook");

@@ -68,7 +68,7 @@ public sealed class SplitVersionsDialog : ItemScopedDialog
                 holder.Content = null;
             }
         };
-        var fileScroll = new ScrollViewer { Content = _files, MaxHeight = 256, Padding = new Thickness(12, 8, 12, 8), HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, HorizontalScrollMode = ScrollMode.Disabled };
+        var fileScroll = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = _files, MaxHeight = 256, Padding = new Thickness(12, 8, 12, 8), HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, HorizontalScrollMode = ScrollMode.Disabled });
         AutomationProperties.SetName(fileScroll, AppStrings.Get("web.item.split.filesToMove", fallback: "Files to move"));
         Body.Children.Add(Text(AppStrings.Get("web.item.split.filesToMove", fallback: "Files to move"))); Body.Children.Add(new Border { Child = fileScroll, CornerRadius = new CornerRadius(8), BorderBrush = Brush("BorderBrush"), BorderThickness = new Thickness(1) }); _warning.Foreground = Brush("ErrorBrush"); Body.Children.Add(_warning);
         Body.Children.Add(_scope); Body.Children.Add(Text(AppStrings.Get("web.item.split.identity", fallback: "Correct identity for the moved files")));
@@ -76,7 +76,7 @@ public sealed class SplitVersionsDialog : ItemScopedDialog
         for (var row = 0; row < 3; row++) fields.RowDefinitions.Add(new() { Height = GridLength.Auto });
         Grid.SetColumnSpan(_title, 2); fields.Children.Add(_title);
         foreach (var (field, row, column) in new[] { (_year, 1, 0), (_tmdb, 1, 1), (_imdb, 2, 0), (_tvdb, 2, 1) }) { Grid.SetRow(field, row); Grid.SetColumn(field, column); fields.Children.Add(field); }
-        Body.Children.Add(fields); Body.Children.Add(_search); Body.Children.Add(new ScrollViewer { Content = _candidates, MaxHeight = 224, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }); Body.Children.Add(_unmatched);
+        Body.Children.Add(fields); Body.Children.Add(_search); Body.Children.Add(SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = _candidates, MaxHeight = 224, VerticalScrollBarVisibility = ScrollBarVisibility.Auto })); Body.Children.Add(_unmatched);
         Body.Children.Add(Text(AppStrings.Get("web.item.split.historyHandling", fallback: "Watch history handling")));
         foreach (var (mode, label) in new[] { ("evidence", AppStrings.Get("web.item.split.historyEvidence", fallback: "Follow play evidence (recommended)")), ("keep", AppStrings.Get("web.item.split.historyKeep", fallback: "Keep all history on this item")), ("move_all", AppStrings.Get("web.item.split.historyMoveAll", fallback: "Move everything to the new item")) }) _history.Items.Add(new ComboBoxItem { Content = label, Tag = mode });
         _history.SelectedIndex = 0; AutomationProperties.SetName(_history, AppStrings.Get("web.item.split.historyHandling", fallback: "Watch history handling")); Body.Children.Add(_history);

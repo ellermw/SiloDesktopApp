@@ -38,6 +38,7 @@ public abstract class ItemScopedDialog : ContentDialog
         Status.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) => Status.Visibility = string.IsNullOrEmpty(Status.Text) ? Visibility.Collapsed : Visibility.Visible);
         Body.Children.Add(_descriptionText = Text(description, 14, true)); Body.Children.Add(Status);
         _scroll = new() { Content = Body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollMode = ScrollMode.Disabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        SiloPlayer.Helpers.ScrollbarGutter.Reserve(_scroll); // row actions keep clear of the scrollbar while the body scrolls
         Content = _scroll; PrimaryButtonText = primary; CloseButtonText = AppStrings.Get("common.cancel"); DefaultButton = ContentDialogButton.Primary; IsPrimaryButtonEnabled = false;
         this.KeyedDialog(close: "common.cancel");
         EditorDialogPresentation.Configure(this, width, new Thickness(24));
@@ -76,12 +77,24 @@ public abstract class ItemScopedDialog : ContentDialog
     protected static TextBlock Text(string value, double size = 14, bool muted = false)
         => new() { Text = value, FontSize = size, LineHeight = size * 1.45, LineStackingStrategy = LineStackingStrategy.BlockLineHeight, TextWrapping = TextWrapping.Wrap, Foreground = Brush(muted ? "SecondaryTextBrush" : "PrimaryTextBrush") };
     protected void RequireAuthority() { Lifetime.Token.ThrowIfCancellationRequested(); if (!CanAct) throw new OperationCanceledException("Media action authority changed.", Lifetime.Token); }
+    protected long LoadRevision { get; private set; }
     protected async Task LoadSafelyAsync()
     {
-        Ready = false; SetEditing(false); Status.Text = AppStrings.Get("web.item.menu.loading", fallback: "Loading…");
-        try { RequireAuthority(); await LoadAsync(); RequireAuthority(); Ready = true; Status.Text = ""; }
-        catch (OperationCanceledException) { if (!Lifetime.IsCancellationRequested) Status.Text = "The selected profile or item changed. Close and reopen this dialog."; }
-        catch (Exception error) { Status.Text = error.DisplayMessage(); }
+        var revision = ++LoadRevision;
+        Ready = false; SetEditing(false); UpdateCommands();
+        Status.Text = AppStrings.Get("web.item.menu.loading", fallback: "Loading…");
+        try
+        {
+            RequireAuthority(); await LoadAsync();
+            if (revision != LoadRevision) return;
+            RequireAuthority(); Ready = true; Status.Text = "";
+        }
+        catch (OperationCanceledException)
+        {
+            if (revision == LoadRevision && !Lifetime.IsCancellationRequested) Status.Text = "The selected profile or item changed. Close and reopen this dialog.";
+        }
+        catch (Exception error) { if (revision == LoadRevision) Status.Text = error.DisplayMessage(); }
+        if (revision != LoadRevision) return;
         SetEditing(Ready && CanAct); UpdateCommands();
     }
     protected virtual void UpdateCommands() => IsPrimaryButtonEnabled = Ready && CanAct && !Busy;

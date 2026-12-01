@@ -209,11 +209,16 @@ public sealed class PlaybackSessionEndTests
         manager.SessionEnded += (session, reason) => ends.Enqueue((session, reason));
         await manager.StartSessionAsync(123, forceStartPosition: true);
 
-        // A restarted server's 404 and an unreachable server both let recovery go on.
-        handler.ProgressAnswer = (_, _) => Problem(HttpStatusCode.NotFound, "not_found");
-        await manager.ConfirmSessionAsync();
+        // An unreachable server or a 503 lets recovery keep the same attempt.
         handler.ProgressAnswer = (_, _) => null;
         await manager.ConfirmSessionAsync();
+        handler.ProgressAnswer = (_, _) => Problem(HttpStatusCode.ServiceUnavailable, "dependency_unavailable");
+        await manager.ConfirmSessionAsync();
+        Assert.False(manager.CurrentSessionMissing);
+        // A restarted server's or an idle expiry's 404 says the attempt is gone: a replacement, never a reopen (#5512).
+        handler.ProgressAnswer = (_, _) => Problem(HttpStatusCode.NotFound, "not_found");
+        Assert.Equal("session-1", (await Assert.ThrowsAsync<PlaybackSessionMissingException>(() => manager.ConfirmSessionAsync())).SessionId);
+        Assert.True(manager.CurrentSessionMissing);
         Assert.Empty(ends);
 
         handler.ProgressAnswer = (_, _) => Problem(HttpStatusCode.Gone, PausedTimeout);

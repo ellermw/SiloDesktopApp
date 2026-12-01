@@ -882,7 +882,8 @@
                                     <ScrollViewer MaxHeight="360"
                                                   Width="320"
                                                   HorizontalScrollBarVisibility="Disabled"
-                                                  VerticalScrollBarVisibility="Auto">
+                                                  VerticalScrollBarVisibility="Auto"
+                                                  helpers:ScrollbarGutter.Width="16">
                                         <StackPanel x:Name="AudioTracksFlyoutContent" Spacing="2" />
                                     </ScrollViewer>
                                 </Flyout>
@@ -916,7 +917,8 @@
                                         </Grid.RowDefinitions>
                                         <ScrollViewer MaxHeight="270"
                                                       HorizontalScrollBarVisibility="Disabled"
-                                                      VerticalScrollBarVisibility="Auto">
+                                                      VerticalScrollBarVisibility="Auto"
+                                                      helpers:ScrollbarGutter.Width="16">
                                             <StackPanel x:Name="SubtitlesPopoverContent" Spacing="8" />
                                         </ScrollViewer>
                                         <Border Grid.Row="1" BorderBrush="{StaticResource BorderBrush}"
@@ -1497,7 +1499,7 @@
 
                     <StackPanel x:Name="BoxSetSection" Visibility="Collapsed" Spacing="12">
                         <Grid><TextBlock x:Name="BoxSetTitle" FontSize="20" TextWrapping="Wrap" Margin="0,0,100,0"/><Button Content="View all" HorizontalAlignment="Right" Click="BoxSetViewAll_Click"/></Grid>
-                        <ScrollViewer x:Name="BoxSetScroller" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" HorizontalScrollMode="Enabled" VerticalScrollMode="Disabled">
+                        <ScrollViewer x:Name="BoxSetScroller" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" HorizontalScrollMode="Enabled" VerticalScrollMode="Disabled" helpers:ScrollbarGutter.Height="16">
                             <StackPanel x:Name="BoxSetMovies" Orientation="Horizontal" Spacing="16"/>
                         </ScrollViewer>
                     </StackPanel>
@@ -1564,16 +1566,13 @@
             <Grid.KeyboardAccelerators>
                 <KeyboardAccelerator Key="Escape" Invoked="TrailerEscape_Invoked" />
             </Grid.KeyboardAccelerators>
-            <Button Background="#CC000000" BorderThickness="0" Padding="0"
-                    HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
-                    Click="TrailerBackdrop_Click" AutomationProperties.Name="Close trailer" loc:Localized.Name="web.ui.close" />
+            <!-- A plain surface, not a Button: a Button repaints itself grey under the pointer. -->
+            <Border Background="#CC000000" Tapped="TrailerBackdrop_Tapped" />
             <Border x:Name="TrailerModalSurface" MaxWidth="896" Background="Black"
                     HorizontalAlignment="Center" VerticalAlignment="Center"
                     CornerRadius="8">
                 <Grid>
-                    <WebView2 x:Name="TrailerWebView" Width="896" Height="504"
-                              DefaultBackgroundColor="Black"
-                              AutomationProperties.Name="Trailer video player"  loc:Localized.Name="web.detail.trailers.playerDescription"/>
+                    <Border x:Name="TrailerWebViewHost" Width="896" Height="504" />
                     <Button x:Name="TrailerCloseButton" Width="36" Height="36"
                             HorizontalAlignment="Right" VerticalAlignment="Top"
                             Margin="12" Padding="0" CornerRadius="18"

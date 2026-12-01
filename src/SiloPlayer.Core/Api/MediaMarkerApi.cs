@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 
 namespace SiloPlayer.Core.Api;
@@ -11,6 +12,12 @@ public sealed class MediaMarkerApi(SiloApiClient client)
         => Read(context, $"/api/v2/admin/markers/items/{Uri.EscapeDataString(id)}/history?limit=25", ct);
     public Task<JsonElement> SetMarkersAsync(ApiRequestContext context, string id, Dictionary<string, object?> body, CancellationToken ct = default)
         => Write(context, HttpMethod.Put, $"/api/v2/markers/items/{Uri.EscapeDataString(id)}", body, ct);
+    public Task<JsonElement> GetFileMarkersAsync(ApiRequestContext context, int fileId, CancellationToken ct = default)
+        => Read(context, $"/api/v2/markers/files/{FileSegment(fileId)}", ct);
+    public Task<JsonElement> GetFileHistoryAsync(ApiRequestContext context, int fileId, CancellationToken ct = default)
+        => Read(context, $"/api/v2/admin/markers/files/{FileSegment(fileId)}/history?limit=25", ct);
+    public Task<JsonElement> SetFileMarkersAsync(ApiRequestContext context, int fileId, Dictionary<string, object?> body, CancellationToken ct = default)
+        => Write(context, HttpMethod.Put, $"/api/v2/markers/files/{FileSegment(fileId)}", body, ct);
     public Task<JsonElement> GetPreviewsAsync(ApiRequestContext context, string id, CancellationToken ct = default)
         => Read(context, $"/api/v2/admin/items/{Uri.EscapeDataString(id)}/trickplay", ct);
     public Task<JsonElement> RegeneratePreviewsAsync(ApiRequestContext context, string id, CancellationToken ct = default)
@@ -29,6 +36,11 @@ public sealed class MediaMarkerApi(SiloApiClient client)
     {
         var result = await client.SendRequestAsync<JsonElement>(context, HttpMethod.Get, path, null, ct);
         ct.ThrowIfCancellationRequested(); if (!client.IsCurrentContext(context)) throw new OperationCanceledException("Media context changed.", ct); return result;
+    }
+    private static string FileSegment(int fileId)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(fileId);
+        return fileId.ToString(CultureInfo.InvariantCulture);
     }
     private async Task<JsonElement> Write(ApiRequestContext context, HttpMethod method, string path, object? body, CancellationToken ct)
     {

@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using SiloPlayer;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Services;
@@ -13,7 +14,7 @@ using SiloPlayer.Views;
 
 internal static partial class EpisodeQuickPlayNativeFixture
 {
-    internal static async Task VerifyBoxSetShellRefreshAsync()
+    internal static async Task VerifyBoxSetShellRefreshAsync(bool stress = false)
     {
         await using var scope = new LifecycleScope(); await scope.ShowAsync();
         var navigation = scope.Services.GetRequiredService<NavigationService>();
@@ -23,11 +24,19 @@ internal static partial class EpisodeQuickPlayNativeFixture
         SetField(scope.Window, "_playerPrewarmed", true);
         SetField(scope.Window, "_hydratedShellKey", typeof(MainWindow).GetMethod("GetAuthenticatedShellKey", Private)!.Invoke(scope.Window, null));
         var nav = (NavigationView)((FrameworkElement)scope.Window.Content).FindName("NavView");
-        nav.IsPaneVisible = true;
-        foreach (var invalidation in new[] { "access", "catch-up", "language" })
-        foreach (var boundary in new[] { "watch", "start" })
+        // Exercise the saved open browsing sidebar. Detail routes compact it
+        // temporarily, so entering and leaving them tests real pane transitions.
+        scope.Window.ShowMainNavigation();
+        bool BrowsingSidebarOpen() => nav.IsLoaded && nav.IsPaneVisible && nav.IsPaneOpen &&
+            nav.PaneDisplayMode == NavigationViewPaneDisplayMode.Left;
+        await Until(BrowsingSidebarOpen);
+        var invalidations = stress ? Enumerable.Repeat("catch-up", 60) : new[] { "access", "catch-up", "language" };
+        var boundaries = stress ? new[] { "watch" } : new[] { "watch", "start" };
+        foreach (var invalidation in invalidations)
+        foreach (var boundary in boundaries)
         foreach (var initialState in invalidation == "language" ? new[] { PlayerState.Idle } : new[] { PlayerState.Idle, PlayerState.Minimized })
         {
+            Program.Log($"TRACE: box-set shell {invalidation} during held {boundary} from {initialState} begins.");
             await scope.ResetAsync();
             scope.Player.SetState(initialState);
             Check(navigation.Navigate<BoxSetPage>(new BoxSetNavigationArgs("7", "73")), "Box-set shell route was rejected.");
@@ -102,6 +111,7 @@ internal static partial class EpisodeQuickPlayNativeFixture
         await VerifyMovieMembershipAccessRefreshAsync(scope);
         await VerifyBoxSetPendingSaveActivationAsync(scope);
         await scope.ResetAsync();
+        await Until(BrowsingSidebarOpen);
     }
 
     private static async Task VerifyMovieMembershipAccessRefreshAsync(LifecycleScope scope)
@@ -218,44 +228,157 @@ internal static partial class EpisodeQuickPlayNativeFixture
             Width = 170, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
             MediaItem = new() { Type = "box_set", ContentId = "box_set:7", BoxSet = new() { Id = "7", LibraryId = "73", Title = "Pointer collection", MovieCount = 1 } },
         };
-        scope.Frame.Content = new Page { Content = card };
-        var navigations = 0; var bubbledTaps = 0;
+        Check(navigation.NavigateImmediately(typeof(Page)), "Could not navigate to the aggregate pointer fixture.");
+        ((Page)scope.Frame.Content).Content = card;
+        var navigations = 0; var bubbledTaps = 0; var aggregateClicks = 0;
         navigation.Navigated += (_, e) => { if (e.SourcePageType == typeof(BoxSetPage)) navigations++; };
         card.Tapped += (_, _) => bubbledTaps++;
+        var window = scope.Window;
+        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
+        var presenter = window.AppWindow.Presenter as Microsoft.UI.Windowing.OverlappedPresenter;
+        var wasOnTop = presenter?.IsAlwaysOnTop ?? false;
         // Unlike InvokeProvider, real mouse input exercises Button.Click plus routed Tapped.
-        BoxSetGetCursorPos(out var originalCursor);
+        Check(BoxSetGetCursorPos(out var originalCursor), "Could not read the pointer position.");
         try
         {
-            scope.Window.AppWindow.Move(new(40, 40)); scope.Window.AppWindow.ResizeClient(new(900, 700)); scope.Window.Activate();
-            await Task.Delay(150); ((FrameworkElement)scope.Window.Content).UpdateLayout();
+            window.AppWindow.Move(new(40, 40));
+            window.AppWindow.ResizeClient(new(900, 700));
+            if (presenter != null) presenter.IsAlwaysOnTop = true;
+            window.AppWindow.Show(true);
+            window.Activate();
+            await Until(() => card.Content is BoxSetCard { IsLoaded: true, ActualWidth: > 0, ActualHeight: > 0 });
             var aggregate = (BoxSetCard)card.Content;
-            Check(aggregate.ActualWidth > 0 && aggregate.ActualHeight > 0, "Pointer aggregate did not realize.");
-            var root = (FrameworkElement)scope.Window.Content;
-            var point = aggregate.TransformToVisual(root).TransformPoint(new(aggregate.ActualWidth / 2, aggregate.ActualHeight / 2));
-            var screen = new BoxSetPoint { X = (int)(point.X * root.XamlRoot.RasterizationScale), Y = (int)(point.Y * root.XamlRoot.RasterizationScale) };
-            Check(BoxSetClientToScreen(WinRT.Interop.WindowNative.GetWindowHandle(scope.Window), ref screen)
-                && BoxSetSetCursorPos(screen.X, screen.Y), "Could not target the owned aggregate window.");
+            aggregate.Click += (_, _) => aggregateClicks++;
+            var root = (FrameworkElement)window.Content;
             var reads = scope.Wire.BoxSetReads; var backCount = scope.Frame.BackStack.Count;
-            BoxSetMouseEvent(0x0002, 0, 0, 0, UIntPtr.Zero); // left down
-            await Task.Delay(40);
-            BoxSetMouseEvent(0x0004, 0, 0, 0, UIntPtr.Zero); // left up
-            await Until(() => scope.Frame.Content is BoxSetPage { IsLoaded: true, ViewModel.Detail: not null, ViewModel.IsLoading: false });
-            await Task.Delay(100);
-            Check(navigations == 1 && scope.Wire.BoxSetReads == reads + 1 && scope.Frame.BackStack.Count == backCount + 1
-                && bubbledTaps == 0, "One aggregate pointer tap navigated/loaded twice or escaped to PosterCard.");
+            bool TryTarget(out BoxSetPoint screen) => TryGetOwnedClickPoint(root, aggregate, hwnd, out screen);
+            for (var attempt = 0; attempt < 3 && aggregateClicks == 0 && scope.Frame.Content is not BoxSetPage; attempt++)
+            {
+                await Until(() => aggregateClicks > 0 || scope.Frame.Content is BoxSetPage || TryTarget(out _));
+                if (aggregateClicks != 0 || scope.Frame.Content is BoxSetPage) break;
+                Check(TryTarget(out var screen) && BoxSetSetCursorPos(screen.X, screen.Y) &&
+                    BoxSetGetCursorPos(out var placed) && placed.X == screen.X && placed.Y == screen.Y &&
+                    BoxSetGetAncestor(BoxSetWindowFromPoint(placed), 2) == hwnd, "The aggregate is not under the pointer in the owned window.");
+                var activating = BoxSetGetForegroundWindow() != hwnd;
+                BoxSetMouseEvent(0x0002, 0, 0, 0, UIntPtr.Zero); // left down
+                try { await Task.Delay(40); }
+                finally { BoxSetMouseEvent(0x0004, 0, 0, 0, UIntPtr.Zero); } // left up
+                if (!activating) break;
+                // An inactive window can consume the first click for activation.
+                for (var i = 0; i < 17 && aggregateClicks == 0 && scope.Frame.Content is not BoxSetPage; i++)
+                    await Task.Delay(20);
+            }
+            try
+            {
+                await Until(() => scope.Frame.Content is BoxSetPage { IsLoaded: true, ViewModel.Detail: not null, ViewModel.IsLoading: false });
+            }
+            catch (InvalidOperationException error)
+            {
+                throw new InvalidOperationException($"The aggregate pointer input did not open a loaded box set. Clicks: {aggregateClicks}, navigations: {navigations}, reads: {scope.Wire.BoxSetReads - reads}, parent taps: {bubbledTaps}.", error);
+            }
+            Check(aggregateClicks == 1 && navigations == 1 && scope.Wire.BoxSetReads == reads + 1 && scope.Frame.BackStack.Count == backCount + 1
+                && bubbledTaps == 0, $"One aggregate tap must navigate, load and add history once without bubbling. Clicks: {aggregateClicks}, navigations: {navigations}, reads: {scope.Wire.BoxSetReads - reads}, history: {scope.Frame.BackStack.Count - backCount}, parent taps: {bubbledTaps}.");
             Program.Log("PASS: actual aggregate mouse tap is consumed by BoxSetCard and opens/loads exactly one box-set page.");
         }
         finally
         {
-            BoxSetMouseEvent(0x0004, 0, 0, 0, UIntPtr.Zero);
             BoxSetSetCursorPos(originalCursor.X, originalCursor.Y);
-            scope.Window.AppWindow.Move(new(-20000, -20000));
+            if (presenter != null) presenter.IsAlwaysOnTop = wasOnTop;
+            window.AppWindow.Move(new(-20000, -20000));
         }
+    }
+
+    internal static async Task VerifyDesktopSidebarToggleAsync(MainWindow window, NavigationView nav, SidebarPresentationState sidebar)
+    {
+        var root = (FrameworkElement)window.Content;
+        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
+        var presenter = (Microsoft.UI.Windowing.OverlappedPresenter)window.AppWindow.Presenter;
+        var wasOnTop = presenter.IsAlwaysOnTop;
+        var position = window.AppWindow.Position;
+        Check(BoxSetGetCursorPos(out var originalCursor), "Could not read the pointer position.");
+        try
+        {
+            window.AppWindow.Move(new(40, 40));
+            presenter.IsAlwaysOnTop = true;
+            window.AppWindow.Show(true);
+            window.Activate();
+            foreach (var open in new[] { true, false })
+            {
+                var mode = open ? NavigationViewPaneDisplayMode.Left : NavigationViewPaneDisplayMode.LeftCompact;
+                bool Settled() => nav.IsPaneOpen == open && nav.PaneDisplayMode == mode && sidebar.BrowsingOpen == open;
+                var clicks = 0;
+                var presses = 0;
+                void Clicked(object sender, RoutedEventArgs args) => clicks++;
+                Microsoft.UI.Xaml.Input.PointerEventHandler pressed = (_, _) => presses++;
+                Button? FindToggle() => Descendants<Button>(nav).FirstOrDefault(button => button.Name == "TogglePaneButton" &&
+                    TryGetOwnedClickPoint(root, button, hwnd, out _));
+                for (var attempt = 0; attempt < 3 && clicks == 0 && sidebar.BrowsingOpen != open; attempt++)
+                {
+                    await Until(() => FindToggle() != null);
+                    var toggle = FindToggle()!;
+                    Check(TryGetOwnedClickPoint(root, toggle, hwnd, out var point), "The sidebar toggle lost its native target.");
+                    // A layout change can replace the control beneath a stationary pointer.
+                    // Move away and re-enter the live toggle so XAML updates its input target.
+                    var away = new BoxSetPoint { X = point.X + 70, Y = point.Y };
+                    if (BoxSetGetAncestor(BoxSetWindowFromPoint(away), 2) == hwnd)
+                    {
+                        BoxSetSetCursorPos(away.X, away.Y);
+                        await Task.Delay(40);
+                    }
+                    await Until(() => FindToggle() != null);
+                    toggle = FindToggle()!;
+                    Check(TryGetOwnedClickPoint(root, toggle, hwnd, out var screen) && BoxSetSetCursorPos(screen.X, screen.Y) &&
+                        BoxSetGetCursorPos(out var placed) && placed.X == screen.X && placed.Y == screen.Y &&
+                        BoxSetGetAncestor(BoxSetWindowFromPoint(placed), 2) == hwnd, "The sidebar toggle is not under the pointer in the owned window.");
+                    toggle.Click += Clicked;
+                    toggle.AddHandler(UIElement.PointerPressedEvent, pressed, handledEventsToo: true);
+                    try
+                    {
+                        BoxSetMouseEvent(0x0002, 0, 0, 0, UIntPtr.Zero);
+                        try { await Task.Delay(40); }
+                        finally { BoxSetMouseEvent(0x0004, 0, 0, 0, UIntPtr.Zero); }
+                        for (var i = 0; i < 17 && clicks == 0; i++) await Task.Delay(20);
+                    }
+                    finally
+                    {
+                        toggle.Click -= Clicked;
+                        toggle.RemoveHandler(UIElement.PointerPressedEvent, pressed);
+                    }
+                }
+                var deadline = Environment.TickCount64 + 4000;
+                while (!Settled() && Environment.TickCount64 < deadline) await Task.Delay(20);
+                Check(Settled() && presses > 0 && clicks == 1,
+                    $"Actual mouse click did not settle the desktop sidebar to {mode}; saw {nav.PaneDisplayMode}, open={nav.IsPaneOpen}, preference={sidebar.BrowsingOpen}, presses={presses}, clicks={clicks}.");
+            }
+            Program.Log("PASS: real desktop sidebar toggle opens and closes both the native pane and the browsing preference.");
+        }
+        finally
+        {
+            BoxSetSetCursorPos(originalCursor.X, originalCursor.Y);
+            presenter.IsAlwaysOnTop = wasOnTop;
+            window.AppWindow.Move(position);
+        }
+    }
+
+    private static bool TryGetOwnedClickPoint(FrameworkElement root, FrameworkElement target, IntPtr hwnd, out BoxSetPoint screen)
+    {
+        screen = default;
+        if (!target.IsLoaded) return false;
+        var point = target.TransformToVisual(root).TransformPoint(new(target.ActualWidth / 2, target.ActualHeight / 2));
+        DependencyObject? hit = VisualTreeHelper.FindElementsInHostCoordinates(point, root).FirstOrDefault();
+        while (hit != null && hit != target) hit = VisualTreeHelper.GetParent(hit);
+        var scale = root.XamlRoot.RasterizationScale;
+        screen = new BoxSetPoint { X = (int)Math.Round(point.X * scale), Y = (int)Math.Round(point.Y * scale) };
+        return hit == target && BoxSetClientToScreen(hwnd, ref screen) &&
+            BoxSetGetAncestor(BoxSetWindowFromPoint(screen), 2) == hwnd;
     }
 
     [StructLayout(LayoutKind.Sequential)] private struct BoxSetPoint { public int X, Y; }
     [DllImport("user32.dll", EntryPoint = "GetCursorPos")] private static extern bool BoxSetGetCursorPos(out BoxSetPoint point);
     [DllImport("user32.dll", EntryPoint = "ClientToScreen")] private static extern bool BoxSetClientToScreen(IntPtr window, ref BoxSetPoint point);
     [DllImport("user32.dll", EntryPoint = "SetCursorPos")] private static extern bool BoxSetSetCursorPos(int x, int y);
+    [DllImport("user32.dll", EntryPoint = "WindowFromPoint")] private static extern IntPtr BoxSetWindowFromPoint(BoxSetPoint point);
+    [DllImport("user32.dll", EntryPoint = "GetAncestor")] private static extern IntPtr BoxSetGetAncestor(IntPtr window, uint flag);
+    [DllImport("user32.dll", EntryPoint = "GetForegroundWindow")] private static extern IntPtr BoxSetGetForegroundWindow();
     [DllImport("user32.dll", EntryPoint = "mouse_event")] private static extern void BoxSetMouseEvent(uint flags, uint dx, uint dy, uint data, UIntPtr extraInfo);
 }

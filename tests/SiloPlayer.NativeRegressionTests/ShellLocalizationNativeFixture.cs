@@ -167,6 +167,37 @@ internal static class ShellLocalizationNativeFixture
             serverVm.IsAddingServer = true; serverVm.NewServerName = "Custom server 日本語"; serverVm.NewServerUrl = "https://custom.invalid";
             await Show(new ServerSelectPage(), "common.cancel", page => (string)All<Button>(page).Single(button => button.Command == serverVm.CancelAddServerCommand).Content);
             Check(serverVm.NewServerName == "Custom server 日本語" && serverVm.NewServerUrl == "https://custom.invalid", "server draft data changed on locale switch");
+            // Scrollbar gutter: the server list fits with two servers (no gutter) and scrolls with nine, at default and Extra Large text.
+            try
+            {
+                var serverPage = host.Children.OfType<ServerSelectPage>().Single();
+                Apply("en"); serverVm.IsAddingServer = false; await Settle(serverPage);
+                var saved = serverVm.Servers.ToArray();
+                var serverList = (ListView)serverPage.FindName("ServerList");
+                ScrollViewer ServerScroller() => All<ScrollViewer>(serverList).First();
+                serverVm.Servers.Clear();
+                serverVm.Servers.Add(new() { Name = "Living room server", Url = "https://living-room.invalid" });
+                serverVm.Servers.Add(new() { Name = "Office", Url = "https://office.invalid" });
+                await Settle(serverPage); await Task.Delay(200);
+                ScrollbarGutterProbe.Fits(ServerScroller(), true, 0, "Server list, two servers");
+                ScrollbarGutterProbe.Require(serverList.Padding.Right == 0, "Server list, two servers: the list keeps no right gutter while it fits (" + serverList.Padding.Right + ")");
+                await MediaParityNativeFixture.CaptureAsync(serverPage, "gutter-server-list-fits.png");
+                for (var i = 3; i <= 9; i++)
+                    serverVm.Servers.Add(new() { Name = $"Family server {i} with a long display name", Url = $"https://family-{i}.reverse-proxy.example.invalid:8443" });
+                foreach (var size in new[] { "default", "x-large" })
+                {
+                    ScrollbarGutterProbe.TextSize(serverPage, size); await Settle(serverPage);
+                    ServerScroller().ChangeView(null, 0, null, true); await Task.Delay(200);
+                    ScrollbarGutterProbe.Require(serverList.Padding.Right == 16, $"Server list, nine servers, {size}: the scrolling list reserves its 16px gutter ({serverList.Padding.Right})");
+                    await ScrollbarGutterProbe.OverflowAsync(ServerScroller(), true, $"Server list, nine servers, {size}", reservesGutter: false);
+                    ServerScroller().ChangeView(null, ServerScroller().ScrollableHeight / 2, null, true); await Task.Delay(200);
+                    ScrollbarGutterProbe.ShowBars(ServerScroller());
+                    await MediaParityNativeFixture.CaptureAsync(serverPage, $"gutter-server-list-{size}.png");
+                }
+                ScrollbarGutterProbe.TextSize(serverPage, "default");
+                serverVm.Servers.Clear(); foreach (var server in saved) serverVm.Servers.Add(server);
+            }
+            catch (InvalidOperationException error) { Program.Log("FAIL: " + error.Message); Check(false, error.Message); }
             var plugin = new PluginRoutePage();
             typeof(PluginRoutePage).GetMethod("ShowError", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(plugin, ["Synthetic native plugin fallback"]);
             host.Children.Clear(); host.Children.Add(plugin); Apply("ar"); await Settle(plugin);
@@ -418,20 +449,30 @@ internal static class ShellLocalizationNativeFixture
             PasswordBox Input(string name) => (PasswordBox)typeof(ChoosePasswordPage).GetField(name, flags)!.GetValue(page)!;
             var save = (Button)typeof(ChoosePasswordPage).GetField("_save", flags)!.GetValue(page)!;
             var status = (TextBlock)typeof(ChoosePasswordPage).GetField("_status", flags)!.GetValue(page)!;
+            var fieldError = All<TextBlock>(page).Single(text => AutomationProperties.GetAutomationId(text) == "NewPasswordPolicyError");
             var click = (RoutedEventHandler)typeof(ChoosePasswordPage).GetMethod("Save_Click", flags)!.CreateDelegate(typeof(RoutedEventHandler), page);
-            foreach (var (password, confirmation, key) in new[] {
-                ("short", "short", "web.auth.passwordRules.minLength"),
-                ("long-password", "different-password", "web.auth.passwordRules.mismatch"),
-                ("long-password", "long-password", "web.auth.choosePassword.settleFailed") })
+            foreach (var (password, confirmation, settles) in new[] {
+                ("short", "short", false),
+                ("long-password", "different-password", false),
+                ("long-password", "long-password", true) })
             {
+                Apply("en");
                 Input("_temporary").Password = "temporary"; Input("_password").Password = password; Input("_confirmation").Password = confirmation;
+                // PasswordChanged clears inline validation. Let the typed input settle before pressing Save.
+                await Settle(page);
                 click(save, new RoutedEventArgs());
                 for (var attempt = 0; attempt < 300 && !save.IsEnabled; attempt++) await Task.Delay(20);
                 if (!save.IsEnabled) throw new InvalidOperationException("Required-password fixture did not settle.");
-                foreach (var language in new[] { "de", "ar", "ja" })
+                foreach (var language in new[] { "en", "de", "ar", "ja" })
                 {
                     Apply(language); await Settle(page);
-                    if (status.Text != AppStrings.Get(key)) throw new InvalidOperationException("Required-password outcome did not refresh: " + key);
+                    var expected = settles ? AppStrings.Get("web.auth.choosePassword.settleFailed")
+                        : NewPassword.Problem(password, confirmation, flow.Policy);
+                    var outcome = settles ? status : fieldError;
+                    var unused = settles ? fieldError : status;
+                    if (expected == null || outcome.Visibility != Visibility.Visible || outcome.Text != expected ||
+                        unused.Visibility != Visibility.Collapsed)
+                        throw new InvalidOperationException($"Required-password {(settles ? "settlement failure" : "inline validation")} did not refresh in {language}: visible={outcome.Visibility}, matches={outcome.Text == expected}, other={unused.Visibility}.");
                 }
             }
             if (!flow.PasswordSaved || wire.PasswordWrites != 1) throw new InvalidOperationException("Required-password fixture did not isolate saved-password sign-in failure.");

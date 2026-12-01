@@ -113,6 +113,106 @@ public sealed partial class AdminLibrariesControllerTests
         return (kit, authority, new AdminLibrariesController(new AdminLibrariesApi(kit.Client), authority, channel, scheduler), server, channel, scheduler);
     }
 
+    [Theory]
+    [InlineData("series", true)]
+    [InlineData("tv", true)]
+    [InlineData("show", true)]
+    [InlineData("tvshows", true)]
+    [InlineData("mixed", true)]
+    [InlineData("movies", false)]
+    [InlineData("audiobooks", false)]
+    public void EpisodeOrderIsSupportedOnLibrariesThatHoldShows(string type, bool expected) =>
+        Assert.Equal(expected, AdminLibraryPresentation.Support(type).EpisodeOrder);
+
+    [Fact]
+    public void EpisodeOrderFollowsTheFirstEnabledRemoteEpisodeProviderUntilExplicitlyChosen()
+    {
+        var state = new AdminLibraryEditorState
+        {
+            Library = new AdminLibrary(),
+            Type = "series",
+            ChainDirty = true,
+            EditedChains = new Dictionary<string, IReadOnlyList<AdminProviderChainItem>>
+            {
+                ["episode"] =
+                [
+                    new("1", "metadata", "tvdb", true, true),
+                    new("2", "metadata", "tvdb", false, false),
+                    new("3", "metadata", "other", true, false),
+                    new("4", "metadata", "TMDB", true, false),
+                ],
+            },
+        };
+        Assert.Equal("tmdb", state.EpisodeOrderProvider);
+        Assert.False(state.EpisodeOrderFallbackEnabled);
+        Assert.False(state.EpisodeOrderChanged);
+        Assert.Null(AdminLibraryEditorSession.BuildBody(state).EpisodeOrderProvider);
+
+        var chosen = state with { EpisodeOrderChoice = "tvdb" };
+        Assert.Equal("tvdb", chosen.EpisodeOrderProvider);
+        Assert.True(chosen.EpisodeOrderFallbackEnabled);
+        Assert.Null(AdminLibraryEditorSession.BuildBody(chosen with { Library = null }).EpisodeOrderProvider);
+        Assert.Null(AdminLibraryEditorSession.BuildBody(chosen with { Type = "movies" }).EpisodeOrderProvider);
+
+        var empty = new AdminLibraryEditorState { Type = "series" };
+        Assert.Equal("tvdb", empty.EpisodeOrderProvider);
+        Assert.True(empty.EpisodeOrderFallbackEnabled);
+    }
+
+    [Theory]
+    [InlineData(true, "tvdb", "tvdb", "tmdb")]
+    [InlineData(false, "tvdb", "tvdb", "tmdb")]
+    [InlineData(true, "", "tmdb", "tvdb")]
+    public async Task EpisodeOrderDraftOnlyWritesChangesWhenTheCapabilityIsAdvertised(bool supported, string savedOrder, string currentOrder, string otherOrder)
+    {
+        var (kit, authority, controller, server, _, _) = Create();
+        using (kit) using (authority) using (controller)
+        {
+            var patches = new List<JsonElement>();
+            server.Override = request =>
+            {
+                if (request.RequestUri!.AbsolutePath == "/api/v2/libraries/capabilities")
+                    return AdminMonitorKit.Json(supported ? """{"episode_ordering":true}""" : "{}");
+                if (request.RequestUri.AbsolutePath is "/api/v2/libraries/1/providers" or "/api/v2/libraries/provider-defaults")
+                    return AdminMonitorKit.Json("""{"levels":[{"content_level":"episode","entries":[{"plugin_installation_id":"9","capability_id":"meta","provider_slug":"tmdb","enabled":true}]}]}""");
+                if (request.Method != HttpMethod.Patch) return null;
+                using var json = JsonDocument.Parse(request.Content!.ReadAsStringAsync().Result);
+                patches.Add(json.RootElement.Clone());
+                return AdminMonitorKit.Json("""{"type":"conflict","title":"Refresh is running.","status":409}""", HttpStatusCode.Conflict);
+            };
+            await controller.OpenAsync();
+            var library = new AdminLibrary { Id = "1", Type = "series", Name = "Shows", Paths = ["/shows"], EpisodeOrderProvider = savedOrder };
+            using var session = AdminLibraryEditorSession.Begin(controller, library);
+            await session.LoadAsync();
+
+            Assert.Equal(currentOrder, session.State.EpisodeOrderProvider);
+            Assert.False(session.State.IsDirty);
+            session.SetEpisodeOrderProvider(currentOrder);
+            Assert.False(session.State.IsDirty);
+            Assert.Null(AdminLibraryEditorSession.BuildBody(session.State).EpisodeOrderProvider);
+
+            session.SetEpisodeOrderProvider(otherOrder);
+            Assert.Equal(supported, session.State.IsDirty);
+            session.SetEpisodeOrderProvider(currentOrder);
+            Assert.Equal(savedOrder, session.State.EpisodeOrderChoice);
+            Assert.False(session.State.IsDirty);
+            await session.SubmitAsync();
+            Assert.False(Assert.Single(patches).TryGetProperty("episode_order_provider", out _));
+
+            session.SetEpisodeOrderProvider(otherOrder);
+            await session.SubmitAsync();
+            Assert.Equal(2, patches.Count);
+            Assert.Equal(supported, patches[1].TryGetProperty("episode_order_provider", out var provider));
+            if (supported)
+            {
+                Assert.Equal(otherOrder, provider.GetString());
+                Assert.Equal("Refresh is running.", session.State.Failure);
+                Assert.True(session.State.IsDirty);
+                Assert.True(session.State.CanSave);
+            }
+        }
+    }
+
     private static async Task Until(Func<bool> condition, int milliseconds = 3000)
     {
         for (var waited = 0; waited < milliseconds && !condition(); waited += 10) await Task.Delay(10);

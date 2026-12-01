@@ -21,7 +21,7 @@ public partial class SearchViewModel : ObservableObject
     private readonly RequestsApi _requestsApi;
     private readonly SettingsApi _settingsApi;
     private readonly ItemDetailPrefetchCache? _detailPrefetchCache;
-    private readonly Func<TimeSpan, CancellationToken, Task> _delayCompanionsAsync;
+    private readonly Func<TimeSpan, CancellationToken, Task> _delayCompanionSearch;
     private PendingCatalogWrites _pendingProgressSaves = new();
     private ApiIdentityContext? _progressSaveIdentity;
     private long _cardMutationRevision;
@@ -67,6 +67,7 @@ public partial class SearchViewModel : ObservableObject
         SetLocalizedMessage(nameof(OutsideError), () => null, value => OutsideError = value);
     }
     private CancellationTokenSource? _searchCts;
+    internal TimeProvider CompanionSearchClock { get; init; } = TimeProvider.System;
     private bool _peopleSearchPending;
     private bool _outsideSearchStarted;
     private CancellationTokenSource? _filtersCts;
@@ -167,14 +168,14 @@ public partial class SearchViewModel : ObservableObject
     }
 
     internal SearchViewModel(CatalogApi catalogApi, PeopleApi peopleApi, RequestsApi requestsApi, SettingsApi settingsApi,
-        ItemDetailPrefetchCache? detailPrefetchCache, Func<TimeSpan, CancellationToken, Task> delayCompanionsAsync)
+        ItemDetailPrefetchCache? detailPrefetchCache, Func<TimeSpan, CancellationToken, Task> delayCompanionSearch)
     {
         _catalogApi = catalogApi;
         _peopleApi = peopleApi;
         _requestsApi = requestsApi;
         _settingsApi = settingsApi;
         _detailPrefetchCache = detailPrefetchCache;
-        _delayCompanionsAsync = delayCompanionsAsync;
+        _delayCompanionSearch = delayCompanionSearch;
         BoxSets = new BoxSetSearchState(catalogApi);
         WeakReferenceMessenger.Default.Register<NotInterestedChange>(this, (_, change) =>
         {
@@ -395,7 +396,7 @@ public partial class SearchViewModel : ObservableObject
         _catalogRead = (searchKey, language);
         // SearchPage has already waited 100 ms. Defer optional reads until
         // the query survives another 200 ms, without delaying local results.
-        var companionDelay = liveTyping == true ? _delayCompanionsAsync(TimeSpan.FromMilliseconds(200), ct) : Task.CompletedTask;
+        var companionDelay = liveTyping == true ? _delayCompanionSearch(TimeSpan.FromMilliseconds(200), ct) : Task.CompletedTask;
         try
         {
             // Local catalog results own the primary search surface. Optional

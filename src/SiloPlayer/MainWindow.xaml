@@ -418,7 +418,7 @@
                                         <Setter Property="BorderThickness" Value="1" />
                                     </Style>
                                 </Flyout.FlyoutPresenterStyle>
-                                <ScrollViewer x:Name="ProfileMenuScroller" loc:Localized.Direction="True" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                <ScrollViewer x:Name="ProfileMenuScroller" loc:Localized.Direction="True" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" helpers:ScrollbarGutter.Width="16">
                                 <StackPanel Spacing="0">
                                     <!-- Avatar + name header -->
                                     <Grid ColumnSpacing="12" Margin="8,8">
@@ -767,7 +767,7 @@
                     <TextBlock x:Name="PlayingNextFinishingTitle" Text="Finishing episode" FontSize="14" Foreground="#BDBAB3" TextTrimming="CharacterEllipsis"/>
                 </StackPanel>
             <ScrollViewer x:Name="PlayingNextScroller" Grid.Column="1" HorizontalScrollMode="Disabled"
-                          VerticalScrollBarVisibility="Auto" Padding="0">
+                          VerticalScrollBarVisibility="Auto" Padding="0" helpers:ScrollbarGutter.Width="16">
                 <StackPanel x:Name="PlayingNextColumn" MaxWidth="544" HorizontalAlignment="Stretch" VerticalAlignment="Center" Spacing="12">
                     <TextBlock x:Name="PlayingNextLabelText" Text="PLAYING NEXT" FontSize="11" FontWeight="SemiBold"
                                CharacterSpacing="250" Foreground="#66FFFFFF"
