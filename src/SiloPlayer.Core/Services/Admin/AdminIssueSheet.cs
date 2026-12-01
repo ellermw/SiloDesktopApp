@@ -83,9 +83,9 @@ public sealed partial class AdminIssueSheet(AdminIssuesApi api, MonitorAuthority
     public static string Author(AdminIssueDetail issue, AdminIssueActivity entry) => entry.Author switch
     {
         "reporter" => AdminIssueQueue.NonEmpty(entry.AuthorName) ?? ReporterName(issue, entry.ReportId),
-        "admin" => AdminIssueQueue.NonEmpty(entry.AuthorName) ?? AppStrings.Get("web.issues.activity.author.admin"),
+        "admin" => IssueText.AuthorLabel(entry.Author, entry.AuthorName),
         "tracker" => T("activity.tracker"),
-        _ => AppStrings.Get("web.issues.activity.author.system"),
+        _ => IssueText.AuthorLabel("system", null),
     };
 
     public static string Audience(AdminIssueDetail issue, AdminIssueActivity entry) => entry.Audience switch

@@ -54,10 +54,12 @@ public static class IssueText
     /// Who wrote a timeline entry (IssueDetail.tsx <c>authorLabel</c>): You; the admin's name, else Admin; anything else
     /// Server. Viewers never see the issue tracker: the server sends its entries as the admin's.
     /// </summary>
-    public static string AuthorLabel(IssueActivityEntry entry) => entry.Author switch
+    public static string AuthorLabel(IssueActivityEntry entry) => AuthorLabel(entry.Author, entry.AuthorName);
+
+    public static string AuthorLabel(string author, string? authorName) => author switch
     {
         "you" => T("web.issues.activity.author.you"),
-        "admin" => entry.AuthorName is { Length: > 0 } name ? name : T("web.issues.activity.author.admin"),
+        "admin" => authorName is { Length: > 0 } name ? name : T("web.issues.activity.author.admin"),
         _ => T("web.issues.activity.author.system"),
     };
 

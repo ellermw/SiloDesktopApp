@@ -6,7 +6,6 @@ using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Documents;
 using SiloPlayer.Controls;
-using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Models.Admin;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin;
@@ -67,11 +66,16 @@ public sealed partial class AdminIssuesPage
                 App.Services.GetService<NavigationService>()?.Navigate<ItemDetailPage>(target.ContentId);
             _sheet.Update(IssueText.TargetTitle(target), IssueText.TargetDetail(target) ?? "", body,
                 headingSupplement: badges, titleAction: openTitle);
-            if (IssueText.TargetDetail(target) == null) AutomationProperties.SetHelpText(_sheet, IssueText.CategoryLabel(detail.Category));
-            else AutomationProperties.SetHelpText(_sheet, "");
+            AutomationProperties.SetHelpText(_sheet, IssueText.TargetDetail(target) == null ? IssueText.CategoryLabel(detail.Category) : "");
+            _accessibility?.ApplySaved(badges);
+            _accessibility?.ApplySaved(body);
         }
-        else _sheet.Update(T("sheet.loadingTitle"), "", SheetPlaceholder(issue.Error));
-        _accessibility?.ApplySaved(_sheet);
+        else
+        {
+            var placeholder = SheetPlaceholder(issue.Error);
+            _sheet.Update(T("sheet.loadingTitle"), "", placeholder);
+            _accessibility?.ApplySaved(placeholder);
+        }
     }
 
     private static FrameworkElement SheetPlaceholder(string? error)
@@ -86,20 +90,43 @@ public sealed partial class AdminIssuesPage
     {
         var body = WithId(Stack(18), "AdminIssueSheetBody");
         var facts = new List<FrameworkElement>();
-        if (AdminIssueQueue.HasVersion(issue)) facts.Add(Fact(T("sheet.version"), AdminIssueQueue.VersionLabel(issue.Version)));
-        facts.Add(Fact(T("sheet.reports"), AdminText.FormatNumber(issue.ReportCount)));
-        facts.Add(Fact(T("sheet.created"), IssueDate(issue.CreatedAt)));
-        facts.Add(Fact(T("sheet.updated"), IssueDate(issue.UpdatedAt)));
+        if (AdminIssueQueue.HasVersion(issue)) facts.Add(IssueUi.Fact(T("sheet.version"), AdminIssueQueue.VersionLabel(issue.Version)));
+        facts.Add(IssueUi.Fact(T("sheet.reports"), AdminText.FormatNumber(issue.ReportCount)));
+        facts.Add(IssueUi.Fact(T("sheet.created"), IssueUi.MediumDateTime(issue.CreatedAt)));
+        facts.Add(IssueUi.Fact(T("sheet.updated"), IssueUi.MediumDateTime(issue.UpdatedAt)));
         body.Children.Add(Facts(facts));
         if (!string.IsNullOrEmpty(issue.ResolutionNote))
-            body.Children.Add(Panel(Fact(T("sheet.note"), issue.ResolutionNote), 8, 12));
+            body.Children.Add(new Border
+            {
+                Child = IssueUi.Fact(T("sheet.note"), issue.ResolutionNote),
+                Background = IssueUi.MutedHalf(),
+                CornerRadius = new(8),
+                Padding = new(12),
+            });
         if (issue.Tracker.State is not ("" or "none")) body.Children.Add(TrackerSection(issue));
         var reports = Section("sheet.reportsHeading");
         foreach (var report in issue.Reports) reports.Children.Add(ReportCard(report));
         body.Children.Add(reports);
         var timeline = Section("sheet.timeline");
         if (issue.Activity.Count == 0) timeline.Children.Add(Text(T("sheet.noActivity"), 14, true));
-        foreach (var entry in issue.Activity) timeline.Children.Add(ActivityItem(issue, entry));
+        else
+        {
+            var entries = Stack(16);
+            foreach (var entry in issue.Activity)
+            {
+                var heading = new LogsWrapPanel { Spacing = 8, RowSpacing = 4 };
+                heading.Children.Add(Pill(AdminIssueSheet.Audience(issue, entry)));
+                entries.Children.Add(IssueUi.ActivityItem(AdminIssueSheet.Author(issue, entry), entry.CreatedAt,
+                    entry.Kind, entry.StatusTo, entry.Body, heading));
+            }
+            timeline.Children.Add(new Border
+            {
+                Child = entries,
+                BorderBrush = Brush("BorderBrush"),
+                BorderThickness = new(1, 0, 0, 0),
+                Padding = new(16, 0, 0, 0),
+            });
+        }
         body.Children.Add(timeline);
         return body;
     }
@@ -108,11 +135,11 @@ public sealed partial class AdminIssuesPage
     {
         var tracker = issue.Tracker;
         var section = Section("sheet.tracker");
-        var facts = new List<FrameworkElement> { Fact(T("sheet.trackerState"), TrackerLabel(tracker.State)) };
-        if (tracker.SyncedAt is { } synced) facts.Add(Fact(T("sheet.trackerSynced"), IssueDate(synced)));
+        var facts = new List<FrameworkElement> { IssueUi.Fact(T("sheet.trackerState"), TrackerLabel(tracker.State)) };
+        if (tracker.SyncedAt is { } synced) facts.Add(IssueUi.Fact(T("sheet.trackerSynced"), IssueUi.MediumDateTime(synced)));
         if (!string.IsNullOrEmpty(tracker.ExternalId))
         {
-            var trackerId = Fact(T("sheet.trackerId"), tracker.ExternalId);
+            var trackerId = IssueUi.Fact(T("sheet.trackerId"), tracker.ExternalId);
             if (AdminIssueSheet.TrackerLink(tracker.ExternalUrl) is { } link)
             {
                 var text = (TextBlock)trackerId.Children[1];
@@ -133,11 +160,12 @@ public sealed partial class AdminIssuesPage
         var name = Text(report.ReporterName);
         name.FontWeight = FontWeights.Medium;
         card.Children.Add(name);
-        var date = IssueDate(report.CreatedAt);
+        var date = IssueUi.MediumDateTime(report.CreatedAt);
         card.Children.Add(Text(report.PositionMs is { } ms
             ? T("sheet.reportedAtPosition", new { date, position = IssueText.Position(ms) }) : date, 12, true));
         var empty = string.IsNullOrEmpty(report.Description);
-        var description = Text(empty ? T("sheet.noDescription") : report.Description);
+        var description = IssueUi.Text(empty ? T("sheet.noDescription") : report.Description, muted: empty);
+        description.TextReadingOrder = TextReadingOrder.DetectFromContent;
         if (empty) description.FontStyle = Windows.UI.Text.FontStyle.Italic;
         card.Children.Add(description);
         if (report.PlaybackContext is { } playback)
@@ -151,31 +179,10 @@ public sealed partial class AdminIssuesPage
             if (values.Count == 0) return;
             card.Children.Add(WithId(new Expander
             {
-                Header = Text(T(label), 12, true), Content = Facts(values.Select(pair => Fact(pair.Label, pair.Value))),
+                Header = Text(T(label), 12, true), Content = Facts(values.Select(pair => IssueUi.Fact(pair.Label, pair.Value))),
                 HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
             }, id + report.Id));
         }
-    }
-
-    private static FrameworkElement ActivityItem(AdminIssueDetail issue, AdminIssueActivity entry)
-    {
-        var row = Stack(4);
-        var byline = AppStrings.Get("web.issues.activity.byline", new Dictionary<string, object?>
-        {
-            ["author"] = AdminIssueSheet.Author(issue, entry), ["date"] = IssueDate(entry.CreatedAt),
-        });
-        var heading = new LogsWrapPanel { Spacing = 8, RowSpacing = 4 };
-        heading.Children.Add(Text(byline, 12, true));
-        heading.Children.Add(Pill(AdminIssueSheet.Audience(issue, entry)));
-        row.Children.Add(heading);
-        if (entry.Kind == "status")
-        {
-            var status = Text(IssueText.StatusChangeText(entry.StatusTo));
-            status.FontWeight = FontWeights.Medium;
-            row.Children.Add(status);
-        }
-        if (entry.Body.Length > 0) row.Children.Add(Text(entry.Body));
-        return new Border { Child = row, BorderBrush = Brush("BorderBrush"), BorderThickness = new(1, 0, 0, 0), Padding = new(10, 0, 0, 0) };
     }
 
     private Grid Facts(IEnumerable<FrameworkElement> facts)
@@ -185,29 +192,11 @@ public sealed partial class AdminIssuesPage
         void Layout(double width)
         {
             var columns = width >= 365 * (_accessibility?.TextScaleFactor ?? 1) ? 2 : 1;
-            if (grid.ColumnDefinitions.Count == columns) return;
-            grid.ColumnDefinitions.Clear();
-            grid.RowDefinitions.Clear();
-            for (var column = 0; column < columns; column++) grid.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
-            for (var index = 0; index < grid.Children.Count; index++)
-            {
-                if (index % columns == 0) grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
-                var fact = (FrameworkElement)grid.Children[index];
-                Grid.SetColumn(fact, index % columns);
-                Grid.SetRow(fact, index / columns);
-            }
+            if (grid.ColumnDefinitions.Count != columns) IssueUi.LayoutFacts(grid, columns);
         }
         Layout(0);
         grid.SizeChanged += (_, args) => Layout(args.NewSize.Width);
         return grid;
-    }
-
-    private static StackPanel Fact(string label, string value)
-    {
-        var field = Stack(2);
-        field.Children.Add(Text(label, 12, true));
-        field.Children.Add(Text(value, 13));
-        return field;
     }
 
     private static StackPanel Section(string key)
@@ -227,5 +216,4 @@ public sealed partial class AdminIssuesPage
         return text;
     }
 
-    private static string IssueDate(DateTimeOffset date) => DateTimeDisplay.FormatDate(date, medium: true) + " " + DateTimeDisplay.FormatTime(date);
 }

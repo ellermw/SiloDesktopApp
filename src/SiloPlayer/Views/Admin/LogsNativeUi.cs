@@ -623,8 +623,7 @@ internal sealed class LogsDetailSheet : Grid
         _header.Children.Add(rule);
     }
     internal void Show(string title, string description, UIElement content,
-        FrameworkElement? footer = null, FrameworkElement? headingLead = null, Control? opener = null,
-        FrameworkElement? headingSupplement = null, Action? titleAction = null)
+        FrameworkElement? footer = null, FrameworkElement? headingLead = null, Control? opener = null, FrameworkElement? headingSupplement = null)
     {
         _previousFocus = opener ?? FocusManager.GetFocusedElement(XamlRoot) as Control;
         if (_homeParent == null && Parent is Panel home)
@@ -637,7 +636,7 @@ internal sealed class LogsDetailSheet : Grid
                     shell.MonitorOverlayRoot.Children.Add(this); break;
                 }
         }
-        SetContent(title, description, content, footer, headingLead, headingSupplement, titleAction);
+        SetContent(title, description, content, footer, headingLead, headingSupplement);
         Visibility = Visibility.Visible; _pageBody.IsEnabled = false; _close.Focus(FocusState.Programmatic);
     }
     internal void Update(string title, string description, UIElement content, FrameworkElement? footer = null,
