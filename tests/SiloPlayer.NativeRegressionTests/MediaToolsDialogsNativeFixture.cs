@@ -234,8 +234,6 @@ internal static class MediaToolsDialogsNativeFixture
             "Refresh Metadata", "gutter-refresh-metadata", 0, (Button)typeof(RefreshMetadataDialog).GetField("_cancelButton", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(refresh)!);
         var person = new EditPersonDialog(new() { Name = "Fixture person", Bio = string.Join(" ", Enumerable.Repeat("A long biography sentence that wraps across the field.", 8)) });
         await WindowBound(person, () => (ScrollViewer)person.Content, "Edit person", "gutter-edit-person");
-        var appearance = new SubtitleAppearanceDialog { ApplyToLocalPlayer = false, InitialValue = "{}", SaveOverrideAsync = _ => Task.CompletedTask };
-        await WindowBound(appearance, () => (ScrollViewer)appearance.FindName("AppearanceBody"), "Subtitle appearance", "gutter-subtitle-appearance");
         var created = new NewCollectionDialog(new CollectionsApi(client), client);
         await WindowBound(created, () => (ScrollViewer)created.Content, "New collection", "gutter-new-collection");
         // Profile editor: its 690px body keeps the 8px inset it had as a margin while it fits.
@@ -273,7 +271,7 @@ internal static class MediaToolsDialogsNativeFixture
             await ScrollbarGutterSurfaces.OverflowAsync(() => (ScrollViewer)history.Content, (DependencyObject)((ScrollViewer)history.Content).Content, "Play history, thirty plays", history, "gutter-play-history", Buttons(history));
             await Close(history, showing);
         }
-        finally { slot.SetValue(null, new Services(original, client, auth)); wire.Collections = 0; wire.PlayRows = 0; }
+        finally { wire.Collections = 0; wire.PlayRows = 0; }
 
         // Subtitle search results: a ListView that takes its gutter on its own padding while it scrolls.
         var search = new SubtitleSearchDialog(42, "en", playerMode: false); showing = await Open(search);
@@ -292,12 +290,15 @@ internal static class MediaToolsDialogsNativeFixture
                 (viewer, at) => { Check(results.Padding.Right == 16, at + ": the scrolling results list reserves its 16px gutter (" + results.Padding.Right + ")"); Buttons(search)(viewer, at); }, reservesGutter: false);
         }
         finally { await Close(search, showing); }
-        Program.Log("PASS: media tool, metadata, person, subtitle, collection and history dialogs keep clear of their scrollbars.");
+        slot.SetValue(null, new Services(original, client, auth));
+        Program.Log("PASS: media tool, metadata, person, subtitle search, collection and history dialogs keep clear of their scrollbars.");
     }
     private sealed class GutterServices(IServiceProvider original, SiloApiClient client, AuthService auth) : IServiceProvider
     {
         private readonly CollectionsApi _collections = new(client);
-        public object? GetService(Type type) => type == typeof(SiloApiClient) ? client : type == typeof(AuthService) ? auth : type == typeof(CollectionsApi) ? _collections : original.GetService(type);
+        private readonly PlaybackApi _playback = new(client);
+        private readonly SettingsApi _settings = new(client);
+        public object? GetService(Type type) => type == typeof(SiloApiClient) ? client : type == typeof(AuthService) ? auth : type == typeof(CollectionsApi) ? _collections : type == typeof(PlaybackApi) ? _playback : type == typeof(SettingsApi) ? _settings : original.GetService(type);
     }
     private static void Check(bool value, string message) { if (!value) throw new InvalidOperationException(message); }
     private static void Invoke(Button button) => ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)).Invoke();

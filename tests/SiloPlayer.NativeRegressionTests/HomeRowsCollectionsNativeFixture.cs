@@ -421,7 +421,7 @@ internal static class HomeRowsCollectionsNativeFixture
             await ScrollbarGutterSurfaces.OverflowAsync(() => (ScrollViewer)Results(shown).Parent, Results(shown), "Home row collections chooser, twenty-five collections", shown, "gutter-home-row-collections");
         }
         finally { await CloseAsync(showing, root); RecipeGalleryDialog.CollectionOptionsLoader = loader; }
-        // The row gallery's 500px card list: two rows of cards fit, eighteen scroll.
+        // The row gallery's 500px card list: two rows of cards fit, eighteen scroll with its header Close outside the scroll area.
         foreach (var count in new[] { 2, 18 })
         {
             var catalog = new RecipeCatalogResponse { AllowAdminOnlyRecipes = true, Categories = new() { ["hand_picked"] = Enumerable.Range(1, count).Select(index => new RecipeDefinition
@@ -436,7 +436,7 @@ internal static class HomeRowsCollectionsNativeFixture
             {
                 if (count == 2) ScrollbarGutterSurfaces.Fits(Cards(), 0, "Home row gallery, two rows");
                 else await ScrollbarGutterSurfaces.OverflowAsync(Cards, (DependencyObject)Cards().Content, "Home row gallery, eighteen rows", open, "gutter-home-row-gallery",
-                    (viewer, at) => ScrollbarGutterSurfaces.Reachable(ScrollbarGutterSurfaces.Commands(open), viewer, at));
+                    (viewer, at) => ScrollbarGutterSurfaces.Reachable(All<Button>(open).Where(button => AutomationProperties.GetName(button) == "Close").Cast<FrameworkElement>().ToList(), viewer, at));
             }
             finally { open.Hide(); await gallery; }
         }

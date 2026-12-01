@@ -145,7 +145,6 @@ public sealed partial class SubtitleAppearanceDialog : ContentDialog
         _context = _settingsApi.CaptureContext();
         _playerService = App.Services.GetRequiredService<PlayerService>();
         this.InitializeComponent();
-        SiloPlayer.Helpers.ScrollbarGutter.Reserve(AppearanceBody); // slider readouts keep clear of the scrollbar while they scroll
         _footerBrush = SaveStatusText.Foreground;
 
         BuildPills(SizePillsHost, FontSizeOptions, v => _state.FontSize = v, () => _state.FontSize);
