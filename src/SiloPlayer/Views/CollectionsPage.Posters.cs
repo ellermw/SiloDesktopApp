@@ -53,12 +53,14 @@ public sealed partial class CollectionsPage
             var image = new Image { Stretch = Stretch.UniformToFill, Source = (ImageSource)new UrlToImageSourceConverter().Convert(collection.PosterUrl, typeof(ImageSource), null!, "") };
             poster.Child = image;
         }
-        else
+        StackPanel? placeholder = null; Viewbox? placeholderIcon = null; TextBlock? placeholderTitle = null;
+        if (poster.Child == null)
         {
-            var placeholder = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center, Margin = new(12) };
+            placeholder = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center, Margin = new(12) };
             var user = WebUiIcon.Create("user", 20, Brush("SecondaryTextBrush")); user.Opacity = .6; user.HorizontalAlignment = HorizontalAlignment.Center; placeholder.Children.Add(user);
-            placeholder.Children.Add(new TextBlock { Text = collection.Name, FontSize = 14, FontWeight = FontWeights.Medium, Foreground = Brush("SecondaryTextBrush"), MaxLines = 3,
-                TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center }); poster.Child = placeholder;
+            placeholderTitle = new TextBlock { Text = collection.Name, FontSize = 14, FontWeight = FontWeights.Medium, Foreground = Brush("SecondaryTextBrush"), MaxLines = 3,
+                TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center };
+            placeholder.Children.Add(placeholderTitle); poster.Child = placeholder; placeholderIcon = user;
         }
         poster.Loaded += (_, _) => ClipCollectionPoster(poster); poster.SizeChanged += (_, _) => ClipCollectionPoster(poster);
         var posterLayer = new Grid(); posterLayer.Children.Add(poster);
@@ -211,9 +213,44 @@ public sealed partial class CollectionsPage
             };
             layer.Children.Add(handle);
             ConfigurePosterHover(card, handle);
+            FitCornerChips(card, handle, more, placeholder, placeholderIcon, placeholderTitle);
         }
         return card;
     }
+    /// <summary>
+    /// Official d01262d97 (#5612, POSTER_CHIP_SIZE): a card with a drag handle too narrow for both corner chips side by side (under 88 px below
+    /// the 1024 px layout, 80 px above it) shrinks both to share the top edge with a 4 px gap, never below 24 px, with 6 px insets under
+    /// 96 px. Without artwork its placeholder keeps the title below the chips: a chip-tall spacer above, two title lines under 96 px, no
+    /// person icon under 72 px, and a spacer below that gives way first.
+    /// </summary>
+    private void FitCornerChips(Border card, Button handle, Button more, StackPanel? placeholder, Viewbox? icon, TextBlock? title)
+    {
+        var top = new Border(); var bottom = new Border();
+        if (placeholder != null) { placeholder.Children.Insert(0, top); placeholder.Children.Add(bottom); }
+        void Fit()
+        {
+            var width = card.ActualWidth;
+            if (width <= 0) return;
+            var narrowLayout = ActualWidth < 1024;
+            var chip = width < (narrowLayout ? 88 : 80) ? Math.Max(24, width / 2 - 8) : narrowLayout ? 36 : 32;
+            var inset = width < 96 ? 6 : 8;
+            foreach (var corner in new[] { handle, more }) { corner.Width = chip; corner.Height = chip; corner.Margin = new Thickness(inset); }
+            if (placeholder == null || icon == null || title == null) return;
+            placeholder.Margin = new Thickness(12, inset, 12, 12);
+            top.Height = chip;
+            icon.Visibility = width < 72 ? Visibility.Collapsed : Visibility.Visible;
+            title.MaxLines = width < 96 ? 2 : 3;
+            bottom.Height = 0;
+            placeholder.Measure(new Windows.Foundation.Size(Math.Max(0, width - 26), double.PositiveInfinity));
+            var content = placeholder.DesiredSize.Height - inset - 12;
+            var room = width * 1.5 - 2 - inset - 12;
+            bottom.Height = Math.Clamp(room - content - placeholder.Spacing, 0, chip);
+            // Centred while it fits; a placeholder taller than the card starts at the top (official justify-center-safe).
+            placeholder.VerticalAlignment = content > room ? VerticalAlignment.Top : VerticalAlignment.Center;
+        }
+        card.SizeChanged += (_, _) => Fit();
+    }
+
     internal static void ConfigurePosterImageHover(FrameworkElement card, Border poster)
     {
         if (poster.Child is not Image image) return;
