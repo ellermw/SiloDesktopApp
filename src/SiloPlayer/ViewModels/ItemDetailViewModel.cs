@@ -37,6 +37,7 @@ public partial class ItemDetailViewModel : ObservableObject,
     private readonly SynchronizationContext? _stateContext = SynchronizationContext.Current;
     private readonly object _remoteStateGate = new();
     private readonly RealtimeMediaStateRefresh _localProgressRefresh;
+    private readonly TimeProvider _initialProgressTimeProvider;
     private Task? _remoteStateRefresh;
     private MediaStateInvalidated? _pendingRemoteState;
     private MediaStateInvalidated? _activeRemoteState;
@@ -207,11 +208,13 @@ public partial class ItemDetailViewModel : ObservableObject,
     internal ItemDetailViewModel(
         CatalogApi catalogApi,
         ItemDetailPrefetchCache detailPrefetchCache,
-        TimeProvider? localProgressTimeProvider)
+        TimeProvider? localProgressTimeProvider,
+        TimeProvider? initialProgressTimeProvider = null)
     {
         _catalogApi = catalogApi;
         _detailPrefetchCache = detailPrefetchCache;
         _localProgressRefresh = new(catalogApi, EnqueueStateRefresh, Receive, localProgressTimeProvider);
+        _initialProgressTimeProvider = initialProgressTimeProvider ?? TimeProvider.System;
         // F4: subscribe to media-surface changes so if the same item is
         // favorited / watchlisted / watched from another surface (context
         // menu on a poster card, etc.), this VM reflects it immediately.
@@ -1202,8 +1205,8 @@ public partial class ItemDetailViewModel : ObservableObject,
 
         try
         {
-            using var progressBudget = new CancellationTokenSource(TimeSpan.FromSeconds(5), InitialProgressClock);
-            using var progressWait = CancellationTokenSource.CreateLinkedTokenSource(ct, progressBudget.Token);
+            using var progressDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(5), _initialProgressTimeProvider);
+            using var progressWait = CancellationTokenSource.CreateLinkedTokenSource(ct, progressDeadline.Token);
             var progressSettled = await WaitForInitialProgressSettlementAsync(contentId, null, progressWait.Token, ct);
             if (!Current()) return;
             var settledProgressSaves = _detailPrefetchCache.CaptureSettledProgressSaves();
