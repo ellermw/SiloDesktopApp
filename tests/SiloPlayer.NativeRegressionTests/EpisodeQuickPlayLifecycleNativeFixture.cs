@@ -79,7 +79,7 @@ internal static partial class EpisodeQuickPlayNativeFixture
         Check(scope.Wire.Watches.Count == 0 && scope.Wire.Stops == 0 && ReferenceEquals(scope.Player.Manager, manager) &&
             !(bool)GetField(scope.Player, "_switchingContent")!,
             "Releasing the held transport drain retired outgoing playback or prepared work after the initiating profile departed.");
-        lock (scope.Wire.Requests) Check(scope.Wire.Requests.All(request => request.Profile != "replacement"), "Transport drain issued a request under the replacement profile.");
+        CheckNoPlaybackRequests(scope, "replacement", "Transport drain issued a playback request under the replacement profile.");
     }
 
     private static async Task VerifyScopedWatchFreshnessAsync(LifecycleScope scope)
@@ -488,7 +488,7 @@ internal static partial class EpisodeQuickPlayNativeFixture
                 $"Departed owner at {boundary} left loading/error/native startup state behind.");
             Check(scope.Wire.Watches.Count == 1 && scope.Wire.Starts.Count == (boundary == "start" ? 1 : 0),
                 $"Departed owner at {boundary} issued replacement-profile playback preparation.");
-            lock (scope.Wire.Requests) Check(scope.Wire.Requests.All(request => request.Profile != "departed-profile"), $"The {boundary} continuation issued requests for the replacement profile.");
+            CheckNoPlaybackRequests(scope, "departed-profile", $"The {boundary} continuation issued playback requests for the replacement profile.");
             Program.Log("PASS: captured API owner survives the actual held " + boundary + " boundary.");
         }
     }
@@ -679,6 +679,10 @@ internal static partial class EpisodeQuickPlayNativeFixture
         Check(nativeOwner != null && ReferenceEquals(GetField(scope.Player, "_mpvLoadingOverlayOwner"), nativeOwner) &&
             ReferenceEquals(GetField(scope.Window, "_loadingOverlayOwner"), nativeOwner),
             "BeginMpvLoad replaced the preparation surface's owner.");
+        // Its first frame follows FILE_LOADED for this load (#138 ignores a restart before it). The synthetic load never
+        // opens and mpv events are unwired here, so mark this load loaded as the FILE_LOADED handler does.
+        var nativeOutput = GetField(scope.Player, "_nativeOutputOwner")!;
+        nativeOutput.GetType().GetField("FileLoaded", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)!.SetValue(nativeOutput, true);
         restarted();
         await Until(() => scope.Overlay.Visibility == Visibility.Collapsed);
         scope.Window.ShowLoadingOverlay(nativeOwner);
@@ -817,6 +821,23 @@ internal static partial class EpisodeQuickPlayNativeFixture
         finally { parent.Children.Remove(page); parent.Children.Remove(card); parent.Children.Remove(outside); }
     }
 
+    /// <summary>
+    /// A profile switch reloads the shell for the new profile (#81: MainWindow handles ProfileChanged), and those reads
+    /// rightly carry its identity. What must never carry it is the departed play request's own work: its watch read,
+    /// start, route events and the session's progress, replan or stop.
+    /// </summary>
+    private static void CheckNoPlaybackRequests(LifecycleScope scope, string profile, string message)
+    {
+        static bool Playback(string path) => path.StartsWith("/api/v2/watch/", StringComparison.Ordinal) ||
+            path is "/api/v2/playback/start" or "/api/v2/playback/route-events" ||
+            path.StartsWith("/api/v2/playback/fixture-session", StringComparison.Ordinal);
+        lock (scope.Wire.Requests)
+        {
+            var leaked = scope.Wire.Requests.Where(request => request.Profile == profile && Playback(request.Path)).Select(request => request.Path).ToArray();
+            Check(leaked.Length == 0, message + " [" + string.Join(", ", leaked) + "]");
+        }
+    }
+
     private static Button ResumeButton(DependencyObject host) => Descendants<Button>(host).First(button => AutomationProperties.GetName(button).StartsWith("Resume "));
     private static object? GetField(object target, string name) => target.GetType().GetField(name, Private)!.GetValue(target);
     private static void SetField(object target, string name, object? value) => target.GetType().GetField(name, Private)!.SetValue(target, value);
@@ -874,6 +895,8 @@ internal static partial class EpisodeQuickPlayNativeFixture
         {
             var page = new ItemDetailPage { Width = 900, Height = 720 };
             page.ViewModel.Item = new() { ContentId = "series", Type = "series" };
+            // A series shows its episode grid only with exactly one season (#69); several show the season picker.
+            page.ViewModel.Seasons.Add(new() { ContentId = "season-1", SeasonNumber = 1, Title = "Season 1", EpisodeCount = episodes.Length });
             typeof(ItemDetailViewModel).GetProperty("LibraryId")!.SetValue(page.ViewModel, 73);
             SetField(page, "_currentContentId", "series"); SetField(page, "_navigationCts", new CancellationTokenSource());
             foreach (var id in episodes) page.ViewModel.Episodes.Add(new() { ContentId = id, Title = id,
