@@ -59,6 +59,8 @@ public sealed class EventChannelClient : IDisposable
     // events client waits 30 s after 4002 and 5 s after 4004). Tests shorten them.
     internal TimeSpan CredentialInvalidRetryDelay { get; set; } = RealtimeCloseCodes.CredentialInvalidRetryDelay;
     internal TimeSpan AuthorityUnavailableRetryDelay { get; set; } = RealtimeCloseCodes.AuthorityUnavailableRetryDelay;
+    internal Func<double> ReconnectJitter { get; set; } = Random.Shared.NextDouble;
+    internal Func<TimeSpan, CancellationToken, Task> WaitForReconnectAsync { get; set; } = Task.Delay;
 
     private sealed class ConnectionRecord(DateTimeOffset connectedAt, int? lifetimeSeconds)
     {
@@ -493,10 +495,11 @@ public sealed class EventChannelClient : IDisposable
         var backoffMs = 1000;
         while (!ct.IsCancellationRequested)
         {
-            long? connectedAt = null;
+            var opened = false;
+            double? retryAfterSeconds = null;
             try
             {
-                await ConnectAndRunOnce(ct, catchUp, () => connectedAt = System.Diagnostics.Stopwatch.GetTimestamp());
+                await ConnectAndRunOnce(ct, catchUp, () => opened = true, () => backoffMs = 1000);
             }
             catch (OperationCanceledException ex) when (!ct.IsCancellationRequested && IsTimeout(ex))
             {
@@ -516,12 +519,16 @@ public sealed class EventChannelClient : IDisposable
             {
                 return;
             }
+            catch (ApiException ex) when (!opened)
+            {
+                // The ticket request carries both forms of Retry-After through ApiException.
+                retryAfterSeconds = ex.RetryAfterSeconds;
+                Log($"Connection error: {ex.Message}");
+            }
             catch (Exception ex)
             {
                 Log($"Connection error: {ex.Message}");
             }
-            backoffMs = ReconnectBackoff.AfterConnection(backoffMs, 1000,
-                connectedAt is { } openedAt ? System.Diagnostics.Stopwatch.GetElapsedTime(openedAt) : TimeSpan.Zero);
             if (ct.IsCancellationRequested) return;
             if (Interlocked.Exchange(ref _immediateReconnectRequested, 0) != 0)
             { catchUp = false; lock (_lock) _transportCatchUpPending = false; SetPendingTransportCatchUp(ct, false); backoffMs = 1000; continue; }
@@ -535,7 +542,7 @@ public sealed class EventChannelClient : IDisposable
             // spend the quick-reconnect window. Only a connection opened this round qualifies.
             bool plannedEnd;
             lock (_lock)
-                plannedEnd = connectedAt != null && QuickReconnectWindow > TimeSpan.Zero && IsPlannedEnd(_endedConnection, out _);
+                plannedEnd = opened && QuickReconnectWindow > TimeSpan.Zero && IsPlannedEnd(_endedConnection, out _);
             if (plannedEnd)
             {
                 Log("Planned end; reconnecting now");
@@ -545,18 +552,19 @@ public sealed class EventChannelClient : IDisposable
             // A close that asks for a wait (4002 credential_invalid, 4004 authority_unavailable) holds the
             // next ticket back at least that long. Only a connection opened this round counts.
             int? closeCode;
-            lock (_lock) closeCode = connectedAt != null ? _endedConnection?.CloseCode : null;
+            lock (_lock) closeCode = opened ? _endedConnection?.CloseCode : null;
             var closeWait = closeCode switch
             {
                 RealtimeCloseCodes.CredentialInvalid => CredentialInvalidRetryDelay,
                 RealtimeCloseCodes.AuthorityUnavailable => AuthorityUnavailableRetryDelay,
                 _ => TimeSpan.Zero,
             };
-            var delayMs = Math.Max(backoffMs, (int)closeWait.TotalMilliseconds);
+            var delay = ReconnectBackoff.EventsDelay(backoffMs, ReconnectJitter(), retryAfterSeconds);
+            if (delay < closeWait) delay = closeWait;
 
             // Don't spam reconnects — capped exponential backoff up to 30s.
-            Log(closeWait > TimeSpan.Zero ? $"Reconnecting in {delayMs}ms (close {closeCode})" : $"Reconnecting in {delayMs}ms");
-            try { await Task.Delay(delayMs, ct); } catch { return; }
+            Log(closeWait > TimeSpan.Zero ? $"Reconnecting in {delay.TotalMilliseconds}ms (close {closeCode})" : $"Reconnecting in {delay.TotalMilliseconds}ms");
+            try { await WaitForReconnectAsync(delay, ct); } catch { return; }
             backoffMs = Math.Min(backoffMs * 2, 30_000);
         }
     }
@@ -575,7 +583,7 @@ public sealed class EventChannelClient : IDisposable
             if (!ct.IsCancellationRequested) _pendingTransportCatchUp = pending;
     }
 
-    private async Task ConnectAndRunOnce(CancellationToken ct, bool catchUp, Action? onConnected = null)
+    private async Task ConnectAndRunOnce(CancellationToken ct, bool catchUp, Action onConnected, Action? onHello)
     {
         string[] channelsSnapshot;
         lock (_lock)
@@ -618,7 +626,7 @@ public sealed class EventChannelClient : IDisposable
             Log($"Connecting to {logUrl} (channels: {string.Join(",", channelsSnapshot)})");
             await ws.ConnectAsync(new Uri(wsUrl), ct);
             if (!_apiClient.IsCurrentContext(context)) throw new AuthorityChangedException(ct);
-            onConnected?.Invoke();
+            onConnected();
             connection = new ConnectionRecord(MonotonicNow(), lifetimeSeconds) { ConnectStartedAt = connectStartedAt };
             var reconnect = false;
             lock (_lock)
@@ -654,7 +662,7 @@ public sealed class EventChannelClient : IDisposable
 
         try
         {
-            await ReceiveLoop(ws, context, ct, connection);
+            await ReceiveLoop(ws, context, ct, connection, onHello);
         }
         finally
         {
@@ -699,7 +707,8 @@ public sealed class EventChannelClient : IDisposable
         ClientWebSocket ws,
         ApiRequestContext context,
         CancellationToken ct,
-        ConnectionRecord connection)
+        ConnectionRecord connection,
+        Action? onHello)
     {
         var buffer = new byte[16 * 1024];
         var messageBuffer = new StringBuilder();
@@ -740,23 +749,24 @@ public sealed class EventChannelClient : IDisposable
             var json = messageBuffer.ToString();
             messageBuffer.Clear();
 
-            await DispatchFrame(ws, json, ct);
+            if (await DispatchFrame(ws, json, ct)) onHello?.Invoke();
         }
     }
 
-    private async Task DispatchFrame(
+    private async Task<bool> DispatchFrame(
         ClientWebSocket ws,
         string json,
         CancellationToken ct)
     {
         JsonDocument? doc = null;
+        var hello = false;
         try
         {
             ct.ThrowIfCancellationRequested();
             doc = JsonDocument.Parse(json);
             var root = doc.RootElement;
             if (!root.TryGetProperty("type", out var typeEl) || typeEl.ValueKind != JsonValueKind.String)
-                return;
+                return false;
 
             var type = typeEl.GetString()!;
             switch (type)
@@ -766,6 +776,7 @@ public sealed class EventChannelClient : IDisposable
                     break;
                 case "hello":
                 {
+                    hello = true;
                     if (root.TryGetProperty("connection_id", out var idEl) && idEl.ValueKind == JsonValueKind.String)
                         _connectionId = idEl.GetString();
                     // Client MUST send subscribe within 5 seconds — send immediately.
@@ -837,6 +848,7 @@ public sealed class EventChannelClient : IDisposable
         {
             doc?.Dispose();
         }
+        return hello;
     }
 
     private void HandleServerClose(ClientWebSocket ws, int? code)

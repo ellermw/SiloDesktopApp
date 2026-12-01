@@ -19,28 +19,20 @@ public sealed class ReconnectBackoffTests
     }
 
     [Fact]
-    public void ConnectionHealthClockStartsAfterSocketNegotiation()
+    public void RoomConnectionHealthClockStartsAfterSocketNegotiation()
     {
-        foreach (var parts in new[] {
-            new[] { "src", "SiloPlayer.Core", "Services", "EventChannelClient.cs" },
-            new[] { "src", "SiloPlayer", "ViewModels", "WatchTogetherViewModels.cs" } })
-        {
-            var source = ReadRepoFile(parts);
-            var connected = source.IndexOf("await ws.ConnectAsync(", StringComparison.Ordinal);
-            var mark = source.IndexOf("onConnected?.Invoke();", StringComparison.Ordinal);
-            Assert.True(connected >= 0 && mark > connected,
-                "A slow ticket/handshake must not count toward healthy connected uptime.");
-            Assert.Contains("long? connectedAt = null;", source);
-        }
+        var source = ReadRepoFile("src", "SiloPlayer", "ViewModels", "WatchTogetherViewModels.cs");
+        var connected = source.IndexOf("await ws.ConnectAsync(", StringComparison.Ordinal);
+        var mark = source.IndexOf("onConnected?.Invoke();", StringComparison.Ordinal);
+        Assert.True(connected >= 0 && mark > connected,
+            "A slow ticket/handshake must not count toward healthy connected uptime.");
+        Assert.Contains("long? connectedAt = null;", source);
     }
 
     [Fact]
-    public void SocketLoopsUseTheSharedPolicy()
+    public void RoomSocketUsesTheAgeBasedPolicy()
     {
-        var events = ReadRepoFile("src", "SiloPlayer.Core", "Services", "EventChannelClient.cs");
         var room = ReadRepoFile("src", "SiloPlayer", "ViewModels", "WatchTogetherViewModels.cs");
-        Assert.Contains("ReconnectBackoff.AfterConnection(backoffMs, 1000,", events);
-        Assert.DoesNotContain("// Normal close — reset backoff and reconnect.", events);
         Assert.Contains("ReconnectBackoff.AfterConnection(backoffMs, 500,", room);
     }
 

@@ -20,20 +20,76 @@ namespace SiloPlayer.Tests;
 
 public sealed class EventAccessTransportTests
 {
-    [Fact]
-    public async Task RepeatedShortNormalClosesIncreaseTheReconnectDelay()
+    [Theory]
+    [InlineData(503)]
+    [InlineData(429)]
+    public async Task RefusedTicketMintsBackOffWithJitter(int status)
     {
         await using var fixture = await Fixture.StartAsync();
+        int[] expected = [750, 1500, 3000, 6000, 12000, 22500, 22500];
+        fixture.RefuseTicket = ticket => ticket <= expected.Length ? (status, null) : null;
+        var waits = CaptureReconnectWaits(fixture, jitter: 0.5);
         using var subscription = fixture.Events.Subscribe("notifications");
-        var first = await fixture.NextAsync();
-        await first.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "synthetic short connection", CancellationToken.None);
-        var second = await fixture.NextAsync();
-        var started = System.Diagnostics.Stopwatch.GetTimestamp();
-        await second.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "synthetic short connection", CancellationToken.None);
-        await fixture.NextAsync();
-        Assert.True(System.Diagnostics.Stopwatch.GetElapsedTime(started) >= TimeSpan.FromSeconds(1.7),
-            "The second short normal close reset the reconnect delay instead of retaining the two-second backoff.");
+        foreach (var delay in expected)
+            Assert.Equal(delay, await NextReconnectWaitAsync(waits));
+        await fixture.NextAsync(TimeSpan.FromSeconds(20));
+        Assert.Equal(expected.Length + 1, fixture.Tickets);
     }
+
+    [Theory]
+    [InlineData(429, "6", 6000, 6000)]
+    [InlineData(503, "120", 60000, 60000)]
+    [InlineData(503, "near-date", 10000, 20000)]
+    [InlineData(429, "future-date", 60000, 60000)]
+    [InlineData(503, "past-date", 500, 500)]
+    public async Task RetryAfterIsAFloorForOnlyTheNextWait(int status, string header, int minMs, int maxMs)
+    {
+        await using var fixture = await Fixture.StartAsync();
+        fixture.RefuseTicket = ticket => ticket switch
+        {
+            1 => (status, header switch
+            {
+                "near-date" => DateTimeOffset.UtcNow.AddSeconds(20).ToString("R"),
+                "future-date" => DateTimeOffset.UtcNow.AddMinutes(5).ToString("R"),
+                "past-date" => DateTimeOffset.UtcNow.AddMinutes(-5).ToString("R"),
+                _ => header,
+            }),
+            2 => (status, null),
+            _ => null,
+        };
+        var waits = CaptureReconnectWaits(fixture, jitter: 1);
+        using var subscription = fixture.Events.Subscribe("notifications");
+        Assert.InRange(await NextReconnectWaitAsync(waits), minMs, maxMs);
+        Assert.Equal(1000, await NextReconnectWaitAsync(waits));
+        await fixture.NextAsync(TimeSpan.FromSeconds(20));
+    }
+
+    [Fact]
+    public async Task AnOpenSocketKeepsBackoffUntilItReceivesHello()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        fixture.RefuseTicket = ticket => ticket == 1 ? (503, null) : null;
+        fixture.CloseFirstSocketBeforeHello = true;
+        var waits = CaptureReconnectWaits(fixture, jitter: 0);
+        using var subscription = fixture.Events.Subscribe("notifications");
+        Assert.Equal(1000, await NextReconnectWaitAsync(waits));
+        Assert.Equal(2000, await NextReconnectWaitAsync(waits));
+        var connected = await fixture.NextAsync(TimeSpan.FromSeconds(20));
+        await connected.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "after hello", CancellationToken.None);
+        Assert.Equal(1000, await NextReconnectWaitAsync(waits));
+        await fixture.NextAsync(TimeSpan.FromSeconds(20));
+    }
+
+    private static ChannelReader<double> CaptureReconnectWaits(Fixture fixture, double jitter)
+    {
+        var waits = Channel.CreateUnbounded<double>();
+        fixture.Events.ReconnectJitter = () => jitter;
+        fixture.Events.WaitForReconnectAsync = (delay, ct) => waits.Writer.WriteAsync(delay.TotalMilliseconds, ct).AsTask();
+        return waits.Reader;
+    }
+
+    private static Task<double> NextReconnectWaitAsync(ChannelReader<double> waits) =>
+        waits.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(20));
 
     [Fact]
     public async Task FailedTicketDoesNotStartTheConnectedInterval()
@@ -95,8 +151,7 @@ public sealed class EventAccessTransportTests
     private static Task ConnectOnce(EventChannelClient events, CancellationToken ct, Action opened)
     {
         var method = typeof(EventChannelClient).GetMethod("ConnectAndRunOnce", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        Assert.Equal(3, method.GetParameters().Length);
-        return (Task)method.Invoke(events, [ct, false, opened])!;
+        return (Task)method.Invoke(events, [ct, false, opened, null])!;
     }
 
     private sealed class FailedTicketHandler : HttpMessageHandler
@@ -120,7 +175,7 @@ public sealed class EventAccessTransportTests
         auth.SetTokens("synthetic-access", "synthetic-refresh", 86400);
         auth.SetCurrentUser(new() { Id = "account", Role = "admin" });
         auth.SelectProfile("synthetic-profile", "synthetic-proof");
-        using var events = new EventChannelClient(api, auth);
+        using var events = new EventChannelClient(api, auth) { ReconnectJitter = static () => 0 };
         using var subscription = events.Subscribe("notifications");
         // Either cancellation leaves the run-loop token live. The first
         // retry must wait through the backoff rather than loop immediately.
@@ -247,6 +302,7 @@ public sealed class EventAccessTransportTests
     public async Task ThePlannedFiveMinuteCloseReconnectsWithoutReloadingTheApp()
     {
         await using var fixture = await PlannedLifetimeFixtureAsync();
+        var waits = CaptureReconnectWaits(fixture, jitter: 0);
         using var subscription = fixture.Events.Subscribe("notifications");
         var socket = await fixture.NextAsync();
         var catchUps = 0; var invalidations = 0;
@@ -267,6 +323,7 @@ public sealed class EventAccessTransportTests
         Assert.Equal(0, fixture.AccountReads);
         Assert.True(fixture.Api.IsCurrentContext(context), "A planned reconnect retired the app's reads.");
         Assert.Equal(3, fixture.Tickets);
+        Assert.False(waits.TryRead(out _), "A planned end waited for ordinary reconnect backoff.");
     }
 
     [Theory]
@@ -588,6 +645,9 @@ public sealed class EventAccessTransportTests
         internal int Tickets, AccountReads, ProgressReads, PlaybackStarts, PlaybackStops;
         internal readonly TaskCompletionSource<(long ReceivedAt, int AccountReads)> SecondTicket = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TimeSpan TicketDelay, UpgradeDelay;
+        internal Func<int, (int Status, string? RetryAfter)?>? RefuseTicket;
+        internal bool CloseFirstSocketBeforeHello;
+        private int _socketCount;
         internal int? LifetimeSeconds;
         internal bool EndAtLifetime;
         internal WebSocketCloseStatus? LifetimeCloseStatus;
@@ -625,8 +685,15 @@ public sealed class EventAccessTransportTests
                 }
                 if (context.Request.Path == "/api/v2/events/ws-ticket")
                 {
-                    if (Interlocked.Increment(ref fixture.Tickets) == 2)
+                    var ticketNumber = Interlocked.Increment(ref fixture.Tickets);
+                    if (ticketNumber == 2)
                         fixture.SecondTicket.TrySetResult((System.Diagnostics.Stopwatch.GetTimestamp(), Volatile.Read(ref fixture.AccountReads)));
+                    if (fixture.RefuseTicket?.Invoke(ticketNumber) is { } refusal)
+                    {
+                        context.Response.StatusCode = refusal.Status;
+                        if (refusal.RetryAfter is { } retryAfter) context.Response.Headers.RetryAfter = retryAfter;
+                        return;
+                    }
                     if (fixture.TicketDelay > TimeSpan.Zero) await Task.Delay(fixture.TicketDelay);
                     await context.Response.WriteAsync("{\"ticket\":\"isolated-fixture\",\"protocol\":\"silo.events.v2\"" + (fixture.LifetimeSeconds is int lifetime ? $",\"max_connection_seconds\":{lifetime}" : "") + "}");
                     return;
@@ -645,6 +712,11 @@ public sealed class EventAccessTransportTests
                     fixture._transportSockets[socket] = transport.Socket;
                 try
                 {
+                    if (fixture.CloseFirstSocketBeforeHello && Interlocked.Increment(ref fixture._socketCount) == 1)
+                    {
+                        await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "before hello", fixture._stop.Token);
+                        return;
+                    }
                     await Send(socket, "{\"type\":\"hello\",\"connection_id\":\"fixture\"}");
                     var buffer = new byte[4096];
                     await socket.ReceiveAsync(buffer, fixture._stop.Token);
