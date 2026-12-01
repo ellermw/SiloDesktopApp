@@ -62,6 +62,7 @@ public sealed class EpisodeOrderEditorTests
         Assert.Null(editor.Fits);
         editor.AcceptFits(editor.FitBasis, fresh);
         Assert.Equal("tmdb", editor.Draft.Files);
+        Assert.Null(editor.Fits);
         editor.ChooseFiles("tvdb");
         editor.ChooseOrder("");
         editor.ChooseOrder("dvd");
@@ -84,6 +85,34 @@ public sealed class EpisodeOrderEditorTests
         Assert.Equal(new EpisodeOrderFitBadge("Every file placed", true), editor.Badge());
         editor.AcceptFits(editor.FitBasis, fits with { MatchedFiles = 4 });
         Assert.Equal(2, editor.Unplaced);
+    }
+
+    [Fact]
+    public void FitStatisticsAreHiddenUntilTheNewOrderHasItsOwnPreview()
+    {
+        using var locale = English();
+        var editor = Editor();
+        editor.ChooseSource("tvdb");
+        var aired = editor.FitBasis;
+        var airedFit = Fits(new("", 4, 4, 4), new("tmdb", 6, 6, 6)) with { MatchedFiles = 4 };
+        editor.AcceptFits(aired, airedFit);
+        editor.ChooseLayout("absolute");
+        Assert.Same(airedFit, editor.Fits);
+        Assert.NotNull(editor.Badge());
+        Assert.NotNull(editor.TitleMatchText);
+        Assert.Equal(2, editor.Unplaced);
+
+        editor.ChooseOrder("dvd");
+        editor.AcceptFits(aired, airedFit);
+        Assert.Null(editor.Fits);
+        Assert.Null(editor.Badge());
+        Assert.Null(editor.Badge("tmdb"));
+        Assert.Null(editor.TitleMatchText);
+        Assert.Equal(0, editor.Unplaced);
+
+        editor.AcceptFits(editor.FitBasis, Fits(new("order", 6, 6, 6)));
+        Assert.Equal(new EpisodeOrderFitBadge("Every file placed", true), editor.Badge());
+        Assert.Equal("6 of 6 file titles match", editor.TitleMatchText);
     }
 
     [Fact]

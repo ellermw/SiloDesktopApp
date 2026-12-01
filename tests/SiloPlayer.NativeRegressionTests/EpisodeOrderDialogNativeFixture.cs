@@ -79,6 +79,10 @@ internal static class EpisodeOrderDialogNativeFixture
             await Until(() => wire.MissingRouteReads > 0, "old episode-order route");
             Check(Entry(page) == null && !SummaryVisible(page), "An old route shows Episode Order.");
             await CaptureHiddenSummaryAsync(page, "episode-order-unsupported");
+            client.SetBaseUrl("http://episode-order-native.invalid");
+            page = await Navigate("series-http");
+            Check(Entry(page) == null && !SummaryVisible(page), "An HTTP server shows Episode Order.");
+            client.SetBaseUrl("https://episode-order-native.invalid");
             auth.SetCurrentUser(new() { Id = "viewer", Role = "user" });
             var beforeViewer = wire.OrderReads;
             page = await Navigate("series-viewer");
@@ -115,7 +119,8 @@ internal static class EpisodeOrderDialogNativeFixture
             await Until(() => Find<RadioButton>(popup, "episode-order-option-dvd")?.IsEnabled == true, "DVD option");
             Select(Radio(popup, "episode-order-option-dvd"));
             await Until(() => wire.FitQueries.Any(query => query.Contains("file_order=tmdb")) &&
-                HasText(dialog, "TMDB aired order") && Primary(dialog).IsEnabled, "automatic title-matching file naming");
+                HasText(dialog, "TMDB aired order") && HasText(dialog, "6 of 6 file titles match") && Primary(dialog).IsEnabled,
+                "automatic title-matching file naming and preview");
             popup = await OpenPickerAsync(dialog, "episode-order-files", "episode-order-file-option-order");
             Check(HasText(popup, "Every file placed") && HasText(popup, "How Silo reads file names:"), "File picker omits fits or its explanation.");
             CheckPlainChoice(Radio(popup, "episode-order-file-option-tmdb"));

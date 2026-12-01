@@ -319,7 +319,11 @@ internal sealed partial class EpisodeOrderDialog : ContentDialog
             finishToast?.Invoke(null, ToastContainer.ToastKind.Progress);
             _activity.Finish(_identity, _seriesId, orderChanged && Current);
             _saving = false;
-            if (Open && Current) Render();
+            if (Open && Current)
+            {
+                Render();
+                QueueFits();
+            }
         }
     }
 

@@ -14,6 +14,7 @@ public sealed class EpisodeOrderEditorState(ApiResponse<AdminEpisodeOrder> initi
     private bool _filesChosen;
     private bool _autoFiles;
     private string? _etagOverride;
+    private (EpisodeOrderChoice Basis, AdminCustomSeasons Data)? _fit;
 
     public AdminEpisodeOrder Saved { get; private set; } = initial.Body;
     public string? ETag => _etagOverride ?? initial.ETag;
@@ -29,7 +30,7 @@ public sealed class EpisodeOrderEditorState(ApiResponse<AdminEpisodeOrder> initi
         || initial.Body.Choice.FileOrder is "tvdb" or "tmdb"
         && initial.Body.Choice.FileOrder != EpisodeOrderText.AsProvider(
             initial.Body.Choice.Provider.Length > 0 ? initial.Body.Choice.Provider : initial.Body.LibraryProvider);
-    public AdminCustomSeasons? Fits { get; private set; }
+    public AdminCustomSeasons? Fits => _fit is { } fit && fit.Basis == FitBasis ? fit.Data : null;
     public EpisodeOrderSaveOutcome? Notice { get; private set; }
     public bool HasConflictOrder { get; private set; }
 
@@ -73,7 +74,7 @@ public sealed class EpisodeOrderEditorState(ApiResponse<AdminEpisodeOrder> initi
     public void AcceptFits(EpisodeOrderChoice basis, AdminCustomSeasons fits)
     {
         if (basis != FitBasis) return;
-        Fits = fits;
+        _fit = (basis, fits);
         if (!_autoFiles) return;
         _autoFiles = false;
         if (EpisodeOrderText.BestTitledFiles(fits, Draft.Files, Structure) is { } best)

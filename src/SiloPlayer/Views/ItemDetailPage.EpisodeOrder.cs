@@ -70,13 +70,12 @@ public sealed partial class ItemDetailPage
         var read = new EpisodeOrderSummaryRead(item.ContentId, owner, visit, Available: false);
         var previous = HasEpisodeOrder(item) ? _episodeOrder?.Order : null;
         _episodeOrder = read;
-        ApiResponse<AdminEpisodeOrder>? data = null;
-        var failed = false;
-        try { data = await api.GetEpisodeOrderAsync(owner, item.ContentId, false, visit); }
-        catch (OperationCanceledException) { return; }
-        catch (Exception) { failed = true; }
+        AdminEpisodeOrder? order;
+        try { order = (await api.GetEpisodeOrderAsync(owner, item.ContentId, false, visit))?.Body; }
+        catch (OperationCanceledException) when (visit.IsCancellationRequested || !client.IsCurrentContext(owner)) { return; }
+        catch (Exception) { order = previous; } // An error cannot establish support for this visit.
         if (!ReferenceEquals(_episodeOrder, read) || !IsActiveDetail(item.ContentId, visit) || !client.IsCurrentContext(owner)) return;
-        _episodeOrder = read with { Available = data != null || failed, Order = data?.Body ?? (failed ? previous : null) };
+        _episodeOrder = read with { Available = order != null, Order = order };
         RenderEpisodeOrderSummary();
         BuildMoreFlyout();
     }
