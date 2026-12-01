@@ -186,7 +186,9 @@ internal static class ExpiredSessionResumeNativeFixture
         {
             var run = await BeginAsync(name, hls, proxyNode: !hls, cut: true);
             var stops = wire.Stops;
-            wire.End(run.SessionId, code);
+            // HLS: only the recovery replan answers, so the leave provably comes from that check, not a keepalive report.
+            if (hls) wire.QueueReplan(run.SessionId, code);
+            else wire.End(run.SessionId, code);
             run.Media.Refuse(run.SessionId, hls ? MediaServer.Refusal.NotFound : MediaServer.Refusal.Gone);
 
             await Until(() => service.State == PlayerState.Idle, 30, name + ": the final 410 did not leave the player.");
@@ -197,6 +199,8 @@ internal static class ExpiredSessionResumeNativeFixture
             Check(wire.Stops == stops, name + ": a stop was sent to the session the server had already ended.");
             Check(run.Media.LoadsAfterRefusal(run.SessionId) == 0, name + ": the ended session's URL was reopened.");
             Check(run.Manager.SessionId == null, name + ": the ended session was kept.");
+            if (hls) Check(wire.ReplanStatuses(run.SessionId).SequenceEqual([410]), name + ": the recovery replan was not the check that answered 410.");
+            else Check(wire.ProgressStatuses(run.SessionId).Contains(410), name + ": no session request answered 410.");
             run.Manager.Dispose();
             Program.Log($"PASS: {name}: left with \"{notice}\", no new start, no stop, no reopen.");
         }
