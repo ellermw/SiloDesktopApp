@@ -831,7 +831,7 @@ public sealed partial class MpvOscRuntimeTests
             local state = osc_test_state
             osc_test_layout()
             state.subtitle_menu_visible = true
-            state.subtitle_ai_available = true
+            state.subtitle_ai_mode = 'translate'
             state.active_subtitle = 0
             state.subtitle_tracks = {
                 {index=0, language='en', source='downloaded', codec='srt'},

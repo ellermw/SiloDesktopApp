@@ -2155,6 +2155,7 @@ internal static partial class PlaybackAudioMenuNativeFixture
     private sealed class Wire(string origin, string mediaPath) : HttpMessageHandler
     {
         internal bool EnableSubtitleSync;
+        internal bool EnableSubtitleAiTranslation, EnableSubtitleAiTranscription;
         internal readonly ConcurrentQueue<int> SubtitleSavedIndices = new();
         internal int SubtitleSyncStarts, SubtitleTimingResets;
         internal readonly TaskCompletionSource SubtitleSyncStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -2197,6 +2198,8 @@ internal static partial class PlaybackAudioMenuNativeFixture
                 if (preference.RootElement.TryGetProperty("subtitle_track_index", out var index)) SubtitleSavedIndices.Enqueue(index.GetInt32());
             }
             if (EnableSubtitleSync && path == "/api/v2/subtitles/sync/status") return Json("""{"state":"available","external":true}""");
+            if (path == "/api/v2/subtitles/ai/status") return Json(JsonSerializer.Serialize(new
+                { enabled = EnableSubtitleAiTranslation, transcribe_enabled = EnableSubtitleAiTranscription }));
             if (EnableSubtitleSync && path.StartsWith("/api/v2/subtitles/42/sync", StringComparison.Ordinal))
             {
                 if (request.Method == HttpMethod.Post)
