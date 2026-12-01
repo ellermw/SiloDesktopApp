@@ -16,7 +16,6 @@ public static class AdminPolicyPresentation
         AdminText.T(document.Enabled && document.ActiveVersionId != null ? "web.admin.access.policy.status.active"
             : document.Enabled ? "web.admin.access.policy.status.draft" : "web.admin.access.policy.status.disabled");
     public static string EnabledState(AdminPolicySnapshot snapshot) => snapshot.Value.Enabled ? "enabled" : "disabled";
-    public static string HasVersion(AdminPolicySnapshot snapshot) => snapshot.Value.ActiveVersionId != null ? "yes" : "no";
     /// <summary>Number of lifecycle stages already reached: 1 draft, 2 validated, 3 saved, 4 active (live).</summary>
     public static int LifecycleProgress(AdminPolicySnapshot snapshot, AdminPolicyVersion? saved, string draft, bool validated)
     {

@@ -8,6 +8,7 @@ using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Services;
 
@@ -21,7 +22,9 @@ internal static class AudiobookSettingsActionsNativeFixture
         var settings = new SettingsService(Path.Combine(Program.ResultDirectory, "audio-settings-actions"));
         using var player = new PlayerService(new PlaybackApi(client), new CatalogApi(client), auth, client, settings, new SettingsApi(client));
         await player.RefreshSeekPreferencesAsync();
-        var flyout = (Flyout)typeof(PlayerService).Assembly.GetType("SiloPlayer.Controls.AudiobookSettingsFlyout")!.GetMethod("Create")!.Invoke(null, [player, settings])!;
+        var create = typeof(PlayerService).Assembly.GetType("SiloPlayer.Controls.AudiobookSettingsFlyout")!.GetMethod("Create")!;
+        Flyout CreateFlyout() => (Flyout)create.Invoke(null, [player, settings])!;
+        var flyout = CreateFlyout();
         var panel = (StackPanel)flyout.Content; flyout.Content = null;
         var host = new Border { Child = panel, Padding = new Thickness(16, 14, 16, 14) }; parent.Children.Add(host); host.UpdateLayout(); await Task.Delay(100);
         try
@@ -35,9 +38,27 @@ internal static class AudiobookSettingsActionsNativeFixture
             if (player.SeekIntervals.AudiobookBack != 10 || AutomationProperties.GetHelpText(choice) == "Selected") throw new InvalidOperationException("Rejected actual settings chip becomes selected or overwrites effective preferences.");
             handler.Reject = false; handler.Gate = new(TaskCreationOptions.RunContinuationsAsynchronously); Click(choice); await UntilAsync(() => handler.Writes == 2 && all.All(button => !button.IsEnabled));
             await Task.Delay(50); if (handler.Writes != 2) throw new InvalidOperationException("Pending settings chip duplicates a profile write.");
-            handler.Gate.SetResult(); await UntilAsync(() => all.All(button => button.IsEnabled) && player.SeekIntervals.AudiobookBack == 15);
-            if (AutomationProperties.GetHelpText(choice) != "Selected" || handler.Scope != "profile" || handler.Key != SeekPreferences.Keys[2] || handler.Value != 15) throw new InvalidOperationException("Retried actual settings chip doesn't save the exact profile key/value and select the effective result.");
-            await MediaParityNativeFixture.CaptureAsync(host, "media-audiobook-settings-retried.png");
+            handler.Gate.SetResult(); await UntilAsync(() => all.All(button => button.IsEnabled));
+            if (handler.Scope != "profile" || handler.Key != SeekPreferences.Keys[2] || handler.Value != 15)
+                throw new InvalidOperationException("Retried actual settings chip doesn't save the exact profile key/value.");
+            // The isolated player has no active playback session. Playback
+            // start reads the effective values before opening the next flyout.
+            await player.RefreshSeekPreferencesAsync();
+            var refreshedFlyout = CreateFlyout();
+            var refreshedPanel = (StackPanel)refreshedFlyout.Content;
+            refreshedFlyout.Content = null;
+            host.Child = refreshedPanel;
+            try
+            {
+                var refreshedBack = ((StackPanel)refreshedPanel.Children[0]).Children.OfType<SiloPlayer.Controls.WrapPanel>().Single();
+                var selected = refreshedBack.Children.OfType<Button>().Single(button => (int)button.Tag == 15);
+                if (player.SeekIntervals.AudiobookBack != 15 ||
+                    AutomationProperties.GetHelpText(selected) != AppStrings.Get("web.player.quality.selected", fallback: "Selected"))
+                    throw new InvalidOperationException("The saved skip interval is missing from the next effective read and refreshed flyout.");
+                host.UpdateLayout();
+                await MediaParityNativeFixture.CaptureAsync(host, "media-audiobook-settings-retried.png");
+            }
+            finally { host.Child = panel; }
             var thirty = back.Single(button => (int)button.Tag == 30); handler.Gate = new(TaskCreationOptions.RunContinuationsAsynchronously); Click(thirty); await UntilAsync(() => handler.Writes == 3);
             client.SetProfile("different-profile"); handler.Gate.SetResult(); await UntilAsync(() => all.All(button => button.IsEnabled));
             if (player.SeekIntervals.AudiobookBack != 10 || AutomationProperties.GetHelpText(thirty) == "Selected") throw new InvalidOperationException("Late settings save is adopted by a replacement profile.");

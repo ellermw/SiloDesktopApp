@@ -246,7 +246,6 @@ public static class AdminMarkerHistoryPresentation
         _ => segment,
     };
 
-    public static bool IsKnownSegment(string segment) => segment is "intro" or "recap" or "credits" or "preview";
 
     public static string ActionLabel(AdminMarkerEditRow row) =>
         T(row.Action == "clear" ? "web.admin.markers.history.actionCleared" : "web.admin.markers.history.actionSet");

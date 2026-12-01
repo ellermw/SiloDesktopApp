@@ -566,13 +566,15 @@ internal static partial class AdminDashboardNativeFixture
         var overlay = (Canvas)chart.GetType().GetField("_overlay", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(chart)!;
         var cells = bars.Children.OfType<ContentControl>().ToArray();
         Check(cells.Length >= 2, "stacked chart exposes keyboard-readable columns");
+        int? ActiveColumn() => (int?)chart.GetType().GetField("_active", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(chart);
         foreach (var cell in cells.Take(2))
         {
             Check(cell.Focus(FocusState.Keyboard), "stacked column accepts keyboard focus");
-            await Task.Delay(50);
+            // The readout is drawn from the cell's GotFocus, which WinUI raises after Focus() returns: wait for this column's readout, not a fixed delay.
+            await Until(() => ActiveColumn() == Grid.GetColumn(cell) && overlay.Children.Count > 0);
             Check(ReferenceEquals(FocusManager.GetFocusedElement(page.XamlRoot), cell)
                 && bars.Children.OfType<ContentControl>().SequenceEqual(cells), "column focus does not rebuild cells or lose focus");
-            Check(overlay.Children.Count > 0, "focused column keeps its readout visible");
+            Check(ActiveColumn() == Grid.GetColumn(cell) && overlay.Children.Count > 0, "focused column keeps its readout visible");
         }
         customize.Focus(FocusState.Programmatic);
         var scroll = (ScrollViewer)typeof(AdminDashboardPage).GetField("_scroll", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(page)!;

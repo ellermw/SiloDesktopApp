@@ -142,8 +142,6 @@ public sealed partial class AdminPreparedFilesPage
         /// <summary>One device row. The expand button and Revoke-all button are built once; the text cells are rebuilt only when their values change.</summary>
         private sealed class DeviceRow
         {
-            private readonly DevicesView _view;
-            private readonly string _key;
             private readonly CellRow _cells = new(Weights);
             private readonly Button _expander, _revokeAll;
             private readonly FontIcon _glyph = new() { FontSize = 12 };
@@ -152,7 +150,6 @@ public sealed partial class AdminPreparedFilesPage
 
             public DeviceRow(DevicesView view, string key, string automationKey)
             {
-                _view = view; _key = key;
                 _expander = new Button { Content = _glyph, Style = (Style)Application.Current.Resources["GhostButtonStyle"], Width = 30, Height = 30, MinHeight = 0, Padding = new Thickness(0) };
                 AutomationProperties.SetAutomationId(_expander, "PreparedFilesDeviceExpand_" + automationKey);
                 _expander.Click += (_, _) =>
@@ -318,7 +315,6 @@ public sealed partial class AdminPreparedFilesPage
         /// <summary>One download of an expanded device.</summary>
         private sealed class EntryRow
         {
-            private readonly DevicesView _view;
             private readonly Grid _grid = new() { ColumnSpacing = 12, Padding = new Thickness(0, 6, 0, 6) };
             private readonly Tick _select;
             private readonly ContentControl _text = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
@@ -330,7 +326,6 @@ public sealed partial class AdminPreparedFilesPage
 
             public EntryRow(DevicesView view, string id)
             {
-                _view = view;
                 _grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
                 _grid.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star), MinWidth = 160 });
                 _grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });

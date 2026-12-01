@@ -356,15 +356,17 @@ public sealed class AdminUserResourceReviewFixTests
     }
 
     [Fact]
-    public async Task OnlyOneOfTwoWaitingRequestsGetsTheSlot()
+    public void OnlyOneOfTwoWaitingRequestsGetsTheSlot() => UiThread.Run(async () =>
     {
+        // The slot is UI-thread-only (every caller is a UI handler), so the two waiters resume one after the other, as they do in the app. On thread-pool
+        // threads both could resume at once and both find the slot free, which the product never does.
         var slot = Slot(); var first = (await slot.AcquireAsync(() => true))!; first.MarkClosed();
         var a = slot.AcquireAsync(() => true); var b = slot.AcquireAsync(() => true);
         first.Dispose();
         var results = await Task.WhenAll(a, b);
         Assert.Equal(1, results.Count(x => x != null));
         foreach (var lease in results) lease?.Dispose();
-    }
+    });
 
     [Fact]
     public async Task AStaleRequestIsDroppedEvenWhenTheSlotIsFree()

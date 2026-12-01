@@ -327,7 +327,7 @@
                     </Grid.RowDefinitions>
                     <TextBlock Text="Refine your catalog results" loc:Localized.Text="web.catalog.filters.subtitle" FontSize="13"
                                Foreground="{StaticResource SecondaryTextBrush}" />
-                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" helpers:ScrollbarGutter.Width="16">
                         <StackPanel Spacing="14" Padding="0,4,8,12">
                             <controls:QueryFilterEditor x:Name="CollectionQueryFilters" />
                             <StackPanel Visibility="Collapsed" Spacing="14">

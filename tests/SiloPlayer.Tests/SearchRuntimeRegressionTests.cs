@@ -187,13 +187,13 @@ public sealed class SearchRuntimeRegressionTests
     {
         var source = ReadRepoFile("src", "SiloPlayer", "Views", "SearchPage.xaml.cs");
         var ctor = Slice(source, "public SearchPage()", "protected override void OnNavigatedTo");
-        var state = Slice(source, "private void UpdateResultsState", "private void UpdatePeopleSection");
+        var state = Slice(source, "private void UpdateResultsState", "private void UpdateRequestResults");
 
         Assert.Contains("ViewModel.OutsideLibraryResults.CollectionChanged", ctor);
         Assert.Contains("UpdateResultsState();", ctor);
         Assert.Contains("nameof(ViewModel.ErrorMessage)", ctor);
         Assert.Contains("nameof(ViewModel.OutsideSettled)", ctor);
-        Assert.Contains("ViewModel.OutsideLibraryResults.Count", Slice(source, "private void UpdateRequestRegion", "private void UpdatePeopleSection"));
+        Assert.Contains("ViewModel.OutsideLibraryResults.Count", Slice(source, "private void UpdateRequestRegion", "private void UpdateRequestResults"));
         Assert.Contains("NoResultsText.Visibility = Show(overview && nothingFound)", state);
         // Official #4450: no header count over the results; the library count lives in the result views.
         Assert.DoesNotContain("ResultCountPanel", source);
@@ -203,7 +203,7 @@ public sealed class SearchRuntimeRegressionTests
         Assert.Contains("UpdateRequestRegion(", state);
 
         // The request row reads the discovery answer, and nothing is said about "no items" before it arrives.
-        var requestState = Slice(source, "private void UpdateRequestRegion", "private void UpdatePeopleSection");
+        var requestState = Slice(source, "private void UpdateRequestRegion", "private void UpdateRequestResults");
         Assert.Contains("RequestResultsSection.Visibility = Show(wanted && !hidden)", requestState);
         Assert.Contains("RequestOverviewSection.Visibility = Show(row)", requestState);
         Assert.Contains("var requestsSettled = !requestsEnabled || (!deciding && !ViewModel.IsOutsideLoading);", state);

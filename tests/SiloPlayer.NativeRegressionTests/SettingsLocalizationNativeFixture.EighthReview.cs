@@ -120,7 +120,7 @@ internal static partial class SettingsLocalizationNativeFixture
         {
             await Settle(detail);
             const string raw = "Raw title 東京";
-            await InspectOpenedDialog(parent, () => _ = (Task)Invoke(detail, "ShowDownloadDialogAsync", raw, Array.Empty<FileVersion>())!, async dialog =>
+            await InspectOpenedDialog(parent, () => _ = (Task)Invoke(detail, "ShowDownloadDialogAsync", raw, Array.Empty<FileVersion>(), false)!, async dialog =>
             {
                 foreach (var language in new[] { "de", "ar", "ja" })
                 {

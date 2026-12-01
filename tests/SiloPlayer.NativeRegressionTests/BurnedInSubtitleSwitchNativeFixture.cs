@@ -407,8 +407,9 @@ internal static class BurnedInSubtitleSwitchNativeFixture
             }
             Program.Log("PASS: rejected bitmap replans during held quality loads preserve loading and pause ownership until the original FILE_LOADED completes.");
 
-            // Start the pick before a quality replan has reached BeginMpvLoad,
-            // then reject it only after the new load owns a watchdog/pause slot.
+            // Queue the bitmap pick before quality submits its native load, but
+            // keep the pick at the manager gate until that load owns the watchdog.
+            // The obsolete pick must be retired without sending a track_change.
             foreach (var paused in new[] { false, true })
             {
                 await Until(() => Get(service, "_loadedMediaInitCts") == null);
@@ -416,12 +417,11 @@ internal static class BurnedInSubtitleSwitchNativeFixture
                 await Until(() => mpv.IsPaused == paused && service.IsPaused == paused);
                 var qualityReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 var releaseQuality = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                var rejectionReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                var releaseRejection = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 var mediaReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 var releaseMedia = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var replanGuard = (SemaphoreSlim)Get(manager, "_replanGuard")!;
+                Task<bool>? holdReplans = null;
                 wire.BeforeQualityChange = ct => { qualityReady.TrySetResult(); return releaseQuality.Task.WaitAsync(ct); };
-                wire.BeforeTrackRejection = ct => { rejectionReady.TrySetResult(); return releaseRejection.Task.WaitAsync(ct); };
                 media.BeforeMediaResponse = () => { mediaReady.TrySetResult(); return releaseMedia.Task; };
                 var writes = wire.PreferenceWrites;
                 var replans = wire.Replans.Count;
@@ -434,43 +434,48 @@ internal static class BurnedInSubtitleSwitchNativeFixture
                         await qualityReady.Task.WaitAsync(TimeSpan.FromSeconds(4));
                         Require(Get(service, "_fileLoadTimeoutCts") == null && service.IsLoading && service.IsSwitchingContent,
                             "The queued-pick fixture did not hold quality before its native load.");
-                        wire.FailNextTrackChange = true;
+                        // Queue ahead of the pick so quality can submit its load
+                        // before the manager checks the pick's ownership.
+                        holdReplans = replanGuard.WaitAsync(TimeSpan.FromSeconds(6));
                         var bitmap = manager.CurrentSession!.SubtitleUrls.Single(t => t.Index == Dvd);
                         var pick = service.SetSubtitleTrackAndPersistAsync(Dvd + 1, bitmap.Language, bitmap);
                         Require(!pick.IsCompleted && Get(service, "_subtitleReplanPauseIntent") != null,
                             "The bitmap pick did not queue behind the held quality replan.");
                         releaseQuality.TrySetResult();
+                        Require(await holdReplans, "Could not hold the manager gate behind the quality replan.");
                         await quality.WaitAsync(TimeSpan.FromSeconds(6));
                         await mediaReady.Task.WaitAsync(TimeSpan.FromSeconds(4));
-                        await rejectionReady.Task.WaitAsync(TimeSpan.FromSeconds(4));
+                        var accepted = manager.CurrentSession;
                         var timeoutOwner = Get(service, "_fileLoadTimeoutCts") as CancellationTokenSource;
                         var generation = Get(service, "_fileLoadGeneration");
-                        Require(timeoutOwner != null && !timeoutOwner.IsCancellationRequested && mpv.IsPaused,
-                            "Quality did not begin a held load before rejecting the queued bitmap pick.");
-                        releaseRejection.TrySetResult();
+                        Require(!pick.IsCompleted && timeoutOwner != null && !timeoutOwner.IsCancellationRequested && mpv.IsPaused,
+                            "Quality did not begin a held load while the bitmap pick was still queued.");
+                        replanGuard.Release(); holdReplans = null;
                         await pick.WaitAsync(TimeSpan.FromSeconds(4));
                         Require(service.IsLoading && service.IsSwitchingContent && mpv.IsPaused &&
                             (bool?)Get(service, "_restorePausedAfterLoad") == paused &&
                             ReferenceEquals(Get(service, "_fileLoadTimeoutCts"), timeoutOwner) && timeoutOwner?.IsCancellationRequested == false &&
-                            Equals(Get(service, "_fileLoadGeneration"), generation) && manager.CaptureLocalSubtitleIntent() == retainedIntent &&
-                            service.ActiveSubtitleServerIndex == Spanish && wire.PreferenceWrites == writes && wire.Replans.Count == replans + 2,
-                            "A queued rejected bitmap pick stole the later quality load's flags, watchdog, pause or subtitle state.");
+                            Equals(Get(service, "_fileLoadGeneration"), generation) && ReferenceEquals(manager.CurrentSession, accepted) &&
+                            manager.CaptureLocalSubtitleIntent() == retainedIntent && service.ActiveSubtitleServerIndex == Spanish &&
+                            wire.PreferenceWrites == writes && wire.Replans.Count == replans + 1 && SelectedSubtitle(wire.Replans[^1]) == Spanish,
+                            "A retired bitmap pick sent a replan or disturbed the quality load's flags, watchdog, pause or subtitle state.");
                         releaseMedia.TrySetResult();
                     });
                     await Until(() => Get(service, "_loadedMediaInitCts") == null && !service.IsLoading &&
                         mpv.IsPaused == paused && service.IsPaused == paused);
                     Require(Get(service, "_restorePausedAfterLoad") == null && Get(service, "_fileLoadTimeoutCts") == null &&
-                        service.ActiveSubtitleServerIndex == Spanish && NativeSidMatches(service, mpv, Spanish) && wire.PreferenceWrites == writes,
-                        "FILE_LOADED lost its original pause/subtitle state after rejecting the earlier queued bitmap pick.");
+                        service.ActiveSubtitleServerIndex == Spanish && NativeSidMatches(service, mpv, Spanish) &&
+                        wire.PreferenceWrites == writes && wire.Replans.Count == replans + 1,
+                        "FILE_LOADED lost its original pause/subtitle state or retried the retired bitmap pick.");
                 }
                 finally
                 {
-                    releaseQuality.TrySetResult(); releaseRejection.TrySetResult(); releaseMedia.TrySetResult();
-                    wire.BeforeQualityChange = null; wire.BeforeTrackRejection = null;
-                    media.BeforeMediaResponse = null; wire.FailNextTrackChange = false;
+                    releaseQuality.TrySetResult(); releaseMedia.TrySetResult();
+                    if (holdReplans != null && await holdReplans) replanGuard.Release();
+                    wire.BeforeQualityChange = null; media.BeforeMediaResponse = null;
                 }
             }
-            Program.Log("PASS: bitmap picks queued behind quality replans cannot steal the later load's watchdog/loading/pause ownership when rejected before FILE_LOADED.");
+            Program.Log("PASS: an unsent bitmap replan queued behind quality retires without a request or changes to the submitted load's watchdog, pause or subtitle.");
 
             // Recovery owns transient state before it has any native-load CTS.
             // Reject a bitmap pick while the real replacement start is held.
