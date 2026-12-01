@@ -19,12 +19,12 @@ internal static class BidiPathOrder
     }
 
     /// <summary>Whether <paramref name="first"/> is drawn left of <paramref name="second"/>; the positions go to the log.</summary>
-    internal static bool LeftToRight(TextBlock block, string first, string second, string label)
+    internal static async Task<bool> LeftToRightAsync(TextBlock block, string first, string second, string label)
     {
-        // Text set through TextBlock.Text gives no character positions; the same text in one explicit run lays out the same way.
+        // Text set through TextBlock.Text gives no character positions; the same text in one explicit run, drawn once, lays out the same way.
         var text = block.Text;
         var converted = !block.Inlines.OfType<Run>().Any();
-        if (converted) { block.Inlines.Clear(); block.Inlines.Add(new Run { Text = text }); block.UpdateLayout(); }
+        if (converted) { block.Inlines.Clear(); block.Inlines.Add(new Run { Text = text }); block.UpdateLayout(); await Task.Delay(200); block.UpdateLayout(); }
         try
         {
             var (a, b) = (X(block, first), X(block, second));

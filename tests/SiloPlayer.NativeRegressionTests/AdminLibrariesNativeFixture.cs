@@ -535,7 +535,7 @@ internal static partial class AdminLibrariesNativeFixture
             await Until(() => DialogControl<TextBlock>(window, "FolderBrowserCurrent") is { ActualWidth: > 0 } current && current.Text.Contains("عربي", StringComparison.Ordinal));
             var arabicPath = DialogControl<TextBlock>(window, "FolderBrowserCurrent")!;
             arabicPath.UpdateLayout();
-            Check(BidiPathOrder.LeftToRight(arabicPath, "أفلام", "عربي", "folder browser"), "the current folder's Arabic names keep their places, left to right (official #5639)");
+            Check(await BidiPathOrder.LeftToRightAsync(arabicPath, "أفلام", "عربي", "folder browser"), "the current folder's Arabic names keep their places, left to right (official #5639)");
             await CapturePopupAsync(window, "libraries-folder-browser-arabic-1440x900-popup.png");
             foreach (var back in new[] { "عربي", "أفلام", "mnt" })
             {

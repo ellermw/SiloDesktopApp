@@ -111,7 +111,7 @@ internal static partial class BookDetailParityNativeFixture
             var (arabicRow, latinRow) = (LocationRow(arabicFolder, arabicFile), LocationRow("Season 1", "Episode 01.mkv"));
             var locationHost = new StackPanel { Width = 600, Spacing = 8, Background = (Brush)Application.Current.Resources["AppBackgroundBrush"], Padding = new Thickness(16) };
             locationHost.Children.Add(arabicRow); locationHost.Children.Add(latinRow); owner.Children.Add(locationHost); locationHost.UpdateLayout(); await Task.Delay(100);
-            if (!BidiPathOrder.LeftToRight(PathOf(arabicRow, arabicFile), arabicFolder, arabicFile[..5], "item location"))
+            if (!await BidiPathOrder.LeftToRightAsync(PathOf(arabicRow, arabicFile), arabicFolder, arabicFile[..5], "item location"))
                 differences.Add("The file location's Arabic folder and file names traded places.");
             // The gap after the folder's slash is 4px (official me-1): the file name starts one slash advance plus 4px after the slash.
             var latinPath = PathOf(latinRow, "Episode 01.mkv");

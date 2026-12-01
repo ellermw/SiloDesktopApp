@@ -633,7 +633,7 @@ internal static class AdminBackupsNativeFixture
             Check(mixed.Name.IsTextTrimmed && !mixed.Detail.IsTextTrimmed && mixed.Name.ActualWidth > mixedRoom * .6 + 2 && mixed.Name.ActualWidth + mixed.Panel.Spacing + mixed.Detail.ActualWidth <= mixed.Panel.ActualWidth + 1.5,
                 "a long name takes the room a short detail leaves, past its 60% share (" + Describe(mixed) + ")");
             var shortRow = Pair("RestoreItemName-libraries-lib-short", "RestoreItemDetail-libraries-lib-short");
-            Check(BidiPathOrder.LeftToRight(shortRow.Detail, "أفلام", "عربي", "restore row"),
+            Check(await BidiPathOrder.LeftToRightAsync(shortRow.Detail, "أفلام", "عربي", "restore row"),
                 "a library path's Arabic folder names keep their places, left to right (official #5639)");
             Check(!shortRow.Name.IsTextTrimmed && !shortRow.Detail.IsTextTrimmed && Math.Abs(shortRow.Name.ActualWidth + shortRow.Panel.Spacing + shortRow.Detail.ActualWidth - shortRow.Panel.ActualWidth) < 1.5 && shortRow.Panel.ActualWidth < both.Panel.ActualWidth * .3,
                 "a short name and detail are neither cut nor stretched across the line (" + Describe(shortRow) + ")");

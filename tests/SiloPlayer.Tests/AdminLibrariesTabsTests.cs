@@ -168,9 +168,9 @@ public sealed class AdminLibrariesTabsTests
         static string Sep(char separator) => lrm + separator + lrm;
         static string Strip(string text) => text.Replace("\u200E", "").Replace("\u202A", "").Replace("\u202B", "").Replace("\u202C", "");
         Assert.Equal($"{Sep('/')}media{Sep('/')}film", AdminPathText.Isolate("/media/film"));
-        Assert.Equal($"C:{Sep('\')}Media{Sep('\')}Shows", AdminPathText.Isolate("C:\Media\Shows"));
+        Assert.Equal($"C:{Sep('\\')}Media{Sep('\\')}Shows", AdminPathText.Isolate("C:\\Media\\Shows"));
         // A backslash is part of a folder name in a POSIX path.
-        Assert.Equal($"{Sep('/')}a\b", AdminPathText.Isolate("/a\b"));
+        Assert.Equal($"{Sep('/')}a\\b", AdminPathText.Isolate("/a\\b"));
         Assert.Equal("", AdminPathText.Isolate(""));
         // An Arabic folder name reads in its own right-to-left embedding; the marks change nothing about the characters.
         var arabic = "/media/\u0641\u064a\u0644\u0645/2024";
