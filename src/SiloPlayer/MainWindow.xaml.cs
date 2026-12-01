@@ -52,11 +52,6 @@ public sealed partial class MainWindow : Window
     private int _notificationUnreadCount;
     private bool _isNarrowShell;
     private readonly SidebarPresentationState _sidebarPresentation = new();
-    private bool _desktopSidebarOpen
-    {
-        get => _sidebarPresentation.BrowsingOpen;
-        set => _sidebarPresentation.BrowsingOpen = value;
-    }
     private bool DesktopSidebarIsOpen => ContentFrame.Content is SettingsPage || _sidebarPresentation.IsOpen;
     private bool _synchronizingDesktopPaneState;
     private long _paneOpenPropertyCallbackToken;
@@ -116,7 +111,7 @@ public sealed partial class MainWindow : Window
         _navigationService = App.Services.GetRequiredService<NavigationService>();
         _viewModel = App.Services.GetRequiredService<MainViewModel>();
         _settingsService = App.Services.GetRequiredService<SettingsService>();
-        _desktopSidebarOpen = _settingsService.Load().DesktopSidebarOpen;
+        _sidebarPresentation.BrowsingOpen = _settingsService.Load().DesktopSidebarOpen;
         _credentialStore = App.Services.GetRequiredService<CredentialStore>();
         _authService = App.Services.GetRequiredService<AuthService>();
         _authApi = App.Services.GetRequiredService<AuthApi>();
@@ -2490,7 +2485,6 @@ public sealed partial class MainWindow : Window
         if (focused is TextBox or PasswordBox or ComboBox)
             return;
 
-        var settings = App.Services.GetRequiredService<SettingsService>().Load();
         switch (sender.Key)
         {
             case Windows.System.VirtualKey.Space:

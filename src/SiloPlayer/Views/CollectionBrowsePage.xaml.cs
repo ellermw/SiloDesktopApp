@@ -675,7 +675,6 @@ public sealed partial class CollectionBrowsePage : Page, IKeptForBack
 
     private void CollectionBrowsePage_SizeChanged(object sender, SizeChangedEventArgs e)
     {
-        var compact = e.NewSize.Width < 720;
         var gutter = e.NewSize.Width < 640 ? 16 : e.NewSize.Width < 1024 ? 24 : 40;
         CollectionHeaderGrid.Margin = new Thickness(gutter, e.NewSize.Width < 640 ? 16 : 24, gutter, 16);
         CollectionToolbar.Margin = new Thickness(gutter, 0, gutter, 14);

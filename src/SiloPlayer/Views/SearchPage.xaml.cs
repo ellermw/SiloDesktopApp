@@ -407,7 +407,6 @@ public sealed partial class SearchPage : Page
         RequestPagingPanel.Visibility = Show(pager.HasPrevious || pager.HasNext);
     }
 
-    private void UpdatePeopleSection() => UpdateResultsState();
     private void UpdateRequestResults() => UpdateResultsState();
 
     private void RebuildOverviewRows()
@@ -1122,7 +1121,7 @@ public sealed partial class SearchPage : Page
         if (_filterInitializing || string.IsNullOrWhiteSpace(ViewModel.Query)) return;
         if (ReferenceEquals(sender, ResultTypeCombo))
         {
-            UpdateResultSortChoices(SelectedTag(ResultTypeCombo));
+            UpdateResultSortChoices();
             await ViewModel.SetMediaTypeAsync(SelectedTag(ResultTypeCombo));
             UpdateScopeButtons();
             RefreshOpenSearchFilters();
@@ -1138,7 +1137,7 @@ public sealed partial class SearchPage : Page
         await ViewModel.SearchCommand.ExecuteAsync(null);
     }
 
-    private void UpdateResultSortChoices(string? scope = null)
+    private void UpdateResultSortChoices()
     {
         var initializing = _filterInitializing;
         _filterInitializing = true;

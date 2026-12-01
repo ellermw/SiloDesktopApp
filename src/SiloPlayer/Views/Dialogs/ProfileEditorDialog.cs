@@ -675,7 +675,7 @@ public sealed partial class ProfileEditorDialog
                 BorderBrush = preset == _selectedAvatarPreset ? Brush("AccentBrush") : Brush("BorderBrush"),
                 Background = AvatarSelectionBackground(preset == _selectedAvatarPreset, 0.05),
             };
-            ToolTipService.SetToolTip(button, AvatarPresetLabel(_activeAvatarStyle, seed));
+            ToolTipService.SetToolTip(button, AvatarPresetLabel(seed));
             button.Click += (_, _) =>
             {
                 _selectedAvatarPreset = _selectedAvatarPreset == preset ? "" : preset;
@@ -912,7 +912,7 @@ public sealed partial class ProfileEditorDialog
                 string.Empty);
             _avatarPreview.Visibility = Visibility.Visible;
             _avatarFallback.Visibility = Visibility.Collapsed;
-            _avatarStatus.Text = AvatarPresetLabel(selectedParts[1], selectedParts[2]);
+            _avatarStatus.Text = AvatarPresetLabel(selectedParts[2]);
             return;
         }
         if (!_removeUploadedAvatar && !string.IsNullOrWhiteSpace(_profile?.AvatarUrl))
@@ -954,7 +954,7 @@ public sealed partial class ProfileEditorDialog
         _ => AppStrings.Get("web.profiles.helpers.avatar.style.identicon.summary"),
     };
 
-    private static string AvatarPresetLabel(string style, string seed)
+    private static string AvatarPresetLabel(string seed)
         => string.Join(" ", seed.Split('-').Select(word => word.Length == 0 ? word : char.ToUpperInvariant(word[0]) + word[1..]));
 
     // English titles keep the section's stable element Name; keys supply the displayed text.

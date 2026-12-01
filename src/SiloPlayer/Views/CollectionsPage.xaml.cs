@@ -195,12 +195,6 @@ public sealed partial class CollectionsPage : Page
         return dialog.SelectedKind != null;
     }
 
-    private void SmartWizard_Click(object sender, RoutedEventArgs e)
-    {
-        var nav = App.Services.GetRequiredService<NavigationService>();
-        nav.Navigate<SmartCollectionWizardPage>(new SmartCollectionWizardNavigationArgs());
-    }
-
     private async void BrowseTemplates_Click(object sender, RoutedEventArgs e)
     {
         await OpenNewCollectionPickerAsync();

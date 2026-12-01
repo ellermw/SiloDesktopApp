@@ -118,11 +118,8 @@ public sealed partial class CollectionEditorPage : Page
         Grid.SetRow(SourceBannerActions, compactBanner ? 1 : 0);
         SourceBannerActions.HorizontalAlignment = compactBanner ? HorizontalAlignment.Left : HorizontalAlignment.Right;
         SourceBannerActions.Margin = compactBanner ? new Thickness(0, 28, 0, 0) : new Thickness(0);
-        ApplyImportedPresentation(e.NewSize.Width);
         UpdateCurrentEditor();
     }
-
-    private void ApplyImportedPresentation(double width) => UpdateCurrentEditor();
 
     private static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject
     {
@@ -383,7 +380,6 @@ public sealed partial class CollectionEditorPage : Page
             ? Visibility.Visible
             : Visibility.Collapsed;
         UpdateEditorSummary();
-        ApplyImportedPresentation(ActualWidth);
         UpdateCurrentEditor();
     }
 
