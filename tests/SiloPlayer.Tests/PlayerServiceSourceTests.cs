@@ -995,7 +995,10 @@ public sealed class PlayerServiceSourceTests
         var bitmapEnd = service.IndexOf("private static bool IsTranslatableSubtitleSource(", bitmapStart, StringComparison.Ordinal);
         Assert.True(bitmapStart >= 0 && bitmapEnd > bitmapStart);
         Assert.DoesNotContain("pgs", service[bitmapStart..bitmapEnd], StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("ResolveNativeEmbeddedSidFromInventory(track, nativeTracks, ffmpegIndices, containerIds) > 0", native);
+        Assert.Contains("var routes = new SubtitleRouteSnapshot(owner.Mpv.GetEmbeddedSubtitleTracks(),", native);
+        Assert.Contains("owner.Mpv.HasFfmpegTrackIndices(), owner.Mpv.HasContainerTrackIds()", native);
+        Assert.Contains("if (ResolveNativeEmbeddedSidFromSnapshot(track, routes) > 0)", native);
+        Assert.Contains("nativeAvailable.Add(track);", native);
     }
 
     [Fact]
