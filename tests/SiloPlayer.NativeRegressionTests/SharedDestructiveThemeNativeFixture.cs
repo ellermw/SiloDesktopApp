@@ -243,7 +243,12 @@ internal static class SharedDestructiveThemeNativeFixture
             {
                 var behind = Brush(key)!.Color; var text = Brush("ErrorBrush")!.Color;
                 Check(Contrast(text, behind) >= 4.5, $"high contrast red text over the {surfaceName} is {Contrast(text, behind):0.00}:1 (live brushes; native surfaces are not lightened)");
-                var tinted = Over(Brush("ErrorTintBrush")!, behind);
+            }
+            // The label's tint sits on a page, card or hovered row. Official app.css (high contrast): "A red tint on --surface-raised
+            // drops red text to about 4:1; no red text sits there", and the label is 4.75:1 on the tint over a hovered row.
+            foreach (var (surfaceName, key) in new[] { ("page", "AppBackgroundBrush"), ("card", "CardBackgroundBrush"), ("hovered row", "SurfaceHoverBrush") })
+            {
+                var tinted = Over(Brush("ErrorTintBrush")!, Brush(key)!.Color);
                 Check(Contrast(Brush("ErrorLabelBrush")!.Color, tinted) >= 4.5, $"high contrast label on its tint over the {surfaceName} is {Contrast(Brush("ErrorLabelBrush")!.Color, tinted):0.00}:1");
             }
             Check(Contrast(Brush("DestructiveForegroundBrush")!.Color, Brush("DestructiveFillBrush")!.Color) >= 4.5, "high contrast keeps the live label 4.5:1 on the live fill");
