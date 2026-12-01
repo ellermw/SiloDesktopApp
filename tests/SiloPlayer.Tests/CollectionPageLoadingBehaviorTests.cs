@@ -49,6 +49,29 @@ public sealed class CollectionPageLoadingBehaviorTests
     }
 
     [Fact]
+    public async Task ReturningAfterDeletingAnIncludedCollectionElsewhereRefreshesTheServerWall()
+    {
+        using var wire = new Wire { IncludePersonalCollection = true };
+        var client = wire.Client();
+        var api = new CollectionsApi(client);
+        var vm = new CollectionsViewModel(api, new CatalogApi(client), requestClient: client);
+        await vm.LoadCollectionsOnVisitAsync();
+        Assert.Equal("one", Assert.Single(vm.Collections).Id);
+        Assert.Equal("one", Assert.Single(vm.GetServerCollectionCards()).Collection.Id);
+
+        await vm.LoadCollectionsOnVisitAsync();
+        Assert.Equal(1, wire.ServerRequests);
+
+        await api.DeleteCollectionAsync("one"); // The browse and editor routes write directly through the API.
+        await vm.LoadCollectionsOnVisitAsync();
+
+        Assert.Empty(vm.Collections);
+        Assert.Empty(vm.GetServerCollectionCards());
+        Assert.Equal(0, Assert.Single(vm.ServerLibraries).TotalCount);
+        Assert.Equal(2, wire.ServerRequests);
+    }
+
+    [Fact]
     public async Task AWriteDuringLoadAwaitsANewerPersonalCollectionRead()
     {
         using var wire = new Wire { HoldPersonal = true };
@@ -181,7 +204,8 @@ public sealed class CollectionPageLoadingBehaviorTests
     {
         public const string ServerBody = "{\"libraries\":[{\"library_id\":1,\"library_name\":\"Movies\",\"total_count\":1,\"collections\":[{\"id\":\"one\",\"title\":\"One\"}]}]}";
         public bool FailServer, HoldServer, HoldPersonal, HoldCapabilities, HangCollectionReads, TimeOutCollectionReads;
-        private bool _created;
+        public bool IncludePersonalCollection;
+        private bool _created, _deleted;
         public TaskCompletionSource Created { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<HttpResponseMessage> Personal { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int PersonalRequests { get; private set; }
@@ -215,7 +239,20 @@ public sealed class CollectionPageLoadingBehaviorTests
                 ServerStarted.TrySetResult();
                 if (hold) return Server.Task;
                 if (FailServer) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("{\"message\":\"unavailable\"}") });
-                return Task.FromResult(Success(ServerBody));
+                return Task.FromResult(Success(_deleted
+                    ? """{"libraries":[{"library_id":1,"library_name":"Movies","total_count":0,"collections":[]}]}"""
+                    : ServerBody));
+            }
+            if (IncludePersonalCollection && path == "/api/v2/collections/one")
+            {
+                if (request.Method == HttpMethod.Delete)
+                {
+                    _deleted = true;
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent));
+                }
+                var response = Success("""{"id":"one","name":"One","include_in_server_collections":true}""");
+                response.Headers.ETag = new System.Net.Http.Headers.EntityTagHeaderValue("\"collection-v1\"");
+                return Task.FromResult(response);
             }
             if (path == "/api/v2/collections/groups/group")
             {
@@ -236,6 +273,8 @@ public sealed class CollectionPageLoadingBehaviorTests
                     PersonalStarted.TrySetResult();
                     return Personal.Task;
                 }
+                if (IncludePersonalCollection && !_deleted)
+                    return Task.FromResult(Success("""{"items":[{"id":"one","name":"One","include_in_server_collections":true}],"groups":[]}"""));
                 if (_created)
                     return Task.FromResult(Success("""{"items":[],"groups":[{"id":"new","name":"New group"}]}"""));
             }

@@ -25,6 +25,7 @@ public partial class CollectionsViewModel : ObservableObject
     private ApiRequestContext? _displayContext;
     private DateTimeOffset _serverLoadedAt;
     private long _serverLoadedLanguage;
+    private long _serverLoadedWriteGeneration;
     private long _capabilitiesLanguage;
     private static readonly TimeSpan ServerCollectionsFreshness = TimeSpan.FromSeconds(60);
     private Task<CollectionsApi.PersonalOrderSnapshot>? _dragSnapshot;
@@ -205,10 +206,10 @@ public partial class CollectionsViewModel : ObservableObject
 
     public Task LoadCollectionsOnVisitAsync()
     {
-        // An editor on another route can change personal cards while the
-        // server wall remains fresh. Only that personal read is due on Back.
+        // A visit can reuse the server wall unless a collection write could have changed it.
         var personalOnly = HasCurrentServerCollections && ServerLoaded && ServerCollectionsErrorMessage == null
             && _serverLoadedLanguage == _catalogApi.LocalizedReadGeneration
+            && _serverLoadedWriteGeneration == _collectionsApi.ServerCollectionsWriteGeneration
             && DateTimeOffset.UtcNow - _serverLoadedAt < ServerCollectionsFreshness;
         return LoadCollectionsCoreAsync(personalOnly);
     }
@@ -331,6 +332,8 @@ public partial class CollectionsViewModel : ObservableObject
         {
             try
             {
+                // A write during this read must not make its older response fresh again.
+                var writeGeneration = _collectionsApi.ServerCollectionsWriteGeneration;
                 var serverResponse = await _collectionsApi.GetServerCollectionsAsync();
                 if (CurrentRead())
                 {
@@ -347,6 +350,7 @@ public partial class CollectionsViewModel : ObservableObject
                     {
                         _serverLoadedAt = DateTimeOffset.UtcNow;
                         _serverLoadedLanguage = language;
+                        _serverLoadedWriteGeneration = writeGeneration;
                         ServerCollectionsChanged();
                     }
                 }
