@@ -17,7 +17,6 @@ public sealed class NotificationSeriesState(NotificationsApi api) : ObservableOb
     private readonly HashSet<string> _selected = new(StringComparer.Ordinal);
     public ObservableCollection<NotificationSeries> Rows { get; } = [];
     public ObservableCollection<NotificationSeries> Active => Rows;
-    public bool ShowInactive => !HasMore;
     public IReadOnlySet<string> SelectedIds => _selected;
     public ApiRequestContext? Context { get; private set; }
     public NotificationSeriesOptions Options { get; private set; } = new();

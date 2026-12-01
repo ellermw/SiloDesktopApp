@@ -447,18 +447,18 @@ internal sealed class DashboardStackedColumnChart : Grid
 
         var ticks = new Canvas { Height = 14, Margin = new Thickness(0, 6, 0, 0) };
         var stride = Math.Max(1, (int)Math.Ceiling(Columns.Count / 4.0));
+        for (var i = 0; i < Columns.Count; i += stride)
+            ticks.Children.Add(Text(FormatBucket(Columns[i].T), 10, color: MutedForeground, lineHeight: 14));
         ticks.SizeChanged += (_, e) =>
         {
-            ticks.Children.Clear();
-            for (var i = 0; i < Columns.Count; i += stride)
+            for (var index = 0; index < ticks.Children.Count; index++)
             {
-                var ratio = (i + 0.5) / Columns.Count;
-                var label = Text(FormatBucket(Columns[i].T), 10, color: MutedForeground, lineHeight: 14);
+                var ratio = (index * stride + 0.5) / Columns.Count;
+                var label = (TextBlock)ticks.Children[index];
                 label.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
                 var w = label.DesiredSize.Width;
                 var x = ratio * e.NewSize.Width;
                 Canvas.SetLeft(label, ratio < 0.1 ? x : ratio > 0.9 ? x - w : x - w / 2);
-                ticks.Children.Add(label);
             }
         };
         Grid.SetRow(ticks, 2);

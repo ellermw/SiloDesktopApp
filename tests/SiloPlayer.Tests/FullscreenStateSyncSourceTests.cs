@@ -6,12 +6,12 @@ public sealed class FullscreenStateSyncSourceTests
     public void EveryPlayerStateTransitionPublishesFullscreenVisualState()
     {
         var service = ReadRepoFile("src", "SiloPlayer", "Services", "PlayerService.cs");
-        var overlay = ReadRepoFile("src", "SiloPlayer", "Controls", "PlayerOverlay.xaml.cs");
+        var osc = ReadRepoFile("libs", "mpv", "scripts", "silo-osc.lua");
 
         Assert.Contains("PublishFullscreenVisualState(newState == PlayerState.Fullscreen)", service);
         Assert.Contains("SendScriptMessage(\"osc-fullscreen-state\"", service);
         Assert.Contains("PublishFullscreenVisualState(false);", service);
-        Assert.Contains("SyncFullscreenIcon();", overlay);
+        Assert.Contains("config.text_color, \"00\", ma, state.fullscreen)", osc);
     }
 
     [Fact]

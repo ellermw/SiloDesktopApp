@@ -30,8 +30,6 @@ internal sealed class ArtworkReveal(UIElement wrapper, Image image, UIElement pl
     // Reduced motion (Windows "Animation effects" off) reveals at once, as HeroCarousel does.
     internal static bool AnimationsEnabled => SystemMotion.AnimationsEnabled;
 
-    internal bool IsFading => _fadeEnds != 0;
-
     /// <summary>A new artwork request: a later reveal measures how long the card waited from here.</summary>
     internal void Begin()
     {

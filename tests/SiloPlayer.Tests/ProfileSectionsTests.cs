@@ -73,12 +73,34 @@ public sealed class ProfileSectionsTests
         Assert.True(preset.DefaultParams.ContainsKey("genre"));
     }
 
+    [Fact]
+    public async Task RecipeCatalogReusesOneReadUntilScopeOrExplicitRefreshChanges()
+    {
+        using var handler = new CaptureHandler("""{"categories":[]}""");
+        using var http = new HttpClient(handler);
+        var client = new SiloApiClient(http);
+        client.SetBaseUrl("https://example.test");
+        var api = new SettingsApi(client);
+
+        var first = await api.GetRecipeCatalogAsync();
+        for (var i = 0; i < 10; i++) Assert.Same(first, await api.GetRecipeCatalogAsync());
+        Assert.Equal(1, handler.Requests);
+
+        api.InvalidateRecipeCatalog();
+        Assert.NotSame(first, await api.GetRecipeCatalogAsync());
+        client.SetBaseUrl("https://other.test");
+        await api.GetRecipeCatalogAsync();
+        Assert.Equal(3, handler.Requests);
+    }
+
     private sealed class CaptureHandler(string responseJson) : HttpMessageHandler
     {
+        public int Requests { get; private set; }
         public string? LastBody { get; private set; }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            Requests++;
             if (request.Content != null) LastBody = await request.Content.ReadAsStringAsync(cancellationToken);
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(responseJson) };
         }

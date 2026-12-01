@@ -550,7 +550,7 @@ public sealed class BoxSetOwnershipTests
     [Fact] public async Task UnscopedMovieSkipsMembershipWhenNoViewerLibraryIsEligible()
     {
         using var wire = new Wire { Enabled = false, OtherEnabled = false }; using var http = new HttpClient(wire); var api = new CatalogApi(Client(http));
-        Assert.False(await api.BoxSetsEnabledAsync(null));
+        Assert.Empty(await api.GetBoxSetLibraryIdsAsync());
         var movie = new ItemDetailViewModel(api, new ItemDetailPrefetchCache((_, _) => throw new InvalidOperationException()));
         SetMovie(movie, null); await movie.RefreshBoxSetAsync();
         Assert.Null(movie.BoxSet); Assert.Equal(0, wire.DetailReads); movie.CancelPendingLoads();
@@ -559,7 +559,10 @@ public sealed class BoxSetOwnershipTests
     public async Task EligibilitySupportsUnscopedDiscoveryButScopedChecksRemainExact(int? library, bool expected)
     {
         using var wire = new Wire(); using var http = new HttpClient(wire);
-        Assert.Equal(expected, await new CatalogApi(Client(http)).BoxSetsEnabledAsync(library));
+        var movie = new ItemDetailViewModel(new CatalogApi(Client(http)), new ItemDetailPrefetchCache((_, _) => throw new InvalidOperationException()));
+        SetMovie(movie, library); await movie.RefreshBoxSetAsync();
+        Assert.Equal(expected, movie.BoxSet != null); Assert.Equal(expected ? 1 : 0, wire.DetailReads);
+        movie.CancelPendingLoads();
     }
     [Theory] [InlineData("profile")] [InlineData("access")] [InlineData("language")] [InlineData("departure")] [InlineData("library")]
     public async Task UnscopedMembershipCannotAdoptAfterItsOwnerChanges(string change)

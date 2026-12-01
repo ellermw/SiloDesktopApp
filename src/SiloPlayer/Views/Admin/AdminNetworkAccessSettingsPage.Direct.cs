@@ -541,7 +541,6 @@ internal sealed class DirectBetweenLine : Panel
 /// <summary>One host: its heading and checked time, the feature list, the listeners (only when there are any) and the host tuning list.</summary>
 internal sealed class DirectHostBlock : StackPanel
 {
-    private readonly string _id;
     private readonly TextBlock _heading = U.Text("", 16);
     private readonly TextBlock _checked = U.Text("", 12, true);
     private readonly StackPanel _features = new();
@@ -558,7 +557,7 @@ internal sealed class DirectHostBlock : StackPanel
 
     internal DirectHostBlock(string id)
     {
-        _id = id; Spacing = 12;
+        Spacing = 12;
         AutomationProperties.SetAutomationId(this, "NetworkAccessDirectHost_" + id);
         _heading.FontWeight = FontWeights.Medium; _heading.LineHeight = 24;
         AutomationProperties.SetHeadingLevel(_heading, AutomationHeadingLevel.Level3);

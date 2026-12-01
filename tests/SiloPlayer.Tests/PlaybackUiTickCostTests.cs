@@ -43,11 +43,15 @@ public sealed class PlaybackUiTickCostTests
     }
 
     [Fact]
-    public void OverlayTickDoesNotWriteSessionProgressOrReformatTooltips()
+    public void OscTickDoesNotWriteSessionProgressOrReformatFullscreenHelp()
     {
-        var overlay = ReadRepoFile("src", "SiloPlayer", "Controls", "PlayerOverlay.xaml.cs");
-        Assert.DoesNotContain("Manager?.UpdatePosition(", overlay);
-        Assert.DoesNotContain("$\"{label} (F)\"", overlay);
+        var osc = ReadRepoFile("libs", "mpv", "scripts", "silo-osc.lua");
+        Assert.DoesNotContain("UpdatePosition", osc, StringComparison.Ordinal);
+        Assert.DoesNotContain("/api/v2/", osc, StringComparison.Ordinal);
+        var draw = osc.IndexOf("draw_utility_state(\"btn_fullscreen\", bf, false)", StringComparison.Ordinal);
+        Assert.True(draw >= 0);
+        Assert.Contains("ma, state.fullscreen)", osc[draw..]);
+        Assert.DoesNotMatch("(?im)tool.?tip[^\r\n]*fullscreen", osc);
     }
 
     private static string ReadRepoFile(params string[] parts)

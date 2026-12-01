@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml.Navigation;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Models.Catalog;
@@ -15,11 +16,14 @@ public sealed partial class RecommendationsPage : Page
     public RecommendationsViewModel ViewModel { get; }
     private bool _eventsAttached;
     private bool _rowsBuildQueued;
+    private bool _pageActive = true;
 
     public RecommendationsPage()
     {
+        using var timing = LibraryPerformanceTrace.Measure("for-you-constructor");
         ViewModel = App.Services.GetRequiredService<RecommendationsViewModel>();
-        this.InitializeComponent();
+        using (LibraryPerformanceTrace.Measure("for-you-xaml"))
+            this.InitializeComponent();
         SiloPlayer.Services.AppLocalization.Register(this, ViewModel.RefreshLocalization);
         NavigationCacheMode = NavigationCacheMode.Required;
     }
@@ -27,18 +31,25 @@ public sealed partial class RecommendationsPage : Page
     protected override void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
+        _pageActive = true;
         ViewModel.BeginVisit();
-        if (IsLoaded) _ = ViewModel.LoadCommand.ExecuteAsync(null);
+        if (IsLoaded)
+        {
+            SlicedContent.ResumePendingBuilds();
+            _ = ViewModel.LoadCommand.ExecuteAsync(null);
+        }
     }
 
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
+        _pageActive = false;
         ViewModel.Suspend();
         base.OnNavigatedFrom(e);
     }
 
     private async void Page_Loaded(object sender, RoutedEventArgs e)
     {
+        var timing = LibraryPerformanceTrace.Measure("for-you-loaded-start");
         if (!_eventsAttached)
         {
             _eventsAttached = true;
@@ -58,34 +69,52 @@ public sealed partial class RecommendationsPage : Page
                 }
                 else if (args.PropertyName is nameof(ViewModel.IsLoading) or nameof(ViewModel.ErrorMessage) or nameof(ViewModel.Rows))
                 {
-                    DispatcherQueue.TryEnqueue(() =>
+                    if (ViewModel.IsLoading)
                     {
-                        if (!ViewModel.IsLoading)
-                            QueueRowsBuild();
-                        UpdatePageState();
-                    });
+                        DispatcherQueue.TryEnqueue(() =>
+                        {
+                            if (_pageActive && IsLoaded && ViewModel.IsLoading) UpdatePageState();
+                        });
+                    }
+                    else
+                    {
+                        QueueRowsBuild();
+                    }
                 }
             };
         }
 
-        await ViewModel.LoadCommand.ExecuteAsync(null);
+        var load = ViewModel.LoadCommand.ExecuteAsync(null);
+        timing.Dispose();
+        await load;
+        using var completionTiming = LibraryPerformanceTrace.Measure("for-you-loaded-completion");
         BuildTasteProfile();
         QueueRowsBuild();
     }
 
     private void QueueRowsBuild()
     {
-        if (_rowsBuildQueued) return;
+        if (_rowsBuildQueued || !_pageActive || ViewModel.IsLoading) return;
         _rowsBuildQueued = true;
-        DispatcherQueue.TryEnqueue(() =>
+        if (!DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
         {
             _rowsBuildQueued = false;
+            if (!_pageActive || !IsLoaded || ViewModel.IsLoading) return;
             BuildRows();
-        });
+            PublishRows();
+        })) _rowsBuildQueued = false;
+    }
+
+    private void PublishRows()
+    {
+        if (!_pageActive || !IsLoaded || _rowsBuildQueued) return;
+        UpdatePageState();
+        if (RowsPanel.Visibility == Visibility.Visible) SlicedContent.ResumePendingBuilds();
     }
 
     private void BuildTasteProfile()
     {
+        if (!_pageActive || !IsLoaded) return;
         var profile = ViewModel.TasteProfile;
         if (profile == null)
         {
@@ -173,64 +202,81 @@ public sealed partial class RecommendationsPage : Page
 
     private void BuildRows()
     {
-        foreach (var stale in RowsPanel.Children.OfType<SectionRow>().Where(section => section.Tag is not RecommendationRowDisplay row || !ViewModel.Rows.Contains(row)).ToArray())
+        using var timing = LibraryPerformanceTrace.Measure("for-you-build-rows");
+        foreach (var stale in RowsPanel.Children.OfType<SlicedContent>().Where(slot => slot.Tag is not RecommendationRowDisplay row || !ViewModel.Rows.Contains(row)).ToArray())
+        {
+            stale.Clear();
             RowsPanel.Children.Remove(stale);
+        }
 
         if (ViewModel.Rows.Count == 0)
-        {
-            UpdateEmptyState();
             return;
-        }
 
         var rowIndex = 0;
         foreach (var row in ViewModel.Rows)
         {
-            var existing = RowsPanel.Children.OfType<SectionRow>().FirstOrDefault(section => ReferenceEquals(section.Tag, row));
+            var existing = RowsPanel.Children.OfType<SlicedContent>().FirstOrDefault(slot => ReferenceEquals(slot.Tag, row));
             if (existing != null)
             {
-                existing.Section!.Title = row.Label;
-                existing.Section.TitleKey = SiloPlayer.Core.Localization.SectionTitles.Normalize(row.TitleKey);
-                existing.Section.TitleArgs = SiloPlayer.Core.Localization.SectionTitles.CopyArguments(row.TitleArgs);
-                existing.Section.KeyedTitle = string.IsNullOrEmpty(row.TitleKey) ? null : row.Label;
-                existing.RefreshPresentation();
+                if (existing.Children.FirstOrDefault() is SectionRow mounted)
+                {
+                    mounted.Section!.Title = row.Label;
+                    mounted.Section.TitleKey = SiloPlayer.Core.Localization.SectionTitles.Normalize(row.TitleKey);
+                    mounted.Section.TitleArgs = SiloPlayer.Core.Localization.SectionTitles.CopyArguments(row.TitleArgs);
+                    mounted.Section.KeyedTitle = string.IsNullOrEmpty(row.TitleKey) ? null : row.Label;
+                    mounted.RefreshPresentation();
+                }
+                else SizeRowSlot(existing);
                 if (RowsPanel.Children.IndexOf(existing) != rowIndex) { RowsPanel.Children.Remove(existing); RowsPanel.Children.Insert(rowIndex, existing); }
                 rowIndex++;
                 continue;
             }
 
-            var section = new HomeSectionWithItems
+            var slot = new SlicedContent { Tag = row };
+            SizeRowSlot(slot);
+            slot.Prepare(() => new SectionRow { Tag = row }, () => IsCurrentRow(row), element =>
             {
-                Title = row.Label,
-                TitleKey = SiloPlayer.Core.Localization.SectionTitles.Normalize(row.TitleKey),
-                TitleArgs = SiloPlayer.Core.Localization.SectionTitles.CopyArguments(row.TitleArgs),
-                KeyedTitle = string.IsNullOrEmpty(row.TitleKey) ? null : row.Label,
-                SectionType = row.Type,
-                Items = row.Items
-            };
-
-            var sectionRow = new SectionRow { Tag = row };
-            if (!string.IsNullOrWhiteSpace(row.SectionKind))
-            {
-                sectionRow.UseTitleViewLink = true;
-                sectionRow.OnViewAll = () =>
-                {
-                    var nav = App.Services.GetRequiredService<NavigationService>();
-                    nav.Navigate<RecommendationSectionPage>(
-                        new RecommendationSectionNavigationArgs(row.SectionKind, row.SectionKey, row.Label, row.TitleKey, SiloPlayer.Core.Localization.SectionTitles.CopyArguments(row.TitleArgs)));
-                };
-            }
-
-            sectionRow.Section = section;
-            RowsPanel.Children.Insert(rowIndex++, sectionRow);
+                ConfigureRow((SectionRow)element, row);
+                slot.MinHeight = 0;
+            });
+            RowsPanel.Children.Insert(rowIndex++, slot);
         }
-
-        UpdateEmptyState();
     }
 
-    private void UpdateEmptyState()
+    private void SizeRowSlot(SlicedContent slot)
     {
-        UpdatePageState();
+        var presentation = App.Services.GetRequiredService<SiloPlayer.Services.UICustomizationService>();
+        var width = SectionRow.PosterWidthForViewport(ActualWidth, presentation.CardPresentation.PosterSize);
+        // SectionRow's minimum title, header gutter and bottom margin.
+        slot.MinHeight = 28 + 20 + 40 + width * 1.5 + presentation.CardCaptionHeight;
     }
+
+    private void ConfigureRow(SectionRow sectionRow, RecommendationRowDisplay row)
+    {
+        sectionRow.SlicePosterCards(() => IsCurrentRow(row), ActualWidth);
+        if (!string.IsNullOrWhiteSpace(row.SectionKind))
+        {
+            sectionRow.UseTitleViewLink = true;
+            sectionRow.OnViewAll = () =>
+            {
+                if (!IsCurrentRow(row)) return;
+                var nav = App.Services.GetRequiredService<NavigationService>();
+                nav.Navigate<RecommendationSectionPage>(
+                    new RecommendationSectionNavigationArgs(row.SectionKind, row.SectionKey, row.Label, row.TitleKey, SiloPlayer.Core.Localization.SectionTitles.CopyArguments(row.TitleArgs)));
+            };
+        }
+        sectionRow.Section = new HomeSectionWithItems
+        {
+            Title = row.Label,
+            TitleKey = SiloPlayer.Core.Localization.SectionTitles.Normalize(row.TitleKey),
+            TitleArgs = SiloPlayer.Core.Localization.SectionTitles.CopyArguments(row.TitleArgs),
+            KeyedTitle = string.IsNullOrEmpty(row.TitleKey) ? null : row.Label,
+            SectionType = row.Type,
+            Items = row.Items
+        };
+    }
+
+    private bool IsCurrentRow(RecommendationRowDisplay row) => _pageActive && IsLoaded && ViewModel.OwnsPresentedRows && ViewModel.Rows.Contains(row);
 
     private void UpdatePageState()
     {
@@ -238,6 +284,7 @@ public sealed partial class RecommendationsPage : Page
         var hasError = loaded && !string.IsNullOrWhiteSpace(ViewModel.ErrorMessage);
         var hasContent = loaded && !hasError && ViewModel.Rows.Any(row => row.Items.Count > 0);
 
+        LoadingState.Visibility = loaded ? Visibility.Collapsed : Visibility.Visible;
         SiloPlayer.Controls.MediaItemCardActions.BindText(HeaderSubtitleText, "Text", element => element.Text = ViewModel.Rows.Count == 0 ? ""
             : SiloPlayer.Core.Localization.AppStrings.Get(ViewModel.Rows.Any(row => row.Type is "cluster" or "similar_users_liked") ? "web.recommendations.subtitlePersonal" : "web.recommendations.subtitleDefault"));
         HeaderSubtitleText.Visibility = hasContent ? Visibility.Visible : Visibility.Collapsed;
@@ -275,5 +322,7 @@ public sealed partial class RecommendationsPage : Page
         TasteProfilePanel.HorizontalAlignment = stackHeader
             ? HorizontalAlignment.Stretch : HorizontalAlignment.Right;
         TasteProfilePanel.MaxWidth = stackHeader ? Math.Max(260, pageWidth - gutter * 2) : 360;
+        foreach (var slot in RowsPanel.Children.OfType<SlicedContent>().Where(slot => slot.Children.Count == 0))
+            SizeRowSlot(slot);
     }
 }

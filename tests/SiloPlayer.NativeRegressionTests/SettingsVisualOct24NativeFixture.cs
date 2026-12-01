@@ -7,6 +7,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using SiloPlayer;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Helpers;
 using SiloPlayer.Services;
@@ -251,7 +252,8 @@ internal static class SettingsVisualOct24NativeFixture
                 }
                 if (section == "HomeScreen")
                 {
-                    var heading = Descendants<TextBlock>((DependencyObject)page.FindName("HomeScreenPanel")).First(text => text.Text == "Home screen");
+                    var heading = Descendants<TextBlock>((DependencyObject)page.FindName("HomeScreenPanel"))
+                        .First(text => text.Text == AppStrings.Get("web.settings.homeScreen.title"));
                     if (heading.FontSize != 32) failures.Add("Home Screen ContentControl missed the shared current page-header layout.");
                     var home = (Border)page.FindName("HomePreferencesGroup");
                     if (home.Child is not Grid) failures.Add("Home Screen ContentControl missed shared section-column layout.");

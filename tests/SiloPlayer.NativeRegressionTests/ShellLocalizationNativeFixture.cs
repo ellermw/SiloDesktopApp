@@ -1,5 +1,6 @@
 using System.Net;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -89,6 +90,73 @@ internal static class ShellLocalizationNativeFixture
             Check(login.ErrorMessage == AppStrings.Get("web.auth.login.device.denied"), "phone sign-in denial did not refresh to Arabic");
             login.CancelDeviceLogin();
             Program.Log("TRACE: retained OAuth refusal and phone sign-in denial refresh through actual auth wire.");
+            // Text size: the sign-in page with a long server name, credential fields, and sign-up link.
+            var loginPage = host.Children.OfType<LoginPage>().Single();
+            var loginState = (login.ServerName, login.ShowPasswordForm, login.HasCredentialProviderPicker, login.IsSignupEnabled);
+            try
+            {
+                Apply("en");
+                login.ServerName = "Riverside Community Media Library and Archive";
+                login.ShowPasswordForm = login.HasCredentialProviderPicker = login.IsSignupEnabled = true;
+                await Settle(loginPage);
+                foreach (var size in new[] { "large", "x-large" })
+                {
+                    TextClipProbe.TextSize(loginPage, size); await Settle(loginPage);
+                    foreach (var key in new[] { "web.auth.username", "web.auth.login.providerLabel", "web.auth.login.noAccount" })
+                        Check(All<TextBlock>(loginPage).Any(text => Localized.GetText(text) == key && text.ActualWidth > 0 && TextClipProbe.Shown(text)), $"Sign-in page, {size}: {key} is shown");
+                    TextClipProbe.NotCut(loginPage, $"Sign-in page, {size}");
+                    await MediaParityNativeFixture.CaptureAsync(loginPage, $"clip-sign-in-{size}.png");
+                }
+            }
+            catch (InvalidOperationException error) { Program.Log("FAIL: " + error.Message); Check(false, error.Message); }
+            finally
+            {
+                TextClipProbe.TextSize(loginPage, "default");
+                (login.ServerName, login.ShowPasswordForm, login.HasCredentialProviderPicker, login.IsSignupEnabled) = loginState;
+            }
+            // Text size: a slide sheet with a long title beside its header actions and Close, and a line-tab strip, at Large and Extra Large.
+            try
+            {
+                Apply("en");
+                var sheet = new SiloPlayer.Controls.SlideSheet { Title = "Filters for the Riverside Community Media Library and Archive" };
+                var modes = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+                modes.Children.Add(new Button { Content = "Guided" }); modes.Children.Add(new Button { Content = "Advanced" });
+                sheet.ConfigureFilterHeader(modes, "Refine your catalog results with the filters below.");
+                sheet.SheetContent = new TextBlock { Text = "Genres, years and ratings appear here.", TextWrapping = TextWrapping.Wrap };
+                var sheetHost = new Grid { Width = 460, Height = 420, Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AppBackgroundBrush"] };
+                sheetHost.Children.Add(sheet);
+                // A sheet without filter modes keeps its Close button beside the title.
+                var plain = new SiloPlayer.Controls.SlideSheet { Title = "Add to a collection from the Riverside Community Media Library", SheetContent = new TextBlock { Text = "Collections appear here.", TextWrapping = TextWrapping.Wrap } };
+                var plainHost = new Grid { Width = 460, Height = 240, Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AppBackgroundBrush"] };
+                plainHost.Children.Add(plain);
+                var tabStyle = (Style)Application.Current.Resources["WebUiLineTabStyle"];
+                var tabs = new Grid { Width = 460, Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AppBackgroundBrush"] };
+                foreach (var (label, column) in new[] { ("Discover", 0), ("Yours", 1), ("Everyone’s", 2) })
+                {
+                    tabs.ColumnDefinitions.Add(new ColumnDefinition());
+                    var tab = new Button { Style = tabStyle, HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Center, Content = new TextBlock { Text = label, FontSize = 14 } };
+                    Grid.SetColumn(tab, column); tabs.Children.Add(tab);
+                }
+                var stack = new StackPanel { Spacing = 16 }; stack.Children.Add(tabs); stack.Children.Add(sheetHost); stack.Children.Add(plainHost);
+                host.Children.Clear(); host.Children.Add(stack);
+                sheet.IsOpen = true; plain.IsOpen = true; await Settle(stack); await Task.Delay(600); stack.UpdateLayout();
+                var title = (TextBlock)sheet.FindName("TitleText"); var actions = (FrameworkElement)sheet.FindName("HeaderActionsHost");
+                var plainTitle = (TextBlock)plain.FindName("TitleText"); var close = (FrameworkElement)plain.FindName("CloseButton");
+                foreach (var size in new[] { "large", "x-large" })
+                {
+                    TextClipProbe.TextSize(stack, size); await Settle(stack); await Task.Delay(150);
+                    TextClipProbe.NotCut((DependencyObject)sheet.FindName("HeaderBorder"), $"Slide sheet header, {size}");
+                    TextClipProbe.Apart(title, actions, sheet, $"Filter sheet title and header actions, {size}");
+                    TextClipProbe.NotCut((DependencyObject)plain.FindName("HeaderBorder"), $"Plain sheet header, {size}");
+                    TextClipProbe.Apart(plainTitle, close, plain, $"Plain sheet title and Close, {size}");
+                    TextClipProbe.NotCut(tabs, $"Line-tab strip, {size}");
+                    foreach (var tab in tabs.Children.OfType<Button>())
+                        Check(tab.ActualHeight + .5 >= ((TextBlock)tab.Content).ActualHeight + tab.Padding.Top + tab.Padding.Bottom, $"Line tab '{((TextBlock)tab.Content).Text}' is shorter than its label at {size}");
+                    await MediaParityNativeFixture.CaptureAsync(stack, $"clip-sheet-header-and-tabs-{size}.png");
+                }
+                TextClipProbe.TextSize(stack, "default"); sheet.IsOpen = false; plain.IsOpen = false; host.Children.Clear();
+            }
+            catch (InvalidOperationException error) { Program.Log("FAIL: " + error.Message); Check(false, error.Message); }
             await Show(new SignupPage(), "web.auth.createAccount", page => (string)All<Button>(page).Single(button => Localized.GetContent(button) == "web.auth.createAccount" || Equals(button.Content, "Create account")).Content);
             var profilePage = new ProfileSelectPage();
             await Show(profilePage, "web.profiles.picker.title", page => ((TextBlock)page.FindName("ProfilePickerTitle")).Text);
@@ -303,7 +371,14 @@ internal static class ShellLocalizationNativeFixture
             Apply("ar"); await Settle(root);
             Check(nav.FlowDirection == FlowDirection.RightToLeft, "shell navigation RTL missing");
             Check((string)((NavigationViewItem)root.FindName("HomeNavItem")).Content == AppStrings.Get("web.shell.sidebar.home"), "shell navigation did not switch to Arabic: " + ((NavigationViewItem)root.FindName("HomeNavItem")).Content);
-            Check(((FrameworkElement)root.FindName("PlayerOverlayControl")).FlowDirection == FlowDirection.LeftToRight, "player surface mirrored");
+            using (var video = new MpvVideoWindow())
+            {
+                video.Create(WinRT.Interop.WindowNative.GetWindowHandle(window));
+                const int extendedStyle = -20;
+                const int mirroredLayout = 0x00400000;
+                Check(video.Hwnd != IntPtr.Zero && (GetWindowLongPtrW(video.Hwnd, extendedStyle).ToInt64() & mirroredLayout) == 0,
+                    "native player surface mirrored");
+            }
             Check(auth.SelectedProfile?.Name == "My Profile 日本語", "owner profile name changed");
             var pinType = typeof(MainWindow).GetNestedType("SidebarPinNavTag", BindingFlags.NonPublic)!;
             var pinTag = Activator.CreateInstance(pinType, nonPublic: true)!;
@@ -374,20 +449,30 @@ internal static class ShellLocalizationNativeFixture
             PasswordBox Input(string name) => (PasswordBox)typeof(ChoosePasswordPage).GetField(name, flags)!.GetValue(page)!;
             var save = (Button)typeof(ChoosePasswordPage).GetField("_save", flags)!.GetValue(page)!;
             var status = (TextBlock)typeof(ChoosePasswordPage).GetField("_status", flags)!.GetValue(page)!;
+            var fieldError = All<TextBlock>(page).Single(text => AutomationProperties.GetAutomationId(text) == "NewPasswordPolicyError");
             var click = (RoutedEventHandler)typeof(ChoosePasswordPage).GetMethod("Save_Click", flags)!.CreateDelegate(typeof(RoutedEventHandler), page);
-            foreach (var (password, confirmation, key) in new[] {
-                ("short", "short", "web.auth.passwordRules.minLength"),
-                ("long-password", "different-password", "web.auth.passwordRules.mismatch"),
-                ("long-password", "long-password", "web.auth.choosePassword.settleFailed") })
+            foreach (var (password, confirmation, settles) in new[] {
+                ("short", "short", false),
+                ("long-password", "different-password", false),
+                ("long-password", "long-password", true) })
             {
+                Apply("en");
                 Input("_temporary").Password = "temporary"; Input("_password").Password = password; Input("_confirmation").Password = confirmation;
+                // PasswordChanged clears inline validation. Let the typed input settle before pressing Save.
+                await Settle(page);
                 click(save, new RoutedEventArgs());
                 for (var attempt = 0; attempt < 300 && !save.IsEnabled; attempt++) await Task.Delay(20);
                 if (!save.IsEnabled) throw new InvalidOperationException("Required-password fixture did not settle.");
-                foreach (var language in new[] { "de", "ar", "ja" })
+                foreach (var language in new[] { "en", "de", "ar", "ja" })
                 {
                     Apply(language); await Settle(page);
-                    if (status.Text != AppStrings.Get(key)) throw new InvalidOperationException("Required-password outcome did not refresh: " + key);
+                    var expected = settles ? AppStrings.Get("web.auth.choosePassword.settleFailed")
+                        : NewPassword.Problem(password, confirmation, flow.Policy);
+                    var outcome = settles ? status : fieldError;
+                    var unused = settles ? fieldError : status;
+                    if (expected == null || outcome.Visibility != Visibility.Visible || outcome.Text != expected ||
+                        unused.Visibility != Visibility.Collapsed)
+                        throw new InvalidOperationException($"Required-password {(settles ? "settlement failure" : "inline validation")} did not refresh in {language}: visible={outcome.Visibility}, matches={outcome.Text == expected}, other={unused.Visibility}.");
                 }
             }
             if (!flow.PasswordSaved || wire.PasswordWrites != 1) throw new InvalidOperationException("Required-password fixture did not isolate saved-password sign-in failure.");
@@ -414,6 +499,9 @@ internal static class ShellLocalizationNativeFixture
         for (var index = 0; index < VisualTreeHelper.GetChildrenCount(root); index++)
             foreach (var child in All<T>(VisualTreeHelper.GetChild(root, index))) yield return child;
     }
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetWindowLongPtrW(IntPtr window, int index);
+
     private static void Apply(string language) => LocaleService.Shared.Apply(LocaleService.Shared.Create(AppLocaleResolution.Resolve(language, ["en-US"], "en-US")));
     private static async Task Settle(FrameworkElement element) { await Task.Delay(120); element.UpdateLayout(); await Task.Delay(60); }
     private sealed class Wire : HttpMessageHandler

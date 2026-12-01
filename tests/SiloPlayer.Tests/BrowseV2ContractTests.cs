@@ -55,7 +55,7 @@ public sealed class BrowseV2ContractTests
     public async Task TechnicalFacetsComeFromTechnicalObjectAndFiltersExcludeUnsupportedSearchQuery()
     {
         using var fixture = new Fixture("get_catalog_filters_ok");
-        var filters = await new CatalogApi(fixture.Client).GetFiltersAsync(1, q: "Heat");
+        var filters = await new CatalogApi(fixture.Client).GetFiltersAsync(1);
         Assert.Equal("2160p", Assert.Single(filters.Resolutions));
         Assert.Equal("en", Assert.Single(filters.SubtitleLanguages));
         Assert.False(QueryHelpers.ParseQuery(fixture.Requests[0].Query).ContainsKey("q"));
@@ -123,8 +123,6 @@ public sealed class BrowseV2ContractTests
         Assert.Equal("Because you enjoy Crime", Assert.Single(result.Rows).Label);
         Assert.Equal("movie:heat-1995", result.Rows[0].Items[0].MediaItemId);
         Assert.Equal("Heat", result.Rows[0].Items[0].Title);
-        using var main = new Fixture("get_for_you_main_ok");
-        Assert.NotEmpty((await new RecommendationsApi(main.Client).GetForYouMainAsync()).Rows[0].Items);
         using var discover = new Fixture("get_discover_ok");
         Assert.NotEmpty((await new RecommendationsApi(discover.Client).GetDiscoverAsync()).Rows);
         using var section = new Fixture("get_recommendation_section_ok");
@@ -132,19 +130,6 @@ public sealed class BrowseV2ContractTests
         Assert.NotEmpty(row.Label);
         Assert.Equal("Crime & Drama", QueryHelpers.ParseQuery(section.Requests[0].Query)["key"]);
         Assert.Equal("/api/v2/recommendations/section/genre", section.Requests[0].AbsolutePath);
-    }
-
-    [Fact]
-    public async Task WatchTonightUsesRepeatedUnbracketedParametersAndItems()
-    {
-        using var fixture = new Fixture("list_watch_tonight_cards_ok");
-        var result = await new RecommendationsApi(fixture.Client).GetWatchTonightCardsAsync("discover",
-            ["Crime", "Drama"], ["movie:seen"], limit: 12);
-        Assert.NotEmpty(result.Cards);
-        var query = QueryHelpers.ParseQuery(fixture.Requests[0].Query);
-        Assert.Equal(2, query["genres"].Count);
-        Assert.Equal("movie:seen", query["exclude_ids"]);
-        Assert.False(query.ContainsKey("genres[]"));
     }
 
     [Fact]

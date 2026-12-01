@@ -11,6 +11,7 @@ namespace SiloPlayer.Helpers;
 internal sealed class NewPasswordField
 {
     private readonly PasswordBox _input;
+    private Func<string?>? _localizedError;
     private readonly TextBlock _hint = new()
     {
         FontSize = 12, TextWrapping = TextWrapping.Wrap,
@@ -36,10 +37,25 @@ internal sealed class NewPasswordField
     internal void ShowPolicy(PasswordPolicy policy)
     {
         _hint.Text = NewPassword.Hint(policy);
-        UpdateHelpText();
+        if (_localizedError is { } resolve) RenderError(resolve());
+        else UpdateHelpText();
     }
 
     internal void ShowError(string? message)
+    {
+        _localizedError = null;
+        RenderError(message);
+    }
+
+    internal bool ShowLocalizedError(Func<string?> resolve)
+    {
+        var message = resolve();
+        _localizedError = message == null ? null : resolve;
+        RenderError(message);
+        return message != null;
+    }
+
+    private void RenderError(string? message)
     {
         _error.Text = message ?? "";
         _error.Visibility = message is null ? Visibility.Collapsed : Visibility.Visible;

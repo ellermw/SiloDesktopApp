@@ -365,9 +365,11 @@ public static partial class RecipeGalleryDialog
         Grid.SetColumn(close, 1);
         header.Children.Add(close);
 
+        int GalleryColumns() => xamlRoot.Size.Width < 640 ? 1 : xamlRoot.Size.Width < 900 ? 2 : 3;
+
         void RenderCards()
         {
-            var columnCount = xamlRoot.Size.Width < 640 ? 1 : xamlRoot.Size.Width < 900 ? 2 : 3;
+            var columnCount = GalleryColumns();
             cards.ColumnDefinitions.Clear();
             for (var column = 0; column < columnCount; column++) cards.ColumnDefinitions.Add(new ColumnDefinition());
             cards.Children.Clear();
@@ -456,7 +458,11 @@ public static partial class RecipeGalleryDialog
         dialog.Content = root;
         // A language change while the gallery is open redraws its chips and cards; the search text stays.
         CollectionText.Dialog(dialog, () => { RenderCategories(); RenderCards(); });
-        void ResizeGallery(XamlRoot sender, XamlRootChangedEventArgs args) { root.Width = Math.Min(752, Math.Max(240, xamlRoot.Size.Width - 80)); RenderCards(); }
+        void ResizeGallery(XamlRoot sender, XamlRootChangedEventArgs args)
+        {
+            root.Width = Math.Min(752, Math.Max(240, sender.Size.Width - 80));
+            if (GalleryColumns() != cards.ColumnDefinitions.Count) RenderCards();
+        }
         xamlRoot.Changed += ResizeGallery;
         try { await dialog.ShowAsync(); }
         finally { xamlRoot.Changed -= ResizeGallery; }

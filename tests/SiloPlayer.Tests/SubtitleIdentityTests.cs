@@ -67,36 +67,33 @@ public sealed class SubtitleIdentityTests
     }
 
     [Fact]
-    public void LegacyFlyoutKeepsUrllessUnavailableRowsAndAttachesTheirOnlyBadge()
+    public void NativeMenuKeepsUrllessUnavailableRowsAndExplainsWhyTheyAreDisabled()
     {
-        var source = File.ReadAllText(Path.Combine(TestRepository.Root, "src", "SiloPlayer", "Controls", "PlayerOverlay.xaml.cs"));
-        var start = source.IndexOf("private void PopulateSubtitleFlyout()", StringComparison.Ordinal);
-        var end = source.IndexOf("// Match the compact WebUI delay control", start, StringComparison.Ordinal);
-        Assert.True(start >= 0 && end > start);
-        var method = source[start..end];
-        Assert.Contains("_playerService.CaptureSubtitleMenuSnapshot()", method, StringComparison.Ordinal);
-        Assert.Contains("menu?.Entries", method, StringComparison.Ordinal);
-        Assert.DoesNotContain("GetSubtitleUrls()", method, StringComparison.Ordinal);
-        var badge = method.IndexOf("if (track.Unplayable) badges.Children.Add(CreatePlayerMenuBadge(\"Unavailable\"))", StringComparison.Ordinal);
-        var attach = method.IndexOf("if (badges.Children.Count > 0) descriptor.Children.Add(badges)", StringComparison.Ordinal);
-        Assert.True(badge >= 0 && attach > badge);
-        Assert.Contains("item.IsEnabled = false;", method, StringComparison.Ordinal);
-        Assert.Contains("SetHelpText(item, \"Subtitle unavailable\")", method, StringComparison.Ordinal);
+        var services = Path.Combine(TestRepository.Root, "src", "SiloPlayer", "Services");
+        var source = File.ReadAllText(Path.Combine(services, "PlayerService.NativeSubtitles.cs"));
+        var menu = File.ReadAllText(Path.Combine(services, "PlaybackMenus", "PlaybackChoiceMenu.cs"));
+        Assert.Contains("var tracks = session.SubtitleUrls.ToArray();", source);
+        Assert.Contains("foreach (var track in tracks.OrderBy(", source);
+        Assert.Contains("var available = availableTracks.Contains(track);", source);
+        Assert.Contains("IsEnabled: available", source);
+        Assert.Contains("DisabledReason: available ? \"\" : \"Subtitle unavailable\"", source);
+        Assert.Contains("choice.DisabledReason", menu);
+        Assert.Contains("AutomationProperties.SetName(item, name);", menu);
     }
 
     [Fact]
-    public void LegacyFlyoutSearchPassesRetainedInventoryLanguageToCapturedAuthority()
+    public void NativeSubtitleSearchBindsTheCurrentSessionAndPlaybackAuthority()
     {
-        var source = File.ReadAllText(Path.Combine(TestRepository.Root, "src", "SiloPlayer", "Controls", "PlayerOverlay.xaml.cs"));
-        var start = source.IndexOf("private void PopulateSubtitleFlyout()", StringComparison.Ordinal);
-        var end = source.IndexOf("private void SubtitleFlyout_Opening(", StringComparison.Ordinal);
+        var source = File.ReadAllText(Path.Combine(TestRepository.Root, "src", "SiloPlayer", "Services", "PlayerService.cs"));
+        var start = source.IndexOf("private async Task ShowSubtitleSearchDialogAsync(", StringComparison.Ordinal);
+        var end = source.IndexOf("private async Task ShowSubtitleAppearanceDialogAsync(", start, StringComparison.Ordinal);
         Assert.True(start >= 0 && end > start);
         var method = source[start..end];
-        Assert.Contains("var menu = _playerService.CaptureSubtitleMenuSnapshot();", method, StringComparison.Ordinal);
-        Assert.Contains("var searchAuthority = _playerService.ActiveAuthority;", method, StringComparison.Ordinal);
-        Assert.Contains("new SubtitleSearchDialog(searchAuthority, session.MediaFileId,", method, StringComparison.Ordinal);
-        Assert.Contains("menu?.Entries.FirstOrDefault(entry => entry.Track.Index == activeSubtitleIndex).Track?.Language", method, StringComparison.Ordinal);
-        Assert.DoesNotContain("subtitleUrls", method, StringComparison.Ordinal);
+        Assert.Contains("var session = _playbackManager?.CurrentSession;", method);
+        Assert.Contains("var snapshot = CapturePlaybackUiSnapshot();", method);
+        Assert.Contains("SubtitleSearchDialog(_activeAuthority, session.MediaFileId, preferredLanguage)", method);
+        Assert.Contains("await ShowOwnedSubtitleDialogAsync(dialog, snapshot, hostHwnd);", method);
+        Assert.Contains("!ReferenceEquals(session, _playbackManager?.CurrentSession)", method);
     }
 
     [Fact]
@@ -107,48 +104,52 @@ public sealed class SubtitleIdentityTests
         var end = source.IndexOf("private async Task ReconcileDeferredSubtitleSelectionAsync(", start, StringComparison.Ordinal);
         var method = source[start..end];
         var failure = method.IndexOf("catch (Exception ex)", StringComparison.Ordinal);
-        Assert.Contains("return RefuseOrRecoverSubtitleSelection(SubtitleTransportResult.Failed);", method[failure..]);
+        var currentFailure = method[failure..];
+        var failedChoice = currentFailure.IndexOf("return RefuseOrRecoverSubtitleSelection(SubtitleTransportResult.Failed);", StringComparison.Ordinal);
+        Assert.True(failedChoice > 0);
+        Assert.Contains("if (!CurrentOwner() || !OwnsReplanRevision() || !OwnsSubtitleChoice())", currentFailure[..failedChoice]);
+        Assert.Contains("if (loadStarted) return SubtitleTransportResult.ReloadScheduled;", currentFailure[..failedChoice]);
         var rejectionStart = method.IndexOf("SubtitleTransportResult RefuseOrRecoverSubtitleSelection(", StringComparison.Ordinal);
         var rejectionEnd = method.IndexOf("        try\n", rejectionStart, StringComparison.Ordinal);
         Assert.True(rejectionStart >= 0 && rejectionEnd > rejectionStart);
         var refusal = method[rejectionStart..rejectionEnd];
         Assert.Contains("var recoverTransport = transportPreparationAttempted || subtitlePlanAdopted;", refusal);
         Assert.DoesNotContain("!ReferenceEquals(manager.CurrentSession, session)", refusal);
-        var adoptedPlan = method.IndexOf("replanned = replacement;", StringComparison.Ordinal);
-        var ownedPlan = method.IndexOf("subtitlePlanAdopted = true;", adoptedPlan, StringComparison.Ordinal);
-        Assert.True(adoptedPlan >= 0 && ownedPlan > adoptedPlan);
-        Assert.Contains("if (!CurrentOwner() || manager.CurrentSession != replanned) return SubtitleTransportResult.Superseded;", method[adoptedPlan..ownedPlan]);
-        var rollbackCall = refusal.IndexOf("RefuseTentativeSubtitleSelection(preserveTransportForRecovery: recoverTransport);", StringComparison.Ordinal);
+        var adoptionStart = method.IndexOf("bool TryAdoptReplanSession(", StringComparison.Ordinal);
+        var ownedPlan = method.IndexOf("subtitlePlanAdopted = true;", adoptionStart, StringComparison.Ordinal);
+        Assert.True(adoptionStart >= 0 && ownedPlan > adoptionStart);
+        var adoption = method[adoptionStart..ownedPlan];
+        Assert.Contains("!OwnsReplanRevision() || !CurrentPlayback()", adoption);
+        Assert.Contains("currentOwner?.TryAdoptSession(previous, replacement) == false", adoption);
+        Assert.Contains("busyOwner = busyOwner with { Session = replacement }", adoption);
+        var rollbackCall = refusal.IndexOf("RefuseTentativeSubtitleSelection(showNotice: true);", StringComparison.Ordinal);
         var retained = refusal.IndexOf("if (!recoverTransport) return refusal;", StringComparison.Ordinal);
         var recovery = refusal.IndexOf("_ = RunStreamRecoveryAsync(", StringComparison.Ordinal);
         Assert.True(rollbackCall >= 0 && retained > rollbackCall && recovery > retained);
-        Assert.Contains("if (!loadStarted)", refusal[..rollbackCall]);
+        Assert.Contains("recoveryScheduled = true;", refusal[retained..recovery]);
         Assert.Contains("SetSwitchingContent(true);", refusal[retained..recovery]);
         Assert.Contains("IsLoading = true;", refusal[retained..recovery]);
         Assert.Contains("return SubtitleTransportResult.ReloadScheduled;", refusal[recovery..]);
         Assert.DoesNotContain("BeginMpvLoad(", refusal);
         Assert.DoesNotContain("EnterPlaybackTerminalState(", refusal);
-        var rollbackStart = method.IndexOf("void RefuseTentativeSubtitleSelection(bool preserveTransportForRecovery)", StringComparison.Ordinal);
+        var rollbackStart = method.IndexOf("void RefuseTentativeSubtitleSelection(bool showNotice)", StringComparison.Ordinal);
         var rollbackEnd = rejectionStart;
         Assert.True(rollbackStart >= 0 && rollbackEnd > rollbackStart);
         var rollback = method[rollbackStart..rollbackEnd];
         Assert.Contains("RestoreExecutedSubtitleSelection(reapply: false);", rollback);
-        Assert.Contains("manager.CaptureLocalSubtitleIntent() == selectionIntent", rollback);
-        Assert.Contains("_prematureEofRecoveryActive = false;", rollback);
-        Assert.Contains("SetSwitchingContent(false);", rollback);
-        Assert.Contains("IsLoading = false;", rollback);
-        Assert.Contains("HideLoadingOverlay(loadingOwner)", rollback);
+        Assert.Contains("manager.CaptureLocalSubtitleIntent() == selectionIntent && OwnsSubtitleChoice()", rollback);
+        Assert.Contains("if (showNotice) ShowSubtitleSelectionUnavailable();", rollback);
         var ownerStart = method.IndexOf("bool HasOtherTransportOwner() =>", StringComparison.Ordinal);
-        Assert.True(ownerStart >= 0 && ownerStart < rollbackStart);
-        var ownerCheck = method[ownerStart..rollbackStart];
+        var ownerEnd = method.IndexOf("bool OwnsReplanRevision()", StringComparison.Ordinal);
+        Assert.True(ownerStart >= 0 && ownerEnd > ownerStart);
+        var ownerCheck = method[ownerStart..ownerEnd];
         Assert.Contains("Volatile.Read(ref _fileLoadTimeoutCts) != null", ownerCheck);
         Assert.Contains("_prematureEofRecoveryActive || _qualitySwitchActive || _subtitleVersionSwitchActive", ownerCheck);
         Assert.Contains("Volatile.Read(ref _audioSwitchOperations) > 0", ownerCheck);
         Assert.DoesNotContain("_switchingContent", ownerCheck);
         Assert.DoesNotContain("IsLoading", ownerCheck);
         Assert.DoesNotContain("inheritedTransportOperation", method);
-        Assert.Contains("var preserveTransportState = preserveTransportForRecovery || !loadStarted && HasOtherTransportOwner();", rollback);
-        var drain = method.IndexOf("await CancelAndDrainTransportRestartsAsync(ct);", StringComparison.Ordinal);
+        var drain = method.IndexOf("await CancelAndDrainTransportRestartsAsync(replanToken);", StringComparison.Ordinal);
         var captureIntent = method.IndexOf("var selectionIntent = manager.CaptureLocalSubtitleIntent();", StringComparison.Ordinal);
         var capturePreference = method.IndexOf("var preferenceOwner = _pendingSubtitlePreferenceOwner;", StringComparison.Ordinal);
         Assert.True(captureIntent >= 0 && captureIntent < drain);
@@ -158,30 +159,26 @@ public sealed class SubtitleIdentityTests
         Assert.True(supersededBeforeMutation >= 0 && mutation > supersededBeforeMutation);
         Assert.Contains("return RefuseOrRecoverSubtitleSelection(SubtitleTransportResult.Superseded);", method[supersededBeforeMutation..mutation]);
         Assert.Contains("manager.TryRecordLocalSubtitleSelection(session, requestedTrack, manager.IsSubtitleSelectionAutomatic)", method[..mutation]);
-        Assert.DoesNotContain("var inheritedPendingLoad =", method);
-        Assert.DoesNotContain("_restorePausedAfterLoad.HasValue", rollback);
-        var ownLoadingState = rollback.IndexOf("if (!preserveTransportState)", StringComparison.Ordinal);
-        var clearLoading = rollback.IndexOf("SetSwitchingContent(false);", StringComparison.Ordinal);
-        Assert.True(ownLoadingState >= 0 && clearLoading > ownLoadingState);
-        var inheritedLoad = rollback.IndexOf("if (preserveTransportState) return;", StringComparison.Ordinal);
-        Assert.True(inheritedLoad > clearLoading);
-        foreach (var ownLoadMutation in new[] { "HideLoadingOverlay", "_restorePausedAfterLoad = null;", "RestorePlaybackStateAfterSubtitleChange" })
-            Assert.True(rollback.IndexOf(ownLoadMutation, StringComparison.Ordinal) > inheritedLoad);
+        var cleanupStart = method.IndexOf("if (!loadStarted && !recoveryScheduled)", failure, StringComparison.Ordinal);
+        Assert.True(cleanupStart > failure);
+        var cleanup = method[cleanupStart..];
+        Assert.Contains("ReleasePlaybackBusy(busyOwner with { MatchSession = false }) != null &&", cleanup);
+        Assert.Contains("_restorePausedAfterLoad = null;", cleanup);
+        Assert.Contains("if (pausedForReplan && !_closing", cleanup);
+        Assert.Contains("fileGeneration == Volatile.Read(ref _playbackFileGeneration)", cleanup);
+        Assert.Contains("RestorePlaybackStateAfterSubtitleChange(PauseIntent(), position, allowSeek: false);", cleanup);
+        Assert.Contains("HideLoadingOverlay(overlayOwner)", cleanup);
         Assert.Contains("bool PauseIntent() => IsWatchTogetherPlayback ? _roomPlaybackPaused : _subtitleReplanPauseIntent ?? wasPaused;", method);
         Assert.Contains("_subtitleReplanPauseIntent = PauseIntent();", method);
         Assert.Contains("if (_subtitleReplanPauseIntent.HasValue) _subtitleReplanPauseIntent = paused;", source);
-        Assert.Contains("var restorePaused = PauseIntent();", rollback);
-        Assert.Contains("_restorePausedAfterLoad = null;", rollback);
-        Assert.Contains("RestorePlaybackStateAfterSubtitleChange(restorePaused, CurrentMediaPosition, allowSeek: false);", rollback);
-        Assert.DoesNotContain("RestorePlaybackStateAfterSubtitleChange(wasPaused,", rollback);
-        Assert.Contains("ShowSubtitleSelectionUnavailable();", rollback);
+        Assert.DoesNotContain("RestorePlaybackStateAfterSubtitleChange(wasPaused,", cleanup);
         Assert.DoesNotContain("BeginMpvLoad(", rollback);
         Assert.DoesNotContain("EnterPlaybackTerminalState(", rollback);
-        var superseded = method.IndexOf("if (replacement == null)", StringComparison.Ordinal);
-        var adopted = method.IndexOf("replanned = replacement;", superseded, StringComparison.Ordinal);
+        var superseded = method.IndexOf("if (replanned == null)", StringComparison.Ordinal);
+        var adopted = method.IndexOf("_subtitleReplanAttempt = new(replanned", superseded, StringComparison.Ordinal);
         Assert.True(superseded > rollbackEnd && adopted > superseded);
         Assert.Contains("return RefuseOrRecoverSubtitleSelection(SubtitleTransportResult.Superseded);", method[superseded..adopted]);
-        Assert.Contains("manager.ReplanCurrentSubtitleAsync(position, ct)", method);
+        Assert.Contains("manager.ReplanCurrentSubtitleForOwnerAsync(position, CanUseReplanSession,", method);
         Assert.DoesNotContain("manager.ReplanRecordedSubtitleSelectionAsync(", method);
         Assert.DoesNotContain("manager.ReplanSubtitleAsync(requestedIndex", method);
     }
@@ -624,18 +621,17 @@ public sealed class SubtitleIdentityTests
     }
 
     [Fact]
-    public void LegacyFlyoutSearchUsesRetainedInventoryLanguage()
+    public void NativeSubtitleSearchUsesTheFirstNonemptyCurrentInventoryLanguage()
     {
-        var source = File.ReadAllText(Path.Combine(TestRepository.Root, "src", "SiloPlayer", "Controls", "PlayerOverlay.xaml.cs"));
-        var start = source.IndexOf("private void PopulateSubtitleFlyout()", StringComparison.Ordinal);
-        var end = source.IndexOf("private void SubtitleFlyout_Opening(", StringComparison.Ordinal);
+        var source = File.ReadAllText(Path.Combine(TestRepository.Root, "src", "SiloPlayer", "Services", "PlayerService.cs"));
+        var start = source.IndexOf("private async Task ShowSubtitleSearchDialogAsync(", StringComparison.Ordinal);
+        var end = source.IndexOf("private async Task ShowSubtitleAppearanceDialogAsync(", start, StringComparison.Ordinal);
         Assert.True(start >= 0 && end > start);
         var method = source[start..end];
-        Assert.Contains("var menu = _playerService.CaptureSubtitleMenuSnapshot();", method, StringComparison.Ordinal);
-        Assert.Contains("var searchAuthority = _playerService.ActiveAuthority;", method, StringComparison.Ordinal);
-        Assert.Contains("new SubtitleSearchDialog(searchAuthority, session.MediaFileId,", method, StringComparison.Ordinal);
-        Assert.Contains("menu?.Entries.FirstOrDefault(entry => entry.Track.Index == activeSubtitleIndex).Track?.Language", method, StringComparison.Ordinal);
-        Assert.DoesNotContain("subtitleUrls", method, StringComparison.Ordinal);
+        Assert.Contains("var preferredLanguage = session.SubtitleUrls", method);
+        Assert.Contains(".Select(track => track.Language)", method);
+        Assert.Contains(".FirstOrDefault(language => !string.IsNullOrWhiteSpace(language))", method);
+        Assert.Contains("SubtitleSearchDialog(_activeAuthority, session.MediaFileId, preferredLanguage)", method);
     }
 
     [Fact]

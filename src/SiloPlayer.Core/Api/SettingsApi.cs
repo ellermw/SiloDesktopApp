@@ -26,36 +26,6 @@ public sealed class ServerBrandingResponse
 
 public sealed class ServerIdentity { public string ServerId { get; set; } = ""; }
 
-public sealed class ServerNotificationChannelsResponse
-{
-    [JsonPropertyName("channels")] public List<ServerNotificationChannel> Channels { get; set; } = [];
-}
-
-public sealed class ServerNotificationChannel
-{
-    [JsonPropertyName("id")] public string Id { get; set; } = "";
-    [JsonPropertyName("name")] public string Name { get; set; } = "";
-    [JsonPropertyName("type")] public string Type { get; set; } = "";
-    [JsonPropertyName("url_host")] public string UrlHost { get; set; } = "";
-    [JsonPropertyName("enabled")] public bool Enabled { get; set; }
-    [JsonPropertyName("notify_new_movies")] public bool NotifyNewMovies { get; set; }
-    [JsonPropertyName("notify_new_episodes")] public bool NotifyNewEpisodes { get; set; }
-    [JsonPropertyName("notify_new_audiobooks")] public bool NotifyNewAudiobooks { get; set; }
-    [JsonPropertyName("notify_new_ebooks")] public bool NotifyNewEbooks { get; set; }
-    [JsonPropertyName("notify_request_submitted")] public bool NotifyRequestSubmitted { get; set; }
-    [JsonPropertyName("notify_request_approved")] public bool NotifyRequestApproved { get; set; }
-    [JsonPropertyName("notify_request_declined")] public bool NotifyRequestDeclined { get; set; }
-    [JsonPropertyName("notify_request_fulfilled")] public bool NotifyRequestFulfilled { get; set; }
-    [JsonPropertyName("consecutive_failures")] public int ConsecutiveFailures { get; set; }
-    [JsonPropertyName("disabled_reason")] public string? DisabledReason { get; set; }
-    [JsonPropertyName("last_success_at")] public string? LastSuccessAt { get; set; }
-    [JsonPropertyName("last_failure_at")] public string? LastFailureAt { get; set; }
-    [JsonPropertyName("last_failure_status")] public int? LastFailureStatus { get; set; }
-    [JsonPropertyName("last_failure_message")] public string? LastFailureMessage { get; set; }
-    [JsonPropertyName("created_at")] public string CreatedAt { get; set; } = "";
-    [JsonPropertyName("signing_secret")] public string? SigningSecret { get; set; }
-}
-
 public sealed class SigningSecretResponse
 {
     [JsonPropertyName("signing_secret")] public string SigningSecret { get; set; } = "";
@@ -541,10 +511,46 @@ public partial class SettingsApi(SiloApiClient client)
     public Task<SettingsSectionsResponse> GetProfileSectionSettingsAsync(string scope = "home", string? libraryId = null, CancellationToken ct = default)
         => client.GetAsync<SettingsSectionsResponse>($"/api/v2/profile/sections/settings{SectionQuery(scope, libraryId)}", ct);
 
+    private readonly object _recipeCatalogGate = new();
+    private ((ApiIdentityContext Identity, long Language) Scope, RecipeCatalogResponse Value)? _recipeCatalog;
+    private long _recipeCatalogRevision;
+
+    public void InvalidateRecipeCatalog()
+    {
+        lock (_recipeCatalogGate)
+        {
+            _recipeCatalog = null;
+            _recipeCatalogRevision++;
+        }
+    }
+
     public async Task<RecipeCatalogResponse> GetRecipeCatalogAsync(CancellationToken ct = default)
     {
-        var response = await client.GetAsync<RecipeCategories>("/api/v2/sections/recipes", ct);
-        return new RecipeCatalogResponse { Categories = response.Categories.ToDictionary(category => category.Category, category => category.Recipes) };
+        ct.ThrowIfCancellationRequested();
+        var context = client.CaptureContext();
+        var scope = (client.CaptureIdentityContext(), client.LocalizedReads.Generation);
+        long revision;
+        lock (_recipeCatalogGate)
+        {
+            if (_recipeCatalog is { } cached && cached.Scope == scope && client.IsCurrentContext(context))
+                return cached.Value;
+            revision = _recipeCatalogRevision;
+        }
+
+        var response = await client.SendRequestAsync<RecipeCategories>(context, HttpMethod.Get,
+            "/api/v2/sections/recipes", null, ct).ConfigureAwait(false);
+        var catalog = new RecipeCatalogResponse
+        {
+            Categories = response.Categories.ToDictionary(category => category.Category, category => category.Recipes)
+        };
+        ct.ThrowIfCancellationRequested();
+        lock (_recipeCatalogGate)
+        {
+            if (scope != (client.CaptureIdentityContext(), client.LocalizedReads.Generation) || !client.IsCurrentContext(context))
+                throw new OperationCanceledException("Recipe catalog authority changed.", ct);
+            if (revision == _recipeCatalogRevision) _recipeCatalog = (scope, catalog);
+        }
+        return catalog;
     }
 
     private sealed class RecipeCategories { public List<RecipeCategory> Categories { get; set; } = []; }

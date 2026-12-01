@@ -1416,7 +1416,7 @@ internal static partial class PlaybackAudioMenuNativeFixture
                 await TriggerOsc();
                 Require((await Query()).GetProperty("legacy").GetBoolean() && Menu(service) == null
                     && Gate(service).CurrentCount == 1, "Sessionless direct Audio did not open the existing local menu.");
-                mpv.SendKeypress("ESC");
+                // Retiring the scope must also dismiss an open legacy menu.
                 Call(service, "RetireNativeMenus");
                 var retiredFallback = await Query();
                 Require(!retiredFallback.GetProperty("legacyAvailable").GetBoolean()

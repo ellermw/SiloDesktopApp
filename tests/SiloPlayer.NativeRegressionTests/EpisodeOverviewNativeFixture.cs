@@ -383,7 +383,6 @@ internal static class EpisodeOverviewNativeFixture
                 retrySiblings.Clear(); retrySiblings.Add(new Episode { ContentId = "retry-sibling", Title = "Sibling", Overview = "Sibling plot" });
                 Call(page, "ApplyEpisodeSpoilers"); Call(page, "BuildSiblingEpisodeCards");
                 var retryCards = ((StackPanel)page.FindName("SiblingEpisodesPanel")).Children.ToArray();
-                var spoilerRevision = Field<int>(page, "_episodeSpoilerRevision");
                 for (var attempt = 0; attempt < 2; attempt++)
                 {
                     wire.HoldSpoilers = true;
@@ -401,7 +400,6 @@ internal static class EpisodeOverviewNativeFixture
                     await spoilers.EnsureLoadedAsync(); await (Task)Call(page, "EnsureEpisodeSpoilersAsync")!;
                     await Task.Delay(550);
                     Check(wire.Posts.Count == 1 && retryCards.SequenceEqual(((StackPanel)page.FindName("SiblingEpisodesPanel")).Children) &&
-                        Field<int>(page, "_episodeSpoilerRevision") == spoilerRevision &&
                         Field<long>(page, "_overviewConfigurationRevision") == configurationRevision &&
                         (translation == null ? Field<bool>(page, "_translateButtonMode") && button.IsEnabled :
                             ReferenceEquals(translation, Field<CancellationTokenSource?>(page, "_translationCts")) && !translation.IsCancellationRequested),

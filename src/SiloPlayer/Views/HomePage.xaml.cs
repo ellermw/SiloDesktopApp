@@ -58,6 +58,7 @@ public sealed partial class HomePage : Page
             {
                 AttachViewModelEvents();
                 AttachRealtimeEvents();
+                App.MainWindowInstance?.SyncHomeRealtimeActivity();
                 ViewModel.SetActive(true);
                 _isRefreshingLayout = true;
                 load = ViewModel.LoadCommand.ExecuteAsync(null);
@@ -124,7 +125,8 @@ public sealed partial class HomePage : Page
         if (!string.Equals(channel, "user_state", StringComparison.OrdinalIgnoreCase))
             return;
 
-        if (data.TryGetProperty("profile_id", out var profileElement)
+        if (data.ValueKind == JsonValueKind.Object
+            && data.TryGetProperty("profile_id", out var profileElement)
             && profileElement.ValueKind == JsonValueKind.String
             && !string.IsNullOrWhiteSpace(profileElement.GetString())
             && !string.IsNullOrWhiteSpace(_authService.SelectedProfileId)
@@ -133,7 +135,9 @@ public sealed partial class HomePage : Page
             return;
         }
 
-        ViewModel.QueueRealtimeRefresh($"user_state:{eventName}");
+        var change = data.ValueKind == JsonValueKind.Object && data.TryGetProperty("change", out var value)
+            && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+        ViewModel.QueueUserStateRefresh(eventName, change);
     }
 
     private void HomePage_SizeChanged(object sender, SizeChangedEventArgs e)
@@ -412,25 +416,12 @@ public sealed partial class HomePage : Page
             App.RecordUiDiagnostic($"Home scrolled offset={ContentScrollViewer.VerticalOffset:F0} extent={ContentScrollViewer.ExtentHeight:F0} viewport={ContentScrollViewer.ViewportHeight:F0}");
     }
 
+    private async void RetryLayout_Click(object sender, RoutedEventArgs e) => await ViewModel.RetryLayoutAsync();
+
     private void RetryHero_Click(object sender, RoutedEventArgs e)
     {
         if (!string.IsNullOrWhiteSpace(_failedHeroSectionId))
             _ = ViewModel.RetrySectionAsync(_failedHeroSectionId);
-    }
-
-    private void UpdateSectionRow(HomeSectionWithItems updated)
-    {
-        foreach (var child in SectionsPanel.Children)
-        {
-            if (child is SectionRow row && row.Section?.Id == updated.Id)
-            {
-                row.Section = updated;
-                ConfigureSectionNavigation(row, updated);
-                return;
-            }
-        }
-        // Row didn't exist yet (section arrived after initial build) — append it.
-        AddSectionRow(updated, IndexOfSection(updated.Id));
     }
 
     private SectionRow CreateSectionRow(HomeSectionWithItems section)
@@ -460,15 +451,6 @@ public sealed partial class HomePage : Page
         };
     }
 
-    private void AddSectionRow(HomeSectionWithItems section, int? preferredIndex = null)
-    {
-        var row = CreateSectionRow(section);
-        var index = preferredIndex is >= 0
-            ? Math.Min(preferredIndex.Value, SectionsPanel.Children.Count)
-            : SectionsPanel.Children.Count;
-        SectionsPanel.Children.Insert(index, row);
-    }
-
     private void UpdateSectionRowWidths(double width)
     {
         foreach (var child in SectionsPanel.Children)
@@ -486,28 +468,6 @@ public sealed partial class HomePage : Page
         // become as wide as its cards. Pin the row to the visible page width;
         // the cards still overflow inside their own ScrollViewer.
         row.Width = width;
-    }
-
-    private void RemoveSectionRow(string sectionId)
-    {
-        for (int i = 0; i < SectionsPanel.Children.Count; i++)
-        {
-            if (SectionsPanel.Children[i] is SectionRow row && row.Section?.Id == sectionId)
-            {
-                SectionsPanel.Children.RemoveAt(i);
-                return;
-            }
-        }
-    }
-
-    private int? IndexOfSection(string sectionId)
-    {
-        for (var i = 0; i < ViewModel.Sections.Count; i++)
-        {
-            if (ViewModel.Sections[i].Id == sectionId)
-                return i;
-        }
-        return null;
     }
 
     private void OnViewModelPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)

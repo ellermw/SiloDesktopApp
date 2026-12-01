@@ -19,7 +19,6 @@ public partial class App : Application
     private UiStallMonitor? _uiStallMonitor;
     private Mutex? _singleInstanceMutex;
     private CancellationTokenSource? _activationPipeCts;
-    private Task? _activationPipeTask;
     private AppInstanceNames _instanceNames = AppInstanceNames.Create(null);
 
     public static IServiceProvider Services =>
@@ -162,7 +161,7 @@ public partial class App : Application
     private void StartActivationPipeListener()
     {
         _activationPipeCts = new CancellationTokenSource();
-        _activationPipeTask = ListenForActivationsAsync(_activationPipeCts.Token);
+        _ = ListenForActivationsAsync(_activationPipeCts.Token);
     }
 
     private async Task ListenForActivationsAsync(CancellationToken ct)
@@ -361,10 +360,15 @@ public partial class App : Application
         services.AddSingleton<PlexBrowserAuthApi>();
         services.AddSingleton<PlaybackApi>(sp => new PlaybackApi(sp.GetRequiredService<SiloApiClient>()));
         services.AddSingleton<MediaMaintenanceApi>(sp => new MediaMaintenanceApi(sp.GetRequiredService<SiloApiClient>()));
+        services.AddSingleton<EpisodeOrderApi>();
         services.AddSingleton<PeopleApi>(sp => new PeopleApi(sp.GetRequiredService<SiloApiClient>()));
         services.AddSingleton<CollectionsApi>(sp => new CollectionsApi(sp.GetRequiredService<SiloApiClient>()));
         services.AddSingleton<DownloadsApi>(sp => new DownloadsApi(sp.GetRequiredService<SiloApiClient>()));
         services.AddSingleton<RequestsApi>(sp => new RequestsApi(sp.GetRequiredService<SiloApiClient>(), sp.GetRequiredService<AuthService>()));
+        // Media issue reports: the viewer API and the one shared "can this viewer report" status.
+        services.AddSingleton<IssuesApi>(sp => new IssuesApi(sp.GetRequiredService<SiloApiClient>()));
+        services.AddSingleton(sp => new SiloPlayer.Core.Services.IssueStatusStore(sp.GetRequiredService<IssuesApi>(),
+            sp.GetRequiredService<SiloApiClient>(), sp.GetRequiredService<AuthService>()));
         services.AddSingleton<NotificationsApi>(sp => new NotificationsApi(sp.GetRequiredService<SiloApiClient>()));
         services.AddSingleton<HistoryImportApi>(sp => new HistoryImportApi(sp.GetRequiredService<SiloApiClient>()));
         services.AddSingleton<RecommendationsApi>(sp => new RecommendationsApi(sp.GetRequiredService<SiloApiClient>()));

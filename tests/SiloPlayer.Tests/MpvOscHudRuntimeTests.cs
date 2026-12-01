@@ -227,6 +227,7 @@ public sealed partial class MpvOscRuntimeTests
         var output = CaptureStats(1920, 1080, 1920, 1080, false, setup: $$"""
             hud_time, intents = 10, {}
             local s = osc_test_state
+            s.idle = false
             s.osc_disabled, s.pause = false, false
             s.visible, s.current_alpha, s.target_alpha = true, 1, 1
             s.mouse_in_bar, s.mouse_in_window = false, false
@@ -380,6 +381,7 @@ public sealed partial class MpvOscRuntimeTests
         var output = CaptureStats(1920, 1080, 1920, 1080, false, setup: $$"""
             hud_time, intents = 10, {}
             local s = osc_test_state
+            s.idle = false
             s.osc_disabled, s.pause = false, false
             s.visible, s.current_alpha, s.target_alpha = true, 1, 1
             s.mouse_in_bar = false

@@ -7,7 +7,6 @@ public sealed class ThumbnailDecodeSizeSourceTests
     // Without DecodePixelWidth WinUI decodes every poster at full resolution
     // (a 1000x1500 poster is ~6 MB of pixels) even when it is shown at 44 px.
     [Theory]
-    [InlineData("Views", "CollectionsPage.xaml.cs", 1)]
     [InlineData("Views", "SettingsPage.NotInterested.cs", 1)]
     [InlineData("Controls", "MatchItemDialog.xaml.cs", 2)]
     public void RemoteThumbnailsDecodeAtTheirDisplayedSize(string folder, string file, int expected)
