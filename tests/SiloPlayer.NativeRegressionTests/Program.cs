@@ -290,9 +290,10 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await BoxSetRoomNativeFixture.RunAsync(parent);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
-            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "boxset-shell")
+            var boxSetSelector = Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY");
+            if (boxSetSelector is "boxset-shell" or "boxset-shell-stress")
             {
-                await EpisodeQuickPlayNativeFixture.VerifyBoxSetShellRefreshAsync();
+                await EpisodeQuickPlayNativeFixture.VerifyBoxSetShellRefreshAsync(stress: boxSetSelector == "boxset-shell-stress");
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "boxset-pointer")

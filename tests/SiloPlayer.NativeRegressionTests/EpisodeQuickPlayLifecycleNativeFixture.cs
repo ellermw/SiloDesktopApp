@@ -828,6 +828,7 @@ internal static partial class EpisodeQuickPlayNativeFixture
         private readonly FieldInfo _slot = typeof(App).GetField("_services", BindingFlags.Static | BindingFlags.NonPublic)!;
         private readonly object? _previousServices;
         private readonly object? _previousWindow;
+        private bool _windowClosed;
         internal Wire Wire { get; } = new();
         internal SiloApiClient Client { get; }
         internal AuthService Auth { get; }
@@ -859,6 +860,7 @@ internal static partial class EpisodeQuickPlayNativeFixture
                 .AddSingleton(new ImageService(Path.Combine(Program.ResultDirectory, "lifecycle-images-" + Guid.NewGuid().ToString("N"))))
                 .AddSingleton<ItemDetailPrefetchCache>().AddTransient<ItemDetailViewModel>().AddTransient<WatchTogetherRoomViewModel>().BuildServiceProvider();
             _slot.SetValue(null, Services); Window = new(); typeof(App).GetProperty(nameof(App.MainWindowInstance))!.SetValue(null, Window);
+            Window.Closed += (_, _) => _windowClosed = true;
             var nav = (NavigationView)((FrameworkElement)Window.Content).FindName("NavView");
             nav.Loaded -= (RoutedEventHandler)typeof(MainWindow).GetMethod("NavView_Loaded", Private)!.CreateDelegate(typeof(RoutedEventHandler), Window);
         }
@@ -901,16 +903,33 @@ internal static partial class EpisodeQuickPlayNativeFixture
         }
         public async ValueTask DisposeAsync()
         {
-            Wire.ReleaseWatch.TrySetResult(); Wire.ReleaseBoundary.TrySetResult(); Frame.Navigate(typeof(Page));
-            Services.GetRequiredService<WatchTogetherCoordinator>().ClearActiveRoom();
-            await Player.CloseAsync();
-            await Services.GetRequiredService<SiloPlayer.Services.SiloCast.SiloCastReceiverService>().ShutdownAsync();
-            // Drain queued shell/player paint while the native window and its
-            // provider are still alive, as the existing startup shell fixture does.
-            await Task.Delay(100);
-            SetField(Window, "_receiverShutdownComplete", true); Window.Close(); await Task.Delay(100);
-            await Services.DisposeAsync();
-            typeof(App).GetProperty(nameof(App.MainWindowInstance))!.SetValue(null, _previousWindow); _slot.SetValue(null, _previousServices);
+            Wire.ReleaseWatch.TrySetResult(); Wire.ReleaseBoundary.TrySetResult();
+            try
+            {
+                // The native host closes its windows on an unhandled XAML error.
+                // Reading Window.Content after that would mask the original failure.
+                if (!_windowClosed) Frame.Navigate(typeof(Page));
+                Services.GetRequiredService<WatchTogetherCoordinator>().ClearActiveRoom();
+                await Player.CloseAsync();
+                await Services.GetRequiredService<SiloPlayer.Services.SiloCast.SiloCastReceiverService>().ShutdownAsync();
+                // Drain queued shell/player paint while the native window and its provider are alive.
+                if (!_windowClosed) await Task.Delay(100);
+                if (!_windowClosed)
+                {
+                    SetField(Window, "_receiverShutdownComplete", true);
+                    Window.Close();
+                    await Task.Delay(100);
+                }
+            }
+            finally
+            {
+                try { await Services.DisposeAsync(); }
+                finally
+                {
+                    typeof(App).GetProperty(nameof(App.MainWindowInstance))!.SetValue(null, _previousWindow);
+                    _slot.SetValue(null, _previousServices);
+                }
+            }
         }
     }
     private static bool _nativeResolverSet;

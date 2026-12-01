@@ -313,6 +313,7 @@ public sealed partial class MainWindow : Window
         {
             try
             {
+                ClosePaneBeforeCompactMode(desiredPaneDisplayMode);
                 NavView.PaneDisplayMode = desiredPaneDisplayMode;
                 _desktopPaneSynchronizationFailures = 0;
             }
@@ -3019,7 +3020,10 @@ public sealed partial class MainWindow : Window
                 ? NavigationViewPaneDisplayMode.Left
                 : NavigationViewPaneDisplayMode.LeftCompact;
             if (NavView.PaneDisplayMode != desiredMode)
+            {
+                ClosePaneBeforeCompactMode(desiredMode);
                 NavView.PaneDisplayMode = desiredMode;
+            }
             if (NavView.IsPaneOpen != DesktopSidebarIsOpen)
                 NavView.IsPaneOpen = DesktopSidebarIsOpen;
             UpdateSidebarPanePresentation(DesktopSidebarIsOpen);
@@ -3038,6 +3042,14 @@ public sealed partial class MainWindow : Window
         {
             _synchronizingDesktopPaneState = false;
         }
+    }
+
+    private void ClosePaneBeforeCompactMode(NavigationViewPaneDisplayMode mode)
+    {
+        // LeftCompact changes WinUI's SplitView from inline to overlay. Close
+        // first so the mode switch does not move an open pane into the popup.
+        if (mode == NavigationViewPaneDisplayMode.LeftCompact && NavView.IsPaneOpen)
+            NavView.IsPaneOpen = false;
     }
 
     private int _desktopPaneSynchronizationFailures;
