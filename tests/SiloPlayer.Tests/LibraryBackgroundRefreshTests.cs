@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.ComponentModel;
 using CommunityToolkit.Mvvm.Messaging;
 using System.Net;
@@ -81,10 +82,11 @@ public sealed class LibraryBackgroundRefreshTests
         {
             await wire.Idle();
             wire.HoldWindowAt = pausedAt;
-            var requestStart = wire.Requests.Count;
+            int requestStart;
+            lock (wire.Requests) requestStart = wire.Requests.Count;
             var refresh = model.RefreshInPlaceAsync(500, 60, kind: LibraryViewModel.CatalogRefreshKind.ContentChanged);
             await wire.ChunkStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
-            var renderedAfterMutation = new List<bool>();
+            var renderedAfterMutation = new ConcurrentQueue<bool>();
             bool IsNewState(SiloPlayer.Core.Models.Home.MediaItem item) => mutation switch
             {
                 "watched" => item.UserState?.Played == true,
@@ -104,7 +106,7 @@ public sealed class LibraryBackgroundRefreshTests
                 });
                 model.WindowLoaded += () =>
                 {
-                    if (model.GetRenderableWindowItem(500) is { } item) renderedAfterMutation.Add(IsNewState(item));
+                    if (model.GetRenderableWindowItem(500) is { } item) renderedAfterMutation.Enqueue(IsNewState(item));
                 };
                 Assert.True(IsNewState(model.GetRenderableWindowItem(500)!));
             }
@@ -112,10 +114,12 @@ public sealed class LibraryBackgroundRefreshTests
             Assert.Equal(LibraryViewModel.CatalogRefreshResult.Completed, await refresh);
             Assert.True(IsNewState(model.GetWindowItem(500)!));
             Assert.True(IsNewState(model.GetRenderableWindowItem(500)!));
-            Assert.NotEmpty(renderedAfterMutation);
-            Assert.All(renderedAfterMutation, state => Assert.True(state));
-            var reads = wire.Requests.Skip(requestStart).Where(read => read.ContainsKey("skip_total")).ToList();
-            var freshStarts = reads.Where(read => !read.ContainsKey("cursor")).ToList();
+            var rendered = renderedAfterMutation.ToArray();
+            Assert.NotEmpty(rendered);
+            Assert.All(rendered, state => Assert.True(state));
+            List<Dictionary<string, string>> freshStarts;
+            lock (wire.Requests)
+                freshStarts = wire.Requests.Skip(requestStart).Where(read => read.ContainsKey("skip_total") && !read.ContainsKey("cursor")).ToList();
             Assert.Equal(2, freshStarts.Count);
             Assert.NotEqual(wire.SnapshotOf(freshStarts[0]), wire.SnapshotOf(freshStarts[1]));
         }
