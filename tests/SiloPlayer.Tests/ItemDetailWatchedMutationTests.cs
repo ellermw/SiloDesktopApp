@@ -112,8 +112,16 @@ public sealed class ItemDetailWatchedMutationTests
             reads++;
             return Task.FromResult(new MediaItemDetail { ContentId = id });
         });
-        DetailCacheInvalidation.Attach(cache);
-        var revision = DetailCacheInvalidation.AttachUserStateRevision();
+        // Exercise the real publication without letting parallel fixtures clear this cache.
+        var messenger = new WeakReferenceMessenger();
+        DetailCacheInvalidation.Attach(cache, messenger);
+        var revision = DetailCacheInvalidation.AttachUserStateRevision(messenger);
+        var context = scope.Client.CaptureContext();
+        var contentId = scope.Vm.Item!.ContentId;
+        WeakReferenceMessenger.Default.Register<WeakReferenceMessenger, MediaSurfaceChanged>(messenger, (isolated, message) =>
+        {
+            if (message.Context == context && message.ContentId == contentId) isolated.Send(message);
+        });
         try
         {
             // An unrelated entry proves the app-lifetime Clear ran, not just
@@ -142,8 +150,7 @@ public sealed class ItemDetailWatchedMutationTests
         }
         finally
         {
-            WeakReferenceMessenger.Default.UnregisterAll(cache);
-            WeakReferenceMessenger.Default.UnregisterAll(revision);
+            WeakReferenceMessenger.Default.UnregisterAll(messenger);
         }
     }
 
