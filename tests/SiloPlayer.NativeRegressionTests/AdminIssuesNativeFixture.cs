@@ -154,10 +154,12 @@ internal static class AdminIssuesNativeFixture
             Check(true, "Refresh updates the reporting notice without a change to the open count");
             var category = Find<ComboBox>(page, "AdminIssuesCategory")!;
             category.SelectedIndex = 1;
-            await Until(() => page.Queue is { Loading: false, Filter.Category: "video" }, "category selected");
-            Check(server.Gets.Any(path => path.Contains("category=video", StringComparison.Ordinal)) &&
-                Find<Button>(page, "AdminIssueRow_primary") is { } filtered && HasText(filtered, IssueText.CategoryLabel("video")),
-                "category filter is sent to the queue API and renders the matching row");
+            await Until(() => page.Queue is { Loading: false, Filter.Category: "video" } queue &&
+                queue.Rows.Any(row => row.Category == "video"), "category response received");
+            Check(server.Gets.Any(path => path.Contains("category=video", StringComparison.Ordinal)), "category filter is sent to the queue API");
+            await Until(() => Find<Button>(page, "AdminIssueRow_primary") is { IsLoaded: true } filtered &&
+                HasText(filtered, IssueText.CategoryLabel("video")), "matching category rendered in the row");
+            Check(true, "category filter renders the matching row");
             await Captures(window, host, accessibility, "queue-filters", Find<FrameworkElement>(page, "AdminIssuesBody")!);
             category.SelectedIndex = 0;
             await Until(() => page.Queue is { Loading: false, Filter.Category: null }, "category cleared");
