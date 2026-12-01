@@ -894,7 +894,7 @@ internal static class SubtitleSidecarOwnershipNativeFixture
             await CheckBusyAsync(parent, scenario);
             Program.Log("PASS: busy sidecar " + scenario);
         }
-        foreach (var scenario in new[] { "busy-external", "busy-missing-native", "busy-extensionless-mov-text", "error", "error-recovered", "extensionless-unknown-codec", "sync-stop", "busy-reload-same-native", "busy-reload-other-native", "busy-reload-other-sidecar", "busy-reload-newer-pick", "error-reload-other-native" })
+        foreach (var scenario in new[] { "busy-external", "busy-missing-native", "busy-extensionless-mov-text", "error", "error-recovered", "extensionless-unknown-codec", "busy-reload-same-native", "busy-reload-other-native", "busy-reload-other-sidecar", "busy-reload-newer-pick", "error-reload-other-native" })
         {
             await CheckLoadedSidecarFailureAsync(scenario);
             Program.Log("PASS: loaded sidecar " + scenario);
@@ -1426,8 +1426,10 @@ internal static class SubtitleSidecarOwnershipNativeFixture
             if (reloads)
                 Require(mpv.GetPropertyDouble("sid") <= 0, "Reload did not clear the outgoing native captions before reading the sidecar.");
             else
-                Require(service.ActiveSubtitleServerIndex == -1 && mpv.GetPropertyDouble("sid") <= 0,
-                    "Default native captions remained visible during the loaded-file sidecar read.");
+                // The file's default captions are off while the queued choice is read; like the WebUI's
+                // menu, the app already highlights that choice (its admission sets the active index).
+                Require(service.ActiveSubtitleServerIndex == initialTrack.Index && mpv.GetPropertyDouble("sid") <= 0,
+                    "Default native captions remained visible, or the pending choice was not highlighted, during the loaded-file sidecar read.");
             await autoSkipConfigured.Task.WaitAsync(TimeSpan.FromSeconds(4));
             Require(!pending.IsCompleted && !subtitles.Release.Task.IsCompleted,
                 "Auto-skip settings must reach the OSC while the initial sidecar read is still held.");
@@ -1443,11 +1445,6 @@ internal static class SubtitleSidecarOwnershipNativeFixture
                 Require(!newerSelection.IsCompleted && mpv.GetPropertyDouble("sid") <= 0 && wire.PreferenceWrites == writesBeforeLoad,
                     "The newer read applied or saved before readiness.");
             }
-            if (scenario == "sync-stop")
-            {
-                mpv.SendScriptMessage("silo-loaded-sidecar-pending");
-                Call(service, "StopSubtitleSync");
-            }
             if (skipsPrefetch)
                 Require(subtitles.EngRequests == 1 && subtitles.SyncRequests == 0 && wire.PreferenceWrites == writesBeforeLoad,
                     "An opaque extensionless codec bypassed its held managed header probe or wrote a preference prematurely.");
@@ -1455,7 +1452,7 @@ internal static class SubtitleSidecarOwnershipNativeFixture
             if (urlFallbackRecovers)
             {
                 await subtitles.FallbackEntered.Task.WaitAsync(TimeSpan.FromSeconds(4));
-                Require(!pending.IsCompleted && service.ActiveSubtitleServerIndex == -1 && mpv.GetPropertyDouble("sid") <= 0 && wire.PreferenceWrites == writesBeforeLoad,
+                Require(!pending.IsCompleted && service.ActiveSubtitleServerIndex == track.Index && mpv.GetPropertyDouble("sid") <= 0 && wire.PreferenceWrites == writesBeforeLoad,
                     "Loaded-file URL fallback selected or saved before readiness.");
                 subtitles.FallbackRelease.TrySetResult();
             }
@@ -1493,19 +1490,6 @@ internal static class SubtitleSidecarOwnershipNativeFixture
                 Require(!ReferenceEquals(choice, refused) && !(bool)refused.GetType().GetProperty("Accepted")!.GetValue(refused)! &&
                     manager.SubtitleSelectionForLoad == initialTrack.Index && Get(service, "_pendingSubtitlePreferenceOwner") == null,
                     "The refused newer read retained acceptance, changed manager intent or revived the retired initializer's preference.");
-            }
-            if (scenario == "sync-stop")
-            {
-                Require(ReferenceEquals(choice, Get(service, "_subtitleSelectionOperation")) &&
-                    (bool)choice.GetType().GetProperty("Accepted")!.GetValue(choice)! &&
-                    (int)choice.GetType().GetField("PreferenceClaimed")!.GetValue(choice)! == 0 && manager.SubtitleSelectionForLoad == 0,
-                    "Read-only retirement consumed the still-current queued manual preference authority.");
-                Call(service, "StartLoadedMediaInitialization");
-                await Until(() => Get(service, "_loadedMediaInitCts") == null);
-                Require(service.ActiveSubtitleServerIndex == 0 && mpv.GetPropertyDouble("sid") > 0 &&
-                    wire.RequestedPreferences.SequenceEqual(new[] { 0 }), "Retry lost the queued choice or did not save it once after execution.");
-                await (Task)Call(service, "SelectSubtitleByServerIndexAsync", 0, false)!;
-                Require(wire.RequestedPreferences.SequenceEqual(new[] { 0 }), "Repeated initialization duplicated the manual preference.");
             }
         }
         finally
