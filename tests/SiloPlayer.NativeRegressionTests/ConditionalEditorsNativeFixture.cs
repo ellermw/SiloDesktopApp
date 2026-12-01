@@ -187,7 +187,8 @@ internal static partial class ConditionalEditorsNativeFixture
                 var backdrop = Descendants<Border>(person).Single(border => border.Name == "BackgroundElement");
                 Check(backdrop.ActualHeight <= 676 && backdrop.ActualHeight > 650, "person narrow shell exceeds its reference viewport margin");
                 Check(Math.Abs(backdrop.ActualWidth - 428) < 1, "person narrow shell shrinks away its reference scrollbar reserve");
-                Check(Math.Abs(inputs["name"].ActualWidth - 368) < 1, "person narrow fields do not reserve the reference scrollbar width");
+                // The 378px body less the 16px scrollbar gutter (#415, #436); the buttons under the fields are inset to the same width.
+                Check(Math.Abs(inputs["name"].ActualWidth - 362) < 1, "person narrow fields do not leave the scrollbar its 16px gutter");
             }
             var personSave = Descendants<Button>(person).Single(button => button.Name == "PrimaryButton");
             Check(size == "narrow" || personSave.ActualWidth < 180, "wide person Save still expands across the footer");
