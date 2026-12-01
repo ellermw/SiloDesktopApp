@@ -44,6 +44,9 @@ public sealed class MpvVideoWindow : IDisposable
     internal event Action? SurfaceChanged;
     internal bool UsesTouchInput { get; private set; }
 
+    /// <summary>The live playback surface behind <paramref name="hwnd"/>, so owned layers can follow it without wrapping it.</summary>
+    internal static MpvVideoWindow? FromHandle(IntPtr hwnd) => s_windows.TryGetValue(hwnd, out var window) ? window : null;
+
     internal void SetTouchInput(bool touch)
     {
         if (UsesTouchInput == touch) return;

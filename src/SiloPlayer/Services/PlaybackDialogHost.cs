@@ -112,7 +112,9 @@ internal static class PlaybackDialogHost
         root.Resources["ContentDialogSmokeFill"] = new SolidColorBrush(Colors.Transparent);
         var (host, hostHwnd) = CreateCover(videoHwnd, root);
         var videoId = Win32Interop.GetWindowIdFromWindow(videoHwnd);
-        var playerWindow = AppWindow.GetFromWindowId(videoId);
+        // Follow the mpv window through its own WM_WINDOWPOSCHANGED. Wrapping that foreign HWND in an
+        // AppWindow made Microsoft.UI.Windowing fail fast when it moved partly outside every display.
+        var playerSurface = MpvVideoWindow.FromHandle(videoHwnd);
         var modalWindow = host.AppWindow;
         var scrims = new Dictionary<RectInt32, (Window Window, IntPtr Hwnd)>();
         var shown = false;
@@ -124,6 +126,9 @@ internal static class PlaybackDialogHost
             if (args.DidPositionChange || args.DidSizeChange)
                 CoverPlaybackSurface();
         }
+
+        // Shown, moved or resized; unchanged covers are skipped by PositionCover.
+        void FollowPlayerSurface() => CoverPlaybackSurface();
 
         void CloseScrim(RectInt32 monitor)
         {
@@ -210,7 +215,7 @@ internal static class PlaybackDialogHost
         try
         {
             modalWindow.Changed += FollowVideo;
-            playerWindow.Changed += FollowVideo;
+            if (playerSurface != null) playerSurface.SurfaceChanged += FollowPlayerSurface;
             CoverPlaybackSurface();
             if (activate) { host.Activate(); SetForegroundWindow(hostHwnd); }
             else host.AppWindow.Show(false);
@@ -227,7 +232,7 @@ internal static class PlaybackDialogHost
             // still owns the foreground; never pull the user back from an app
             // they switched to while the dialog was open.
             modalWindow.Changed -= FollowVideo;
-            playerWindow.Changed -= FollowVideo;
+            if (playerSurface != null) playerSurface.SurfaceChanged -= FollowPlayerSurface;
             restorePlayerInput = GetForegroundWindow() == hostHwnd && (canRestoreFocus?.Invoke() ?? true);
             shown = false;
             foreach (var screen in scrims.Keys.ToArray()) CloseScrim(screen);

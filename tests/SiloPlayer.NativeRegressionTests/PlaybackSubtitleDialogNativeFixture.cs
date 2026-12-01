@@ -97,9 +97,15 @@ internal static partial class PlaybackAudioMenuNativeFixture
         {
             foreach (var screen in displays)
             {
-                foreach (var x in new[] { screen.Left + 30, screen.Left - 120 })
+                // Partly outside every display while the dialog is open: an API move, then a title-bar drag
+                // (Windows' move loop moves the owner with SetWindowPos). Both failed fast in
+                // Microsoft.UI.Windowing while the dialog host wrapped the video window in an AppWindow.
+                foreach (var (x, titleBarDrag) in new[] { (screen.Left + 30, false), (screen.Left - 120, false), (screen.Left - 90, true) })
                 {
-                    window.AppWindow.Move(new(x, screen.Top + 30));
+                    if (titleBarDrag)
+                        OwnerSetWindowPos(WinRT.Interop.WindowNative.GetWindowHandle(window), IntPtr.Zero, x, screen.Top + 30, 0, 0,
+                            0x0001 /* SWP_NOSIZE */ | 0x0004 /* SWP_NOZORDER */ | 0x0010 /* SWP_NOACTIVATE */);
+                    else window.AppWindow.Move(new(x, screen.Top + 30));
                     video.SynchronizePosition();
                     await Until(() =>
                     {
@@ -126,7 +132,7 @@ internal static partial class PlaybackAudioMenuNativeFixture
                 OtherDisplaysCovered(owner, largest),
                 "Oversized playback window let the AI dialog extend beyond its display or left video uncovered on another display.");
             Program.Log($"PASS: AI dialog host stayed within {width}x{height} while the scrims covered visible video on every display.");
-            Program.Log($"PASS: AI dialog followed the video on {displays.Count} display(s) at {string.Join(", ", scales.Order())} DPI, including partially off-monitor placement.");
+            Program.Log($"PASS: AI dialog followed the video on {displays.Count} display(s) at {string.Join(", ", scales.Order())} DPI, including partially off-monitor placement by API move and by title-bar drag.");
         }
         finally
         {
@@ -138,6 +144,9 @@ internal static partial class PlaybackAudioMenuNativeFixture
 
     [DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(IntPtr hwnd);
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowPos")]
+    private static extern bool OwnerSetWindowPos(IntPtr hwnd, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
 
     internal static async Task RunSubtitleDialogsAsync(Window outer)
     {
