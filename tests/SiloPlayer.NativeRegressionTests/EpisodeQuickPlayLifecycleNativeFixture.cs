@@ -688,7 +688,7 @@ internal static partial class EpisodeQuickPlayNativeFixture
         scope.Window.ShowLoadingOverlay(nativeOwner);
         await Until(() => scope.Overlay.Visibility == Visibility.Visible);
         typeof(PlayerService).GetMethod("EnterPlaybackTerminalState", Private)!.Invoke(scope.Player,
-            [new InvalidOperationException("Fixture interruption"), 91d, "fixture", true]);
+            [new InvalidOperationException("Fixture interruption"), 91d, "fixture", true, null]); // restartSession (#72)
         await Until(() => scope.Overlay.Visibility == Visibility.Collapsed);
         scope.Window.ShowLoadingOverlay(nativeOwner);
         await Until(() => scope.Overlay.Visibility == Visibility.Visible);
