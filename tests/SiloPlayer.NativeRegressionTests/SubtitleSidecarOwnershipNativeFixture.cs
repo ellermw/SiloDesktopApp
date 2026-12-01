@@ -205,7 +205,8 @@ internal static class SubtitleSidecarOwnershipNativeFixture
                 var read = Get(service, "_subtitleReadOperation")!;
                 var readToken = (CancellationToken)read.GetType().GetProperty("Token")!.GetValue(read)!;
                 var staleTrack = manager.CurrentSession!.SubtitleUrls.Single(t => t.Index == 1);
-                var rejected = (Task<bool>)Call(service, "TrySetSubtitleTrackAndPersistAsync", 1, staleTrack.Language, staleTrack, false, (Func<bool>)(() => false))!;
+                // Reflection passes every parameter, including the optional owner (null) added in #94.
+                var rejected = (Task<bool>)Call(service, "TrySetSubtitleTrackAndPersistAsync", 1, staleTrack.Language, staleTrack, false, (Func<bool>)(() => false), null)!;
                 Require(!await rejected && ReferenceEquals(read, Get(service, "_subtitleReadOperation")) && !readToken.IsCancellationRequested,
                     "Rejected automatic attachment canceled or replaced the newer manual sidecar reader before admission.");
                 subtitles.BusyResponses = 0;
@@ -233,7 +234,7 @@ internal static class SubtitleSidecarOwnershipNativeFixture
                     return accepted;
                 }
                 var staleTrack = manager.CurrentSession!.SubtitleUrls.Single(t => t.Index == 1);
-                var older = Task.Run(async () => await (Task<bool>)Call(service, "TrySetSubtitleTrackAndPersistAsync", 1, staleTrack.Language, staleTrack, false, (Func<bool>)Guard)!);
+                var older = Task.Run(async () => await (Task<bool>)Call(service, "TrySetSubtitleTrackAndPersistAsync", 1, staleTrack.Language, staleTrack, false, (Func<bool>)Guard, null)!);
                 try
                 {
                     await boundary.Task.WaitAsync(TimeSpan.FromSeconds(4));
@@ -252,7 +253,10 @@ internal static class SubtitleSidecarOwnershipNativeFixture
                 service.RegisterSubtitleAiActivationIntent(73, 42, intent);
                 // Seed only this fixture's owned cue file/job, then perform the
                 // same real native helper pause as BeginLiveSubtitleTranslation.
+                // That helper pause always owns a resume token; a viewer pause
+                // replaces the helper's resume only while the token exists (#75).
                 Set(service, "_resumeAfterLiveSubtitleBuffer", true);
+                Set(service, "_liveSubtitleResumeCts", new CancellationTokenSource());
                 mpv.Pause();
                 await Until(() => mpv.IsPaused);
                 var genuinePause = scenario == "translation-buffer-user-pause";
