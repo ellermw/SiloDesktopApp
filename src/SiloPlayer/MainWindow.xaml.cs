@@ -554,6 +554,7 @@ public sealed partial class MainWindow : Window
             _playerService.HandleWindowResize();
 
         SyncHomeRealtimeActivity();
+        UpdateAdminActivityVisibility();
         ApplyPendingHomeCatchUp();
     }
 

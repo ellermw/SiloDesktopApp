@@ -506,6 +506,32 @@ public sealed class ServerActivityStoreTests
     }
 
     [Fact]
+    public async Task ScheduledReadsWaitForDemandToReturn()
+    {
+        using var h = new Harness();
+        const string sessions = "/api/v2/admin/sessions";
+        const string preparations = "/api/v2/admin/downloads/preparations";
+        h.Preparations = """{"counts":{"running":0,"queued":1,"retrying":0,"paused":0,"failed_recent":0},"items":[]}""";
+        using (h.Store.AcquireReads())
+        {
+            await Until(() => h.Store.Current.SessionsLoaded && h.Scheduler.Pending == 1); // preparation maintenance
+            h.Sessions = """{"items":[{"session_id":"s","user_id":"7","media_file_id":"1","requested_media_file_id":"1"}],"page":{"has_more":false}}""";
+            h.Channel.Event("sessions", "sessions.replaced", "{}");
+            await Until(() => h.Store.Current.Sessions.Count == 1);
+            h.Channel.Event("sessions", "sessions.replaced", "{}");
+            Assert.Equal(2, h.Scheduler.Pending); // maintenance and trailing sessions refresh
+        }
+
+        h.Scheduler.Advance(ServerActivityStore.PreparationMaintenance);
+        await Task.Delay(50);
+        Assert.Equal(2, h.HitCount(sessions));
+        Assert.Equal(1, h.HitCount(preparations));
+
+        using var resumed = h.Store.AcquireReads();
+        await Until(() => h.HitCount(sessions) == 3 && h.HitCount(preparations) == 2);
+    }
+
+    [Fact]
     public async Task PreparationProgressPatchesWithoutReadAndMaintenanceRunsEverySixtySeconds()
     {
         using var h = new Harness();
