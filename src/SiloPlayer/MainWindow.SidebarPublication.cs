@@ -15,6 +15,20 @@ public sealed partial class MainWindow
     private long _sidebarRetirementGeneration;
     private long _sidebarFocusRestoreGeneration;
 
+    // WinUI 1.8 keeps a navigation item subscribed to the pane's SplitView after it
+    // leaves NavView (a raw this callback; microsoft/microsoft-ui-xaml#10757, fixed upstream by
+    // 5f450a0, not in 1.8). Once reference tracking collects a removed item, and before it
+    // is deleted, the next pane open, close, mode change or hide runs that callback on
+    // cleared fields: the pane change fails (0x80004005) and the next hide reads null
+    // (0xC0000005), closing the app on Switch Profile after sidebar pins or libraries
+    // changed. Every item the shell removes therefore stays reachable for the window's life.
+    private readonly HashSet<object> _removedNavigationItems = new(ReferenceEqualityComparer.Instance);
+
+    private void RetainRemovedNavigationItem(object? item)
+    {
+        if (item is NavigationViewItemBase) _removedNavigationItems.Add(item);
+    }
+
     private void QueueSidebarPublication()
     {
         if (Interlocked.Exchange(ref _sidebarPublicationQueued, 1) != 0) return;
@@ -44,10 +58,14 @@ public sealed partial class MainWindow
         RemoveDynamicLibraryNavItems();
         foreach (var item in NavView.MenuItems.OfType<NavigationViewItem>()
                      .Where(item => item.Tag is PrimaryMenuNavTag tag && (retireCustomization || tag.Item.Type != "builtin")).ToArray())
+        {
+            RetainRemovedNavigationItem(item);
             NavView.MenuItems.Remove(item);
+        }
         // Settings temporarily detaches the app tree. Retire that copy too.
         if (_appSidebarItems != null)
         {
+            foreach (var item in _appSidebarItems) RetainRemovedNavigationItem(item);
             if (retireCustomization)
             {
                 var apps = Array.IndexOf(_appSidebarItems, AppsHeader);
@@ -183,7 +201,11 @@ public sealed partial class MainWindow
         }
         // Locate the fixed anchor after retiring missing entries, then place
         // only custom items. Other section vectors remain untouched.
-        foreach (var item in old.Where(item => !desired.Contains(item))) NavView.MenuItems.Remove(item);
+        foreach (var item in old.Where(item => !desired.Contains(item)))
+        {
+            RetainRemovedNavigationItem(item);
+            NavView.MenuItems.Remove(item);
+        }
         var insertion = NavView.MenuItems.IndexOf(SearchNavItem);
         if (insertion < 0) insertion = NavView.MenuItems.IndexOf(LibrariesHeader);
         insertion -= old.Count(item => desired.Contains(item) && NavView.MenuItems.IndexOf(item) < insertion);
@@ -197,10 +219,14 @@ public sealed partial class MainWindow
         item.Icon.Tag = name;
     }
 
-    private static void ReconcileSidebarItems(IList<object> vector, int start,
+    private void ReconcileSidebarItems(IList<object> vector, int start,
         IReadOnlyList<NavigationViewItem> old, IReadOnlyList<NavigationViewItem> desired)
     {
-        foreach (var item in old.Where(item => !desired.Contains(item))) vector.Remove(item);
+        foreach (var item in old.Where(item => !desired.Contains(item)))
+        {
+            RetainRemovedNavigationItem(item);
+            vector.Remove(item);
+        }
         for (var index = 0; index < desired.Count; index++)
         {
             var position = start + index;

@@ -58,10 +58,22 @@ public sealed partial class MainWindow
 
     private void OnSettingsSectionChanged(string _) => SynchronizeSettingsSidebarSelection();
 
+    // Everything cleared from NavView stays reachable (RetainRemovedNavigationItem), so the
+    // rebuild on every search keystroke reuses its rows and group headers instead of adding new ones.
+    private readonly Dictionary<string, NavigationViewItem> _settingsSidebarRows = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, NavigationViewItemHeader> _settingsSidebarHeaders = new(StringComparer.Ordinal);
+    private NavigationViewItemHeader? _settingsSidebarNoMatches;
+
+    private void ClearNavigationMenu()
+    {
+        foreach (var item in NavView.MenuItems) RetainRemovedNavigationItem(item);
+        NavView.MenuItems.Clear();
+    }
+
     private void RebuildSettingsSidebar()
     {
         if (_settingsSidebarPage is not { } page || _appSidebarItems is null) return;
-        NavView.MenuItems.Clear();
+        ClearNavigationMenu();
         var query = SettingsSidebarSearch.Text.Trim();
         string? group = null;
         var words = query.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
@@ -71,28 +83,39 @@ public sealed partial class MainWindow
             if (entry.Group != group)
             {
                 group = entry.Group;
-                NavView.MenuItems.Add(new NavigationViewItemHeader
-                {
-                    Content = group.ToUpperInvariant(),
-                    Style = (Style)RootGrid.Resources["SettingsSidebarGroupHeaderStyle"],
-                    Margin = new Thickness(0, NavView.MenuItems.Count == 0 ? 0 : 20, 0, 0),
-                });
+                var title = group.ToUpperInvariant();
+                if (!_settingsSidebarHeaders.TryGetValue(title, out var header) || NavView.MenuItems.Contains(header))
+                    _settingsSidebarHeaders[title] = header = new NavigationViewItemHeader
+                    {
+                        Content = title,
+                        Style = (Style)RootGrid.Resources["SettingsSidebarGroupHeaderStyle"],
+                    };
+                header.Margin = new Thickness(0, NavView.MenuItems.Count == 0 ? 0 : 20, 0, 0);
+                NavView.MenuItems.Add(header);
             }
-            var item = new NavigationViewItem
-            {
-                Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10,
-                    Children = { WebUiIcon.Navigation(SettingsSectionIcon(entry.Section), 18),
-                        new TextBlock { Text = entry.Label, FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.Medium } } },
-                Tag = new SettingsSidebarTag(entry.Section),
-                CornerRadius = new CornerRadius(12),
-                MinHeight = 40,
-                Margin = new Thickness(8, 0, 8, 2),
-            };
+            // A row NavigationView left selected for another section is not reused, so it cannot show a stale highlight.
+            if (!_settingsSidebarRows.TryGetValue(entry.Section, out var item) || NavView.MenuItems.Contains(item) ||
+                (item.IsSelected && entry.Section != page.ActiveSettingsSection))
+                _settingsSidebarRows[entry.Section] = item = new NavigationViewItem
+                {
+                    Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10,
+                        Children = { WebUiIcon.Navigation(SettingsSectionIcon(entry.Section), 18),
+                            new TextBlock { FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.Medium } } },
+                    Tag = new SettingsSidebarTag(entry.Section),
+                    CornerRadius = new CornerRadius(12),
+                    MinHeight = 40,
+                    Margin = new Thickness(8, 0, 8, 2),
+                };
+            ((TextBlock)((StackPanel)item.Content).Children[1]).Text = entry.Label;
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(item, entry.Label);
             NavView.MenuItems.Add(item);
         }
         if (NavView.MenuItems.Count == 0)
-            NavView.MenuItems.Add(new NavigationViewItemHeader { Content = AppStrings.Get("web.settings.search.noMatches") });
+        {
+            _settingsSidebarNoMatches ??= new NavigationViewItemHeader();
+            _settingsSidebarNoMatches.Content = AppStrings.Get("web.settings.search.noMatches");
+            NavView.MenuItems.Add(_settingsSidebarNoMatches);
+        }
         SynchronizeSettingsSidebarSelection();
     }
 
@@ -117,7 +140,7 @@ public sealed partial class MainWindow
         DetachSettingsSidebar();
         if (_appSidebarItems is not { } original) return;
         _appSidebarItems = null;
-        NavView.MenuItems.Clear();
+        ClearNavigationMenu();
         foreach (var item in original) NavView.MenuItems.Add(item);
         SettingsSidebarHeader.Visibility = Visibility.Collapsed;
         NavView.IsPaneToggleButtonVisible = _currentWindowWidth >= 1024;

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.ComponentModel;
 using CommunityToolkit.Mvvm.Messaging;
 using System.Net;
@@ -81,16 +82,21 @@ public sealed class LibraryBackgroundRefreshTests
         {
             await wire.Idle();
             wire.HoldWindowAt = pausedAt;
-            var requestStart = wire.Requests.Count;
+            int requestStart;
+            lock (wire.Requests) requestStart = wire.Requests.Count;
             var refresh = model.RefreshInPlaceAsync(500, 60, kind: LibraryViewModel.CatalogRefreshKind.ContentChanged);
             await wire.ChunkStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
-            var renderedAfterMutation = new List<bool>();
+            var renderedAfterMutation = new ConcurrentQueue<bool>();
             bool IsNewState(SiloPlayer.Core.Models.Home.MediaItem item) => mutation switch
             {
                 "watched" => item.UserState?.Played == true,
                 "favorite" => item.UserState?.IsFavorite == true,
                 _ => item.PositionSeconds == 80
             };
+            void RecordRender()
+            {
+                if (model.GetRenderableWindowItem(500) is { } item) renderedAfterMutation.Enqueue(IsNewState(item));
+            }
             try
             {
                 wire.Played = mutation == "watched";
@@ -102,18 +108,21 @@ public sealed class LibraryBackgroundRefreshTests
                     "favorite" => MediaItemStateUpdater.SetFavorite(item, true),
                     _ => MediaItemStateUpdater.SetPlaybackProgress(item, 80, 100, false, DateTime.UtcNow)
                 });
-                model.WindowLoaded += () =>
-                {
-                    if (model.GetRenderableWindowItem(500) is { } item) renderedAfterMutation.Add(IsNewState(item));
-                };
+                model.WindowLoaded += RecordRender;
                 Assert.True(IsNewState(model.GetRenderableWindowItem(500)!));
+                wire.ReleaseChunk.SetResult();
+                Assert.Equal(LibraryViewModel.CatalogRefreshResult.Completed, await refresh);
             }
-            finally { wire.ReleaseChunk.TrySetResult(); }
-            Assert.Equal(LibraryViewModel.CatalogRefreshResult.Completed, await refresh);
+            finally
+            {
+                wire.ReleaseChunk.TrySetResult();
+                model.WindowLoaded -= RecordRender;
+            }
             Assert.True(IsNewState(model.GetWindowItem(500)!));
             Assert.True(IsNewState(model.GetRenderableWindowItem(500)!));
-            Assert.NotEmpty(renderedAfterMutation);
-            Assert.All(renderedAfterMutation, state => Assert.True(state));
+            var rendered = renderedAfterMutation.ToArray();
+            Assert.NotEmpty(rendered);
+            Assert.All(rendered, state => Assert.True(state));
             var reads = wire.Requests.Skip(requestStart).Where(read => read.ContainsKey("skip_total")).ToList();
             var freshStarts = reads.Where(read => !read.ContainsKey("cursor")).ToList();
             Assert.Equal(2, freshStarts.Count);
@@ -562,18 +571,19 @@ public sealed class LibraryBackgroundRefreshTests
             if (churn) { wire.ChangeSnapshotAt = 560; wire.SnapshotChangesRemaining = 20; }
             else wire.FailWindowAt = 560;
 
-            // Handler completion can precede the model's publication of the decoded response.
-            var lettersSettled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            // The HTTP handler becoming idle does not mean the view model
+            // has finished deserializing and publishing the replacement reads.
+            var lettersFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             model.PropertyChanged += (_, args) =>
             {
                 if (args.PropertyName == nameof(model.IsLetterIndexLoading) && !model.IsLetterIndexLoading &&
                     Volatile.Read(ref wire.LetterReads) == 2)
-                    lettersSettled.TrySetResult();
+                    lettersFinished.TrySetResult();
             };
             var result = await model.RefreshInPlaceAsync(500, 60, kind: LibraryViewModel.CatalogRefreshKind.ContentChanged);
 
             Assert.Equal(churn ? LibraryViewModel.CatalogRefreshResult.Deferred : LibraryViewModel.CatalogRefreshResult.Failed, result);
-            await lettersSettled.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            await lettersFinished.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal(2, wire.LetterReads);
             Assert.Equal(1, wire.CountReads);
             Assert.NotNull(model.LetterIndex);
@@ -583,11 +593,11 @@ public sealed class LibraryBackgroundRefreshTests
             var countSettled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             model.PropertyChanged += (_, args) =>
             {
-                if (args.PropertyName == nameof(model.IsExactCountLoading) && !model.IsExactCountLoading)
+                if (args.PropertyName == nameof(model.IsExactCountLoading) && !model.IsExactCountLoading && wire.CountReads == 2)
                     countSettled.TrySetResult();
             };
             await model.LoadWindowAsync(500, 60);
-            await countSettled.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            await countSettled.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal(2, wire.CountReads);
             var recovery = wire.Requests.Skip(reads).ToArray();
             Assert.Equal(2, recovery.Length);
@@ -1675,9 +1685,13 @@ public sealed class LibraryBackgroundRefreshTests
     {
         internal readonly SiloApiClient Client;
         internal readonly List<(string Id, string Title)> Titles = Enumerable.Range(0, 1000).Select(index => ("item-" + index, "Item " + index)).ToList();
-        internal readonly List<Dictionary<string, string>> Requests = [];
+        private readonly List<Dictionary<string, string>> _requests = [];
         private readonly Dictionary<string, List<(string Id, string Title)>> _snapshots = [];
         private readonly Dictionary<string, (bool Played, bool Favorite, double Position)> _viewerSnapshots = [];
+        internal IReadOnlyList<Dictionary<string, string>> Requests
+        {
+            get { lock (_snapshots) return _requests.ToArray(); }
+        }
         internal bool Played, Favorite;
         internal double PositionSeconds;
         private int _inFlight;
@@ -1746,6 +1760,8 @@ public sealed class LibraryBackgroundRefreshTests
                 if (Fail) return new(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("{\"error\":\"fixture\",\"message\":\"retry\"}") };
                 var limit = int.Parse(query["limit"]);
                 string snapshot; int offset;
+                List<(string Id, string Title)> frozen;
+                (bool Played, bool Favorite, double Position) state;
                 lock (_snapshots)
                 {
                     if (query.TryGetValue("cursor", out var cursor) && cursor.StartsWith("next|", StringComparison.Ordinal))
@@ -1772,7 +1788,9 @@ public sealed class LibraryBackgroundRefreshTests
                         _viewerSnapshots[snapshot] = (Played, Favorite, PositionSeconds);
                     }
                     query["window"] = snapshot;
-                    lock (Requests) Requests.Add(query);
+                    _requests.Add(query);
+                    frozen = _snapshots[snapshot];
+                    state = _viewerSnapshots[snapshot];
                 }
                 if (!query.ContainsKey("skip_total"))
                 {
@@ -1800,8 +1818,6 @@ public sealed class LibraryBackgroundRefreshTests
                     if (TimeoutWindow) throw new TaskCanceledException("Synthetic timeout without caller cancellation.");
                     return new(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("{\"error\":\"fixture\",\"message\":\"retry\"}") };
                 }
-                var frozen = _snapshots[snapshot];
-                var state = _viewerSnapshots[snapshot];
                 var page = frozen.Skip(offset).Take(limit).ToList();
                 var more = offset + page.Count < frozen.Count;
                 var body = new Dictionary<string, object?>

@@ -313,6 +313,7 @@ public sealed partial class MainWindow : Window
         {
             try
             {
+                ClosePaneBeforeCompactMode(desiredPaneDisplayMode);
                 NavView.PaneDisplayMode = desiredPaneDisplayMode;
                 _desktopPaneSynchronizationFailures = 0;
             }
@@ -554,6 +555,7 @@ public sealed partial class MainWindow : Window
             _playerService.HandleWindowResize();
 
         SyncHomeRealtimeActivity();
+        UpdateAdminActivityVisibility();
         ApplyPendingHomeCatchUp();
     }
 
@@ -1089,7 +1091,22 @@ public sealed partial class MainWindow : Window
         var availableWidth = layout.ColumnWidth;
         PlayingNextHero.Width = availableWidth;
         PlayingNextHero.Height = Math.Min(availableWidth * 9 / 16, Math.Min(windowHeight * .3, 300));
+        FitPlayingNextHeroBesideGutter();
         PositionPlayingNextVideo();
+    }
+
+    private bool _playingNextGutterWatched;
+
+    // The picture has a fixed width. While the column scrolls it gives up the scrollbar's gutter instead of being cut by it;
+    // its height stays, so the gutter cannot flip the column between scrolling and fitting.
+    private void FitPlayingNextHeroBesideGutter()
+    {
+        if (!_playingNextGutterWatched)
+        {
+            _playingNextGutterWatched = true;
+            PlayingNextScroller.RegisterPropertyChangedCallback(Control.PaddingProperty, (_, _) => FitPlayingNextHeroBesideGutter());
+        }
+        PlayingNextHero.MaxWidth = Math.Max(0, PlayingNextHero.Width - PlayingNextScroller.Padding.Right);
     }
 
     private void PlayingNextFinishingSlot_SizeChanged(object sender, SizeChangedEventArgs e) => PositionPlayingNextVideo();
@@ -3018,7 +3035,10 @@ public sealed partial class MainWindow : Window
                 ? NavigationViewPaneDisplayMode.Left
                 : NavigationViewPaneDisplayMode.LeftCompact;
             if (NavView.PaneDisplayMode != desiredMode)
+            {
+                ClosePaneBeforeCompactMode(desiredMode);
                 NavView.PaneDisplayMode = desiredMode;
+            }
             if (NavView.IsPaneOpen != DesktopSidebarIsOpen)
                 NavView.IsPaneOpen = DesktopSidebarIsOpen;
             UpdateSidebarPanePresentation(DesktopSidebarIsOpen);
@@ -3037,6 +3057,14 @@ public sealed partial class MainWindow : Window
         {
             _synchronizingDesktopPaneState = false;
         }
+    }
+
+    private void ClosePaneBeforeCompactMode(NavigationViewPaneDisplayMode mode)
+    {
+        // LeftCompact changes WinUI's SplitView from inline to overlay. Close
+        // first so the mode switch does not move an open pane into the popup.
+        if (mode == NavigationViewPaneDisplayMode.LeftCompact && NavView.IsPaneOpen)
+            NavView.IsPaneOpen = false;
     }
 
     private int _desktopPaneSynchronizationFailures;
@@ -3503,6 +3531,7 @@ public sealed partial class MainWindow : Window
         while (removeIndex < NavView.MenuItems.Count &&
                NavView.MenuItems[removeIndex] is not NavigationViewItemHeader)
         {
+            RetainRemovedNavigationItem(NavView.MenuItems[removeIndex]);
             NavView.MenuItems.RemoveAt(removeIndex);
         }
     }
@@ -3656,7 +3685,10 @@ public sealed partial class MainWindow : Window
         var headerIndex = NavView.MenuItems.IndexOf(AppsHeader);
         if (headerIndex < 0) return;
         while (NavView.MenuItems.Count > headerIndex + 1)
+        {
+            RetainRemovedNavigationItem(NavView.MenuItems[headerIndex + 1]);
             NavView.MenuItems.RemoveAt(headerIndex + 1);
+        }
 
         if (!CanExposeAuthenticatedNavigation)
         {

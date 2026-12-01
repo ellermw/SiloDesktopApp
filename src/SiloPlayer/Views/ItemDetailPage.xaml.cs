@@ -245,13 +245,13 @@ public sealed partial class ItemDetailPage : Page
         _tvCopyHost = new Grid { VerticalAlignment = VerticalAlignment.Stretch };
         _tvCopyHost.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         _tvCopyHost.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        _tvCopyScroll = new ScrollViewer { Content = HeroInfoPanel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        _tvCopyScroll = ScrollbarGutter.Reserve(new ScrollViewer { Content = HeroInfoPanel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
         HeroInfoPanel.VerticalAlignment = VerticalAlignment.Bottom;
         _tvCopyHost.Children.Add(_tvCopyScroll);
         _tvPinnedActions = new StackPanel { Spacing = 8 };
         HeroInfoPanel.Children.Remove(HeroActionsRow); HeroInfoPanel.Children.Remove(PlaybackOptionsRow);
         _tvPinnedActions.Children.Add(HeroActionsRow); _tvPinnedActions.Children.Add(PlaybackOptionsRow);
-        _tvActionsScroll = new ScrollViewer { Content = _tvPinnedActions, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = 180 };
+        _tvActionsScroll = ScrollbarGutter.Reserve(new ScrollViewer { Content = _tvPinnedActions, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = 180 });
         Grid.SetRow(_tvActionsScroll, 1); _tvCopyHost.Children.Add(_tvActionsScroll); HeroContentGrid.Children.Add(_tvCopyHost);
     }
     private void SizeTvViewport()
@@ -294,7 +294,8 @@ public sealed partial class ItemDetailPage : Page
         _tvCopyHost.RowDefinitions[0].Height = naturalCopy ? GridLength.Auto : new GridLength(1, GridUnitType.Star);
         _tvCopyHost.Padding = new Thickness(4);
         // The original information scroller reserves its scrollbar gutter
-        // on desktop, including when the current copy does not overflow.
+        // on desktop, including when the current copy does not overflow; narrow
+        // copy takes the gutter only while it scrolls (ScrollbarGutter).
         _tvCopyScroll.Padding = new Thickness(0, 0, narrow ? 0 : 16, 0);
         _tvCopyScroll.VerticalScrollBarVisibility = naturalCopy ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto;
         _tvCopyScroll.VerticalScrollMode = naturalCopy ? ScrollMode.Disabled : ScrollMode.Enabled;
@@ -1171,8 +1172,6 @@ public sealed partial class ItemDetailPage : Page
         RetireSiblingEpisodeScrollRequest();
         var music = App.Services.GetService<SiloPlayer.Services.ThemeMusicService>();
         if (e.SourcePageType == typeof(ItemDetailPage)) music?.Suspend(); else music?.Stop();
-        if (TrailerOverlay.Visibility == Visibility.Visible)
-            CloseTrailerModal();
         base.OnNavigatedFrom(e);
         _revealedEpisodeOverviewId = null;
 
@@ -1221,6 +1220,7 @@ public sealed partial class ItemDetailPage : Page
         _imageCts?.Cancel();
         _imageCts?.Dispose();
         _imageCts = null;
+        CloseTrailerModal();
     }
 
     private string? _currentContentId;
@@ -3673,7 +3673,7 @@ public sealed partial class ItemDetailPage : Page
         {
             XamlRoot = XamlRoot,
             Title = "Media Info",
-            Content = new ScrollViewer { Content = body, MaxHeight = dialogHeight, HorizontalScrollMode = ScrollMode.Disabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled },
+            Content = ScrollbarGutter.Reserve(new ScrollViewer { Content = body, MaxHeight = dialogHeight, HorizontalScrollMode = ScrollMode.Disabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled }),
             CloseButtonText = "Close",
         }, title: "web.detail.mediaInfo.title", closeButton: "web.ui.close");
         await dialog.ShowAsync();
@@ -4406,7 +4406,7 @@ public sealed partial class ItemDetailPage : Page
         TrailersPanel.Children.Clear();
         var playable = videos
             .Where(video => video.Site.Equals("youtube", StringComparison.OrdinalIgnoreCase)
-                            && IsSafeYouTubeKey(video.SiteKey))
+                            && TrailerEmbedPolicy.IsSafeYouTubeKey(video.SiteKey))
             .ToList();
 
         TrailersSection.Visibility = playable.Count > 0
@@ -4421,9 +4421,6 @@ public sealed partial class ItemDetailPage : Page
             UpdateDetailCarouselButtons(TrailersScrollViewer, TrailersPrevButton, TrailersNextButton));
     }
 
-    private static bool IsSafeYouTubeKey(string value) =>
-        !string.IsNullOrWhiteSpace(value)
-        && value.All(ch => char.IsAsciiLetterOrDigit(ch) || ch is '-' or '_');
 
     private Button CreateTrailerCard(ItemVideo video)
     {
@@ -4520,22 +4517,36 @@ public sealed partial class ItemDetailPage : Page
         return card;
     }
 
-    private void TrailerCard_Click(object sender, RoutedEventArgs e)
+    private async void TrailerCard_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not FrameworkElement { Tag: ItemVideo video }
-            || !IsSafeYouTubeKey(video.SiteKey))
+            || !TrailerEmbedPolicy.IsSafeYouTubeKey(video.SiteKey))
             return;
 
         _trailerInvoker = sender as Control;
         App.Services.GetService<SiloPlayer.Services.ThemeMusicService>()?.Interrupt();
         SizeTrailerModal(ActualWidth, ActualHeight);
-        TrailerWebView.Source = new Uri(
-            $"https://www.youtube-nocookie.com/embed/{video.SiteKey}?autoplay=1");
         TrailerOverlay.Visibility = Visibility.Visible;
         TrailerCloseButton.Focus(FocusState.Programmatic);
+        var opened = ++_trailerOpened;
+        try
+        {
+            await (_trailerPlayer ??= new TrailerWebPlayer(TrailerWebViewHost)).PlayAsync(video.SiteKey);
+        }
+        catch (Exception)
+        {
+            // The web view could not start (no WebView2 runtime, for example). An empty black box
+            // helps nobody: play the trailer in the viewer's browser instead.
+            if (opened != _trailerOpened || TrailerOverlay.Visibility != Visibility.Visible) return;
+            CloseTrailerModal();
+            if (ExternalBrowserUrlPolicy.TryGetSafeUri(TrailerEmbedPolicy.WatchUrl(video.SiteKey), out var target))
+                _ = Windows.System.Launcher.LaunchUriAsync(target);
+        }
     }
 
     private Control? _trailerInvoker;
+    private TrailerWebPlayer? _trailerPlayer;
+    private int _trailerOpened;
 
     private void SizeTrailerModal(double width, double height)
     {
@@ -4546,11 +4557,11 @@ public sealed partial class ItemDetailPage : Page
             modalHeight = Math.Max(180, height - 64);
             modalWidth = modalHeight * 16 / 9;
         }
-        TrailerWebView.Width = modalWidth;
-        TrailerWebView.Height = modalHeight;
+        TrailerWebViewHost.Width = modalWidth;
+        TrailerWebViewHost.Height = modalHeight;
     }
 
-    private void TrailerBackdrop_Click(object sender, RoutedEventArgs e) => CloseTrailerModal();
+    private void TrailerBackdrop_Tapped(object sender, TappedRoutedEventArgs e) => CloseTrailerModal();
     private void TrailerClose_Click(object sender, RoutedEventArgs e) => CloseTrailerModal();
 
     private void TrailerEscape_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
@@ -4564,7 +4575,8 @@ public sealed partial class ItemDetailPage : Page
     {
         if (TrailerOverlay.Visibility != Visibility.Visible) return;
         TrailerOverlay.Visibility = Visibility.Collapsed;
-        TrailerWebView.Source = new Uri("about:blank");
+        _trailerOpened++;
+        _trailerPlayer?.Stop();
         _trailerInvoker?.Focus(FocusState.Programmatic);
         _trailerInvoker = null;
     }
@@ -6327,7 +6339,7 @@ public sealed partial class ItemDetailPage : Page
         }
         BuildVersionFlyout(active?.Versions ?? versions, isResuming, versions, variants);
     }
-    private static string BuildEditionLabel(PlaybackVariant variant, bool hasNamedEditions)
+    internal static string BuildEditionLabel(PlaybackVariant variant, bool hasNamedEditions)
     {
         if (!string.IsNullOrWhiteSpace(variant.EditionRaw)) return variant.EditionRaw.Trim();
         if (!string.IsNullOrWhiteSpace(variant.EditionKey))
@@ -6424,11 +6436,7 @@ public sealed partial class ItemDetailPage : Page
         // sortByResolution. Ties keep server order.
         if (versions.Count > 1)
         {
-            var sorted = versions
-                .OrderByDescending(v => ResolutionRank(v.Resolution))
-                .ToList();
-
-            foreach (var version in sorted)
+            foreach (var version in OrderVersionsForMenu(versions))
             {
                 // Webui buildQualitySummary: "2160p · HEVC · HDR · TrueHD"
                 // — resolution, video codec, HDR tag (if any), normalized
@@ -6438,16 +6446,8 @@ public sealed partial class ItemDetailPage : Page
                 // Webui subtitle line: "45.0 GB · Remux" — file size in
                 // human-friendly units plus an extracted release hint
                 // (Remux / WEB-DL / BluRay / etc.) derived from the filename.
-                var subtitleParts = new List<string>();
-                if (version.FileSize > 0)
-                    subtitleParts.Add(FormatFileSize(version.FileSize));
-                var hint = ExtractReleaseHint(version.FileName);
-                if (!string.IsNullOrEmpty(hint))
-                    subtitleParts.Add(hint!);
-
-                string label = quality;
-                if (subtitleParts.Count > 0)
-                    label += "  \u2014  " + string.Join(" \u00B7 ", subtitleParts);
+                var detail = BuildVersionDetailLine(version);
+                var label = detail.Length == 0 ? quality : quality + "  \u2014  " + detail;
 
                 var item = new MenuFlyoutItem { Text = label, Tag = version.FileId, Icon = IsSelectedVersionPinned && _selectedVersion?.FileId == version.FileId ? new SymbolIcon(Symbol.Accept) : null };
                 var fileVersion = version;
@@ -6488,7 +6488,7 @@ public sealed partial class ItemDetailPage : Page
     /// webui <c>buildQualitySummary</c> output format
     /// <c>"2160p · HEVC · HDR · TrueHD"</c>. Empty fields are skipped.
     /// </summary>
-    private static string BuildQualitySummary(FileVersion version)
+    internal static string BuildQualitySummary(FileVersion version)
     {
         var parts = new List<string>();
         if (!string.IsNullOrEmpty(version.Resolution))
@@ -6507,6 +6507,13 @@ public sealed partial class ItemDetailPage : Page
             parts.Add(version.Container.ToUpperInvariant());
         return string.Join(" \u00B7 ", parts);
     }
+
+    internal static IEnumerable<FileVersion> OrderVersionsForMenu(IEnumerable<FileVersion> versions)
+        => versions.OrderByDescending(version => ResolutionRank(version.Resolution?.Trim() ?? "", includeSd: false));
+
+    internal static string BuildVersionDetailLine(FileVersion version)
+        => string.Join(" · ", new[] { FormatFileSize(version.FileSize), ExtractReleaseHint(version.FileName) }
+            .Where(part => !string.IsNullOrEmpty(part)));
 
     /// <summary>
     /// Normalizes raw audio codec strings to human-friendly labels. Matches
@@ -6584,7 +6591,7 @@ public sealed partial class ItemDetailPage : Page
     /// Rank for resolution-descending sort. Larger numbers sort first.
     /// Unknown values land at 0 (bottom of the list).
     /// </summary>
-    private static int ResolutionRank(string resolution)
+    private static int ResolutionRank(string resolution, bool includeSd = true)
     {
         if (string.IsNullOrEmpty(resolution)) return 0;
         var r = resolution.ToLowerInvariant();
@@ -6596,7 +6603,7 @@ public sealed partial class ItemDetailPage : Page
             "1080p" => 1080,
             "720p" => 720,
             "480p" => 480,
-            "sd" => 300,
+            "sd" when includeSd => 300,
             _ => 0,
         };
     }

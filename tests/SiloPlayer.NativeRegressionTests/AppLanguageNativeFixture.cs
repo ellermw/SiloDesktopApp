@@ -112,7 +112,8 @@ internal static class AppLanguageNativeFixture
             await group.EnsureLoadedAsync();
             await Settle(shell);
             Require(group.Visibility == Visibility.Visible, "picker hidden on a server that supports ui.app_language");
-            Require(group.OfferedTags.SequenceEqual(new string?[] { null, "he", "en", "es", "de", "fr", "pt-BR", "ja", "zh-Hans", "ar" }),
+            var expectedTags = new string?[] { null, "he" }.Concat(MessageCatalog.ShippedLanguages.Select(language => language.Tag));
+            Require(group.OfferedTags.SequenceEqual(expectedTags),
                 "picker offers " + string.Join(",", group.OfferedTags.Select(tag => tag ?? "device")));
             Require(group.Picker.SelectedIndex == 1 && ItemText(group.Picker, 1) == "Hebrew", "unknown stored tag not selected by name: " + ItemText(group.Picker, 1));
             Require(group.UnavailableNote.Visibility == Visibility.Visible, "unknown-tag note hidden");
