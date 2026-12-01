@@ -31,7 +31,7 @@
                            Padding="{TemplateBinding Padding}"
                            Foreground="{StaticResource TertiaryTextBrush}"
                            FontSize="{TemplateBinding FontSize}" FontFamily="{TemplateBinding FontFamily}"
-                           TextWrapping="NoWrap" LineHeight="20" LineStackingStrategy="BlockLineHeight"
+                           TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" LineHeight="20" LineStackingStrategy="BlockLineHeight"
                            VerticalAlignment="Center"
                            TextAlignment="{TemplateBinding TextAlignment}"
                            IsHitTestVisible="False" />

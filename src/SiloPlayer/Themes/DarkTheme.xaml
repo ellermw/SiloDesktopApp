@@ -634,7 +634,13 @@
     <Style TargetType="ComboBoxItem">
         <Setter Property="CornerRadius" Value="{StaticResource RadiusSM}" />
     </Style>
+    <!-- A placeholder too long for its box ends in an ellipsis (official #5470); typed values keep the plain clip. Based on the WinUI
+         implicit style it replaces, so every other TextBox setter and its template stay as they were. -->
+    <Style TargetType="TextBox" BasedOn="{StaticResource DefaultTextBoxStyle}">
+        <Setter Property="helpers:PlaceholderEllipsis.Enabled" Value="True" />
+    </Style>
     <Style x:Key="DarkTextBoxStyle" TargetType="TextBox">
+        <Setter Property="helpers:PlaceholderEllipsis.Enabled" Value="True" />
         <Setter Property="Background" Value="{StaticResource AppBackgroundBrush}" />
         <Setter Property="Foreground" Value="{StaticResource PrimaryTextBrush}" />
         <Setter Property="BorderBrush" Value="{StaticResource InputBorderBrush}" />

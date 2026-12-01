@@ -35,6 +35,18 @@ internal static class BrowseQuickVisualNativeFixture
         try
         {
             window.AppWindow.Move(new(-20000, -20000)); window.AppWindow.Show(false);
+            // Official 66665a81c: the request placeholder probe runs on its own pass, before the visual states.
+            foreach (var probeWidth in new[] { 900, 460 })
+            {
+                window.AppWindow.ResizeClient(new(probeWidth, 900)); await Task.Delay(120);
+                wire.State = "requests-library";
+                var probe = new GlobalSearchDialog { XamlRoot = owner.XamlRoot };
+                var probeShown = probe.ShowAsync().AsTask();
+                await Task.Delay(100); await Field<Task>(probe, "_scopeLoadTask"); probe.UpdateLayout(); await Task.Delay(60);
+                Program.Log($"PLACEHOLDER PROBE viewport {owner.XamlRoot.Size.Width:0} at scale {owner.XamlRoot.RasterizationScale:0.##}");
+                await PlaceholderProbeAsync(probe, owner, probeWidth, Check);
+                probe.Hide(); await probeShown;
+            }
             foreach (var width in new[] { 900, 460 })
             {
                 window.AppWindow.ResizeClient(new(width, 900)); await Task.Delay(120);
@@ -134,6 +146,48 @@ internal static class BrowseQuickVisualNativeFixture
     private static T Field<T>(object target, string name) => (T)target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(target)!;
     private static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject
     { for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++) { var child = VisualTreeHelper.GetChild(root, i); if (child is T item) yield return item; foreach (var nested in Descendants<T>(child)) yield return nested; } }
+    /// <summary>
+    /// Official 66665a81c (#5470): a search placeholder too long for its box. Global search's request placeholder in the shipped languages
+    /// with the longest one (Polish, Ukrainian, Russian), at this width: logs whether the placeholder is cut, and how, and captures it.
+    /// </summary>
+    private static async Task PlaceholderProbeAsync(GlobalSearchDialog dialog, Grid owner, int width, Action<bool, string> check)
+    {
+        var box = (TextBox)dialog.FindName("SearchBox");
+        try
+        {
+            foreach (var language in new[] { "en", "pl", "uk", "ru" })
+            {
+                SiloPlayer.Core.Localization.LocaleService.Shared.Apply(SiloPlayer.Core.Localization.LocaleService.Shared.Create(
+                    SiloPlayer.Core.Localization.AppLocaleResolution.Resolve(language, ["en-US"], "en-US")));
+                typeof(GlobalSearchDialog).GetMethod("RefreshSearchPlaceholder", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(dialog, null);
+                dialog.UpdateLayout(); await Task.Delay(80); dialog.UpdateLayout();
+                var shown = Descendants<TextBlock>(box).First(text => text.Name == "PlaceholderTextContentPresenter");
+                // Unrounded, as the text layout decides trimming: a rounded DesiredSize goes up to the next whole pixel, so text that is drawn
+                // whole (the English placeholder, 0.7 px under its rounded width) would read as cut.
+                var natural = new TextBlock { Text = shown.Text, FontSize = shown.FontSize, FontFamily = shown.FontFamily, FontWeight = shown.FontWeight, UseLayoutRounding = false };
+                natural.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+                var room = shown.ActualWidth - shown.Padding.Left - shown.Padding.Right;
+                var cut = natural.DesiredSize.Width > room + 0.05;
+                Program.Log($"PLACEHOLDER PROBE {language}/{width}: '{shown.Text}' needs {natural.DesiredSize.Width:0.00} px, has {room:0.00} px; {(cut ? "CUT" : "fits")}; trimming={shown.TextTrimming}, trimmed={shown.IsTextTrimmed}");
+                if (cut) await Capture((FrameworkElement)dialog.Content, $"quick-placeholder-{language}-{width}.png");
+                if (cut) check(shown.TextTrimming == TextTrimming.CharacterEllipsis && shown.IsTextTrimmed, $"Global search's {language} placeholder at {width} px ends in an ellipsis instead of stopping mid-word");
+            }
+            // A plain TextBox (the implicit style) too: its placeholder part trims with an ellipsis, so every search box built on it does.
+            var plain = new TextBox { Width = 160, PlaceholderText = "Search library or find titles to request..." };
+            owner.Children.Add(plain); plain.UpdateLayout(); await Task.Delay(120); plain.UpdateLayout();
+            var part = Descendants<TextBlock>(plain).FirstOrDefault(text => text.Name == "PlaceholderTextContentPresenter");
+            Program.Log($"PLACEHOLDER PROBE plain TextBox: part={(part != null)}, trimming={part?.TextTrimming}, trimmed={part?.IsTextTrimmed}");
+            check(part is { TextTrimming: TextTrimming.CharacterEllipsis, IsTextTrimmed: true }, "A plain TextBox's long placeholder ends in an ellipsis");
+            owner.Children.Remove(plain);
+        }
+        finally
+        {
+            SiloPlayer.Core.Localization.LocaleService.Shared.Apply(SiloPlayer.Core.Localization.LocaleService.Shared.Create(
+                SiloPlayer.Core.Localization.AppLocaleResolution.Resolve("en", ["en-US"], "en-US")));
+            typeof(GlobalSearchDialog).GetMethod("RefreshSearchPlaceholder", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(dialog, null);
+        }
+    }
+
     private static async Task Capture(FrameworkElement element, string name)
     {
         var bitmap = new RenderTargetBitmap(); await bitmap.RenderAsync(element);
