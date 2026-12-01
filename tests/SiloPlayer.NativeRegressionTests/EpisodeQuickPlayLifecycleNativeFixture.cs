@@ -907,6 +907,10 @@ internal static partial class EpisodeQuickPlayNativeFixture
                 Files = [new() { FileId = 42 }], UserData = new() { PositionSeconds = 91, DurationSeconds = 1200 } });
             Frame.Content = page;
             ((FrameworkElement)page.FindName("ContentScroll")).Visibility = Visibility.Visible;
+            // The app paints the item (UpdateUI -> UpdateBackdropHeight) before its episodes load, which moves the empty
+            // episode section into the TV viewport. Built first, the cards were moved when the page loaded, and each
+            // card's Unloaded retired its still action: the Resume button stayed enabled but did nothing.
+            typeof(ItemDetailPage).GetMethod("UpdateBackdropHeight", Private)!.Invoke(page, null);
             typeof(ItemDetailPage).GetMethod("BuildEpisodeRows", Private)!.Invoke(page, null);
             return page;
         }
