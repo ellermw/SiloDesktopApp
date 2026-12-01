@@ -25,9 +25,9 @@ public sealed partial class AdminNodesPage
     {
         var highContrast = false;
         try { highContrast = new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast; } catch { }
-        var (rest, hover, pressed, foreground, border, hoverForeground) = highContrast
-            ? ("{ThemeResource SystemColorButtonFaceColorBrush}", "{ThemeResource SystemColorHighlightColorBrush}", "{ThemeResource SystemColorHighlightColorBrush}", "{ThemeResource SystemColorButtonTextColorBrush}", "{ThemeResource SystemColorButtonTextColorBrush}", "{ThemeResource SystemColorHighlightTextColorBrush}")
-            : ("#DC2626", "#B91C1C", "#991B1B", "#FFFFFF", "#00000000", "#FFFFFF");
+        var (hover, pressed, hoverForeground) = highContrast
+            ? ("{ThemeResource SystemColorHighlightColorBrush}", "{ThemeResource SystemColorHighlightColorBrush}", "{ThemeResource SystemColorHighlightTextColorBrush}")
+            : ("#B91C1C", "#991B1B", "#FFFFFF");
         var template = (ControlTemplate)XamlReader.Load($$"""
             <ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" TargetType="Button">
               <Border x:Name="NodesDestructiveRoot" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{TemplateBinding CornerRadius}" Padding="{TemplateBinding Padding}">

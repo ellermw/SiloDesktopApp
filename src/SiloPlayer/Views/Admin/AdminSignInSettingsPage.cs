@@ -464,8 +464,8 @@ public sealed partial class AdminSignInSettingsPage : Page, IAdminGutterScrollPa
                 var warn = Linked(T("provider.register.publicUrlMissing"), N("link.generalSettings"), () => AdminShellPage.TryOpenHref("/admin/settings/general"), "SignInPublicUrl_" + provider.Id, 13); warn.Foreground = AdminMonitorUi.Solid(AdminMonitorUi.Amber400); warn.Margin = new(0, 14, 0, 14); body.Children.Add(warn);
             }
             if (provider.BindingFieldManaged("callback_mode")) { var note = U.Text(AdminText.T("web.admin.plugins.provisioning.managed"), 12, true); note.Margin = new(0, 8, 0, 8); body.Children.Add(note); }
-            redirect = new CopyRow(this, T("provider.register.redirectUri"), T("provider.register.redirectUriCopy"), T("provider.register.redirectUriDescription"), "Redirect"); body.Children.Add(redirect.Row);
-            var postLogout = new CopyRow(this, T("provider.register.postLogoutUri"), T("provider.register.postLogoutUriCopy"), T("provider.register.postLogoutUriDescription"), "PostLogout"); body.Children.Add(postLogout.Row);
+            redirect = new CopyRow(T("provider.register.redirectUri"), T("provider.register.redirectUriCopy"), T("provider.register.redirectUriDescription"), "Redirect"); body.Children.Add(redirect.Row);
+            var postLogout = new CopyRow(T("provider.register.postLogoutUri"), T("provider.register.postLogoutUriCopy"), T("provider.register.postLogoutUriDescription"), "PostLogout"); body.Children.Add(postLogout.Row);
             postLogout.Set(FirstUrl(capability.PostLogoutRedirectUrl, provider.Binding?.PostLogoutRedirectUrl));
             steps.Add((T("provider.register.title"), U.Text(T("provider.register.description"), 12, true), body));
         }
@@ -733,14 +733,12 @@ public sealed partial class AdminSignInSettingsPage : Page, IAdminGutterScrollPa
     /// <summary>A read-only address the admin registers at the provider, with a Copy button. What is copied is exactly the visible text; an address with credentials or a signed query is neither shown nor copyable.</summary>
     private sealed class CopyRow
     {
-        private readonly AdminSignInSettingsPage _page;
         private readonly TextBox _text;
         private readonly TextBlock _status = U.Text("", 12, true);
         internal AdminSettingsRow Row { get; }
         internal string Value => _text.Text;
-        internal CopyRow(AdminSignInSettingsPage page, string label, string copyLabel, string description, string id)
+        internal CopyRow(string label, string copyLabel, string description, string id)
         {
-            _page = page;
             _text = new TextBox { IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, FontFamily = new FontFamily("Consolas"), FontSize = 12, FlowDirection = FlowDirection.LeftToRight, MinWidth = 0, Width = 320, HorizontalAlignment = HorizontalAlignment.Left, Padding = new(12, 8, 12, 8), CornerRadius = new(10), Background = U.Brush("AppBackgroundBrush"), IsSpellCheckEnabled = false, IsTextPredictionEnabled = false };
             AutomationProperties.SetAutomationId(_text, "SignInUrl_" + id); AutomationProperties.SetName(_text, label);
             _text.GotFocus += (_, _) => _text.SelectAll();

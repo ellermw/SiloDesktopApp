@@ -49,7 +49,8 @@ internal static partial class BoxSetNativeFixture
         var play = Descendants(page).OfType<Button>().Single(x => x.Name == "BoxSetPlay");
         Check(((TextBlock)play.Content).Text == "Continue · Second" && play.IsEnabled, "partial-watched primary action");
         var back = Descendants(page).OfType<Button>().Single(x => x.Name == "BoxSetBack");
-        Check(AutomationProperties.GetName(back) == "Go back" && back.Focus(FocusState.Keyboard), "back control has an accessible name and keyboard focus");
+        Check(AutomationProperties.GetName(back) == SiloPlayer.Core.Localization.AppStrings.Get("common.back") &&
+            back.Focus(FocusState.Keyboard), "back control has an accessible name and keyboard focus");
         ((IInvokeProvider)new ButtonAutomationPeer(back).GetPattern(PatternInterface.Invoke)).Invoke(); await Task.Delay(30);
         Check(routeType == typeof(HomePage), "back control falls back to Home without history");
         var backRequests = 0;
@@ -126,13 +127,14 @@ internal static partial class BoxSetNativeFixture
         Check(ReferenceEquals(page.ViewModel.Detail, lastSuccessfulDetail) && Descendants(page).OfType<PosterCard>().SequenceEqual(members), "background failure preserves loaded content and cards");
         Check(Descendants(page).OfType<Button>().Any(x => (x.Content as string) == "Try again" && x.Visibility == Visibility.Visible), "transient retry control");
         wire.Status = HttpStatusCode.Forbidden; await page.ViewModel.RefreshAsync(); page.UpdateLayout();
+        var unavailable = SiloPlayer.Core.Localization.AppStrings.Get("web.detail.boxSet.unavailableTitle");
         Check(page.ViewModel.Failure == DetailFailureKind.AccessDenied && page.ViewModel.Detail == null
-            && Descendants(page).OfType<TextBlock>().Any(x => x.Text == "Box set unavailable")
+            && Descendants(page).OfType<TextBlock>().Any(x => x.Text == unavailable)
             && Descendants(page).OfType<TextBlock>().Any(x => x.Text == DetailFailurePolicy.Message(DetailFailureKind.AccessDenied))
             && !Descendants(page).OfType<Button>().Any(x => (x.Content as string) == "Try again")
             && Descendants(page).OfType<Button>().Contains(back), "403 is terminal unavailable with profile guidance and back, not retry");
         wire.Status = HttpStatusCode.NotFound; await page.ViewModel.RefreshAsync();
-        Check(Descendants(page).OfType<TextBlock>().Any(x => x.Text == "Box set unavailable") && !Descendants(page).OfType<Button>().Any(x => (x.Content as string) == "Try again"), "unavailable distinct from retry");
+        Check(Descendants(page).OfType<TextBlock>().Any(x => x.Text == unavailable) && !Descendants(page).OfType<Button>().Any(x => (x.Content as string) == "Try again"), "unavailable distinct from retry");
         Check(Descendants(page).OfType<Button>().Contains(back), "unavailable state retains the back control");
         wire.Status = HttpStatusCode.OK; wire.Empty = true; await page.ViewModel.RefreshAsync();
         Check(!Descendants(page).OfType<Button>().Single(x => x.Name == "BoxSetPlay").IsEnabled, "empty set is not playable");
@@ -153,8 +155,8 @@ internal static partial class BoxSetNativeFixture
         faultPage.UpdateLayout();
         Check(faultPage.IsLoaded && faultPage.ViewModel.Failure == DetailFailureKind.Transient, "capability fault reaches a loaded transient state");
         Program.Log($"TRACE: capability fault page loaded={faultPage.IsLoaded}, failure={faultPage.ViewModel.Failure}, body={string.Join(',', faultPage.Body.Children.Select(x => x.GetType().Name))}, visual text={string.Join(',', Descendants(faultPage).OfType<TextBlock>().Select(x => x.Text))}.");
-        Check(Descendants(faultPage).OfType<TextBlock>().Any(x => x.Text == "Could not load box set")
-            && Descendants(faultPage).OfType<Button>().Any(x => (x.Content as string) == "Try again")
+        Check(Descendants(faultPage).OfType<TextBlock>().Any(x => x.Text == SiloPlayer.Core.Localization.AppStrings.Get("web.detail.boxSet.loadFailedTitle"))
+            && Descendants(faultPage).OfType<Button>().Any(x => (x.Content as string) == SiloPlayer.Core.Localization.AppStrings.Get("common.tryAgain"))
             && Descendants(faultPage).OfType<Button>().Any(x => x.Name == "BoxSetBack"), "capability fault has retry and back rather than terminal unavailable");
         wire.CapabilityStatus = HttpStatusCode.OK; await faultPage.ViewModel.RefreshAsync(); Check(faultPage.ViewModel.Detail != null, "capability fault recovers on retry");
         parent.Children.Remove(faultPage);

@@ -124,6 +124,20 @@ public sealed partial class MpvPlayer : IDisposable
     private const ulong UD_EOF_REACHED      = 4;
     private const ulong UD_PAUSED_FOR_CACHE = 5;
     private const ulong UD_TRACK_LIST       = 6;
+    private const ulong UD_VOLUME = 7;
+    private const ulong UD_SPEED = 8;
+    private double _observedVolume = 100;
+    private double _observedSpeed = 1;
+
+    public double ObservedVolume => Volatile.Read(ref _observedVolume);
+    public double ObservedSpeed => Volatile.Read(ref _observedSpeed);
+
+    private void ObserveTrackAndPlaybackControls()
+    {
+        mpv_observe_property(_mpvHandle, UD_TRACK_LIST, "track-list", MPV_FORMAT_NONE);
+        mpv_observe_property(_mpvHandle, UD_VOLUME, "volume", MPV_FORMAT_DOUBLE);
+        mpv_observe_property(_mpvHandle, UD_SPEED, "speed", MPV_FORMAT_DOUBLE);
+    }
 
     // ── Initialization ───────────────────────────────────────────────────
 
@@ -241,7 +255,7 @@ public sealed partial class MpvPlayer : IDisposable
         mpv_observe_property(_mpvHandle, UD_PAUSE, "pause", MPV_FORMAT_FLAG);
         mpv_observe_property(_mpvHandle, UD_EOF_REACHED, "eof-reached", MPV_FORMAT_FLAG);
         mpv_observe_property(_mpvHandle, UD_PAUSED_FOR_CACHE, "paused-for-cache", MPV_FORMAT_FLAG);
-        mpv_observe_property(_mpvHandle, UD_TRACK_LIST, "track-list", MPV_FORMAT_NONE);
+        ObserveTrackAndPlaybackControls();
         ObserveDiagnostics();
 
         // Start background event loop thread
@@ -430,7 +444,7 @@ public sealed partial class MpvPlayer : IDisposable
         mpv_observe_property(_mpvHandle, UD_PAUSE, "pause", MPV_FORMAT_FLAG);
         mpv_observe_property(_mpvHandle, UD_EOF_REACHED, "eof-reached", MPV_FORMAT_FLAG);
         mpv_observe_property(_mpvHandle, UD_PAUSED_FOR_CACHE, "paused-for-cache", MPV_FORMAT_FLAG);
-        mpv_observe_property(_mpvHandle, UD_TRACK_LIST, "track-list", MPV_FORMAT_NONE);
+        ObserveTrackAndPlaybackControls();
         ObserveDiagnostics();
 
         // Start event loop thread
@@ -766,8 +780,7 @@ public sealed partial class MpvPlayer : IDisposable
     /// <summary>Sends a mouse position + button state to mpv's input system.</summary>
     public void SendMousePos(int x, int y)
     {
-        if (_mpvHandle == IntPtr.Zero) return;
-        Command("mouse", FormatCoordinate(x), FormatCoordinate(y));
+        SendInputAsync("mouse", FormatCoordinate(x), FormatCoordinate(y));
     }
 
     /// <summary>
@@ -782,22 +795,19 @@ public sealed partial class MpvPlayer : IDisposable
     /// <summary>Sends a key press to mpv's input system.</summary>
     public void SendKeypress(string keyName)
     {
-        if (_mpvHandle == IntPtr.Zero) return;
-        Command("keypress", keyName);
+        SendInputAsync("keypress", keyName);
     }
 
     /// <summary>Sends a key down to mpv's input system.</summary>
     public void SendKeydown(string keyName)
     {
-        if (_mpvHandle == IntPtr.Zero) return;
-        Command("keydown", keyName);
+        SendInputAsync("keydown", keyName);
     }
 
     /// <summary>Sends a key up to mpv's input system.</summary>
     public void SendKeyup(string keyName)
     {
-        if (_mpvHandle == IntPtr.Zero) return;
-        Command("keyup", keyName);
+        SendInputAsync("keyup", keyName);
     }
 
     /// <summary>Sends a script message to loaded Lua scripts.</summary>
@@ -807,7 +817,32 @@ public sealed partial class MpvPlayer : IDisposable
         var fullArgs = new string[args.Length + 1];
         fullArgs[0] = "script-message";
         Array.Copy(args, 0, fullArgs, 1, args.Length);
-        Command(fullArgs);
+        SendInputAsync(fullArgs);
+    }
+
+    private void SendInputAsync(params string[] args)
+    {
+        int error;
+        using (var lease = EnterNative())
+        {
+            if (!lease.Active) return;
+            // mpv copies the UTF-8 arguments on submission. ID zero is
+            // reserved for input and never owns an async subtitle request.
+            var pointers = new IntPtr[args.Length + 1];
+            try
+            {
+                for (var i = 0; i < args.Length; i++)
+                    pointers[i] = Marshal.StringToCoTaskMemUTF8(args[i]);
+                error = mpv_command_async(_mpvHandle, 0, pointers);
+            }
+            finally
+            {
+                for (var i = 0; i < args.Length; i++)
+                    Marshal.FreeCoTaskMem(pointers[i]);
+            }
+        }
+        if (error < 0)
+            ReportErrorSafely($"mpv_command_async({args[0]}) failed: {GetErrorString(error)}");
     }
 
     /// <summary>Shows text on mpv's OSD.</summary>
@@ -1007,7 +1042,7 @@ public sealed partial class MpvPlayer : IDisposable
                         break;
 
                     case MPV_EVENT_COMMAND_REPLY:
-                        CompleteAsyncSubtitleCommand(ev);
+                        if (ev.ReplyUserdata != 0) CompleteAsyncSubtitleCommand(ev);
                         break;
 
                     case MPV_EVENT_FILE_LOADED:
@@ -1096,6 +1131,15 @@ public sealed partial class MpvPlayer : IDisposable
         {
             case UD_TRACK_LIST:
                 Interlocked.Increment(ref _trackListRevision);
+                break;
+            case UD_VOLUME:
+            case UD_SPEED:
+                if (prop.Format == MPV_FORMAT_DOUBLE && prop.Data != IntPtr.Zero)
+                {
+                    var value = Marshal.PtrToStructure<double>(prop.Data);
+                    if (ev.ReplyUserdata == UD_VOLUME) Volatile.Write(ref _observedVolume, value);
+                    else Volatile.Write(ref _observedSpeed, value);
+                }
                 break;
             case UdDiagnosticIdle:
                 if (prop.Format == MPV_FORMAT_FLAG && prop.Data != IntPtr.Zero)

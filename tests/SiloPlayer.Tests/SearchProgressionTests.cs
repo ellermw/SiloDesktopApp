@@ -90,6 +90,43 @@ public sealed class SearchProgressionTests
         Assert.Single(wire.Paths.Where(p => p.StartsWith("/api/v2/catalog?")));
     }
 
+    [Fact]
+    public async Task LiveTypingReadsPeopleAndDiscoveryOnlyForTheSettledQuery()
+    {
+        using var wire = new Wire();
+        // Hold the debounce while typing so a delayed test continuation cannot settle a prefix.
+        var delays = new List<(TaskCompletionSource Gate, CancellationToken Token)>();
+        var vm = wire.ViewModel((duration, token) =>
+        {
+            Assert.Equal(TimeSpan.FromMilliseconds(200), duration);
+            var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            delays.Add((gate, token));
+            return gate.Task.WaitAsync(token);
+        });
+        try
+        {
+            for (var i = 1; i <= 9; i++)
+            {
+                vm.Query = "stargazer"[..i];
+                await vm.SearchCommand.ExecuteAsync(true);
+                Assert.Equal(i, delays.Count);
+                Assert.Equal(i, wire.Paths.Count(p => p.StartsWith("/api/v2/catalog?")));
+                Assert.DoesNotContain(wire.Paths, p => p.StartsWith("/api/v2/catalog/people?") || p.Contains("/requests/search"));
+            }
+
+            Assert.All(delays.Take(8), delay => Assert.True(delay.Token.IsCancellationRequested));
+            Assert.False(delays[^1].Token.IsCancellationRequested);
+            delays[^1].Gate.SetResult();
+            await Until(() => !vm.IsPeopleSearching && vm.OutsideSettled);
+
+            var people = Assert.Single(wire.Paths.Where(p => p.StartsWith("/api/v2/catalog/people?")));
+            var discovery = Assert.Single(wire.Paths.Where(p => p.Contains("/requests/search")));
+            Assert.Contains("&q=stargazer&", people);
+            Assert.Contains("?q=stargazer&", discovery);
+        }
+        finally { vm.CancelPendingSearch(); }
+    }
+
     private static async Task Until(Func<bool> condition)
     { var deadline = DateTime.UtcNow.AddSeconds(10); while (!condition()) { if (DateTime.UtcNow > deadline) throw new TimeoutException(); await Task.Delay(10); } }
 
@@ -111,10 +148,11 @@ public sealed class SearchProgressionTests
         public bool DelayPeople;
         public bool PeopleScoped = true;
         public TaskCompletionSource<HttpResponseMessage> People = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public SearchViewModel ViewModel()
+        public SearchViewModel ViewModel(Func<TimeSpan, CancellationToken, Task>? delayCompanionSearch = null)
         {
             var client = new SiloApiClient(new HttpClient(this)); client.SetBaseUrl("https://search-fixture.invalid");
-            return new(new CatalogApi(client), new PeopleApi(client), new RequestsApi(client), new SettingsApi(client));
+            return new(new CatalogApi(client), new PeopleApi(client), new RequestsApi(client), new SettingsApi(client),
+                detailPrefetchCache: null, delayCompanionSearch: delayCompanionSearch ?? Task.Delay);
         }
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {

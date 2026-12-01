@@ -61,7 +61,7 @@ public sealed partial class AdminCollectionsPage : Page, IAdminNavigationGuard, 
         _previewTimer.Tick += async (_, _) => { _previewTimer.Stop(); try { await RefreshPreviewAsync(); } catch (Exception) { } };
         Controller.Retired += Retired;
         Unloaded += (_, _) => { SuspendAdminPage(); Controller.Retired -= Retired; Controller.Dispose(); };
-        SizeChanged += (_, args) => _body.Margin = new(args.NewSize.Width < 640 ? 12 : 24, 24, args.NewSize.Width < 640 ? 12 : 24, 32);
+        SizeChanged += (_, args) => _body.Margin = new(args.NewSize.Width < 640 ? 16 : 24, 24, args.NewSize.Width < 640 ? 16 : 24, 32);
     }
 
     protected override void OnNavigatedTo(NavigationEventArgs e)

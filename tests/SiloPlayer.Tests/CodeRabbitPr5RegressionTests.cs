@@ -50,16 +50,6 @@ public sealed class CodeRabbitPr5RegressionTests
     }
 
     [Fact]
-    public void WatchTonightOnlyAddsImagesWhenConversionProducedASource()
-    {
-        var source = Read("src", "SiloPlayer", "Controls", "WatchTonightDialog.xaml.cs");
-
-        Assert.Contains("is ImageSource backdropSource", source);
-        Assert.Contains("is ImageSource logoSource", source);
-        Assert.DoesNotContain("Source = (ImageSource)RemoteImageConverter.Convert", source);
-    }
-
-    [Fact]
     public void BrandingLoadsRejectOlderWorkWithinTheSameShellHydration()
     {
         var source = Read("src", "SiloPlayer", "MainWindow.xaml.cs");

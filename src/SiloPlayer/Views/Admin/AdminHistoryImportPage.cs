@@ -13,10 +13,11 @@ using static SiloPlayer.Views.Admin.AdminUserResourceUi;
 namespace SiloPlayer.Views.Admin;
 
 /// <summary>Official source/token dialogs, user discovery, mapping and durable import runs at 217ff25.</summary>
-public sealed partial class AdminHistoryImportPage : Page, IAdminPageSuspension
+public sealed partial class AdminHistoryImportPage : Page, IAdminPageSuspension, IAdminGutterScrollPage
 {
     private readonly AdminUserResourcesApi _api;
     private readonly AdminUserResourceHost _host;
+    FrameworkElement IAdminGutterScrollPage.ScrollContent => _host.Body;
     private AdminRouteRequest _route = new(AdminRoute.HistoryImport);
     private IReadOnlyList<JsonElement> _sources = [], _mappings = [], _accounts = [];
     private readonly List<JsonElement> _runs = [];
@@ -118,7 +119,6 @@ public sealed partial class AdminHistoryImportPage : Page, IAdminPageSuspension
         _mappingPanel = Stack(12); _runPanel = Stack(8);
         elements.Add(_mappingPanel); elements.Add(_runPanel); SetContent([.. elements]); RenderMappings(); RenderRuns(); UpdateActions();
     }
-    private static void DetachFromParent(FrameworkElement element) { if (element.Parent is Panel panel) panel.Children.Remove(element); }
     /// <summary>What an admin-token Plex import cannot read: resume points, titles marked watched and watchlists need the user's own sign-in.</summary>
     private static FrameworkElement PlexLimits()
     {

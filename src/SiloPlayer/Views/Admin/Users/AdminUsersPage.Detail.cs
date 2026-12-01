@@ -679,13 +679,6 @@ public sealed partial class AdminUsersPage
         return panel;
     }
 
-    private void DeviceLink(StackPanel panel, JsonObject row)
-    {
-        var device = row.Text("device_id");
-        if (device.Length == 0) return;
-        panel.Children.Add(DeviceButton(device));
-    }
-
     /// <summary>Opens the exact account/device scope in the Devices lane (the same navigation the page always offered).</summary>
     private Button DeviceButton(string device) => Wire(IconAction("arrow-up-right", T("admin.native.users.activity.openDevice"), 28, 14), () =>
     {

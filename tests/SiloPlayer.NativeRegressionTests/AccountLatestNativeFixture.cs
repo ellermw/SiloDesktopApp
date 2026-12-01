@@ -117,10 +117,11 @@ internal static class AccountLatestNativeFixture
             var grid = All<Grid>(sections).First(row => Equals(row.Tag, "settings-directory"));
             Check(grid.ColumnDefinitions.Count == columns, "Settings directory must use current responsive column counts");
             var profile = (Button)page.FindName("SettingsCurrentProfileButton");
-            Check(Math.Abs(profile.ActualWidth - Math.Min(448, ((FrameworkElement)page.FindName("SettingsPageShell")).ActualWidth)) <= 1, "Settings profile tile does not fill the current448px maximum");
+            var overviewWidth = ((FrameworkElement)page.FindName("SettingsOverviewPanel")).ActualWidth;
+            Check(overviewWidth > 0 && Math.Abs(profile.ActualWidth - overviewWidth) <= 1, "Settings profile tile fills the settings overview width");
             if (width >= 1536) Check(((FrameworkElement)page.FindName("SettingsPageShell")).ActualWidth <= 1424.5, "Settings shell treats the1520px border-box maximum as inner content width");
             var title = All<TextBlock>((Grid)page.FindName("SettingsHeaderGrid")).Single(text => text.Text == "Settings");
-            Check(Math.Abs(title.LineHeight - title.FontSize * .95) <= .1, "Settings title misses the current.95 line height");
+            Check(Math.Abs(title.LineHeight - title.FontSize * 1.15) <= .1, "Settings overview title uses its current 1.15 line height");
             if (columns > 1) Check(Math.Abs(grid.Children.OfType<Button>().First().ActualHeight - 112) <= 1, "Desktop settings cards must be 112px tall");
         }
         frame.Width = 1400; window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1400, ClientHeight));

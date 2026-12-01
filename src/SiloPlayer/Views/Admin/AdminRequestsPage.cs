@@ -35,7 +35,6 @@ public sealed partial class AdminRequestsPage : Page, IAdminGutterScrollPage, IA
     private AdminRouteRequest _request = new(AdminRoute.RequestQueue);
     private JsonObject _capabilities = new();
     private ContentDialog? _dialog;
-    private Task? _dialogClosed;
     private CancellationTokenSource? _dialogReads;
     private bool _busy;
     private bool _dirtyValue;
@@ -90,7 +89,7 @@ public sealed partial class AdminRequestsPage : Page, IAdminGutterScrollPage, IA
         _generation++; _dialog?.Hide(); foreach (var secret in _secrets) secret.Password = ""; _secrets.Clear();
         _dialogReads?.Cancel(); _queueCancellation?.Cancel(); StopQueuePolling();
         _dirty = false; _busy = false; SetWriteReview(null); _selected.Clear(); _queueRows.Clear(); _content.Children.Clear();
-        _general = null; _generalDraft = null; _layout = null; _routing = null; _routes = null; _servers = []; _plugins = new(); _users = new();
+        _generalDraft = null; _layout = null; _routing = null; _routes = null; _servers = []; _plugins = new(); _users = new();
         _queueRead++; _readingQueue = false; _queueError = null; _queueList = null; _bulkBar = null; _bulkProgress = null; _viewButtons.Clear();
     }
     public void SuspendAdminPage() { _lifetime?.Retire(); Clear(); _lifetime?.Dispose(); _lifetime = null; }
@@ -191,7 +190,7 @@ public sealed partial class AdminRequestsPage : Page, IAdminGutterScrollPage, IA
         _dialog = dialog;
         using var reads = CancellationTokenSource.CreateLinkedTokenSource(action.Token); _dialogReads = reads;
         using var cancellation = action.Token.Register(() => DispatcherQueue.TryEnqueue(() => { if (ReferenceEquals(_dialog, dialog) && dialog.IsLoaded) dialog.Hide(); }));
-        try { var task = ShowAsync(dialog); _dialogClosed = task; return await task == ContentDialogResult.Primary && action.IsCurrent; }
+        try { return await ShowAsync(dialog) == ContentDialogResult.Primary && action.IsCurrent; }
         finally { reads.Cancel(); if (ReferenceEquals(_dialogReads, reads)) _dialogReads = null; if (ReferenceEquals(_dialog, dialog)) _dialog = null; }
     }
 
@@ -231,7 +230,7 @@ public sealed partial class AdminRequestsPage : Page, IAdminGutterScrollPage, IA
         _dialog = dialog;
         using var reads = CancellationTokenSource.CreateLinkedTokenSource(action.Token); _dialogReads = reads;
         using var cancellation = action.Token.Register(() => DispatcherQueue.TryEnqueue(() => { if (ReferenceEquals(_dialog, dialog) && dialog.IsLoaded) dialog.Hide(); }));
-        try { var task = ShowAsync(dialog); _dialogClosed = task; await task; }
+        try { await ShowAsync(dialog); }
         finally { reads.Cancel(); if (ReferenceEquals(_dialogReads, reads)) _dialogReads = null; if (ReferenceEquals(_dialog, dialog)) _dialog = null; foreach (var secret in _secrets) secret.Password = ""; _secrets.Clear(); }
         if (mutates && Current(pageOwner) && _pendingWriteReview is { } review)
         {

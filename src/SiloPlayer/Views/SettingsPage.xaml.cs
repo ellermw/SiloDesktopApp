@@ -70,6 +70,8 @@ public sealed partial class SettingsPage : Page
     private bool _pageInitialized;
     private bool _selectingInitialSettingsSection;
     private CancellationTokenSource? _playbackSectionRefresh;
+    private CancellationTokenSource? _watchProviderRead;
+    private long _settingsVisit;
     private readonly SemaphoreSlim _playbackSectionRefreshGate = new(1, 1);
     private bool _suppressRequestSetting;
     private int _requestSettingGeneration;
@@ -351,10 +353,8 @@ public sealed partial class SettingsPage : Page
             SettingsContentPanel.Width = DevicesPanel.Visibility == Visibility.Visible ? frameWidth : Math.Min(1120, frameWidth);
         }
         NormalizeSettingsPageHeaders();
-        ReflowSettingsGroupPadding(SettingsContentPanel, ActualWidth < 640);
+        ReflowSettingsSections();
     }
-
-    private void ReflowSettingsGroupPadding(DependencyObject parent, bool narrow) => ReflowSettingsSections();
 
 
     private static void SetSettingsNavigationGroupLayout(StackPanel group, bool isCompact)
@@ -508,6 +508,7 @@ public sealed partial class SettingsPage : Page
     protected override async void OnNavigatedTo(NavigationEventArgs e)
     {
         _layoutTransferActive = true;
+        var visit = ++_settingsVisit;
         base.OnNavigatedTo(e);
         var requests = App.Services.GetService<RequestsApi>();
         var requestOwner = requests?.CaptureIdentityContext();
@@ -543,8 +544,11 @@ public sealed partial class SettingsPage : Page
         {
             ShowLibraryLoadingState();
             var rememberLibraryPagesTask = LoadRememberLibraryPagesAsync();
+            if (ViewModel.LoadCommand.IsRunning) await ViewModel.LoadCommand.ExecutionTask!;
+            if (visit != _settingsVisit) return;
             await ViewModel.LoadCommand.ExecuteAsync(null);
             await rememberLibraryPagesTask;
+            if (visit != _settingsVisit) return;
             RebuildLibraryCards();
             SyncComboBoxes();
             SyncSubtitleAppearanceControls();
@@ -602,6 +606,9 @@ AudioPassthroughToggle.IsOn = App.Services.GetRequiredService<SiloPlayer.Core.Se
 
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
+        ++_settingsVisit;
+        ViewModel.CancelLibraryCardRead();
+        _watchProviderRead?.Cancel();
         _playbackSectionRefresh?.Cancel();
         ViewModel.CloseMarkerDetailsSettings();
         App.Services.GetRequiredService<SiloPlayer.Services.SiloCast.SiloCastReceiverService>().StatusChanged -= OnSiloCastStatusChanged;
@@ -1107,7 +1114,7 @@ _webhookPlexAuthCts?.Cancel();
             {
                 if ((entry.Tag is "Profiles" or "Account" or "Sessions") && !_canManageProfiles || entry.Tag == "Requests" && !_requestsAvailable) continue;
                 if (entry.Tag == "WebhookSync" && !WebhookAvailable) continue;
-                var card = BuildSettingsOverviewCard(entry.Tag, entry.Label, entry.Description, entry.Glyph);
+                var card = BuildSettingsOverviewCard(entry.Tag, entry.Label, entry.Description);
                 cards.Children.Add(card);
                 _settingsOverviewCards.Add(new SettingsOverviewCard(
                     card,
@@ -1164,7 +1171,7 @@ _webhookPlexAuthCts?.Cancel();
         }
     }
 
-    private Button BuildSettingsOverviewCard(string tag, string label, string description, string glyph)
+    private Button BuildSettingsOverviewCard(string tag, string label, string description)
     {
         var text = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
         text.Children.Add(new TextBlock { Text = label, FontSize = 15, FontWeight = FontWeights.SemiBold });
@@ -1216,7 +1223,9 @@ _webhookPlexAuthCts?.Cancel();
 
     private void ShowSettingsOverview()
     {
+        _watchProviderRead?.Cancel();
         _playbackSectionRefresh?.Cancel();
+        PlaybackConnectionPanel.SetHostActive(false);
         StopHouseholdSessionsPolling();
         RetireWebhookOwnership();
         DeactivateDevices();
@@ -1379,12 +1388,14 @@ _webhookPlexAuthCts?.Cancel();
         if (tag != "Interface") ++_overlayLoadGeneration;
         InterfacePanel.Visibility = tag == "Interface" ? Visibility.Visible : Visibility.Collapsed;
         PlaybackPanel.Visibility = tag == "Playback" ? Visibility.Visible : Visibility.Collapsed;
+        PlaybackConnectionPanel.SetHostActive(tag == "Playback");
         LibrariesPanel.Visibility = tag == "Libraries" ? Visibility.Visible : Visibility.Collapsed;
         SubtitlesPanel.Visibility = tag == "Subtitles" ? Visibility.Visible : Visibility.Collapsed;
         HomeScreenPanel.Visibility = tag == "HomeScreen" ? Visibility.Visible : Visibility.Collapsed;
         CardOverlaysPanel.Visibility = tag == "Interface" ? Visibility.Visible : Visibility.Collapsed;
         TitlePagesPanel.Visibility = tag == "TitlePages" ? Visibility.Visible : Visibility.Collapsed;
         ActiveSettingsSection = tag;
+        if (tag != "WatchProviders") _watchProviderRead?.Cancel();
         if (tag is "Playback" or "Subtitles")
         {
             if (_pageInitialized && !_selectingInitialSettingsSection) _ = RefreshPlaybackSectionAsync(tag);
@@ -2279,7 +2290,6 @@ _webhookPlexAuthCts?.Cancel();
             Apply();
         };
         accentButton.Flyout = BuildCardOverlayAccentFlyout(
-            definition.Id,
             () => selectedAccent,
             value =>
             {
@@ -2326,7 +2336,6 @@ _webhookPlexAuthCts?.Cancel();
     }
 
     private Flyout BuildCardOverlayAccentFlyout(
-        string overlayId,
         Func<string?> current,
         Action<string?> selected)
     {
@@ -3523,11 +3532,6 @@ _webhookPlexAuthCts?.Cancel();
         _ => type.Replace('_', ' '),
     };
 
-    private void HomeSectionsSave_Click(object sender, RoutedEventArgs e)
-    {
-        _ = ViewModel.SaveHomeSectionsCommand.ExecuteAsync(null);
-    }
-
     private async void HomeSectionsAdd_Click(object sender, RoutedEventArgs e)
     {
         if (!ViewModel.CanEditHomeSections) return;
@@ -4637,8 +4641,17 @@ _webhookPlexAuthCts?.Cancel();
 
     private async Task LoadWatchProvidersAsync()
     {
-        await ViewModel.LoadWatchProvidersAsync();
-        RebuildWatchProviderCards();
+        _watchProviderRead?.Cancel();
+        using var owner = _watchProviderRead = new CancellationTokenSource();
+        try
+        {
+            await ViewModel.LoadWatchProvidersAsync(owner.Token);
+            if (!owner.IsCancellationRequested) RebuildWatchProviderCards();
+        }
+        finally
+        {
+            if (ReferenceEquals(_watchProviderRead, owner)) _watchProviderRead = null;
+        }
     }
 
     private void WatchProviderCards_CollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
@@ -6166,7 +6179,7 @@ _webhookPlexAuthCts?.Cancel();
 
     private void WebhookCopyUrl_Click(object sender, RoutedEventArgs e)
     {
-        if (CaptureWebhookOwner() is not { } owner) return;
+        if (CaptureWebhookOwner() is not { }) return;
         var package = new DataPackage();
         package.SetText(WebhookUrlBox.Text ?? "");
         Clipboard.SetContent(package);

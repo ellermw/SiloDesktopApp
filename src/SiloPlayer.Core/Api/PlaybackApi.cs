@@ -27,9 +27,6 @@ public partial class PlaybackApi(SiloApiClient client)
         ApiIdentityContext? expectedIdentityContext = null)
         => StartV2Async(request, ct, expectedIdentityContext);
 
-    public Task<PlaybackCapabilityV3> GetPlaybackCapabilityAsync(CancellationToken ct = default)
-        => client.GetAsync<PlaybackCapabilityV3>("/api/v2/playback/capabilities", ct);
-
     public Task<PlaybackDecisionResponseV3> ReplanPlaybackV3Async(
         string sessionId,
         PlaybackReplanRequestV3 request,

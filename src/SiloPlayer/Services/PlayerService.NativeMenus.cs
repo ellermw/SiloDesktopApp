@@ -75,15 +75,16 @@ public partial class PlayerService
                 _nativeMenu?.Close(PlaybackMenuCloseReason.OwnerRetired);
                 _nativeMenuOwner = owner; _nativeMenuGate.ResetOwner(owner.Token);
             }
-            mpv.SendScriptMessage("osc-native-subtitle-scope", session != null ? owner.Token : "");
-            mpv.SendScriptMessage("osc-native-audio-scope", legacyAudio ? "legacy" : version?.AudioTracks?.Count > 1 ? owner.Token : "");
-            mpv.SendScriptMessage("osc-native-quality-scope", session != null && (CanPresentNativeSpeed || (!IsWatchTogetherPlayback && Versions.Count > 1) || AvailableQualities.Count > 1) ? owner.Token : "");
-            mpv.SendScriptMessage("osc-native-speed-scope", session != null && CanPresentNativeSpeed ? owner.Token : "");
-            mpv.SendScriptMessage("osc-native-party-scope", App.Services.GetService<WatchTogetherCoordinator>()?.ActiveRoom != null ? owner.Token : "");
-            mpv.SendScriptMessage("osc-native-chapters-scope", version?.Chapters?.Count > 0 ? owner.Token : "");
             // Sessionless direct playback keeps its inventory only in Lua.
             // Keep compact Audio and Chapters on that same legacy path.
-            mpv.SendScriptMessage("osc-native-more-scope", legacyAudio ? "" : owner.Token);
+            mpv.SendScriptMessage("osc-native-scopes",
+                session != null ? owner.Token : "",
+                legacyAudio ? "legacy" : version?.AudioTracks?.Count > 1 ? owner.Token : "",
+                session != null && (CanPresentNativeSpeed || (!IsWatchTogetherPlayback && Versions.Count > 1) || AvailableQualities.Count > 1) ? owner.Token : "",
+                session != null && CanPresentNativeSpeed ? owner.Token : "",
+                App.Services.GetService<WatchTogetherCoordinator>()?.ActiveRoom != null ? owner.Token : "",
+                version?.Chapters?.Count > 0 ? owner.Token : "",
+                legacyAudio ? "" : owner.Token);
         }
         if (dispatcher?.HasThreadAccess == true) Publish(); else dispatcher?.TryEnqueue(Publish);
     }
@@ -113,13 +114,7 @@ public partial class PlayerService
             _nativeMenuOwner = null; _nativeMenuGate.ResetOwner("");
             // Empty scopes advertise host capability without allowing legacy
             // fallback while the playback surface is unavailable.
-            mpv?.SendScriptMessage("osc-native-subtitle-scope", "");
-            mpv?.SendScriptMessage("osc-native-audio-scope", "");
-            mpv?.SendScriptMessage("osc-native-quality-scope", "");
-            mpv?.SendScriptMessage("osc-native-speed-scope", "");
-            mpv?.SendScriptMessage("osc-native-party-scope", "");
-            mpv?.SendScriptMessage("osc-native-chapters-scope", "");
-            mpv?.SendScriptMessage("osc-native-more-scope", "");
+            mpv?.SendScriptMessage("osc-native-scopes", "", "", "", "", "", "", "");
         }
         if (dispatcher?.HasThreadAccess == true) Retire(); else dispatcher?.TryEnqueue(Retire);
     }

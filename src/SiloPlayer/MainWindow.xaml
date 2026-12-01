@@ -107,7 +107,7 @@
                     </Image>
                     <Image FlowDirection="LeftToRight"
                         x:Name="SiloMarkImage"
-                        Source="ms-appx:///Assets/silo-mark-transparent.png"
+                        Source="ms-appx:///Assets/silo-icon-1024.png"
                         Width="36"
                         Height="36"
                         Stretch="Uniform"
@@ -699,10 +699,6 @@
             </StackPanel>
         </Grid>
 
-        <!-- Layer 3: Full-window player overlay (above nav, initially hidden) -->
-        <controls:PlayerOverlay x:Name="PlayerOverlayControl" Visibility="Collapsed"
-                                 HorizontalAlignment="Stretch" VerticalAlignment="Stretch" />
-
         <controls:AudiobookNowListening x:Name="AudiobookNowListeningControl"
                                         Visibility="Collapsed" Canvas.ZIndex="55"
                                         HorizontalAlignment="Stretch" VerticalAlignment="Stretch" />
@@ -718,7 +714,7 @@
 
         <!-- Layer 4: Playing Next cinematic overlay — shown when an episode
              ends naturally and the series has another episode queued. Lives
-             at the MainWindow level (not inside PlayerOverlay) so it stays
+             at the MainWindow level so it stays
              visible regardless of the player chrome state. MainWindow
              subscribes to PlayerService.ShowPlayingNextRequested and flips
              this Grid's visibility + kicks off the countdown timer. -->
@@ -786,7 +782,7 @@
 
                         <StackPanel x:Name="PlayingNextMetadata" HorizontalAlignment="Center" Spacing="5" MaxWidth="650">
                             <TextBlock x:Name="PlayingNextSeriesText" Text="" FontSize="24"
-                                       FontWeight="SemiBold" Foreground="White" HorizontalAlignment="Center" />
+                                       FontWeight="SemiBold" Foreground="White" HorizontalAlignment="Center" TextTrimming="CharacterEllipsis" />
                             <TextBlock x:Name="PlayingNextTitleText" Text="" FontSize="16"
                                        FontWeight="SemiBold" Foreground="#EBFFFFFF"
                                        TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis"

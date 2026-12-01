@@ -152,7 +152,7 @@ public sealed partial class AdminBackupsPage
         // the status area's warning says why no backups are listed, so neither "No backups yet." nor the list is drawn.
         var destinationUnread = configured && !destinationAvailable;
         RenderStatus(state, list, now, busy, enabled, paused, next);
-        RenderSaved(state, list, items, now, busy, running, keep, next, configured, selective, lockReason, blocker, destinationUnread);
+        RenderSaved(state, list, items, now, running, keep, next, configured, selective, lockReason, blocker, destinationUnread);
         RenderUploads(state);
         RenderSettings(state, list, items, configured, destinationUnread);
         RestoreFocus(focused);
@@ -239,7 +239,7 @@ public sealed partial class AdminBackupsPage
             _statusArea.Children.Add(Status(T("web.admin.backups.list.loadFailed", new { reason = Present.ErrorMessage(state.ListError) }), "warn", "BackupsRefreshFailed"));
     }
 
-    private void RenderSaved(AdminBackupsState state, AdminBackupList? list, IReadOnlyList<AdminBackup> items, DateTimeOffset now, bool busy, bool running,
+    private void RenderSaved(AdminBackupsState state, AdminBackupList? list, IReadOnlyList<AdminBackup> items, DateTimeOffset now, bool running,
         long keep, DateTimeOffset? next, bool configured, bool selective, string? lockReason, string? blocker, bool destinationUnread)
     {
         _savedSection.Children.Clear();
@@ -688,7 +688,7 @@ public sealed partial class AdminBackupsPage
         _scheduleGroup!.State(Present.ScheduleKeys.Any(state.DirtyKeys.Contains), "");
         _contentGroup!.State(Present.ContentKeys.Any(state.DirtyKeys.Contains), "");
         RenderLocation(state, list, items, listShown: !destinationUnread);
-        RenderCommand(state, items, configured);
+        RenderCommand(items, configured);
         var writable = state.DirtyKeys.Count > 0 && state.Errors.Count == 0;
         _saveBar.State(state.DirtyKeys.Count, state.Saving, writable && !state.Conflict && !state.SettingsOutcomeUnknown && !state.SettingsLoading);
         _saveBar.SetAvailableWidth(ActualWidth);
@@ -777,7 +777,7 @@ public sealed partial class AdminBackupsPage
         if (listShown) _locationArea.Children.Add(Text(T("web.admin.backups.location.previousStays"), 13, true));
     }
 
-    private void RenderCommand(AdminBackupsState state, IReadOnlyList<AdminBackup> items, bool configured)
+    private void RenderCommand(IReadOnlyList<AdminBackup> items, bool configured)
     {
         _commandArea.Children.Clear();
         if (!configured) return;

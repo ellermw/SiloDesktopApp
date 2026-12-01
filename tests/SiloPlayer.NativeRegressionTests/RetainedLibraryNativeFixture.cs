@@ -111,6 +111,18 @@ internal static partial class RetainedLibraryNativeFixture
             wire.ReadGate.SetResult(); wire.ReadGate = null; await Task.Delay(100);
             if (year.Value != 1999 || !ReferenceEquals(editor, Field<QueryFilterEditor>(page, "_sharedFilterEditor")) || Field<string>(page, "_currentTab") != "Library")
                 throw new InvalidOperationException("Held external refresh overwrote the active native filter draft.");
+            // Text size: the filter drawer's header, fields and placeholders at Large and Extra Large text: nothing is cut.
+            {
+                var filters = (SlideSheet)page.FindName("FiltersSheet");
+                foreach (var size in new[] { "large", "x-large" })
+                {
+                    TextClipProbe.TextSize(frame, size); frame.UpdateLayout(); await Task.Delay(300);
+                    TextClipProbe.NotCut(filters, $"Library filter drawer, {size}");
+                    await MediaParityNativeFixture.CaptureAsync(frame, $"clip-library-filters-{size}.png");
+                }
+                TextClipProbe.TextSize(frame, "default"); frame.UpdateLayout(); await Task.Delay(200);
+            }
+
             // Scrollbar gutter: the filter drawer fits a tall window with no gutter and scrolls in a short one with its controls
             // clear of the bar, at default and Extra Large text.
             {

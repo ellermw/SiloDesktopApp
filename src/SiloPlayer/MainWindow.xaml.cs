@@ -44,6 +44,7 @@ public sealed partial class MainWindow : Window
     private readonly RealtimeMediaStateRefresh _realtimeMediaStateRefresh;
     private bool _windowClosed;
     private readonly PlayerService _playerService;
+    private readonly PlaybackSubtitleAiDialog _subtitleAiDialog;
     private readonly ThemeService _themeService;
     private readonly UICustomizationService _uiCustomizationService;
     private readonly AsyncLoadVersionGate _brandingLoadGate = new();
@@ -51,11 +52,6 @@ public sealed partial class MainWindow : Window
     private int _notificationUnreadCount;
     private bool _isNarrowShell;
     private readonly SidebarPresentationState _sidebarPresentation = new();
-    private bool _desktopSidebarOpen
-    {
-        get => _sidebarPresentation.BrowsingOpen;
-        set => _sidebarPresentation.BrowsingOpen = value;
-    }
     private bool DesktopSidebarIsOpen => ContentFrame.Content is SettingsPage || _sidebarPresentation.IsOpen;
     private bool _synchronizingDesktopPaneState;
     private long _paneOpenPropertyCallbackToken;
@@ -115,7 +111,7 @@ public sealed partial class MainWindow : Window
         _navigationService = App.Services.GetRequiredService<NavigationService>();
         _viewModel = App.Services.GetRequiredService<MainViewModel>();
         _settingsService = App.Services.GetRequiredService<SettingsService>();
-        _desktopSidebarOpen = _settingsService.Load().DesktopSidebarOpen;
+        _sidebarPresentation.BrowsingOpen = _settingsService.Load().DesktopSidebarOpen;
         _credentialStore = App.Services.GetRequiredService<CredentialStore>();
         _authService = App.Services.GetRequiredService<AuthService>();
         _authApi = App.Services.GetRequiredService<AuthApi>();
@@ -179,6 +175,7 @@ public sealed partial class MainWindow : Window
 
         // Listen for player state changes
         _playerService = App.Services.GetRequiredService<PlayerService>();
+        _subtitleAiDialog = new PlaybackSubtitleAiDialog(_playerService, DispatcherQueue);
         _playerService.StateChanged += OnPlayerStateChanged;
         MiniPlayerBarControl.SizeChanged += (_, args) =>
         {
@@ -201,8 +198,7 @@ public sealed partial class MainWindow : Window
         App.Services.GetRequiredService<EpisodeSpoilerPreferences>().Changed += OnEpisodeSpoilerPreferencesChanged;
 
         // Playing Next cinematic overlay — enters during the final 30 seconds
-        // of a series episode and marks true EOF separately. PlayerOverlay used to own this but its
-        // Activate() is never called, so the subscription lives here now.
+        // of a series episode and marks true EOF separately.
         _playerService.ShowPlayingNextRequested += OnShowPlayingNextRequested;
         _playerService.CreditsAutoPlayPreferenceChanged += OnCreditsAutoPlayPreferenceChanged;
         // Every way Playing Next closes retires its finishing artwork with it.
@@ -270,6 +266,7 @@ public sealed partial class MainWindow : Window
     private void OnWindowActivated(object sender, WindowActivatedEventArgs args)
     {
         _isWindowActive = args.WindowActivationState != WindowActivationState.Deactivated;
+        SyncHomeRealtimeActivity();
         if (_isWindowActive && CanExposeAuthenticatedNavigation && _hydratedShellKey is {} profileShellKey)
             _ = RunShellWorkAsync("profile_limits_focus", () => UpdateProfileDisplayAsync(profileShellKey, _shellHydrationCts?.Token ?? CancellationToken.None));
         if (_isWindowActive && CanExposeAuthenticatedNavigation)
@@ -316,6 +313,7 @@ public sealed partial class MainWindow : Window
         {
             try
             {
+                ClosePaneBeforeCompactMode(desiredPaneDisplayMode);
                 NavView.PaneDisplayMode = desiredPaneDisplayMode;
                 _desktopPaneSynchronizationFailures = 0;
             }
@@ -522,12 +520,28 @@ public sealed partial class MainWindow : Window
             ? new Microsoft.UI.Xaml.Media.SolidColorBrush(brush.Color) { Opacity = opacity }
             : (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources[resource];
 
+    private bool IsShellWindowVisible => AppWindow.IsVisible &&
+        AppWindow.Presenter is not Microsoft.UI.Windowing.OverlappedPresenter
+            { State: Microsoft.UI.Windowing.OverlappedPresenterState.Minimized };
+
+    private bool IsHomeVisible => IsShellWindowVisible &&
+        _playerService.State is not (PlayerState.Expanded or PlayerState.Fullscreen);
+
+    internal void SyncHomeRealtimeActivity()
+    {
+        if (ContentFrame.Content is not HomePage home) return;
+        home.ViewModel.SetRealtimeFocus(_isWindowActive);
+        home.ViewModel.SetRealtimeVisibility(IsHomeVisible);
+    }
+
     private bool _playbackOwnerMinimized;
 
     private void OnAppWindowChanged(Microsoft.UI.Windowing.AppWindow sender, Microsoft.UI.Windowing.AppWindowChangedEventArgs args)
     {
-        if (!args.DidPresenterChange && !args.DidSizeChange && !args.DidPositionChange) return;
-        TrackNormalWindowBounds();
+        if (args.DidPresenterChange || args.DidSizeChange || args.DidPositionChange)
+            TrackNormalWindowBounds();
+        else if (!args.DidVisibilityChange)
+            return;
         // An OverlappedPresenter can change state without changing presenter
         // identity. Handle visibility only when its minimized state changes.
         var minimized = sender.Presenter is Microsoft.UI.Windowing.OverlappedPresenter
@@ -539,6 +553,10 @@ public sealed partial class MainWindow : Window
         }
         else if (!minimized && args.DidPositionChange && !args.DidSizeChange)
             _playerService.HandleWindowResize();
+
+        SyncHomeRealtimeActivity();
+        UpdateAdminActivityVisibility();
+        ApplyPendingHomeCatchUp();
     }
 
     private async void OnWindowClosing(Microsoft.UI.Windowing.AppWindow sender, Microsoft.UI.Windowing.AppWindowClosingEventArgs args)
@@ -1639,8 +1657,6 @@ public sealed partial class MainWindow : Window
         var user = _authService.CurrentUser ?? await _authApi.GetMeAsync(cancellationToken);
         if (!_authService.SetCurrentUser(user, restoreGeneration))
             return false;
-        settings.LastUsername = user.Username;
-        settings.LastUserRole = user.Role;
 
         if (user.PasswordChangeRequired)
         {
@@ -1818,10 +1834,9 @@ public sealed partial class MainWindow : Window
                 // playback. Rebuilding Home for each one recreated every row
                 // and card when the player closed, and full GCs then had to
                 // walk both the new and the retired page.
-                if (_playerService.State is PlayerState.Expanded or PlayerState.Fullscreen)
+                if (!IsHomeVisible)
                 {
-                    // Adopt the same-owner context now so realtime refreshes
-                    // behind the player patch rows instead of resetting Home.
+                    // Adopt the same-owner context while Home is covered.
                     home.ViewModel.AdoptReconnectContext(context);
                     _pendingHomeCatchUp = context;
                     return;
@@ -1861,7 +1876,7 @@ public sealed partial class MainWindow : Window
     private void ApplyPendingHomeCatchUp()
     {
         if (_pendingHomeCatchUp is not { } context || !CanExposeAuthenticatedNavigation || !NavView.IsPaneVisible ||
-            _playerService.State is PlayerState.Expanded or PlayerState.Fullscreen) return;
+            !IsHomeVisible) return;
         _pendingHomeCatchUp = null;
         // A pending access change already remounts the route.
         if (_pendingAccessRefresh) return;
@@ -2156,6 +2171,8 @@ public sealed partial class MainWindow : Window
             NotifyInheritedPreferenceFromRealtime(channel, eventName, data);
             NotifyAppLanguageFromRealtime(channel, eventName, data);
             _playerService.ReceivePlaybackSettingChange(channel, eventName, data);
+            if (channel == "user_settings")
+                App.Services.GetService<ThemeMusicService>()?.ReceiveSettingChange(channel, eventName, data);
         }
         if (_notificationSubscription == null ||
             !string.Equals(channel, "notifications", StringComparison.OrdinalIgnoreCase) ||
@@ -2483,7 +2500,6 @@ public sealed partial class MainWindow : Window
         if (focused is TextBox or PasswordBox or ComboBox)
             return;
 
-        var settings = App.Services.GetRequiredService<SettingsService>().Load();
         switch (sender.Key)
         {
             case Windows.System.VirtualKey.Space:
@@ -3019,7 +3035,10 @@ public sealed partial class MainWindow : Window
                 ? NavigationViewPaneDisplayMode.Left
                 : NavigationViewPaneDisplayMode.LeftCompact;
             if (NavView.PaneDisplayMode != desiredMode)
+            {
+                ClosePaneBeforeCompactMode(desiredMode);
                 NavView.PaneDisplayMode = desiredMode;
+            }
             if (NavView.IsPaneOpen != DesktopSidebarIsOpen)
                 NavView.IsPaneOpen = DesktopSidebarIsOpen;
             UpdateSidebarPanePresentation(DesktopSidebarIsOpen);
@@ -3038,6 +3057,14 @@ public sealed partial class MainWindow : Window
         {
             _synchronizingDesktopPaneState = false;
         }
+    }
+
+    private void ClosePaneBeforeCompactMode(NavigationViewPaneDisplayMode mode)
+    {
+        // LeftCompact changes WinUI's SplitView from inline to overlay. Close
+        // first so the mode switch does not move an open pane into the popup.
+        if (mode == NavigationViewPaneDisplayMode.LeftCompact && NavView.IsPaneOpen)
+            NavView.IsPaneOpen = false;
     }
 
     private int _desktopPaneSynchronizationFailures;
@@ -3132,8 +3159,6 @@ public sealed partial class MainWindow : Window
                 if (_localizedRefreshPending) OnLocalizedReadsInvalidated(_apiClient.LocalizedReads.Generation);
                 StopPlayingNextCountdown();
                 PlayingNextOverlay.Visibility = Visibility.Collapsed;
-                PlayerOverlayControl.Visibility = Visibility.Collapsed;
-                PlayerOverlayControl.Deactivate();
                 AudiobookNowListeningControl.Visibility = Visibility.Collapsed;
                 AudiobookNowListeningControl.Deactivate();
                 MiniPlayerBarControl.Visibility = Visibility.Collapsed;
@@ -3149,8 +3174,6 @@ public sealed partial class MainWindow : Window
             case PlayerState.Fullscreen:
                 MiniPlayerBarControl.Deactivate();
                 MiniPlayerBarControl.Visibility = Visibility.Collapsed;
-                PlayerOverlayControl.Visibility = Visibility.Collapsed;
-                PlayerOverlayControl.Deactivate();
                 if (_playerService.IsAudiobook)
                 {
                     AudiobookNowListeningControl.Visibility = Visibility.Visible;
@@ -3169,8 +3192,6 @@ public sealed partial class MainWindow : Window
             case PlayerState.PictureInPicture:
                 AudiobookNowListeningControl.Visibility = Visibility.Collapsed;
                 AudiobookNowListeningControl.Deactivate();
-                PlayerOverlayControl.Deactivate();
-                PlayerOverlayControl.Visibility = Visibility.Collapsed;
                 MiniPlayerBarControl.Deactivate();
                 MiniPlayerBarControl.Visibility = Visibility.Collapsed;
                 if (!IsAdminShellActive) NavView.IsPaneVisible = CanExposeAuthenticatedNavigation;
@@ -3181,8 +3202,6 @@ public sealed partial class MainWindow : Window
             case PlayerState.Minimized:
                 AudiobookNowListeningControl.Visibility = Visibility.Collapsed;
                 AudiobookNowListeningControl.Deactivate();
-                PlayerOverlayControl.Deactivate();
-                PlayerOverlayControl.Visibility = Visibility.Collapsed;
                 if (!IsAdminShellActive) NavView.IsPaneVisible = CanExposeAuthenticatedNavigation;
                 MiniPlayerBarControl.Visibility = Visibility.Visible;
                 MiniPlayerBarControl.Activate();
@@ -3193,6 +3212,7 @@ public sealed partial class MainWindow : Window
         // Every path above settles Now Listening's visibility; the covered shell
         // is inert exactly while it is shown (open, collapse, stop, PiP, video).
         SyncNowListeningFocusScope(state, nowListeningOpener);
+        SyncHomeRealtimeActivity();
         UpdateAdminChrome();
         ApplyPendingAccessRefresh();
     }
@@ -3292,7 +3312,7 @@ public sealed partial class MainWindow : Window
     }
 
     public Task ShowSubtitleAiDialogAsync(XamlRoot? dialogXamlRoot = null, Func<bool>? isCurrent = null, bool activate = true, Func<ContentDialog, Task>? showDialog = null)
-        => PlayerOverlayControl.ShowSubtitleAiDialogAsync(dialogXamlRoot, isCurrent, activate, showDialog);
+        => _subtitleAiDialog.ShowSubtitleAiDialogAsync(dialogXamlRoot ?? RootGrid.XamlRoot, isCurrent, activate, showDialog);
 
     public async void NavigateToHome()
     {
@@ -3372,7 +3392,7 @@ public sealed partial class MainWindow : Window
                 ? "ms-appx:///Assets/silo-wordmark-sidebar-light.png"
                 : "ms-appx:///Assets/silo-wordmark-sidebar.png"));
         var defaultMark = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(
-            new Uri("ms-appx:///Assets/silo-mark-transparent.png"));
+            new Uri("ms-appx:///Assets/silo-icon-1024.png"));
         SiloWordmarkImage.Source = defaultWordmark;
         MobileSiloWordmarkImage.Source = defaultWordmark;
         SiloMarkImage.Source = defaultMark;

@@ -85,7 +85,8 @@ public sealed class CurrentHomeParitySourceTests
         Assert.DoesNotContain("BrowseableSectionTypes", code);
         Assert.Contains("OnRetry", code);
         Assert.Contains("Scope: \"home\"", home);
-        Assert.Contains("ConfigureSectionNavigation(row, updated)", home);
+        var reused = home[home.IndexOf("if (!ReferenceEquals(row.Section, section)) row.Section = section;", StringComparison.Ordinal)..];
+        Assert.Contains("ConfigureSectionNavigation(row, section)", reused[..reused.IndexOf('}')]);
         Assert.Contains("ConfigureSectionNavigation(row, section)", home);
         Assert.DoesNotContain("row.OnViewAll = null", home);
         Assert.Contains("ApplySectionRowWidth(row, ActualWidth)", home);
@@ -239,7 +240,7 @@ public sealed class CurrentHomeParitySourceTests
         Assert.Contains("_renderedSurfaceGeneration != ViewModel.SurfaceGeneration", page);
         Assert.Contains("row.RefreshPresentation();", page);
         Assert.Contains("Math.Clamp(e.NewSize.Height * ratio, 380, 760)", page);
-        Assert.Contains("if (_loadInProgress) return;", viewModel);
+        Assert.Contains("if (_layoutLoad != null) return;", viewModel);
         Assert.Contains("IsLoading = !hadContent;", viewModel);
         Assert.Contains("private int _renderRevision", viewModel);
         Assert.Contains("BumpRenderRevision", viewModel);
@@ -256,20 +257,23 @@ public sealed class CurrentHomeParitySourceTests
         var viewModel = ReadRepoFile("src", "SiloPlayer", "ViewModels", "HomeViewModel.cs");
         Assert.Contains("_eventChannel.Subscribe(\"catalog\", \"user_state\")", page);
         Assert.Contains("HomeRealtimeRefreshGate.ClassifyCatalogEvent(eventName, data)", page);
-        Assert.Contains("ViewModel.QueueRealtimeRefresh($\"user_state:{eventName}\")", page);
+        Assert.Contains("ViewModel.QueueUserStateRefresh(eventName, change)", page);
         Assert.Contains("profile_id", page);
         Assert.Contains("public void QueueRealtimeRefresh(string reason, ApiRequestContext? context = null)", viewModel);
         Assert.Contains("QueueRealtimeRefreshAsync(reason, delay, cts, context)", viewModel);
         Assert.Contains("if (context.HasValue && (!_homeApi.IsCurrentContext(context.Value) || _loadedContext != context)) return", viewModel);
         // A realtime refresh applies each refreshed row once the page has stopped scrolling.
-        Assert.Contains("await FetchSectionItemsInBatchesAsync(generation, _sectionLoadCts.Token, waitForStillSurface: true)", viewModel);
+        Assert.Contains("await FetchSectionItemsInBatchesAsync(generation, _sectionLoadCts.Token, waitForStillSurface: true, refreshRows: refreshRows)", viewModel);
         Assert.Contains("if (waitForStillSurface) await WaitForStillSurfaceAsync(ct).ConfigureAwait(false);", viewModel);
         // Batch refresh and retry share the read-result helper, which must
         // preserve whole-read projection ownership for expanded rows.
-        Assert.Contains("ApplySectionReadResult(completed, read.Shown, read.Whole, removalRevision)", viewModel);
+        Assert.Contains("ApplySectionReadResult(completed, shown, whole, removalRevision, deferProjection: true)", viewModel);
         Assert.Contains("ApplySectionReadResult(completed, shown, whole, removalRevision)", viewModel);
-        Assert.Contains("ApplyRefreshedSection(completed, whole)", viewModel);
-        Assert.Contains("QueueRealtimeRefresh(message.Completed ? \"playback_completed\" : \"playback_progress\")", viewModel);
+        Assert.Contains("ApplyRefreshedSection(completed, whole, deferProjection)", viewModel);
+        Assert.Contains("persisted.WaitAsync(TimeSpan.FromSeconds(5))", viewModel);
+        Assert.Contains("\"watched\" => RefreshRows.All", viewModel);
+        Assert.Contains("message.Completed ? RefreshRows.All : RefreshRows.Progress", viewModel);
+        Assert.Contains("QueueRealtimeRefresh(save.Rows == RefreshRows.All ? \"playback_completed\" : \"playback_progress\", context, save.Rows)", viewModel);
     }
 
     [Fact]

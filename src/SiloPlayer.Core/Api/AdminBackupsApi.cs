@@ -139,10 +139,6 @@ public sealed class AdminBackupsApi(SiloApiClient client)
         return body.Items;
     }
 
-    /// <summary>The backup task's next run (official useTask("backup")); null when the server has no such task.</summary>
-    public async Task<DateTimeOffset?> GetNextBackupRunAsync(MonitorAuthorityLease lease, CancellationToken ct = default) =>
-        (await GetBackupScheduleAsync(lease, ct).ConfigureAwait(false))?.NextRunAt;
-
     /// <summary>The backup task's next run and the time of its daily trigger; null when the server has no such task.</summary>
     public async Task<AdminBackupSchedule?> GetBackupScheduleAsync(MonitorAuthorityLease lease, CancellationToken ct = default)
     {
