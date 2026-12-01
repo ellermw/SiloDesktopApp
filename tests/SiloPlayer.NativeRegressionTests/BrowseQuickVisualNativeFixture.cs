@@ -35,6 +35,18 @@ internal static class BrowseQuickVisualNativeFixture
         try
         {
             window.AppWindow.Move(new(-20000, -20000)); window.AppWindow.Show(false);
+            // Official 66665a81c: the request placeholder probe runs on its own pass, before the visual states.
+            foreach (var probeWidth in new[] { 900, 460 })
+            {
+                window.AppWindow.ResizeClient(new(probeWidth, 900)); await Task.Delay(120);
+                wire.State = "requests-library";
+                var probe = new GlobalSearchDialog { XamlRoot = owner.XamlRoot };
+                var probeShown = probe.ShowAsync().AsTask();
+                await Task.Delay(100); await Field<Task>(probe, "_scopeLoadTask"); probe.UpdateLayout(); await Task.Delay(60);
+                Program.Log($"PLACEHOLDER PROBE viewport {owner.XamlRoot.Size.Width:0} at scale {owner.XamlRoot.RasterizationScale:0.##}");
+                await PlaceholderProbeAsync(probe, owner, probeWidth, Check);
+                probe.Hide(); await probeShown;
+            }
             foreach (var width in new[] { 900, 460 })
             {
                 window.AppWindow.ResizeClient(new(width, 900)); await Task.Delay(120);
@@ -50,7 +62,6 @@ internal static class BrowseQuickVisualNativeFixture
                     var closing = active.ShowAsync().AsTask();
                     await Task.Delay(100);
                     await Field<Task>(active, "_scopeLoadTask");
-                    if (state == "requests-library") await PlaceholderProbeAsync(active, owner, width, Check);
                     if (state != "initial")
                     {
                         ((TextBox)active.FindName("SearchBox")).Text = "Alpha";
