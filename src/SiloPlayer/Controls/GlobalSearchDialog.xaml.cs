@@ -767,16 +767,11 @@ public sealed partial class GlobalSearchDialog : ContentDialog
         return row;
     }
 
+    // Kinds go through the shared itemTypeLabel mapping (official 5b953b3c6 added podcast); people and a missing type stay as before.
     private static string TypeLabel(string? type) => type?.ToLowerInvariant() switch
     {
-        "movie" => SiloPlayer.Core.Localization.AppStrings.Get("web.search.typeMovie"),
-        "series" => SiloPlayer.Core.Localization.AppStrings.Get("web.search.typeSeries"),
-        "season" => SiloPlayer.Core.Localization.AppStrings.Get("web.search.typeSeason"),
-        "episode" => SiloPlayer.Core.Localization.AppStrings.Get("web.search.typeEpisode"),
-        "audiobook" => SiloPlayer.Core.Localization.AppStrings.Get("web.search.typeAudiobook"),
-        "ebook" => SiloPlayer.Core.Localization.AppStrings.Get("web.search.typeEbook"),
-        "manga" => SiloPlayer.Core.Localization.AppStrings.Get("web.search.typeManga"),
         "person" => "Person",
+        { } kind when SiloPlayer.Core.Localization.ItemTypeLabels.KeyFor(kind) != null => SiloPlayer.Core.Localization.ItemTypeLabels.Label(kind),
         _ => type ?? "",
     };
 

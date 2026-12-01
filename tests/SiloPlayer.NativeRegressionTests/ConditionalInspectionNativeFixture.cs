@@ -67,6 +67,8 @@ internal static class ConditionalInspectionNativeFixture
                 throw new InvalidOperationException("Match Item search field density differs from the current WebUI.");
             if (Math.Abs(title.ActualHeight - 50) > 1)
                 throw new InvalidOperationException($"Match Item headers add unwanted vertical space: actual{title.ActualHeight}, expected50px including the14px label and36px field.");
+            if (((TextBlock)dialog.FindName("CurrentTypeText")).Text != "Movie")
+                throw new InvalidOperationException("Match Item shows the raw API type instead of its label (official e2037e02d).");
             if (!Descendants<TextBlock>((DependencyObject)dialog.Content).Any(text => text.Text == "1080p · H264 · DTS"))
                 throw new InvalidOperationException("Match Item local media omits the audio format.");
             if (shell.ActualHeight > owner.XamlRoot.Size.Height * .85 + 1)

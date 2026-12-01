@@ -55,6 +55,16 @@ public static class AdminLibraryPresentation
     /// <summary>A stored type in the interface language; an unknown type shows as stored.</summary>
     public static string TypeLabel(string? type) => FindType(type)?.Label ?? type ?? "";
 
+    /// <summary>
+    /// An unmatched item's match status (official a4d6cff61 <c>statusLabel</c>): the API sends it as English data, so the three statuses the
+    /// server sends are labelled and any other shows as sent.
+    /// </summary>
+    public static string UnmatchedStatusLabel(string? status) => status switch
+    {
+        "unmatched" or "pending" or "ambiguous" => T("web.admin.libraries.unmatched.status." + status),
+        _ => status ?? "",
+    };
+
     public const int DefaultBoxSetMinMovies = 2;
     public static IReadOnlyList<int> BoxSetMinMovieOptions { get; } = [2, 3, 4, 5];
 

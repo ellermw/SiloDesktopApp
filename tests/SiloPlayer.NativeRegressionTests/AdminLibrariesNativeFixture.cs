@@ -587,6 +587,10 @@ internal static partial class AdminLibrariesNativeFixture
             await OpenHealthTileAsync(shell, page, "Unmatched");
             await Until(() => Find<HyperlinkButton>(shell, "UnmatchedItem_u1") != null);
             Check(Find<Button>(shell, "UnmatchedIgnore_u2") == null, "books cannot be ignored");
+            // Official a4d6cff61: the API's type and status are English data; the badges show their labels, not the raw values.
+            Check(Texts(shell).IsSupersetOf(["Movie", "Audiobook", "Unmatched"]) && !Texts(shell).Overlaps(["movie", "audiobook", "unmatched"]),
+                "unmatched Type and Status badges show their labels, not the API values");
+            await CaptureAsync(outer, "libraries-unmatched-labels-1440x900.png");
             Check(Find<TextBlock>(shell, "UnmatchedRange")?.Text.Contains("1", StringComparison.Ordinal) == true, "the pager shows the range");
             await InvokeAsync(Find<Button>(shell, "UnmatchedNext"));
             await Until(() => Find<HyperlinkButton>(shell, "UnmatchedItem_u11") != null);

@@ -43,6 +43,30 @@ public sealed class ItemTypeLabelsTests
             Assert.Equal(type, ItemTypeLabels.Label(type));
     }
 
+    // Official 5b953b3c6 (#5142): podcast results are labelled. The shipped catalog predates the key, so English stands in until it has it.
+    [Fact]
+    public void APodcastIsLabelledEvenBeforeTheCatalogHasItsKey()
+    {
+        Assert.Equal("web.search.typePodcast", ItemTypeLabels.KeyFor("podcast"));
+        foreach (var language in new[] { "en", "de", "fr" })
+            using (AppStrings.UseForCurrentFlow(Locale(language)))
+                Assert.Equal(Locale(language).Get("web.search.typePodcast", null, "Podcast"), ItemTypeLabels.Label("podcast"));
+        using (AppStrings.UseForCurrentFlow(Locale("en")))
+            Assert.Equal("Podcast", ItemTypeLabels.Label("podcast"));
+    }
+
+    [Fact]
+    public void MatchSplitAndGlobalSearchLabelTheirKindsThroughTheHelper()
+    {
+        string Read(params string[] parts) => File.ReadAllText(Path.Combine([TestRepository.Root, "src", "SiloPlayer", .. parts]));
+        Assert.Contains("CurrentTypeText.Text = ItemTypeLabels.Label(_itemType);", Read("Controls", "MatchItemDialog.xaml.cs"));
+        Assert.Contains("\"   \" + ItemTypeLabels.Label(item.Type)", Read("Views", "Dialogs", "SplitVersionsDialog.cs"));
+        var search = Read("Controls", "GlobalSearchDialog.xaml.cs");
+        Assert.Contains("ItemTypeLabels.KeyFor(kind) != null => SiloPlayer.Core.Localization.ItemTypeLabels.Label(kind)", search);
+        Assert.Contains("\"person\" => \"Person\"", search);
+        Assert.DoesNotContain("AppStrings.Get(\"web.search.typeMovie\")", search);
+    }
+
     [Fact]
     public void TheCollectionEditorTitleSearchLabelsItsRowsThroughTheHelper()
     {

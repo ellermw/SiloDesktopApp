@@ -117,7 +117,7 @@ public sealed partial class MatchItemDialog : ContentDialog
 
         CurrentTitleText.Text = string.IsNullOrWhiteSpace(title) ? "Untitled" : title;
         CurrentYearText.Text = year is > 0 ? $"({year})" : "";
-        CurrentTypeText.Text = _itemType;
+        CurrentTypeText.Text = ItemTypeLabels.Label(_itemType); // official e2037e02d: shown in the interface language; _itemType still drives the logic
 
         var yearText = year is > 0 ? year.Value.ToString() : "";
         if (IsVideoMatchType(_itemType))

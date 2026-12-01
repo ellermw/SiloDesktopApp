@@ -112,6 +112,8 @@ internal static class MediaToolsDialogsNativeFixture
         var dialog = new SplitVersionsDialog(new MediaItemDetail { ContentId = "fixture", Title = "Fixture movie", Type = "movie" }, 1) { XamlRoot = owner.XamlRoot }; var showing = dialog.ShowAsync(); await Task.Delay(130);
         try
         {
+            Check(Descendants<TextBlock>(dialog).Any(text => text.Text == "Fixture movie   Movie"), "Split summary shows the raw API type instead of its label (official e2037e02d)");
+            await MediaParityNativeFixture.CaptureAsync((FrameworkElement)dialog.Content, "split-summary-type-label.png");
             var first = Descendants<CheckBox>(dialog).First(check => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(check) == "Select /folder/A.mkv"); first.IsChecked = true;
             var unmatched = Descendants<CheckBox>(dialog).Single(check => check.Content as string == "Detach as unmatched (identify later)"); unmatched.IsChecked = true;
             Check(!dialog.IsPrimaryButtonEnabled, "Split can commit before dry-run preview"); await Until(() => dialog.IsPrimaryButtonEnabled);
