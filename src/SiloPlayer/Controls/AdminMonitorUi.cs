@@ -42,7 +42,6 @@ internal static class AdminMonitorUi
     /// white there; #dc2626 is 4.83:1. Monitor surfaces that fill red use this; the app-wide DestructiveButtonStyle is outside this section and unchanged.
     /// </summary>
     public static readonly Color DestructiveFill = Color.FromArgb(255, 0xDC, 0x26, 0x26);
-    public static readonly Color Emerald300 = Color.FromArgb(255, 0x6E, 0xE7, 0xB7);
     public static readonly Color Emerald400 = Color.FromArgb(255, 0x34, 0xD3, 0x99);
     public static readonly Color Amber300 = Color.FromArgb(255, 0xFC, 0xD3, 0x4D);
     public static readonly Color Amber400 = Color.FromArgb(255, 0xFB, 0xBF, 0x24);
@@ -176,8 +175,7 @@ internal static class AdminMonitorUi
     public static Viewbox Icon(string name, double size, Brush foreground, double strokeThickness = 2)
     {
         var canvas = new Canvas { Width = 24, Height = 24 };
-        var path = (Microsoft.UI.Xaml.Shapes.Path)XamlReader.Load(
-            $"<Path xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Data='{IconPath(name)}' StrokeStartLineCap='Round' StrokeEndLineCap='Round' StrokeLineJoin='Round'/>");
+        var path = SiloPlayer.Controls.WebUiIcon.CreatePath(IconPath(name));
         path.Stroke = foreground;
         path.StrokeThickness = strokeThickness;
         canvas.Children.Add(path);

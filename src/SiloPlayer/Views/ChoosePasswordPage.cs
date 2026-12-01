@@ -62,7 +62,7 @@ public sealed partial class ChoosePasswordPage : Page
         StackPanel PasswordGroup(string key, string label, PasswordBox input)
         {
             var group = new StackPanel { Spacing = 8 };
-            group.Children.Add(new TextBlock { Text = label, FontSize = 14, Height = 14, LineHeight = 14,
+            group.Children.Add(new TextBlock { Text = label, FontSize = 14, LineHeight = 14,
                 LineStackingStrategy = LineStackingStrategy.BlockLineHeight, FontWeight = Microsoft.UI.Text.FontWeights.Medium });
             Localized.SetText(group.Children[0], key);
             group.Children.Add(PasswordReveal.Wrap(input)); return group;
@@ -78,12 +78,12 @@ public sealed partial class ChoosePasswordPage : Page
         _save.Style = (Style)Application.Current.Resources["AccentButtonStyle"];
         _save.Height = 36; _save.MinHeight = 36; _save.Padding = new Thickness(12, 4, 12, 4);
         fields.Children.Add(_save); content.Children.Add(fields);
-        var footer = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Height = 20, HorizontalAlignment = HorizontalAlignment.Center };
+        var footer = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, HorizontalAlignment = HorizontalAlignment.Center };
         footer.Children.Add(new TextBlock { Text = "Not you?", FontSize = 14, VerticalAlignment = VerticalAlignment.Center,
             Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SecondaryTextBrush"] });
         var signOut = new HyperlinkButton { Content = new TextBlock { Text = "Sign out", FontSize = 14,
             TextDecorations = Windows.UI.Text.TextDecorations.Underline, Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["PrimaryTextBrush"] },
-            FontSize = 14, Padding = new Thickness(0), MinHeight = 0, MinWidth = 0, Height = 20 };
+            FontSize = 14, Padding = new Thickness(0), MinHeight = 20, MinWidth = 0 };
         Localized.SetText(footer.Children[0], "web.auth.choosePassword.notYou");
         ((TextBlock)footer.Children[0]).Visibility = Visibility.Collapsed;
         Localized.SetText((TextBlock)signOut.Content, "web.auth.choosePassword.notYou");

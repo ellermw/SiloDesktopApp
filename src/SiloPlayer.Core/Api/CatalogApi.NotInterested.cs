@@ -2,12 +2,6 @@ using SiloPlayer.Core.Models.Catalog;
 
 namespace SiloPlayer.Core.Api;
 
-public sealed class NotInterestedMark
-{
-    public string ItemId { get; set; } = "";
-    public DateTimeOffset MarkedAt { get; set; }
-}
-
 public partial class CatalogApi
 {
     private sealed class NotInterestedCapability { public string State { get; set; } = "unsupported"; }
@@ -47,18 +41,6 @@ public partial class CatalogApi
         var page = await client.SendRequestAsync<CatalogResponse>(context, HttpMethod.Get, path, null, ct);
         EnsureNotInterestedContext(context, ct);
         return page;
-    }
-
-    public async Task<NotInterestedMark?> GetNotInterestedMarkAsync(ApiRequestContext context, string itemId, CancellationToken ct = default)
-    {
-        try
-        {
-            var mark = await client.SendRequestAsync<NotInterestedMark>(context, HttpMethod.Get,
-                "/api/v2/not-interested/" + Uri.EscapeDataString(itemId), null, ct);
-            EnsureNotInterestedContext(context, ct);
-            return mark;
-        }
-        catch (ApiException ex) when (ex.StatusCode == 404) { EnsureNotInterestedContext(context, ct); return null; }
     }
 
     public async Task SetNotInterestedAsync(ApiRequestContext context, string itemId, string type, bool marked, CancellationToken ct = default)

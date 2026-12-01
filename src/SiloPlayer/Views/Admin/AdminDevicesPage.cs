@@ -102,7 +102,6 @@ public sealed partial class AdminDevicesPage : Page, IAdminPageSuspension
         _scopeHost = scope; RenderPulse(); RenderFilters(); RenderList(); LayoutPanes();
     }
     private StackPanel? _scopeHost;
-    private static void DetachFromParent(FrameworkElement element) { if (element.Parent is Panel panel) panel.Children.Remove(element); }
 
     private void LayoutPanes()
     {

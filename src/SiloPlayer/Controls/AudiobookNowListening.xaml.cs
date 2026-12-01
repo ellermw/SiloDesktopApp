@@ -247,25 +247,6 @@ public sealed partial class AudiobookNowListening : UserControl
 
     private void OnSeekPreferencesChanged() { UpdateSkipButtonLabels(_settings.Load()); BuildFlyouts(); }
 
-    private MenuFlyoutSubItem BuildSkipSubmenu(string label, bool backward, int selected)
-    {
-        var submenu = new MenuFlyoutSubItem { Text = label };
-        foreach (var seconds in new[] { 5, 10, 15, 30, 45, 60, 90 })
-        {
-            var item = new ToggleMenuFlyoutItem { Text = SiloPlayer.Core.Localization.AppStrings.Get("web.player.seekBar.positionSeconds",
-                new Dictionary<string, object?> { ["seconds"] = seconds }, fallback: $"{seconds} seconds"), IsChecked = seconds == selected };
-            item.Click += async (_, _) =>
-            {
-                var config = _settings.Load();
-                await _player.SaveSeekIntervalAsync(true, backward, seconds);
-                UpdateSkipButtonLabels(config);
-                BuildFlyouts();
-            };
-            submenu.Items.Add(item);
-        }
-        return submenu;
-    }
-
     /// <summary>Official #4296: opening Now Listening starts keyboard focus on its Back control.</summary>
     public bool FocusCollapseButton() =>
         Visibility == Visibility.Visible && global::SiloPlayer.Helpers.NowListeningFocusScope.TryFocus(CollapseButton);

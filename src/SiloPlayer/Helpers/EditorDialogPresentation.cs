@@ -169,7 +169,6 @@ internal static class EditorDialogPresentation
     internal static T KeyedHeader<T>(this T element, string key) where T : FrameworkElement { Localized.SetHeader(element, key); return element; }
     internal static T KeyedPlaceholder<T>(this T element, string key) where T : FrameworkElement { Localized.SetPlaceholder(element, key); return element; }
     internal static T KeyedName<T>(this T element, string key) where T : FrameworkElement { Localized.SetName(element, key); return element; }
-    internal static T KeyedToolTip<T>(this T element, string key) where T : FrameworkElement { Localized.SetToolTip(element, key); return element; }
     internal static ContentDialog KeyedDialog(this ContentDialog dialog, string? title = null, string? primary = null, string? secondary = null, string? close = null)
     {
         if (title != null) Localized.SetTitle(dialog, title);

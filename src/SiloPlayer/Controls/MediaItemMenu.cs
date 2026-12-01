@@ -491,23 +491,6 @@ public static class MediaItemMenu
         }
     }
 
-    private static MenuFlyoutItem BuildItem(Func<string> text, string glyph, Action onClick)
-    {
-        var item = new MenuFlyoutItem
-        {
-            Text = text(),
-            Icon = new FontIcon { Glyph = glyph },
-        };
-        MediaItemCardActions.BindText(item, "menu-label", element =>
-        {
-            element.Text = text();
-            AutomationProperties.SetName(element, element.Text);
-            AppLocalization.ApplyDirection(element);
-        });
-        item.Click += (_, _) => onClick();
-        return item;
-    }
-
     private static MenuFlyoutItem BuildItem(Func<string> text, string glyph, Func<Task> onClickAsync)
     {
         var item = new MenuFlyoutItem

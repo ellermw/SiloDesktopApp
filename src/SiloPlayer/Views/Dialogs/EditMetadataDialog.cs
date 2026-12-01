@@ -342,7 +342,7 @@ public sealed partial class EditMetadataDialog : ContentDialog
     private Grid Label(string key, string text)
     {
         var row = new Grid();
-        var labelBlock = new TextBlock { Text = text, FontSize = 12, Height = 12, LineHeight = 12, LineStackingStrategy = LineStackingStrategy.BlockLineHeight, VerticalAlignment = VerticalAlignment.Center, Foreground = Brush("SecondaryTextBrush"), FontWeight = FontWeights.Medium }.Keyed(FieldKey(key) ?? "");
+        var labelBlock = new TextBlock { Text = text, FontSize = 12, LineHeight = 12, LineStackingStrategy = LineStackingStrategy.BlockLineHeight, VerticalAlignment = VerticalAlignment.Center, Foreground = Brush("SecondaryTextBrush"), FontWeight = FontWeights.Medium }.Keyed(FieldKey(key) ?? "");
         _labelBlocks[key] = labelBlock; row.Children.Add(labelBlock);
         if (_state.FieldLockMap.TryGetValue(key, out var field))
         {
@@ -397,12 +397,6 @@ public sealed partial class EditMetadataDialog : ContentDialog
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetLabeledBy(input, _labelBlocks[key]);
         input.ValueChanged += (_, _) => { if (_updatingForm) return; CaptureVisibleValue(key, double.IsNaN(input.Value) ? null : input.Value); RefreshLocks(); };
         group.Children.Add(input); panel.Children.Add(group);
-    }
-    private void Choice(StackPanel panel, string key, string label, string[] options)
-    {
-        var input = new ComboBox { Header = label, ItemsSource = options, SelectedItem = _state.Fields[key], HorizontalAlignment = HorizontalAlignment.Stretch };
-        _choiceInputs[key] = input;
-        input.SelectionChanged += (_, _) => { if (!_updatingForm) CaptureVisibleValue(key, input.SelectedItem as string ?? ""); }; _fieldGroups[key] = input; panel.Children.Add(input);
     }
     private async void Save(ContentDialog sender, ContentDialogButtonClickEventArgs args)
     {
