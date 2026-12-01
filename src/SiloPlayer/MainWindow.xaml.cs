@@ -1073,7 +1073,22 @@ public sealed partial class MainWindow : Window
         var availableWidth = layout.ColumnWidth;
         PlayingNextHero.Width = availableWidth;
         PlayingNextHero.Height = Math.Min(availableWidth * 9 / 16, Math.Min(windowHeight * .3, 300));
+        FitPlayingNextHeroBesideGutter();
         PositionPlayingNextVideo();
+    }
+
+    private bool _playingNextGutterWatched;
+
+    // The picture has a fixed width. While the column scrolls it gives up the scrollbar's gutter instead of being cut by it;
+    // its height stays, so the gutter cannot flip the column between scrolling and fitting.
+    private void FitPlayingNextHeroBesideGutter()
+    {
+        if (!_playingNextGutterWatched)
+        {
+            _playingNextGutterWatched = true;
+            PlayingNextScroller.RegisterPropertyChangedCallback(Control.PaddingProperty, (_, _) => FitPlayingNextHeroBesideGutter());
+        }
+        PlayingNextHero.MaxWidth = Math.Max(0, PlayingNextHero.Width - PlayingNextScroller.Padding.Right);
     }
 
     private void PlayingNextFinishingSlot_SizeChanged(object sender, SizeChangedEventArgs e) => PositionPlayingNextVideo();
