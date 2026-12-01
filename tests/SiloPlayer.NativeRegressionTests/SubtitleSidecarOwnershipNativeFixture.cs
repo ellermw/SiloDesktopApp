@@ -1707,7 +1707,9 @@ internal static class SubtitleSidecarOwnershipNativeFixture
             if (scenario is "no-context-load" or "newer-off" or "newer-track" or "profile")
                 Require(!notices.Any(n => n.Contains("still preparing", StringComparison.Ordinal) || n.Contains("could not be loaded", StringComparison.Ordinal)),
                     "A superseded or reload-retired read emitted a busy/error notice.");
-            if (readFailure && !urlFallback || translationCompleted || scenario is "exhausted" or "profile" or "superseded-exhausted" or "missing-native-503" or "no-context-sync-stop" or "fallback-profile" or "fallback-load" or "fallback-sync-stop")
+            // Not fallback-load: like the busy "load" case it calls LoadSubtitles alone, which the app runs only
+            // after a new file has loaded. That clears the old file's SID map, so the old SID cannot be proven.
+            if (readFailure && !urlFallback || translationCompleted || scenario is "exhausted" or "profile" or "superseded-exhausted" or "missing-native-503" or "no-context-sync-stop" or "fallback-profile" or "fallback-sync-stop")
             {
                 Require(service.ActiveSubtitleServerIndex == 1, "Busy failure replaced the accepted server subtitle selection.");
                 Require(mpv.GetPropertyDouble("sid") == priorSid, "Busy failure changed the accepted native SID.");
