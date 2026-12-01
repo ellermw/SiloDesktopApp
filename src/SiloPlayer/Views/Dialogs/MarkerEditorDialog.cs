@@ -53,9 +53,25 @@ public sealed partial class MarkerEditorDialog : ItemScopedDialog
         foreach (var field in _fields.Values) field.Start.Text = field.End.Text = "";
         _history.Children.Clear();
         if (AuthorizationPolicy.IsActingAdmin(Auth)) _ = LoadHistoryAsync(fileId, revision);
-        var markers = fileId is int file
-            ? await _api.GetFileMarkersAsync(Context, file, Lifetime.Token)
-            : await _api.GetMarkersAsync(Context, ItemId, Lifetime.Token);
+        JsonElement markers;
+        try
+        {
+            markers = fileId is int file
+                ? await _api.GetFileMarkersAsync(Context, file, Lifetime.Token)
+                : await _api.GetMarkersAsync(Context, ItemId, Lifetime.Token);
+        }
+        catch (ApiException error) when (fileId.HasValue && error.StatusCode == 404)
+        {
+            if (revision != LoadRevision) return;
+            RequireAuthority();
+            _selectedFileId = null;
+            if (_versionRow != null) _versionRow.Visibility = Visibility.Collapsed;
+            Body.Children.Insert(Body.Children.IndexOf(Status), Text(AppStrings.Get("desktop.markers.itemFallback",
+                fallback: "Version-specific markers are unavailable. Changes will use the title’s marker settings instead."), muted: true));
+            // Start a new revision so late file history cannot replace item history.
+            await LoadSafelyAsync();
+            return;
+        }
         if (revision != LoadRevision) return;
         RequireAuthority();
         _original = markers;
@@ -116,6 +132,6 @@ public sealed partial class MarkerEditorDialog : ItemScopedDialog
     protected override void SetEditing(bool enabled)
     {
         foreach (var field in _fields.Values) field.Start.IsEnabled = field.End.IsEnabled = field.Clear.IsEnabled = enabled;
-        if (_versionPicker != null) _versionPicker.IsEnabled = !Busy && CanAct;
+        if (_versionPicker != null) _versionPicker.IsEnabled = _selectedFileId.HasValue && !Busy && CanAct;
     }
 }

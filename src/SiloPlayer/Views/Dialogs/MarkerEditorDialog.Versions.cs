@@ -12,6 +12,7 @@ namespace SiloPlayer.Views.Dialogs;
 public sealed partial class MarkerEditorDialog
 {
     private ComboBox? _versionPicker;
+    private Grid? _versionRow;
     private int? _selectedFileId;
 
     private void ConfigureVersionPicker(IReadOnlyList<FileVersion> versions, IReadOnlyList<PlaybackVariant>? variants, int? defaultFileId)
@@ -44,7 +45,7 @@ public sealed partial class MarkerEditorDialog
         var fileName = Text("", 12, muted: true);
         fileName.TextWrapping = TextWrapping.NoWrap;
         fileName.TextTrimming = TextTrimming.CharacterEllipsis;
-        var row = new Grid { ColumnSpacing = 8, RowSpacing = 4 };
+        var row = _versionRow = new Grid { ColumnSpacing = 8, RowSpacing = 4 };
         row.ColumnDefinitions.Add(new() { Width = new GridLength(88) });
         row.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
         row.RowDefinitions.Add(new() { Height = GridLength.Auto });
@@ -83,7 +84,7 @@ public sealed partial class MarkerEditorDialog
         SetFileName(choices[selected].File);
         picker.SelectionChanged += async (_, _) =>
         {
-            if (Busy || !CanAct || picker.SelectedItem is not ComboBoxItem { Tag: FileVersion file } || file.FileId == _selectedFileId) return;
+            if (!_selectedFileId.HasValue || Busy || !CanAct || picker.SelectedItem is not ComboBoxItem { Tag: FileVersion file } || file.FileId == _selectedFileId) return;
             _selectedFileId = file.FileId;
             SetFileName(file);
             await LoadSafelyAsync();

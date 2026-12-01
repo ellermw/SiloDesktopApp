@@ -123,6 +123,28 @@ internal static class MarkerVersionPickerNativeFixture
                     "No usable version falls back to the original item route without a chooser.");
             }
             finally { dialog.Hide(); await showing; }
+
+            auth.SetCurrentUser(new() { Id = "fixture", Role = "admin" });
+            wire.LegacyItemRoutesOnly = true;
+            before = wire.Requests.Count;
+            dialog = New(versions, variants, alternate.FileId); showing = dialog.ShowAsync();
+            try
+            {
+                await Until(() => dialog.IsPrimaryButtonEnabled && HasText(dialog, "History 0"));
+                var reads = wire.Requests.Skip(before).ToArray();
+                Check(Picker(dialog) is not { Parent: Grid { Visibility: Visibility.Visible } } && Start(dialog).Text == "1:30" &&
+                    HasText(dialog, "Version-specific markers are unavailable. Changes will use the title’s marker settings instead.") &&
+                    reads.Contains("GET /api/v2/markers/files/21") && reads.Contains("GET /api/v2/markers/items/fixture") &&
+                    reads.Contains("GET /api/v2/admin/markers/items/fixture/history?limit=25"),
+                    "A missing file route hides the chooser and loads the title’s markers and history.");
+                Start(dialog).Text = "1:35";
+                Invoke(Descendants<Button>(dialog).Single(button => button.Name == "PrimaryButton"));
+                await Until(() => showing.Status != Windows.Foundation.AsyncStatus.Started);
+                Check(dialog.HasSaved && wire.Starts[0] == 95 && wire.Starts[21] == 81 &&
+                    wire.Requests.Skip(before).Where(request => request.StartsWith("PUT ")).SequenceEqual(["PUT /api/v2/markers/items/fixture"]),
+                    "Saving after a file-route 404 edits only the title through the original item route.");
+            }
+            finally { dialog.Hide(); await showing; }
         }
         finally { servicesSlot.SetValue(null, parentServices); }
 
@@ -184,7 +206,7 @@ internal static class MarkerVersionPickerNativeFixture
     private sealed class Wire : HttpMessageHandler
     {
         internal readonly ConcurrentQueue<string> Requests = new();
-        internal readonly ConcurrentDictionary<int, int> Starts = new(new Dictionary<int, int> { [11] = 71, [12] = 72, [13] = 73, [21] = 81 });
+        internal readonly ConcurrentDictionary<int, int> Starts = new(new Dictionary<int, int> { [0] = 90, [11] = 71, [12] = 72, [13] = 73, [21] = 81 });
         internal readonly TaskCompletionSource FirstMarkerStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal readonly TaskCompletionSource FirstHistoryStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal readonly TaskCompletionSource FirstMarkerDelivered = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -192,11 +214,14 @@ internal static class MarkerVersionPickerNativeFixture
         internal readonly TaskCompletionSource ReleaseFirst = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource? SaveGate;
         internal bool HoldFirst;
+        internal bool LegacyItemRoutesOnly;
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var path = request.RequestUri!.AbsolutePath;
             Requests.Enqueue(request.Method + " " + request.RequestUri.PathAndQuery);
+            if (LegacyItemRoutesOnly && path.Contains("/markers/files/", StringComparison.Ordinal))
+                return new(HttpStatusCode.NotFound) { Content = new StringContent("404 page not found") };
             var segments = path.Split('/');
             var history = segments[^1] == "history";
             var id = int.TryParse(segments[history ? ^2 : ^1], out var fileId) ? fileId : 0;
@@ -213,7 +238,7 @@ internal static class MarkerVersionPickerNativeFixture
                 if (SaveGate is { } gate) await gate.Task.WaitAsync(ct);
                 Starts[id] = start;
             }
-            var position = id == 0 ? 90 : Starts[id];
+            var position = Starts[id];
             var range = new { start_seconds = position, end_seconds = 120 };
             return new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(history
                 ? (object)new { history = new[] { new { created_at = "2026-10-09T16:04:00Z", username = $"History {id}", segment = "intro", action = "set", before = (object?)null, after = range } } }
