@@ -1,0 +1,243 @@
+using System.Diagnostics;
+using System.Net;
+using System.Reflection;
+using System.Text;
+using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using SiloPlayer;
+using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Services;
+using SiloPlayer.Helpers;
+using SiloPlayer.Services;
+using SiloPlayer.ViewModels;
+using SiloPlayer.Views;
+
+internal static class RequestsForYouStallNativeFixture
+{
+    private const int DiscoveryRows = 10;
+    private const int TitlesPerDiscoveryRow = 24;
+    private const int ForYouRows = 4;
+    private const double GapLimitMs = 180;
+
+    internal static async Task RunAsync(StackPanel parent)
+    {
+        using var wire = new Wire();
+        using var http = new HttpClient(wire);
+        var client = new SiloApiClient(http);
+        client.SetBaseUrl("https://requests-for-you.invalid");
+        using var auth = new AuthService(client, new AuthApi(client), credentialStore: null);
+        var outer = App.Services;
+        var navigation = new NavigationService();
+        using var services = new ServiceCollection()
+            .AddSingleton(http).AddSingleton(client).AddSingleton(auth).AddSingleton(navigation)
+            .AddSingleton<RequestsApi>().AddSingleton<HomeApi>().AddSingleton<CatalogApi>()
+            .AddSingleton<RecommendationsApi>().AddSingleton<SettingsApi>().AddSingleton<EventChannelClient>()
+            .AddSingleton<UICustomizationService>().AddSingleton<CardOverlayService>()
+            .AddSingleton(outer.GetRequiredService<SettingsService>()).AddSingleton(outer.GetRequiredService<ImageService>())
+            .AddSingleton(outer.GetRequiredService<PlayerService>())
+            .AddTransient<HomeViewModel>().AddTransient<RequestsViewModel>().AddTransient<RecommendationsViewModel>()
+            .BuildServiceProvider();
+        var field = typeof(App).GetField("_services", BindingFlags.Static | BindingFlags.NonPublic)!;
+        var frame = new Frame { Width = 1200, Height = 800 };
+        navigation.Frame = frame;
+        field.SetValue(null, services);
+        parent.Children.Add(frame);
+        RequestsPage? requests = null;
+        try
+        {
+            navigation.Navigate<HomePage>();
+            var home = (HomePage)frame.Content;
+            await UntilAsync(() => home.IsLoaded && !home.ViewModel.LoadCommand.IsRunning, "Home");
+
+            await MeasureAsync(frame.DispatcherQueue, "Home to Requests", async () =>
+            {
+                navigation.Navigate<RequestsPage>();
+                requests = (RequestsPage)frame.Content;
+                await Task.WhenAll(wire.MineStarted.Task, wire.DiscoveryStarted.Task).WaitAsync(TimeSpan.FromSeconds(10));
+            });
+
+            var requestsPage = requests!;
+            var requestsLoad = requestsPage.ViewModel.LoadCommand.ExecutionTask!;
+            var discovery = (StackPanel)requestsPage.FindName("DiscoveryList");
+            RecommendationsPage? recommendations = null;
+            await MeasureAsync(frame.DispatcherQueue, "Requests to cold For You (Requests held)", async () =>
+            {
+                Require(!requestsLoad.IsCompleted && requestsPage.ViewModel.IsLoadingDiscovery && requestsPage.ViewModel.IsLoadingMine,
+                    "Requests must still have both reads in flight at departure.");
+                navigation.Navigate<RecommendationsPage>();
+                recommendations = (RecommendationsPage)frame.Content;
+                var rows = (StackPanel)recommendations.FindName("RowsPanel");
+                await UntilAsync(() => recommendations.IsLoaded && rows.Children.Count == ForYouRows,
+                    "cold For You recommendation rows");
+                await UntilAsync(() => !requestsPage.IsLoaded, "Requests unload");
+            });
+
+            var detachedRowsBefore = discovery.Children.Count;
+            var gap = await MeasureAsync(frame.DispatcherQueue, "late Requests responses on For You", async () =>
+            {
+                wire.ReleaseRequests.TrySetResult();
+                await requestsLoad.WaitAsync(TimeSpan.FromSeconds(10));
+            });
+            Require(requestsPage.ViewModel.DiscoverySections.Sum(section => section.Results.Count) == DiscoveryRows * TitlesPerDiscoveryRow,
+                "The held discovery payload did not reach the Requests model.");
+            Program.Log($"Detached Requests discovery controls before/after response: {detachedRowsBefore}/{discovery.Children.Count}.");
+
+            navigation.Navigate<RequestsPage>();
+            Require(ReferenceEquals(frame.Content, requestsPage), "The Frame must reuse the cached Requests page.");
+            await UntilAsync(() => requestsPage.IsLoaded && discovery.Children.Count == DiscoveryRows, "retained Requests discovery");
+            navigation.Navigate<RecommendationsPage>();
+            Require(ReferenceEquals(frame.Content, recommendations), "The Frame must reuse the cached For You page.");
+            await UntilAsync(() => recommendations!.IsLoaded, "retained For You");
+            Require(gap < GapLimitMs, $"Late Requests responses interrupted the For You dispatcher for {gap:F1} ms (limit {GapLimitMs:F0} ms).");
+            Program.Log("PASS: late Requests responses leave For You responsive and the cached pages retain their content.");
+        }
+        finally
+        {
+            wire.ReleaseRequests.TrySetResult();
+            await RequestFixtureLifecycle.DetachAsync(frame, () =>
+            {
+                navigation.NavigateImmediately(typeof(Page));
+                parent.Children.Remove(frame);
+                navigation.Frame = null;
+            }, requests);
+            // Poster cards can receive Unloaded after their containing page.
+            // Let their handlers access the fixture services while they drain.
+            await Task.Delay(150);
+            field.SetValue(null, outer);
+        }
+    }
+
+    private static async Task<double> MeasureAsync(DispatcherQueue dispatcher, string phase, Func<Task> exercise)
+    {
+        using var stop = new CancellationTokenSource();
+        var firstTick = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var settled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var lastTick = 0L;
+        var longestGap = TimeSpan.Zero;
+        var samples = 0;
+        var settleAt = int.MaxValue;
+        void Tick()
+        {
+            if (stop.IsCancellationRequested) return;
+            var now = Stopwatch.GetTimestamp();
+            if (samples++ > 0)
+            {
+                var elapsed = Stopwatch.GetElapsedTime(lastTick, now);
+                if (elapsed > longestGap) longestGap = elapsed;
+            }
+            lastTick = now;
+            firstTick.TrySetResult();
+            if (samples >= settleAt) settled.TrySetResult();
+        }
+
+        // Schedule the next sample from a worker even if WinUI is busy.
+        // Only the low-priority callback records time, on the UI thread.
+        var sampler = Task.Run(async () =>
+        {
+            using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(8));
+            while (await timer.WaitForNextTickAsync())
+            {
+                if (stop.IsCancellationRequested || !dispatcher.TryEnqueue(DispatcherQueuePriority.Low, Tick)) return;
+            }
+        });
+        try
+        {
+            await firstTick.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await exercise();
+            await Task.Delay(80); // Include the first ticks after the work and its queued UI callbacks.
+            // A normal-priority continuation can finish while low-priority
+            // callbacks are still starved. Measure through their recovery.
+            settleAt = samples + 3;
+            await settled.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        finally
+        {
+            stop.Cancel();
+            await sampler;
+            Program.Log($"Dispatcher gap [{phase}]: {longestGap.TotalMilliseconds:F1} ms ({samples} samples).");
+        }
+        return longestGap.TotalMilliseconds;
+    }
+
+    private static async Task UntilAsync(Func<bool> ready, string state)
+    {
+        var started = Stopwatch.GetTimestamp();
+        while (!ready())
+        {
+            if (Stopwatch.GetElapsedTime(started) > TimeSpan.FromSeconds(10))
+                throw new TimeoutException($"Timed out waiting for {state}.");
+            await Task.Delay(10);
+        }
+    }
+
+    private static void Require(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+
+    private sealed class Wire : HttpMessageHandler
+    {
+        private const string Empty = """{"items":[],"sections":[]}""";
+        internal readonly TaskCompletionSource MineStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource DiscoveryStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource ReleaseRequests = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        private readonly string _mine = JsonSerializer.Serialize(new
+        {
+            items = Enumerable.Range(1, 50).Select(id => new { id = $"request-{id}", title = $"Request {id}", status = "approved" })
+        });
+
+        private readonly string _discovery = MakeDiscovery();
+        private readonly string _recommendations = JsonSerializer.Serialize(new
+        {
+            items = Enumerable.Range(1, ForYouRows).Select(row => new
+            {
+                type = "cluster", title = $"Recommendations {row}", kind = "cluster", key = $"cluster-{row}",
+                items = Enumerable.Range(1, 12).Select(id => new { content_id = $"pick-{row}-{id}", type = "movie", title = $"Pick {id}" })
+            })
+        });
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            var body = Empty;
+            switch (path)
+            {
+                case "/api/v2/requests/status":
+                    body = """{"requests_enabled":true,"discover_rows_supported":true,"watchlist_titles_supported":true}""";
+                    break;
+                case "/api/v2/requests/mine":
+                    MineStarted.TrySetResult();
+                    await ReleaseRequests.Task.WaitAsync(ct);
+                    body = _mine;
+                    break;
+                case "/api/v2/requests/discover":
+                    DiscoveryStarted.TrySetResult();
+                    await ReleaseRequests.Task.WaitAsync(ct);
+                    body = _discovery;
+                    break;
+                case "/api/v2/recommendations/discover":
+                    body = _recommendations;
+                    break;
+            }
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+        }
+
+        private static string MakeDiscovery()
+        {
+            var rows = Enumerable.Range(1, DiscoveryRows).Select(row => new
+            {
+                key = $"chart-{row}", title = $"Discovery {row}", type = "tmdb_chart",
+                results = Enumerable.Range(1, TitlesPerDiscoveryRow).Select(id => new
+                {
+                    media_type = "movie", tmdb_id = row * 100 + id, title = $"Discovery title {id}",
+                    year = 2020, vote_average = 7.1, request = new { requestable = true }
+                })
+            }).ToArray();
+            return JsonSerializer.Serialize(new { items = rows, row_order = rows.Select(row => new { row.key, row.title, row.type }) });
+        }
+    }
+}
