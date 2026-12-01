@@ -113,17 +113,21 @@ internal static class ExpiredSessionResumeNativeFixture
             await Until(() => service.IsPaused && run.Mpv.IsPaused, 3, name + ": the player did not pause.");
             await Task.Delay(300);
             var pausedAt = run.Mpv.Position;
+            var clock = Stopwatch.StartNew();
             wire.Expire(run.SessionId);
             run.Media.Refuse(run.SessionId, MediaServer.Refusal.NotFound);
 
-            await Until(() => Replaced(run), 40, name + ": three failed reports did not replace the expired session.");
+            await Until(() => wire.Starts > run.Starts, 40, name + ": three failed reports did not start a replacement.");
+            var startedAfter = clock.Elapsed.TotalSeconds;
+            Check(startedAfter >= 13, $"{name}: the replacement started {startedAfter:F1}s after the expiry, before three keepalive reports could fail.");
+            await Until(() => Replaced(run), 20, name + ": the replacement did not load.");
             await Until(() => run.Mpv.Duration > 0, 10, name + ": the replacement did not load.");
             await Task.Delay(1000);
             AssertOneReplacement(run, expected: Math.Max(0, pausedAt - 2), tolerance: 0.6);
             Check(run.Mpv.IsPaused && service.IsPaused, name + ": the replacement did not keep the viewer's pause.");
             Check(wire.ProgressStatuses(run.SessionId).Count(status => status == 404) >= 3, name + ": the replacement did not come from three failed reports.");
             Check(wire.ReplanStatuses(run.SessionId).Length == 0, name + ": the expired session was replanned.");
-            Program.Log($"PASS: {name}: paused at {pausedAt:F1}s, one replacement at {StartPosition():F1}s, still paused.");
+            Program.Log($"PASS: {name}: paused at {pausedAt:F1}s, one replacement at {StartPosition():F1}s {startedAfter:F1}s after the expiry, still paused.");
             await EndAsync(run);
         }
 
@@ -132,12 +136,15 @@ internal static class ExpiredSessionResumeNativeFixture
         {
             var run = await BeginAsync(name, hls, proxyNode, cut: true);
             foreach (var answer in replanAnswers ?? Array.Empty<string>()) wire.QueueReplan(run.SessionId, answer);
+            var clock = Stopwatch.StartNew();
             wire.Expire(run.SessionId);
             run.Media.Refuse(run.SessionId, refusal);
 
+            await Until(() => wire.Starts > run.Starts, 30, name + ": no replacement started.");
+            // Media first: three failed keepalive reports need at least 14 s after the expiry (one every 7 s).
+            var startedAfter = clock.Elapsed.TotalSeconds;
+            Check(startedAfter < 12, $"{name}: the replacement started {startedAfter:F1}s after the expiry, so it waited for the keepalive.");
             await Until(() => Replaced(run), 30, name + ": the expired session was not replaced.");
-            // Media first: the replacement came from the media failure's check, not from three failed keepalive reports.
-            Check(wire.ProgressStatuses(run.SessionId).Count(status => status == 404) < 3, name + ": the replacement waited for the keepalive.");
             await PlayingAsync(run);
             AssertOneReplacement(run, expected: CutSeconds - 2, tolerance: 1.6);
             Check(run.Media.LoadsAfterRefusal(run.SessionId) == 0, name + ": the expired session's URL was reopened.");
@@ -152,7 +159,7 @@ internal static class ExpiredSessionResumeNativeFixture
                 Check(replans.Length == 0, name + ": a direct expiry was replanned instead of checked.");
                 Check(wire.ProgressStatuses(run.SessionId).Contains(404), name + ": the check before the reopen never asked.");
             }
-            Program.Log($"PASS: {name}: one replacement at {StartPosition():F1}s after a media {(int)refusal} and control [{string.Join(",", hls ? replans : wire.ProgressStatuses(run.SessionId))}]; still playing.");
+            Program.Log($"PASS: {name}: one replacement at {StartPosition():F1}s, started {startedAfter:F1}s after the expiry, after a media {(int)refusal} and control [{string.Join(",", hls ? replans : wire.ProgressStatuses(run.SessionId))}]; still playing.");
             await EndAsync(run);
         }
 
