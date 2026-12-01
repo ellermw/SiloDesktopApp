@@ -24,4 +24,19 @@ public sealed class PlaybackDialogHostSourceTests
         // The modal window itself stays a WinUI window that still reports its own changes.
         Assert.Contains("modalWindow.Changed += FollowVideo;", host, StringComparison.Ordinal);
     }
+
+    /// <summary>
+    /// When the video spans displays, each other display gets a scrim. Enumerating DisplayArea.FindAll() from C# throws
+    /// InvalidCastException, which the video window's message handler swallowed, so no scrim appeared. Behavior: native
+    /// native-subtitle-dialogs (oversized playback window).
+    /// </summary>
+    [Fact]
+    public void ScrimsReadEveryDisplayByIndex()
+    {
+        var host = File.ReadAllText(Path.Combine(TestRepository.Root, "src", "SiloPlayer", "Services", "PlaybackDialogHost.cs"));
+        Assert.DoesNotContain("in DisplayArea.FindAll()", host, StringComparison.Ordinal);
+        Assert.Contains("var areas = DisplayArea.FindAll();", host, StringComparison.Ordinal);
+        Assert.Contains("for (var index = 0; index < areas.Count; index++)", host, StringComparison.Ordinal);
+        Assert.Contains("var screen = areas[index].OuterBounds;", host, StringComparison.Ordinal);
+    }
 }

@@ -178,9 +178,11 @@ internal static class PlaybackDialogHost
             var used = new HashSet<RectInt32>();
             if (monitor is { } dialogMonitor && visible is { } region && !region.Equals(video))
             {
-                foreach (var area in DisplayArea.FindAll())
+                // FindAll's list cannot be enumerated from C# (GetEnumerator throws InvalidCastException), so index it.
+                var areas = DisplayArea.FindAll();
+                for (var index = 0; index < areas.Count; index++)
                 {
-                    var screen = area.OuterBounds;
+                    var screen = areas[index].OuterBounds;
                     if (screen.Equals(dialogMonitor) || Intersect(video, screen) is not { } extra || !used.Add(screen))
                         continue;
                     var created = !scrims.TryGetValue(screen, out var scrim);
