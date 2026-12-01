@@ -2132,6 +2132,9 @@ internal static partial class SubtitleIdentityNativeFixture
                 await active.Task.WaitAsync(TimeSpan.FromSeconds(4));
                 var selected = manager.CurrentSession!.SubtitleUrls.Single(track => track.Id == 91);
                 var sids = (Dictionary<int, int>)Get(service, "_loadedExternalSubtitleSids")!;
+                // The OSC highlight above is sent before the completed choice's preference PUT reaches the wire.
+                var preferenceDeadline = DateTime.UtcNow.AddSeconds(4);
+                while (Volatile.Read(ref wire.PreferenceWrites) < 1 && DateTime.UtcNow < preferenceDeadline) await Task.Delay(10);
                 Require(service.ActiveSubtitleServerIndex == selected.Index && ReferenceEquals(Get(service, "_executedSubtitleTrack"), selected) &&
                     sids.TryGetValue(selected.Index, out var sid) && mpv.GetPropertyDouble("sid") == sid &&
                     wire.PreferenceWrites == 1 && !mpv.IsPaused,
