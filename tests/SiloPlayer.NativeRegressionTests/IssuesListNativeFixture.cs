@@ -36,7 +36,8 @@ internal static class IssuesListNativeFixture
         var client = new SiloApiClient(http); client.SetBaseUrl(Host); client.SetProfile("viewer");
         using var auth = new AuthService(client, new AuthApi(client)); auth.SelectProfile("viewer");
         var api = new IssuesApi(client);
-        using var store = new IssueStatusStore(api, client, auth);
+        var clock = new StatusClock();
+        using var store = new IssueStatusStore(api, client, auth, clock);
         var settings = new SettingsService(Path.Combine(Program.ResultDirectory, "issues-list-settings"));
         var prefs = settings.Load(); prefs.UiTextScale = "default"; settings.Save(prefs);
         var theme = new ThemeService(settings, new SettingsApi(client));
@@ -63,12 +64,13 @@ internal static class IssuesListNativeFixture
                 // The page is retained between visits; start this width from an empty list.
                 page.ViewModel.Clear();
                 await Until(() => page.IsLoaded && Visible(page, "GateLoadingText"));
-                Require(!Visible(page, "TitleRow") && !Visible(page, "FilterGroup"), "the page waits behind the status gate");
+                Require(!Visible(page, "IssuesList") && !Visible(page, "TitleRow") && !Visible(page, "FilterGroup"), "the page waits behind the status gate");
                 Require(Text(page, "GateLoadingText") == "Loading...", "gate loading text (web.ui.loading): " + Text(page, "GateLoadingText"));
                 await Capture(frame, $"issues-gate-loading-{width}.png");
                 wire.StatusMode = "fail"; wire.StatusHold.SetResult();
                 await Until(() => Visible(page, "GateErrorPanel"));
                 Require(Text(page, "GateErrorText").Length > 0 && Visible(page, "GateRetryButton"), "the gate explains the failed status read and offers Try again");
+                Require(!Visible(page, "IssuesList"), "a failed status read shows only the gate error");
                 Program.Log("Gate failure text: " + Text(page, "GateErrorText"));
                 RequireUnclipped(page, width, "gate failed");
                 await Capture(frame, $"issues-gate-failed-{width}.png");
@@ -153,6 +155,13 @@ internal static class IssuesListNativeFixture
                 await Until(() => requested.Contains(typeof(HomePage)));
                 Program.Log($"PASS: issues list at {width}px: turning reporting off takes the page Home.");
 
+                requested.Clear();
+                frame.Navigate(typeof(Page));
+                await Until(() => !page.IsLoaded);
+                frame.Navigate(typeof(IssuesPage));
+                Require(ReferenceEquals(frame.Content, page), "the denied revisit uses the retained Issues page");
+                await Until(() => requested.Count(type => type == typeof(HomePage)) == 1);
+
                 // --- Extra Large text --------------------------------------------------------------------------------
                 wire.StatusMode = "available"; store.Reset(); page.ViewModel.Clear();
                 prefs = settings.Load(); prefs.UiTextScale = "x-large"; settings.Save(prefs);
@@ -169,7 +178,30 @@ internal static class IssuesListNativeFixture
                 prefs = settings.Load(); prefs.UiTextScale = "default"; settings.Save(prefs);
                 accessibility.ApplySaved(page);
                 Program.Log($"PASS: issues list at {width}px with Extra Large text: nothing clipped; title {title.FontSize}px.");
-                frame.Navigate(typeof(Page)); await Task.Delay(100);
+                frame.Navigate(typeof(Page));
+                await Until(() => !page.IsLoaded);
+
+                // The shell already read the new profile's status, but it is stale when the retained page opens.
+                auth.SelectProfile("second");
+                await store.GetAsync();
+                clock.Advance(IssueStatusStore.StaleAfter);
+                var statusReads = wire.StatusProfiles.Count;
+                var listReads = wire.Lists.Count;
+                var heldStatus = wire.StatusHold = new TaskCompletionSource();
+                wire.EmptyAll = true;
+                frame.Navigate(typeof(IssuesPage));
+                Require(ReferenceEquals(frame.Content, page), "the profile switch uses the retained Issues page");
+                await Until(() => page.IsLoaded && wire.StatusProfiles.Count > statusReads && Visible(page, "GateLoadingText"));
+                Require(wire.StatusProfiles.Last() == "second", "the status read is for the new profile");
+                Require(!Visible(page, "IssuesList") && !Visible(page, "LoadMoreButton") && page.ViewModel.Rows.Count == 0 && !page.ViewModel.HasMore,
+                    "the previous profile's reports and paging cursor are discarded while status is pending");
+                Require(wire.Lists.Count == listReads, "no list request starts behind the gate");
+                heldStatus.SetResult();
+                await Until(() => Visible(page, "EmptyCard"));
+                Require(wire.Lists.Skip(listReads).SequenceEqual(new[] { "/api/v2/issues?limit=25" }), "the new profile starts from the first page");
+                frame.Navigate(typeof(Page));
+                await Until(() => !page.IsLoaded);
+                auth.SelectProfile("viewer");
             }
         }
         finally
@@ -366,6 +398,14 @@ internal static class IssuesListNativeFixture
     }
     private sealed class Services(IServiceProvider owned, IServiceProvider previous) : IServiceProvider
     { public object? GetService(Type type) => owned.GetService(type) ?? previous.GetService(type); }
+
+    private sealed class StatusClock : TimeProvider
+    {
+        private long _ticks;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => Interlocked.Read(ref _ticks);
+        internal void Advance(TimeSpan time) => Interlocked.Add(ref _ticks, time.Ticks);
+    }
 
     internal sealed class Wire : HttpMessageHandler
     {

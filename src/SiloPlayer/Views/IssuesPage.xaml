@@ -10,8 +10,21 @@
     <!-- pages/Issues.tsx at bc17dc056. The list is the page's scroller and spans the page, so its scrollbar sits at the
          window edge; the centred max-w-4xl column and its px-4 sm:px-6 gutters are the list's own padding (Page_SizeChanged). -->
     <Grid x:Name="PageContent">
+        <!-- RequireIssuesEnabled: the status UI remains visible while the entire Issues list is hidden. -->
+        <ScrollViewer x:Name="GateContent" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel x:Name="GateColumn" Margin="16,48,16,48">
+                <TextBlock x:Name="GateLoadingText" Text="Loading..." loc:Localized.Text="web.ui.loading" FontSize="14" LineHeight="20"
+                           LineStackingStrategy="BlockLineHeight" AutomationProperties.LiveSetting="Polite" />
+                <StackPanel x:Name="GateErrorPanel" Spacing="12" Visibility="Collapsed">
+                    <TextBlock x:Name="GateErrorText" FontSize="14" LineHeight="20" LineStackingStrategy="BlockLineHeight" TextWrapping="Wrap"
+                               AutomationProperties.LiveSetting="Assertive" />
+                    <Button x:Name="GateRetryButton" Click="GateRetry_Click" Style="{StaticResource OutlineButtonStyle}" MinHeight="32" Padding="12,6"
+                            HorizontalAlignment="Left" Content="Try again" loc:Localized.Content="common.tryAgain" />
+                </StackPanel>
+            </StackPanel>
+        </ScrollViewer>
         <ListView x:Name="IssuesList" SelectionMode="None" IsItemClickEnabled="True" ItemClick="IssuesList_ItemClick"
-                  ContainerContentChanging="IssuesList_ContainerContentChanging" Padding="16,48,16,48"
+                  ContainerContentChanging="IssuesList_ContainerContentChanging" Padding="16,48,16,48" Visibility="Collapsed"
                   AutomationProperties.Name="Issues" loc:Localized.Name="web.issues.page.title">
             <ListView.Resources>
                 <SolidColorBrush x:Key="ListViewItemBackgroundPointerOver" Color="Transparent" />
@@ -60,16 +73,6 @@
                         <ToggleButton x:Name="FilterResolved" Tag="resolved" Checked="Filter_Toggled" Unchecked="Filter_Toggled" Style="{StaticResource GhostToggleButtonStyle}" MinHeight="32" Padding="12,6" Content="Resolved" loc:Localized.Content="web.issues.status.resolved" />
                         <ToggleButton x:Name="FilterDismissed" Tag="dismissed" Checked="Filter_Toggled" Unchecked="Filter_Toggled" Style="{StaticResource GhostToggleButtonStyle}" MinHeight="32" Padding="12,6" Content="Dismissed" loc:Localized.Content="web.issues.status.dismissed" />
                     </controls:WrapPanel>
-
-                    <!-- Gate (RequireIssuesEnabled): "Loading…", or the status load error with Try again. -->
-                    <TextBlock x:Name="GateLoadingText" Text="Loading..." loc:Localized.Text="web.ui.loading" FontSize="14" LineHeight="20"
-                               LineStackingStrategy="BlockLineHeight" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite" />
-                    <StackPanel x:Name="GateErrorPanel" Spacing="12" Visibility="Collapsed">
-                        <TextBlock x:Name="GateErrorText" FontSize="14" LineHeight="20" LineStackingStrategy="BlockLineHeight" TextWrapping="Wrap"
-                                   AutomationProperties.LiveSetting="Assertive" />
-                        <Button x:Name="GateRetryButton" Click="GateRetry_Click" Style="{StaticResource OutlineButtonStyle}" MinHeight="32" Padding="12,6"
-                                HorizontalAlignment="Left" Content="Try again" loc:Localized.Content="common.tryAgain" />
-                    </StackPanel>
 
                     <!-- Loading: four h-16 rounded-lg skeletons, space-y-2 -->
                     <StackPanel x:Name="LoadingSkeleton" Spacing="8" Visibility="Collapsed">

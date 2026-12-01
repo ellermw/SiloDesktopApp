@@ -23,6 +23,8 @@ public enum IssuesGateState
 /// </summary>
 public sealed class IssuesPageGate(IssueStatusStore status)
 {
+    private Task? _statusRead;
+
     public IssuesGateState State { get; private set; } = IssuesGateState.Loading;
 
     /// <summary>The failed read behind <see cref="IssuesGateState.Failed"/>.</summary>
@@ -31,28 +33,37 @@ public sealed class IssuesPageGate(IssueStatusStore status)
     /// <summary>Raised whenever <see cref="State"/> changes, on the thread that changed it.</summary>
     public event Action? Changed;
 
-    /// <summary>Reads the status (reusing a fresh answer) and settles the state. A cancelled visit leaves it as it was.</summary>
+    /// <summary>Hides the page until a visit has checked the reporting status.</summary>
+    public void Reset()
+    {
+        _statusRead = null;
+        Set(IssuesGateState.Loading, null);
+    }
+
+    /// <summary>Checks the status (reusing a fresh answer) before opening. A cancelled visit does not publish a result.</summary>
     public async Task EvaluateAsync(CancellationToken ct = default)
     {
-        if (status.Current is { } known) Set(known.CanReport ? IssuesGateState.Open : IssuesGateState.Closed, null);
-        else Set(IssuesGateState.Loading, null);
-        try
-        {
-            var answer = await status.GetAsync(ct);
-            Set(answer.CanReport ? IssuesGateState.Open : IssuesGateState.Closed, null);
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
-        catch (Exception error)
-        {
-            // The last answer for this viewer stands (WebUI keeps a query's data); without one the status is unknown.
-            if (status.Current is { } last) Set(last.CanReport ? IssuesGateState.Open : IssuesGateState.Closed, null);
-            else Set(IssuesGateState.Failed, error);
-        }
+        if (ct.IsCancellationRequested) return;
+        Reset();
+        var read = status.GetAsync(ct);
+        _statusRead = read;
+        Exception? error = null;
+        try { await read; }
+        catch (Exception failure) { error = failure; }
+        if (!ReferenceEquals(_statusRead, read)) return;
+        _statusRead = null;
+        if (ct.IsCancellationRequested) return;
+
+        // The last answer for this viewer stands (WebUI keeps a query's data); without one the status is unknown.
+        if (status.Current is { } last) Set(last.CanReport ? IssuesGateState.Open : IssuesGateState.Closed, null);
+        else if (error != null) Set(IssuesGateState.Failed, error);
     }
 
     /// <summary>The status store published a change: follow it. A forgotten answer (viewer changed) waits for a new read.</summary>
     public void Follow()
     {
+        // A queued notification must not reopen the gate on a stale snapshot during a visit's status read.
+        if (_statusRead != null) return;
         if (status.Current is { } known) Set(known.CanReport ? IssuesGateState.Open : IssuesGateState.Closed, null);
         else if (State != IssuesGateState.Failed) Set(IssuesGateState.Loading, null);
     }

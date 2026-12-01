@@ -77,6 +77,12 @@ public sealed partial class IssuesListViewModel : ObservableObject
         return ReloadAsync(showSkeleton: true);
     }
 
+    /// <summary>Discards another viewer's rows, paging cursor, and pending reads without starting a new read.</summary>
+    public void ClearIfOwnerChanged(ApiIdentityContext owner)
+    {
+        if (_owner is { } previous && previous != owner) Clear();
+    }
+
     /// <summary>
     /// The page became visible: read the list unless the one shown is for this viewer and filter, younger than
     /// 30 seconds, and nothing changed since. A list for another viewer is cleared first.
@@ -84,7 +90,7 @@ public sealed partial class IssuesListViewModel : ObservableObject
     public Task EnsureLoadedAsync()
     {
         var owner = _api.CaptureIdentityContext();
-        if (_owner is { } previous && previous != owner) Clear();
+        ClearIfOwnerChanged(owner);
         var fresh = !_stale && _loadedFilter == Filter && _owner == owner && _loadedRevision == _api.ReportsRevision &&
             _clock.GetElapsedTime(_loadedAt) < StaleAfter;
         if (fresh) return Task.CompletedTask;

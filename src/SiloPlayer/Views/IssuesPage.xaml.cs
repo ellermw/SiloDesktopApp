@@ -57,6 +57,7 @@ public sealed partial class IssuesPage : Page
         _visit = new CancellationTokenSource();
         var visit = _visit.Token;
         _redirected = false;
+        ViewModel.ClearIfOwnerChanged(_api.CaptureIdentityContext());
         ViewModel.PropertyChanged += ViewModel_PropertyChanged;
         ViewModel.Rows.CollectionChanged += Rows_CollectionChanged;
         ViewModel.ReportingRefused += ViewModel_ReportingRefused;
@@ -65,8 +66,6 @@ public sealed partial class IssuesPage : Page
         _api.ReportsChanged += Api_ReportsChanged;
         Render();
         await _gate.EvaluateAsync(visit);
-        if (visit.IsCancellationRequested || _gate.State != IssuesGateState.Open) return;
-        await ViewModel.EnsureLoadedAsync();
     }
 
     private void Page_Unloaded(object sender, RoutedEventArgs e)
@@ -78,6 +77,9 @@ public sealed partial class IssuesPage : Page
         _gate.Changed -= Gate_Changed;
         _status.Changed -= Status_Changed;
         _api.ReportsChanged -= Api_ReportsChanged;
+        // A retained page must not draw the last visit's content when it is reattached.
+        _gate.Reset();
+        Render();
     }
 
     // Status and report events arrive on any thread; the page follows them on its own.
@@ -94,15 +96,15 @@ public sealed partial class IssuesPage : Page
 
     private void Gate_Changed()
     {
+        if (_visit is not { IsCancellationRequested: false }) return;
+        if (_gate.State == IssuesGateState.Open) _ = ViewModel.EnsureLoadedAsync();
         Render();
-        if (_gate.State == IssuesGateState.Closed && IsLoaded && !_redirected)
+        if (_gate.State == IssuesGateState.Closed && !_redirected)
         {
             // <Navigate to="/" replace />: reporting is off, so the page leaves without a Back entry.
             _redirected = true;
             App.Services.GetRequiredService<NavigationService>().NavigateReplacingCurrentEntry<HomePage>();
         }
-        else if (_gate.State == IssuesGateState.Open && IsLoaded)
-            _ = ViewModel.EnsureLoadedAsync();
     }
 
     private void ViewModel_PropertyChanged(object? sender, PropertyChangedEventArgs e) => Render();
@@ -118,7 +120,6 @@ public sealed partial class IssuesPage : Page
     {
         if (_visit is not { IsCancellationRequested: false } visit) return;
         await _gate.EvaluateAsync(visit.Token);
-        if (!visit.IsCancellationRequested && _gate.State == IssuesGateState.Open) await ViewModel.EnsureLoadedAsync();
     }
 
     private void ListRetry_Click(object sender, RoutedEventArgs e) => _ = ViewModel.RetryAsync();
@@ -187,7 +188,8 @@ public sealed partial class IssuesPage : Page
         EmptyCard.Visibility = open && ViewModel.IsEmpty ? Visibility.Visible : Visibility.Collapsed;
         EmptyTitleText.Text = AppStrings.Get(ViewModel.EmptyTitleKey);
         EmptyDetailText.Visibility = ViewModel.ShowsEmptyDetail ? Visibility.Visible : Visibility.Collapsed;
-        IssuesList.Visibility = Visibility.Visible;
+        IssuesList.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        GateContent.Visibility = open ? Visibility.Collapsed : Visibility.Visible;
         LoadMoreButton.Visibility = open && ViewModel.HasMore && ViewModel.Rows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         LoadMoreButton.IsEnabled = !ViewModel.IsLoadingMore;
         LoadMoreText.Text = AppStrings.Get(ViewModel.IsLoadingMore ? "web.issues.list.loadingMore" : "web.issues.list.loadMore");
@@ -204,7 +206,7 @@ public sealed partial class IssuesPage : Page
         var column = Math.Min(width, 896);
         var side = (width - column) / 2 + gutter;
         var vertical = viewport >= 1024 ? 64 : 48;
-        IssuesList.Padding = new Thickness(side, vertical, side, vertical);
+        GateColumn.Margin = IssuesList.Padding = new Thickness(side, vertical, side, vertical);
         ListHeader.Width = Math.Max(0, column - 2 * gutter);
         // sm: the flag grows to h-7 and the heading to text-3xl. Two headings keep their own text-size baselines.
         var small = viewport < 640;
