@@ -11,9 +11,10 @@ public sealed class SubtitleReviewRegressionTests
         var ordinary = owner[owner.IndexOf("internal bool CanUseSession", StringComparison.Ordinal)..];
         Assert.DoesNotContain("HasCurrentSubtitleChoice", ordinary);
         var service = Read("PlayerService.cs");
-        var ownerAdmission = Between(service, "private Task<bool> TrySetSubtitleTrackAndPersistForOwnerAsync(", "private async Task<bool> TrySetSubtitleTrackAndPersistAsync(");
-        Assert.Contains("currentOwner.IsCurrent && currentOwner.HasCurrentSubtitleChoice", ownerAdmission);
-        Assert.Contains("currentOwner: currentOwner", ownerAdmission);
+        var refresh = Between(service, "internal async Task RefreshSubtitlesAfterAiForOwnerAsync(", "public Func<bool> BeginSubtitleActivationIntent()");
+        Assert.Contains("acceptActivation: () => Current() && mayActivate?.Invoke() != false &&", refresh);
+        Assert.Contains("currentOwner?.HasCurrentSubtitleChoice != false", refresh);
+        Assert.Contains("currentOwner: currentOwner", refresh);
         var admission = Between(service, "private async Task<bool> TrySetSubtitleTrackAndPersistAsync(", "private bool MatchesSubtitlePreference(");
         Assert.Contains("if (currentOwner == null) Interlocked.Increment(ref _manualSubtitleChoiceVersion);", admission);
         var activation = Between(admission, "bool CurrentReadChoice() =>", "void RetireReadChoice()");

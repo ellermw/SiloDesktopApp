@@ -823,7 +823,7 @@ internal static class Oct24SubtitleAdoptionNativeFixture
             var cycleWrites = wire.PreferenceWrites;
             var cycleReplans = wire.Replans.Count;
             Require(manager.IsSubtitleSelectionAutomatic, "Cycle fixture did not establish startup Auto.");
-            Call(service, "CycleSubtitleBackward");
+            Call(service, "CycleSubtitle", false);
             Require(service.ActiveSubtitleServerIndex == -1 && mpv.GetPropertyDouble("sid") <= 0 &&
                 !manager.IsSubtitleSelectionAutomatic && !manager.CaptureLocalSubtitleIntent().IsAutomatic &&
                 manager.SubtitleSelectionForLoad == -1 && wire.PreferenceWrites == cycleWrites,

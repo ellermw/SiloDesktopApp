@@ -1294,13 +1294,6 @@ public partial class PlayerService : IDisposable
     public async Task SetSubtitleTrackAndPersistAsync(int mpvTrackIndex, string? language, SubtitleTrackInfo? track)
         => await TrySetSubtitleTrackAndPersistAsync(mpvTrackIndex, language, track);
 
-    private Task<bool> TrySetSubtitleTrackAndPersistForOwnerAsync(int mpvTrackIndex, string? language,
-        SubtitleTrackInfo? track, SubtitleOperationOwner? currentOwner)
-        => TrySetSubtitleTrackAndPersistAsync(mpvTrackIndex, language, track,
-            claimActivation: currentOwner == null,
-            acceptActivation: currentOwner == null ? null : () => currentOwner.IsCurrent && currentOwner.HasCurrentSubtitleChoice,
-            currentOwner: currentOwner);
-
     private async Task<bool> TrySetSubtitleTrackAndPersistAsync(int mpvTrackIndex, string? language, SubtitleTrackInfo? track,
         bool claimActivation = true, Func<bool>? acceptActivation = null, SubtitleOperationOwner? currentOwner = null)
     {
@@ -7156,20 +7149,6 @@ public partial class PlayerService : IDisposable
     /// <summary>The selected server subtitle-track index, or -1 when subtitles are off.</summary>
     public int ActiveSubtitleServerIndex => _activeSubtitleServerIndex;
 
-    private bool HasSubtitleSelectionRoute(SubtitleTrackInfo track,
-        Func<SubtitleTrackInfo, int> resolveNativeSid, IReadOnlySet<int>? sidecarIndices)
-    {
-        if (track.Unplayable) return false;
-        if (IsBurnedInSubtitle(_playbackManager?.CurrentSession, track) || IsUnsupportedBitmapSubtitle(track)) return true;
-        if (string.Equals(track.Source, "embedded", StringComparison.OrdinalIgnoreCase) &&
-            CanUseNativeEmbeddedSubtitleTrack() && resolveNativeSid(track) > 0) return true;
-        if (sidecarIndices != null) return sidecarIndices.Contains(track.Index);
-        return _playbackManager?.GetSubtitleUrls().Any(pair => pair.Track.Index == track.Index &&
-            Uri.TryCreate(pair.FullUrl, UriKind.Absolute, out var url) && url.Scheme is "http" or "https") == true;
-    }
-
-    private void CycleSubtitleBackward() => CycleSubtitle(forward: false);
-
     private void CycleSubtitle(bool forward)
     {
         // Like mpv's local cycle, this gesture neither downloads subtitles nor
@@ -7448,20 +7427,6 @@ public partial class PlayerService : IDisposable
             ShowNotice("Subtitle unavailable", "This subtitle cannot be selected in the current stream. Choose another subtitle or turn subtitles off.", "warning");
     }
 
-    private void ShowSubtitleSidecarFailure(string? downloadError, bool showUnavailable = true)
-    {
-        if (downloadError == null)
-        {
-            ShowSubtitleSelectionUnavailable(showUnavailable);
-            return;
-        }
-        // Download failures need feedback even for saved/automatic choices.
-        ShowSubtitleSelectionUnavailable(showNotice: false);
-        ShowNotice("Subtitle could not load", downloadError, "warning");
-    }
-
-    private bool SelectSubtitleTrack(SubtitleTrackInfo track) => SelectSubtitleTrackForOwner(track, null);
-
     private bool SelectSubtitleTrackForOwner(SubtitleTrackInfo track, Func<bool>? selectionOwner)
     {
         if (_mpv == null || track.Unplayable || !HasSubtitleSelectionRoute(track)) return false;
@@ -7629,9 +7594,6 @@ public partial class PlayerService : IDisposable
 
     private Task<SubtitlePrefetchOutcome> PrefetchSubtitleSidecarForSelectionAsync(SubtitleTrackInfo track, Func<bool> current)
         => PrefetchSubtitleSidecarForOwnerAsync(track, current);
-
-    private async Task<SubtitlePrefetchOutcome> PrefetchSubtitleSidecarAsync(SubtitleTrackInfo track)
-        => await PrefetchSubtitleSidecarForOwnerAsync(track, null);
 
     private async Task<SubtitlePrefetchOutcome> PrefetchSubtitleSidecarForOwnerAsync(SubtitleTrackInfo track, Func<bool>? currentOwner)
     {
@@ -7842,15 +7804,6 @@ public partial class PlayerService : IDisposable
         lock (manager.SubtitleInventorySyncRoot)
             return ResolveNativeEmbeddedSidFromSnapshot(track, CaptureSubtitleSelectionRoutes());
     }
-
-    private int ResolveNativeEmbeddedSidFromInventory(SubtitleTrackInfo track,
-        IReadOnlyList<NativeSubtitleTrack> nativeTracks, bool ffmpegIndices, bool containerIds)
-        => ResolveNativeEmbeddedSidFromSnapshot(track, new(nativeTracks, ffmpegIndices, containerIds,
-            _playbackManager?.CurrentSession?.ProtocolVersion < 3, [], _playbackManager?.CurrentSession));
-
-    private int ResolveNativeEmbeddedSid(SubtitleTrackInfo track, IReadOnlyList<NativeSubtitleTrack> loaded,
-        bool trustworthyStreamIndex, bool trustworthyContainerTrackId)
-        => ResolveNativeEmbeddedSidFromInventory(track, loaded, trustworthyStreamIndex, trustworthyContainerTrackId);
 
     private static int ResolveNativeEmbeddedSidFromSnapshot(SubtitleTrackInfo track, SubtitleRouteSnapshot routes)
     {
@@ -9597,16 +9550,6 @@ public partial class PlayerService : IDisposable
             chapterIndex.ToString(System.Globalization.CultureInfo.InvariantCulture),
             thumbnailUrl);
         InvokeSubscribersSafely(ChaptersChanged, nameof(ChaptersChanged));
-    }
-
-    public void PrepareLiveSubtitleTranslation(long jobId, int mediaFileId, string language, string label)
-    {
-        if (jobId <= 0 || mediaFileId <= 0 || _mpv == null) return;
-        lock (_liveSubtitleLock)
-        {
-            if (_liveSubtitleJobId == jobId) return;
-        }
-        BeginLiveSubtitleTranslation(jobId, mediaFileId, language, label);
     }
 
     internal void PrepareLiveSubtitleTranslationForOwner(long jobId, int mediaFileId, string language, string label, SubtitleOperationOwner owner)

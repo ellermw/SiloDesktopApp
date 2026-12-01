@@ -64,7 +64,7 @@ public sealed class SubtitleInventoryConcurrencyTests
             Assert.DoesNotContain(call, capture);
             Assert.DoesNotContain(call, cachedRows);
         }
-        var cycle = Between(service, "private void CycleSubtitleBackward()", "private sealed record SubtitleRouteSnapshot(");
+        var cycle = Between(service, "private void CycleSubtitle(bool forward)", "private sealed record SubtitleRouteSnapshot(");
         Assert.Equal(1, Count(cycle, "CaptureSubtitleSelectionRoutes("));
         Assert.Contains("ResolveNativeEmbeddedSidFromSnapshot(track, routes)", cycle);
         Assert.DoesNotContain("ResolveNativeEmbeddedSid(track)", cycle);

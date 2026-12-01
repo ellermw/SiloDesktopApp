@@ -253,11 +253,6 @@ public static class MpvInterop
 
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    public static extern bool MoveWindow(IntPtr hWnd, int x, int y, int nWidth, int nHeight,
-        [MarshalAs(UnmanagedType.Bool)] bool bRepaint);
-
-    [DllImport("user32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
     // ── Monitor detection (for fullscreen on correct monitor) ────────────

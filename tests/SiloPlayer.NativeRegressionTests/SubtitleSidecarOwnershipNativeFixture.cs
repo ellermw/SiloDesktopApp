@@ -322,7 +322,7 @@ internal static class SubtitleSidecarOwnershipNativeFixture
                     };
                     refresh = (Task)method.Invoke(service, arguments)!;
                     await wire.SubtitleListEntered.Task.WaitAsync(TimeSpan.FromSeconds(4));
-                    if (scenario == "translation-cycle") Call(service, "CycleSubtitleBackward");
+                    if (scenario == "translation-cycle") Call(service, "CycleSubtitle", false);
                     else await (Task)Call(service, "SelectSubtitleByServerIndexAsync", selected, true)!;
                     LateCue();
                 }
@@ -3038,7 +3038,7 @@ internal static class SubtitleSidecarOwnershipNativeFixture
                 manager.RecordLocalSubtitleSelection(0, isAutomatic: true);
                 pending = (Task)Call(service, "InitializeLoadedMediaAsync", Get(service, "_loadedMediaInitGeneration"), owner)!;
             }
-            else if (scenario == "oversized-chunked") pending = (Task)Call(service, "PrefetchSubtitleSidecarAsync", manager.CurrentSession!.SubtitleUrls![0])!;
+            else if (scenario == "oversized-chunked") pending = (Task)Call(service, "PrefetchSubtitleSidecarForOwnerAsync", manager.CurrentSession!.SubtitleUrls![0], null)!;
             else if (blockingAdd) pending = blockedSelection = Task.Run(() => (Task<bool>)Call(service, "SelectSubtitleByServerIndexAsync", 0, persist)!);
             else pending = (Task)Call(service, "SelectSubtitleByServerIndexAsync", 0, persist)!;
             await subtitles.Entered.Task.WaitAsync(TimeSpan.FromSeconds(4));

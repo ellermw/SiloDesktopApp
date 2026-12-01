@@ -1,5 +1,6 @@
 using System.Net;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -13,6 +14,9 @@ using SiloPlayer.Services;
 
 internal static partial class SubtitleIdentityNativeFixture
 {
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void WaitForMpvRequests(IntPtr handle);
+
     private static async Task RunAdditionalIdentityCasesAsync(StackPanel parent)
     {
         var assets = Path.GetFullPath(Path.Combine(Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_READER_FIXTURES")!, "..", "fixtures", "subtitle-identity"));
@@ -1029,6 +1033,21 @@ internal static partial class SubtitleIdentityNativeFixture
             var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var inventory = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
             var notices = 0;
+            async Task DrainNoticeProbeAsync()
+            {
+                // Finish the player's asynchronous notice commands before the synchronous Lua marker.
+                var library = NativeLibrary.Load(Path.Combine(Program.AppDirectory, "libmpv-2.dll"));
+                try
+                {
+                    var wait = Marshal.GetDelegateForFunctionPointer<WaitForMpvRequests>(
+                        NativeLibrary.GetExport(library, "mpv_wait_async_requests"));
+                    wait((IntPtr)Get(mpv, "_mpvHandle")!);
+                }
+                finally { NativeLibrary.Free(library); }
+                ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                Call(mpv, "Command", (object)new[] { "script-message", "silo-identity-auto-drain" });
+                await ready.Task.WaitAsync(TimeSpan.FromSeconds(4));
+            }
             void Observe(string[] message)
             {
                 if (message.FirstOrDefault() == "silo-identity-ready") ready.TrySetResult();
@@ -1127,9 +1146,7 @@ internal static partial class SubtitleIdentityNativeFixture
                         var owner = new CancellationTokenSource();
                         Set(service, "_loadedMediaInitCts", owner);
                         await (Task)Call(service, "InitializeLoadedMediaAsync", Get(service, "_loadedMediaInitGeneration"), owner)!;
-                        ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                        Call(mpv, "Command", (object)new[] { "script-message", "silo-identity-auto-drain" });
-                        await ready.Task.WaitAsync(TimeSpan.FromSeconds(4));
+                        await DrainNoticeProbeAsync();
                         Require(service.ActiveSubtitleServerIndex == (hasFallback ? 2 : -1) &&
                             (hasFallback ? mpv.GetPropertyDouble("sid") == 1 : mpv.GetPropertyDouble("sid") <= 0) &&
                             Volatile.Read(ref notices) == 0 && wire.PreferenceWrites == 0,
@@ -1149,9 +1166,7 @@ internal static partial class SubtitleIdentityNativeFixture
                         var owner = new CancellationTokenSource();
                         Set(service, "_loadedMediaInitCts", owner);
                         await (Task)Call(service, "InitializeLoadedMediaAsync", Get(service, "_loadedMediaInitGeneration"), owner)!;
-                        ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                        Call(mpv, "Command", (object)new[] { "script-message", "silo-identity-auto-drain" });
-                        await ready.Task.WaitAsync(TimeSpan.FromSeconds(4));
+                        await DrainNoticeProbeAsync();
                         var expectUnavailableNotice = requested == 9 || missing;
                         Require(!session.SubtitleReconciliationFailed &&
                             Volatile.Read(ref notices) == noticesBeforeLoad + (expectUnavailableNotice ? 1 : 0),
@@ -1237,9 +1252,7 @@ internal static partial class SubtitleIdentityNativeFixture
                             mpv.GetPropertyDouble("sid") == 2 && wire.PreferenceWrites == 0,
                             "Unavailable pre-play selection changed the retained route/Auto intent or recorded explicit Off.");
                     }
-                    ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                    Call(mpv, "Command", (object)new[] { "script-message", "silo-identity-auto-drain" });
-                    await ready.Task.WaitAsync(TimeSpan.FromSeconds(4));
+                    await DrainNoticeProbeAsync();
                     Require(Volatile.Read(ref notices) == noticesBeforeRefusal + 2,
                         "Refused explicit pre-play choices did not show unavailable feedback.");
                 }
@@ -1289,7 +1302,7 @@ internal static partial class SubtitleIdentityNativeFixture
             var previous = service.ActiveSubtitleServerIndex; var writes = wire.PreferenceWrites;
             await service.SetSubtitleTrackAndPersistAsync(4, "en", unavailable);
             await (Task)Call(service, "SelectSubtitleByServerIndexAsync", 3, true)!;
-            Call(service, "SelectSubtitleTrack", unavailable);
+            Call(service, "SelectSubtitleTrackForOwner", unavailable, null);
             Require(service.ActiveSubtitleServerIndex == previous && wire.PreferenceWrites == writes && wire.Replans == 0 && mpv.GetPropertyDouble("sid") == 1,
                 "Forged unavailable callbacks changed selection, preferences or transport.");
             var indexOnly = session.SubtitleUrls.Single(t => t.Index == 1);
@@ -1334,7 +1347,7 @@ internal static partial class SubtitleIdentityNativeFixture
                 // (including automatic Off); it must not inherit Auto provenance.
                 manager.RecordLocalSubtitleSelection(service.ActiveSubtitleServerIndex < 0 ? null : service.ActiveSubtitleServerIndex,
                     isAutomatic: true);
-                Call(service, "CycleSubtitleBackward");
+                Call(service, "CycleSubtitle", false);
                 Require(!manager.IsSubtitleSelectionAutomatic && !manager.CaptureLocalSubtitleIntent().IsAutomatic,
                     "Local caption cycling retained the previous automatic selection's provenance.");
                 Require(service.ActiveSubtitleServerIndex == index && manager.SubtitleSelectionForLoad == index &&
@@ -1344,17 +1357,17 @@ internal static partial class SubtitleIdentityNativeFixture
             // An already explicit choice remains explicit as well. This is a
             // local provenance check, without a new API preference write.
             manager.RecordLocalSubtitleSelection(null, isAutomatic: false);
-            Call(service, "CycleSubtitleBackward");
+            Call(service, "CycleSubtitle", false);
             Require(!manager.IsSubtitleSelectionAutomatic && !manager.CaptureLocalSubtitleIntent().IsAutomatic &&
                 service.ActiveSubtitleServerIndex == 4 && manager.SubtitleSelectionForLoad == 4 && mpv.GetPropertyDouble("sid") == 2,
                 "Local caption cycling lost explicit provenance or the actual Japanese native track.");
             japanese.Unplayable = true;
             try
             {
-                Call(service, "CycleSubtitleBackward");
+                Call(service, "CycleSubtitle", false);
                 Require(service.ActiveSubtitleServerIndex == 2 && mpv.GetPropertyDouble("sid") == 1,
                     "Local caption cycling selected an unavailable native row.");
-                Call(service, "CycleSubtitleBackward");
+                Call(service, "CycleSubtitle", false);
                 Require(service.ActiveSubtitleServerIndex == -1 && mpv.GetPropertyDouble("sid") <= 0,
                     "Local caption cycling did not include Off.");
                 await VerifySubtitleCycleKeysAsync(assets, service, manager, mpv);
@@ -2079,9 +2092,16 @@ internal static partial class SubtitleIdentityNativeFixture
                 }
                 Call(service, "WireMpvEvents");
                 var initializationGeneration = (long)Get(service, "_loadedMediaInitGeneration")!;
-                var reloaded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                void Reloaded() => reloaded.TrySetResult();
+                var loadHandlerFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var contentLoaded = false;
+                void Reloaded() => contentLoaded = true;
+                void NativeFileLoaded()
+                {
+                    // The player's FileLoaded handler starts initialization after raising ContentLoaded.
+                    if (contentLoaded) loadHandlerFinished.TrySetResult();
+                }
                 service.ContentLoaded += Reloaded;
+                mpv.FileLoaded += NativeFileLoaded;
                 try
                 {
                     var prepare = (Task)Call(service, "PreparePlaybackTransportAsync", replacement, version,
@@ -2094,14 +2114,18 @@ internal static partial class SubtitleIdentityNativeFixture
                             !(bool)Get(service, "_resumeAfterLiveSubtitleBuffer")! && (long)Get(service, "_liveSubtitleJobId")! == 0 &&
                             Get(service, "_liveSubtitleOperationOwner") == null && !File.Exists(livePath),
                             "Accepting a different media file did not immediately retire AI buffering and its resume CTS.");
-                    await reloaded.Task.WaitAsync(TimeSpan.FromSeconds(6));
+                    await loadHandlerFinished.Task.WaitAsync(TimeSpan.FromSeconds(6));
                     var deadline = DateTime.UtcNow.AddSeconds(5);
                     while (((long)Get(service, "_loadedMediaInitGeneration")! <= initializationGeneration ||
                         Get(service, "_loadedMediaInitCts") != null) && DateTime.UtcNow < deadline) await Task.Delay(20);
                     Require((long)Get(service, "_loadedMediaInitGeneration")! > initializationGeneration &&
                         Get(service, "_loadedMediaInitCts") == null, "AI replacement initialization did not finish.");
                 }
-                finally { service.ContentLoaded -= Reloaded; }
+                finally
+                {
+                    mpv.FileLoaded -= NativeFileLoaded;
+                    service.ContentLoaded -= Reloaded;
+                }
                 if (retirement != null)
                 {
                     var pausedControlDeadline = DateTime.UtcNow.AddSeconds(4);
