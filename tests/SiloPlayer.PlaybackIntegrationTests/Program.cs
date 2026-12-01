@@ -17,7 +17,7 @@ if (Environment.GetEnvironmentVariable("SILO_SUBTITLE_ONLY") == "1")
 var connectionChecks = new SiloPlayer.Tests.EventAccessTransportTests();
 if (Environment.GetEnvironmentVariable("SILO_EVENT_BACKOFF_ONLY") == "1")
 {
-    await connectionChecks.RepeatedShortNormalClosesIncreaseTheReconnectDelay();
+    await connectionChecks.BackoffKeepsGrowingUntilASessionStaysHealthyAfterHello();
     Console.WriteLine("PASS published playback: repeated short normal closes retain reconnect backoff.");
     return;
 }
@@ -40,7 +40,7 @@ await rebindChecks.ReleasingTheLastChannelStillClosesTheSocket();
 Console.WriteLine("PASS published playback: navigation channel changes reuse one current-authority socket; profile changes remint and last release closes it.");
 await connectionChecks.FailedTicketDoesNotStartTheConnectedInterval();
 await connectionChecks.ConnectedIntervalBeginsWithAnActuallyOpenSocket();
-await connectionChecks.RepeatedShortNormalClosesIncreaseTheReconnectDelay();
+await connectionChecks.BackoffKeepsGrowingUntilASessionStaysHealthyAfterHello();
 Console.WriteLine("PASS published playback: ticket failures do not start uptime, open sockets do, and repeated short normal closes retain reconnect backoff.");
 foreach (var callback in new[] { "DirectReadCallback", "DirectSeekCallback", "DirectSizeCallback", "DirectCloseCallback", "DirectCancelCallback" })
     new SiloPlayer.Tests.NativeCallbackBoundaryTests().FailedManagedCookieLookupCannotEscapeTheCallback(callback);
