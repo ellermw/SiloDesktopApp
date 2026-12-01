@@ -150,7 +150,7 @@ public sealed class UpdateTransactionLifecycleTests : IDisposable
     }
 
     [Fact]
-    public void FailedClosePreservesStagedVersionIfTheProcessProbeReportsItInUse()
+    public void FailedClosePreservesStagedVersionUntilTheProcessProbeAllowsRetry()
     {
         using var env = Create(); env.CloseFailure = "cancel";
         var stagedDirectory = Path.Combine(Root, "versions", NewVersion);
@@ -162,6 +162,21 @@ public sealed class UpdateTransactionLifecycleTests : IDisposable
         AssertOldActive();
         Assert.True(env.ParentAlive);
         Assert.True(File.Exists(Path.Combine(stagedDirectory, "SiloPlayer.exe")));
+
+        env.ResetForRetry();
+        var blocked = Run(env, restart: false);
+        Assert.False(blocked.Succeeded);
+        AssertOldActive();
+        Assert.True(env.ParentAlive);
+        Assert.True(File.Exists(Path.Combine(stagedDirectory, "SiloPlayer.exe")));
+
+        env.ResetForRetry();
+        env.AdditionalVersionUse = null;
+        var retried = Run(env, restart: false);
+        Assert.True(retried.Succeeded, retried.Error?.ToString());
+        Assert.True(retried.Activated);
+        Assert.NotEqual(result.TransactionId, retried.TransactionId);
+        Assert.Equal(NewVersion, SideBySideInstallation.ReadState(Root)!.ActiveVersion);
     }
 
     [Fact]

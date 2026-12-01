@@ -83,7 +83,11 @@ public static partial class SideBySideInstallation
         WriteRecord(Metadata(root, "state.json"), new SideBySideState(manifest.Version, null, null, null));
     }
 
-    public static StagedUpdate Stage(string root, PreparedUpdatePackage package, Action<IncrementalUpdateProgress> progress, CancellationToken ct)
+    public static StagedUpdate Stage(string root, PreparedUpdatePackage package, Action<IncrementalUpdateProgress> progress, CancellationToken ct) =>
+        Stage(root, package, progress, ct, null);
+
+    internal static StagedUpdate Stage(string root, PreparedUpdatePackage package, Action<IncrementalUpdateProgress> progress,
+        CancellationToken ct, Func<string, bool>? isVersionInUse)
     {
         ct.ThrowIfCancellationRequested();
         root = CanonicalRoot(root);
@@ -100,6 +104,10 @@ public static partial class SideBySideInstallation
         if (Version.Parse(manifest.Version) <= Version.Parse(state.ActiveVersion))
             throw new InvalidOperationException("Update version must be newer than the active version.");
         var versionDirectory = VersionPath(root, manifest.Version);
+        // Rollback may have cleared the journal while the process probe kept this target.
+        if (isVersionInUse is not null && Directory.Exists(versionDirectory))
+            CleanupOwnedVersions(root, directory => !directory.Equals(versionDirectory, StringComparison.OrdinalIgnoreCase) ||
+                isVersionInUse(directory));
         if (Directory.Exists(versionDirectory) || File.Exists(versionDirectory))
             throw new IOException("The target version directory already exists.");
         var transaction = Guid.NewGuid().ToString("N");

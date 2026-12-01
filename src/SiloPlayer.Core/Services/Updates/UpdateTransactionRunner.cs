@@ -97,7 +97,7 @@ public static class UpdateTransactionRunner
                 SideBySideInstallation.RecoverInterruptedTransaction(request.InstallationRoot, environment.IsVersionInUse);
                 staged = SideBySideInstallation.Stage(request.InstallationRoot, package,
                     progress => environment.Send(new("progress", Text: progress.Stage,
-                        Completed: progress.CompletedBytes, Total: progress.TotalBytes), ct), ct);
+                        Completed: progress.CompletedBytes, Total: progress.TotalBytes), ct), ct, environment.IsVersionInUse);
             }
             environment.AuthorizeNewClient(Path.Combine(staged.VersionDirectory, "SiloPlayer.exe"));
             environment.Send(new("staged", staged.TransactionId, staged.Version), ct);
