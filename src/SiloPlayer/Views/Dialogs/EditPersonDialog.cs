@@ -40,11 +40,20 @@ public sealed class EditPersonDialog : ContentDialog
         Add("tmdb_id", "web.item.dialog.tmdbId", person.TmdbId); Add("imdb_id", "web.item.dialog.imdbId", person.ImdbId); Add("tvdb_id", "web.item.dialog.tvdbId", person.TvdbId);
         Content = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = _form, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
         var body = (ScrollViewer)Content;
-        void FitForm() => _form.MaxWidth = body.Padding.Right > 0 && body.ActualWidth > 0
-            ? Math.Max(0, body.ActualWidth - body.Padding.Left - body.Padding.Right - _form.Margin.Left - _form.Margin.Right) : double.PositiveInfinity;
         body.RegisterPropertyChangedCallback(Control.PaddingProperty, (_, _) => FitForm()); body.SizeChanged += (_, _) => FitForm();
         Opened += (_, _) => Reflow(); SizeChanged += (_, _) => Reflow();
         PrimaryButtonClick += Save;
+    }
+    // The narrow layout keeps 16px beside its fields for the scrollbar: as the form's margin while it fits and as the scroller's
+    // gutter while it scrolls, so the fields stay as wide as the buttons under them either way.
+    private const double NarrowBarRoom = 16;
+    private bool _narrow;
+    private void FitForm()
+    {
+        var body = (ScrollViewer)Content;
+        if (_narrow) _form.Margin = new Thickness(0, 0, Math.Max(0, NarrowBarRoom - body.Padding.Right), 0);
+        _form.MaxWidth = body.Padding.Right > 0 && body.ActualWidth > 0
+            ? Math.Max(0, body.ActualWidth - body.Padding.Left - body.Padding.Right - _form.Margin.Left - _form.Margin.Right) : double.PositiveInfinity;
     }
     private void Add(string key, string labelKey, string? value, bool full = false)
     {
@@ -63,15 +72,15 @@ public sealed class EditPersonDialog : ContentDialog
         var narrow = width < 640;
         var formWidth = Math.Max(220, Math.Min(622, width - (narrow ? 92 : 82)));
         var bodyWidth = formWidth + (narrow ? 10 : 0);
-        // The scroller holds the width and the form fills it (less the narrow layout's 10px), so a scrolling form narrows beside its
-        // gutter instead of running under the bar; a form that fits keeps its width.
-        _form.Width = double.NaN; _form.Margin = new Thickness(0, 0, narrow ? 10 : 0, 0);
+        // Keep the scroller inside the dialog's content area, including its scrollbar gutter.
+        _narrow = narrow; _form.Width = double.NaN; if (!narrow) _form.Margin = new Thickness(0);
         var scroller = (ScrollViewer)Content;
         scroller.Width = bodyWidth;
+        FitForm();
         scroller.HorizontalContentAlignment = HorizontalAlignment.Stretch;
         if (Title is Grid header) header.Width = bodyWidth;
         _heading.TextAlignment = narrow ? TextAlignment.Center : TextAlignment.Left;
-        EditorDialogPresentation.ReflowCommands(this, narrow, new Thickness(24, 0, narrow ? 34 : 24, 24), buttonHeight: 36, stackNarrow: true);
+        EditorDialogPresentation.ReflowCommands(this, narrow, new Thickness(24, 0, 24 + (narrow ? NarrowBarRoom : 0), 24), buttonHeight: 36, stackNarrow: true);
         ((ScrollViewer)Content).MaxHeight = Math.Max(160, (XamlRoot?.Size.Height ?? 800) - 174);
         _form.RowDefinitions.Clear(); int row = 0, col = 0;
         foreach (var input in _groups.Values)
