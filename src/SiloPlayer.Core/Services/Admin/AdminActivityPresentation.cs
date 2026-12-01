@@ -43,8 +43,13 @@ public static class AdminActivityPresentation
         HasRequestedSourceSwitch(s) && FormatRequestedVideoSource(s) is { Length: > 0 } source
             ? AdminText.T("web.admin.activity.detail.autoSwitched", new { source }) : null;
 
+    /// <summary>
+    /// Whether the route column says anything a row's location doesn't (official showsSessionRoutes, #5605): some session runs on or streams
+    /// through a proxy or transcode node, uses a non-default network, or the sessions take different routes.
+    /// </summary>
     public static bool SessionRoutesVary(IReadOnlyList<AdminActivitySession> sessions) =>
         sessions.Any(s => !string.IsNullOrEmpty(s.RoutingNetworkProvider))
+        || sessions.Any(s => GetSessionRouteNodes(s).Any(node => node.Kind is ActivityRouteKind.Proxy or ActivityRouteKind.Transcode))
         || sessions.Select(s => string.Join(",", GetSessionRouteNodes(s).Select(node => node.Key))).Distinct(StringComparer.Ordinal).Skip(1).Any();
 
     public static string ActivitySummary(IReadOnlyList<AdminActivitySession> sessions)
@@ -188,12 +193,15 @@ public static class AdminActivityPresentation
         };
     }
 
-    /// <summary>Bitrate units are written the same way in every language.</summary>
+    /// <summary>
+    /// Bitrate units are written the same way in every language. A no-break space keeps the unit on its number's line when a narrow cell wraps
+    /// (official #4972, kept by #5140).
+    /// </summary>
     public static string? FormatSessionBitrate(long? kbps)
     {
         if (kbps is not > 0) return null;
-        if (kbps >= 1000) return (kbps.Value / 1000d).ToString("0.0", CultureInfo.CurrentCulture) + " Mbps";
-        return Math.Round((double)kbps.Value).ToString(CultureInfo.CurrentCulture) + " kbps";
+        if (kbps >= 1000) return (kbps.Value / 1000d).ToString("0.0", CultureInfo.CurrentCulture) + " Mbps";
+        return Math.Round((double)kbps.Value).ToString(CultureInfo.CurrentCulture) + " kbps";
     }
 
     public static string GetSessionClientLabel(AdminActivitySession s)

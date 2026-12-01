@@ -353,7 +353,7 @@ internal static class AdminPlaybackAuditNativeFixture
             Check(await Until(() => shell.CurrentRequest.Get("session") == "session-0000abcd" && TextShown(root, "Burned in")),
                 "Details opens the transcode sheet at its session route");
             Check(TextShown(root, "SOURCE VS. DELIVERED") && TextShown(root, "HEVC · 2160p") && TextShown(root, "H.264 · 1080p") &&
-                TextShown(root, "limit 8.0 Mbps"), "transcode sheet compares delivered and source stream facts");
+                TextShown(root, "limit 8.0 Mbps"), "transcode sheet compares delivered and source stream facts");
             Check(TextShown(root, "WHY IT DIDN’T DIRECT PLAY") && TextShown(root, "TIMING & WATCH PROGRESS") &&
                 TextShown(root, "ACCOUNT, DEVICE & ROUTE") && TextShown(root, "Stopped by admin") && TextShown(root, "Proxy · edge-eu-1"),
                 "transcode sheet includes reasons, watch progress and the recorded route");
