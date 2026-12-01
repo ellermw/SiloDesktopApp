@@ -357,16 +357,19 @@ internal static class AdminScheduledTasksNativeFixture
             var textScale = new AccessibilityService(new SettingsService(Path.Combine(Program.ResultDirectory, "tasks-text-scale")), themeService);
             try
             {
-                crumbName.Text = "Actualiser les métadonnées de toutes les bibliothèques et reconstruire les vignettes manquantes";
                 textScale.Apply("x-large", "default", false, detail);
                 window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(360, 900));
-                await Task.Delay(500);
+                await Task.Delay(1500);
+                // The text scale and resize re-render the detail, which puts the task's own name back: set the long name once it has settled.
+                crumbName.Text = "Actualiser les métadonnées de toutes les bibliothèques et reconstruire les vignettes manquantes";
+                detail.UpdateLayout();
+                await Task.Delay(200);
                 detail.UpdateLayout();
                 var crumbRow = (Panel)VisualTreeHelper.GetParent(Crumb(detail, "TaskCrumbAdmin"));
                 var rowLeft = crumbRow.TransformToVisual(detail).TransformPoint(new Windows.Foundation.Point(0, 0)).X;
                 var nameBox = crumbName.TransformToVisual(detail).TransformBounds(new Windows.Foundation.Rect(0, 0, crumbName.ActualWidth, crumbName.ActualHeight));
                 var chevronGroup = (Grid)VisualTreeHelper.GetParent(crumbName);
-                Program.Log($"TRACE breadcrumb x-large 360: row {crumbRow.ActualWidth:0}x{crumbRow.ActualHeight:0} at x={rowLeft:0}, name {nameBox.Width:0}x{nameBox.Height:0} at x={nameBox.X:0}, page {detail.ActualWidth:0}, font {crumbName.FontSize:0.0}");
+                Program.Log($"TRACE breadcrumb x-large 360: row {crumbRow.ActualWidth:0}x{crumbRow.ActualHeight:0} at x={rowLeft:0}, name {nameBox.Width:0}x{nameBox.Height:0} at x={nameBox.X:0}, page {detail.ActualWidth:0}, font {crumbName.FontSize:0.0}, name '{crumbName.Text}'");
                 Check(crumbName.FontSize >= 17.4 && crumbName.TextWrapping == TextWrapping.Wrap && !crumbName.IsTextTrimmed, "the task name keeps Extra Large text and wraps instead of being cut");
                 Check(nameBox.Right <= detail.ActualWidth + 1 && nameBox.Height > crumbName.FontSize * 2, "a long task name breaks inside the page at Extra Large text on a narrow window");
                 Check(chevronGroup.Children.Count == 2 && chevronGroup.Children[0] is Viewbox, "the chevron before the task name stays with it");
