@@ -1,6 +1,5 @@
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml.Controls.Primitives;
-using Microsoft.UI.Xaml.Markup;
 using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Services.Admin;
@@ -131,8 +130,7 @@ internal sealed class AdminInsightsTable : Grid
     internal static FrameworkElement SortNone(double size, Brush foreground)
     {
         var canvas = new Canvas { Width = 24, Height = 24 };
-        var path = (Microsoft.UI.Xaml.Shapes.Path)XamlReader.Load(
-            "<Path xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Data='M21 16l-4 4-4-4 M17 20V4 M3 8l4-4 4 4 M7 4v16' StrokeStartLineCap='Round' StrokeEndLineCap='Round' StrokeLineJoin='Round'/>");
+        var path = SiloPlayer.Controls.WebUiIcon.CreatePath("M21 16l-4 4-4-4 M17 20V4 M3 8l4-4 4 4 M7 4v16");
         path.Stroke = foreground;
         path.StrokeThickness = 2;
         canvas.Children.Add(path);

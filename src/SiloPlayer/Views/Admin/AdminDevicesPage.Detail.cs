@@ -294,7 +294,6 @@ public sealed partial class AdminDevicesPage
     }
 
     // ---------- profile tabs + rows ----------
-    private ProfileTab? ActiveTab => Tabs().FirstOrDefault(x => x.Id == _profile) ?? Tabs().FirstOrDefault();
     private void RenderTabsAndRows(bool keepView = true)
     {
         if (keepView) RememberRowsView();

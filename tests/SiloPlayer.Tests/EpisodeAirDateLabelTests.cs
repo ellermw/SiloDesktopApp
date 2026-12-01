@@ -80,7 +80,6 @@ public sealed class EpisodeAirDateLabelTests
         var options = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
         var shuffle = JsonSerializer.Deserialize<Shuffle>($$"""{"next":{{json}}}""", options)!;
         var party = JsonSerializer.Deserialize<WatchTogetherPickerEntry>($$"""{"item":{{json}}}""", options)!;
-        var tonight = JsonSerializer.Deserialize<WatchTonightItem>(json)!;
         var recommendation = JsonSerializer.Deserialize<RecommendationItem>(json)!;
 
         Assert.Equal((mode, date), (card.EpisodeLabels, card.AirDate));
@@ -88,7 +87,6 @@ public sealed class EpisodeAirDateLabelTests
         Assert.Equal((mode, date), (watch.EpisodeLabels, watch.AirDate));
         Assert.Equal((mode, date), (shuffle.Next.EpisodeLabels, shuffle.Next.AirDate));
         Assert.Equal((mode, date), (party.Item.EpisodeLabels, party.Item.AirDate));
-        Assert.Equal((mode, date), (tonight.EpisodeLabels, tonight.AirDate));
         Assert.Equal((mode, date), (recommendation.EpisodeLabels, recommendation.AirDate));
     }
 }

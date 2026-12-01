@@ -71,10 +71,9 @@ internal static partial class AdminRequestsManagementNativeFixture
                 var page = shell == null ? null : CurrentPage(shell);
                 var dialog = shell == null ? null : Dialog(shell);
                 if (shell != null && dialog is { IsLoaded: true }) { dialog.Hide(); await ClosedAsync(shell, dialog); }
-                var closed = page == null ? null : Field<Task>(page, "_dialogClosed");
                 (page as IAdminPageSuspension)?.SuspendAdminPage();
                 frame.Navigate(typeof(Page));
-                if (closed != null) await closed;
+                if (dialog != null) await Until(() => !dialog.IsLoaded && !ReferenceEquals(Field<ContentDialog>(page!, "_dialog"), dialog));
                 if (page != null) await Until(() => !page.IsLoaded);
                 window.Content = previousContent;
                 await Until(() => !frame.IsLoaded);
@@ -225,7 +224,7 @@ internal static partial class AdminRequestsManagementNativeFixture
             await Until(() => server.Calls.Contains("POST /api/v2/admin/request-integrations") && Find(dialog, "AdminRequestEditorReload") is Button { Visibility: Visibility.Visible });
             dialog.Hide(); await ClosedAsync(shell, dialog);
             await Until(() => server.FailedConfigurationReads > 0);
-            await Settled(() => Field<Task>(CurrentPage(shell), "_dialogClosed")?.IsCompleted == true);
+            await Until(() => Find(frame, "AdminRequestsWriteReview") is Button { IsEnabled: true });
             Click(Find(frame, "AdminRequestServerAdd")!); await Task.Delay(100);
             Check(Dialog(shell) == null && Find(frame, "AdminRequestsWriteReview") is Button { Visibility: Visibility.Visible }, "closing an unknown create with failed canonical reads keeps every new editor gated and exposes recovery");
             Check(server.Calls.Count(call => call == "POST /api/v2/admin/request-integrations") == 1, "closing and retrying never replays the uncertain create");

@@ -367,7 +367,6 @@ public sealed partial class AdminUsersPage
     private async Task<List<AdminUsersReadback>> SettingReadbacksAsync(long generation)
     {
         if (_rows.GetValueOrDefault("settings") is not { Complete: true } state) throw new InvalidOperationException("Load a complete bounded settings snapshot before editing.");
-        var root = AdminUsersApi.UserPath(_review!.User.Text("id")) + "/settings/values";
         var result = new List<AdminUsersReadback>();
         foreach (var baseline in state.Baselines)
         {

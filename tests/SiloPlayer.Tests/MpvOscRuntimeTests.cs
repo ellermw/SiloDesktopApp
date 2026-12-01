@@ -862,6 +862,7 @@ public sealed partial class MpvOscRuntimeTests
     {
         var result = CaptureStats(1920, 1080, 1920, 1080, false, setup: $$"""
             local state = osc_test_state
+            state.idle = false -- Model the successor episode playing in the fileless probe.
             handlers['osc-set-intro-mode']('always')
             handlers['osc-set-markers']('{"content_id":"episode-2","reset_auto_skip":true,"marker_segments":[{"kind":"intro","start_seconds":0,"end_seconds":113.032}]}')
             state.time_pos = 0
@@ -1574,6 +1575,7 @@ public sealed partial class MpvOscRuntimeTests
     {
         var output = CaptureStats(1920, 1080, 1920, 1080, false, setup: """
             local state = osc_test_state
+            state.idle = false -- The HUD can be hidden while there is still a file paused.
             state.osc_disabled = false
             local results = {}
             local function badge()

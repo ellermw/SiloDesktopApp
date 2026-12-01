@@ -86,7 +86,7 @@ public sealed partial class AdminPluginsPage
 
     private static TextBlock Meta(string text) => Text(text, 13.5, true);
 
-    private void TierBanner(AdminPluginsState state, string tier)
+    private void TierBanner(string tier)
     {
         var notice = P.TierNotice(tier); if (notice == null) return;
         _content.Children.Add(Ui.Banner(Ui.Rich(T.Runs("web.admin.plugins.detail.tierNotice", new { source = P.SourceLabel(tier), notice, b = "" }), null, 13), false));
@@ -125,7 +125,7 @@ public sealed partial class AdminPluginsPage
             managed.Children.Add(Text(T.T("web.admin.plugins.provisioning.sourceManaged"), 13)); _content.Children.Add(Ui.Banner(managed, false));
         }
         if (provisioning != null) _content.Children.Add(ProvisioningBlock(state, installation.PluginId));
-        if (installation.Enabled && (runtime.State == "failed" || runtime.Resident && runtime.State == "backoff")) _content.Children.Add(RuntimeBanner(installation, name, runtime, canRestart, pin, idle));
+        if (installation.Enabled && (runtime.State == "failed" || runtime.Resident && runtime.State == "backoff")) _content.Children.Add(RuntimeBanner(name, runtime, canRestart, pin, idle));
         if (installation.UpdateFailure is { } failure)
         {
             var failed = Stack(6);
@@ -142,7 +142,7 @@ public sealed partial class AdminPluginsPage
             _content.Children.Add(Ui.Banner(Ui.Rich(T.Runs(key, new { name, repository = installation.RepositoryName ?? "", policy = policyLabel ?? "", has_policy = policyLabel != null ? "yes" : "no", b = "", link = "" }),
                 () => _ = RunAsync(() => GoAsync(new AdminRouteRequest(AdminRoute.Plugins).WithQuery("tab", "catalog"))), 13), false));
         }
-        TierBanner(state, tier);
+        TierBanner(tier);
         _detailMain = Stack(14); _detailRail = Stack(14); _detailGrid = new Grid { ColumnSpacing = 16, RowSpacing = 16 };
         _detailGrid.Children.Add(_detailMain); _detailGrid.Children.Add(_detailRail); _content.Children.Add(_detailGrid); LayoutDetail(_body.ActualWidth);
         BuildSettings(state, installation, pin, missing);
@@ -265,7 +265,7 @@ public sealed partial class AdminPluginsPage
         else RebuildNow();
     }
 
-    private FrameworkElement RuntimeBanner(AdminPlugin installation, string name, AdminPluginRuntime runtime, bool canRestart, AdminPluginPin pin, bool idle)
+    private FrameworkElement RuntimeBanner(string name, AdminPluginRuntime runtime, bool canRestart, AdminPluginPin pin, bool idle)
     {
         var body = Stack(8);
         if (runtime.Resident)
@@ -347,13 +347,13 @@ public sealed partial class AdminPluginsPage
         foreach (var schema in installation.GlobalConfigSchema)
         {
             var body = Ui.Card(main, P.ConfigTitle(schema), P.Clean(schema.Description, 600) is { Length: > 0 } schemaText ? schemaText : null, missingKeys.Contains(schema.Key) ? T.T("web.admin.plugins.settings.required") : null, "config-" + schema.Key);
-            body.Children.Add(ConfigForm(state, installation, pin, schema));
+            body.Children.Add(ConfigForm(installation, pin, schema));
         }
         if (auth.Length > 0) BuildAuth(state, installation, pin, auth);
         if (tasks.Length > 0) BuildTasks(state, installation, pin, tasks);
     }
 
-    private FrameworkElement ConfigForm(AdminPluginsState state, AdminPlugin installation, AdminPluginPin pin, AdminPluginSchema schema)
+    private FrameworkElement ConfigForm(AdminPlugin installation, AdminPluginPin pin, AdminPluginSchema schema)
     {
         var saved = installation.GlobalConfigs.FirstOrDefault(c => c.Key == schema.Key);
         List<string> managedFields = installation.EnvManaged != null && installation.EnvManaged.ConfigFields.TryGetValue(schema.Key, out var owned) ? owned : [];
@@ -449,7 +449,7 @@ public sealed partial class AdminPluginsPage
         install.IsEnabled = !state.Busy && !state.Loading; install.Click += (_, _) => _ = RunAsync(() => InstallAsync(entry));
         _content.Children.Add(PageHeader(name, meta, [install]));
         if (provisioning != null) _content.Children.Add(ProvisioningBlock(state, entry.PluginId));
-        TierBanner(state, entry.SourceKind);
+        TierBanner(entry.SourceKind);
         _detailMain = Stack(14); _detailRail = Stack(14); _detailGrid = new Grid { ColumnSpacing = 16, RowSpacing = 16 };
         _detailGrid.Children.Add(_detailMain); _detailGrid.Children.Add(_detailRail); _content.Children.Add(_detailGrid); LayoutDetail(_body.ActualWidth);
         if (entry.GlobalConfigSchema.Count == 0) Ui.Card(_detailMain, T.T("web.admin.plugins.settings.title"), T.T("web.admin.plugins.settings.nonePreview"));

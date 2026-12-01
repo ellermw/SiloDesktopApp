@@ -72,8 +72,8 @@ internal static class RequestDetailParityNativeFixture
                 await MediaParityNativeFixture.CaptureAsync(page, $"requests-external-progress-{width:0}.png");
                 parent.Children.Remove(page);
             }
-            // Scrollbar gutter: one recommendation fits the More Like This card rail with no bottom gutter; twelve scroll, and no card
-            // title or control meets the horizontal bar, at default and Extra Large text.
+            // The More Like This rail never needs a gutter with its bar hidden. Also exercise its gutter with the bar enabled
+            // explicitly for the test: no card title or control meets the bar, at default and Extra Large text.
             {
                 var railPage = new RequestDetailPage { Width = 900, Height = 800 }; pages.Add(railPage); parent.Children.Add(railPage);
                 RequestMediaDetail Rail(int count) => new()
@@ -92,6 +92,7 @@ internal static class RequestDetailParityNativeFixture
                 ((FrameworkElement)railPage.FindName("LoadingLayer")).Visibility = Visibility.Collapsed;
                 await LayoutAsync(railPage, 900, 800);
                 rail = FindRail();
+                ScrollbarGutterProbe.Require(rail.HorizontalScrollBarVisibility == ScrollBarVisibility.Hidden, "More Like This normally hides its horizontal scrollbar.");
                 ScrollbarGutterProbe.Fits(rail, false, 0, "More Like This rail, one card at 900px");
                 await MediaParityNativeFixture.CaptureAsync(section, "gutter-request-rail-fits.png");
                 var twelve = Rail(12);
@@ -100,10 +101,18 @@ internal static class RequestDetailParityNativeFixture
                 foreach (var size in new[] { "default", "x-large" })
                 {
                     ScrollbarGutterProbe.TextSize(section, size); rail.ChangeView(0, null, null, true); await Task.Delay(200);
+                    ScrollbarGutterProbe.Require(rail.ScrollableWidth > .5 && Math.Abs(rail.Padding.Bottom) < .5,
+                        $"More Like This rail, {size}: the hidden bar leaves no gutter even when the cards overflow.");
+                    rail.HorizontalScrollBarVisibility = ScrollBarVisibility.Auto;
                     await ScrollbarGutterProbe.OverflowAsync(rail, false, $"More Like This rail, twelve cards at 900px, {size}");
+                    ScrollbarGutterProbe.Require(rail.ComputedHorizontalScrollBarVisibility == Visibility.Visible,
+                        $"More Like This rail, {size}: the enabled horizontal bar is visible while the cards overflow.");
                     rail.ChangeView(rail.ScrollableWidth / 2, null, null, true); await Task.Delay(200);
                     ScrollbarGutterProbe.ShowBars(rail);
                     await MediaParityNativeFixture.CaptureAsync(section, $"gutter-request-rail-{size}.png");
+                    rail.HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden;
+                    ScrollbarGutterProbe.Require(Math.Abs(rail.Padding.Bottom) < .5,
+                        $"More Like This rail, {size}: hiding the bar restores the original padding.");
                 }
                 ScrollbarGutterProbe.TextSize(section, "default");
                 parent.Children.Remove(railPage);

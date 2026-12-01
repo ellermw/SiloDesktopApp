@@ -135,7 +135,7 @@ public sealed partial class WatchTogetherRoomPage : Page
         RoomHeaderActions.SizeChanged += (_, _) => UpdateHeaderWidth();
         for (var index = 0; index < ShelfPicker.Items.Count; index++)
         {
-            var chip = new Button { Content = ((ComboBoxItem)ShelfPicker.Items[index]).Content, Tag = index, CornerRadius = new CornerRadius(12), Height = 24, MinHeight = 0, Padding = new Thickness(12, 0, 12, 0), FontSize = 12, BorderThickness = new Thickness(0) };
+            var chip = new Button { Content = ((ComboBoxItem)ShelfPicker.Items[index]).Content, Tag = index, CornerRadius = new CornerRadius(12), MinHeight = 24, Padding = new Thickness(12, 0, 12, 0), FontSize = 12, BorderThickness = new Thickness(0) };
             chip.Click += (_, _) =>
             {
                 ShelfPicker.SelectedIndex = (int)chip.Tag;

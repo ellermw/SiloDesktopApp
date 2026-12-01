@@ -42,22 +42,27 @@ public sealed class SubtitleInventoryConcurrencyTests
         // PlayerService requires WinUI/libmpv. Guard the call graph here: one
         // snapshot per operation, and no native/URL reads in either row resolver.
         var service = Read("SiloPlayer", "PlayerService.cs");
-        var capture = Between(Read("SiloPlayer", "PlayerService.SiloCast.cs"),
+        var cast = Read("SiloPlayer", "PlayerService.SiloCast.cs");
+        var capture = Between(cast,
             "public JsonObject CaptureSiloCastState()", "public async Task ApplySiloCastControlAsync(");
+        var cachedRows = Between(cast, "private JsonArray CaptureCastSubtitleRows(", "public JsonObject CaptureSiloCastState()");
         var snapshot = Between(service, "private SubtitleRouteSnapshot CaptureSubtitleSelectionRoutes(",
             "internal sealed record SubtitleMenuSnapshot(");
         var route = Between(service, "private static bool HasSubtitleSelectionRoute(",
             "private void CommitExecutedSubtitleSelection(");
         var resolve = Between(service, "private static int ResolveNativeEmbeddedSidFromSnapshot(",
             "private void SendTitleToOsc()");
-        Assert.Equal(1, Count(capture, "CaptureSubtitleSelectionRoutes("));
-        Assert.Contains("subtitleInventory.Where(t => HasSubtitleSelectionRoute(t, routes))", capture);
+        Assert.Equal(1, Count(cachedRows, "CaptureSubtitleSelectionRoutes("));
+        Assert.Contains("inventory.Where(track => HasSubtitleSelectionRoute(track, routes))", cachedRows);
+        Assert.Contains("NativeSubtitleInventoryMatches(inventory, cached.Inventory)", cachedRows);
+        Assert.DoesNotContain("CaptureSubtitleSelectionRoutes(", capture);
         foreach (var call in new[] { "GetEmbeddedSubtitleTracks(", "HasFfmpegTrackIndices(", "HasContainerTrackIds(", "GetSubtitleUrls(" })
         {
             Assert.Equal(1, Count(snapshot, call));
             Assert.DoesNotContain(call, route);
             Assert.DoesNotContain(call, resolve);
             Assert.DoesNotContain(call, capture);
+            Assert.DoesNotContain(call, cachedRows);
         }
         var cycle = Between(service, "private void CycleSubtitleBackward()", "private sealed record SubtitleRouteSnapshot(");
         Assert.Equal(1, Count(cycle, "CaptureSubtitleSelectionRoutes("));
@@ -112,7 +117,7 @@ public sealed class SubtitleInventoryConcurrencyTests
         var capture = Between(Read("SiloPlayer", "PlayerService.SiloCast.cs"),
             "public JsonObject CaptureSiloCastState()", "public async Task ApplySiloCastControlAsync(");
         var presentationGate = capture.IndexOf("lock (manager.SubtitleInventorySyncRoot)", StringComparison.Ordinal);
-        Assert.True(presentationGate >= 0 && presentationGate < capture.IndexOf("var subtitleInventory =", StringComparison.Ordinal));
+        Assert.True(presentationGate >= 0 && presentationGate < capture.IndexOf("CaptureCastSubtitleRows(mpv, current)", StringComparison.Ordinal));
         var urls = Between(Read("SiloPlayer.Core", "PlaybackManager.cs"),
             "public List<(SubtitleTrackInfo Track, string FullUrl)> GetSubtitleUrls(", "public static bool RequiresSubtitleAccountAuthentication(");
         Assert.Contains("lock (_trackIntentGate)", urls);

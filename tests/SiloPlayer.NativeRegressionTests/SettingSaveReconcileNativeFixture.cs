@@ -112,6 +112,33 @@ internal static class SettingSaveReconcileNativeFixture
         Check(vm.TextScale == "x-large" && settings.Load().UiTextScale == "x-large" && !string.IsNullOrEmpty(vm.ErrorMessage),
             "a refusal still restores the stored value and shows an error after a same-profile transport refresh");
         Program.Log("Settings save reconcile: refused, unknown outcome stored or not, failed re-read and profile change passed.");
+
+        await VerifyCardReadsAsync(vm, store);
+    }
+
+    private static async Task VerifyCardReadsAsync(SettingsViewModel vm, Store store)
+    {
+        var timeout = TimeSpan.FromSeconds(5);
+        var firstLoad = vm.LoadCommand.ExecuteAsync(null);
+        await store.LibraryReadStarted.Task.WaitAsync(timeout);
+        var secondLoad = vm.LoadCommand.ExecuteAsync(null);
+        var stillRunning = vm.LoadCommand.IsRunning;
+        store.ReleaseLibraryRead.TrySetResult();
+        await Task.WhenAll(firstLoad, secondLoad).WaitAsync(timeout);
+        Check(stillRunning && store.LibraryReads == 1 && vm.LibraryCards.SingleOrDefault()?.LibraryId == 42,
+            "a repeated load keeps the pending library read running and publishes its cards");
+
+        using var cancel = new CancellationTokenSource();
+        var watchLoad = vm.LoadWatchProvidersAsync(cancel.Token);
+        await store.ProviderRunsStarted.Task.WaitAsync(timeout);
+        var card = vm.WatchProviderCards.Single();
+        var wasBusy = card.IsBusy;
+        cancel.Cancel();
+        await watchLoad.WaitAsync(timeout);
+        store.FailProviderList = true;
+        await vm.LoadWatchProvidersAsync().WaitAsync(timeout);
+        Check(wasBusy && ReferenceEquals(card, vm.WatchProviderCards.Single()) && card.Connected && !card.IsBusy,
+            "cancelling a provider read releases the busy state on a card retained after a failed reload");
     }
 
     private static void Check(bool ok, string message)
@@ -131,10 +158,37 @@ internal static class SettingSaveReconcileNativeFixture
         public TaskCompletionSource? PutStarted;
         public TaskCompletionSource? DateReadGate;
         public TaskCompletionSource? DateReadStarted;
+        public int LibraryReads;
+        public TaskCompletionSource LibraryReadStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource ReleaseLibraryRead { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource ProviderRunsStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool FailProviderList;
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var path = request.RequestUri!.AbsolutePath;
+            if (path == "/api/v2/user/libraries")
+            {
+                Interlocked.Increment(ref LibraryReads);
+                LibraryReadStarted.TrySetResult();
+                await ReleaseLibraryRead.Task.WaitAsync(ct);
+                return Json(new { items = new[] { new { id = 42, name = "Movies", type = "movie" } } });
+            }
+            if (path == "/api/v2/watch-providers")
+                return FailProviderList ? Json(new { }, HttpStatusCode.NotFound)
+                    : Json(new { items = new[] { new { key = "fixture" } } });
+            if (path == "/api/v2/watch-providers/fixture/connection") return Json(new { connected = true });
+            if (path == "/api/v2/watch-providers/fixture/connection/settings")
+            {
+                var response = Json(new { });
+                response.Headers.ETag = new("\"fixture\"");
+                return response;
+            }
+            if (path == "/api/v2/watch-providers/fixture/sync-runs")
+            {
+                ProviderRunsStarted.TrySetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            }
             if (path == "/api/v2/settings/contract/capabilities") return Json(new { api_version = 1, manifest_revision = 15 });
             if (request.Method == HttpMethod.Put && path.StartsWith("/api/v2/settings/values/", StringComparison.Ordinal))
             {

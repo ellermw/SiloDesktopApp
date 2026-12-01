@@ -1283,9 +1283,9 @@
 
                     <!-- Seasons (for series only) -->
                     <StackPanel x:Name="SeasonsSection" Visibility="Collapsed" Spacing="12">
-                        <Grid Margin="0,0,0,8">
-                            <TextBlock Text="Seasons" Style="{StaticResource TitleTextStyle}" FontSize="20" LineHeight="28" LineStackingStrategy="BlockLineHeight"  loc:Localized.Text="web.detail.seasons.heading"/>
-                            <TextBlock x:Name="SeasonsTotalText" HorizontalAlignment="Right"
+                        <Grid Margin="0,0,0,8" ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                            <TextBlock Text="Seasons" Style="{StaticResource TitleTextStyle}" MinWidth="0" TextTrimming="CharacterEllipsis" FontSize="20" LineHeight="28" LineStackingStrategy="BlockLineHeight"  loc:Localized.Text="web.detail.seasons.heading"/>
+                            <TextBlock x:Name="SeasonsTotalText" Grid.Column="1" HorizontalAlignment="Right"
                                        VerticalAlignment="Bottom" FontSize="14"
                                        Foreground="{StaticResource SecondaryTextBrush}" />
                         </Grid>
@@ -1361,9 +1361,9 @@
 
                     <!-- Episodes (shown when a season is selected) -->
                     <StackPanel x:Name="EpisodesSection" Visibility="Collapsed" Spacing="12">
-                        <Grid>
-                            <TextBlock x:Name="EpisodesHeader" Style="{StaticResource TitleTextStyle}" FontSize="18" />
-                            <TextBlock x:Name="EpisodesTotalText"
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                            <TextBlock x:Name="EpisodesHeader" Style="{StaticResource TitleTextStyle}" FontSize="18" MinWidth="0" TextTrimming="CharacterEllipsis" />
+                            <TextBlock x:Name="EpisodesTotalText" Grid.Column="1"
                                        HorizontalAlignment="Right"
                                        VerticalAlignment="Center"
                                        FontSize="14"
@@ -1566,16 +1566,13 @@
             <Grid.KeyboardAccelerators>
                 <KeyboardAccelerator Key="Escape" Invoked="TrailerEscape_Invoked" />
             </Grid.KeyboardAccelerators>
-            <Button Background="#CC000000" BorderThickness="0" Padding="0"
-                    HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
-                    Click="TrailerBackdrop_Click" AutomationProperties.Name="Close trailer" loc:Localized.Name="web.ui.close" />
+            <!-- A plain surface, not a Button: a Button repaints itself grey under the pointer. -->
+            <Border Background="#CC000000" Tapped="TrailerBackdrop_Tapped" />
             <Border x:Name="TrailerModalSurface" MaxWidth="896" Background="Black"
                     HorizontalAlignment="Center" VerticalAlignment="Center"
                     CornerRadius="8">
                 <Grid>
-                    <WebView2 x:Name="TrailerWebView" Width="896" Height="504"
-                              DefaultBackgroundColor="Black"
-                              AutomationProperties.Name="Trailer video player"  loc:Localized.Name="web.detail.trailers.playerDescription"/>
+                    <Border x:Name="TrailerWebViewHost" Width="896" Height="504" />
                     <Button x:Name="TrailerCloseButton" Width="36" Height="36"
                             HorizontalAlignment="Right" VerticalAlignment="Top"
                             Margin="12" Padding="0" CornerRadius="18"

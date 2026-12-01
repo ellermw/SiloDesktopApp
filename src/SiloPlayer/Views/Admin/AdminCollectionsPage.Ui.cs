@@ -100,6 +100,11 @@ public sealed partial class AdminCollectionsPage
         };
         return select;
     }
+    /// <summary>An editor field drop-down: left-aligned at the full field width like the text inputs, not centred at 400px.</summary>
+    private ComboBox FieldSelect(string id, IEnumerable<(string Value, string Label)> options, string current, Func<string, Task> changed)
+    {
+        var select = Select(id, options, current, changed); select.MaxWidth = double.PositiveInfinity; return select;
+    }
     private TextBox Input(StackPanel target, string label, string id, string value, Action<string> changed, bool multiline = false)
     {
         target.Children.Add(Text(label));
