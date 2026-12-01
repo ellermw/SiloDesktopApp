@@ -21,6 +21,8 @@ internal sealed class DashboardManualTime : TimeProvider
         return timer;
     }
 
+    public int TimerCallbacks { get; private set; }
+
     public void Advance(TimeSpan by)
     {
         var target = _now + by;
@@ -30,6 +32,7 @@ internal sealed class DashboardManualTime : TimeProvider
             lock (_timers) next = _timers.Where(t => t.Due != null && t.Due <= target).OrderBy(t => t.Due).FirstOrDefault();
             if (next == null) break;
             _now = next.Due!.Value;
+            TimerCallbacks++;
             next.Fire();
         }
         _now = target;
