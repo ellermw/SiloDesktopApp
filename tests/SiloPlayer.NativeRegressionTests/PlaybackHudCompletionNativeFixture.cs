@@ -134,10 +134,10 @@ internal static partial class PlaybackHudCompletionNativeFixture
                 ScrollbarGutterSurfaces.Fits(nextScroller,0,"Playing Next, ended, 1440x900");
                 await Capture(root,"gutter-playing-next-fits.png");
                 window.AppWindow.ResizeClient(new(1100,460)); await Task.Delay(450); root.UpdateLayout();
-                var hero=(FrameworkElement)root.FindName("PlayingNextHero");
+                var nextHero=(FrameworkElement)root.FindName("PlayingNextHero");
                 await ScrollbarGutterSurfaces.OverflowAsync(()=>nextScroller,nextScroller,"Playing Next, ended, 1100x460",root,"gutter-playing-next",
                     (viewer,at)=>{
-                        var right=hero.TransformToVisual(viewer).TransformBounds(new(0,0,hero.ActualWidth,hero.ActualHeight)).Right;
+                        var right=nextHero.TransformToVisual(viewer).TransformBounds(new(0,0,nextHero.ActualWidth,nextHero.ActualHeight)).Right;
                         var room=viewer.ActualWidth-viewer.Padding.Right;
                         Check(right<=room+.5,$"{at}: the gutter cut the picture ({right:0.#} of {room:0.#}).");
                     });
