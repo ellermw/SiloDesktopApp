@@ -110,7 +110,7 @@ public sealed class EpisodeOrderEditorTests
         Assert.Null(editor.TitleMatchText);
         Assert.Equal(0, editor.Unplaced);
 
-        editor.AcceptFits(editor.FitBasis, Fits(new("order", 6, 6, 6)));
+        editor.AcceptFits(editor.FitBasis, Fits(new EpisodeOrderFileFit("order", 6, 6, 6)));
         Assert.Equal(new EpisodeOrderFitBadge("Every file placed", true), editor.Badge());
         Assert.Equal("6 of 6 file titles match", editor.TitleMatchText);
     }
