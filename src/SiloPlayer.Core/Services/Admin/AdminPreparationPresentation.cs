@@ -252,15 +252,6 @@ public static class AdminPreparationPresentation
         return string.IsNullOrEmpty(requester.DevicePlatform) ? Text.T($"{K}.requester.unnamedDevice") : requester.DevicePlatform;
     }
 
-    /// <summary>The requester summary of a compact row.</summary>
-    public static string RequesterSummary(AdminDownloadPreparation job)
-    {
-        if (job.Requesters.Count == 0) return Text.T($"{K}.requesters.none");
-        var first = job.Requesters[0];
-        return string.Join(" · ", new[] { RequesterName(first), RequesterDevice(first), job.Requesters.Count > 1 ? $"+{job.Requesters.Count - 1}" : "" }
-            .Where(x => !string.IsNullOrEmpty(x)));
-    }
-
     /// <summary>Text a filter box matches: title, series, requesters and worker (shown label and raw kind).</summary>
     public static string SearchText(AdminDownloadPreparation job)
     {

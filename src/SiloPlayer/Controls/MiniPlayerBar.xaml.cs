@@ -386,27 +386,6 @@ public sealed partial class MiniPlayerBar : UserControl
         AudiobookSettingsButton.Flyout = AudiobookSettingsFlyout.Create(_playerService, _settingsService);
     }
 
-    private MenuFlyoutSubItem BuildSkipSubmenu(string label, bool backward, int selected)
-    {
-        var submenu = new MenuFlyoutSubItem { Text = label };
-        foreach (var seconds in new[] { 5, 10, 15, 30, 45, 60, 90 })
-        {
-            var item = new ToggleMenuFlyoutItem { Text = SiloPlayer.Core.Localization.AppStrings.Get("web.player.seekBar.positionSeconds",
-                new Dictionary<string, object?> { ["seconds"] = seconds }, fallback: $"{seconds} seconds"), IsChecked = seconds == selected };
-            item.Click += async (_, _) =>
-            {
-                var settings = _settingsService.Load();
-                await _playerService.SaveSeekIntervalAsync(true, backward, seconds);
-                SkipBackText.Text = _playerService.SeekIntervals.AudiobookBack.ToString();
-                SkipForwardText.Text = _playerService.SeekIntervals.AudiobookForward.ToString();
-                UpdateAudiobookSkipButtonLabels(settings);
-                BuildSettingsFlyout();
-            };
-            submenu.Items.Add(item);
-        }
-        return submenu;
-    }
-
     private void VideoThumbnail_Tapped(object sender, Microsoft.UI.Xaml.Input.TappedRoutedEventArgs e) => _playerService.Expand();
     private void Expand_Click(object sender, RoutedEventArgs e) => _playerService.Expand();
 

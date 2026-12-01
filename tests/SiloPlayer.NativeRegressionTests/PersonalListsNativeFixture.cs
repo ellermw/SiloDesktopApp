@@ -147,10 +147,15 @@ internal static class PersonalListsNativeFixture
                     if (Math.Abs(headerTop - expectedTop) > 1)
                         throw new InvalidOperationException($"Notifications header omits shared WebUI page padding: {headerTop}, expected {expectedTop}.");
                     Program.Log($"Notification viewport={inbox.ActualWidth}, content={content.ActualWidth}, header={((Grid)inbox.FindName("HeaderGrid")).ActualWidth}.");
-                    if (Math.Abs(content.ActualWidth - Math.Min(width, 1024)) > 1) throw new InvalidOperationException("Notifications content shrinks instead of filling the centered current WebUI 1024px container.");
+                    // The scroller spans the page (its bar sits at the window edge); the centred 1024px column and its
+                    // gutters are kept by the list's own padding.
+                    if (Math.Abs(content.ActualWidth - inbox.ActualWidth) > 1) throw new InvalidOperationException("Notifications scroller does not span the page; its scrollbar would sit inside the content column.");
                     var gutter = width >= 640 ? 24d : 16d;
-                    if (Math.Abs(content.Padding.Left - gutter) > .01 || Math.Abs(content.Padding.Right - gutter) > .01 || Math.Abs(((FrameworkElement)inbox.FindName("InboxHeader")).ActualWidth - (content.ActualWidth - 2 * gutter)) > 1)
-                        throw new InvalidOperationException($"Notifications column lost the WebUI 16px/24px side gutters: {content.Padding.Left}/{content.Padding.Right}.");
+                    var column = Math.Min(inbox.ActualWidth, 1024d);
+                    var inboxHeader = (FrameworkElement)inbox.FindName("InboxHeader");
+                    var inboxHeaderLeft = inboxHeader.TransformToVisual(inbox).TransformPoint(new()).X;
+                    if (Math.Abs(inboxHeader.ActualWidth - (column - 2 * gutter)) > 1 || Math.Abs(inboxHeaderLeft - ((inbox.ActualWidth - column) / 2 + gutter)) > 1)
+                        throw new InvalidOperationException($"Notifications column lost the centred WebUI 1024px width or its 16px/24px side gutters: left {inboxHeaderLeft}, width {inboxHeader.ActualWidth}.");
                     inboxViewport.Background = inbox.Background;
                     // Capture settled item entrance transitions rather than their faded,
                     // translated intermediate frames.

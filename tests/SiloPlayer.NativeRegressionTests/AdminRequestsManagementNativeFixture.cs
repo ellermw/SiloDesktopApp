@@ -314,11 +314,11 @@ internal static partial class AdminRequestsManagementNativeFixture
         finally
         {
             var page = frame.Content is AdminShellPage mounted ? Field<Frame>(mounted, "_frame")?.Content as Page : null;
-            var pendingDialog = page == null ? null : Field<Task>(page, "_dialogClosed");
+            var dialog = page == null ? null : Field<ContentDialog>(page, "_dialog");
             if (page is IAdminPageSuspension suspension) suspension.SuspendAdminPage();
             frame.Navigate(typeof(Page));
             window.Content = oldContent;
-            if (pendingDialog != null) await pendingDialog;
+            if (dialog != null) await Until(() => !dialog.IsLoaded && !ReferenceEquals(Field<ContentDialog>(page!, "_dialog"), dialog));
             if (page != null) await Until(() => !page.IsLoaded);
             await Until(() => !frame.IsLoaded);
             field.SetValue(null, oldServices);
@@ -333,7 +333,7 @@ internal static partial class AdminRequestsManagementNativeFixture
     private static T? Field<T>(object owner, string name) where T : class => owner.GetType().GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(owner) as T;
     private static Page CurrentPage(AdminShellPage shell) => (Page)Field<Frame>(shell, "_frame")!.Content;
     private static ContentDialog? Dialog(AdminShellPage shell) => Field<ContentDialog>(CurrentPage(shell), "_dialog");
-    private static async Task ClosedAsync(AdminShellPage shell, ContentDialog dialog) { var pending = Field<Task>(CurrentPage(shell), "_dialogClosed"); if (pending != null) await pending; await Until(() => !dialog.IsLoaded); }
+    private static Task ClosedAsync(AdminShellPage shell, ContentDialog dialog) => Until(() => !dialog.IsLoaded && !ReferenceEquals(Dialog(shell), dialog));
     private static void ClickPrimary(ContentDialog dialog) => Click(Walk(dialog).OfType<Button>().Single(button => button.Name == "PrimaryButton"));
     private static async Task CaptureAsync(FrameworkElement element, string name)
     {

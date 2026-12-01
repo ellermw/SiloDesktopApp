@@ -172,17 +172,5 @@ public sealed class AdminActivityTerminateReceipt
     public string? CommandId { get; set; }
 }
 
-/// <summary><c>AdminPlaybackCommandCapabilitiesOutputBody</c>.</summary>
-public sealed class AdminActivityCommandCapabilities
-{
-    public bool Available { get; set; }
-    public List<string> Actions { get; set; } = [];
-    public bool SequencedCommands { get; set; }
-    public bool TerminateRevokesAuthority { get; set; }
-    public string Revision { get; set; } = "";
-    public string State { get; set; } = "";
-    public bool Allowed { get; set; }
-}
-
 /// <summary>One page of an IP lookup, already validated.</summary>
 public sealed record AdminActivityIpUserPage(IReadOnlyList<AdminActivityIpUser> Items, string? NextCursor);

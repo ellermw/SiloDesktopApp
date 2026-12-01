@@ -734,9 +734,6 @@ public partial class WatchTogetherRoomViewModel : ObservableObject, IDisposable
         return completion.Task;
     }
 
-    private void HandleFrame(string json)
-        => HandleFrameAt(json, DateTimeOffset.UtcNow);
-
     private void HandleFrameAt(string json, DateTimeOffset receivedAt)
     {
         try

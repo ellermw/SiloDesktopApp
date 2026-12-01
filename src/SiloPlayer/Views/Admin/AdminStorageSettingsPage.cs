@@ -414,8 +414,8 @@ public sealed partial class AdminStorageSettingsPage : Page, IAdminGutterScrollP
         RenderTransitionPanels(state);
 
         var publicPending = R.PublicBackendChangePending(state, status, state.LatestTransition);
-        _public.Render(state, status, R.ShowPublicStorage(state, selected), status.Locked ? status.Backend : null, publicPending, editable);
-        _private.Render(state, status, R.ShowPrivateStorage(state, selected), status.Locked || status.PrivateLocked ? status.Backend : null, false, editable);
+        _public.Render(state, R.ShowPublicStorage(state, selected), status.Locked ? status.Backend : null, publicPending, editable);
+        _private.Render(state, R.ShowPrivateStorage(state, selected), status.Locked || status.PrivateLocked ? status.Backend : null, false, editable);
 
         var pending = known && R.LocationChangePending(state, status, state.LatestTransition);
         var writable = state.DirtyKeys.Any(key => !Managed(key));

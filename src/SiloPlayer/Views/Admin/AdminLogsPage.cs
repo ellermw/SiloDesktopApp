@@ -12,7 +12,7 @@ using static SiloPlayer.Views.Admin.LogsNativeUi;
 
 namespace SiloPlayer.Views.Admin;
 
-public sealed partial class AdminLogsPage : Page
+public sealed partial class AdminLogsPage : Page, IAdminGutterScrollPage
 {
     private readonly AdminMonitorApi _api;
     private readonly AdminMonitorAuthority _authority;
@@ -50,6 +50,7 @@ public sealed partial class AdminLogsPage : Page
     private long _detailSelection;
     public LogsPageController? Controller => _controller;
     public StackPanel MonitorScrollContent => _body;
+    FrameworkElement IAdminGutterScrollPage.ScrollContent => _body;
 
     public AdminLogsPage() : this(App.Services.GetRequiredService<AdminMonitorApi>(), App.Services.GetRequiredService<AdminMonitorAuthority>(), App.Services.GetService<LogsStreamClient>()) { }
     public AdminLogsPage(AdminMonitorApi api, AdminMonitorAuthority authority, LogsStreamClient? stream = null)
@@ -78,7 +79,7 @@ public sealed partial class AdminLogsPage : Page
         _auditFilters.Children.Add(InputField("requestId", "auditRequest", 320, true)); _auditFilters.Children.Add(InputField("method", "method", 120)); _auditFilters.Children.Add(InputField("clientIp", "ip", 320, true));
         foreach (var (label, key, width) in new[] { ("auditActionPlaceholder", "action", 320), ("auditActorPlaceholder", "actor", 180), ("auditTargetTypePlaceholder", "targetType", 320), ("auditTargetIdPlaceholder", "targetId", 180) }) _auditFilters.Children.Add(InputField(label, key, width));
         var content = Stack(16); content.Children.Add(Panel(_appFilters, 24, 12, true)); content.Children.Add(Panel(_auditFilters, 24, 12, true)); content.Children.Add(_results); var tabbed = Stack(8); tabbed.Children.Add(tabs); tabbed.Children.Add(content); _body.Children.Add(tabbed); _body.Children.Add(_history);
-        _scroll = new ScrollViewer { Content = _body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Padding = new(0, 0, 0, 24) };
+        _scroll = new ScrollViewer { Content = _body, HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Padding = new(0, 0, 0, 24) };
         _body.MaxWidth = 1560; _body.HorizontalAlignment = HorizontalAlignment.Stretch; _root.Children.Add(_scroll); _sheet = new(_scroll, 672); _root.Children.Add(_sheet); Content = _root;
         Loaded += (_, _) => Open(); Unloaded += (_, _) => Close();
     }

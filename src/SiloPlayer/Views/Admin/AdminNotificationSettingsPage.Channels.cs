@@ -26,7 +26,7 @@ public sealed partial class AdminNotificationSettingsPage
     private readonly Dictionary<string, ProgressRing> _channelBusy = new(StringComparer.Ordinal);
     private IReadOnlyList<AdminNotificationChannel>? _renderedChannels;
     private readonly TextBlock _channelError = U.Text("", 12), _channelEmpty = U.Text(N("serverChannels.empty"), 13, true);
-    private Button _channelRetry = null!, _channelMore = null!, _channelAdd = null!;
+    private Button _channelRetry = null!, _channelMore = null!;
     private static readonly string[] EventLabels = ["newMovies", "newEpisodes", "newAudiobooks", "newEbooks", "requestSubmitted", "requestApproved", "requestDeclined", "requestFulfilled"];
     private void BuildServerChannels(StackPanel parent)
     {
@@ -36,7 +36,7 @@ public sealed partial class AdminNotificationSettingsPage
         _channelRetry.Click += async (_, _) => { if (_controller != null) await _controller.ReloadAsync(true); };
         _channelMore = U.Action(T("web.common.ui.loadMore.button"), "NotificationsChannelMore"); actions.Children.Add(_channelMore);
         _channelMore.Click += async (_, _) => { if (_controller != null) await _controller.LoadMoreChannelsAsync(); };
-        _channelAdd = Action(actions, N("serverChannels.add"), "NotificationsChannelAdd", () => EditChannelAsync(null), s => s.ChannelsLoaded && !s.ChannelsLoading);
+        Action(actions, N("serverChannels.add"), "NotificationsChannelAdd", () => EditChannelAsync(null), s => s.ChannelsLoaded && !s.ChannelsLoading);
     }
     private void RenderChannels(AdminNotificationSettingsState state)
     {

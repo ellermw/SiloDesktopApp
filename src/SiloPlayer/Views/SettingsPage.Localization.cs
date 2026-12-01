@@ -14,7 +14,6 @@ public sealed partial class SettingsPage
 {
     private IDisposable? _localeRegistration;
     private long? _settingsLocaleGeneration;
-    private readonly List<Action> _localeRefreshers = [];
 
     /// <summary>Catalog text for a fixed Settings label; <paramref name="english"/> is the fallback.</summary>
     private static string L(string key, string english) => AppStrings.Get(key, fallback: english);
@@ -40,9 +39,6 @@ public sealed partial class SettingsPage
     /// <summary>Localized label and description plus the stable English tag and terms, so either language finds the section.</summary>
     private static string SettingsSearchText(string tag, string label, string description, string englishTerms)
         => $"{label} {description} {tag} {englishTerms}";
-
-    /// <summary>Runs <paramref name="refresh"/> again whenever the interface language changes while Settings is retained.</summary>
-    private void OnLocaleRefresh(Action refresh) => _localeRefreshers.Add(refresh);
 
     private void InitializeSettingsLocalization()
     {
@@ -125,7 +121,6 @@ public sealed partial class SettingsPage
         if (WebhookSyncPanel.Visibility == Visibility.Visible && WebhookAvailable) RefreshWebhookLocale();
         if (PersonalizePanel.Visibility == Visibility.Visible) _ = LoadPersonalizeSummaryAsync();
         if (RequestsPanel.Visibility == Visibility.Visible) _ = LoadRequestPreferenceAsync();
-        foreach (var refresh in _localeRefreshers) refresh();
     }
 
     private void RefreshWebhookLocale()
