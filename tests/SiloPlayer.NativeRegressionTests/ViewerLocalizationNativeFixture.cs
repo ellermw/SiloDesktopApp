@@ -63,6 +63,14 @@ internal static class ViewerLocalizationNativeFixture
             var iconSource = icon.Source;
             var iconLoad = UrlToImageSourceConverter.GetLoadOutcome(iconSource);
             Require(iconLoad != null && await iconLoad.WaitAsync(TimeSpan.FromSeconds(5)), "synthetic provider icon decodes before label checks");
+            // Official #5640: the sign-in error on its red tint is the label red (#F37373), not the plain red (#EF4444).
+            login.ErrorMessage = "That password is not right."; await Settle(host);
+            var errorPanel = (Border)page.FindName("ErrorBorder");
+            Require(errorPanel.Visibility == Visibility.Visible && errorPanel.Child is TextBlock { Foreground: var errorText } && ReferenceEquals(errorText, Application.Current.Resources["ErrorLabelBrush"]),
+                "the sign-in error text on its red tint uses the label red");
+            Program.Log("TRACE login error text " + ((SolidColorBrush)Application.Current.Resources["ErrorLabelBrush"]).Color + " (plain red " + ((SolidColorBrush)Application.Current.Resources["ErrorBrush"]).Color + ")");
+            await MediaParityNativeFixture.CaptureAsync(host, "viewer-login-error-900.png");
+            login.ErrorMessage = null; await Settle(host);
             var initialRequests = wire.Requests;
             foreach (var language in new[] { "en", "pl", "ru", "ko", "zh-Hant", "ar", "en" })
             {

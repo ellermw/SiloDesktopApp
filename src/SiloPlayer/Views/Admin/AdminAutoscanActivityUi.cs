@@ -15,25 +15,36 @@ namespace SiloPlayer.Views.Admin;
 /// </summary>
 internal static class AutoscanUi
 {
-    // Tailwind 500 tones the official badges use (emerald, sky, amber).
-    internal static readonly Windows.UI.Color Emerald = Windows.UI.Color.FromArgb(255, 16, 185, 129);
-    internal static readonly Windows.UI.Color Sky = Windows.UI.Color.FromArgb(255, 14, 165, 233);
+    // The inspector's truncation notice keeps the official amber-500 icon.
     internal static readonly Windows.UI.Color Amber = Windows.UI.Color.FromArgb(255, 245, 158, 11);
+    // Status tones from the theme (official #5641): a badge's border and fill are its tone at 30% and 10%, its text and icon the tone's
+    // label colour, which high contrast lightens (ThemeService).
+    internal static Windows.UI.Color Success => ToneColor("SuccessBrush", Windows.UI.Color.FromArgb(255, 0x57, 0xCB, 0x60));
+    internal static Windows.UI.Color Warning => ToneColor("WarningBrush", Windows.UI.Color.FromArgb(255, 0xEA, 0xB5, 0x32));
+    internal static Windows.UI.Color Info => ToneColor("InfoBrush", Windows.UI.Color.FromArgb(255, 0x4B, 0xA3, 0xF7));
     internal static Windows.UI.Color Destructive => Brush("ErrorBrush") is SolidColorBrush error ? error.Color : Windows.UI.Color.FromArgb(255, 239, 68, 68);
-    internal static Windows.UI.Color Primary => Brush("AccentBrush") is SolidColorBrush accent ? accent.Color : Sky;
+    internal static Windows.UI.Color Primary => Brush("AccentBrush") is SolidColorBrush accent ? accent.Color : Info;
     internal static Windows.UI.Color Muted => Brush("SecondaryTextBrush") is SolidColorBrush text ? text.Color : Windows.UI.Color.FromArgb(255, 144, 160, 181);
+    private static Windows.UI.Color ToneColor(string key, Windows.UI.Color fallback) => Brush(key) is SolidColorBrush tone ? tone.Color : fallback;
+
+    /// <summary>Text on a tone's own tint: the success, warning, info and destructive label tokens; any other tone as itself.</summary>
+    internal static Brush LabelOf(Windows.UI.Color tone) =>
+        tone == Success ? Brush("SuccessLabelBrush") : tone == Warning ? Brush("WarningLabelBrush") : tone == Info ? Brush("InfoLabelBrush")
+        : tone == Destructive ? Brush("ErrorLabelBrush") : Solid(tone);
 
     internal static SolidColorBrush Solid(Windows.UI.Color color, double alpha = 1) =>
         new(Windows.UI.Color.FromArgb((byte)Math.Round(color.A * alpha), color.R, color.G, color.B));
 
     internal static Windows.UI.Color Of(AdminAutoscanTone tone) => tone switch
     {
-        AdminAutoscanTone.Warning => Amber, AdminAutoscanTone.Danger => Destructive, _ => Muted
+        AdminAutoscanTone.Warning => Warning, AdminAutoscanTone.Danger => Destructive, _ => Muted
     };
 
     internal static TextBlock Toned(TextBlock text, AdminAutoscanTone tone)
     {
         if (tone == AdminAutoscanTone.Normal) text.Foreground = Brush("PrimaryTextBrush");
+        // Skipped and unresolved read text-warning-label; an error stays text-destructive (no tint under it).
+        else if (tone == AdminAutoscanTone.Warning) text.Foreground = Brush("WarningLabelBrush");
         else if (tone != AdminAutoscanTone.Muted) text.Foreground = Solid(Of(tone));
         return text;
     }
@@ -92,8 +103,8 @@ internal static class AutoscanUi
     internal static Border ToneBadge(string label, Windows.UI.Color color, string? icon = null, bool secondary = false)
     {
         var row = Inline(4); row.VerticalAlignment = VerticalAlignment.Center;
-        if (icon != null) row.Children.Add(Glyph(icon, 14, Solid(color)));
-        var text = Text(A.Safe(label), 12); text.Foreground = secondary ? Brush("PrimaryTextBrush") : Solid(color); text.FontWeight = FontWeights.Medium; text.LineHeight = 16;
+        if (icon != null) row.Children.Add(Glyph(icon, 14, secondary ? Solid(color) : LabelOf(color)));
+        var text = Text(A.Safe(label), 12); text.Foreground = secondary ? Brush("PrimaryTextBrush") : LabelOf(color); text.FontWeight = FontWeights.Medium; text.LineHeight = 16;
         row.Children.Add(text);
         return new Border
         {
@@ -106,7 +117,7 @@ internal static class AutoscanUi
     {
         var (color, icon) = status switch
         {
-            "success" => (Emerald, "circle-check"), "running" => (Primary, "refresh-cw"), "unresolved" => (Amber, "triangle-alert"), _ => (Destructive, "triangle-alert")
+            "success" => (Success, "circle-check"), "running" => (Primary, "refresh-cw"), "unresolved" => (Warning, "triangle-alert"), _ => (Destructive, "triangle-alert")
         };
         var label = status is "running" or "success" or "unresolved" or "error" ? A.T("pollStatus." + status) : status;
         var badge = ToneBadge(label, color, icon);
@@ -118,7 +129,7 @@ internal static class AutoscanUi
     {
         var color = status switch
         {
-            "completed" => Emerald, "failed" => Destructive, "running" => Sky, "cancelled" => Amber, _ => Muted
+            "completed" => Success, "failed" => Destructive, "running" => Info, "cancelled" => Warning, _ => Muted
         };
         var badge = ToneBadge(A.ScanStatus(status), color);
         AutomationProperties.SetName(badge, A.ScanStatus(status));
@@ -134,7 +145,7 @@ internal static class AutoscanUi
     internal static Border OutcomeBadge(string outcome)
     {
         var known = D.IsKnownOutcome(outcome);
-        var color = outcome switch { "queued" => Emerald, "joined" => Sky, "unresolved" => Amber, "error" => Destructive, _ => Muted };
+        var color = outcome switch { "queued" => Success, "joined" => Info, "unresolved" => Warning, "error" => Destructive, _ => Muted };
         return ToneBadge(known ? A.T("outcome." + outcome) : outcome, color);
     }
 
@@ -160,14 +171,14 @@ internal static class AutoscanUi
     {
         var items = new (string Key, long Count, Windows.UI.Color? Tone, bool Strong)[]
         {
-            ("changes", poll.ChangesReturned, null, true), ("targets", poll.TargetsClaimed, null, false), ("created", poll.ScansCreated, Emerald, true),
-            ("reused", poll.ScansReused, Sky, false), ("suppressed", poll.ScansSuppressed, Amber, false),
+            ("changes", poll.ChangesReturned, null, true), ("targets", poll.TargetsClaimed, null, false), ("created", poll.ScansCreated, Success, true),
+            ("reused", poll.ScansReused, Info, false), ("suppressed", poll.ScansSuppressed, Warning, false),
         };
         var wrap = new WrapPanel { HorizontalSpacing = pills ? 6 : 12, VerticalSpacing = pills ? 6 : 2 };
         foreach (var (key, count, tone, strong) in items)
         {
             var label = Text(A.RawCount("metrics." + key, count), 12); label.LineHeight = 16;
-            label.Foreground = count == 0 ? Tint("SecondaryTextBrush", 0.6) : tone is { } color ? Solid(color) : strong ? Brush("PrimaryTextBrush") : Brush("PrimaryTextBrush");
+            label.Foreground = count == 0 ? Tint("SecondaryTextBrush", 0.6) : tone is { } color ? LabelOf(color) : strong ? Brush("PrimaryTextBrush") : Brush("PrimaryTextBrush");
             if (count > 0 && strong) label.FontWeight = FontWeights.Medium;
             if (!pills) { wrap.Children.Add(label); continue; }
             wrap.Children.Add(new Border

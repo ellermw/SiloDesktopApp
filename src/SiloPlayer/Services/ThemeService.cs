@@ -262,6 +262,16 @@ public class ThemeService
         UpdateBrush(res, "TertiaryTextBrush", "#6E7681");
         UpdateColor(res, "TertiaryTextColor", "#6E7681");
         var highContrast = _settingsService.Load().UiHighContrast;
+        // Warning and info labels (official --warning-label, --info-label; SuccessLabel follows ApplyDestructive): the tone itself, or in
+        // high contrast mixed just far enough toward the boost to keep 5:1 on a hovered row.
+        var warning = BrushHex(res, "WarningBrush");
+        var warningLabel = highContrast ? DestructiveTheme.Mix(DestructiveTheme.ContrastBoost, .35, warning) : warning;
+        UpdateBrush(res, "WarningLabelBrush", warningLabel);
+        UpdateColor(res, "WarningLabelColor", warningLabel);
+        var info = BrushHex(res, "InfoBrush");
+        var infoLabel = highContrast ? DestructiveTheme.Mix(DestructiveTheme.ContrastBoost, .50, info) : info;
+        UpdateBrush(res, "InfoLabelBrush", infoLabel);
+        UpdateColor(res, "InfoLabelColor", infoLabel);
         if (highContrast)
         {
             SetToken(res, "PrimaryText", ColorFromHex(DestructiveTheme.ContrastBoost));
@@ -338,6 +348,7 @@ public class ThemeService
     ];
     private static readonly string[] SystemWindowTextTokens =
     [
+        "WarningLabel", "InfoLabel", // status labels read as text (official #5641)
         "PrimaryText", "SecondaryText", "TertiaryText", "SecondaryForeground", "CardForeground",
         "PopoverForeground", "ThemeAccentForeground", "SidebarForeground", "SidebarAccentForeground",
         "Border", "InputBorder", "SidebarBorder",

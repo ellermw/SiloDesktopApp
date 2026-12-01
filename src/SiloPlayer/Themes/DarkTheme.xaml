@@ -126,6 +126,12 @@
 
     <!-- ===== Brushes: New Semantic Tokens ===== -->
     <SolidColorBrush x:Key="PopoverBrush" Color="{StaticResource PopoverColor}" />
+    <!-- Official warning-label and info-label tokens (with SuccessLabel above): a status label on its own 10% tint. The tone itself normally;
+         ThemeService mixes each toward the contrast boost in high contrast (35%, 50%). -->
+    <Color x:Key="WarningLabelColor">#EAB532</Color>
+    <Color x:Key="InfoLabelColor">#4BA3F7</Color>
+    <SolidColorBrush x:Key="WarningLabelBrush" Color="{StaticResource WarningLabelColor}" />
+    <SolidColorBrush x:Key="InfoLabelBrush" Color="{StaticResource InfoLabelColor}" />
     <SolidColorBrush x:Key="PopoverForegroundBrush" Color="{StaticResource PopoverForegroundColor}" />
     <SolidColorBrush x:Key="CardForegroundBrush" Color="{StaticResource CardForegroundColor}" />
     <SolidColorBrush x:Key="ThemeAccentForegroundBrush" Color="{StaticResource ThemeAccentForegroundColor}" />
