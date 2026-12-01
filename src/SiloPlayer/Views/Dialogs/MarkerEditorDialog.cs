@@ -18,6 +18,11 @@ public sealed partial class MarkerEditorDialog : ItemScopedDialog
     private readonly MediaMarkerApi _api;
     private readonly StackPanel _history = new() { Spacing = 0 };
     private readonly StackPanel _historySection = new() { Spacing = 8 };
+    private readonly Button _editTitleMarkers = new()
+    {
+        Content = AppStrings.Get("desktop.markers.editTitleInstead", fallback: "Edit markers for the whole title instead"),
+        Visibility = Visibility.Collapsed,
+    };
     public MarkerEditorDialog(string id) : this(id, [], null, null) { }
 
     public MarkerEditorDialog(string id, IReadOnlyList<FileVersion> versions, IReadOnlyList<PlaybackVariant>? variants, int? defaultFileId)
@@ -25,6 +30,20 @@ public sealed partial class MarkerEditorDialog : ItemScopedDialog
     {
         KeyHeading("web.markers.editTitle", "web.markers.dialog.description", "common.save");
         ConfigureVersionPicker(versions, variants, defaultFileId);
+        if (_selectedFileId.HasValue)
+        {
+            Body.Children.Add(_editTitleMarkers);
+            _editTitleMarkers.Click += async (_, _) =>
+            {
+                if (_editTitleMarkers.Visibility != Visibility.Visible || !_selectedFileId.HasValue || Busy || !CanAct) return;
+                _selectedFileId = null;
+                if (_versionRow != null) _versionRow.Visibility = Visibility.Collapsed;
+                Body.Children.Insert(Body.Children.IndexOf(Status), Text(AppStrings.Get("desktop.markers.itemScope",
+                    fallback: "You’re editing the title’s marker settings, not the selected version’s."), muted: true));
+                // Start a new revision so late file history cannot replace title history.
+                await LoadSafelyAsync();
+            };
+        }
         _api = new(Client); var rows = new StackPanel { Spacing = 12, Margin = new Thickness(0, 4, 0, 4) };
         foreach (var kind in MarkerEditPlan.Kinds)
         {
@@ -49,6 +68,7 @@ public sealed partial class MarkerEditorDialog : ItemScopedDialog
     {
         var revision = LoadRevision;
         var fileId = _selectedFileId;
+        _editTitleMarkers.Visibility = Visibility.Collapsed;
         _original = default;
         foreach (var field in _fields.Values) field.Start.Text = field.End.Text = "";
         _history.Children.Clear();
@@ -64,13 +84,10 @@ public sealed partial class MarkerEditorDialog : ItemScopedDialog
         {
             if (revision != LoadRevision) return;
             RequireAuthority();
-            _selectedFileId = null;
-            if (_versionRow != null) _versionRow.Visibility = Visibility.Collapsed;
-            Body.Children.Insert(Body.Children.IndexOf(Status), Text(AppStrings.Get("desktop.markers.itemFallback",
-                fallback: "Version-specific markers are unavailable. Changes will use the title’s marker settings instead."), muted: true));
-            // Start a new revision so late file history cannot replace item history.
-            await LoadSafelyAsync();
-            return;
+            // A 404 can mean the selected file is gone, not that the route is unsupported.
+            _editTitleMarkers.Visibility = Visibility.Visible;
+            throw new InvalidOperationException(AppStrings.Get("desktop.markers.versionLoadFailed",
+                fallback: "Could not load markers for the selected version."), error);
         }
         if (revision != LoadRevision) return;
         RequireAuthority();

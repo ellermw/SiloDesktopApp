@@ -125,24 +125,48 @@ internal static class MarkerVersionPickerNativeFixture
             finally { dialog.Hide(); await showing; }
 
             auth.SetCurrentUser(new() { Id = "fixture", Role = "admin" });
+            wire.MissingFileId = alternate.FileId;
+            before = wire.Requests.Count;
+            dialog = New(versions, variants, alternate.FileId); showing = dialog.ShowAsync();
+            try
+            {
+                await Until(() => HasText(dialog, "Could not load markers for the selected version."));
+                var picker = Picker(dialog)!;
+                Check(picker.IsEnabled && picker.Parent is Grid { Visibility: Visibility.Visible } &&
+                    File(picker.SelectedItem).FileId == alternate.FileId && !Start(dialog).IsEnabled && !dialog.IsPrimaryButtonEnabled &&
+                    !wire.Requests.Skip(before).Any(request => request.Contains("/markers/items/", StringComparison.Ordinal)),
+                    "A missing file keeps the selected version and disables editing without loading title markers.");
+                picker.SelectedIndex = 2;
+                await Until(() => dialog.IsPrimaryButtonEnabled && HasText(dialog, "History 13"));
+                Check(Start(dialog).Text == "1:13" && TitleFallback(dialog)?.Visibility != Visibility.Visible &&
+                    !wire.Requests.Skip(before).Any(request => request.Contains("/markers/items/", StringComparison.Ordinal)),
+                    "Choosing another version restores file editing without switching to title scope.");
+            }
+            finally { dialog.Hide(); await showing; wire.MissingFileId = null; }
+
             wire.LegacyItemRoutesOnly = true;
             before = wire.Requests.Count;
             dialog = New(versions, variants, alternate.FileId); showing = dialog.ShowAsync();
             try
             {
+                await Until(() => TitleFallback(dialog)?.Visibility == Visibility.Visible);
+                Check(!dialog.IsPrimaryButtonEnabled && Picker(dialog) is { IsEnabled: true, Parent: Grid { Visibility: Visibility.Visible } } &&
+                    !wire.Requests.Skip(before).Any(request => request.Contains("/markers/items/", StringComparison.Ordinal)),
+                    "A legacy file-route 404 keeps the chooser and waits for explicit title-scope opt-in.");
+                Invoke(TitleFallback(dialog)!);
                 await Until(() => dialog.IsPrimaryButtonEnabled && HasText(dialog, "History 0"));
                 var reads = wire.Requests.Skip(before).ToArray();
                 Check(Picker(dialog) is not { Parent: Grid { Visibility: Visibility.Visible } } && Start(dialog).Text == "1:30" &&
-                    HasText(dialog, "Version-specific markers are unavailable. Changes will use the title’s marker settings instead.") &&
+                    HasText(dialog, "You’re editing the title’s marker settings, not the selected version’s.") &&
                     reads.Contains("GET /api/v2/markers/files/21") && reads.Contains("GET /api/v2/markers/items/fixture") &&
                     reads.Contains("GET /api/v2/admin/markers/items/fixture/history?limit=25"),
-                    "A missing file route hides the chooser and loads the title’s markers and history.");
+                    "Opting into title scope hides the chooser and loads the title’s markers and history.");
                 Start(dialog).Text = "1:35";
                 Invoke(Descendants<Button>(dialog).Single(button => button.Name == "PrimaryButton"));
                 await Until(() => showing.Status != Windows.Foundation.AsyncStatus.Started);
                 Check(dialog.HasSaved && wire.Starts[0] == 95 && wire.Starts[21] == 81 &&
                     wire.Requests.Skip(before).Where(request => request.StartsWith("PUT ")).SequenceEqual(["PUT /api/v2/markers/items/fixture"]),
-                    "Saving after a file-route 404 edits only the title through the original item route.");
+                    "Saving after opting into title scope edits only the title through the original item route.");
             }
             finally { dialog.Hide(); await showing; }
         }
@@ -156,6 +180,8 @@ internal static class MarkerVersionPickerNativeFixture
     private static FileVersion File(object item) => (FileVersion)((ComboBoxItem)item).Tag;
     private static ComboBox? Picker(DependencyObject dialog) => Descendants<ComboBox>(dialog)
         .SingleOrDefault(control => AutomationProperties.GetAutomationId(control) == "MarkerVersionPicker");
+    private static Button? TitleFallback(DependencyObject dialog) => Descendants<Button>(dialog)
+        .SingleOrDefault(button => Equals(button.Content, "Edit markers for the whole title instead"));
     private static TextBox Start(DependencyObject dialog) => Descendants<TextBox>(dialog).Single(input => AutomationProperties.GetName(input) == "Intro start");
     private static bool HasText(DependencyObject dialog, string text) => Descendants<TextBlock>(dialog).Any(block => block.Text == text);
 
@@ -215,6 +241,7 @@ internal static class MarkerVersionPickerNativeFixture
         internal TaskCompletionSource? SaveGate;
         internal bool HoldFirst;
         internal bool LegacyItemRoutesOnly;
+        internal int? MissingFileId;
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -225,6 +252,8 @@ internal static class MarkerVersionPickerNativeFixture
             var segments = path.Split('/');
             var history = segments[^1] == "history";
             var id = int.TryParse(segments[history ? ^2 : ^1], out var fileId) ? fileId : 0;
+            if (id == MissingFileId)
+                return new(HttpStatusCode.NotFound) { Content = new StringContent("{\"error\":\"not_found\",\"message\":\"Media file not found.\"}") };
             if (id == 11 && HoldFirst && request.Method == HttpMethod.Get)
             {
                 (history ? FirstHistoryStarted : FirstMarkerStarted).TrySetResult();
