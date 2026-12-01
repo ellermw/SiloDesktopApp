@@ -551,6 +551,9 @@ internal static class AdminSignInProvisioningNativeFixture
             await Pick(page, 2);
             var bindings = server.Count(bindingWrite);
             var blocked = await ClickForDialog(page, "SignInBinding_5");
+            // The dialog is found as soon as it is open; its content and buttons join the visual tree only once its template is laid out. Wait for them to be
+            // there (not for any enabled state), then assert the state strictly.
+            await Until(() => HasTextContaining(blocked, "Turn password sign-in back on first") && Buttons(blocked).Any(b => Id(b) == confirmId));
             Check(HasTextContaining(blocked, "Turn password sign-in back on first") && !Confirm(blocked).IsEnabled &&
                 server.Count(bindingWrite) == bindings, "saved passwords off blocks provider turn-off");
             await CaptureState(blocked, "provider-blocked", width, enabled: false);

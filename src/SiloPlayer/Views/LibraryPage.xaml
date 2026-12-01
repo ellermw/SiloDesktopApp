@@ -7,6 +7,7 @@
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     xmlns:controls="using:SiloPlayer.Controls"
+    xmlns:helpers="using:SiloPlayer.Helpers"
     xmlns:converters="using:SiloPlayer.Converters"
     xmlns:models="using:SiloPlayer.Core.Models.Home"
     mc:Ignorable="d"
@@ -521,7 +522,7 @@
                     <TextBlock
                         x:Name="CollectionsTitle"
                         Text="Collections"
-                        FontSize="48"
+                        FontSize="48" TextWrapping="Wrap"
                         FontWeight="ExtraBold" CharacterSpacing="-50"
                         LineHeight="45.6" LineStackingStrategy="BlockLineHeight"
                         Foreground="{StaticResource PrimaryTextBrush}"  loc:Localized.Text="web.library.collections.title"/>
@@ -598,7 +599,7 @@
                                 MinWidth="0" Padding="12,5" Click="AdvancedFilterMode_Click"  loc:Localized.Content="web.catalog.filters.advanced"/>
                     </StackPanel>
 
-                    <ScrollViewer x:Name="GuidedFiltersScroll" Grid.Row="0" VerticalScrollBarVisibility="Auto">
+                    <ScrollViewer x:Name="GuidedFiltersScroll" Grid.Row="0" VerticalScrollBarVisibility="Auto" helpers:ScrollbarGutter.Width="16">
                         <StackPanel Spacing="14" Padding="0,4,8,12">
                             <StackPanel x:Name="MediaTypeFilterField" Spacing="6">
                                 <TextBlock Text="Media Type" FontSize="12" FontWeight="SemiBold"
@@ -827,7 +828,7 @@
                     </ScrollViewer>
 
                     <ScrollViewer x:Name="AdvancedFiltersScroll" Grid.Row="0"
-                                  VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+                                  VerticalScrollBarVisibility="Auto" Visibility="Collapsed" helpers:ScrollbarGutter.Width="16">
                         <StackPanel Spacing="14" Padding="0,0,0,16">
                             <StackPanel Spacing="6" Visibility="Collapsed">
                                 <TextBlock Text="Match groups" FontSize="12" FontWeight="SemiBold"

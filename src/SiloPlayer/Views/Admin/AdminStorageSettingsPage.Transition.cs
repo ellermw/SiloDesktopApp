@@ -268,9 +268,6 @@ public sealed partial class AdminStorageSettingsPage
             Child = notes, Padding = new(16), CornerRadius = new(10), BorderThickness = new(1),
             BorderBrush = AdminMonitorUi.Solid(AdminMonitorUi.Amber500, .25), Background = AdminMonitorUi.Solid(AdminMonitorUi.Amber500, .05),
         });
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
-        actions.Children.Add(_reviewCancel); actions.Children.Add(_reviewQueue);
-        content.Children.Add(actions);
         return content;
     }
 
@@ -367,11 +364,15 @@ public sealed partial class AdminStorageSettingsPage
     {
         if (_dialog != null || XamlRoot == null) return;
         _reviewContent ??= ReviewContent();
-        var dialog = new ContentDialog
-        {
-            XamlRoot = XamlRoot,
-            Content = new ScrollViewer { Content = _reviewContent, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled },
-        };
+        // Cancel/Queue stay pinned under the scrolled body, and the body keeps clear of its scrollbar.
+        var layout = new Grid { RowSpacing = 20 };
+        layout.RowDefinitions.Add(new() { Height = new(1, GridUnitType.Star) }); layout.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        layout.Children.Add(SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = _reviewContent, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled }));
+        if (_reviewCancel.Parent is Panel previous) previous.Children.Clear();
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
+        actions.Children.Add(_reviewCancel); actions.Children.Add(_reviewQueue);
+        Grid.SetRow(actions, 1); layout.Children.Add(actions);
+        var dialog = new ContentDialog { XamlRoot = XamlRoot, Content = layout };
         // sm:max-w-2xl. The dialog owns its Cancel/Queue actions so their order and states do not depend on template internals.
         dialog.Resources["ContentDialogMaxWidth"] = 672d;
         AutomationProperties.SetAutomationId(dialog, "StorageTransitionReview");
@@ -382,7 +383,8 @@ public sealed partial class AdminStorageSettingsPage
             var forced = _reviewClosing;
             _review = null;
             _reviewClosing = false;
-            if (dialog.Content is ScrollViewer viewer) viewer.Content = null;
+            if (ReviewScroller(dialog) is { } viewer) viewer.Content = null;
+            (dialog.Content as Grid)?.Children.OfType<StackPanel>().FirstOrDefault()?.Children.Clear();
             // Only user dismissal closes controller state; forced closure may outlive the invalidated review.
             if (!forced) _controller?.CloseReview();
             else QueueRender();
@@ -390,6 +392,9 @@ public sealed partial class AdminStorageSettingsPage
         _review = dialog;
         _ = ShowAsync(dialog);
     }
+
+    /// <summary>The review dialog's scrolled body (the shared review content while the dialog holds it).</summary>
+    public static ScrollViewer? ReviewScroller(ContentDialog? dialog) => (dialog?.Content as Grid)?.Children.OfType<ScrollViewer>().FirstOrDefault();
 
     private async Task ShowAsync(ContentDialog dialog)
     {
@@ -400,7 +405,8 @@ public sealed partial class AdminStorageSettingsPage
             if (!ReferenceEquals(_review, dialog)) return;
             _review = null;
             _reviewClosing = false;
-            if (dialog.Content is ScrollViewer viewer) viewer.Content = null;
+            if (ReviewScroller(dialog) is { } viewer) viewer.Content = null;
+            (dialog.Content as Grid)?.Children.OfType<StackPanel>().FirstOrDefault()?.Children.Clear();
             _controller?.CloseReview();
         }
     }

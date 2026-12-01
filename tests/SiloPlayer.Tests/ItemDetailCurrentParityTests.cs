@@ -193,7 +193,10 @@ public sealed class ItemDetailCurrentParityTests
         var page = Read("src", "SiloPlayer", "Views", "ItemDetailPage.xaml.cs");
         var xaml = Read("src", "SiloPlayer", "Views", "ItemDetailPage.xaml");
         Assert.Contains("Trailers &amp; More", xaml);
-        Assert.Contains("www.youtube-nocookie.com/embed", page);
+        Assert.Contains("new TrailerWebPlayer(TrailerWebViewHost)).PlayAsync(video.SiteKey)", page);
+        // Setting Source starts the web view on the default data folder, which the installed app cannot create.
+        Assert.DoesNotContain("TrailerWebView.Source", page);
+        Assert.DoesNotContain(".Source =", Read("src", "SiloPlayer", "Services", "TrailerWebPlayer.cs"));
         Assert.Contains("video.Site.Equals(\"youtube\"", page);
         Assert.Contains("playable.GroupBy(extra => extra.Kind)", page);
         Assert.Contains("await playerService.PlayAsync(contentId, libraryId: ViewModel.LibraryId", page);
@@ -361,7 +364,8 @@ public sealed class ItemDetailCurrentParityTests
         Assert.Contains("BuildVersionFlyout(active?.Versions ?? versions", page);
         Assert.Contains("EditionButton.Visibility = editions.Count > 1", page);
         Assert.Contains("parts.Add(version.Container.ToUpperInvariant())", page);
-        Assert.Contains(".OrderByDescending(v => ResolutionRank(v.Resolution))", page);
+        Assert.Contains("foreach (var version in OrderVersionsForMenu(versions))", page);
+        Assert.Contains(".OrderByDescending(version => ResolutionRank(version.Resolution?.Trim() ?? \"\", includeSd: false))", page);
         Assert.DoesNotContain(".ThenByDescending(v => v.Bitrate)", page);
     }
 

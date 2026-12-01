@@ -40,7 +40,8 @@ public sealed class RequestsTests
         var api = new RequestsApi(client);
         var publications = 0;
         api.StatusChanged += () => Interlocked.Increment(ref publications);
-        var timeout = TimeSpan.FromSeconds(5);
+        // These waits guard against hangs; freshness is determined by invalidation, not elapsed time.
+        var timeout = TimeSpan.FromSeconds(30);
         var first = api.GetStatusAsync();
         try
         {

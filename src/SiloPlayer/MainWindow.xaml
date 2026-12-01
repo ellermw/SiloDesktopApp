@@ -418,7 +418,7 @@
                                         <Setter Property="BorderThickness" Value="1" />
                                     </Style>
                                 </Flyout.FlyoutPresenterStyle>
-                                <ScrollViewer x:Name="ProfileMenuScroller" loc:Localized.Direction="True" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                <ScrollViewer x:Name="ProfileMenuScroller" loc:Localized.Direction="True" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" helpers:ScrollbarGutter.Width="16">
                                 <StackPanel Spacing="0">
                                     <!-- Avatar + name header -->
                                     <Grid ColumnSpacing="12" Margin="8,8">
@@ -534,6 +534,7 @@
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
 
                 <!-- Current WebUI mobile shell: rounded glass header with menu,
@@ -651,6 +652,7 @@
 
                 <!-- Page content -->
                 <Frame x:Name="ContentFrame" Grid.Row="1" CacheSize="16" />
+                <Grid x:Name="AudiobookMiniPlayerDock" Grid.Row="2" />
 
             </Grid>
         </NavigationView>
@@ -703,11 +705,10 @@
                                         Visibility="Collapsed" Canvas.ZIndex="55"
                                         HorizontalAlignment="Stretch" VerticalAlignment="Stretch" />
 
-        <!-- Layer 3: Mini player bar (bottom-docked, initially hidden) -->
-        <controls:MiniPlayerBar x:Name="MiniPlayerBarControl"
-                                 Visibility="Collapsed"
-                                 Canvas.ZIndex="60"
-                                 VerticalAlignment="Bottom" />
+        <!-- Layer 3: Video mini player dock. Audiobooks dock beside the sidebar. -->
+        <Grid x:Name="VideoMiniPlayerDock" Canvas.ZIndex="60" VerticalAlignment="Bottom">
+            <controls:MiniPlayerBar x:Name="MiniPlayerBarControl" Visibility="Collapsed" />
+        </Grid>
         <controls:BufferingQualityPillControl Canvas.ZIndex="65"
                                              VerticalAlignment="Bottom" HorizontalAlignment="Center"
                                              Margin="16,0,16,88" />
@@ -766,7 +767,7 @@
                     <TextBlock x:Name="PlayingNextFinishingTitle" Text="Finishing episode" FontSize="14" Foreground="#BDBAB3" TextTrimming="CharacterEllipsis"/>
                 </StackPanel>
             <ScrollViewer x:Name="PlayingNextScroller" Grid.Column="1" HorizontalScrollMode="Disabled"
-                          VerticalScrollBarVisibility="Auto" Padding="0">
+                          VerticalScrollBarVisibility="Auto" Padding="0" helpers:ScrollbarGutter.Width="16">
                 <StackPanel x:Name="PlayingNextColumn" MaxWidth="544" HorizontalAlignment="Stretch" VerticalAlignment="Center" Spacing="12">
                     <TextBlock x:Name="PlayingNextLabelText" Text="PLAYING NEXT" FontSize="11" FontWeight="SemiBold"
                                CharacterSpacing="250" Foreground="#66FFFFFF"
@@ -782,7 +783,7 @@
 
                         <StackPanel x:Name="PlayingNextMetadata" HorizontalAlignment="Center" Spacing="5" MaxWidth="650">
                             <TextBlock x:Name="PlayingNextSeriesText" Text="" FontSize="24"
-                                       FontWeight="SemiBold" Foreground="White" HorizontalAlignment="Center" />
+                                       FontWeight="SemiBold" Foreground="White" HorizontalAlignment="Center" TextTrimming="CharacterEllipsis" />
                             <TextBlock x:Name="PlayingNextTitleText" Text="" FontSize="16"
                                        FontWeight="SemiBold" Foreground="#EBFFFFFF"
                                        TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis"

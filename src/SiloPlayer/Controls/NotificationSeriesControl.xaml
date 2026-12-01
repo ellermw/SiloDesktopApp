@@ -1,6 +1,7 @@
 <UserControl x:Class="SiloPlayer.Controls.NotificationSeriesControl"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:helpers="using:SiloPlayer.Helpers"
     xmlns:loc="using:SiloPlayer.Services" SizeChanged="Control_SizeChanged">
     <StackPanel Spacing="12">
         <Grid x:Name="Toolbar" ColumnSpacing="8" RowSpacing="8">
@@ -15,7 +16,7 @@
                 <ComboBoxItem Content="Release year" loc:Localized.Content="web.notifications.series.sortReleaseYear" Tag="-year" />
             </ComboBox>
         </Grid>
-        <ScrollViewer x:Name="FilterScroll" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" HorizontalScrollMode="Enabled" VerticalScrollMode="Disabled">
+        <ScrollViewer x:Name="FilterScroll" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" HorizontalScrollMode="Enabled" VerticalScrollMode="Disabled" helpers:ScrollbarGutter.Height="16">
             <StackPanel x:Name="FilterTabs" Orientation="Horizontal" Spacing="4" AutomationProperties.Name="Filter series" loc:Localized.Name="web.notifications.series.filterLabel">
                 <Button Content="All" loc:Localized.Content="web.notifications.inbox.filterAll" Tag="all" Click="Filter_Click" />
                 <Button x:Name="MutedFilter" Content="Muted" loc:Localized.Content="web.notifications.series.muted" Tag="muted" Click="Filter_Click" Visibility="Collapsed" />
