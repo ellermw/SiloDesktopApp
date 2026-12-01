@@ -84,7 +84,6 @@ public sealed partial class GlobalSearchDialog : ContentDialog
         _apiClient = App.Services.GetRequiredService<SiloApiClient>();
         _dialogContext = _apiClient.CaptureContext();
         this.InitializeComponent();
-        SiloPlayer.Helpers.ScrollbarGutter.Reserve(ResultsScroll); // results keep clear of the scrollbar while they scroll
         SiloPlayer.Services.AppLocalization.Register(this, Render);
         _boxSets.Items.CollectionChanged += (_, _) => Render();
         _boxSets.PropertyChanged += (_, _) => Render();

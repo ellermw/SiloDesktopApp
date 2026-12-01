@@ -369,7 +369,7 @@ internal sealed partial class AdminAppearanceOverlayEditor : StackPanel
             {
                 if (_images != null) return;
                 _images = new BadgeImageEditor(editor, definition);
-                _flyout.Content = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = _images, MaxHeight = 480, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+                _flyout.Content = new ScrollViewer { Content = _images, MaxHeight = 480, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
                 Synchronize();
             };
             _flyout.Closed += (_, _) =>

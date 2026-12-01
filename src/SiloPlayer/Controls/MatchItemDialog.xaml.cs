@@ -78,7 +78,6 @@ public sealed partial class MatchItemDialog : ContentDialog
         _context = _client.CaptureContext(); _session = _auth.SessionGeneration; _userId = _auth.CurrentUser?.Id;
         _inventory = AuthorizationPolicy.IsActingAdmin(_auth);
         this.InitializeComponent();
-        SiloPlayer.Helpers.ScrollbarGutter.Reserve(MatchScroller); // fields keep clear of the scrollbar while they scroll
         _scope = new(_client, _context, itemId, libraryId, split: false, inventory: _inventory, () => CanAct, _lifetime.Token);
         LibraryScopeHost.Content = _scope; LibraryScopeHost.Visibility = _inventory ? Visibility.Visible : Visibility.Collapsed; _scope.Changed += RetireCandidates;
         SearchButton.IsEnabled = false;

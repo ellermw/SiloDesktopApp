@@ -32,7 +32,7 @@ public sealed class AllowCollectionDialog : ContentDialog
             ? "Allow every movie and series in this collection, including titles added later. Library access still applies."
             : "Allow the movies and series this collection holds now. Titles added later are not allowed. Library access still applies.", TextWrapping = TextWrapping.Wrap });
         content.Children.Add(_rows); content.Children.Add(_error); content.Children.Add(_retry);
-        Content = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = content, MaxHeight = 520, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        Content = new ScrollViewer { Content = content, MaxHeight = 520, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         Opened += async (_, _) => { _open = true; await RefreshAsync(); };
         Closed += (_, _) => _open = false;
         _retry.Click += async (_, _) => await RefreshAsync();

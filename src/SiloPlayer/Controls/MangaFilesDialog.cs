@@ -58,7 +58,6 @@ public sealed partial class MangaFilesDialog : ContentDialog
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
         };
         Grid.SetRow(scroller, 1);
-        SiloPlayer.Helpers.ScrollbarGutter.Reserve(scroller); // file rows keep clear of the scrollbar while they scroll
         root.Children.Add(scroller);
         _progress = new ProgressRing
         {

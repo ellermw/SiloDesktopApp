@@ -44,12 +44,12 @@ public sealed partial class FeatureTourDialog : ContentDialog
         Background = (Brush)Application.Current.Resources["CardBackgroundBrush"];
         Resources["ContentDialogTitleMargin"] = new Thickness(0);
         Resources["ContentDialogMinHeight"] = 0d;
-        Content = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer
+        Content = new ScrollViewer
         {
             MaxHeight = 570,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             Content = _body,
-        });
+        };
         CloseButtonText = AppStrings.Get("web.onboarding.tour.skip");
         PrimaryButtonText = AppStrings.Get("web.onboarding.tour.showMe");
         DefaultButton = ContentDialogButton.Primary;
