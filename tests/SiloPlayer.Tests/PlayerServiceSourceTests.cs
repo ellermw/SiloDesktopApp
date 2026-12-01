@@ -56,8 +56,8 @@ public sealed class PlayerServiceSourceTests
     public void LocalCaptionCycleRecordsExplicitIntentWithoutSavingPreferences()
     {
         var source = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "SiloPlayer", "Services", "PlayerService.cs"));
-        var start = source.IndexOf("private void CycleSubtitleBackward()", StringComparison.Ordinal);
-        var end = source.IndexOf("private bool HasSubtitleSelectionRoute(", start, StringComparison.Ordinal);
+        var start = source.IndexOf("private void CycleSubtitle(bool forward)", StringComparison.Ordinal);
+        var end = source.IndexOf("private sealed record SubtitleRouteSnapshot(", start, StringComparison.Ordinal);
         var cycle = source[start..end];
         var executed = cycle.IndexOf("if (selected.Sid == 0 ? actualSid > 0", StringComparison.Ordinal);
         var retire = cycle.IndexOf("Interlocked.Exchange(ref _subtitleActivationIntent, new object());", StringComparison.Ordinal);
@@ -174,7 +174,7 @@ public sealed class PlayerServiceSourceTests
         var root = FindRepositoryRoot();
         var source = File.ReadAllText(Path.Combine(root, "src", "SiloPlayer", "Services", "PlayerService.cs"));
         var start = source.IndexOf("private Task<SubtitlePrefetchOutcome> PrefetchSubtitleSidecarForSelectionAsync(", StringComparison.Ordinal);
-        var end = source.IndexOf("private async Task<SubtitlePrefetchOutcome> PrefetchSubtitleSidecarAsync(", start, StringComparison.Ordinal);
+        var end = source.IndexOf("private async Task<SubtitlePrefetchOutcome> PrefetchSubtitleSidecarForOwnerAsync(", start, StringComparison.Ordinal);
         Assert.DoesNotContain("lock (", source[start..end]);
         Assert.Contains("PrefetchSubtitleSidecarForOwnerAsync(track, current)", source[start..end]);
         var selection = File.ReadAllText(Path.Combine(root, "src", "SiloPlayer", "Services", "PlayerService.SubtitleSelection.cs"));
@@ -848,7 +848,7 @@ public sealed class PlayerServiceSourceTests
             "PlayerService.cs"));
 
         var methodStart = source.IndexOf("private async Task<bool> SelectSubtitleByServerIndexAsync", StringComparison.Ordinal);
-        var methodEnd = source.IndexOf("private bool SelectSubtitleTrack", methodStart, StringComparison.Ordinal);
+        var methodEnd = source.IndexOf("private bool SelectSubtitleTrackForOwner(", methodStart, StringComparison.Ordinal);
         Assert.True(methodStart >= 0);
         Assert.True(methodEnd > methodStart);
 
@@ -1803,7 +1803,12 @@ public sealed class PlayerServiceSourceTests
         Assert.Contains("NativeSubtitleSelection.Resolve(", resolver);
         Assert.Contains("routes.EmbeddedTracks, routes.TrustworthyStreamIndex, routes.TrustworthyContainerTrackId", resolver);
         Assert.DoesNotContain("_mpv.", resolver);
-        Assert.Contains("if (sidecarIndices != null) return sidecarIndices.Contains(track.Index);", service);
+        var routeStart = service.IndexOf("private static bool HasSubtitleSelectionRoute(", StringComparison.Ordinal);
+        var routeEnd = service.IndexOf("private void CommitExecutedSubtitleSelection(", routeStart, StringComparison.Ordinal);
+        Assert.True(routeStart >= 0 && routeEnd > routeStart);
+        var route = service[routeStart..routeEnd];
+        Assert.Contains("return routes.SidecarIndices.Contains(track.Index);", route);
+        Assert.DoesNotContain("GetSubtitleUrls(", route);
     }
 
     [Fact]

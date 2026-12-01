@@ -733,12 +733,24 @@ internal static class PlaybackQualityMenuNativeFixture
                 Require(!service.IsLoading && !(bool)Get(service, "_switchingContent")! &&
                     (long)Get(service, "_playbackBusyRevision")! == idleRevision,
                     "An idle no-op invalidation changed busy ownership or failed to release its pending guard.");
-                var temporaryGuard = Call(service, "BeginTemporarySwitchingContent")!;
-                var successorClaim = Call(service, "BeginPlaybackBusy", true, (Action?)null)!;
-                Call(service, "RestoreTemporarySwitchingContent", temporaryGuard);
+                var replanGuard = (SemaphoreSlim)Get(manager, "_replanGuard")!;
+                await replanGuard.WaitAsync();
+                Task heldInvalidation;
+                object successorClaim;
+                try
+                {
+                    heldInvalidation = (Task)Call(service, "HandlePlanInvalidationAsync",
+                        new PlaybackPlanInvalidation("already-retired-plan", "synthetic"))!;
+                    Require(!heldInvalidation.IsCompleted && (int)Get(service, "_pendingPlanInvalidations")! == 1,
+                        "Plan invalidation did not acquire its pending guard while waiting for the existing replan.");
+                    successorClaim = Call(service, "BeginPlaybackBusy", true, (Action?)null)!;
+                }
+                finally { replanGuard.Release(); }
+                await heldInvalidation.WaitAsync(TimeSpan.FromSeconds(5));
                 Require(service.IsLoading && (bool)Get(service, "_switchingContent")! &&
+                    (int)Get(service, "_pendingPlanInvalidations")! == 0 &&
                     (bool)Call(service, "OwnsPlaybackBusy", successorClaim)!,
-                    "Restoring a temporary guard cleared a successor's busy claim.");
+                    "A completed plan invalidation cleared the successor busy claim or retained its pending guard.");
                 Call(service, "ReleasePlaybackBusy", successorClaim, (Action?)null);
                 Program.Log("PASS: busy release receipts reject successor cleanup; no-op invalidation releases its pending guard without retiring claims or clearing successors.");
                 return;

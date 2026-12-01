@@ -1099,11 +1099,11 @@ internal static class BurnedInSubtitleSwitchNativeFixture
             var otherBitmap = new SubtitleTrackInfo { Index = 99, TrackId = "", Source = "embedded",
                 Codec = "dvd_subtitle", Language = "spa", Label = "Spanish (DVD)", Delivery = "burn_in_only" };
             legacySession.SubtitleUrls.Add(otherBitmap);
-            Require((bool)Call(service, "SelectSubtitleTrack", legacyDvd)! &&
-                !(bool)Call(service, "SelectSubtitleTrack", otherBitmap)!,
+            Require((bool)Call(service, "SelectSubtitleTrackForOwner", legacyDvd, null)! &&
+                !(bool)Call(service, "SelectSubtitleTrackForOwner", otherBitmap, null)!,
                 "Blank IDs claimed that a different bitmap was already burned in, or refused the granted index.");
             legacySession.SelectedSubtitleTrackIndex = null;
-            Require(!(bool)Call(service, "SelectSubtitleTrack", legacyDvd)!,
+            Require(!(bool)Call(service, "SelectSubtitleTrackForOwner", legacyDvd, null)!,
                 "A bitmap with neither a granted ID nor index was reported as executed.");
             legacySession.SelectedSubtitleTrackIndex = legacyDvd.Index;
             var legacyWrites = wire.PreferenceWrites;

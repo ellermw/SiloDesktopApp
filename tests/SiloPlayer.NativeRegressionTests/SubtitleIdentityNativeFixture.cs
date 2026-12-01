@@ -1289,7 +1289,7 @@ internal static partial class SubtitleIdentityNativeFixture
             var previous = service.ActiveSubtitleServerIndex; var writes = wire.PreferenceWrites;
             await service.SetSubtitleTrackAndPersistAsync(4, "en", unavailable);
             await (Task)Call(service, "SelectSubtitleByServerIndexAsync", 3, true)!;
-            Call(service, "SelectSubtitleTrack", unavailable);
+            Call(service, "SelectSubtitleTrackForOwner", unavailable, null);
             Require(service.ActiveSubtitleServerIndex == previous && wire.PreferenceWrites == writes && wire.Replans == 0 && mpv.GetPropertyDouble("sid") == 1,
                 "Forged unavailable callbacks changed selection, preferences or transport.");
             var indexOnly = session.SubtitleUrls.Single(t => t.Index == 1);
@@ -1334,7 +1334,7 @@ internal static partial class SubtitleIdentityNativeFixture
                 // (including automatic Off); it must not inherit Auto provenance.
                 manager.RecordLocalSubtitleSelection(service.ActiveSubtitleServerIndex < 0 ? null : service.ActiveSubtitleServerIndex,
                     isAutomatic: true);
-                Call(service, "CycleSubtitleBackward");
+                Call(service, "CycleSubtitle", false);
                 Require(!manager.IsSubtitleSelectionAutomatic && !manager.CaptureLocalSubtitleIntent().IsAutomatic,
                     "Local caption cycling retained the previous automatic selection's provenance.");
                 Require(service.ActiveSubtitleServerIndex == index && manager.SubtitleSelectionForLoad == index &&
@@ -1344,17 +1344,17 @@ internal static partial class SubtitleIdentityNativeFixture
             // An already explicit choice remains explicit as well. This is a
             // local provenance check, without a new API preference write.
             manager.RecordLocalSubtitleSelection(null, isAutomatic: false);
-            Call(service, "CycleSubtitleBackward");
+            Call(service, "CycleSubtitle", false);
             Require(!manager.IsSubtitleSelectionAutomatic && !manager.CaptureLocalSubtitleIntent().IsAutomatic &&
                 service.ActiveSubtitleServerIndex == 4 && manager.SubtitleSelectionForLoad == 4 && mpv.GetPropertyDouble("sid") == 2,
                 "Local caption cycling lost explicit provenance or the actual Japanese native track.");
             japanese.Unplayable = true;
             try
             {
-                Call(service, "CycleSubtitleBackward");
+                Call(service, "CycleSubtitle", false);
                 Require(service.ActiveSubtitleServerIndex == 2 && mpv.GetPropertyDouble("sid") == 1,
                     "Local caption cycling selected an unavailable native row.");
-                Call(service, "CycleSubtitleBackward");
+                Call(service, "CycleSubtitle", false);
                 Require(service.ActiveSubtitleServerIndex == -1 && mpv.GetPropertyDouble("sid") <= 0,
                     "Local caption cycling did not include Off.");
                 await VerifySubtitleCycleKeysAsync(assets, service, manager, mpv);

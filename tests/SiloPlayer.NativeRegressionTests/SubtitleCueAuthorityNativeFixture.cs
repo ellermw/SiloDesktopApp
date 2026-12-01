@@ -170,7 +170,7 @@ internal static class SubtitleCueAuthorityNativeFixture
                 "Selecting the old track silently reused its stale-timing SID.");
             server.Mode = "normal";
             var reads = server.Headers.Count;
-            await ((Task)Call(service, "PrefetchSubtitleSidecarAsync", track)!).WaitAsync(TimeSpan.FromSeconds(5));
+            await ((Task)Call(service, "PrefetchSubtitleSidecarForOwnerAsync", track, null)!).WaitAsync(TimeSpan.FromSeconds(5));
             Require(server.Headers.Count == reads + 1 && files.TryGetValue(track.Index, out var path) &&
                 File.ReadAllBytes(path).SequenceEqual(corrected) && mpv.GetPropertyDouble("sid") == otherSid,
                 "Reselecting a timing-invalidated track did not fetch fresh corrected cues before switching.");
@@ -180,7 +180,7 @@ internal static class SubtitleCueAuthorityNativeFixture
             Require(newSid != previousSid && mpv.GetPropertyDouble("sid") == newSid && mpv.IsPaused &&
                 !mpv.GetSubtitleTrackIds(externalOnly: true).Contains(previousSid),
                 "Fresh selection reused the stale SID, retained it in mpv, or changed pause.");
-            await ((Task)Call(service, "PrefetchSubtitleSidecarAsync", track)!).WaitAsync(TimeSpan.FromSeconds(5));
+            await ((Task)Call(service, "PrefetchSubtitleSidecarForOwnerAsync", track, null)!).WaitAsync(TimeSpan.FromSeconds(5));
             Require((bool)Call(service, "SelectSubtitleSidecar", track, (Func<bool>)(() => true))! && sids[track.Index] == newSid && server.Headers.Count == reads + 1,
                 "The successful replacement remained stale instead of being reusable.");
             Program.Log($"PASS: {(fail ? "failed" : "switched-away")} corrected read retains applied captions and reselects only fresh cues.");
