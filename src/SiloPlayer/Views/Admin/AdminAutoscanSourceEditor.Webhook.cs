@@ -13,10 +13,17 @@ internal sealed partial class AdminAutoscanSourceEditor
     private PasswordBox _endpoint = new();
     private Button? _copyEndpoint, _generateEndpoint, _rotateEndpoint;
     private TextBlock? _endpointStatus;
+    private Border? _webhookFailed;
     private StackPanel? _providerHost, _webhookInstructions;
     private FrameworkElement WebhookSection()
     {
         var section = new StackPanel { Spacing = 12 };
+        // A source created here without an endpoint leads with the WebUI's red notice: a warning sign and its title in the label red on the tint
+        // (official #5640). The explanation and the retry follow below, as for any source without an endpoint.
+        var failedTitle = U.Text(T("sourceDialog.webhookFailedTitle"), 14); failedTitle.FontWeight = Microsoft.UI.Text.FontWeights.Medium;
+        var failedIcon = AutoscanUi.Glyph("triangle-alert", 16, (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["ErrorLabelBrush"]);
+        _webhookFailed = SiloPlayer.Controls.ErrorNotice.Wrap(failedTitle, new Thickness(12), .3, failedIcon, 6); _webhookFailed.Visibility = Visibility.Collapsed;
+        AutomationProperties.SetAutomationId(_webhookFailed, "AutoscanWebhookFailed"); section.Children.Add(_webhookFailed);
         _endpoint = new PasswordBox { PasswordRevealMode = PasswordRevealMode.Hidden, IsEnabled = false };
         AutomationProperties.SetAutomationId(_endpoint, "AutoscanWebhookUrl"); AutomationProperties.SetName(_endpoint, T("webhook.endpoint.fieldLabel"));
         // Keep the credential-bearing URL masked; only the explicit Copy action exports it.
@@ -71,6 +78,7 @@ internal sealed partial class AdminAutoscanSourceEditor
         _generateEndpoint.IsEnabled = !blocked && source != null;
         _rotateEndpoint!.Visibility = source?.WebhookConfigured == true ? Visibility.Visible : Visibility.Collapsed;
         _rotateEndpoint.IsEnabled = !blocked;
+        _webhookFailed!.Visibility = !blocked && id == _createdId && url == null && source?.WebhookConfigured != true ? Visibility.Visible : Visibility.Collapsed;
         _endpointStatus.Text = blocked ? T("webhook.endpoint.reloadBeforeUse") : url != null ? "URL ready to copy. It contains a secret and stays masked here." : source?.WebhookConfigured == true ? T("webhook.endpoint.unavailable", ("suffix", source.WebhookSecretSuffix ?? "")) : T("sourceDialog.webhookFailedBody");
     }
     private static IEnumerable<(string Label, string Reason, bool Required)> Triggers(string provider)
