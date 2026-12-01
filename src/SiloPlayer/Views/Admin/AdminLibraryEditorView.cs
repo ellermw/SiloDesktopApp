@@ -51,7 +51,9 @@ internal sealed class AdminLibraryEditorView : Grid
     private Control? _opener;
     private AdminLibraryEditorSection _section = AdminLibraryEditorSection.General;
     private AdminLibraryEditorSection? _broughtIntoView;
+    private AdminLibraryEditorSection? _renderedSection;
     private string? _renderedSectionKey;
+    private int? _focusAddedPath;
     private bool _syncing;
     private bool _closed;
     private CancellationTokenRegistration _retirement;
@@ -178,19 +180,25 @@ internal sealed class AdminLibraryEditorView : Grid
         _opener = opener;
         // Focus starts inside the dialog: the shown section's first input, else its tab (a control of another section is not in the tree). Opening the editor disables
         // the page behind it, so the framework has already moved focus to the shell's first control; this puts it inside once the dialog is on screen.
-        FocusAfterLayout(() =>
-        {
-            Control? first = _section switch
-            {
-                AdminLibraryEditorSection.General => _name,
-                AdminLibraryEditorSection.Folders => _paths.FirstOrDefault()?.Box,
-                _ => null,
-            };
-            return first is { IsEnabled: true, Visibility: Visibility.Visible }
-                ? first
-                : _tabs.Children.OfType<Button>().FirstOrDefault(button => AutomationProperties.GetItemStatus(button) == "selected");
-        }, FocusState.Programmatic, onlyFromOutside: true);
+        FocusAfterLayout(SectionEntryFocus, FocusState.Programmatic, onlyFromOutside: true);
     }
+
+    private Button? SelectedTab() =>
+        _tabs.Children.OfType<Button>().FirstOrDefault(button => AutomationProperties.GetItemStatus(button) == "selected");
+
+    private Control? SectionEntryFocus()
+    {
+        Control? first = _section switch
+        {
+            AdminLibraryEditorSection.General => _name,
+            AdminLibraryEditorSection.Folders => _paths.FirstOrDefault()?.Box,
+            _ => null,
+        };
+        return first is { IsEnabled: true, Visibility: Visibility.Visible } ? first : SelectedTab();
+    }
+
+    private Control? FocusFallback() =>
+        FocusInside() ? null : _save.IsEnabled ? _save : _cancel.IsEnabled ? _cancel : _close;
 
     private (Control Control, RoutedEventHandler Handler)? _pendingFocus;
 
@@ -199,26 +207,33 @@ internal sealed class AdminLibraryEditorView : Grid
     /// moved into it, a rebuilt tab) joins the live tree only in the next layout pass, and a normal-priority dispatcher turn can run before that pass, so a plain
     /// Focus() there does nothing, while removing or disabling the focused control has already sent focus to the first control of the shell behind the dialog. The
     /// layout is brought up to date first, then <paramref name="find"/> resolves the target (a rebuilt control is only in the visual tree then); a control that is
-    /// still not loaded takes focus from its own Loaded event. A newer request replaces a pending one. With <paramref name="onlyFromOutside"/>, focus already inside
-    /// the editor is left where it is.
+    /// still not loaded takes focus from its own Loaded event. A newer target replaces a pending one. With <paramref name="onlyFromOutside"/>, focus already inside
+    /// the editor is left where it is. With <paramref name="recover"/>, an unavailable target falls back to an enabled dialog button if focus escaped.
     /// </summary>
-    private void FocusAfterLayout(Func<Control?> find, FocusState state, bool onlyFromOutside = false) => Ui(() =>
+    private void FocusAfterLayout(Func<Control?> find, FocusState state, bool onlyFromOutside = false, bool recover = false) => Ui(() =>
     {
         if (_closed) return;
-        CancelPendingFocus();
         UpdateLayout();
-        if (_closed || (onlyFromOutside && FocusInside()) || find() is not { } control) return;
-        if (control.IsLoaded && control.XamlRoot != null) { control.Focus(state); return; }
-        RoutedEventHandler? handler = null;
-        handler = (_, _) =>
+        if (_closed || (onlyFromOutside && FocusInside())) return;
+        var target = find();
+        if (target is not { IsEnabled: true, Visibility: Visibility.Visible }) target = recover ? FocusFallback() : null;
+        if (target is not { } control) return;
+        CancelPendingFocus();
+        if (control.IsLoaded && control.XamlRoot != null) { ApplyFocus(); return; }
+        RoutedEventHandler handler = (_, _) =>
         {
             CancelPendingFocus();
             if (_closed || (onlyFromOutside && FocusInside())) return;
-            try { control.Focus(state); }
+            try { ApplyFocus(); }
             catch (Exception ex) { Core.Services.LocalLog.AppendLine("admin_monitor.txt", $"library editor focus failed: {ex.GetType().Name} (0x{ex.HResult:X8})"); }
         };
         control.Loaded += handler;
         _pendingFocus = (control, handler);
+
+        void ApplyFocus()
+        {
+            if (!control.Focus(state) && recover) FocusFallback()?.Focus(state);
+        }
     });
 
     private void CancelPendingFocus()
@@ -229,11 +244,14 @@ internal sealed class AdminLibraryEditorView : Grid
     }
 
     /// <summary>Keyboard focus is on a control inside this editor.</summary>
-    private bool FocusInside()
+    private bool FocusInside() => IsWithin(FocusedElement(), this);
+
+    private DependencyObject? FocusedElement() => XamlRoot == null ? null : FocusManager.GetFocusedElement(XamlRoot) as DependencyObject;
+
+    private static bool IsWithin(DependencyObject? element, DependencyObject ancestor)
     {
-        if (XamlRoot == null) return false;
-        for (var element = FocusManager.GetFocusedElement(XamlRoot) as DependencyObject; element != null; element = VisualTreeHelper.GetParent(element))
-            if (ReferenceEquals(element, this)) return true;
+        for (; element != null; element = VisualTreeHelper.GetParent(element))
+            if (ReferenceEquals(element, ancestor)) return true;
         return false;
     }
 
@@ -352,6 +370,11 @@ internal sealed class AdminLibraryEditorView : Grid
     {
         var state = Session.State;
         if (state.Saved || state.Retired || !Session.IsCurrent) { CloseRequested?.Invoke(); return; }
+        var focused = FocusedElement();
+        var hadFocus = IsWithin(focused, this);
+        var sectionHadFocus = IsWithin(focused, _sectionContent);
+        var tabHadFocus = IsWithin(focused, _tabs);
+        var focusId = focused == null ? "" : AutomationProperties.GetAutomationId(focused);
         if (state.Library is { } library && Prewarm == null) StartTranslation(library.Id);
         _title.Text = T(state.IsEditing ? "web.admin.common.libraryEditor.dialog.editTitle" : "web.admin.common.libraryEditor.dialog.addTitle");
         _description.Text = state.IsEditing ? T("web.admin.common.libraryEditor.dialog.editDescription", ("name", state.Library!.Name)) : T("web.admin.common.libraryEditor.dialog.addDescription");
@@ -366,12 +389,12 @@ internal sealed class AdminLibraryEditorView : Grid
         _sectionTitle.Text = T(current.Title);
         _sectionDescription.Text = T(current.Description);
         var key = SectionKey(state);
-        if (key != _renderedSectionKey)
+        var rebuilt = key != _renderedSectionKey;
+        var switched = _section != _renderedSection;
+        if (rebuilt)
         {
             _renderedSectionKey = key;
-            var focused = Focused(XamlRoot);
-            var focusId = focused == null ? "" : AutomationProperties.GetAutomationId(focused);
-            var keep = focused != null && (ReferenceEquals(focused, _name) || _paths.Any(path => ReferenceEquals(path.Box, focused)));
+            _renderedSection = _section;
             _sectionContent.Content = _section switch
             {
                 AdminLibraryEditorSection.General => General(state),
@@ -379,9 +402,6 @@ internal sealed class AdminLibraryEditorView : Grid
                 AdminLibraryEditorSection.Metadata => Metadata(state),
                 _ => Advanced(state),
             };
-            // The new content (and a path box moved into it) is on screen only after the next layout pass.
-            if (focusId.Length > 0 && !keep) FocusAfterLayout(() => AdminLibrariesPage.FindControl(_sectionContent, focusId), FocusState.Programmatic);
-            else if (keep) FocusAfterLayout(() => focused as Control, FocusState.Programmatic);
         }
         _syncing = true;
         try { if (_name.Text != state.Name) _name.Text = state.Name; }
@@ -399,6 +419,19 @@ internal sealed class AdminLibraryEditorView : Grid
         AutomationProperties.SetName(_save, (string)_save.Content);
         _save.IsEnabled = state.CanSave;
         _cancel.IsEnabled = !state.Saving;
+
+        // Choose one target after updating the control tree and enabled states. Adding a path takes precedence over restoring the Add button.
+        var addedPath = _focusAddedPath;
+        _focusAddedPath = null;
+        if (addedPath is { } index && _section == AdminLibraryEditorSection.Folders && index < _paths.Count)
+            FocusAfterLayout(() => _section == AdminLibraryEditorSection.Folders && index < _paths.Count ? _paths[index].Box : null, FocusState.Programmatic, recover: true);
+        else if (tabHadFocus)
+            FocusAfterLayout(() => _tabs.Children.OfType<Button>().FirstOrDefault(button => AutomationProperties.GetAutomationId(button) == focusId) ?? SelectedTab(), FocusState.Keyboard, recover: true);
+        else if (rebuilt && sectionHadFocus)
+            FocusAfterLayout(switched ? SectionEntryFocus : () => focusId.Length > 0 ? AdminLibrariesPage.FindControl(_sectionContent, focusId) : null,
+                FocusState.Programmatic, recover: true);
+        else if (hadFocus && (!FocusInside() || focused is Control { IsEnabled: false }))
+            FocusAfterLayout(FocusFallback, FocusState.Programmatic, onlyFromOutside: true);
     }
 
     /// <summary>Structural inputs of the active section (text edits do not rebuild it).</summary>
@@ -424,7 +457,6 @@ internal sealed class AdminLibraryEditorView : Grid
 
     private void RenderTabs(AdminLibraryEditorState state, IReadOnlyList<(AdminLibraryEditorSection Section, string Icon, string Title, string Description)> visible)
     {
-        var focusIndex = _tabs.Children.OfType<Button>().ToList().FindIndex(button => button.FocusState != FocusState.Unfocused);
         _tabs.Children.Clear();
         for (var index = 0; index < visible.Count; index++)
         {
@@ -474,7 +506,6 @@ internal sealed class AdminLibraryEditorView : Grid
                 Ui(() => { if (tab.XamlRoot != null && tab.IsLoaded) tab.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false }); });
             }
         }
-        if (focusIndex >= 0 && focusIndex < _tabs.Children.Count) FocusAfterLayout(() => focusIndex < _tabs.Children.Count ? _tabs.Children[focusIndex] as Button : null, FocusState.Keyboard);
     }
 
     private void Select(AdminLibraryEditorSection section)
@@ -489,7 +520,7 @@ internal sealed class AdminLibraryEditorView : Grid
     private async Task SubmitAsync()
     {
         var failing = await Session.SubmitAsync();
-        if (failing is { } section) Ui(() => { Select(section); _renderedSectionKey = null; Render(); });
+        if (failing is { } section) Ui(() => { if (!_closed) Select(section); });
     }
 
     // ── General ──────────────────────────────────────────────────────────
@@ -680,7 +711,12 @@ internal sealed class AdminLibraryEditorView : Grid
         };
         var add = Action(T("web.admin.common.libraryEditor.folders.addPath"), "LibraryEditorAddPath", "plus", height: _phone ? 44 : 32, gap: 10);
         add.IsEnabled = state.CanSave;
-        add.Click += (_, _) => { Session.AddPath(); Ui(() => _paths.LastOrDefault()?.Box.Focus(FocusState.Programmatic)); };
+        add.Click += (_, _) =>
+        {
+            var index = Session.State.Paths.Count;
+            Session.AddPath(); // Changed queues Render; record the target before that callback runs.
+            if (Session.State.Paths.Count > index) _focusAddedPath = index;
+        };
         if (_phone)
         {
             buttons.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); buttons.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
