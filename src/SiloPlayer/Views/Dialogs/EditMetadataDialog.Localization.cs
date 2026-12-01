@@ -89,7 +89,22 @@ public sealed partial class EditMetadataDialog
             _reset.Content = AppStrings.Get("web.item.editMetadata.resetToProvider");
         }
         if (_ratingsHeading != null) _ratingsHeading.Text = AppStrings.Uppercase(AppStrings.Get("web.item.editMetadata.ratings"));
+        RefreshReorderedResetNote();
         foreach (var refresh in _translationLocaleRefreshers) refresh();
         RefreshLocks();
+        if (_seriesResetRefused && XamlRoot is not null) Reflow();
+    }
+
+    private void RefreshReorderedResetNote()
+    {
+        _reorderedResetNote.Text = _seriesResetRefused
+            ? AppStrings.Get("web.item.editMetadata.resetReorderedSeries", new Dictionary<string, object?>
+            {
+                ["reset"] = AppStrings.Get("web.item.editMetadata.resetToProvider"),
+                ["manage"] = AppStrings.Get("web.detail.actions.manage"),
+                ["episode_order"] = AppStrings.Get("web.detail.actions.episodeOrder"),
+            })
+            : "";
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(_reset, _reorderedResetNote.Text);
     }
 }

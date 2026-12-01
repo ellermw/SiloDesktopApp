@@ -60,7 +60,7 @@ internal static class EditorDialogPresentation
         close.VerticalAlignment = VerticalAlignment.Top;
     }
 
-    internal static void ReflowCommands(ContentDialog dialog, bool narrow, Thickness padding, Button? reset = null, double buttonHeight = 32, bool stackNarrow = false)
+    internal static void ReflowCommands(ContentDialog dialog, bool narrow, Thickness padding, FrameworkElement? reset = null, double buttonHeight = 32, bool stackNarrow = false)
     {
         // The reference dialog reserves32px above and below a constrained viewport.
         var background = Descendants<Border>(dialog).FirstOrDefault(border => border.Name == "BackgroundElement");

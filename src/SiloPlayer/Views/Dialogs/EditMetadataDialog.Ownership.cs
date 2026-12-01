@@ -82,6 +82,7 @@ public sealed partial class EditMetadataDialog
 
     private void RebaseItem(MediaItemDetail refreshed)
     {
+        var previousSeries = ResetSeriesId;
         _updatingForm = true;
         try
         {
@@ -93,6 +94,11 @@ public sealed partial class EditMetadataDialog
             RefreshLocks();
         }
         finally { _updatingForm = false; }
+        if (ResetSeriesId != previousSeries)
+        {
+            SetSeriesResetRefused(false);
+            _ = LoadSeriesOrderAsync();
+        }
     }
 
     private async Task<MediaItemDetail?> RunOwnedWriteAsync(Func<CancellationToken, Task> write)

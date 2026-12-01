@@ -25,6 +25,12 @@ public sealed partial class EditMetadataDialog : ContentDialog
     private readonly Dictionary<string, FrameworkElement> _fieldGroups = [];
     private readonly List<(Grid Grid, string[][] Rows)> _fieldLayouts = [];
     private readonly Button _reset;
+    private readonly StackPanel _resetFooter = new() { Spacing = 4, MaxWidth = 448 };
+    private readonly TextBlock _reorderedResetNote = new()
+    {
+        FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(12, 0, 12, 0), Visibility = Visibility.Collapsed,
+    };
+    private bool _seriesResetRefused;
     private readonly StackPanel _navigation = new();
     private readonly StackPanel _body = new() { Spacing = 24 };
     private readonly ScrollViewer _scroll;
@@ -138,6 +144,10 @@ public sealed partial class EditMetadataDialog : ContentDialog
         // Not a keyed control: rewriting the flyout owner's content on load/open can stop its
         // confirmation flyout from opening. RefreshLocale updates it only on a real language change.
         _reset.Visibility = MetadataEditorFormPolicy.CanResetToProvider(item.Type) ? Visibility.Visible : Visibility.Collapsed;
+        _resetFooter.Visibility = _reset.Visibility;
+        _reorderedResetNote.Foreground = Brush("SecondaryTextBrush");
+        _resetFooter.Children.Add(_reset);
+        _resetFooter.Children.Add(_reorderedResetNote);
         _reset.IsEnabled = false;
         var reset = _reset;
         var confirmation = new StackPanel { Spacing = 12, MaxWidth = 340 };
@@ -160,6 +170,8 @@ public sealed partial class EditMetadataDialog : ContentDialog
                 flyout.Hide(); Hide();
             }
             catch (OperationCanceledException) when (!CurrentOwner) { }
+            catch (ApiException ex) when (ex.StatusCode == 422 && ex.FieldErrors.Any(error => error.Code == "reordered_series"))
+            { if (CurrentOwner) Toast().Error(ex, AppStrings.Get("error.field.reordered_series")); }
             catch (ApiException ex) when (capability.AtomicReset && ex.StatusCode == 422)
             { if (CurrentOwner) Toast().Error(ex, "This server does not support atomic metadata reset. Nothing was changed."); }
             catch (Exception ex) { if (CurrentOwner) Toast().Error(ex); }
@@ -181,6 +193,7 @@ public sealed partial class EditMetadataDialog : ContentDialog
                 _owner = current;
                 _resetCapability = null; _reset.IsEnabled = false; flyout.Hide();
                 _ = LoadResetCapabilityAsync();
+                _ = LoadSeriesOrderAsync();
                 return;
             }
             _lifetime.Cancel(); _reset.IsEnabled = IsPrimaryButtonEnabled = false; flyout.Hide();
@@ -193,6 +206,7 @@ public sealed partial class EditMetadataDialog : ContentDialog
             _ = FollowPendingWritesAsync(retry: openingWriteRevision is { } revision && revision != _api.PendingWrites.Revision);
             RefreshWriteControls();
             Reflow();
+            _ = LoadSeriesOrderAsync();
             await LoadResetCapabilityAsync();
             if (CurrentOwner) await BuildTranslation();
         };
@@ -206,8 +220,44 @@ public sealed partial class EditMetadataDialog : ContentDialog
     }
     private bool CurrentOwner => !_lifetime.IsCancellationRequested && _client.IsCurrentIdentityContext(_identityOwner)
         && AuthorizationPolicy.CanCurateMetadata(App.Services.GetRequiredService<AuthService>());
-    private bool CanSubmitReset => MetadataEditorFormPolicy.CanResetToProvider(_item.Type) && CurrentOwner && !WritePending && _resetCapability is { } capability
+    private bool CanSubmitReset => MetadataEditorFormPolicy.CanResetToProvider(_item.Type) && !_seriesResetRefused
+        && CurrentOwner && !WritePending && _resetCapability is { } capability
         && _api.IsCurrentContext(capability.Owner);
+
+    private string? ResetSeriesId => _item.Type is "season" or "episode" ? _item.SeriesId : null;
+
+    private async Task LoadSeriesOrderAsync()
+    {
+        if (_reset.Visibility != Visibility.Visible || !CurrentOwner || ResetSeriesId is not { Length: > 0 } seriesId) return;
+        var owner = _owner;
+        ApiResponse<AdminEpisodeOrder>? order;
+        try
+        {
+            order = await App.Services.GetRequiredService<EpisodeOrderApi>()
+                .GetEpisodeOrderAsync(owner, seriesId, withOrders: false, _lifetime.Token);
+        }
+        catch (Exception ex) when (ex is ApiException or HttpRequestException or JsonException or InvalidDataException
+            or IOException or InvalidOperationException or OperationCanceledException)
+        {
+            // A failed read leaves the last confirmed inheritance in place.
+            // The server still checks the order if Reset can be submitted.
+            return;
+        }
+        if (CurrentOwner && owner == _owner && ResetSeriesId == seriesId)
+            SetSeriesResetRefused(order?.Body.Inherited == false);
+    }
+
+    private void SetSeriesResetRefused(bool refused)
+    {
+        if (_seriesResetRefused == refused) return;
+        _seriesResetRefused = refused;
+        _reorderedResetNote.Visibility = refused ? Visibility.Visible : Visibility.Collapsed;
+        RefreshReorderedResetNote();
+        _reset.IsEnabled = CanSubmitReset;
+        if (refused) _reset.Flyout?.Hide();
+        Reflow();
+    }
+
     private async Task LoadResetCapabilityAsync()
     {
         if (_reset.Visibility != Visibility.Visible) return;
@@ -319,7 +369,7 @@ public sealed partial class EditMetadataDialog : ContentDialog
         _resizeImages?.Invoke();
         _body.Measure(new Windows.Foundation.Size(Math.Max(1, _root.Width - (narrow ? 0 : 160) - _scroll.Padding.Left - _scroll.Padding.Right), double.PositiveInfinity));
         var naturalBody = _body.DesiredSize.Height + _scroll.Padding.Top + _scroll.Padding.Bottom;
-        EditorDialogPresentation.ReflowCommands(this, narrow, narrow ? new Thickness(16, 12, 16, 12) : new Thickness(20, 14, 20, 14), _reset);
+        EditorDialogPresentation.ReflowCommands(this, narrow, narrow ? new Thickness(16, 12, 16, 12) : new Thickness(20, 14, 20, 14), _resetFooter);
         _header.Measure(new Windows.Foundation.Size(_root.Width, double.PositiveInfinity));
         var commands = EditorDialogPresentation.Descendants<Grid>(this).FirstOrDefault(grid => grid.Name == "CommandSpace");
         commands?.Measure(new Windows.Foundation.Size(_root.Width, double.PositiveInfinity));
