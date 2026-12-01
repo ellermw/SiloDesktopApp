@@ -430,14 +430,22 @@ public partial class SettingsViewModel : ObservableObject
         await SaveContractProfileSettingAsync(SeekPreferences.Keys[index], value);
         try
         {
-            var response = await _settingsApi.GetContractEffectiveSettingsAsync(SeekPreferences.Keys);
-            if (!_settingsApi.IsCurrentContext(context)) return;
-            var seeks = SeekPreferences.Read(response);
-            _suppressSeekSave = true;
+            await ReloadSeekIntervalsAsync(context);
+        }
+        catch (Exception ex) { if (_settingsApi.IsCurrentContext(context)) ShowError($"Could not reload seek settings: {ex.DisplayMessage()}"); }
+    }
+
+    private async Task ReloadSeekIntervalsAsync(ApiRequestContext context)
+    {
+        var response = await _settingsApi.GetContractEffectiveSettingsAsync(context, SeekPreferences.Keys);
+        if (!_settingsApi.IsCurrentContext(context)) return;
+        var seeks = SeekPreferences.Read(response);
+        _suppressSeekSave = true;
+        try
+        {
             VideoSkipBackSeconds = seeks.VideoBack; VideoSkipForwardSeconds = seeks.VideoForward;
             AudiobookSkipBackSeconds = seeks.AudiobookBack; AudiobookSkipForwardSeconds = seeks.AudiobookForward;
         }
-        catch (Exception ex) { if (_settingsApi.IsCurrentContext(context)) ShowError($"Could not reload seek settings: {ex.DisplayMessage()}"); }
         finally { _suppressSeekSave = false; }
     }
     [RelayCommand]
@@ -455,8 +463,11 @@ public partial class SettingsViewModel : ObservableObject
                 await _settingsApi.SetContractSettingValueAsync(context, SeekPreferences.Keys[index], "profile", value);
                 savedKey = SeekPreferences.Keys[index];
             }
+            // Let the initial read finish before publishing the newly imported values.
+            while (LoadCommand.ExecutionTask is { IsCompleted: false } load) await load;
             if (!_settingsApi.IsCurrentContext(context)) return;
-            await LoadCommand.ExecuteAsync(null);
+            await ReloadSeekIntervalsAsync(context);
+            if (!_settingsApi.IsCurrentContext(context)) return;
             ShowStatus("Imported this PC's audiobook intervals into the selected profile");
         }
         catch (Exception ex) { if (_settingsApi.IsCurrentContext(context)) ShowError($"Import stopped; an interval may already have been saved: {ex.DisplayMessage()}"); }
@@ -588,10 +599,18 @@ public partial class SettingsViewModel : ObservableObject
     [ObservableProperty]
     private string _sectionOverrides = "";
 
+    private CancellationTokenSource? _libraryCardRead;
+
+    public void CancelLibraryCardRead() => _libraryCardRead?.Cancel();
+
+    // Repeated command executions join the current load. Only navigation cancels the library read.
     [RelayCommand]
-    private async Task LoadAsync(CancellationToken ct)
+    private Task LoadAsync() => LoadCommand.ExecutionTask is { IsCompleted: false } load ? load : LoadSettingsAsync();
+
+    private async Task LoadSettingsAsync()
     {
         if (IsLoading) return;
+        using var libraryRead = _libraryCardRead = new CancellationTokenSource();
         IsLoading = true;
         ErrorMessage = null;
         StatusMessage = null;
@@ -676,7 +695,7 @@ public partial class SettingsViewModel : ObservableObject
             }
 
             await Task.WhenAll(
-                LoadLibraryCardsAsync(ct),
+                LoadLibraryCardsAsync(libraryRead.Token),
                 _themeService.SyncFromServerAsync(),
                 LoadDateAsync(),
                 LoadTimeAsync(),
@@ -700,6 +719,7 @@ public partial class SettingsViewModel : ObservableObject
         }
         finally
         {
+            _libraryCardRead = null;
             IsLoading = false;
         }
     }
@@ -1477,6 +1497,7 @@ public partial class SettingsViewModel : ObservableObject
         Func<bool>? isCurrent = null)
     {
         bool Current() => !ct.IsCancellationRequested && isCurrent?.Invoke() != false;
+        var wasBusy = card.IsBusy;
         card.IsBusy = true;
         try
         {
@@ -1506,7 +1527,8 @@ public partial class SettingsViewModel : ObservableObject
         }
         finally
         {
-            if (Current()) card.IsBusy = false;
+            // Each list load creates new card instances. Restore this card even if its read was retired.
+            card.IsBusy = wasBusy;
         }
     }
 

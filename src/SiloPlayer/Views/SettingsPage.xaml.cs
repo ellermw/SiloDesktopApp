@@ -609,7 +609,7 @@ AudioPassthroughToggle.IsOn = App.Services.GetRequiredService<SiloPlayer.Core.Se
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
         ++_settingsVisit;
-        ViewModel.LoadCommand.Cancel();
+        ViewModel.CancelLibraryCardRead();
         _watchProviderRead?.Cancel();
         _playbackSectionRefresh?.Cancel();
         ViewModel.CloseMarkerDetailsSettings();
