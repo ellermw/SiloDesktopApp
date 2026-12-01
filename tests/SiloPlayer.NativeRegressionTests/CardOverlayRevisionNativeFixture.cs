@@ -113,7 +113,7 @@ internal static class CardOverlayRevisionNativeFixture
             poster.RefreshState();
             await Task.Delay(40); surface.UpdateLayout();
             Check(row.MaxWidth + status.ActualWidth + 2 * status.Margin.Right < poster.Width, "top row reserves full width of large remaining counts");
-            await CheckEditorAsync(service);
+            await CheckEditorAsync(service, parent);
 
             Set(service, "_enabled", false);
             item.UserState.Played = true;
@@ -318,7 +318,7 @@ internal static class CardOverlayRevisionNativeFixture
     }
     private static object? Get(object target, string name) => target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(target);
     private static void Set(object target, string name, object value) => target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(target, value);
-    private static Task CheckEditorAsync(CardOverlayService service)
+    private static async Task CheckEditorAsync(CardOverlayService service, StackPanel parent)
     {
         var page = new SettingsPage();
         Set(page, "_overlayShownRatings", new HashSet<string> { "imdb", "tmdb", "rt_critic", "rt_audience" });
@@ -335,15 +335,25 @@ internal static class CardOverlayRevisionNativeFixture
             var texts = Texts((Panel)page.FindName("CardOverlayControlsContainer")).ToArray();
             Check(texts.Contains("Resolution + HDR + Audio (combined)") == (revision >= 26), "editor offers combined badge only at revision 26");
             var row = (Grid)rowBuilder.Invoke(page, [OverlayRegistry.All.Single(d => d.Id == "rating_imdb"), document.Items["rating_imdb"]])!;
-            var combo = row.Children.OfType<StackPanel>().Last().Children.OfType<ComboBox>().Single();
-            Check(combo.Items.Count == (revision >= 25 ? 5 : 4) &&
-                ((ComboBoxItem)combo.SelectedItem).Tag!.Equals(document.Items["rating_imdb"].Position), "editor position choices match manifest and effective default");
+            row.Width = 440; parent.Children.Insert(0, row);
+            var adjust = row.Children.OfType<StackPanel>().Last().Children.OfType<Button>().Single();
+            var flyout = (Flyout)adjust.Flyout;
+            try
+            {
+                await Task.Delay(60); flyout.ShowAt(adjust); await Task.Delay(100);
+                var body = (StackPanel)((ScrollViewer)flyout.Content).Content;
+                var diagram = (Canvas)body.Children.OfType<Grid>().First().Children.OfType<Border>().Single().Child;
+                var markers = diagram.Children.OfType<RadioButton>().ToArray();
+                Check(markers.Length == (revision >= 25 ? 5 : 4) &&
+                    markers.Single(marker => marker.IsChecked == true).Tag!.Equals(document.Items["rating_imdb"].Position), "editor position choices match manifest and effective default");
+                Check(body.Children.OfType<Grid>().SelectMany(grid => grid.Children).OfType<ToggleSwitch>().Count() == 0, "rating badges have no icon switch in Adjust");
+            }
+            finally { flyout.Hide(); parent.Children.Remove(row); await Task.Delay(60); }
             preview.Invoke(page, null);
             Check(((Panel)page.FindName(revision >= 25 ? "OverlayPreviewRightEdge" : "OverlayPreviewTopRight")).Children.Count == (revision >= 25 ? 4 : 3),
                 "preview uses the same rail and corner caps");
         }
         typeof(CardOverlayService).GetProperty("ManifestRevision")!.SetValue(service, 26);
-        return Task.CompletedTask;
     }
     private static IEnumerable<string> Texts(UIElement element)
     {

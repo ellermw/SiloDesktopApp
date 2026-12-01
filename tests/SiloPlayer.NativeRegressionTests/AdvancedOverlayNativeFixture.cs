@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Controls;
@@ -21,7 +22,7 @@ internal static class AdvancedOverlayNativeFixture
 {
     private static readonly MethodInfo Build = typeof(PosterCard).GetMethod("BuildAdvancedBadge", BindingFlags.NonPublic | BindingFlags.Static)!;
     private static readonly FieldInfo Services = typeof(SiloPlayer.App).GetField("_services", BindingFlags.NonPublic | BindingFlags.Static)!;
-    internal static async Task RunAsync(StackPanel parent)
+    internal static async Task RunAsync(StackPanel parent, Window window)
     {
         var previous = (IServiceProvider)Services.GetValue(null)!;
         using var wire = new ImageWire();
@@ -79,7 +80,7 @@ internal static class AdvancedOverlayNativeFixture
             }
             foreach (var preset in new[] { "plate", "band" }) await CheckHostTypesAsync(surface, service, preset);
             await CheckImagesAsync(surface, service, wire, client);
-            await CheckSettingsAsync(surface, service, wire, client);
+            await CheckSettingsAsync(surface, service, wire, client, window);
         }
         finally { parent.Children.Remove(surface); await Task.Delay(40); Services.SetValue(null, previous); }
         await CardOverlayRevisionNativeFixture.RunAsync(parent);
@@ -173,7 +174,7 @@ internal static class AdvancedOverlayNativeFixture
         client.SetProfile("overlay-fixture", "synthetic-profile-token"); await service.RefreshPreferencesAsync(); surface.Children.Clear();
     }
 
-    private static async Task CheckSettingsAsync(StackPanel surface, CardOverlayService service, ImageWire wire, SiloApiClient client)
+    private static async Task CheckSettingsAsync(StackPanel surface, CardOverlayService service, ImageWire wire, SiloApiClient client, Window window)
     {
         Configure(service, "plate");
         var page = new SettingsPage();
@@ -246,17 +247,48 @@ internal static class AdvancedOverlayNativeFixture
         Invoke(lookHost.Children.OfType<Button>().Single(button => button.Content as string == "Use preset look"));
         await UntilAsync(() => ((CardOverlayPrefs)Get(page, "_cardOverlayDraft")!).Style == new OverlayStyle(), "native preset-look reset did not clear style overrides");
         Check(true, "actual preset-look reset restores all preset defaults");
+        ((CancellationTokenSource?)Get(page, "_overlaySaveCts"))?.Cancel();
+        await UntilAsync(() => Get(page, "_overlaySaveCts") == null);
         var rowBuilder = typeof(SettingsPage).GetMethod("BuildCardOverlayRow", BindingFlags.NonPublic | BindingFlags.Instance)!;
         var row = (Grid)rowBuilder.Invoke(page, [OverlayRegistry.All.Single(def => def.Id == "resolution"), service.GetDocument().Items["resolution"]])!;
-        surface.Children.Add(row); await PauseAsync(surface);
-        var images = row.Children.OfType<StackPanel>().SelectMany(panel => panel.Children.OfType<Button>()).Single(button => button.Content as string == "Images");
-        var flyout = (Flyout)images.Flyout; flyout.ShowAt(images); await Task.Delay(80);
-        var imageControls = (StackPanel)((ScrollViewer)flyout.Content).Content;
+        var rowSurface = new Border { Child = row, Padding = new(8), Background = (Brush)Application.Current.Resources["AppBackgroundBrush"] };
+        var originalClient = window.AppWindow.ClientSize;
+        window.AppWindow.ResizeClient(new(1120, 920));
+        surface.Children.Insert(0, rowSurface); await PauseAsync(surface);
+        foreach (var scale in new[] { "default", "x-large" })
+        {
+            TextClipProbe.TextSize(row, scale);
+            await MediaParityNativeFixture.CaptureAsync(rowSurface, $"badge-adjust-row-{scale}.png");
+        }
+        TextClipProbe.TextSize(row, "default");
+        var adjust = row.Children.OfType<StackPanel>().SelectMany(panel => panel.Children.OfType<Button>()).Single();
+        var writesBeforeAdjust = wire.Saves;
+        var flyout = (Flyout)adjust.Flyout;
+        var triggerText = ((StackPanel)adjust.Content).Children.OfType<TextBlock>().Single();
+        Check(triggerText is { Text: "Adjust", Visibility: Visibility.Visible } && AutomationProperties.GetName(adjust) == "Adjust Resolution",
+            "wide Settings shows Adjust text and names its badge for assistive technology");
+        foreach (var scale in new[] { "default", "x-large" })
+            await CaptureBadgeFlyoutAsync(adjust, flyout, surface, scale, shortWindow: false);
+        flyout.ShowAt(adjust); await Task.Delay(150);
+        var popup = (ScrollViewer)flyout.Content;
+        var diagram = Descendants(popup).OfType<Canvas>().Single(element => Microsoft.UI.Xaml.Automation.AutomationProperties.GetAutomationId(element) == "BadgeAdjustPosition");
+        var markers = diagram.Children.OfType<RadioButton>().ToArray();
+        Check(markers.Length == 5 && markers.Count(marker => marker.IsChecked == true) == 1
+            && markers.All(marker => marker.ActualWidth > 0 && marker.ActualHeight > 0)
+            && diagram.Children.OfType<Microsoft.UI.Xaml.Shapes.Ellipse>().Count() == 1, "Adjust shows the five selectable positions and the reserved watch-status corner");
+        Check(wire.Saves == writesBeforeAdjust, "opening Adjust does not save an override");
+        markers.Single(marker => Equals(marker.Tag, OverlayPosition.BottomRight)).IsChecked = true;
+        await UntilAsync(() => service.GetDocument().Items["resolution"].Position == OverlayPosition.BottomRight && wire.Saves > writesBeforeAdjust,
+            "the selected position did not reach the profile settings API");
+        Check(markers.Count(marker => marker.IsChecked == true) == 1 && popup.IsLoaded, "choosing a new position saves it and keeps Adjust open");
+        Check(Descendants(popup).OfType<TextBlock>().Any(text => text.Visibility == Visibility.Visible && text.Text == "Shortcut buttons cover the bottom corners while they show."),
+            "bottom position shows the shortcut hint while shortcuts are on");
+        var imageControls = Descendants(popup).OfType<StackPanel>().Single(element => Microsoft.UI.Xaml.Automation.AutomationProperties.GetAutomationId(element) == "BadgeAdjustImages");
         var imageChoice = imageControls.Children.OfType<ComboBox>().First(); imageChoice.SelectedIndex = 1;
         Check(((CardOverlayPrefs)Get(page, "_cardOverlayDraft")!).Items["resolution"].Image == service.Images[0].Ref, "actual image-library selector updates the image preference");
         imageControls.Children.OfType<TextBox>().Single().Text = "2160p";
         imageControls.Children.OfType<ComboBox>().Last().SelectedIndex = 1;
-        var add = imageControls.Children.OfType<Button>().Single(button => button.Content as string == "Add value image");
+        var add = imageControls.Children.OfType<Button>().Single(button => button.Content as string == "Add the value image");
         Check(add.IsEnabled, "exact raw key and image enable explicit native assignment");
         Invoke(add);
         await Task.Delay(40);
@@ -272,10 +304,42 @@ internal static class AdvancedOverlayNativeFixture
         foreach (var pair in single.ValueImages!) many[pair.Key] = pair.Value;
         foreach (var key in new[] { "480p", "576p", "720p", "1080i", "1080p", "1440p", "4K", "DV", "HDR10", "HDR10+", "HLG", "SDR", "8K" }) many[key] = service.Images[0].Ref;
         updateItem.Invoke(page, ["resolution", single with { ValueImages = many }]);
-        await ScrollbarGutterSurfaces.FlyoutAsync(flyout, async () => { flyout.ShowAt(images); await Task.Delay(200); }, surface, "Badge Images flyout, fourteen value images", "gutter-overlay-images");
+        await ScrollbarGutterSurfaces.FlyoutAsync(flyout, async () => { flyout.ShowAt(adjust); await Task.Delay(200); }, surface, "Badge Images flyout, fourteen value images", "gutter-overlay-images");
         updateItem.Invoke(page, ["resolution", ((CardOverlayPrefs)Get(page, "_cardOverlayDraft")!).Items["resolution"] with { ValueImages = single.ValueImages }]);
         flyout.Hide();
+        var originalWidth = surface.Width;
+        try
+        {
+            surface.Width = 584;
+            window.AppWindow.ResizeClient(new(620, 420));
+            await UntilAsync(() => adjust.XamlRoot.Size.Width < 640 && adjust.XamlRoot.Size.Height < 450 && triggerText.Visibility == Visibility.Collapsed);
+            Check(AutomationProperties.GetName(adjust) == "Adjust Resolution", "compact Adjust is icon-only and keeps the badge's accessible name");
+            await CaptureBadgeFlyoutAsync(adjust, flyout, surface, "x-large", shortWindow: true);
+        }
+        finally
+        {
+            surface.Width = originalWidth;
+            window.AppWindow.ResizeClient(originalClient);
+            await PauseAsync(surface);
+        }
         await UntilAsync(() => Descendants(preview).OfType<Border>().Any(border => border.Tag as string == "resolution" && border.Child is Image));
+        var imageLibrary = service.Images;
+        var supportsImages = service.SupportsImages;
+        typeof(CardOverlayService).GetProperty(nameof(CardOverlayService.Images))!.SetValue(service, Array.Empty<OverlayLibraryImage>());
+        typeof(CardOverlayService).GetProperty(nameof(CardOverlayService.SupportsImages))!.SetValue(service, false);
+        try
+        {
+            flyout.ShowAt(adjust); await Task.Delay(150);
+            var iconImage = Descendants((ScrollViewer)flyout.Content).OfType<ComboBox>().First();
+            Check((iconImage.SelectedItem as ComboBoxItem)?.Content as string == "Removed image" && iconImage.Items.Count == 2,
+                "a badge referring to a removed image offers the built-in icon even when the image library is unavailable");
+        }
+        finally
+        {
+            flyout.Hide();
+            typeof(CardOverlayService).GetProperty(nameof(CardOverlayService.Images))!.SetValue(service, imageLibrary);
+            typeof(CardOverlayService).GetProperty(nameof(CardOverlayService.SupportsImages))!.SetValue(service, supportsImages);
+        }
         ((CancellationTokenSource?)Get(page, "_overlaySaveCts"))?.Cancel();
         await MediaParityNativeFixture.CaptureAsync(surface, "advanced-settings-preview.png");
         var writes = wire.Saves;
@@ -291,6 +355,74 @@ internal static class AdvancedOverlayNativeFixture
         Check(rejectedRgbFill && acceptedRgbaFill, "native fill editor writes only the official eight-digit RGBA schema");
         client.SetProfile("overlay-fixture", "synthetic-profile-token"); await service.RefreshPreferencesAsync();
         surface.Children.Clear();
+    }
+
+    private static async Task CaptureBadgeFlyoutAsync(Button adjust, Flyout flyout, StackPanel host, string scale, bool shortWindow)
+    {
+        flyout.ShowAt(adjust);
+        await Task.Delay(200);
+        var viewer = (ScrollViewer)flyout.Content;
+        TextClipProbe.TextSize(viewer, scale);
+        await PauseAsync(viewer);
+        var presenter = Ancestor<FlyoutPresenter>(viewer) ?? throw new InvalidOperationException("Adjust did not load a flyout presenter");
+        var width = presenter.ActualWidth;
+        var padding = presenter.Padding;
+        Check(Math.Abs(width - 320) < 1 && padding == new Thickness(16) && presenter.BorderThickness == new Thickness(1),
+            "Adjust opens on a 320px bordered surface with 16px padding at " + scale);
+        Check(presenter.ActualHeight <= adjust.XamlRoot.Size.Height * .8 + 1 && viewer.HorizontalScrollBarVisibility == ScrollBarVisibility.Disabled,
+            "Adjust stays within 80% of the window height and scrolls only vertically");
+        if (shortWindow)
+            await ScrollbarGutterProbe.OverflowAsync(viewer, true, "short Adjust popover");
+
+        // The native popup is a separate window. Reparent the same measured content
+        // onto the presenter's surface to record it with background and chrome.
+        var capture = new Border
+        {
+            Background = presenter.Background, BorderBrush = presenter.BorderBrush, BorderThickness = presenter.BorderThickness,
+            CornerRadius = presenter.CornerRadius, Padding = padding, Width = width,
+            HorizontalAlignment = HorizontalAlignment.Left,
+        };
+        flyout.Hide(); await Task.Delay(200);
+        flyout.Content = null;
+        capture.Child = viewer;
+        host.Children.Insert(0, capture);
+        try
+        {
+            await PauseAsync(capture);
+            TextClipProbe.TextSize(viewer, scale);
+            await PauseAsync(capture);
+            viewer.ChangeView(null, 0, null, true);
+            await PauseAsync(capture);
+            var diagram = Descendants(viewer).OfType<Canvas>().Single(element => AutomationProperties.GetAutomationId(element) == "BadgeAdjustPosition");
+            var position = (Border)diagram.Parent;
+            Check(position.ActualWidth == 80 && position.ActualHeight == 120, "position choices sit on an 80 by 120px poster diagram");
+            TextClipProbe.NotCut((Grid)position.Parent, "badge position copy " + scale);
+            if (shortWindow)
+            {
+                ScrollbarGutterProbe.ShowBars(viewer);
+                ScrollbarGutterProbe.Clear(viewer, true, "short Adjust capture (start)");
+                await MediaParityNativeFixture.CaptureAsync(capture, $"badge-adjust-popover-short-{scale}.png");
+                viewer.ChangeView(null, viewer.ScrollableHeight, null, true);
+                await PauseAsync(capture);
+                ScrollbarGutterProbe.ShowBars(viewer);
+                ScrollbarGutterProbe.Clear(viewer, true, "short Adjust capture (end)");
+                await MediaParityNativeFixture.CaptureAsync(capture, $"badge-adjust-popover-short-scrolled-{scale}.png");
+            }
+            else await MediaParityNativeFixture.CaptureAsync(capture, $"badge-adjust-popover-{scale}.png");
+        }
+        finally
+        {
+            capture.Child = null;
+            host.Children.Remove(capture);
+            flyout.Content = viewer;
+        }
+    }
+
+    private static T? Ancestor<T>(DependencyObject element) where T : DependencyObject
+    {
+        for (var node = VisualTreeHelper.GetParent(element); node != null; node = VisualTreeHelper.GetParent(node))
+            if (node is T match) return match;
+        return null;
     }
 
     private static void Configure(CardOverlayService service, string preset)

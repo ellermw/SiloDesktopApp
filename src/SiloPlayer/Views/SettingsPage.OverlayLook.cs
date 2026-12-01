@@ -1,6 +1,7 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using SiloPlayer.Controls;
+using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Services;
 
@@ -83,83 +84,111 @@ public sealed partial class SettingsPage
         AdvancedOverlayLookHost.Children.Add(reset);
     }
 
-    private Button BuildOverlayImagesButton(string id)
+    private StackPanel BuildBadgeImageControls(string id, OverlayItemConfig config, ApiIdentityContext owner)
     {
-        var button = new Button { Content = "Images", Padding = new Thickness(8, 4, 8, 4) };
-        var flyout = new Flyout();
-        var owner = _cardOverlayService.CaptureImageOwner();
-        button.Flyout = flyout;
-        flyout.Opening += (_, _) =>
+        var contents = new StackPanel { Spacing = 12 };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(contents, "BadgeAdjustImages");
+        ComboBox Picker(string label, string none, string? selected, Action<string?> changed)
         {
-            if (_cardOverlayDraft is null || !IsCurrentCardOverlayDraft() || !_cardOverlayService.IsCurrentImageOwner(owner)) return;
-            // The scroller holds the 280px width, so the pickers narrow beside its gutter instead of running under the bar
-            // (the flyout does not widen once it is open).
-            var contents = new StackPanel { Spacing = 12 };
-            contents.Children.Add(new TextBlock { Text = "Uploaded badge images", FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-            if (_cardOverlayService.Images.Count == 0) contents.Children.Add(new TextBlock { Text = "No uploaded images. Ask your server administrator to add images.", TextWrapping = TextWrapping.Wrap });
-            ComboBox Picker(string label, string? selected, Action<string?> changed)
+            var picker = new ComboBox { Header = label, HorizontalAlignment = HorizontalAlignment.Stretch, MinWidth = 0 };
+            picker.Items.Add(new ComboBoxItem { Content = none, Tag = "" });
+            foreach (var image in _cardOverlayService.Images)
             {
-                var picker = new ComboBox { Header = label, HorizontalAlignment = HorizontalAlignment.Stretch };
-                picker.Items.Add(new ComboBoxItem { Content = "None (plain badge)", Tag = "" });
-                foreach (var image in _cardOverlayService.Images)
+                var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+                row.Children.Add(PosterCard.BuildAdvancedBadge("Sample", "resolution", new(true, OverlayPosition.TopLeft) { Image = image.Ref }, "minimal", images: _cardOverlayService));
+                row.Children.Add(new TextBlock { Text = image.Name, MaxWidth = 160, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center });
+                picker.Items.Add(new ComboBoxItem { Content = row, Tag = image.Ref });
+            }
+            if (selected is not null && !picker.Items.Cast<ComboBoxItem>().Any(item => (string)item.Tag == selected))
+                picker.Items.Add(new ComboBoxItem { Content = L("web.settings.overlays.images.removed", "Removed image"), Tag = selected });
+            picker.SelectedItem = picker.Items.Cast<ComboBoxItem>().FirstOrDefault(item => (string)item.Tag == (selected ?? "")) ?? picker.Items[0];
+            picker.SelectionChanged += (_, _) => changed((picker.SelectedItem as ComboBoxItem)?.Tag as string is { Length: > 0 } value ? value : null);
+            return picker;
+        }
+        contents.Children.Add(Picker(L("web.settings.overlays.images.iconImage", "Icon image"), L("web.settings.overlays.images.builtInIcon", "Built-in icon"), config.Image, reference =>
+        {
+            if (_cardOverlayDraft is not null && _cardOverlayService.IsCurrentImageOwner(owner)) UpdateCardOverlayItem(id, _cardOverlayDraft.Items[id] with { Image = reference });
+        }));
+        var supportsValueImages = id is "resolution" or "hdr" or "resolution_hdr" or "resolution_hdr_audio" or "audio" or "audio_channels" or "video_codec"
+            or "container" or "aspect_ratio" or "release_type" or "edition" or "content_rating" or "original_language" or "studio" or "network" or "show_status";
+        var values = config.ValueImages ?? new Dictionary<string, string>();
+        if (supportsValueImages || values.Count > 0)
+        {
+            contents.Children.Add(new StackPanel
+            {
+                Spacing = 6,
+                Children =
                 {
-                    var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-                    row.Children.Add(PosterCard.BuildAdvancedBadge("Sample", "resolution", new(true, OverlayPosition.TopLeft) { Image = image.Ref }, "minimal", images: _cardOverlayService));
-                    row.Children.Add(new TextBlock { Text = image.Name.Length > 64 ? image.Name[..64] : image.Name, VerticalAlignment = VerticalAlignment.Center });
-                    picker.Items.Add(new ComboBoxItem { Content = row, Tag = image.Ref });
+                    BadgeAdjustText(L("web.settings.overlays.images.valueImages", "Images for values"), heading: true),
+                    BadgeAdjustText(L("web.settings.overlays.images.valueImagesHelp", "Replaces the whole badge while it shows that value.")),
+                },
+            });
+        }
+        foreach (var pair in values.Take(32))
+        {
+            var key = pair.Key;
+            contents.Children.Add(Picker(L("web.settings.overlays.images.imageFor", "Image for " + key, Args(("value", key))), L("web.settings.overlays.images.noImage", "No image"), pair.Value, reference => Assign(key, reference)));
+        }
+        if (supportsValueImages)
+        {
+            var keyBox = new TextBox { Header = L("web.settings.overlays.images.value", "Value"), MaxLength = 64 };
+            contents.Children.Add(keyBox);
+            string? selectedImage = null;
+            var add = new Button { Content = L("web.settings.overlays.images.addValueImage", "Add the value image"), IsEnabled = false };
+            void UpdateAdd() => add.IsEnabled = selectedImage is not null && !string.IsNullOrWhiteSpace(keyBox.Text)
+                && _cardOverlayDraft is not null && (_cardOverlayDraft.Items[id].ValueImages?.Count ?? 0) < 32
+                && _cardOverlayDraft.Items[id].ValueImages?.ContainsKey(keyBox.Text.Trim()) != true;
+            var picker = Picker(L("web.settings.overlays.images.newValueImage", "Image for the new value"), L("web.settings.overlays.images.pickImage", "Pick an image"), null, reference => { selectedImage = reference; UpdateAdd(); });
+            keyBox.TextChanged += (_, _) => UpdateAdd();
+            add.Click += (_, _) =>
+            {
+                if (!add.IsEnabled || selectedImage is null || !_cardOverlayService.IsCurrentImageOwner(owner)) return;
+                var key = keyBox.Text.Trim();
+                Assign(key, selectedImage);
+                contents.Children.Insert(contents.Children.IndexOf(keyBox), Picker(L("web.settings.overlays.images.imageFor", "Image for " + key, Args(("value", key))), L("web.settings.overlays.images.noImage", "No image"), selectedImage, reference => Assign(key, reference)));
+                keyBox.Text = ""; picker.SelectedIndex = 0;
+            };
+            contents.Children.Add(picker); contents.Children.Add(add);
+        }
+        void Assign(string key, string? reference)
+        {
+            if (_cardOverlayDraft is null || !_cardOverlayService.IsCurrentImageOwner(owner)) return;
+            var current = _cardOverlayDraft.Items[id];
+            var map = current.ValueImages?.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal) ?? new(StringComparer.Ordinal);
+            if (reference is null) map.Remove(key); else if (map.Count < 32 || map.ContainsKey(key)) map[key] = reference;
+            UpdateCardOverlayItem(id, current with { ValueImages = map });
+        }
+        // Adjust owns scrolling for every section. Keep the image pickers beside its gutter,
+        // rather than restoring the separate Images flyout or nesting another scroller.
+        contents.Loaded += (_, _) =>
+        {
+            for (var parent = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(contents); parent is not null;
+                parent = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(parent))
+            {
+                if (parent is not ScrollViewer scroller) continue;
+                if (SiloPlayer.Helpers.ScrollbarGutter.GetWidth(scroller) == 0)
+                    SiloPlayer.Helpers.ScrollbarGutter.Reserve(scroller);
+
+                void FitBesideGutter()
+                {
+                    if (scroller.ActualWidth > 0)
+                        contents.MaxWidth = Math.Clamp(scroller.ActualWidth - scroller.Padding.Left - scroller.Padding.Right, 0, 280);
                 }
-                if (selected is not null && !picker.Items.Cast<ComboBoxItem>().Any(item => (string)item.Tag == selected))
-                    picker.Items.Add(new ComboBoxItem { Content = "Stored image (unavailable)", Tag = selected });
-                picker.SelectedItem = picker.Items.Cast<ComboBoxItem>().FirstOrDefault(item => (string)item.Tag == (selected ?? "")) ?? picker.Items[0];
-                picker.SelectionChanged += (_, _) => changed((picker.SelectedItem as ComboBoxItem)?.Tag as string is { Length: > 0 } value ? value : null);
-                return picker;
-            }
-            var config = _cardOverlayDraft.Items[id];
-            contents.Children.Add(Picker("Image beside the label", config.Image, reference =>
-            {
-                if (_cardOverlayDraft is not null && _cardOverlayService.IsCurrentImageOwner(owner)) UpdateCardOverlayItem(id, _cardOverlayDraft.Items[id] with { Image = reference });
-            }));
-            var values = config.ValueImages ?? new Dictionary<string, string>();
-            foreach (var pair in values.Take(32))
-            {
-                var key = pair.Key;
-                contents.Children.Add(Picker("Value: " + key, pair.Value, reference => Assign(key, reference)));
-            }
-            if (id is "resolution" or "hdr" or "resolution_hdr" or "resolution_hdr_audio" or "audio" or "audio_channels" or "video_codec" or "container" or "aspect_ratio" or "release_type" or "edition" or "content_rating" or "original_language" or "studio" or "network" or "show_status")
-            {
-                var keyBox = new TextBox { Header = "Exact API value for a whole-badge image", PlaceholderText = "e.g. 2160p or DV HDR10", MaxLength = 64 };
-                contents.Children.Add(keyBox);
-                string? selectedImage = null;
-                var add = new Button { Content = "Add value image", IsEnabled = false };
-                void UpdateAdd() => add.IsEnabled = selectedImage is not null && !string.IsNullOrWhiteSpace(keyBox.Text)
-                    && _cardOverlayDraft is not null && (_cardOverlayDraft.Items[id].ValueImages?.Count ?? 0) < 32
-                    && _cardOverlayDraft.Items[id].ValueImages?.ContainsKey(keyBox.Text.Trim()) != true;
-                var picker = Picker("Image for this value", null, reference => { selectedImage = reference; UpdateAdd(); });
-                keyBox.TextChanged += (_, _) => UpdateAdd();
-                add.Click += (_, _) =>
+                var paddingToken = scroller.RegisterPropertyChangedCallback(Control.PaddingProperty, (_, _) => FitBesideGutter());
+                SizeChangedEventHandler onSizeChanged = (_, _) => FitBesideGutter();
+                scroller.SizeChanged += onSizeChanged;
+                contents.Unloaded += Detach;
+                FitBesideGutter();
+
+                void Detach(object sender, RoutedEventArgs args)
                 {
-                    if (!add.IsEnabled || selectedImage is null || !_cardOverlayService.IsCurrentImageOwner(owner)) return;
-                    var key = keyBox.Text.Trim();
-                    Assign(key, selectedImage);
-                    contents.Children.Insert(contents.Children.IndexOf(keyBox), Picker("Value: " + key, selectedImage, reference => Assign(key, reference)));
-                    keyBox.Text = ""; picker.SelectedIndex = 0;
-                };
-                contents.Children.Add(picker); contents.Children.Add(add);
+                    contents.Unloaded -= Detach;
+                    scroller.SizeChanged -= onSizeChanged;
+                    scroller.UnregisterPropertyChangedCallback(Control.PaddingProperty, paddingToken);
+                }
+                break;
             }
-            void Assign(string key, string? reference)
-            {
-                if (_cardOverlayDraft is null || !_cardOverlayService.IsCurrentImageOwner(owner)) return;
-                var current = _cardOverlayDraft.Items[id];
-                var map = current.ValueImages?.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal) ?? new(StringComparer.Ordinal);
-                if (reference is null) map.Remove(key); else if (map.Count < 32 || map.ContainsKey(key)) map[key] = reference;
-                UpdateCardOverlayItem(id, current with { ValueImages = map });
-            }
-            var scroller = new ScrollViewer { Content = contents, Width = 280, MaxHeight = 520, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
-            // A combo box asks for its widest image name; the column never asks for more than the room beside the gutter.
-            scroller.RegisterPropertyChangedCallback(Control.PaddingProperty, (_, _) => contents.MaxWidth = Math.Max(0, 280 - scroller.Padding.Left - scroller.Padding.Right));
-            flyout.Content = SiloPlayer.Helpers.ScrollbarGutter.Reserve(scroller);
         };
-        return button;
+        return contents;
     }
 }
-

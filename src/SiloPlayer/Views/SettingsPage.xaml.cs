@@ -2137,7 +2137,7 @@ _webhookPlexAuthCts?.Cancel();
 
     private static (string Label, string? Value)[] OverlayAccentOptions =>
     [
-        ("Default", null), (L("web.settings.overlays.accent.gold", "Gold"), "#f5c518"), (L("web.settings.overlays.accent.tomato", "Tomato"), "#fa320a"),
+        (L("web.settings.cardOverlay.colorDefault", "Default"), null), (L("web.settings.overlays.accent.gold", "Gold"), "#f5c518"), (L("web.settings.overlays.accent.tomato", "Tomato"), "#fa320a"),
         (L("web.settings.overlays.accent.orange", "Orange"), "#f97316"), (L("web.settings.overlays.accent.amber", "Amber"), "#f59e0b"), (L("web.settings.overlays.accent.emerald", "Emerald"), "#10b981"),
         (L("web.settings.overlays.accent.cyan", "Cyan"), "#06b6d4"), (L("web.settings.overlays.accent.blue", "Blue"), "#3b82f6"), (L("web.settings.overlays.accent.indigo", "Indigo"), "#6366f1"),
         (L("web.settings.overlays.accent.violet", "Violet"), "#8b5cf6"), (L("web.settings.overlays.accent.pink", "Pink"), "#ec4899"), (L("web.settings.overlays.accent.slate", "Slate"), "#64748b"), (L("web.settings.overlays.accent.white", "White"), "#ffffff"),
@@ -2203,7 +2203,10 @@ _webhookPlexAuthCts?.Cancel();
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var label = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
-        label.Children.Add(new TextBlock { Text = definition.Id == "availability" ? L("web.settings.overlays.badge.availability.label", definition.Label) : definition.Label, FontSize = 14, FontWeight = FontWeights.Medium });
+        var badgeKey = Regex.Replace(definition.Id, "_([a-z])", match => match.Groups[1].Value.ToUpperInvariant());
+        var badgeLabel = definition.Id == "availability" ? L("web.settings.overlays.badge.availability.label", definition.Label)
+            : L($"web.settings.overlays.badge.{badgeKey}.label", definition.Label);
+        label.Children.Add(new TextBlock { Text = badgeLabel, FontSize = 14, FontWeight = FontWeights.Medium, TextWrapping = TextWrapping.Wrap });
         label.Children.Add(new TextBlock
         {
             Text = OverlayDescription(definition.Id),
@@ -2230,81 +2233,17 @@ _webhookPlexAuthCts?.Cancel();
         grid.Children.Add(label);
 
         var controls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-        var iconVisible = initial.ShowIcon ?? (_cardOverlayDraft?.Preset is "vibrant" or "pill" or "plate");
-        var iconButton = new Button
+        var adjust = BuildBadgeAdjust(definition, badgeLabel);
+        adjust.Visibility = initial.Enabled ? Visibility.Visible : Visibility.Collapsed;
+        var enabled = new ToggleSwitch { IsOn = initial.Enabled, OnContent = "", OffContent = "", MinWidth = 0 };
+        AutomationProperties.SetName(enabled, badgeLabel);
+        enabled.Toggled += (_, _) =>
         {
-            Width = 30,
-            Height = 30,
-            Padding = new Thickness(0),
-            Content = new FontIcon { Glyph = iconVisible ? "\uE91B" : "\uEB9F", FontSize = 15 },
-            IsEnabled = initial.Enabled,
-            Visibility = OverlaySupportsIcon(definition.Id) ? Visibility.Visible : Visibility.Collapsed,
+            if (_cardOverlayDraft?.Items.GetValueOrDefault(definition.Id) is not { } current || current.Enabled == enabled.IsOn) return;
+            adjust.Visibility = enabled.IsOn ? Visibility.Visible : Visibility.Collapsed;
+            UpdateCardOverlayItem(definition.Id, current with { Enabled = enabled.IsOn });
         };
-        ToolTipService.SetToolTip(iconButton, iconVisible ? "Hide icon" : L("web.settings.cardOverlay.showIcon", "Show icon"));
-
-        var selectedAccent = initial.AccentColor;
-        var accentButton = new Button
-        {
-            Width = 28,
-            Height = 28,
-            Padding = new Thickness(0),
-            CornerRadius = new CornerRadius(14),
-            BorderThickness = new Thickness(1),
-            BorderBrush = (Brush)Application.Current.Resources["BorderBrush"],
-            IsEnabled = initial.Enabled,
-            Background = ParseCardOverlayAccent(selectedAccent ?? OverlayDefaultAccent(definition.Id)),
-        };
-        ToolTipService.SetToolTip(accentButton,
-            selectedAccent is null ? "Default accent" : $"Accent: {selectedAccent}");
-
-        var position = new ComboBox { Width = 130 };
-        var positions = _cardOverlayService.ManifestRevision >= 25 ? new[]
-        {
-            (OverlayPosition.TopLeft, L("web.settings.overlays.position.topLeft", "Top left")),
-            (OverlayPosition.LeftEdge, L("web.settings.overlays.position.leftEdge", "Left edge")), (OverlayPosition.RightEdge, L("web.settings.overlays.position.rightEdge", "Right edge")),
-            (OverlayPosition.BottomLeft, L("web.settings.overlays.position.bottomLeft", "Bottom left")), (OverlayPosition.BottomRight, L("web.settings.overlays.position.bottomRight", "Bottom right")),
-        } : new[]
-        {
-            (OverlayPosition.TopLeft, L("web.settings.overlays.position.topLeft", "Top left")), (OverlayPosition.TopRight, "Top right"),
-            (OverlayPosition.BottomLeft, L("web.settings.overlays.position.bottomLeft", "Bottom left")), (OverlayPosition.BottomRight, L("web.settings.overlays.position.bottomRight", "Bottom right")),
-        };
-        foreach (var option in positions)
-            position.Items.Add(new ComboBoxItem { Content = option.Item2, Tag = option.Item1 });
-        position.SelectedIndex = Array.FindIndex(positions, option => option.Item1 == initial.Position);
-        var enabled = new ToggleSwitch { IsOn = initial.Enabled };
-
-        void Apply()
-        {
-            if (_cardOverlayDraft is null) return;
-            var selectedPosition = (position.SelectedItem as ComboBoxItem)?.Tag is OverlayPosition pos ? pos : initial.Position;
-            iconButton.IsEnabled = enabled.IsOn;
-            accentButton.IsEnabled = enabled.IsOn;
-            var current = _cardOverlayDraft?.Items.GetValueOrDefault(definition.Id) ?? initial;
-            UpdateCardOverlayItem(definition.Id, current with { Enabled = enabled.IsOn, Position = selectedPosition, AccentColor = selectedAccent, ShowIcon = iconVisible });
-        }
-        iconButton.Click += (_, _) =>
-        {
-            iconVisible = !iconVisible;
-            iconButton.Content = new FontIcon { Glyph = iconVisible ? "\uE91B" : "\uEB9F", FontSize = 15 };
-            ToolTipService.SetToolTip(iconButton, iconVisible ? "Hide icon" : L("web.settings.cardOverlay.showIcon", "Show icon"));
-            Apply();
-        };
-        accentButton.Flyout = BuildCardOverlayAccentFlyout(
-            () => selectedAccent,
-            value =>
-            {
-                selectedAccent = value;
-                accentButton.Background = ParseCardOverlayAccent(value ?? OverlayDefaultAccent(definition.Id));
-                ToolTipService.SetToolTip(accentButton, value is null ? "Default accent" : $"Accent: {value}");
-                Apply();
-            });
-        position.SelectionChanged += (_, _) => Apply();
-        enabled.Toggled += (_, _) => Apply();
-        controls.Children.Add(iconButton);
-        controls.Children.Add(accentButton);
-        if (_cardOverlayService.AdvancedAvailable && _cardOverlayService.SupportsImages)
-            controls.Children.Add(BuildOverlayImagesButton(definition.Id));
-        controls.Children.Add(position);
+        controls.Children.Add(adjust);
         controls.Children.Add(enabled);
         Grid.SetColumn(controls, 1);
         grid.Children.Add(controls);
@@ -2314,115 +2253,17 @@ _webhookPlexAuthCts?.Cancel();
     private void UpdateCardOverlayItem(string id, OverlayItemConfig config)
     {
         if (_cardOverlayDraft is null || !IsCurrentCardOverlayDraft()) return;
+        if (!_cardOverlayDraft.Items.TryGetValue(id, out var current) || current == config) return;
         var items = _cardOverlayDraft.Items.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
         items[id] = config;
         _cardOverlayDraft = _cardOverlayDraft with { Items = items };
-        if (id is "resolution_hdr" or "resolution_hdr_audio") BuildCardOverlayControls();
+        if (current.Enabled != config.Enabled && id is ("resolution_hdr" or "resolution_hdr_audio")) BuildCardOverlayControls();
         UpdateCardOverlayPreview();
         ScheduleCardOverlaySave();
     }
 
-    private static SolidColorBrush ParseCardOverlayAccent(string? value)
-    {
-        if (value is { Length: 7 } && value[0] == '#' && value[1..].All(Uri.IsHexDigit))
-        {
-            return new SolidColorBrush(ColorHelper.FromArgb(
-                255,
-                Convert.ToByte(value.Substring(1, 2), 16),
-                Convert.ToByte(value.Substring(3, 2), 16),
-                Convert.ToByte(value.Substring(5, 2), 16)));
-        }
-        return new SolidColorBrush(ColorHelper.FromArgb(255, 148, 163, 184));
-    }
-
-    private Flyout BuildCardOverlayAccentFlyout(
-        Func<string?> current,
-        Action<string?> selected)
-    {
-        var flyout = new Flyout
-        {
-            Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedRight,
-        };
-        var stack = new StackPanel { Spacing = 8, Width = 200 };
-        stack.Children.Add(new TextBlock
-        {
-            Text = "Accent color",
-            FontSize = 12,
-            FontWeight = FontWeights.SemiBold,
-            CharacterSpacing = 50,
-        });
-        var swatches = new Grid { ColumnSpacing = 6, RowSpacing = 6 };
-        for (var column = 0; column < 6; column++)
-            swatches.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        swatches.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        swatches.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        for (var index = 1; index < OverlayAccentOptions.Length; index++)
-        {
-            var option = OverlayAccentOptions[index];
-            var button = new Button
-            {
-                Width = 28,
-                Height = 28,
-                Padding = new Thickness(0),
-                CornerRadius = new CornerRadius(14),
-                BorderThickness = string.Equals(current(), option.Value, StringComparison.OrdinalIgnoreCase)
-                    ? new Thickness(2)
-                    : new Thickness(1),
-                BorderBrush = (Brush)Application.Current.Resources[
-                    string.Equals(current(), option.Value, StringComparison.OrdinalIgnoreCase)
-                        ? "PrimaryTextBrush"
-                        : "BorderBrush"],
-                Background = ParseCardOverlayAccent(option.Value),
-                Tag = option.Value,
-            };
-            ToolTipService.SetToolTip(button, option.Label);
-            button.Click += (_, _) =>
-            {
-                selected(option.Value);
-                flyout.Hide();
-            };
-            Grid.SetColumn(button, (index - 1) % 6);
-            Grid.SetRow(button, (index - 1) / 6);
-            swatches.Children.Add(button);
-        }
-        stack.Children.Add(swatches);
-        var reset = new Button
-        {
-            Content = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Spacing = 6,
-                Children =
-                {
-                    new FontIcon { Glyph = "\uE711", FontSize = 12 },
-                    new TextBlock { Text = L("web.settings.pathSettingField.reset", "Reset to default"), FontSize = 12 },
-                },
-            },
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            HorizontalContentAlignment = HorizontalAlignment.Left,
-            Background = new SolidColorBrush(Colors.Transparent),
-        };
-        reset.Click += (_, _) =>
-        {
-            selected(null);
-            flyout.Hide();
-        };
-        stack.Children.Add(reset);
-        flyout.Content = stack;
-        return flyout;
-    }
-
     private static bool OverlaySupportsIcon(string id) => id is not
-        ("year" or "container" or "release_type" or "edition");
-
-    private static string? OverlayDefaultAccent(string id) => id switch
-    {
-        "rating_imdb" => "#f5c518",
-        "rating_tmdb" => "#01b4e4",
-        "rating_rt" => "#fa320a",
-        "rating_rt_audience" => "#fa6400",
-        _ => null,
-    };
+        ("year" or "container" or "release_type" or "edition" or "rating_imdb" or "rating_tmdb" or "rating_rt" or "rating_rt_audience");
 
     private static readonly (string Id, string Label, string Description)[] CardOverlayPresets =
     [
