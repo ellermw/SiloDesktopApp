@@ -35,17 +35,17 @@ internal sealed class AdminInsightsPlaybackTab(AdminInsightsPage page) : AdminIn
         return AdminInsightsLayout.Stack(
             notice == null ? null : AdminInsightsUi.Notice(notice),
             AdminInsightsLayout.KpiGrid(Kpis(data)),
-            VolumeCard(data, filters),
-            AdminInsightsLayout.TwoUp(HeatmapCard(data, filters), PeakCard(data, filters)),
-            AdminInsightsLayout.TwoUp(ViewingCard(data, filters, weekday: true), ViewingCard(data, filters, weekday: false)),
-            AdminInsightsLayout.TwoUp(ActivePeopleCard(data, filters), EndReasonsCard(data)));
+            VolumeCard(data),
+            AdminInsightsLayout.TwoUp(HeatmapCard(data), PeakCard(data, filters)),
+            AdminInsightsLayout.TwoUp(ViewingCard(data, weekday: true), ViewingCard(data, weekday: false)),
+            AdminInsightsLayout.TwoUp(ActivePeopleCard(data), EndReasonsCard(data)));
     }
 
     private static string I(string key, params (string, object?)[] values) => AdminInsightsText.T(key, values);
 
     private FrameworkElement Pin(string widgetId, string chartName) => new AdminInsightsPinButton(Page, widgetId, chartName);
 
-    private AdminInsightsCard VolumeCard(AdminInsightsActivity data, AdminInsightsFilterState filters)
+    private AdminInsightsCard VolumeCard(AdminInsightsActivity data)
     {
         var title = I("web.admin.insights.activity.volume.title");
         AdminInsightsCard? card = null;
@@ -64,7 +64,7 @@ internal sealed class AdminInsightsPlaybackTab(AdminInsightsPage page) : AdminIn
         return card;
     }
 
-    private AdminInsightsCard HeatmapCard(AdminInsightsActivity data, AdminInsightsFilterState filters)
+    private AdminInsightsCard HeatmapCard(AdminInsightsActivity data)
     {
         var title = I("web.admin.insights.activity.heatmap.title");
         return new AdminInsightsCard(title, I("web.admin.insights.activity.heatmap.subtitle", ("tz", data.Tz)),
@@ -112,7 +112,7 @@ internal sealed class AdminInsightsPlaybackTab(AdminInsightsPage page) : AdminIn
         return card;
     }
 
-    private AdminInsightsCard ViewingCard(AdminInsightsActivity data, AdminInsightsFilterState filters, bool weekday)
+    private AdminInsightsCard ViewingCard(AdminInsightsActivity data, bool weekday)
     {
         var title = I(weekday ? "web.admin.insights.activity.weekday.title" : "web.admin.insights.activity.hour.title");
         AdminInsightsCard? card = null;
@@ -133,7 +133,7 @@ internal sealed class AdminInsightsPlaybackTab(AdminInsightsPage page) : AdminIn
         return card;
     }
 
-    private AdminInsightsCard ActivePeopleCard(AdminInsightsActivity data, AdminInsightsFilterState filters)
+    private AdminInsightsCard ActivePeopleCard(AdminInsightsActivity data)
     {
         var title = I("web.admin.insights.activity.activePeople.title");
         return new AdminInsightsCard(title, I("web.admin.insights.activity.activePeople.subtitle"),

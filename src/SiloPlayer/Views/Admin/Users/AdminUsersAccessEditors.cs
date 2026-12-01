@@ -361,7 +361,7 @@ internal sealed class LibraryEditor : AdminUsersCardEditor
             _syncing = false;
             _chips.Visibility = Visibility.Visible; _noLibraries.Visibility = _libraries.Count == 0 ? Visibility.Visible : Visibility.Collapsed; Raise();
         };
-        libraries.Children.Add(Box(_inherit, _libraries == null));
+        libraries.Children.Add(Box(_inherit));
         var chooseStack = new StackPanel(); chooseStack.Children.Add(Wrap(_choose, chooseTitle)); chooseStack.Children.Add(_chips); chooseStack.Children.Add(_noLibraries);
         libraries.Children.Add(chooseStack);
         var libraryRow = new Border { Child = libraries, BorderThickness = new(0, first ? 0 : 1, 0, 0), BorderBrush = Tint("BorderBrush", 0.5) };
@@ -399,7 +399,7 @@ internal sealed class LibraryEditor : AdminUsersCardEditor
     private TextBlock _inheritTitle = null!;
     private readonly Dictionary<string, (Border Row, ToggleSwitch Toggle, TextBlock Note, Button Remove, TextBlock Help)> _permissionRows = new(StringComparer.Ordinal);
 
-    private Border Box(RadioButton radio, bool on) => new() { Child = radio, Padding = new(12, 8, 12, 8), CornerRadius = new(8), BorderThickness = new(1), BorderBrush = Tint("BorderBrush", 0.7) };
+    private Border Box(RadioButton radio) => new() { Child = radio, Padding = new(12, 8, 12, 8), CornerRadius = new(8), BorderThickness = new(1), BorderBrush = Tint("BorderBrush", 0.7) };
     private static FrameworkElement Wrap(RadioButton radio, TextBlock title) { radio.Content = title; return new Border { Child = radio, Padding = new(12, 8, 12, 8), CornerRadius = new(8), BorderThickness = new(1), BorderBrush = Tint("BorderBrush", 0.7) }; }
 
     private void FillGroups()
@@ -456,7 +456,7 @@ internal sealed class LibraryEditor : AdminUsersCardEditor
         var draftAccount = Saved.Copy(); draftAccount["access_group_id"] = _groupId;
         foreach (var (permission, _, _) in Permissions)
         {
-            var (row, toggle, note, remove, _) = _permissionRows[permission];
+            var (_, toggle, note, remove, _) = _permissionRows[permission];
             var (locked, groupName) = AdminUserAccountEdit.PermissionLock(draftAccount, AdminUserCreatePolicy.EffectiveAccessGroupId(Saved.Text("role"), _groupId), Context.Groups, permission);
             var assigned = AdminUserAccountEdit.HasPermission(_permissions, permission);
             toggle.IsOn = assigned && !locked; toggle.IsEnabled = !locked;

@@ -94,8 +94,6 @@ internal sealed partial class AdminAppearanceOverlayEditor
         _libraryError.Visibility = message == null ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    internal bool HasPendingUpload => _pending;
-    internal string PendingName => _name.Text;
 
     private bool CanUpload(string name) => _pending && _inputs.LibraryEditable && _inputs.UploadsAvailable &&
         name.EnumerateRunes().Count() is > 0 and <= MaxImageNameLength;
