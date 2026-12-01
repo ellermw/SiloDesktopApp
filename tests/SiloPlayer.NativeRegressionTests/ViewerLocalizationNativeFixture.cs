@@ -64,6 +64,7 @@ internal static class ViewerLocalizationNativeFixture
             var iconLoad = UrlToImageSourceConverter.GetLoadOutcome(iconSource);
             Require(iconLoad != null && await iconLoad.WaitAsync(TimeSpan.FromSeconds(5)), "synthetic provider icon decodes before label checks");
             var initialRequests = wire.Requests;
+            await RequireChangeServerBelowCard(host, page, login);
             foreach (var language in new[] { "en", "pl", "ru", "ko", "zh-Hant", "ar", "en" })
             {
                 Apply(language);
@@ -207,6 +208,49 @@ internal static class ViewerLocalizationNativeFixture
         Require(labelBounds.Left >= iconBounds.Right + 7 || iconBounds.Left >= labelBounds.Right + 7,
             message + " provider icon and text do not overlap");
     }
+    /// <summary>
+    /// A tall card (an error, two single-sign-on buttons, the phone section) in a short window: as in the WebUI's auth shell the page
+    /// scrolls, and Change server sits below the card instead of over it, at default and Extra Large text.
+    /// </summary>
+    private static async Task RequireChangeServerBelowCard(Grid host, LoginPage page, LoginViewModel login)
+    {
+        login.ErrorMessage = "That password is not right.";
+        // Every size is captured before any check stops the run.
+        var faults = new List<string>();
+        void Expect(bool condition, string message) { if (condition) Program.Log("PASS: " + message); else { Program.Log("FAIL: " + message); faults.Add(message); } }
+        try
+        {
+            foreach (var width in new[] { 900d, 460d })
+            foreach (var size in ScrollbarGutterSurfaces.Sizes)
+            {
+                host.Width = width; ScrollbarGutterProbe.TextSize(page, size); await Settle(host);
+                var card = (FrameworkElement)page.FindName("LoginCard");
+                var change = All<Button>(page).Single(candidate => candidate.Content as string == "Change server");
+                DependencyObject node = card;
+                while (node is not ScrollViewer) node = VisualTreeHelper.GetParent(node);
+                var scroller = (ScrollViewer)node;
+                var at = $"sign-in at {width:0}x740, {size} text";
+                Program.Log($"TRACE {at}: card {card.ActualHeight:0.#}px, scroll range {scroller.ScrollableHeight:0.#}px.");
+                scroller.ChangeView(null, 0, null, true); await Settle(host);
+                await Capture(host, $"login-change-server-{width:0}-{size}-top.png");
+                scroller.ChangeView(null, scroller.ScrollableHeight, null, true); await Settle(host);
+                await Capture(host, $"login-change-server-{width:0}-{size}-end.png");
+                var cardBox = ScrollbarGutterProbe.Bounds(card, scroller);
+                var changeBox = ScrollbarGutterProbe.Bounds(change, scroller);
+                Expect(changeBox.Top >= cardBox.Bottom - .5,
+                    $"{at}: Change server ({changeBox.Top:0.#}-{changeBox.Bottom:0.#}) is below the card (bottom {cardBox.Bottom:0.#}), not over it");
+                Expect(changeBox.Top >= -.5 && changeBox.Bottom <= scroller.ActualHeight + .5,
+                    $"{at}: scrolled to the end, Change server is in view ({changeBox.Top:0.#}-{changeBox.Bottom:0.#} of {scroller.ActualHeight:0.#})");
+                scroller.ChangeView(null, 0, null, true);
+            }
+            Require(faults.Count == 0, "Change server stays clear of the tall sign-in card at every size" + (faults.Count > 0 ? ": " + string.Join(" | ", faults) : ""));
+        }
+        finally
+        {
+            login.ErrorMessage = null; host.Width = 900; ScrollbarGutterProbe.TextSize(page, "default"); await Settle(host);
+        }
+    }
+
     private static async Task Settle(FrameworkElement element) { await Task.Delay(150); element.UpdateLayout(); await Task.Delay(100); }
     private static void Require(bool condition, string message)
     {
