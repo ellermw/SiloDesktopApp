@@ -70,6 +70,8 @@ public sealed partial class SettingsPage : Page
     private bool _pageInitialized;
     private bool _selectingInitialSettingsSection;
     private CancellationTokenSource? _playbackSectionRefresh;
+    private CancellationTokenSource? _watchProviderRead;
+    private long _settingsVisit;
     private readonly SemaphoreSlim _playbackSectionRefreshGate = new(1, 1);
     private bool _suppressRequestSetting;
     private int _requestSettingGeneration;
@@ -506,6 +508,7 @@ public sealed partial class SettingsPage : Page
     protected override async void OnNavigatedTo(NavigationEventArgs e)
     {
         _layoutTransferActive = true;
+        var visit = ++_settingsVisit;
         base.OnNavigatedTo(e);
         var requests = App.Services.GetService<RequestsApi>();
         var requestOwner = requests?.CaptureIdentityContext();
@@ -541,8 +544,11 @@ public sealed partial class SettingsPage : Page
         {
             ShowLibraryLoadingState();
             var rememberLibraryPagesTask = LoadRememberLibraryPagesAsync();
+            if (ViewModel.LoadCommand.IsRunning) await ViewModel.LoadCommand.ExecutionTask!;
+            if (visit != _settingsVisit) return;
             await ViewModel.LoadCommand.ExecuteAsync(null);
             await rememberLibraryPagesTask;
+            if (visit != _settingsVisit) return;
             RebuildLibraryCards();
             SyncComboBoxes();
             SyncSubtitleAppearanceControls();
@@ -600,6 +606,9 @@ AudioPassthroughToggle.IsOn = App.Services.GetRequiredService<SiloPlayer.Core.Se
 
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
+        ++_settingsVisit;
+        ViewModel.CancelLibraryCardRead();
+        _watchProviderRead?.Cancel();
         _playbackSectionRefresh?.Cancel();
         ViewModel.CloseMarkerDetailsSettings();
         App.Services.GetRequiredService<SiloPlayer.Services.SiloCast.SiloCastReceiverService>().StatusChanged -= OnSiloCastStatusChanged;
@@ -1214,6 +1223,7 @@ _webhookPlexAuthCts?.Cancel();
 
     private void ShowSettingsOverview()
     {
+        _watchProviderRead?.Cancel();
         _playbackSectionRefresh?.Cancel();
         StopHouseholdSessionsPolling();
         RetireWebhookOwnership();
@@ -1383,6 +1393,7 @@ _webhookPlexAuthCts?.Cancel();
         CardOverlaysPanel.Visibility = tag == "Interface" ? Visibility.Visible : Visibility.Collapsed;
         TitlePagesPanel.Visibility = tag == "TitlePages" ? Visibility.Visible : Visibility.Collapsed;
         ActiveSettingsSection = tag;
+        if (tag != "WatchProviders") _watchProviderRead?.Cancel();
         if (tag is "Playback" or "Subtitles")
         {
             if (_pageInitialized && !_selectingInitialSettingsSection) _ = RefreshPlaybackSectionAsync(tag);
@@ -4628,8 +4639,17 @@ _webhookPlexAuthCts?.Cancel();
 
     private async Task LoadWatchProvidersAsync()
     {
-        await ViewModel.LoadWatchProvidersAsync();
-        RebuildWatchProviderCards();
+        _watchProviderRead?.Cancel();
+        using var owner = _watchProviderRead = new CancellationTokenSource();
+        try
+        {
+            await ViewModel.LoadWatchProvidersAsync(owner.Token);
+            if (!owner.IsCancellationRequested) RebuildWatchProviderCards();
+        }
+        finally
+        {
+            if (ReferenceEquals(_watchProviderRead, owner)) _watchProviderRead = null;
+        }
     }
 
     private void WatchProviderCards_CollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
