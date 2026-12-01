@@ -1640,8 +1640,6 @@ public sealed partial class MainWindow : Window
         var user = _authService.CurrentUser ?? await _authApi.GetMeAsync(cancellationToken);
         if (!_authService.SetCurrentUser(user, restoreGeneration))
             return false;
-        settings.LastUsername = user.Username;
-        settings.LastUserRole = user.Role;
 
         if (user.PasswordChangeRequired)
         {
