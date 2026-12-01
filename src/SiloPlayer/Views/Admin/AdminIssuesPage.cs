@@ -343,7 +343,9 @@ public sealed partial class AdminIssuesPage : Page, IAdminPageSuspension, IAdmin
         body.Children.Add(meta);
         var badges = Stack(4);
         badges.HorizontalAlignment = HorizontalAlignment.Right;
-        badges.Children.Add(StatusPill(row.Status));
+        var status = IssueUi.StatusBadge(row.Status);
+        status.HorizontalAlignment = HorizontalAlignment.Right;
+        badges.Children.Add(status);
         if (TrackerPill(row.Tracker.State) is { } tracker) badges.Children.Add(tracker);
         var grid = new Grid { ColumnSpacing = 12 };
         grid.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
@@ -362,9 +364,6 @@ public sealed partial class AdminIssuesPage : Page, IAdminPageSuspension, IAdmin
         button.Click += (_, _) => OpenIssueSheet(row, button);
         return button;
     }
-
-    private static Border StatusPill(string status) =>
-        Pill(IssueText.StatusLabel(status), filled: status == "open");
 
     private static Border? TrackerPill(string state) => state is "" or "none" ? null :
         Pill(TrackerLabel(state), error: state is "failed" or "unsupported");
