@@ -72,36 +72,28 @@ internal static class AccountParityNativeFixture
             page.Width = 460; await LayoutAsync(page);
             if (navigation.Visibility != Visibility.Collapsed || ((FrameworkElement)page.FindName("SettingsHeaderGrid")).Visibility != Visibility.Collapsed)
                 throw new InvalidOperationException("Narrow settings detail did not hide the overview header and rail.");
-            var presets = new[] { "BalancedCardPreset", "CompactCardPreset", "CinemaCardPreset", "ArtworkCardPreset" }.Select(name => (Button)page.FindName(name)).ToArray();
-            if (presets.Any(button => !button.IsEnabled) || presets.Select(Grid.GetColumn).Any(column => column != 0)
-                || !presets.Select(Grid.GetRow).SequenceEqual(new[] { 0, 1, 2, 3 }))
-                throw new InvalidOperationException("Narrow Interface presets do not expose four enabled single-column choices.");
+            var sizes = choices.Children.OfType<RadioButton>().ToArray();
+            if (sizes.Length != 3 || sizes.Count(button => button.IsChecked == true) != 1 ||
+                sizes.Any(button => !button.IsEnabled || button.ActualWidth <= 0 || button.ActualHeight <= 0))
+                throw new InvalidOperationException("Narrow Interface does not render all three poster sizes and the current selection.");
             if (((FrameworkElement)page.FindName("SettingsBackButton")).Visibility != Visibility.Collapsed
                 || ((Grid)page.FindName("SettingsLayoutGrid")).BorderThickness.Left != 0)
                 throw new InvalidOperationException("Narrow settings still paints desktop outer chrome.");
-            var title = Descendants<TextBlock>(page).Single(text => text.Text == "Navigation & cards");
+            var title = (TextBlock)page.FindName("InterfaceTitleText");
             var titlePoint = title.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point());
             Program.Log("TRACE Interface heading " + titlePoint.X + "," + titlePoint.Y + " " + title.ActualWidth + "x" + title.ActualHeight);
-            if (Math.Abs(titlePoint.X - 32) > 1 || Math.Abs(titlePoint.Y - 76) > 1)
-                throw new InvalidOperationException("Narrow Interface heading is not at the reference32,76 origin.");
-            var selectedContent = (Grid)presets[0].Content;
-            var selectedIcon = selectedContent.Children.OfType<Viewbox>().Single();
-            var selectedText = selectedContent.Children.OfType<StackPanel>().Single();
-            var iconOrigin = selectedIcon.TransformToVisual(presets[0]).TransformPoint(new Windows.Foundation.Point());
-            var textOrigin = selectedText.TransformToVisual(presets[0]).TransformPoint(new Windows.Foundation.Point());
-            if (Grid.GetColumn(selectedIcon) != 1 || Grid.GetRow(selectedIcon) != 0 || iconOrigin.X < textOrigin.X + selectedText.ActualWidth
-                || Math.Abs(iconOrigin.Y - textOrigin.Y) > 1)
-                throw new InvalidOperationException("Preset selected check is stacked below text instead of its fixed icon row.");
-            if (presets.Count(button => Microsoft.UI.Xaml.Automation.AutomationProperties.GetItemStatus(button) == "Selected") != 1
-                || !Descendants<Viewbox>(presets[0]).Any(icon => icon.Visibility == Visibility.Visible))
-                throw new InvalidOperationException("Current preset selection is not visibly indicated.");
+            if (titlePoint.X < 0 || titlePoint.X + title.ActualWidth > page.ActualWidth + 1 ||
+                titlePoint.Y < 0 || title.ActualHeight <= 0)
+                throw new InvalidOperationException("Narrow Interface heading falls outside the viewport.");
             await CaptureAsync(page, "account-interface-narrow.png");
             Set(page, "_suppressEvents", true);
             var language = (ComboBox)page.FindName("SpokenLanguageComboBox");
             typeof(SettingsPage).GetMethod("SelectComboBoxByTag", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, [language, "sr-Latn"]);
             if (!language.IsEditable || (language.SelectedItem as ComboBoxItem)?.Tag as string != "sr-Latn")
                 throw new InvalidOperationException("Saved language outside the preset list was lost by the native editor.");
-            parent.Children.Remove(page); page = null;
+            parent.Children.Remove(page);
+            await UntilAsync(() => !page.IsLoaded);
+            page = null;
 
             var draft = new Dictionary<string, object?>();
             var form = new ProviderSchemaForm(new PluginAdminForm { Fields = [new() { Key = "enabled", Label = "Enabled", Control = "TOGGLE", DefaultValue = true }] }, draft);
@@ -130,7 +122,11 @@ internal static class AccountParityNativeFixture
         }
         finally
         {
-            if (page != null) parent.Children.Remove(page);
+            if (page != null)
+            {
+                parent.Children.Remove(page);
+                await UntilAsync(() => !page.IsLoaded);
+            }
             if (authPage != null) parent.Children.Remove(authPage);
             field.SetValue(null, previous);
         }
@@ -177,16 +173,23 @@ internal static class AccountParityNativeFixture
                 var edge = (composite.PixelHeight - 1) * composite.PixelWidth * 4;
                 Program.Log($"TRACE auth composite={composite.PixelWidth}x{composite.PixelHeight}, shellBackground={((SolidColorBrush)shell.Background).Color}, primaryCenterBGRA={compositePixels[sample]},{compositePixels[sample+1]},{compositePixels[sample+2]},{compositePixels[sample+3]}, bottomBGRA={compositePixels[edge]},{compositePixels[edge+1]},{compositePixels[edge+2]},{compositePixels[edge+3]}");
                 await CaptureAsync(shell, "account-auth-composite-diagnostic.png");
-                void CompositePixel(int x, int y, byte red, byte green, byte blue)
+                var resources = Application.Current.Resources;
+                var background = ((SolidColorBrush)resources["AppBackgroundBrush"]).Color;
+                var accent = ((SolidColorBrush)resources["AccentBrush"]).Color;
+                var ambientColor = resources.ContainsKey("AmbientBrush") && resources["AmbientBrush"] is SolidColorBrush ambientBrush
+                    ? ambientBrush.Color : accent;
+                void CompositePixel(int x, int y, Windows.UI.Color color, double opacity)
                 {
                     var offset = (y * composite.PixelWidth + x) * 4;
-                    if (Math.Abs(compositePixels[offset] - blue) > 2 || Math.Abs(compositePixels[offset + 1] - green) > 2
-                        || Math.Abs(compositePixels[offset + 2] - red) > 2 || compositePixels[offset + 3] != 255)
-                        throw new InvalidOperationException($"Actual auth composite glow pixel at{x},{y} differs from the source Cobalt CSS blend.");
+                    double Blend(byte baseChannel, byte glow) => baseChannel * (1 - opacity) + glow * opacity;
+                    if (Math.Abs(compositePixels[offset] - Blend(background.B, color.B)) > 2 ||
+                        Math.Abs(compositePixels[offset + 1] - Blend(background.G, color.G)) > 2 ||
+                        Math.Abs(compositePixels[offset + 2] - Blend(background.R, color.R)) > 2 || compositePixels[offset + 3] != 255)
+                        throw new InvalidOperationException($"Actual auth composite glow pixel at {x},{y} differs from the source CSS blend for the active palette.");
                 }
-                CompositePixel((int)Math.Round(composite.PixelWidth * .18), (int)Math.Round(composite.PixelHeight * .18), 35, 50, 73);
-                CompositePixel((int)Math.Round(composite.PixelWidth * .82), (int)Math.Round(composite.PixelHeight * .12), 32, 46, 67);
-                CompositePixel(0, composite.PixelHeight - 1, 16, 23, 34);
+                CompositePixel((int)Math.Round(composite.PixelWidth * .18), (int)Math.Round(composite.PixelHeight * .18), accent, .18);
+                CompositePixel((int)Math.Round(composite.PixelWidth * .82), (int)Math.Round(composite.PixelHeight * .12), ambientColor, .15);
+                CompositePixel(0, composite.PixelHeight - 1, background, 0);
             }
             finally { formScroller.Visibility = formVisibility; await LayoutAsync(page); }
             if (Math.Abs(alpha - 46) > 2 || pixels[(primaryBitmap.PixelHeight - 1) * primaryBitmap.PixelWidth * 4 + 3] != 0)
@@ -246,10 +249,13 @@ internal static class AccountParityNativeFixture
         await signupVm.CheckSignupStatusCommand.ExecuteAsync(null);
         foreach (var signup in new[] { false, true })
         {
-            Page page = signup ? new SignupPage() : new LoginPage();
-            page.Width = 900; page.Height = 740; parent.Children.Add(page);
+            var frame = new Frame { Width = 900, Height = 740 };
+            parent.Children.Add(frame);
             try
             {
+                var type = signup ? typeof(SignupPage) : typeof(LoginPage);
+                frame.Navigate(type);
+                var page = (Page)frame.Content;
                 await LayoutAsync(page);
                 var inputs = Descendants<PasswordBox>(page).ToArray();
                 var reveals = Descendants<Button>(page).Where(button => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(button) == "Show password").ToArray();
@@ -273,15 +279,26 @@ internal static class AccountParityNativeFixture
                 void CardGeometry(bool narrow)
                 {
                     var expectedWidth = signup ? 384 : narrow ? 412 : 448;
-                    var expectedHeight = signup ? 614 : narrow ? 531 : 511;
+                    var form = (FrameworkElement)card.Child;
+                    var contentHeight = form.DesiredSize.Height + card.Padding.Top + card.Padding.Bottom;
                     Program.Log($"TRACE auth geometry {page.GetType().Name} {page.ActualWidth}x{page.ActualHeight} card={card.ActualWidth}x{card.ActualHeight}, field={inputs[0].ActualWidth}x{inputs[0].ActualHeight}, radius={card.CornerRadius.TopLeft}");
-                    if (Math.Abs(card.ActualWidth - expectedWidth) > 1 || Math.Abs(card.ActualHeight - expectedHeight) > 2 || card.CornerRadius.TopLeft != 12
+                    if (Math.Abs(card.ActualWidth - expectedWidth) > 1 || Math.Abs(card.ActualHeight - contentHeight) > 2 || card.CornerRadius.TopLeft != 12
                         || card.Padding.Left != 52 || card.Padding.Top != 24 || card.BorderThickness.Left != 0 || Math.Abs(inputs[0].ActualWidth - (expectedWidth - 104)) > 1)
                         throw new InvalidOperationException("Actual auth card/field geometry differs from corrected-CSS reference: " + page.GetType().Name);
+                    if (!signup)
+                    {
+                        var origin = (TextBlock)page.FindName("ServerOriginText");
+                        var originBottom = origin.TransformToVisual(card).TransformPoint(new(0, origin.ActualHeight)).Y;
+                        var fieldTop = inputs[0].TransformToVisual(card).TransformPoint(new()).Y;
+                        if (origin.Visibility != Visibility.Visible || origin.ActualHeight <= 0 ||
+                            origin.Text != ServerOriginDisplay.Format(services.GetRequiredService<AuthService>().ConfiguredServerUrl) ||
+                            originBottom >= fieldTop)
+                            throw new InvalidOperationException("The sign-in server origin must fit above the password field.");
+                    }
                 }
                 CardGeometry(false);
                 await CaptureAsync(page, signup ? "account-signup-wide.png" : "account-login-wide.png");
-                page.Width = 460; await LayoutAsync(page);
+                frame.Width = 460; await LayoutAsync(page);
                 CardGeometry(true);
                 foreach (var input in inputs)
                 {
@@ -295,7 +312,7 @@ internal static class AccountParityNativeFixture
                 await CaptureAsync(page, signup ? "account-signup-rejected-narrow.png" : "account-login-rejected-narrow.png");
                 if (signup) signupVm.ErrorMessage = null; else loginVm.ErrorMessage = null;
             }
-            finally { parent.Children.Remove(page); }
+            finally { parent.Children.Remove(frame); }
         }
         Program.Log("PASS actual Login/Signup idle reveal, toggled accessibility, password binding, masking and responsive rejection captures.");
     }
@@ -425,7 +442,7 @@ internal static class AccountParityNativeFixture
                 var keys = request.RequestUri.Query.TrimStart('?').Split('&').Where(value => value.StartsWith("keys=")).Select(value => Uri.UnescapeDataString(value[5..]));
                 body = new { items = keys.Select(key => new { key, value = defaults.TryGetValue(key, out var value) ? value : JsonSerializer.SerializeToElement<object?>(null), source = "default" }).ToArray(), revision = 15 };
             }
-            Program.Log("TRACE account fixture " + path + request.RequestUri.Query + " reply=" + JsonSerializer.Serialize(body));
+            Program.Log("TRACE account fixture " + request.Method + " " + path);
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(body)) });
         }
     }

@@ -132,8 +132,9 @@ public sealed class PlayerServiceSourceTests
         Assert.Contains("manager.TryRecordLocalSubtitleSelection(session, requestedTrack, manager.IsSubtitleSelectionAutomatic)", method[..loop]);
         // The guarded API submits retained identity too, but refuses an
         // unmatched choice instead of reloading the previous burn-in grant.
-        Assert.Contains("manager.ReplanCurrentSubtitleAsync(position, ct)", method[loop..]);
-        Assert.Contains("manager.ReplanCurrentSubtitleForOwnerAsync(position, currentOwner.CanUseSession,", method[loop..]);
+        Assert.Contains("manager.ReplanCurrentSubtitleForOwnerAsync(position, CanUseReplanSession,", method[loop..]);
+        Assert.Contains("TryAdoptReplanSession, replanToken)", method[loop..]);
+        Assert.DoesNotContain("manager.ReplanCurrentSubtitleAsync(", method[loop..]);
         Assert.DoesNotContain("manager.ReplanRecordedSubtitleSelectionAsync(", method[loop..]);
         Assert.DoesNotContain("manager.TryRecordLocalSubtitleSelection(", method[loop..]);
         Assert.DoesNotContain("manager.ReplanSubtitleAsync(", method[loop..]);
@@ -163,7 +164,7 @@ public sealed class PlayerServiceSourceTests
     {
         var source = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "SiloPlayer", "Services", "PlayerService.SiloCast.cs"));
         var capture = source[..source.IndexOf("public async Task ApplySiloCastControlAsync", StringComparison.Ordinal)];
-        Assert.Contains(".Where(t => HasSubtitleSelectionRoute(t, routes))", capture);
+        Assert.Contains(".Where(track => HasSubtitleSelectionRoute(track, routes))", capture);
         Assert.Contains("!HasSubtitleSelectionRoute(subtitleTrack)", source);
     }
 
@@ -229,13 +230,14 @@ public sealed class PlayerServiceSourceTests
         {
             var start = source.IndexOf(signature, StringComparison.Ordinal);
             Assert.True(start >= 0, $"Missing owner-scoped control: {signature}");
-            var drain = source.IndexOf("await CancelAndDrainTransportRestartsAsync(ct);", start, StringComparison.Ordinal);
+            var drain = source.IndexOf("await DrainBeforePlaybackSwitchAsync(ct,", start, StringComparison.Ordinal);
             var capturedScope = source.IndexOf("var authority = _activeAuthority;", start, StringComparison.Ordinal);
             var capturedManager = source.IndexOf("var manager = _playbackManager;", start, StringComparison.Ordinal);
             Assert.True(capturedScope > start && capturedManager > start && capturedScope < drain && capturedManager < drain);
             Assert.Contains("ReferenceEquals(authority, _activeAuthority)", source[capturedScope..drain]);
             Assert.Contains("ReferenceEquals(manager, _playbackManager)", source[capturedScope..drain]);
-            Assert.StartsWith("\n        if (!CurrentSwitch()", source[(drain + "await CancelAndDrainTransportRestartsAsync(ct);".Length)..].Replace("\r", ""));
+            var drainEnd = source.IndexOf("||", drain, StringComparison.Ordinal);
+            Assert.StartsWith("\n            !CurrentSwitch()", source[(drainEnd + 2)..].Replace("\r", ""));
         }
     }
 
@@ -995,7 +997,12 @@ public sealed class PlayerServiceSourceTests
         var bitmapEnd = service.IndexOf("private static bool IsTranslatableSubtitleSource(", bitmapStart, StringComparison.Ordinal);
         Assert.True(bitmapStart >= 0 && bitmapEnd > bitmapStart);
         Assert.DoesNotContain("pgs", service[bitmapStart..bitmapEnd], StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("new SubtitleRouteSnapshot(owner.Mpv.GetEmbeddedSubtitleTracks()", native);
+        Assert.Contains("owner.Mpv.HasFfmpegTrackIndices()", native);
+        Assert.Contains("owner.Mpv.HasContainerTrackIds()", native);
         Assert.Contains("ResolveNativeEmbeddedSidFromSnapshot(track, routes) > 0", native);
+        Assert.Contains("nativeAvailable.Add(track);", native);
+        Assert.Contains("nativeAvailable.Contains(track) || sidecarIndices.Contains(track.Index)", native);
     }
 
     [Fact]
@@ -1758,18 +1765,21 @@ public sealed class PlayerServiceSourceTests
     }
 
     [Fact]
-    public void SiloCastSubtitleRoutesReuseOneNativeAndUrlSnapshotPerCapture()
+    public void SiloCastSubtitleRoutesReuseOneNativeAndUrlSnapshotPerInventory()
     {
         var root = FindRepositoryRoot();
         var source = File.ReadAllText(Path.Combine(root, "src", "SiloPlayer", "Services", "PlayerService.SiloCast.cs"));
-        var start = source.IndexOf("public JsonObject CaptureSiloCastState()", StringComparison.Ordinal);
-        var end = source.IndexOf("public async Task ApplySiloCastControlAsync(", start, StringComparison.Ordinal);
+        var start = source.IndexOf("private JsonArray CaptureCastSubtitleRows(", StringComparison.Ordinal);
+        var end = source.IndexOf("public JsonObject CaptureSiloCastState()", start, StringComparison.Ordinal);
         Assert.True(start >= 0 && end > start);
         var capture = source[start..end];
-        var loopStart = capture.IndexOf("foreach (var t in advertisedSubtitles)", StringComparison.Ordinal);
+        var loopStart = capture.IndexOf("foreach (var track in inventory.Where(track => HasSubtitleSelectionRoute(track, routes)))", StringComparison.Ordinal);
         Assert.True(loopStart > 0);
-        Assert.Equal(1, capture[..loopStart].Split("CaptureSubtitleSelectionRoutes(subtitleInventory)", StringSplitOptions.None).Length - 1);
-        Assert.Contains("HasSubtitleSelectionRoute(t, routes)", capture[..loopStart]);
+        Assert.Equal(1, capture[..loopStart].Split("CaptureSubtitleSelectionRoutes(inventory)", StringSplitOptions.None).Length - 1);
+        var hit = capture.IndexOf("return (JsonArray)cached.Rows.DeepClone();", StringComparison.Ordinal);
+        Assert.InRange(hit, 0, capture.IndexOf("CaptureSubtitleSelectionRoutes(inventory)", StringComparison.Ordinal) - 1);
+        Assert.Contains("cached.NativeTracks == nativeTracks", capture[..hit]);
+        Assert.Contains("NativeSubtitleInventoryMatches(inventory, cached.Inventory)", capture[..hit]);
         Assert.DoesNotContain("CaptureSubtitleSelectionRoutes(", capture[loopStart..]);
 
         var service = File.ReadAllText(Path.Combine(root, "src", "SiloPlayer", "Services", "PlayerService.cs"));

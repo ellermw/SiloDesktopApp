@@ -396,6 +396,8 @@ internal static class AdminEmailSettingsNativeFixture
                 var bodyLeft = ((FrameworkElement)Field(page, "_body")!).TransformToVisual(null).TransformPoint(new(0, 0)).X;
                 Program.Log($"TRACE email width={width} viewport={scroller.ActualWidth} bodyLeft={bodyLeft} expectedLeft={expectedLeft}");
                 Check(Math.Abs(bodyLeft - expectedLeft) < 1.5, $"Email settings column starts at the shared frame gutter at {width}x{height}");
+                AdminSettingsColumnProbe.CheckLayout(Check, page.ScrollContent, $"Email at {width}x{height}", true,
+                    Input(page, "email.from_address"), name, Input(page, "email.smtp_host"));
                 foreach (var edge in new[] { 8d, scroller.ActualWidth - 18 })
                 {
                     var point = scroller.TransformToVisual(null).TransformPoint(new(edge, scroller.ActualHeight / 2));

@@ -118,8 +118,7 @@ internal static class AdminHomeSectionsUi
         var canvas = new Canvas { Width = 24, Height = 24 };
         foreach (var data in Paths[name].Split('|'))
         {
-            var path = (Microsoft.UI.Xaml.Shapes.Path)XamlReader.Load(
-                $"<Path xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Data='{data}' StrokeStartLineCap='Round' StrokeEndLineCap='Round' StrokeLineJoin='Round'/>");
+            var path = SiloPlayer.Controls.WebUiIcon.CreatePath(data);
             path.Stroke = stroke; path.StrokeThickness = thickness; canvas.Children.Add(path);
         }
         return new Viewbox { Width = size, Height = size, Child = canvas, IsHitTestVisible = false };
@@ -176,6 +175,8 @@ internal static class AdminHomeSectionsUi
         """);
 
     private static string Hex(Color color) => $"#{color.R:X2}{color.G:X2}{color.B:X2}";
+    private static readonly Lazy<ControlTemplate> DestructiveTemplate = new(() =>
+        Template(Hex(DestructiveFill), Hex(DestructiveHover), Hex(DestructivePressed), "#FFFFFF"));
 
     /// <summary>
     /// The destructive button: the official --destructive-fill (#dc2626) under white text that darkens on hover and press. The shared
@@ -184,7 +185,7 @@ internal static class AdminHomeSectionsUi
     internal static Style DestructiveButtonStyle()
     {
         var style = new Style(typeof(Button));
-        style.Setters.Add(new Setter(Control.TemplateProperty, Template(Hex(DestructiveFill), Hex(DestructiveHover), Hex(DestructivePressed), "#FFFFFF")));
+        style.Setters.Add(new Setter(Control.TemplateProperty, DestructiveTemplate.Value));
         style.Setters.Add(new Setter(Control.CornerRadiusProperty, new CornerRadius(10)));
         style.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(12, 0, 12, 0)));
         style.Setters.Add(new Setter(FrameworkElement.MinHeightProperty, 32d));
@@ -306,8 +307,10 @@ internal sealed class AdminHomeSectionsPills : Grid
         var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
         if (home) content.Children.Add(new ContentControl { Content = AdminHomeSectionsUi.Icon("house", 15, AdminHomeSectionsUi.Themed("SecondaryTextBrush")), Tag = "icon" });
         content.Children.Add(new TextBlock { Text = label, FontSize = 14, FontWeight = FontWeights.Medium, VerticalAlignment = VerticalAlignment.Center });
-        var pill = new ToggleButton { Content = content, Height = 34, MinHeight = 0, MinWidth = 0, Padding = new(14, 0, 14, 0), CornerRadius = new(17), BorderThickness = new(1), UseSystemFocusVisuals = true };
-        pill.Template = (ControlTemplate)XamlReader.Load("""
+        return new ToggleButton { Content = content, Template = PillTemplate.Value, Height = 34, MinHeight = 0, MinWidth = 0, Padding = new(14, 0, 14, 0), CornerRadius = new(17), BorderThickness = new(1), UseSystemFocusVisuals = true };
+    }
+
+    private static readonly Lazy<ControlTemplate> PillTemplate = new(() => (ControlTemplate)XamlReader.Load("""
             <ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" TargetType="ToggleButton">
               <Border x:Name="Root" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
                 CornerRadius="{TemplateBinding CornerRadius}" Padding="{TemplateBinding Padding}">
@@ -320,9 +323,7 @@ internal sealed class AdminHomeSectionsPills : Grid
                 <ContentPresenter Content="{TemplateBinding Content}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
               </Border>
             </ControlTemplate>
-            """);
-        return pill;
-    }
+            """));
 
     private static void ApplyLook(ToggleButton pill, bool pressed)
     {

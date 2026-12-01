@@ -220,6 +220,8 @@ public static partial class AdminTasksText
         ["web.admin.tasks.task.encode_download_artifacts.name"] = "Prepare Download Artifacts",
         ["web.admin.tasks.task.generate_extra_stills.description"] = "Takes a frame from each local extra that has no image file beside it",
         ["web.admin.tasks.task.generate_extra_stills.name"] = "Generate Extra Thumbnails",
+        ["web.admin.tasks.task.issue_work.description"] = "Notifies reporters about issue updates and syncs status with the issue tracker",
+        ["web.admin.tasks.task.issue_work.name"] = "Process Issues",
         ["web.admin.tasks.task.match_media.description"] = "Matches unmatched media files to metadata from providers",
         ["web.admin.tasks.task.match_media.name"] = "Match Media Files",
         ["web.admin.tasks.task.notifications_retention.description"] = "Prunes old notifications and processed release events according to the retention settings.",

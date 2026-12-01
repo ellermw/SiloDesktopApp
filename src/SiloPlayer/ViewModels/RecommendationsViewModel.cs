@@ -68,6 +68,7 @@ public partial class RecommendationsViewModel : ObservableObject
 
     // Rows displayed on the page (web: rows from /recommendations/discover)
     public ObservableCollection<RecommendationRowDisplay> Rows { get; } = [];
+    internal bool OwnsPresentedRows => _loadedContext is { } context && _catalogApi.IsCurrentContext(context);
 
     // Taste profile shown in header (web: TasteProfileCard)
     [ObservableProperty]
@@ -147,11 +148,12 @@ public partial class RecommendationsViewModel : ObservableObject
     private void ReconcileRows(IReadOnlyList<RecommendationRowDisplay> incoming)
     {
         static string Key(RecommendationRowDisplay row) => row.Type + "\n" + row.SectionKind + "\n" + (string.IsNullOrEmpty(row.SectionKey) ? row.Label : row.SectionKey);
+        // Legacy rows can share a label. Match each occurrence to a distinct mounted row, in order.
+        var available = Rows.GroupBy(Key).ToDictionary(group => group.Key, group => new Queue<RecommendationRowDisplay>(group));
         var desired = new List<RecommendationRowDisplay>();
         foreach (var next in incoming)
         {
-            var mounted = Rows.FirstOrDefault(row => Key(row) == Key(next));
-            if (mounted == null) desired.Add(next);
+            if (!available.TryGetValue(Key(next), out var matches) || !matches.TryDequeue(out var mounted)) desired.Add(next);
             else
             {
                 mounted.Label = next.Label;
@@ -189,6 +191,7 @@ public partial class RecommendationsViewModel : ObservableObject
         try
         {
             var response = await _recommendationsApi.GetDiscoverAsync();
+            using var timing = LibraryPerformanceTrace.Measure("for-you-project-response");
             var rows = new List<RecommendationRowDisplay>();
 
             foreach (var row in response.Rows)

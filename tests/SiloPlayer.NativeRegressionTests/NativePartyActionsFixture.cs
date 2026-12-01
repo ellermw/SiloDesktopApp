@@ -68,8 +68,8 @@ internal static class NativePartyActionsFixture
             {
                 await wire.Entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
                 Require(room.IsBusy && room.PendingPlaybackPanelAction == "end", "Page End did not remain pending during DELETE.");
-                typeof(WatchTogetherRoomViewModel).GetMethod("HandleFrame", BindingFlags.NonPublic | BindingFlags.Instance)!
-                    .Invoke(room, [frame]);
+                typeof(WatchTogetherRoomViewModel).GetMethod("HandleFrameAt", BindingFlags.NonPublic | BindingFlags.Instance)!
+                    .Invoke(room, [frame, DateTimeOffset.UtcNow]);
                 var closedReason = room.ClosedReason;
                 Require(room.Room == null && closedReason != null, "room_closed did not clear the pending End snapshot.");
                 if (replacement == "profile") client.SetProfile("replacement");

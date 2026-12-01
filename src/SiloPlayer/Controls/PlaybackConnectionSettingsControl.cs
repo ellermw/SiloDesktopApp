@@ -29,6 +29,7 @@ public sealed class PlaybackConnectionSettingsControl : UserControl
     private readonly Border _connectionBorder;
     private readonly List<(Grid Row, FrameworkElement Label, FrameworkElement Action)> _rows = [];
     private readonly DispatcherTimer _clock = new() { Interval = TimeSpan.FromMinutes(1) };
+    private bool _hostActive = true;
     private readonly DispatcherTimer _networkDebounce = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private bool _rendering;
     private bool _loaded;
@@ -82,7 +83,8 @@ public sealed class PlaybackConnectionSettingsControl : UserControl
             if (_loaded) return;
             _loaded = true; _vm.PropertyChanged += Changed;
             Windows.Networking.Connectivity.NetworkInformation.NetworkStatusChanged += NetworkChanged;
-            _clock.Start(); await _vm.LoadConnectionSettingsAsync(); Render();
+            if (_hostActive) _clock.Start();
+            await _vm.LoadConnectionSettingsAsync(); Render();
         };
         Unloaded += (_, _) =>
         {
@@ -91,6 +93,20 @@ public sealed class PlaybackConnectionSettingsControl : UserControl
             _vm.CancelConnectionSpeedTest();
         };
     }
+
+    internal void SetHostActive(bool active)
+    {
+        if (_hostActive == active) return;
+        _hostActive = active;
+        if (!_loaded) return;
+        if (active)
+        {
+            _vm.RefreshConnectionPresentation();
+            _clock.Start();
+        }
+        else _clock.Stop();
+    }
+
     public void PlaceBufferingSettingsIn(Panel qualityRows)
     {
         if (qualityRows.Children.Contains(_bufferingBorder)) return;

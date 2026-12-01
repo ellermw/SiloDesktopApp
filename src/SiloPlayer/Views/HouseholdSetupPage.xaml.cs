@@ -123,7 +123,7 @@ public sealed partial class HouseholdSetupPage : Page
         if (sender is not Button button) return;
         if (button.Tag is not Profile profile)
         {
-            AddProfile_Click(sender, e);
+            AddProfile_Click();
             return;
         }
         try
@@ -134,7 +134,7 @@ public sealed partial class HouseholdSetupPage : Page
         catch (Exception ex) { ShowError(ex.Message); }
     }
 
-    private async void AddProfile_Click(object sender, RoutedEventArgs e)
+    private async void AddProfile_Click()
     {
         try
         {
