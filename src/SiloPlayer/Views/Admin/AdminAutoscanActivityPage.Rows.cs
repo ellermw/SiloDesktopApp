@@ -122,7 +122,7 @@ public sealed partial class AdminAutoscanActivityPage
         RestoreFocus(_live, focus);
     }
 
-    private FrameworkElement SectionTitle(string title, string description, string icon, string? badge, bool spin = false)
+    private FrameworkElement SectionTitle(string title, string description, string icon, string? badge)
     {
         var grid = new Grid { ColumnSpacing = 8 };
         grid.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });

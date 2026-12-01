@@ -8,6 +8,11 @@ namespace SiloPlayer.Core.Api;
 
 public partial class SiloApiClient
 {
+    // Shared by the viewer and admin APIs on this client.
+    private long _serverCollectionsWriteGeneration;
+    internal long ServerCollectionsWriteGeneration => Interlocked.Read(ref _serverCollectionsWriteGeneration);
+    internal void RecordServerCollectionsWrite() => Interlocked.Increment(ref _serverCollectionsWriteGeneration);
+
     internal Task<byte[]> AdminCollectionImageAsync(MonitorAuthorityLease lease, string url, CancellationToken ct) =>
         AdminLibraryWithinDeadlineAsync(lease, ct, async token =>
         {
@@ -40,6 +45,12 @@ public partial class SiloApiClient
         lease.ThrowIfRetired();
         if (!response.IsSuccessStatusCode)
             await AdminLibraryThrowBoundedErrorAsync(response, request, lease, token).ConfigureAwait(false);
+        // Section edits are not collection edits, and preview POSTs are read-only.
+        else if (method != HttpMethod.Get && !path.StartsWith("/api/v2/admin/sections/", StringComparison.Ordinal)
+            && path != "/api/v2/admin/collections/preview"
+            && !(path.StartsWith("/api/v2/admin/collections/template-bundles/", StringComparison.Ordinal)
+                && path.EndsWith("/apply", StringComparison.Ordinal)))
+            RecordServerCollectionsWrite();
         var value = new JsonObject();
         if (response.StatusCode != HttpStatusCode.NoContent)
         {

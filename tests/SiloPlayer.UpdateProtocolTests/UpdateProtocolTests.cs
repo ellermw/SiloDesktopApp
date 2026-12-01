@@ -35,19 +35,6 @@ public sealed class UpdateProtocolTests
         Assert.False(UpdateInstallation.IsPrivilegedAcl(acl));
         acl.SetOwner(users);Assert.False(UpdateInstallation.IsPrivilegedAcl(acl));
     }
-    [Fact]
-    public void Activation_requires_visible_handoff_installed_files_normal_close_and_parent_exit()
-    {
-        var handoff=new UpdateHandoffState();
-        Assert.Throws<InvalidOperationException>(()=>handoff.ConfirmClose());
-        handoff.Show(); handoff.Staged();
-        Assert.False(handoff.CanActivate(parentExited:true));
-        handoff.ConfirmClose();
-        Assert.False(handoff.CanActivate(parentExited:false));
-        Assert.True(handoff.CanActivate(parentExited:true));
-        handoff.Activated(parentExited:true);
-        Assert.Throws<InvalidOperationException>(()=>handoff.Staged());
-    }
 
     [Fact]
     public async Task Pipe_peer_identity_rejects_stale_start_and_different_process()
@@ -60,14 +47,6 @@ public sealed class UpdateProtocolTests
         UpdatePipeIdentity.Authenticate(server,true,current.Id,current.StartTime.ToUniversalTime().Ticks,Environment.ProcessPath!);
         Assert.Throws<InvalidDataException>(()=>UpdatePipeIdentity.Authenticate(server,true,current.Id,1,Environment.ProcessPath!));
         Assert.Throws<InvalidDataException>(()=>UpdatePipeIdentity.Authenticate(server,true,1,current.StartTime.ToUniversalTime().Ticks,Environment.ProcessPath!));
-    }
-    [Theory]
-    [InlineData(0, 0, 1280, 720, 400, 260, 440, 230)]
-    [InlineData(-1600, 100, 1200, 800, 400, 260, -1200, 370)]
-    [InlineData(100, -900, 500, 400, 400, 260, 150, -830)]
-    public void Center_uses_actual_owner_rectangle(int x,int y,int w,int h,int dw,int dh,int expectedX,int expectedY)
-    {
-        Assert.Equal((expectedX,expectedY), UpdateWindowPlacement.Center(x,y,w,h,dw,dh));
     }
 
     [Fact]

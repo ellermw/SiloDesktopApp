@@ -24,6 +24,8 @@ internal sealed class DashboardManualTime : TimeProvider
         return timer;
     }
 
+    public int TimerCallbacks { get; private set; }
+
     public void Advance(TimeSpan by)
     {
         var target = GetUtcNow() + by;
@@ -40,6 +42,7 @@ internal sealed class DashboardManualTime : TimeProvider
                 }
                 _now = next.Due!.Value;
                 next.ScheduleNext();
+                TimerCallbacks++;
             }
             // Timer callbacks can take the controller lock and dispose a timer.
             next.Fire();

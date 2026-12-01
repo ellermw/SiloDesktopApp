@@ -52,7 +52,7 @@ public sealed class ProfileTransferApi(SiloApiClient client)
     private static void ValidateImportDocument(byte[] document)
     {
         // Only top-level names matter, so scan the tokens in place instead of materializing the document.
-        bool isObject = false, hasAccessField = false, formatMismatch = false;
+        bool isObject, hasAccessField = false, formatMismatch = false;
         try
         {
             var reader = new Utf8JsonReader(document);

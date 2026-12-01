@@ -65,7 +65,6 @@ public sealed record AdminLibraryRow(
     AdminLibraryRealtimeMonitoringEntry? Monitoring,
     AdminTrickplayLibrary? Trickplay)
 {
-    public bool HasActiveWork => ActiveRefresh != null || Scans.Count > 0;
     public bool HasScanWarning => AdminLibraryPresentation.HasScanWarning(Library);
     public bool ScanStops => Scans.Count > 0;
     public bool ScanDisabled => ScanStops ? ScanCancelling : ScanStarting;

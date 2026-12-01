@@ -373,12 +373,6 @@ public sealed partial class SmartCollectionWizardPage : Page
         SchedulePreview();
     }
 
-    private void AddRule_Click(object sender, RoutedEventArgs e)
-    {
-        ViewModel.AddRule();
-        SchedulePreview();
-    }
-
     private void FiltersButton_Click(object sender, RoutedEventArgs e)
     {
         WizardFiltersSheet.PreferredWidth = Math.Min(ActualWidth * .75, ActualWidth >= 640 ? 448 : double.PositiveInfinity);
@@ -703,7 +697,6 @@ public sealed partial class SmartCollectionWizardPage : Page
 
     private void UpdateWorkspaceLayout()
     {
-        var filtersVisible = _currentStep == 1;
         WizardWorkspaceGrid.ColumnDefinitions[0].Width = new GridLength(1, GridUnitType.Star);
         WizardWorkspaceGrid.ColumnDefinitions[1].Width = new GridLength(0);
         Grid.SetColumn(WizardPrimaryPanel, 0);

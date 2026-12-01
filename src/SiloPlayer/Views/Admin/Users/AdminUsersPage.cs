@@ -633,8 +633,6 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
     private bool AwaitingRead(string key) => _loadingLocation && !_loadErrors.ContainsKey(key) && !_data.Scopes.ContainsKey(key);
     private Border Failure(string key, string message, Button? retry) => AwaitingRead(key)
         ? AdminUsersUi.Empty("Loading Users…") : AdminUsersUi.Failure(message, retry);
-    private Border Failure(string message, Button? retry) => _loadingLocation
-        ? AdminUsersUi.Empty("Loading Users…") : AdminUsersUi.Failure(message, retry);
     private static LogsWrapPanel Inline() => new() { Spacing = 8, RowSpacing = 8 };
     private static Border Card(string title, Panel body)
     {
@@ -643,13 +641,4 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
             BorderBrush = Application.Current.Resources["CardStrokeColorDefaultBrush"] as Brush, Child = content };
     }
     private static string Label(string key) => string.Join(" ", key.Split('_').Select(part => part.Length == 0 ? part : char.ToUpperInvariant(part[0]) + part[1..]));
-    private static ComboBox Choice(string label, IEnumerable<(string Id, string Name)> choices, string? selected = null)
-    {
-        var box = new ComboBox { Header = label, MinWidth = 180, MinHeight = 40, HorizontalAlignment = HorizontalAlignment.Stretch };
-        foreach (var choice in choices) box.Items.Add(new ComboBoxItem { Content = choice.Name, Tag = choice.Id });
-        box.SelectedItem = box.Items.OfType<ComboBoxItem>().FirstOrDefault(item => (string)item.Tag == selected) ?? box.Items.OfType<ComboBoxItem>().FirstOrDefault();
-        AutomationProperties.SetName(box, label);
-        return box;
-    }
-    private static string Selected(ComboBox box) => (box.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
 }

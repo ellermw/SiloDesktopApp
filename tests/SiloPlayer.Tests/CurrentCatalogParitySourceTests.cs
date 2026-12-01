@@ -80,7 +80,7 @@ public sealed class CurrentCatalogParitySourceTests
         Assert.Contains("x:Name=\"SearchScrollToTopButton\"", xaml);
         Assert.Contains("ResultsScroll.ChangeView(null, 0, null)", code);
         Assert.DoesNotContain("Discover · Outside your library", xaml);
-        Assert.Contains("UpdatePeopleSection", code);
+        Assert.Contains("private void UpdateResultsState", code);
         Assert.Contains("PeopleSection.Visibility = Show(overview && (people > 0", code);
         Assert.Contains("source: \"query\"", viewModel);
         Assert.Contains("type: MediaType", viewModel);

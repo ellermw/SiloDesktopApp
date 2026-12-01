@@ -172,7 +172,9 @@ public sealed partial class AdminGeneralSettingsPage : Page, IAdminGutterScrollP
         // Give the outer frame its viewport width so the 1120px settings column
         // starts at the common gutter rather than centering on wide windows.
         var available = _scroller.ActualWidth - _scrollContent.Margin.Left - _scrollContent.Margin.Right;
-        if (available > 0) _scrollContent.Width = Math.Min(_scrollContent.MaxWidth, available);
+        if (available <= 0) return;
+        _scrollContent.Width = Math.Min(_scrollContent.MaxWidth, available);
+        _body.Width = Math.Min(_body.MaxWidth, _scrollContent.Width);
     }
 
     private static string T(string key, object? args = null) => AdminText.T(key, args);

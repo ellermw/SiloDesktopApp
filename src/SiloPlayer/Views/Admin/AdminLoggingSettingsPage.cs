@@ -21,11 +21,12 @@ public interface IAdminLoggingNavigationGuard
 
 public sealed record LoggingSettingsHealth(bool Loaded, bool LoadFailed, bool Conflict, int DirtyCount, bool RestartRequired);
 
-public sealed partial class AdminLoggingSettingsPage : Page, IAdminLoggingNavigationGuard
+public sealed partial class AdminLoggingSettingsPage : Page, IAdminLoggingNavigationGuard, IAdminGutterScrollPage
 {
     private readonly AdminMonitorApi _api;
     private readonly AdminMonitorAuthority _authority;
     private readonly StackPanel _body = Stack(20);
+    private readonly StackPanel _scrollContent = new();
     private readonly StackPanel _alerts = Stack(8);
     private readonly StackPanel _loading = Stack(24);
     private readonly FrameworkElement _header;
@@ -55,7 +56,8 @@ public sealed partial class AdminLoggingSettingsPage : Page, IAdminLoggingNaviga
     private bool _leaving;
     private LoggingSettingsHealth _health = new(false, false, false, 0, false);
     public LoggingController? Controller => _controller;
-    public StackPanel MonitorScrollContent => _body;
+    public StackPanel MonitorScrollContent => _scrollContent;
+    FrameworkElement IAdminGutterScrollPage.ScrollContent => _scrollContent;
     public LoggingSettingsHealth SettingsHealth => _health;
     public event Action<LoggingSettingsHealth>? SettingsHealthChanged;
 
@@ -83,7 +85,7 @@ public sealed partial class AdminLoggingSettingsPage : Page, IAdminLoggingNaviga
         _retentionAdvanced.Children.Add(Field("policy.decision_log_verbosity", L("retention.permissions.verbosity.label"), L("retention.permissions.verbosity.description"), options: new[] { ("digest", L("retention.permissions.verbosity.digest")), ("verbose", L("retention.permissions.verbosity.verbose")) })); retention.Children.Add(AdvancedRail(_retentionAdvanced));
         _fields.Children.Add(Group(L("retention.group"), L("retention.description"), ["opslog.retention_days", "opslog.max_size_mb", "opslog.max_rows", "policy.decision_log_retention_days", "policy.decision_log_verbosity"], retention));
         _body.Children.Add(_spacer);
-        var root = new Grid(); var scroll = new ScrollViewer { Content = _body, HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled }; scroll.SizeChanged += (_, args) => _body.Width = Math.Min(1120, args.NewSize.Width); root.Children.Add(scroll);
+        var root = new Grid(); _scrollContent.Children.Add(_body); var scroll = new ScrollViewer { Content = _scrollContent, HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled }; _scrollContent.SizeChanged += (_, args) => _body.Width = Math.Min(1120, args.NewSize.Width); root.Children.Add(scroll);
         var bar = new Grid { ColumnSpacing = 16 }; bar.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); bar.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); _saveCount.FontWeight = FontWeights.Medium; _saveCount.TextWrapping = TextWrapping.NoWrap; _saveCount.TextTrimming = TextTrimming.CharacterEllipsis; bar.Children.Add(_saveCount); var actions = Inline(6); Grid.SetColumn(actions, 1); bar.Children.Add(actions); _discard = Button(T("web.shell.unsavedChanges.discard"), "LoggingDiscard", "GhostButtonStyle"); _discard.CornerRadius = new(999); SiloPlayer.Helpers.RoundedBadge.SetRadius(_discard, 999); _discard.MinHeight = 32; _discard.Click += (_, _) => _controller?.Discard(); actions.Children.Add(_discard);
         _save = Button(T("common.save"), "LoggingSave"); _save.CornerRadius = new(999); SiloPlayer.Helpers.RoundedBadge.SetRadius(_save, 999); _save.MinHeight = 32; _save.Background = Violet; _save.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 21, 21, 26)); _save.Click += async (_, _) => await SaveAsync(); actions.Children.Add(_save);
         var background = ((SolidColorBrush)Brush("AppBackgroundBrush")).Color; var middle = background; middle.A = 184; var clear = background; clear.A = 0;

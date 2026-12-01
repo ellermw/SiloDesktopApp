@@ -112,6 +112,8 @@ internal class PlaybackChoiceMenu
             ItemContainerTransitions = new Microsoft.UI.Xaml.Media.Animation.TransitionCollection(),
         };
         if (_allowDisabledTraversal) _list.IsTabStop = true;
+        // A long track list keeps its badges and checkmarks clear of the scrollbar while it scrolls.
+        if (!_segmented) SiloPlayer.Helpers.ScrollbarGutter.Reserve(_list);
         // The rows draw their own hover, chosen and keyboard states (.hud-item),
         // so the list's selection bar and fills stay out of the picture.
         _list.Resources["ListViewItemSelectionIndicatorVisualEnabled"] = false;

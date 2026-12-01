@@ -424,21 +424,6 @@ public sealed partial class HomePage : Page
             _ = ViewModel.RetrySectionAsync(_failedHeroSectionId);
     }
 
-    private void UpdateSectionRow(HomeSectionWithItems updated)
-    {
-        foreach (var child in SectionsPanel.Children)
-        {
-            if (child is SectionRow row && row.Section?.Id == updated.Id)
-            {
-                row.Section = updated;
-                ConfigureSectionNavigation(row, updated);
-                return;
-            }
-        }
-        // Row didn't exist yet (section arrived after initial build) — append it.
-        AddSectionRow(updated, IndexOfSection(updated.Id));
-    }
-
     private SectionRow CreateSectionRow(HomeSectionWithItems section)
     {
         var row = new SectionRow
@@ -466,15 +451,6 @@ public sealed partial class HomePage : Page
         };
     }
 
-    private void AddSectionRow(HomeSectionWithItems section, int? preferredIndex = null)
-    {
-        var row = CreateSectionRow(section);
-        var index = preferredIndex is >= 0
-            ? Math.Min(preferredIndex.Value, SectionsPanel.Children.Count)
-            : SectionsPanel.Children.Count;
-        SectionsPanel.Children.Insert(index, row);
-    }
-
     private void UpdateSectionRowWidths(double width)
     {
         foreach (var child in SectionsPanel.Children)
@@ -492,28 +468,6 @@ public sealed partial class HomePage : Page
         // become as wide as its cards. Pin the row to the visible page width;
         // the cards still overflow inside their own ScrollViewer.
         row.Width = width;
-    }
-
-    private void RemoveSectionRow(string sectionId)
-    {
-        for (int i = 0; i < SectionsPanel.Children.Count; i++)
-        {
-            if (SectionsPanel.Children[i] is SectionRow row && row.Section?.Id == sectionId)
-            {
-                SectionsPanel.Children.RemoveAt(i);
-                return;
-            }
-        }
-    }
-
-    private int? IndexOfSection(string sectionId)
-    {
-        for (var i = 0; i < ViewModel.Sections.Count; i++)
-        {
-            if (ViewModel.Sections[i].Id == sectionId)
-                return i;
-        }
-        return null;
     }
 
     private void OnViewModelPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)

@@ -12,12 +12,6 @@ public partial class CatalogApi
         return response.BoxSets;
     }
     public long MetadataLanguageGeneration => client.LocalizedReads.Generation;
-    public async Task<bool> BoxSetsEnabledAsync(int? libraryId, CancellationToken ct = default, bool throwOnCapabilityFailure = false)
-    {
-        if (libraryId is <= 0) return false;
-        var libraries = await GetBoxSetLibraryIdsAsync(ct, throwOnCapabilityFailure);
-        return libraryId.HasValue ? libraries.Contains(libraryId.Value) : libraries.Count > 0;
-    }
     public async Task<IReadOnlySet<int>> GetBoxSetLibraryIdsAsync(CancellationToken ct = default, bool throwOnCapabilityFailure = false)
     {
         var context = client.CaptureContext();
