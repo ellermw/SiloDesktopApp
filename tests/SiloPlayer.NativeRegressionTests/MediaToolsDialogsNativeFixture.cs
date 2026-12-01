@@ -287,7 +287,7 @@ internal static class MediaToolsDialogsNativeFixture
             for (var index = 2; index <= 14; index++) results.Items.Add(Row(index));
             await Task.Delay(300); search.UpdateLayout();
             await ScrollbarGutterSurfaces.OverflowAsync(List, results, "Subtitle search results, fourteen results", search, "gutter-subtitle-search",
-                (viewer, at) => { Check(results.Padding.Right == 16, at + ": the scrolling results list reserves its 16px gutter (" + results.Padding.Right + ")"); Buttons(search)(viewer, at); }, reservesGutter: false);
+                (viewer, at) => { Check(results.Padding.Right == 16, at + ": the scrolling results list reserves its 16px gutter (" + results.Padding.Right + ")"); ScrollbarGutterSurfaces.Reachable([.. Descendants<Button>(search).Where(button => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(button) == "Close"), (Button)search.FindName("SearchButton")], viewer, at); }, reservesGutter: false);
         }
         finally { await Close(search, showing); }
         slot.SetValue(null, new Services(original, client, auth));
