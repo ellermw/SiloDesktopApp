@@ -1193,12 +1193,8 @@ public partial class SiloApiClient
             try { _profileVerificationRequired?.Invoke(context); }
             catch { }
         }
-        var retryAfter = response.Headers.RetryAfter;
-        double? retrySeconds = retryAfter?.Delta?.TotalSeconds;
-        if (retrySeconds == null && retryAfter?.Date is { } retryAt)
-            retrySeconds = (retryAt - DateTimeOffset.UtcNow).TotalSeconds;
         throw new ApiException(code ?? "unknown", detail ?? $"HTTP {(int)response.StatusCode}", (int)response.StatusCode, location,
-            retrySeconds is { } seconds ? Math.Max(0, seconds) : null)
+            ReadRetryAfterSeconds(response))
         {
             ProblemType = problemType,
             ProblemTitle = problemTitle,

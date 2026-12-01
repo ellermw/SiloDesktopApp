@@ -293,6 +293,19 @@ internal static class AdvancedOverlayNativeFixture
         Invoke(add);
         await Task.Delay(40);
         Check(((CardOverlayPrefs)Get(page, "_cardOverlayDraft")!).Items["resolution"].ValueImages!["2160p"] == service.Images[0].Ref, "actual value-image selector assigns an exact raw key");
+        // Scrollbar gutter: the Images flyout fits one value image with no gutter, and with fourteen it scrolls with its pickers
+        // clear of the bar and its 280px column not cut, at default and Extra Large text.
+        await Task.Delay(200);
+        ScrollbarGutterSurfaces.Fits((ScrollViewer)flyout.Content, 0, "Badge Images flyout, one value image");
+        flyout.Hide(); await Task.Delay(250);
+        var updateItem = typeof(SettingsPage).GetMethod("UpdateCardOverlayItem", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        var single = ((CardOverlayPrefs)Get(page, "_cardOverlayDraft")!).Items["resolution"];
+        var many = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var pair in single.ValueImages!) many[pair.Key] = pair.Value;
+        foreach (var key in new[] { "480p", "576p", "720p", "1080i", "1080p", "1440p", "4K", "DV", "HDR10", "HDR10+", "HLG", "SDR", "8K" }) many[key] = service.Images[0].Ref;
+        updateItem.Invoke(page, ["resolution", single with { ValueImages = many }]);
+        await ScrollbarGutterSurfaces.FlyoutAsync(flyout, async () => { flyout.ShowAt(images); await Task.Delay(200); }, surface, "Badge Images flyout, fourteen value images", "gutter-overlay-images");
+        updateItem.Invoke(page, ["resolution", ((CardOverlayPrefs)Get(page, "_cardOverlayDraft")!).Items["resolution"] with { ValueImages = single.ValueImages }]);
         flyout.Hide();
         var originalWidth = surface.Width;
         try

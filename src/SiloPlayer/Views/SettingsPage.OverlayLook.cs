@@ -158,6 +158,37 @@ public sealed partial class SettingsPage
             if (reference is null) map.Remove(key); else if (map.Count < 32 || map.ContainsKey(key)) map[key] = reference;
             UpdateCardOverlayItem(id, current with { ValueImages = map });
         }
+        // Adjust owns scrolling for every section. Keep the image pickers beside its gutter,
+        // rather than restoring the separate Images flyout or nesting another scroller.
+        contents.Loaded += (_, _) =>
+        {
+            for (var parent = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(contents); parent is not null;
+                parent = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(parent))
+            {
+                if (parent is not ScrollViewer scroller) continue;
+                if (SiloPlayer.Helpers.ScrollbarGutter.GetWidth(scroller) == 0)
+                    SiloPlayer.Helpers.ScrollbarGutter.Reserve(scroller);
+
+                void FitBesideGutter()
+                {
+                    if (scroller.ActualWidth > 0)
+                        contents.MaxWidth = Math.Clamp(scroller.ActualWidth - scroller.Padding.Left - scroller.Padding.Right, 0, 280);
+                }
+                var paddingToken = scroller.RegisterPropertyChangedCallback(Control.PaddingProperty, (_, _) => FitBesideGutter());
+                SizeChangedEventHandler onSizeChanged = (_, _) => FitBesideGutter();
+                scroller.SizeChanged += onSizeChanged;
+                contents.Unloaded += Detach;
+                FitBesideGutter();
+
+                void Detach(object sender, RoutedEventArgs args)
+                {
+                    contents.Unloaded -= Detach;
+                    scroller.SizeChanged -= onSizeChanged;
+                    scroller.UnregisterPropertyChangedCallback(Control.PaddingProperty, paddingToken);
+                }
+                break;
+            }
+        };
         return contents;
     }
 }

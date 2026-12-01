@@ -18,6 +18,7 @@ public sealed class RefreshMetadataDialog : ContentDialog
     private readonly List<(FrameworkElement Icon, ProgressRing Spinner)> _choiceIndicators = [];
     private readonly ScrollViewer _scroller;
     private readonly StackPanel _root;
+    private readonly Grid _layout = new() { RowSpacing = 16 };
     private bool _pending;
     private bool _dismissed;
 
@@ -29,7 +30,7 @@ public sealed class RefreshMetadataDialog : ContentDialog
         var title = new Grid { ColumnSpacing = 24 };
         title.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
         title.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        title.Children.Add(new TextBlock { Text = AppStrings.Get("web.item.dialog.refreshMetadataTitle", fallback: "Refresh Metadata"), FontSize = 18, Height = 18, LineHeight = 18, LineStackingStrategy = LineStackingStrategy.BlockLineHeight, FontWeight = FontWeights.SemiBold }.Keyed("web.item.dialog.refreshMetadataTitle"));
+        title.Children.Add(new TextBlock { Text = AppStrings.Get("web.item.dialog.refreshMetadataTitle", fallback: "Refresh Metadata"), FontSize = 18, LineHeight = 18, LineStackingStrategy = LineStackingStrategy.BlockLineHeight, FontWeight = FontWeights.SemiBold }.Keyed("web.item.dialog.refreshMetadataTitle"));
         var close = CornerCloseButton(); close.Content = WebUiIcon.Create("x", 16, Brush("PrimaryTextBrush"));
         close.Width = close.Height = 16; close.Margin = new Thickness(0, -8, -8, 0); close.VerticalAlignment = VerticalAlignment.Top;
         close.Click += (_, _) => Dismiss(); Grid.SetColumn(close, 1); title.Children.Add(close); Title = title;
@@ -46,9 +47,11 @@ public sealed class RefreshMetadataDialog : ContentDialog
         _cancelButton = new Button { Content = AppStrings.Get("common.cancel", fallback: "Cancel"), HorizontalAlignment = HorizontalAlignment.Right, Style = (Style)Application.Current.Resources["OutlineButtonStyle"] };
         Localized.SetContent(_cancelButton, "common.cancel");
         _cancelButton.Click += (_, _) => { if (!_pending) Dismiss(); };
-        _root.Children.Add(_cancelButton);
-        _scroller = new ScrollViewer { Content = _root, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-        Content = _scroller;
+        _scroller = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = _root, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        // Cancel stays pinned below the choices instead of scrolling away with them on a short window.
+        _layout.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) }); _layout.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        _layout.Children.Add(_scroller); Grid.SetRow(_cancelButton, 1); _layout.Children.Add(_cancelButton);
+        Content = _layout;
         var escape = new KeyboardAccelerator { Key = Windows.System.VirtualKey.Escape };
         escape.Invoked += (_, args) => { Dismiss(); args.Handled = true; }; KeyboardAccelerators.Add(escape);
         Opened += (_, _) => { _dismissed = false; EditorDialogPresentation.PlaceCornerClose(this, title, close); Reflow(); if (XamlRoot != null) XamlRoot.Changed += RootChanged; };
@@ -61,13 +64,13 @@ public sealed class RefreshMetadataDialog : ContentDialog
         var alignment = XamlRoot.Size.Width < 640 ? TextAlignment.Center : TextAlignment.Left;
         if (Title is Grid header && header.Children.OfType<TextBlock>().FirstOrDefault() is TextBlock heading) heading.TextAlignment = alignment;
         if (_root.Children[0] is TextBlock description) description.TextAlignment = alignment;
-        _root.Width = Math.Min(462, Math.Max(0, XamlRoot.Size.Width - 82));
-        if (Title is Grid title) title.Width = _root.Width;
+        _layout.Width = Math.Min(462, Math.Max(0, XamlRoot.Size.Width - 82));
+        if (Title is Grid title) title.Width = _layout.Width;
         var maxHeight = Math.Max(100, XamlRoot.Size.Height - 64);
         Resources["ContentDialogMaxHeight"] = maxHeight;
         var shell = EditorDialogPresentation.Descendants<Border>(this).FirstOrDefault(border => border.Name == "BackgroundElement");
         if (shell != null) shell.MaxHeight = maxHeight;
-        _scroller.MaxHeight = Math.Max(60, maxHeight - 100);
+        _scroller.MaxHeight = Math.Max(60, maxHeight - 100 - 16 - Math.Max(32, _cancelButton.ActualHeight));
     }
     private void Dismiss() { _dismissed = true; Hide(); }
     internal static Button CornerCloseButton()
@@ -80,7 +83,7 @@ public sealed class RefreshMetadataDialog : ContentDialog
     {
         var icon = WebUiIcon.Create(glyph, 20, Brush("SecondaryTextBrush")); icon.Margin = new Thickness(0, 2, 0, 0); icon.VerticalAlignment = VerticalAlignment.Top;
         var spinner = new ProgressRing { Width = 20, Height = 20, IsActive = false, Visibility = Visibility.Collapsed, Margin = new Thickness(0, 2, 0, 0), VerticalAlignment = VerticalAlignment.Top };
-        var copy = new StackPanel { Spacing = 4, Children = { new TextBlock { FontSize = 14, Height = 20, LineHeight = 20, LineStackingStrategy = LineStackingStrategy.BlockLineHeight, FontWeight = FontWeights.SemiBold }.Keyed(titleKey), new TextBlock { FontSize = 14, LineHeight = 20, LineStackingStrategy = LineStackingStrategy.BlockLineHeight, Foreground = Brush("SecondaryTextBrush"), TextWrapping = TextWrapping.Wrap }.Keyed(descriptionKey) } };
+        var copy = new StackPanel { Spacing = 4, Children = { new TextBlock { FontSize = 14, LineHeight = 20, LineStackingStrategy = LineStackingStrategy.BlockLineHeight, FontWeight = FontWeights.SemiBold }.Keyed(titleKey), new TextBlock { FontSize = 14, LineHeight = 20, LineStackingStrategy = LineStackingStrategy.BlockLineHeight, Foreground = Brush("SecondaryTextBrush"), TextWrapping = TextWrapping.Wrap }.Keyed(descriptionKey) } };
         var grid = new Grid { ColumnSpacing = 12 }; grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); grid.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
         grid.Children.Add(new Grid { Children = { icon, spinner } }); Grid.SetColumn(copy, 1); grid.Children.Add(copy);
         var button = new Button { Content = grid, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(16), Background = Brush("SurfaceBrush"), BorderBrush = Brush("BorderBrush"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(12) };

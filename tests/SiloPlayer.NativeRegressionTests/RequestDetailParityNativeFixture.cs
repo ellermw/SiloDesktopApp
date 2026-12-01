@@ -117,6 +117,42 @@ internal static class RequestDetailParityNativeFixture
                 ScrollbarGutterProbe.TextSize(section, "default");
                 parent.Children.Remove(railPage);
             }
+            // Scrollbar gutter: one recommendation fits the More Like This card rail with no bottom gutter; twelve scroll, and no card
+            // title or control meets the horizontal bar, at default and Extra Large text.
+            {
+                var railPage = new RequestDetailPage { Width = 900, Height = 800 }; pages.Add(railPage); parent.Children.Add(railPage);
+                RequestMediaDetail Rail(int count) => new()
+                {
+                    MediaType = "movie", TmdbId = 41, Title = "An External Title With A Long Name", Request = new() { Requestable = true },
+                    Recommendations = Enumerable.Range(0, count).Select(i => new RequestMediaResult { MediaType = "movie", TmdbId = 100 + i, Title = $"Recommended title number {i + 1}", Request = new() { Requestable = true } }).ToList(),
+                };
+                var panel = (StackPanel)railPage.FindName("RecommendationsPanel");
+                ScrollViewer rail = null!;
+                ScrollViewer FindRail() { DependencyObject node = panel; while (node is not null and not ScrollViewer) node = VisualTreeHelper.GetParent(node); return (ScrollViewer?)node ?? throw new InvalidOperationException("the More Like This rail has no scroller in the visual tree"); }
+                var section = (FrameworkElement)railPage.FindName("RecommendationsSection");
+                // The section draws no background of its own; give the capture the page's.
+                if (section is Panel sectionPanel) sectionPanel.Background = (Brush)Application.Current.Resources["AppBackgroundBrush"];
+                var one = Rail(1);
+                Set(railPage, "_item", one); Set(railPage, "_features", Features()); Set(railPage, "_contentOwner", SiloPlayer.App.Services.GetRequiredService<RequestsApi>().CaptureDiscoveryOwner()); Invoke(railPage, "Render", one);
+                ((FrameworkElement)railPage.FindName("LoadingLayer")).Visibility = Visibility.Collapsed;
+                await LayoutAsync(railPage, 900, 800);
+                rail = FindRail();
+                ScrollbarGutterProbe.Fits(rail, false, 0, "More Like This rail, one card at 900px");
+                await MediaParityNativeFixture.CaptureAsync(section, "gutter-request-rail-fits.png");
+                var twelve = Rail(12);
+                Set(railPage, "_item", twelve); Invoke(railPage, "Render", twelve);
+                await LayoutAsync(railPage, 900, 800);
+                foreach (var size in new[] { "default", "x-large" })
+                {
+                    ScrollbarGutterProbe.TextSize(section, size); rail.ChangeView(0, null, null, true); await Task.Delay(200);
+                    await ScrollbarGutterProbe.OverflowAsync(rail, false, $"More Like This rail, twelve cards at 900px, {size}");
+                    rail.ChangeView(rail.ScrollableWidth / 2, null, null, true); await Task.Delay(200);
+                    ScrollbarGutterProbe.ShowBars(rail);
+                    await MediaParityNativeFixture.CaptureAsync(section, $"gutter-request-rail-{size}.png");
+                }
+                ScrollbarGutterProbe.TextSize(section, "default");
+                parent.Children.Remove(railPage);
+            }
             var series = new RequestMediaDetail { MediaType = "series", TmdbId = 42, Title = "Upcoming external series", Availability = "missing", Request = new() { Requestable = true }, Seasons = [new() { SeasonNumber = 1, AirDate = DateTime.UtcNow.AddYears(1).ToString("yyyy-MM-dd"), EpisodeCount = 8 }] };
             handler.Item = series;
             var detail = new RequestDetailPage { Width = 500, Height = 800 }; pages.Add(detail); parent.Children.Add(detail);
@@ -144,6 +180,7 @@ internal static class RequestDetailParityNativeFixture
             Program.Log("PASS: actual external-title responsive hero, icon actions, visible auto-request explanation, shared recommendations and real download progress.");
             Program.Log("PASS: actual upcoming whole-series request entry/payload, rejected picker remains open, pending spinner/deduplication and successful retry.");
             await EditablePendingSeasonsAsync(parent);
+            await SeasonsGutterAsync(parent);
         }
         finally
         {
@@ -252,6 +289,28 @@ internal static class RequestDetailParityNativeFixture
     private static object? Invoke(object target, string name, params object[] args) => target.GetType().GetMethod(name, BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(target, args);
     private static async Task LayoutAsync(FrameworkElement element, double width, double height) { element.Measure(new Windows.Foundation.Size(width, height)); element.Arrange(new Windows.Foundation.Rect(0, 0, width, height)); element.UpdateLayout(); await Task.Delay(100); }
     private static IEnumerable<DependencyObject> Descendants(DependencyObject root) { for (var index = 0; index < VisualTreeHelper.GetChildrenCount(root); index++) { var child = VisualTreeHelper.GetChild(root, index); yield return child; foreach (var next in Descendants(child)) yield return next; } }
+    // Scrollbar gutter: the season list fits three seasons with no gutter, and with twenty-four it scrolls with its toggles clear of
+    // the bar and Request/Cancel outside the scroll area, at default and Extra Large text.
+    private static async Task SeasonsGutterAsync(StackPanel parent)
+    {
+        foreach (var count in new[] { 3, 24 })
+        {
+            var item = new RequestMediaDetail { Title = "Season gutter", MediaType = "series", Availability = "partial", Request = new() { Requestable = true },
+                Seasons = Enumerable.Range(1, count).Select(number => new RequestMediaSeason { SeasonNumber = number, Availability = "missing", AirDate = $"{2000 + number}-01-01", EpisodeCount = 10 }).ToList() };
+            var choosing = SiloPlayer.Views.Dialogs.RequestSeasonsDialog.PickAsync(parent.XamlRoot, item, _ => Task.CompletedTask);
+            ContentDialog? dialog = null;
+            try
+            {
+                await UntilAsync(() => (dialog = OpenDialog(parent)) != null); await Task.Delay(300); dialog!.UpdateLayout();
+                var open = dialog!;
+                ScrollViewer Seasons() => Descendants(open).OfType<ScrollViewer>().First(viewer => viewer.MaxHeight > 0 && viewer.MaxHeight <= 448 && Descendants(viewer).OfType<ToggleSwitch>().Any());
+                if (count == 3) ScrollbarGutterSurfaces.Fits(Seasons(), 0, "Request seasons, three seasons");
+                else await ScrollbarGutterSurfaces.OverflowAsync(Seasons, (DependencyObject)Seasons().Content, "Request seasons, twenty-four seasons", open, "gutter-request-seasons",
+                    (viewer, at) => ScrollbarGutterSurfaces.Reachable(ScrollbarGutterSurfaces.Commands(open), viewer, at));
+            }
+            finally { dialog?.Hide(); await choosing; }
+        }
+    }
     private static ContentDialog? OpenDialog(StackPanel parent) => VisualTreeHelper.GetOpenPopupsForXamlRoot(parent.XamlRoot).SelectMany(popup => new[] { popup.Child }.Concat(Descendants(popup.Child))).OfType<ContentDialog>().FirstOrDefault();
     private static void ClickPrimary(ContentDialog dialog) { var button = Descendants(dialog).OfType<Button>().Single(button => (string?)button.Content == dialog.PrimaryButtonText); ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)).Invoke(); }
     private static async Task UntilAsync(Func<bool> ready) { for (var attempt = 0; attempt < 200 && !ready(); attempt++) await Task.Delay(25); if (!ready()) throw new TimeoutException("Native request-detail fixture did not settle."); }

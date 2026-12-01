@@ -463,26 +463,29 @@ internal static class ReaderInteropFixture
             var annotationCount = readerHandler.Bookmarks.Count;
             client.InvalidateAccessContext();
             InvokeButton(AnnotationDeleteButton());
-            await Task.Delay(100);
-            if (readerHandler.AnnotationDeleteAttempts != 0 || readerHandler.Bookmarks.Count != annotationCount)
-                throw new InvalidOperationException("Stale annotation revision bypassed its validator.");
+            await WaitAsync(() => readerHandler.AnnotationDeleteAttempts == 1, "Access-only invalidation should retain the reader's annotation validator.");
+            if (readerHandler.LastAnnotationDeleteTag != "\"fixture\"")
+                throw new InvalidOperationException("Annotation delete omitted its reviewed If-Match after access-only invalidation.");
             await (Task)Call(page, "LoadAnnotationsAsync")!;
             page.UpdateLayout();
             InvokeButton(AnnotationDeleteButton());
-            await WaitAsync(() => readerHandler.AnnotationDeleteAttempts == 1, "Actual annotation Delete input did not reach the API after reloading validators.");
-            await Task.Delay(100);
-            if (readerHandler.Bookmarks.Count != annotationCount)
+            await WaitAsync(() => readerHandler.AnnotationDeleteAttempts == 2, "Actual annotation Delete input did not reach the API after reloading validators.");
+            if (readerHandler.LastAnnotationDeleteTag != "\"fixture\"" || readerHandler.Bookmarks.Count != annotationCount ||
+                ((List<EbookReaderAnnotation>)Get(page, "_annotations")!).Count != annotationCount)
                 throw new InvalidOperationException("Failed annotation deletion removed an annotation.");
-            Program.Log("PASS: actual annotation Delete input survives retired validators and API precondition errors.");
+            Program.Log("PASS: actual annotation Delete retains If-Match after access-only invalidation and preserves annotations on 412.");
             var before = readerHandler.ProgressWrites;
+            var delete = AnnotationDeleteButton();
             client.SetProfile("replacement-profile");
+            InvokeButton(delete);
             await (Task)Call(page, "SaveProgressAsync")!;
             if (readerHandler.ProgressWrites != before) throw new InvalidOperationException("Departing reader wrote into replacement profile.");
             var previousBookmarks = readerHandler.Bookmarks.Count;
             Call(page, "Bookmark_Click", null, new RoutedEventArgs());
             await Task.Delay(200);
-            if (readerHandler.Bookmarks.Count != previousBookmarks) throw new InvalidOperationException("Departing reader created bookmark in replacement profile.");
-            Program.Log("PASS: actual EbookReaderPage rejects stale-profile progress save.");
+            if (readerHandler.Bookmarks.Count != previousBookmarks || readerHandler.AnnotationDeleteAttempts != 2)
+                throw new InvalidOperationException("Departing reader changed annotations in the replacement profile.");
+            Program.Log("PASS: actual EbookReaderPage rejects stale-profile progress, bookmark and annotation deletion.");
         }
         finally
         {
@@ -566,6 +569,7 @@ internal static class ReaderInteropFixture
         public EbookReaderProgressInput? LastProgress { get; private set; }
         public int ProgressWrites { get; private set; }
         public int AnnotationDeleteAttempts { get; private set; }
+        public string? LastAnnotationDeleteTag { get; private set; }
         public List<EbookReaderAnnotation> Bookmarks { get; } = [];
         private static readonly JsonSerializerOptions Options = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower, NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowReadingFromString };
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -582,6 +586,7 @@ internal static class ReaderInteropFixture
             }
             if (request.Method == HttpMethod.Delete && request.RequestUri.AbsolutePath.Contains("/annotations/", StringComparison.Ordinal))
             {
+                LastAnnotationDeleteTag = request.Headers.IfMatch.SingleOrDefault()?.ToString();
                 AnnotationDeleteAttempts++;
                 return new HttpResponseMessage(HttpStatusCode.PreconditionFailed)
                 {

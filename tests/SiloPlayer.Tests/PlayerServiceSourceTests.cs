@@ -998,9 +998,13 @@ public sealed class PlayerServiceSourceTests
         Assert.True(bitmapStart >= 0 && bitmapEnd > bitmapStart);
         Assert.DoesNotContain("pgs", service[bitmapStart..bitmapEnd], StringComparison.OrdinalIgnoreCase);
         Assert.Contains("new SubtitleRouteSnapshot(owner.Mpv.GetEmbeddedSubtitleTracks()", native);
-        Assert.Contains("ResolveNativeEmbeddedSidFromSnapshot(track, routes) > 0", native);
-        Assert.Contains("nativeAvailable.Add(track);", native);
+        Assert.Contains("owner.Mpv.HasFfmpegTrackIndices()", native);
+        Assert.Contains("owner.Mpv.HasContainerTrackIds()", native);
+        Assert.Matches(@"if \(ResolveNativeEmbeddedSidFromSnapshot\(track, routes\) > 0\)\s+nativeAvailable\.Add\(track\);", native);
         Assert.Contains("nativeAvailable.Contains(track) || sidecarIndices.Contains(track.Index)", native);
+        Assert.Contains("? availableTracks.Add(track) : availableTracks.Remove(track)", native);
+        Assert.Contains("var available = availableTracks.Contains(track);", native);
+        Assert.Contains("IsEnabled: available", native);
     }
 
     [Fact]

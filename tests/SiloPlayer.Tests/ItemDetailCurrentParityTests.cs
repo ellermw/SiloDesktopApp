@@ -364,7 +364,8 @@ public sealed class ItemDetailCurrentParityTests
         Assert.Contains("BuildVersionFlyout(active?.Versions ?? versions", page);
         Assert.Contains("EditionButton.Visibility = editions.Count > 1", page);
         Assert.Contains("parts.Add(version.Container.ToUpperInvariant())", page);
-        Assert.Contains(".OrderByDescending(v => ResolutionRank(v.Resolution))", page);
+        Assert.Contains("foreach (var version in OrderVersionsForMenu(versions))", page);
+        Assert.Contains(".OrderByDescending(version => ResolutionRank(version.Resolution?.Trim() ?? \"\", includeSd: false))", page);
         Assert.DoesNotContain(".ThenByDescending(v => v.Bitrate)", page);
     }
 

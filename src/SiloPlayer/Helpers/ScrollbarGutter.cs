@@ -88,6 +88,7 @@ public static class ScrollbarGutter
             scroller.SetValue(AttachedProperty, true);
             scroller.RegisterPropertyChangedCallback(ScrollViewer.ScrollableHeightProperty, (sender, _) => Update((ScrollViewer)sender));
             scroller.RegisterPropertyChangedCallback(ScrollViewer.ScrollableWidthProperty, (sender, _) => Update((ScrollViewer)sender));
+            scroller.RegisterPropertyChangedCallback(ScrollViewer.VerticalScrollBarVisibilityProperty, (sender, _) => Update((ScrollViewer)sender));
             scroller.RegisterPropertyChangedCallback(ScrollViewer.HorizontalScrollBarVisibilityProperty, (sender, _) => Update((ScrollViewer)sender));
             scroller.RegisterPropertyChangedCallback(Control.PaddingProperty, (sender, _) => Update((ScrollViewer)sender));
             scroller.SizeChanged += (sender, _) => Update((ScrollViewer)sender);
@@ -112,13 +113,18 @@ public static class ScrollbarGutter
             scroller.SetValue(BaseProperty, padding);
         }
         var floor = baseline.Value;
-        var right = scroller.ScrollableHeight > .5 ? Math.Max(floor.Right, GetWidth(scroller)) : floor.Right;
+        var right = scroller.ScrollableHeight > .5 && (scroller.VerticalScrollBarVisibility is ScrollBarVisibility.Auto or ScrollBarVisibility.Visible)
+            ? Math.Max(floor.Right, GetWidth(scroller)) : floor.Right;
         // Carousel rails can overflow even though their horizontal scrollbar is hidden.
         var bottom = scroller.ScrollableWidth > .5 && (scroller.HorizontalScrollBarVisibility is ScrollBarVisibility.Auto or ScrollBarVisibility.Visible)
             ? Math.Max(floor.Bottom, GetHeight(scroller)) : floor.Bottom;
         var next = new Thickness(padding.Left, padding.Top, right, bottom);
         scroller.SetValue(WrittenProperty, next);
-        if (!Same(padding, next)) scroller.Padding = next;
+        if (Same(padding, next)) return;
+        scroller.Padding = next;
+        // Content that fills its width (wrapped or trimmed text, stretched rows) keeps the width it was last measured at unless it is
+        // measured again for the room beside the new gutter.
+        (scroller.Content as UIElement)?.InvalidateMeasure();
     }
 
     private static bool Same(Thickness a, Thickness b) =>

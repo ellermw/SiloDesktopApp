@@ -3436,9 +3436,12 @@ public partial class PlayerService : IDisposable
     {
         LogToFile("state_trace.txt", $"ProgressReportingFailed: {message}");
         var dispatcher = App.MainWindowInstance?.DispatcherQueue;
+        // A media failure's recovery may replace this session before the queued handler runs; that replacement stands.
+        var failedSessionId = _playbackManager?.SessionId;
         Action handle = () =>
         {
-            if (_closing || State == PlayerState.Idle || _playbackTerminalState != null || _playbackManager?.CurrentSession == null)
+            if (_closing || State == PlayerState.Idle || _playbackTerminalState != null || _playbackManager?.CurrentSession == null ||
+                !string.Equals(_playbackManager.SessionId, failedSessionId, StringComparison.Ordinal))
                 return;
 
             ErrorMessage = message;
@@ -4140,8 +4143,23 @@ public partial class PlayerService : IDisposable
         if (reloadingPlayer == null && loadingOwner != null)
             App.MainWindowInstance?.ShowLoadingOverlay(loadingOwner);
 
+        // The owned control check (official #5512): a 404 on the recovery replan, or on the progress post before a reopen,
+        // means this attempt is gone. The replacement below then starts once, instead of reopening its URL. A late
+        // answer for an attempt another operation has already replaced decides nothing.
+        var sessionMissing = false;
+        bool AcceptMissingSession(PlaybackManager owner, PlaybackSessionMissingException missing)
+        {
+            var current = owner.CurrentSessionMissing && ReferenceEquals(owner.CurrentSession, session) &&
+                string.Equals(owner.SessionId, missing.SessionId, StringComparison.Ordinal);
+            LogToFile("state_trace.txt", current
+                ? $"Stream recovery ({reason}): the server no longer has session {missing.SessionId}; starting a replacement."
+                : $"Stream recovery ({reason}) stopped: session {missing.SessionId} was already replaced.");
+            return sessionMissing = current;
+        }
+
         try
         {
+            PlaybackStartResponse? replannedSession = null;
             if (manager.CurrentSession != null && !manager.SessionRetirementPending &&
                 session.ProtocolVersion >= 3 &&
                 !string.Equals(reason, "progress-reporting-failed", StringComparison.Ordinal) &&
@@ -4153,14 +4171,29 @@ public partial class PlayerService : IDisposable
                     "playback-error" => "decoder_or_transport_error",
                     _ => "playback_interrupted",
                 };
-                var replannedSession = await manager.RecoverPlaybackFailureAsync(
-                    resumePosition,
-                    classification,
-                    reason,
-                    ct).ConfigureAwait(false);
-                // Reopening the same direct stream asks the server nothing; ask once first (official protocol v3 §6.3).
-                if (ReferenceEquals(session, replannedSession))
-                    await manager.ConfirmSessionAsync(ct).ConfigureAwait(false);
+                try
+                {
+                    replannedSession = await manager.RecoverPlaybackFailureAsync(
+                        resumePosition,
+                        classification,
+                        reason,
+                        ct).ConfigureAwait(false);
+                    // Reopening the same direct stream asks the server nothing; ask once first (official protocol v3 §6.3).
+                    if (ReferenceEquals(session, replannedSession))
+                        await manager.ConfirmSessionAsync(ct).ConfigureAwait(false);
+                }
+                catch (PlaybackSessionMissingException missing)
+                {
+                    if (!AcceptMissingSession(manager, missing)) return;
+                }
+                catch (OperationCanceledException) when (!ReferenceEquals(manager.CurrentSession, session))
+                {
+                    // A competing operation owns playback now; recovery must not fail its plan.
+                    return;
+                }
+            }
+            if (replannedSession != null && !sessionMissing)
+            {
                 var replannedVersion = Versions.FirstOrDefault(v => v.FileId == replannedSession.MediaFileId)
                     ?? throw new InvalidOperationException("The replanned media version is unavailable.");
                 var replannedStreamUrl = manager.StreamUrl
@@ -4191,10 +4224,16 @@ public partial class PlayerService : IDisposable
             // The paths below reopen the stream or start a fresh attempt without asking the server, and a media 410 does
             // not say why a session ended: ask once first and leave on a 410 (official protocol v3 §6.3). A keepalive
             // failure already asked three times, none of them answered 410.
-            if (!string.Equals(reason, "progress-reporting-failed", StringComparison.Ordinal))
-                await manager.ConfirmSessionAsync(ct).ConfigureAwait(false);
+            if (!sessionMissing && !string.Equals(reason, "progress-reporting-failed", StringComparison.Ordinal))
+            {
+                try { await manager.ConfirmSessionAsync(ct).ConfigureAwait(false); }
+                catch (PlaybackSessionMissingException missing)
+                {
+                    if (!AcceptMissingSession(manager, missing)) return;
+                }
+            }
 
-            if (manager.CurrentSession != null && !manager.SessionRetirementPending &&
+            if (!sessionMissing && manager.CurrentSession != null && !manager.SessionRetirementPending &&
                 previousPlan != null &&
                 PlaybackRecoveryPolicy.CanReloadCurrentDirectSession(
                     previousPlan.TransportKind,
@@ -9024,7 +9063,8 @@ public partial class PlayerService : IDisposable
         var capabilitySession = manager?.CurrentSession;
         var generation = Volatile.Read(ref _playRequestGeneration);
         var fileGeneration = Volatile.Read(ref _playbackFileGeneration);
-        var available = false;
+        var canTranslateTrack = false;
+        var canTranscribeAudio = false;
         try
         {
             var status = await authority.PlaybackApi.GetSubtitleAiStatusAsync(ct);
@@ -9032,11 +9072,10 @@ public partial class PlayerService : IDisposable
             var currentVersion = session == null
                 ? null
                 : Versions.FirstOrDefault(version => version.FileId == session.MediaFileId);
-            var canTranslate = status.Enabled &&
+            canTranslateTrack = status.Enabled &&
                 session?.SubtitleUrls.Any(IsTranslatableSubtitleSource) == true;
-            var canTranscribe = status.TranscribeEnabled &&
+            canTranscribeAudio = status.TranscribeEnabled &&
                 currentVersion?.AudioTracks?.Count > 0;
-            available = canTranslate || canTranscribe;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -9050,8 +9089,9 @@ public partial class PlayerService : IDisposable
             !authority.ApiClient.IsCurrentIdentityContext(context) || !ReferenceEquals(manager, _playbackManager) ||
             !ReferenceEquals(capabilitySession, manager?.CurrentSession) || generation != Volatile.Read(ref _playRequestGeneration) ||
             fileGeneration != Volatile.Read(ref _playbackFileGeneration)) return;
-        _nativeSubtitleAiCapability = new(authority, context, capabilitySession, fileGeneration, available);
-        _mpv?.SendScriptMessage("osc-set-subtitle-ai-available", available ? "true" : "false");
+        var capability = new NativeSubtitleAiCapability(authority, context, capabilitySession, fileGeneration, canTranslateTrack, canTranscribeAudio);
+        _nativeSubtitleAiCapability = capability;
+        _mpv?.SendScriptMessage("osc-set-subtitle-ai-mode", capability.Mode);
     }
 
     private void ToggleFullscreenFromOsc()

@@ -305,6 +305,38 @@ internal static partial class AdminRequestsManagementNativeFixture
             await Until(() => server.Calls.Count(call => call == "POST /api/v2/admin/request-routes/order") == 2);
             Check(server.Calls.Count(call => call == "POST /api/v2/admin/request-routes/order") == 2, "successful canonical review permits one fresh explicit reorder");
         }, server => server.RulesForReorder = true);
+        await Case("request editor error notices", async (_, shell, frame) =>
+        {
+            async Task CaptureError(ContentDialog dialog, FrameworkElement field, string message, string label)
+            {
+                var text = (TextBox)field;
+                text.Text = "";
+                ClickPrimary(dialog);
+                await Until(() => Walk(dialog).OfType<TextBlock>().Any(node => node.Text == message));
+                var notice = Walk(dialog).OfType<TextBlock>().Single(node => node.Text == message);
+                Check(notice.Parent is Border { BorderThickness.Left: 1 } border && ReferenceEquals(border.Background, Application.Current.Resources["ErrorTintBrush"])
+                    && ReferenceEquals(notice.Foreground, Application.Current.Resources["ErrorLabelBrush"]), "request " + label + " has the tinted form alert");
+                foreach (var scale in new[] { "default", "x-large" })
+                {
+                    TextClipProbe.TextSize(dialog, scale);
+                    notice.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = .8 });
+                    await CaptureAsync(dialog, $"request-{label}-error-{scale}.png");
+                    TextClipProbe.NotCut(notice, "request " + label + " notice " + scale);
+                }
+                dialog.Hide(); await ClosedAsync(shell, dialog);
+            }
+            var serverDialog = await OpenServer(shell, frame);
+            await CaptureError(serverDialog, Find(serverDialog, "AdminRequestPlugin-folder")!, "Required folder is required.", "server");
+            Choose((ComboBox)Find(frame, "AdminRequestRoutingMode")!, "advanced");
+            await Until(() => Find(frame, "AdminRequestRoutingMedia") != null);
+            Choose((ComboBox)Find(frame, "AdminRequestRoutingMedia")!, "series");
+            Click(Find(frame, "AdminRequestRuleAdd")!);
+            await Until(() => Dialog(shell) is { IsLoaded: true }); var preset = Dialog(shell)!;
+            ClickPrimary(preset);
+            await Until(() => Dialog(shell) is { IsLoaded: true } next && !ReferenceEquals(next, preset) && Find(next, "AdminRequestRuleName") != null);
+            var rule = Dialog(shell)!;
+            await CaptureError(rule, Find(rule, "AdminRequestRuleName")!, "Name is required.", "rule");
+        });
         await Case("anime destination starts with the explicit override", async (server, shell, frame) =>
         {
             Choose((ComboBox)Find(frame, "AdminRequestRoutingMode")!, "advanced");
@@ -422,7 +454,7 @@ internal static partial class AdminRequestsManagementNativeFixture
             owner.Dispose(); var invoked = false;
             Func<MonitorAuthorityLease, Task> operation = _ => { invoked = true; return Task.CompletedTask; };
             var method = page.GetType().GetMethod("WriteAsync", BindingFlags.NonPublic | BindingFlags.Instance)!;
-            var task = (Task)method.Invoke(page, [operation, null])!;
+            var task = (Task)method.Invoke(page, [operation, null, false])!;
             await task;
             Check(!invoked, "retired ownership between event admission and capture aborts without a fault or write");
         });
