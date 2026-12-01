@@ -3,6 +3,7 @@ using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Navigation;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Api;
@@ -296,7 +297,16 @@ public sealed partial class AdminDevicesPage : Page, IAdminPageSuspension
         Microsoft.UI.Xaml.Shapes.Ellipse? dot = null;
         if (_anomalies.ContainsKey(AdminDevicePresentation.DeviceKey(device))) { dot = new Microsoft.UI.Xaml.Shapes.Ellipse { Width = 6, Height = 6, Fill = Brush("ErrorBrush") }; ToolTipService.SetToolTip(dot, D("row.anomalyTitle")); Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(dot, D("row.anomalyAriaLabel")); }
         var name = new NameWithMark(Truncated(device.Text("device_name") is { Length: > 0 } deviceName ? deviceName : D("unnamedDevice"), 13, auto: true), dot) { HorizontalAlignment = HorizontalAlignment.Left };
-        var text = Stack(0); text.Children.Add(name); text.Children.Add(Truncated(AdminDevicePresentation.PlatformLabel(device.Text("device_platform")) + " · " + RelativeUpdated(device.Text("last_updated")), 11, true));
+        var metadata = Truncated("", 11, true, auto: true);
+        metadata.Margin = new Thickness(0, 2, 0, 0);
+        metadata.Inlines.Add(new Run { Text = AdminNameText.SingleLine(AdminDevicePresentation.PlatformLabel(device.Text("device_platform"))) });
+        metadata.Inlines.Add(new Run { Text = "\u2002" + D("separator") + "\u2002", Foreground = Brush("TertiaryTextBrush") });
+        var lastSeen = new Run { Text = RelativeUpdated(device.Text("last_updated")) };
+        if (AdminDevicePresentation.Recency(device, DateTimeOffset.UtcNow) == "<24h")
+            lastSeen.Foreground = Brush("SuccessLabelBrush");
+        Typography.SetNumeralAlignment(lastSeen, FontNumeralAlignment.Tabular);
+        metadata.Inlines.Add(lastSeen);
+        var text = Stack(0); text.Children.Add(name); text.Children.Add(metadata);
         var count = device.Number("override_count"); var gauge = Inline(6); var filled = count == 0 ? 0 : Math.Min(count, 5);
         var bars = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
         for (var i = 0; i < 5; i++) bars.Children.Add(new Microsoft.UI.Xaml.Shapes.Rectangle { Width = 3, Height = 12, Fill = Brush(i < filled ? "PrimaryTextBrush" : "BorderBrush") });

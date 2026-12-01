@@ -5,12 +5,16 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
+using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Models.Admin;
+using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin;
+using SiloPlayer.Services;
 using SiloPlayer.Views.Admin;
 
 internal static partial class AdminUserResourcesNativeFixture
@@ -32,6 +36,46 @@ internal static partial class AdminUserResourcesNativeFixture
             Click(Find<Button>(c.Devices, "DeviceRetry")); await Until(() => Has(c.Devices, "DeviceGroup_u:7"), "the retry loads the fleet");
             Check(!Has(c.Devices, "Device_7_desktop"), "groups start collapsed when nothing is filtered");
             Click(Find<Button>(c.Devices, "DeviceGroup_u:7")); await Until(() => Has(c.Devices, "Device_7_desktop") && Has(c.Devices, "Device_7_phone"), "opening a group lists its devices");
+            Click(Find<Button>(c.Devices, "DeviceGroup_u:8")); await Until(() => Has(c.Devices, "Device_8_tv"), "opening the second group shows the older device");
+            await CaptureAsync(c.Devices, "admin-devices-last-seen.png");
+            Run[] Metadata(string id)
+            {
+                var row = (Grid)Find<Button>(c.Devices, id).Content;
+                var copy = (StackPanel)row.Children[1];
+                var metadata = (TextBlock)copy.Children[1];
+                var runs = metadata.Inlines.OfType<Run>().Where(run => run.Text.Length > 0).ToArray();
+                if (runs.Length != 3) throw new InvalidOperationException($"{id}: expected three device metadata runs, got {runs.Length}.");
+                return runs;
+            }
+            var resources = Application.Current.Resources;
+            var recent = Metadata("Device_7_desktop");
+            var older = Metadata("Device_8_tv");
+            Check(recent[0].Text == "Windows" && recent[1].Text.Trim() == T("web.admin.devices.separator") && recent[2].Text.Length > 0,
+                "the device row renders platform, separator and last seen as separate parts");
+            var success = (SolidColorBrush)resources["SuccessLabelBrush"];
+            Check(ReferenceEquals(recent[2].Foreground, success) && !ReferenceEquals(older[2].Foreground, success),
+                "only the device seen in the last 24 hours uses the success label brush");
+            using var themeClient = new HttpClient();
+            var themeSettings = new SettingsService(System.IO.Path.Combine(Program.ResultDirectory, "device-contrast"));
+            var theme = new ThemeService(themeSettings, new SettingsApi(new SiloApiClient(themeClient)));
+            var normal = success.Color;
+            var preferences = themeSettings.Load();
+            try
+            {
+                preferences.UiHighContrast = true;
+                themeSettings.Save(preferences);
+                theme.ApplyTheme("midnight-cinema");
+                Check(success.Color != normal && ReferenceEquals(recent[2].Foreground, success), "app high contrast brightens the live recent-device label");
+                await CaptureAsync(c.Devices, "admin-devices-last-seen-high-contrast.png");
+                theme.ApplySystemPalette(resources, new(Microsoft.UI.Colors.Black, Microsoft.UI.Colors.White, Microsoft.UI.Colors.Yellow, Microsoft.UI.Colors.Black, Microsoft.UI.Colors.Gray));
+                Check(success.Color == Microsoft.UI.Colors.White, "Windows contrast assigns its window text color to the recent-device label");
+            }
+            finally
+            {
+                preferences.UiHighContrast = false;
+                themeSettings.Save(preferences);
+                theme.ApplyTheme("midnight-cinema");
+            }
             Find<ToggleButton>(c.Devices, "DeviceView_anomalies").IsChecked = true;
             await Until(() => Has(c.Devices, "Device_7_phone") && Has(c.Devices, "Device_8_tv") && !Has(c.Devices, "Device_7_desktop"), "the Anomalies view keeps only flagged devices");
             Check(HasText(c.Devices, T("web.admin.devices.list.countOfTotal", ("count", 2), ("count_text", 2), ("total", 3))), "the list says how many of the total are shown");
