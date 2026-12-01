@@ -176,6 +176,55 @@ internal static class Oct24TrackChoicesNativeFixture
             Require(range?.Contains("HDR10 compatible", StringComparison.Ordinal) == true && range.Contains("HDR10+", StringComparison.Ordinal), "Dolby Vision/HDR10+ detail omits HDR10 compatibility.");
             Program.Log("PASS: actual native audio click saves signature, Auto deletes, failed save rolls back; subtitle preview respects Spanish/empty preferences; detail save omits inherited forced state and preserves intentional override; DV/HDR10+ detail includes HDR10 compatibility.");
 
+            // Scrollbar gutter: the audio popover fits two tracks at its full 320px width and scrolls sixteen clear of its bar,
+            // at default and Extra Large text.
+            var audioButton = (FrameworkElement)page.FindName("AudioTracksButton");
+            ScrollViewer audioScroller = null!;
+            ScrollViewer FindAudioScroller() { DependencyObject node = panel; while (node is not null and not ScrollViewer) node = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(node); return (ScrollViewer?)node ?? throw new InvalidOperationException("the audio popover's scroller is not in the open flyout"); }
+            // A flyout opens in its own popup window, which cannot be captured: after the checks in the open popover, the same scroller
+            // (its rows, text size and gutter unchanged) is checked again and captured in the app window, on the popover's surface.
+            async Task CaptureInWindowAsync(string name, string label, bool overflowing)
+            {
+                flyout.Hide(); await Task.Delay(150);
+                var content = (UIElement)flyout.Content; flyout.Content = null;
+                var surface = new Border { Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["PopoverBrush"], BorderBrush = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["BorderBrush"], BorderThickness = new(1), CornerRadius = new(12), Padding = new(8), HorizontalAlignment = HorizontalAlignment.Left, Child = content };
+                parent.Children.Add(surface);
+                try
+                {
+                    surface.UpdateLayout(); await Task.Delay(250); surface.UpdateLayout();
+                    if (overflowing)
+                    {
+                        audioScroller.ChangeView(null, 0, null, true); await Task.Delay(150);
+                        await ScrollbarGutterProbe.OverflowAsync(audioScroller, true, label + " (in window)");
+                        audioScroller.ChangeView(null, audioScroller.ScrollableHeight / 2, null, true); await Task.Delay(200);
+                        ScrollbarGutterProbe.ShowBars(audioScroller);
+                    }
+                    else ScrollbarGutterProbe.Fits(audioScroller, true, 0, label + " (in window)");
+                    await MediaParityNativeFixture.CaptureAsync(surface, name);
+                }
+                finally { surface.Child = null; parent.Children.Remove(surface); flyout.Content = content; }
+            }
+            var few = new FileVersion { FileId = 50, EffectiveAudioTrackIndex = 0, AudioTracks = [new() { Language = "en", Default = true }, new() { Language = "fr", Codec = "ac3", Channels = 6, Layout = "5.1" }] };
+            Call(page, "BuildAudioTracksFlyout", few); flyout.ShowAt(audioButton); await Task.Delay(300);
+            audioScroller = FindAudioScroller();
+            ScrollbarGutterProbe.Fits(audioScroller, true, 0, "Item Detail audio popover, two tracks");
+            await CaptureInWindowAsync("gutter-detail-audio-fits.png", "Item Detail audio popover, two tracks", overflowing: false);
+            var languages = new[] { "en", "fr", "de", "es", "it", "ja", "ko", "pt", "ru", "zh", "nl", "sv", "pl", "tr", "hi", "ar" };
+            var many = new FileVersion
+            {
+                FileId = 51, EffectiveAudioTrackIndex = 0,
+                AudioTracks = languages.Select((language, i) => new AudioTrackInfo { Language = language, Title = i % 2 == 0 ? "Commentary with the director and cast" : null, Codec = i % 3 == 0 ? "truehd" : "eac3", Channels = 8, Layout = "7.1", Default = i == 0 }).ToList(),
+            };
+            foreach (var size in new[] { "default", "x-large" })
+            {
+                Call(page, "BuildAudioTracksFlyout", many); flyout.ShowAt(audioButton); await Task.Delay(300);
+                audioScroller = FindAudioScroller();
+                ScrollbarGutterProbe.TextSize(audioScroller, size); audioScroller.ChangeView(null, 0, null, true); await Task.Delay(150);
+                await ScrollbarGutterProbe.OverflowAsync(audioScroller, true, $"Item Detail audio popover, sixteen tracks, {size}");
+                await CaptureInWindowAsync($"gutter-detail-audio-{size}.png", $"Item Detail audio popover, sixteen tracks, {size}", overflowing: true);
+                ScrollbarGutterProbe.TextSize(audioScroller, "default");
+            }
+
             // Text size: the version menu (Auto and four files) at Large and Extra Large text: no item cuts its label.
             var menuVersions = new List<FileVersion>
             {

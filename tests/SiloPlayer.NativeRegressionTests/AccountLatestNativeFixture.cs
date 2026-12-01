@@ -117,10 +117,11 @@ internal static class AccountLatestNativeFixture
             var grid = All<Grid>(sections).First(row => Equals(row.Tag, "settings-directory"));
             Check(grid.ColumnDefinitions.Count == columns, "Settings directory must use current responsive column counts");
             var profile = (Button)page.FindName("SettingsCurrentProfileButton");
-            Check(Math.Abs(profile.ActualWidth - Math.Min(448, ((FrameworkElement)page.FindName("SettingsPageShell")).ActualWidth)) <= 1, "Settings profile tile does not fill the current448px maximum");
+            var overviewWidth = ((FrameworkElement)page.FindName("SettingsOverviewPanel")).ActualWidth;
+            Check(overviewWidth > 0 && Math.Abs(profile.ActualWidth - overviewWidth) <= 1, "Settings profile tile fills the settings overview width");
             if (width >= 1536) Check(((FrameworkElement)page.FindName("SettingsPageShell")).ActualWidth <= 1424.5, "Settings shell treats the1520px border-box maximum as inner content width");
             var title = All<TextBlock>((Grid)page.FindName("SettingsHeaderGrid")).Single(text => text.Text == "Settings");
-            Check(Math.Abs(title.LineHeight - title.FontSize * .95) <= .1, "Settings title misses the current.95 line height");
+            Check(Math.Abs(title.LineHeight - title.FontSize * 1.15) <= .1, "Settings overview title uses its current 1.15 line height");
             if (columns > 1) Check(Math.Abs(grid.Children.OfType<Button>().First().ActualHeight - 112) <= 1, "Desktop settings cards must be 112px tall");
         }
         frame.Width = 1400; window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1400, ClientHeight));
@@ -457,6 +458,34 @@ internal static class AccountLatestNativeFixture
         Check(!await NativeOAuthCallbacks.TryHandleAsync(old.Replace("fixture-server", "foreign-server")) && wire.CompleteWrites == 0, "Foreign OAuth identity callback redeemed code");
         Click(Buttons(body).Single(button => Equals(button.Content, "Cancel sign-in")));
         Check(!await NativeOAuthCallbacks.TryHandleAsync(old) && wire.CompleteWrites == 0, "Canceled OAuth identity callback redeemed code");
+        Click(Buttons(body).Single(button => Equals(button.Content, "Connect Fixture SSO")));
+        All<PasswordBox>(body).Single(box => Equals(box.Header, "Silo password")).Password = "fixture-local";
+        start = null;
+        Click(Buttons(body).Single(button => Equals(button.Content, "Continue to Fixture SSO"))); await Until(() => start is not null);
+        var failure = Callback(start!).Replace("&link=1&code=fixture-link-code", "&error=not_permitted", StringComparison.Ordinal);
+        Check(await NativeOAuthCallbacks.TryHandleAsync(failure) && wire.CompleteWrites == 0, "OAuth error callback was not handled without redeeming a code");
+        var banner = (Border)body.Children[0];
+        Check(banner.Child is TextBlock label && ReferenceEquals(label.Foreground, Application.Current.Resources["ErrorLabelBrush"])
+            && ReferenceEquals(banner.Background, Application.Current.Resources["ErrorTintBrush"]) && banner.BorderThickness.Left == 1,
+            "OAuth refusal shows the tinted alert above the provider list");
+        // The settings page normally supplies this background. Include it in the
+        // cropped capture so the translucent error tint is shown on that surface.
+        var previousBackground = body.Background;
+        body.Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AppBackgroundBrush"];
+        try
+        {
+            foreach (var scale in new[] { "default", "x-large" })
+            {
+                TextClipProbe.TextSize(body, scale);
+                await MediaParityNativeFixture.CaptureAsync(body, $"account-sign-in-error-{scale}.png");
+                TextClipProbe.NotCut(banner, "account callback alert " + scale);
+            }
+        }
+        finally
+        {
+            body.Background = previousBackground;
+            TextClipProbe.TextSize(body, "default");
+        }
         Click(Buttons(body).Single(button => Equals(button.Content, "Connect Fixture SSO")));
         password = All<PasswordBox>(body).Single(box => Equals(box.Header, "Silo password")); password.Password = "fixture-local"; start = null;
         Click(Buttons(body).Single(button => Equals(button.Content, "Continue to Fixture SSO"))); await Until(() => start is not null);

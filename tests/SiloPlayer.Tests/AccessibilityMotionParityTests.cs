@@ -109,8 +109,9 @@ public sealed class AccessibilityMotionParityTests
 
         var rail = ReadRepoFile("src", "SiloPlayer", "Controls", "CarouselRail.cs");
         Assert.Contains("private static bool ReduceMotion => !SiloPlayer.Helpers.SystemMotion.AnimationsEnabled;", rail);
-        Assert.Contains("scroll.ChangeView(0, null, null, ReduceMotion)", rail);
-        Assert.Contains("scroll.ChangeView(scroll.ScrollableWidth, null, null, ReduceMotion)", rail);
+        var keys = MethodBody(rail, "private bool HandleNavigationKey(");
+        Assert.Contains("_scroll.ChangeView(0, null, null, ReduceMotion)", keys);
+        Assert.Contains("_scroll.ChangeView(_scroll.ScrollableWidth, null, null, ReduceMotion)", keys);
         // Pointer dragging already tracks the finger without animation.
         Assert.Contains("scroll.ScrollableWidth), null, null, true)", rail);
     }

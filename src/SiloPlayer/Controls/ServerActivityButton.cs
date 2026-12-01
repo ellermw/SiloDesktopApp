@@ -154,7 +154,7 @@ public sealed class ServerActivityButton : UserControl
         }
     }
 
-    /// <summary>Covered by a full-window player/overlay: hidden, data kept.</summary>
+    /// <summary>Hidden by the host: keep the snapshot and release read demand.</summary>
     public bool Suppressed
     {
         get => _suppressed;
@@ -163,6 +163,7 @@ public sealed class ServerActivityButton : UserControl
             if (_suppressed == value) return;
             _suppressed = value;
             if (value) ClosePopover();
+            SynchronizeReads();
             ApplyVisibility();
         }
     }
@@ -208,7 +209,7 @@ public sealed class ServerActivityButton : UserControl
 
     private void SynchronizeReads()
     {
-        var want = _loaded && _eligible && _store != null;
+        var want = _loaded && _eligible && !_suppressed && _store != null;
         if (want && _reads == null) _reads = _store!.AcquireReads();
         else if (!want && _reads != null)
         {

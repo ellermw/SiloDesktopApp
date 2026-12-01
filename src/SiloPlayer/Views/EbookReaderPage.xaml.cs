@@ -5,6 +5,7 @@ using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Navigation;
@@ -655,7 +656,11 @@ public sealed partial class EbookReaderPage : Page
             else if (type == "selection")
             {
                 var text = message.RootElement.TryGetProperty("text", out var textElement) ? textElement.GetString() : null;
-                HighlightButton.Visibility = string.IsNullOrWhiteSpace(text) ? Visibility.Collapsed : Visibility.Visible;
+                // Keep the slot measured so selecting text cannot move or resize the WebView.
+                var canHighlight = !string.IsNullOrWhiteSpace(text);
+                HighlightButton.Opacity = canHighlight ? 1 : 0;
+                HighlightButton.IsEnabled = HighlightButton.IsHitTestVisible = canHighlight;
+                AutomationProperties.SetAccessibilityView(HighlightButton, canHighlight ? AccessibilityView.Content : AccessibilityView.Raw);
             }
             else if (type == "voices")
             {
@@ -1065,6 +1070,114 @@ public sealed partial class EbookReaderPage : Page
         await ReadScrollFractionAsync();
         if (_book != null && _chapterIndex + 1 < _book.Chapters.Count) NavigateToChapter(_chapterIndex + 1);
     }
+    private void ReaderToolbar_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (Math.Abs(e.NewSize.Width - e.PreviousSize.Width) > .5) LayoutReaderToolbar();
+    }
+
+    // The least the title keeps on a one-row toolbar (or its whole width, when shorter), and the least it keeps before the
+    // header position text is added beside the tools.
+    private const double ReaderTitleMinimum = 96, ReaderTitleComfort = 168;
+    private bool _readerToolbarHooked, _readerToolbarStacked, _readerToolbarLayingOut;
+
+    /// <summary>
+    /// One toolbar row while the tools (including a reserved Highlight slot) leave the title its room. When they do not,
+    /// the tools take a second row and the title the whole first row. The header position text
+    /// shows from 640px wherever it fits without taking the title's room. Measured, not a fixed breakpoint: a quiet toolbar stays one row at 460px.
+    /// </summary>
+    private void LayoutReaderToolbar()
+    {
+        if (ReaderToolbar == null) return;
+        if (!_readerToolbarHooked)
+        {
+            _readerToolbarHooked = true;
+            foreach (var element in new FrameworkElement[] { NextChapterButton, NextChapterLabel, FileSelector, ReadingRulerToolbarButton, DownloadButton })
+                element.RegisterPropertyChangedCallback(VisibilityProperty, (_, _) => LayoutReaderToolbar());
+            TitleText.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) => LayoutReaderToolbar());
+            NextChapterLabel.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) => LayoutReaderToolbar());
+        }
+        if (ReaderToolbar.ActualWidth <= 0 || _readerToolbarLayingOut) return;
+        _readerToolbarLayingOut = true;
+        try { LayoutReaderToolbarCore(); } finally { _readerToolbarLayingOut = false; }
+    }
+
+    private void LayoutReaderToolbarCore()
+    {
+        var compact = ActualWidth < 640;
+        // Reserve only the icon at narrow widths, so a quiet toolbar can still fit on one row.
+        ReaderToolbar.ColumnSpacing = compact ? 4 : 8;
+        HighlightLabel.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        HighlightButton.Width = compact ? 32 : double.NaN;
+        HighlightButton.Padding = compact ? new Thickness(0) : new Thickness(9, 0, 9, 0);
+        // The next-chapter label shows from 640px (official), and on a crowded second row only while it fits.
+        NextChapterLabel.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        FileSelector.Width = FileSelector.MaxWidth;
+        var free = new Size(double.PositiveInfinity, double.PositiveInfinity);
+        double Natural(FrameworkElement element)
+        {
+            if (element.Visibility != Visibility.Visible) return 0;
+            element.Measure(free);
+            return element.DesiredSize.Width;
+        }
+        double Cluster(StackPanel panel, UIElement? skip)
+        {
+            var widths = panel.Children.OfType<FrameworkElement>().Where(child => !ReferenceEquals(child, skip)).Select(Natural).Where(width => width > 0).ToArray();
+            return widths.Sum() + panel.Spacing * Math.Max(0, widths.Length - 1);
+        }
+        double TextWidth(TextBlock text)
+        {
+            var probe = new TextBlock { Text = text.Text, FontSize = text.FontSize, FontWeight = text.FontWeight, FontFamily = text.FontFamily, CharacterSpacing = text.CharacterSpacing };
+            probe.Measure(free);
+            return probe.DesiredSize.Width;
+        }
+        var row = ReaderToolbar.ActualWidth - ReaderToolbar.Padding.Left - ReaderToolbar.Padding.Right;
+        // Five columns: four column gaps whether or not a column has content.
+        var gaps = ReaderToolbar.ColumnSpacing * (ReaderToolbar.ColumnDefinitions.Count - 1);
+        var back = ReaderToolbar.Children.OfType<Button>().First().Width;
+        var progress = Cluster(ReaderProgressCluster, HeaderProgressText);
+        var position = HeaderProgressText.Width + (progress > 0 ? ReaderProgressCluster.Spacing : 0);
+        var actions = Cluster(ReaderActionsCluster, null);
+        var download = Natural(DownloadButton);
+        var title = Math.Max(TextWidth(TitleText), FormatText.Text.Length > 0 ? TextWidth(FormatText) : 0) + TitleStack.Margin.Left + TitleStack.Margin.Right;
+        var titleRoom = row - gaps - back - progress - actions - download;
+        var stacked = titleRoom < Math.Min(title, ReaderTitleMinimum);
+        bool showPosition;
+        if (stacked)
+        {
+            // Second row: the progress cluster spans the first three columns, leaving two gaps between clusters.
+            var room = row - 2 * ReaderToolbar.ColumnSpacing - actions - download;
+            if (progress > room && NextChapterLabel.Visibility == Visibility.Visible)
+            {
+                NextChapterLabel.Visibility = Visibility.Collapsed;
+                progress = Cluster(ReaderProgressCluster, HeaderProgressText);
+            }
+            if (progress > room && FileSelector.Visibility == Visibility.Visible)
+            {
+                // Keep the file picker usable; the main progress row already shows the position.
+                FileSelector.Width = Math.Max(0, Math.Floor(room - (progress - FileSelector.Width)));
+                progress = Cluster(ReaderProgressCluster, HeaderProgressText);
+            }
+            showPosition = progress + position <= room;
+        }
+        else showPosition = titleRoom - position >= Math.Min(title, ReaderTitleComfort);
+        // Official: the header position is hidden below 640px (the progress row below still shows it).
+        showPosition &= !compact;
+        HeaderProgressText.Visibility = showPosition ? Visibility.Visible : Visibility.Collapsed;
+        if (stacked != _readerToolbarStacked || Grid.GetRow(ReaderActionsCluster) != (stacked ? 1 : 0))
+        {
+            _readerToolbarStacked = stacked;
+            Grid.SetColumnSpan(TitleStack, stacked ? 4 : 1);
+            Grid.SetRow(ReaderProgressCluster, stacked ? 1 : 0);
+            Grid.SetColumn(ReaderProgressCluster, stacked ? 0 : 2);
+            Grid.SetColumnSpan(ReaderProgressCluster, stacked ? 3 : 1);
+            ReaderProgressCluster.HorizontalAlignment = stacked ? HorizontalAlignment.Left : HorizontalAlignment.Stretch;
+            Grid.SetRow(ReaderActionsCluster, stacked ? 1 : 0);
+            Grid.SetRow(DownloadButton, stacked ? 1 : 0);
+        }
+        // The probes above measured the controls unconstrained; lay the toolbar out again with its real widths.
+        ReaderToolbar.InvalidateMeasure();
+    }
+
     private void Back_Click(object sender, RoutedEventArgs e)
     {
         var navigation = App.Services.GetRequiredService<NavigationService>();
@@ -1113,9 +1226,9 @@ public sealed partial class EbookReaderPage : Page
         SidePanel.MaxHeight = narrow ? Math.Max(0, ActualHeight - 96) : double.PositiveInfinity;
         Grid.SetColumn(SidePanel, narrow ? 0 : 1);
         Grid.SetRow(SidePanel, narrow ? 1 : 0);
-        HeaderProgressText.Visibility = NextChapterLabel.Visibility = ActualWidth >= 640 ? Visibility.Visible : Visibility.Collapsed;
         FileSelector.Visibility = ActualWidth >= 640 && _readerFiles.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
         SidePanel.BorderThickness = narrow ? new Thickness(0, 1, 0, 0) : new Thickness(1, 0, 0, 0);
+        LayoutReaderToolbar();
     }
 
     private void SetPanelOpen(bool open)

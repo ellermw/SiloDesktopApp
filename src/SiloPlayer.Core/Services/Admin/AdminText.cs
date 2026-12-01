@@ -1390,6 +1390,7 @@ public static class AdminText
         ["web.admin.common.title.header.libraries"] = "Libraries",
         ["web.admin.common.title.header.markerHistory"] = "Marker History",
         ["web.admin.common.title.header.nodes"] = "Nodes",
+        ["web.admin.common.title.header.issues"] = "Issues",
         ["web.admin.common.title.header.requests"] = "Requests",
         ["web.admin.common.title.header.sections"] = "Sections",
         ["web.admin.common.title.header.subtitles"] = "Subtitles",
@@ -1408,6 +1409,7 @@ public static class AdminText
         ["web.admin.common.title.tab.libraries"] = "Admin Libraries",
         ["web.admin.common.title.tab.markerHistory"] = "Admin Marker History",
         ["web.admin.common.title.tab.nodes"] = "Admin Nodes",
+        ["web.admin.common.title.tab.issues"] = "Admin Issues",
         ["web.admin.common.title.tab.requests"] = "Admin Requests",
         ["web.admin.common.title.tab.sections"] = "Admin Sections",
         ["web.admin.common.title.tab.subtitles"] = "Admin Subtitles",
@@ -1497,6 +1499,8 @@ public static class AdminText
         ["web.admin.settings.search.playback.setting.transcoding"] = "Transcoding",
         ["web.admin.settings.search.playback.setting.videoTranscoding"] = "Video transcoding",
         ["web.admin.settings.search.playback.setting.watchBehavior"] = "Watch behavior",
+        ["web.admin.settings.search.issues.description"] = "Turn issues on or off and connect an issue tracker.",
+        ["web.admin.settings.search.issues.label"] = "Issues",
         ["web.admin.settings.search.requests.description"] = "Approval, request limits, Sonarr and Radarr servers, and request routing.",
         ["web.admin.settings.search.requests.label"] = "Requests",
         ["web.admin.settings.search.requests.setting.4kServer"] = "4K server",
@@ -1552,6 +1556,8 @@ public static class AdminText
         ["web.admin.shell.nav.page.playbackHistory.label"] = "Playback History",
         ["web.admin.shell.nav.page.requestDiscover.description"] = "The rows on the Requests page's Discover tab: charts, filters, and lists.",
         ["web.admin.shell.nav.page.requestDiscover.label"] = "Discover Page",
+        ["web.admin.shell.nav.page.issues.description"] = "Review reported issues and reply to reporters.",
+        ["web.admin.shell.nav.page.issues.label"] = "Issues",
         ["web.admin.shell.nav.page.requests.description"] = "Review, approve, and decline media requests.",
         ["web.admin.shell.nav.page.requests.label"] = "Requests",
         ["web.admin.shell.nav.page.sections.description"] = "Rows on Home and on library pages.",
@@ -1565,6 +1571,7 @@ public static class AdminText
         ["web.admin.shell.nav.topic.downloads"] = "Downloads",
         ["web.admin.shell.nav.topic.libraries"] = "Libraries",
         ["web.admin.shell.nav.topic.playback"] = "Playback",
+        ["web.admin.shell.nav.topic.issues"] = "Issues",
         ["web.admin.shell.nav.topic.requests"] = "Requests",
         ["web.admin.shell.nav.topic.users"] = "Users",
         ["web.admin.shell.sidebar.pendingRequests"] = "{count, plural, one {, {count_text} needs approval} other {, {count_text} need approval}}",
@@ -1920,7 +1927,7 @@ public static class AdminText
 
     public static string FormatNumber(long value) => value.ToString("N0", CultureInfo.CurrentCulture);
 
-    private static IReadOnlyDictionary<string, object?> ToDictionary(object? values)
+    internal static IReadOnlyDictionary<string, object?> ToDictionary(object? values)
     {
         if (values is null) return new Dictionary<string, object?>();
         if (values is IReadOnlyDictionary<string, object?> ready) return ready;

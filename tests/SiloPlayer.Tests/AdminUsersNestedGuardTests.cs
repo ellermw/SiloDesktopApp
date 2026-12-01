@@ -9,6 +9,8 @@ namespace SiloPlayer.Tests;
 
 public sealed class AdminUsersNestedGuardTests
 {
+    private const string SettingValues = "/api/v2/admin/users/2/settings/values?limit=200";
+
     private sealed class Fixture : IDisposable
     {
         internal readonly AdminMonitorKit Kit = AdminMonitorKit.Create();
@@ -131,6 +133,184 @@ public sealed class AdminUsersNestedGuardTests
         await fixture.Send(new(AdminUsersOperation.ResetSetting, Identity: identity, SettingKey: "removed.key", Readbacks: [baseline]));
         Assert.Contains("DELETE /api/v2/admin/users/2/settings/values/removed.key" + identity.Query(), fixture.Kit.Http.Requests);
         Assert.Equal(1, fixture.Writes);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task ExactPreferenceAlreadyGoneSucceedsInEitherRaceWindow(bool device, bool afterGuard)
+    {
+        using var fixture = new Fixture();
+        var identity = device ? new AdminUserSettingIdentity("profile_device", "p2", DeviceId: "device/a") : new("account");
+        var key = device ? "playback.auto_skip_intro" : "synthetic.setting";
+        var otherIdentity = device ? identity with { DeviceId = "device/b" } : new("profile", "p2");
+        var other = PreferenceRow(otherIdentity, key);
+        var reviewed = device
+            ? PreferencePage(PreferenceRow(identity, key), PreferenceRow(identity, "playback.intro_skip_mode"), other)
+            : PreferencePage(PreferenceRow(identity, key), other);
+        var baseline = fixture.Snapshot(SettingValues, reviewed);
+        void RemoveElsewhere() => fixture.Snapshot(SettingValues, PreferencePage(other));
+        if (afterGuard) RefusePreferenceDelete(fixture, RemoveElsewhere);
+        else RemoveElsewhere();
+
+        await fixture.Send(new(AdminUsersOperation.ResetSetting, Identity: identity, SettingKey: key, Readbacks: [baseline]));
+
+        var deletes = fixture.Kit.Http.Requests.Where(request => request.StartsWith("DELETE ")).ToArray();
+        if (afterGuard) Assert.Equal("DELETE /api/v2/admin/users/2/settings/values/" + key + identity.Query(), Assert.Single(deletes));
+        else Assert.Empty(deletes);
+        Assert.Equal(afterGuard ? 2 : 1, fixture.Kit.Http.Requests.Count(request => request == "GET " + SettingValues));
+    }
+
+    [Fact]
+    public async Task PreferenceRemovalProofFollowsCurrentPageBoundaries()
+    {
+        using var fixture = new Fixture();
+        var identity = new AdminUserSettingIdentity("account");
+        var main = PreferenceRow(identity, "first");
+        var other = PreferenceRow(identity, "other");
+        var last = PreferenceRow(identity, "yet-another");
+        var baseline = fixture.Snapshot(SettingValues, PreferencePageWithCursor("old", main));
+        var tail = fixture.Snapshot(SettingValues + "&cursor=old", PreferencePage(other, last));
+        fixture.Snapshot(SettingValues, PreferencePageWithCursor("new", other));
+        fixture.Snapshot(SettingValues + "&cursor=new", PreferencePage(last));
+
+        await fixture.Send(new(AdminUsersOperation.ResetSetting, Identity: identity, SettingKey: "first", Readbacks: [baseline, tail]));
+
+        Assert.Contains("GET " + SettingValues + "&cursor=new", fixture.Kit.Http.Requests);
+        Assert.DoesNotContain("GET " + SettingValues + "&cursor=old", fixture.Kit.Http.Requests);
+        Assert.Equal(0, fixture.Writes);
+    }
+
+    [Fact]
+    public async Task PreferenceRemovalRequiresThePairedIntroKeyToBeGoneOnLaterPages()
+    {
+        using var fixture = new Fixture();
+        var identity = new AdminUserSettingIdentity("profile_device", "p2", DeviceId: "device/a");
+        const string key = "playback.intro_skip_mode";
+        var companion = PreferenceRow(identity, "playback.auto_skip_intro");
+        var other = PreferenceRow(identity, "another.setting");
+        var baseline = fixture.Snapshot(SettingValues, PreferencePage(PreferenceRow(identity, key), companion, other));
+        RefusePreferenceDelete(fixture, () =>
+        {
+            fixture.Snapshot(SettingValues, PreferencePageWithCursor("second", other));
+            fixture.Snapshot(SettingValues + "&cursor=second", PreferencePage(companion));
+        });
+
+        var error = await Assert.ThrowsAsync<ApiException>(() => fixture.Send(new(AdminUsersOperation.ResetSetting, Identity: identity, SettingKey: key, Readbacks: [baseline])));
+        Assert.Equal(404, error.StatusCode);
+        Assert.Contains("GET " + SettingValues + "&cursor=second", fixture.Kit.Http.Requests);
+        Assert.Equal(1, fixture.Writes);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnUnrelatedPreferenceChangeStillRequiresReview(bool afterGuard)
+    {
+        using var fixture = new Fixture();
+        var identity = new AdminUserSettingIdentity("account");
+        var baseline = fixture.Snapshot(SettingValues, PreferencePage(PreferenceRow(identity, "removed.key"), PreferenceRow(identity, "kept.key")));
+        void ChangeElsewhere() => fixture.Snapshot(SettingValues, PreferencePage(PreferenceRow(identity, "kept.key", 2)));
+        if (afterGuard) RefusePreferenceDelete(fixture, ChangeElsewhere);
+        else ChangeElsewhere();
+
+        await Assert.ThrowsAsync<AdminUsersReviewRequiredException>(() => fixture.Send(new(AdminUsersOperation.ResetSetting, Identity: identity, SettingKey: "removed.key", Readbacks: [baseline])));
+        Assert.Equal(afterGuard ? 1 : 0, fixture.Writes);
+    }
+
+    [Fact]
+    public async Task ADeleteRouteRefusalIsPreservedWhenTheSettingStillExists()
+    {
+        using var fixture = new Fixture();
+        var identity = new AdminUserSettingIdentity("account");
+        var baseline = fixture.Snapshot(SettingValues, PreferencePage(PreferenceRow(identity, "retained.key")));
+        RefusePreferenceDelete(fixture, () => { });
+
+        var error = await Assert.ThrowsAsync<ApiException>(() => fixture.Send(new(AdminUsersOperation.ResetSetting, Identity: identity, SettingKey: "retained.key", Readbacks: [baseline])));
+        Assert.Equal("route_gone", error.ErrorCode);
+        Assert.Equal(1, fixture.Writes);
+    }
+
+    [Fact]
+    public async Task AnIncompleteReadCannotConfirmARemovalAfterDeleteRefusal()
+    {
+        using var fixture = new Fixture();
+        var identity = new AdminUserSettingIdentity("account");
+        var other = PreferenceRow(identity, "kept.key");
+        var baseline = fixture.Snapshot(SettingValues, PreferencePage(PreferenceRow(identity, "removed.key"), other));
+        RefusePreferenceDelete(fixture, () =>
+        {
+            fixture.Snapshot(SettingValues, PreferencePageWithCursor("second", other));
+            fixture.Snapshot(SettingValues + "&cursor=second", PreferencePageWithCursor("second", other));
+        });
+
+        var error = await Assert.ThrowsAsync<ApiException>(() => fixture.Send(new(AdminUsersOperation.ResetSetting, Identity: identity, SettingKey: "removed.key", Readbacks: [baseline])));
+        Assert.Equal("route_gone", error.ErrorCode);
+        Assert.Equal(1, fixture.Writes);
+    }
+
+    [Fact]
+    public async Task AChangedAccountAfterDeleteRefusalStillRequiresReview()
+    {
+        using var fixture = new Fixture();
+        var identity = new AdminUserSettingIdentity("account");
+        var baseline = fixture.Snapshot(SettingValues, PreferencePage(PreferenceRow(identity, "removed.key")));
+        RefusePreferenceDelete(fixture, () =>
+        {
+            fixture.Snapshot(SettingValues, PreferencePage());
+            fixture.Reads["/api/v2/admin/users/2"]["username"] = "Replaced target";
+        });
+
+        await Assert.ThrowsAsync<AdminUsersReviewRequiredException>(() => fixture.Send(new(AdminUsersOperation.ResetSetting, Identity: identity, SettingKey: "removed.key", Readbacks: [baseline])));
+        Assert.Equal(1, fixture.Writes);
+    }
+
+    [Fact]
+    public async Task RetiredAdminCannotReadBackOrCompleteTheRemoval()
+    {
+        using var fixture = new Fixture();
+        var identity = new AdminUserSettingIdentity("account");
+        var baseline = fixture.Snapshot(SettingValues, PreferencePage(PreferenceRow(identity, "removed.key")));
+        RefusePreferenceDelete(fixture, () =>
+        {
+            fixture.Snapshot(SettingValues, PreferencePage());
+            fixture.Authority.Retire();
+        });
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => fixture.Send(new(AdminUsersOperation.ResetSetting, Identity: identity, SettingKey: "removed.key", Readbacks: [baseline])));
+        Assert.Equal(1, fixture.Writes);
+        Assert.Equal(1, fixture.Kit.Http.Requests.Count(request => request == "GET " + SettingValues));
+    }
+
+    private static JsonObject PreferenceRow(AdminUserSettingIdentity identity, string key, int value = 1)
+    {
+        var row = identity.ToRow();
+        row["key"] = key;
+        row["value"] = value;
+        return row;
+    }
+
+    private static string PreferencePage(params JsonObject[] rows) => PreferencePageWithCursor(null, rows);
+
+    private static string PreferencePageWithCursor(string? cursor, params JsonObject[] rows) => new JsonObject
+    {
+        ["items"] = new JsonArray(rows.Select(row => row.DeepClone()).ToArray()),
+        ["page"] = new JsonObject { ["has_more"] = cursor != null, ["next_cursor"] = cursor },
+        ["revision"] = 30,
+    }.ToJsonString();
+
+    private static void RefusePreferenceDelete(Fixture fixture, Action afterGuard)
+    {
+        var previous = fixture.Kit.Http.Respond;
+        fixture.Kit.Http.Respond = (request, token) =>
+        {
+            if (request.Method != HttpMethod.Delete) return previous(request, token);
+            fixture.Writes++;
+            afterGuard();
+            return Task.FromResult(AdminMonitorKit.Json("""{"code":"route_gone"}""", HttpStatusCode.NotFound));
+        };
     }
 
     [Fact]

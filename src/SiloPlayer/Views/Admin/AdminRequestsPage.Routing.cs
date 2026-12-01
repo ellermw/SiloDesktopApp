@@ -140,7 +140,7 @@ public sealed partial class AdminRequestsPage
             var body = form.Read();
             if (!J.Flag(_capabilities, "routing_series_status") && body["conditions"] is JsonObject conditions && (conditions.ContainsKey("series_statuses") || conditions.ContainsKey("exclude_series_statuses"))) throw new ArgumentException("This server does not support series status conditions. Review this rule on a server that supports them.");
             if (current == null) await _api.CreateRouteAsync(lease, body); else await _api.SaveDocumentAsync(lease, current, body);
-        }, reload: current == null ? RefreshConfigurationAsync : () => EditRuleAsync(J.Text(data, "id")));
+        }, reload: current == null ? RefreshConfigurationAsync : () => EditRuleAsync(J.Text(data, "id")), errorBox: true);
         if (Owner is { IsCurrent: true }) await RefreshConfigurationAsync();
     }
     private RequestForm ConditionsForm(JsonObject data, string media)
