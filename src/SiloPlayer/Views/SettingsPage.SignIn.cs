@@ -114,7 +114,13 @@ public sealed partial class SettingsPage
     {
         AccountSignInBody.Children.Clear();
         AccountSignInGroup.Visibility = _signInProviders.Count == 0 && _signInIdentities.Items.Count == 0 && _signInMessage is null ? Visibility.Collapsed : Visibility.Visible;
-        if (_signInMessage is { } message) AccountSignInBody.Children.Add(SignInSurface(new StackPanel { Children = { SignInText(message, _signInMessageIsError) } }));
+        if (_signInMessage is { } message)
+        {
+            var label = SignInText(message);
+            AccountSignInBody.Children.Add(_signInMessageIsError
+                ? SiloPlayer.Controls.ErrorNotice.Wrap(label, new Thickness(12), .3)
+                : SignInSurface(new StackPanel { Children = { label } }));
+        }
         foreach (var identity in _signInIdentities.Items)
         {
             var row = new StackPanel { Spacing = 4 };
@@ -217,7 +223,14 @@ public sealed partial class SettingsPage
                         if (!Current() || !ReferenceEquals(attempt, _signInHandshake) || !attempt.TryConsumeCallback(uri, out var callback)) return false;
                         try
                         {
-                            if (callback.Error.Length != 0) throw new ApiException(callback.Error, ExternalSignInErrors.Describe(callback.Error, linking: true), 400);
+                            if (callback.Error.Length != 0)
+                            {
+                                _signInMessage = ExternalSignInErrors.Describe(callback.Error, linking: true);
+                                _signInMessageIsError = true;
+                                _signInBusy = false;
+                                RenderAccountSignIn();
+                                return true;
+                            }
                             await SignInApi.CompleteAccountIdentityLinkAsync(context, callback.Code, attempt.CodeVerifier, ct);
                             if (!Current()) return true;
                             _signInMessage = L("web.settings.accountSignIn.linked", "Your account is connected to the sign-in provider."); _signInMessageIsError = false;
