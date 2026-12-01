@@ -84,10 +84,11 @@ public sealed record AdminLibraryEditorState
 
     private IReadOnlyList<AdminProviderChainItem> EpisodeChain => RemoteChains.TryGetValue("episode", out var chain) ? chain : [];
 
-    public string EpisodeOrderProvider => EpisodeOrderChoice.Length > 0
-        ? EpisodeOrderChoice
-        : EpisodeChain.Where(item => item.Enabled).Select(item => item.ProviderSlug.ToLowerInvariant())
+    private string InheritedEpisodeOrderProvider =>
+        EpisodeChain.Where(item => item.Enabled).Select(item => item.ProviderSlug.ToLowerInvariant())
             .FirstOrDefault(slug => slug is "tvdb" or "tmdb") ?? "tvdb";
+    internal string EffectiveSavedEpisodeOrderProvider => SavedEpisodeOrderProvider.Length > 0 ? SavedEpisodeOrderProvider : InheritedEpisodeOrderProvider;
+    public string EpisodeOrderProvider => EpisodeOrderChoice.Length > 0 ? EpisodeOrderChoice : InheritedEpisodeOrderProvider;
     public string EpisodeOrderFallback => EpisodeOrderProvider == "tvdb" ? "tmdb" : "tvdb";
     public bool EpisodeOrderFallbackEnabled
     {
@@ -99,7 +100,7 @@ public sealed record AdminLibraryEditorState
                 item.Enabled && string.Equals(item.ProviderSlug, fallback, StringComparison.OrdinalIgnoreCase));
         }
     }
-    public bool EpisodeOrderChanged => IsEditing && Support.EpisodeOrder && EpisodeOrderChoice != SavedEpisodeOrderProvider;
+    public bool EpisodeOrderChanged => IsEditing && Support.EpisodeOrder && EpisodeOrderChoice.Length > 0 && EpisodeOrderChoice != EffectiveSavedEpisodeOrderProvider;
 
     /// <summary>Nothing truthful to show until the saved chain (when editing) and the type's defaults have arrived.</summary>
     public bool ChainLoading => !ChainDirty && ((DefaultsType != Type && !DefaultsFailed) || (Library != null && CurrentChain == null && !CurrentChainFailed));
@@ -271,8 +272,12 @@ public sealed class AdminLibraryEditorSession : IDisposable
     public void SetEpisodeOrderProvider(string value)
     {
         if (value is not ("tvdb" or "tmdb") || _owner.State.Capabilities?.EpisodeOrdering != true) return;
-        Edit(state => state.IsEditing && state.Support.EpisodeOrder && state.EpisodeOrderChoice != value
-            ? state with { EpisodeOrderChoice = value } : state);
+        Edit(state =>
+        {
+            if (!state.IsEditing || !state.Support.EpisodeOrder) return state;
+            var choice = value == state.EffectiveSavedEpisodeOrderProvider ? state.SavedEpisodeOrderProvider : value;
+            return state.EpisodeOrderChoice != choice ? state with { EpisodeOrderChoice = choice } : state;
+        });
     }
 
     public void ToggleTrailerKind(string kind) => Edit(state => state with

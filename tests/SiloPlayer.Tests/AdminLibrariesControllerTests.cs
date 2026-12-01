@@ -160,9 +160,10 @@ public sealed partial class AdminLibrariesControllerTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task EpisodeOrderDraftOnlyWritesChangesWhenTheCapabilityIsAdvertised(bool supported)
+    [InlineData(true, "tvdb", "tvdb", "tmdb")]
+    [InlineData(false, "tvdb", "tvdb", "tmdb")]
+    [InlineData(true, "", "tmdb", "tvdb")]
+    public async Task EpisodeOrderDraftOnlyWritesChangesWhenTheCapabilityIsAdvertised(bool supported, string savedOrder, string currentOrder, string otherOrder)
     {
         var (kit, authority, controller, server, _, _) = Create();
         using (kit) using (authority) using (controller)
@@ -172,31 +173,39 @@ public sealed partial class AdminLibrariesControllerTests
             {
                 if (request.RequestUri!.AbsolutePath == "/api/v2/libraries/capabilities")
                     return AdminMonitorKit.Json(supported ? """{"episode_ordering":true}""" : "{}");
+                if (request.RequestUri.AbsolutePath is "/api/v2/libraries/1/providers" or "/api/v2/libraries/provider-defaults")
+                    return AdminMonitorKit.Json("""{"levels":[{"content_level":"episode","entries":[{"plugin_installation_id":"9","capability_id":"meta","provider_slug":"tmdb","enabled":true}]}]}""");
                 if (request.Method != HttpMethod.Patch) return null;
                 using var json = JsonDocument.Parse(request.Content!.ReadAsStringAsync().Result);
                 patches.Add(json.RootElement.Clone());
                 return AdminMonitorKit.Json("""{"type":"conflict","title":"Refresh is running.","status":409}""", HttpStatusCode.Conflict);
             };
             await controller.OpenAsync();
-            var library = new AdminLibrary { Id = "1", Type = "series", Name = "Shows", Paths = ["/shows"], EpisodeOrderProvider = "tvdb" };
+            var library = new AdminLibrary { Id = "1", Type = "series", Name = "Shows", Paths = ["/shows"], EpisodeOrderProvider = savedOrder };
             using var session = AdminLibraryEditorSession.Begin(controller, library);
+            await session.LoadAsync();
 
-            Assert.Equal("tvdb", session.State.EpisodeOrderProvider);
+            Assert.Equal(currentOrder, session.State.EpisodeOrderProvider);
             Assert.False(session.State.IsDirty);
-            session.SetEpisodeOrderProvider("tmdb");
+            session.SetEpisodeOrderProvider(currentOrder);
+            Assert.False(session.State.IsDirty);
+            Assert.Null(AdminLibraryEditorSession.BuildBody(session.State).EpisodeOrderProvider);
+
+            session.SetEpisodeOrderProvider(otherOrder);
             Assert.Equal(supported, session.State.IsDirty);
-            session.SetEpisodeOrderProvider("tvdb");
+            session.SetEpisodeOrderProvider(currentOrder);
+            Assert.Equal(savedOrder, session.State.EpisodeOrderChoice);
             Assert.False(session.State.IsDirty);
             await session.SubmitAsync();
             Assert.False(Assert.Single(patches).TryGetProperty("episode_order_provider", out _));
 
-            session.SetEpisodeOrderProvider("tmdb");
+            session.SetEpisodeOrderProvider(otherOrder);
             await session.SubmitAsync();
             Assert.Equal(2, patches.Count);
             Assert.Equal(supported, patches[1].TryGetProperty("episode_order_provider", out var provider));
             if (supported)
             {
-                Assert.Equal("tmdb", provider.GetString());
+                Assert.Equal(otherOrder, provider.GetString());
                 Assert.Equal("Refresh is running.", session.State.Failure);
                 Assert.True(session.State.IsDirty);
                 Assert.True(session.State.CanSave);

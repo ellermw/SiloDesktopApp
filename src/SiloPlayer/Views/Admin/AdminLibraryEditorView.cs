@@ -956,7 +956,6 @@ internal sealed class AdminLibraryEditorView : Grid
             AutomationProperties.SetName(pill, label);
             AutomationProperties.SetAutomationId(pill, "LibraryEditorEpisodeOrder_" + provider);
             pill.Checked += (_, _) => Session.SetEpisodeOrderProvider(provider);
-            pill.Click += (_, _) => Session.SetEpisodeOrderProvider(provider);
             pills.Children.Add(pill);
         }
         stack.Children.Add(frame);
