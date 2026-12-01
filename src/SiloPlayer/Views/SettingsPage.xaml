@@ -767,7 +767,7 @@
 
                     </StackPanel>
                 </Border>
-                <controls:PlaybackConnectionSettingsControl />
+                <controls:PlaybackConnectionSettingsControl x:Name="PlaybackConnectionPanel" />
                 <Border Style="{StaticResource SettingsGroupStyle}">
                     <StackPanel Spacing="0">
                         <TextBlock Text="Skipping" loc:Localized.Text="web.settings.playback.skipping.title" FontSize="15" FontWeight="SemiBold" />
