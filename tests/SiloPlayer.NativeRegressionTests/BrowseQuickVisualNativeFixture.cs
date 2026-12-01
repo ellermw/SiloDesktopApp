@@ -50,7 +50,7 @@ internal static class BrowseQuickVisualNativeFixture
                     var closing = active.ShowAsync().AsTask();
                     await Task.Delay(100);
                     await Field<Task>(active, "_scopeLoadTask");
-                    if (state == "requests-library") await PlaceholderProbeAsync(active, width);
+                    if (state == "requests-library") await PlaceholderProbeAsync(active, owner, width, Check);
                     if (state != "initial")
                     {
                         ((TextBox)active.FindName("SearchBox")).Text = "Alpha";
@@ -139,7 +139,7 @@ internal static class BrowseQuickVisualNativeFixture
     /// Official 66665a81c (#5470): a search placeholder too long for its box. Global search's request placeholder in the shipped languages
     /// with the longest one (Polish, Ukrainian, Russian), at this width: logs whether the placeholder is cut, and how, and captures it.
     /// </summary>
-    private static async Task PlaceholderProbeAsync(GlobalSearchDialog dialog, int width)
+    private static async Task PlaceholderProbeAsync(GlobalSearchDialog dialog, Grid owner, int width, Action<bool, string> check)
     {
         var box = (TextBox)dialog.FindName("SearchBox");
         try
@@ -157,7 +157,15 @@ internal static class BrowseQuickVisualNativeFixture
                 var cut = natural.DesiredSize.Width > room + 0.5;
                 Program.Log($"PLACEHOLDER PROBE {language}/{width}: '{shown.Text}' needs {natural.DesiredSize.Width:0.0} px, has {room:0.0} px; {(cut ? "CUT" : "fits")}; trimming={shown.TextTrimming}, trimmed={shown.IsTextTrimmed}");
                 if (cut) await Capture((FrameworkElement)dialog.Content, $"quick-placeholder-{language}-{width}.png");
+                if (cut) check(shown.TextTrimming == TextTrimming.CharacterEllipsis && shown.IsTextTrimmed, $"Global search's {language} placeholder at {width} px ends in an ellipsis instead of stopping mid-word");
             }
+            // A plain TextBox (the implicit style) too: its placeholder part trims with an ellipsis, so every search box built on it does.
+            var plain = new TextBox { Width = 160, PlaceholderText = "Search library or find titles to request..." };
+            owner.Children.Add(plain); plain.UpdateLayout(); await Task.Delay(120); plain.UpdateLayout();
+            var part = Descendants<TextBlock>(plain).FirstOrDefault(text => text.Name == "PlaceholderTextContentPresenter");
+            Program.Log($"PLACEHOLDER PROBE plain TextBox: part={(part != null)}, trimming={part?.TextTrimming}, trimmed={part?.IsTextTrimmed}");
+            check(part is { TextTrimming: TextTrimming.CharacterEllipsis, IsTextTrimmed: true }, "A plain TextBox's long placeholder ends in an ellipsis");
+            owner.Children.Remove(plain);
         }
         finally
         {

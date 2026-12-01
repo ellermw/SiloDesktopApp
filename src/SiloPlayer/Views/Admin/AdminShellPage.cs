@@ -1481,7 +1481,7 @@ public sealed partial class AdminShellPage : Page
                     <TextBlock x:Name="PlaceholderTextContentPresenter" Text="{TemplateBinding PlaceholderText}"
                                Padding="{TemplateBinding Padding}" Foreground="{StaticResource SecondaryTextBrush}"
                                FontSize="{TemplateBinding FontSize}" FontFamily="{TemplateBinding FontFamily}"
-                               VerticalAlignment="Center" IsHitTestVisible="False" />
+                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center" IsHitTestVisible="False" />
                 </Grid>
             </ControlTemplate>
             """);
