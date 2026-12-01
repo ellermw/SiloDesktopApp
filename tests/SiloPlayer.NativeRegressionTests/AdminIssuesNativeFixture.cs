@@ -10,6 +10,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using SiloPlayer.Controls;
@@ -44,6 +45,9 @@ internal static class AdminIssuesNativeFixture
             if (path == Issues + "/counts") return Json(JsonSerializer.Serialize(new { open = 7, resolved = 2, dismissed = 1, enabled = Enabled }));
             if (path == Settings) return Json(JsonSerializer.Serialize(new { enabled = Enabled, etag = "\"settings\"" }));
             if (path == "/api/v2/catalog/items/fallback") return Json("""{"content_id":"fallback","type":"movie","title":"Catalog title"}""");
+            if (path.StartsWith("/api/v2/catalog/items/", StringComparison.Ordinal)) return Problem(404, "Catalog title unavailable.");
+            if (path is "/api/v2/admin/issue-trackers" or "/api/v2/admin/issue-trackers/available")
+                return Json("""{"items":[]}""");
             if (path == Issues)
             {
                 if (QueueGate is { } gate) await gate.Task.WaitAsync(ct);
@@ -230,6 +234,9 @@ internal static class AdminIssuesNativeFixture
                 var bounds = element.TransformToVisual(host).TransformBounds(new(0, 0, element.ActualWidth, element.ActualHeight));
                 Check(bounds.Left >= -1 && bounds.Right <= host.ActualWidth + 1 && bounds.Width > 0,
                     $"{state} at {width} {scale} fits the horizontal viewport");
+                if (state is "queue-loading" or "queue-populated" or "queue-catalog-title")
+                    Check(Find<Border>(element, "AdminIssuesTitleFilter") is { Visibility: Visibility.Visible, ActualWidth: > 0, ActualHeight: > 0 },
+                        $"{state} at {width} {scale} places the active title filter");
                 await Capture(host, $"issues-{state}-{width}-{scale}.png");
             }
         }
@@ -253,7 +260,9 @@ internal static class AdminIssuesNativeFixture
         Visuals(root).OfType<T>().FirstOrDefault(element => AutomationProperties.GetAutomationId(element) == id);
 
     private static bool HasText(DependencyObject root, string text) =>
-        Visuals(root).OfType<TextBlock>().Any(block => block.Visibility == Visibility.Visible && block.Text.Contains(text, StringComparison.Ordinal));
+        Visuals(root).OfType<TextBlock>().Any(block => block.Visibility == Visibility.Visible &&
+            (block.Text.Contains(text, StringComparison.Ordinal) ||
+             block.Inlines.OfType<Run>().Any(run => run.Text.Contains(text, StringComparison.Ordinal))));
 
     private static IEnumerable<DependencyObject> Visuals(DependencyObject? root)
     {

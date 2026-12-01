@@ -37,12 +37,13 @@ public sealed partial class AdminIssuesPage : Page, IAdminPageSuspension, IAdmin
         HorizontalContentAlignment = HorizontalAlignment.Stretch,
     };
     private readonly TextBox _search = new() { MinWidth = 0, MaxWidth = 384, MinHeight = 32, HorizontalAlignment = HorizontalAlignment.Stretch };
-    private readonly Button _settings = Button(T("page.settingsLink"), "AdminIssuesSettings", icon: "settings");
-    private readonly Button _refresh = Button(T("queue.refresh"), "AdminIssuesRefresh", "GhostButtonStyle", "refresh");
+    private readonly Button _settings = Button(T("page.settingsLink"), "AdminIssuesSettings", icon: "settings-2");
+    private readonly Button _refresh = Button(T("queue.refresh"), "AdminIssuesRefresh", "GhostButtonStyle", "refresh-cw");
     private readonly ComboBox _category = U.Select(T("queue.categoryLabel"), "AdminIssuesCategory",
         new[] { ("", T("queue.allCategories")) }.Concat(IssuesApi.Categories.Select(key => (key, IssueText.CategoryLabel(key)))));
     private readonly Border _disabled;
     private readonly Border _titleFilter;
+    private readonly LogsWrapPanel _filters;
     private AdminRouteRequest _request = new(AdminRoute.IssueQueue);
     private AdminAuthorityLifetime? _lifetime;
     private AdminIssueQueue? _queue;
@@ -84,7 +85,7 @@ public sealed partial class AdminIssuesPage : Page, IAdminPageSuspension, IAdmin
         chip.Children.Add(_filterLabel);
         Grid.SetColumn(clear, 1);
         chip.Children.Add(clear);
-        _titleFilter = Panel(chip, 12, 4, border: true);
+        _titleFilter = WithId(Panel(chip, 12, 4, border: true), "AdminIssuesTitleFilter");
         _settings.Click += (_, _) => AdminShellPage.Open(new(AdminRoute.IssueSettings));
         _refresh.Click += async (_, _) => await RefreshQueueAsync();
         _category.SelectionChanged += async (_, _) =>
@@ -92,13 +93,14 @@ public sealed partial class AdminIssuesPage : Page, IAdminPageSuspension, IAdmin
             if (!_syncing && _queue is { } queue)
                 await queue.SetFilterAsync(queue.Filter with { Category = AdminIssueQueue.NonEmpty(Selected(_category)) });
         };
-        var filters = new LogsWrapPanel { Spacing = 8, RowSpacing = 8, Children = { _search, _category, _titleFilter, _refresh } };
-        filters.SizeChanged += (_, e) => _search.Width = Math.Min(384, Math.Max(0, e.NewSize.Width));
+        _filters = new LogsWrapPanel { Spacing = 8, RowSpacing = 8, TrailingActions = _refresh,
+            Children = { _search, _category, _titleFilter, _refresh } };
+        _filters.SizeChanged += (_, e) => _search.Width = Math.Min(384, Math.Max(0, e.NewSize.Width));
         _body.Padding = new(0, 0, 0, 32);
         _body.Children.Add(Header(T("page.title"), T("page.subtitle"), _settings));
         _body.Children.Add(_disabled);
         _body.Children.Add(_tabs);
-        _body.Children.Add(filters);
+        _body.Children.Add(_filters);
         _body.Children.Add(_results);
         _scroll.Content = _body;
         var root = new Grid { Children = { _scroll } };
@@ -266,19 +268,22 @@ public sealed partial class AdminIssuesPage : Page, IAdminPageSuspension, IAdmin
         return text;
     }
 
-    private void RenderTitleFilter(AdminIssueQueue queue)
+    private void RenderTitleFilter(AdminIssueQueue? queue)
     {
-        _titleFilter.Visibility = Visible(queue.Filter.ContentId != null);
-        _filterLabel.Text = (queue.TitleFilterName() ?? _catalogTitle) is { } title
+        var visibility = Visible(queue?.Filter.ContentId != null);
+        var label = (queue?.TitleFilterName() ?? _catalogTitle) is { } title
             ? T("queue.titleFilter", new { title }) : T("queue.titleFilterUnknown");
+        if (_titleFilter.Visibility == visibility && _filterLabel.Text == label) return;
+        _filterLabel.Text = label;
+        _titleFilter.Visibility = visibility;
+        _filters.InvalidateMeasure();
     }
 
     private void RenderQueue()
     {
         _results.Children.Clear();
         var queue = _queue;
-        _titleFilter.Visibility = Visibility.Collapsed;
-        if (queue != null) RenderTitleFilter(queue);
+        RenderTitleFilter(queue);
         if (queue == null || queue is { Loading: true, Rows.Count: 0 })
         {
             var skeletons = Stack(8);
