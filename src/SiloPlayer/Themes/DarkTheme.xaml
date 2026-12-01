@@ -326,7 +326,6 @@
         <Setter Property="Background" Value="{StaticResource BorderBrush}" />
     </Style>
     <Style TargetType="MenuFlyoutItem">
-        <Setter Property="Height" Value="32" />
         <Setter Property="MinHeight" Value="32" />
         <Setter Property="Padding" Value="8,6" />
         <Setter Property="FontSize" Value="14" />
@@ -334,7 +333,6 @@
         <Setter Property="CornerRadius" Value="{StaticResource RadiusSM}" />
     </Style>
     <Style TargetType="ToggleMenuFlyoutItem">
-        <Setter Property="Height" Value="32" />
         <Setter Property="MinHeight" Value="32" />
         <Setter Property="Padding" Value="8,6" />
         <Setter Property="FontSize" Value="14" />
@@ -664,8 +662,7 @@
 
     <!-- ===== Destructive Button Style (delete/revoke confirmations) ===== -->
 <Style x:Key="WebUiLineTabStyle" TargetType="Button" BasedOn="{StaticResource GhostButtonStyle}">
-            <Setter Property="Height" Value="29" />
-            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="MinHeight" Value="29" />
             <Setter Property="Padding" Value="12,4" />
             <Setter Property="FontSize" Value="14" />
             <Setter Property="CornerRadius" Value="0" />

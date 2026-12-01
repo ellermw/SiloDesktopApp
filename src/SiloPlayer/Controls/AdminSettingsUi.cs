@@ -416,6 +416,8 @@ internal sealed class AdminSettingsRow : Grid
             // The official slot is 64 wide with nowrap text that may overflow it; a Canvas keeps the slot width without clipping.
             var unitText = AdminSettingsUi.Text(unit, 13, true); unitText.TextWrapping = TextWrapping.NoWrap; unitText.VerticalAlignment = VerticalAlignment.Top;
             Canvas.SetTop(unitText, (36 - unitText.LineHeight) / 2);
+            // Re-centre on the 36px field when the line grows with the Large and Extra Large text sizes.
+            unitText.SizeChanged += (_, args) => Canvas.SetTop(unitText, (36 - args.NewSize.Height) / 2);
             _unit = new Canvas { Width = 64, Height = 36, VerticalAlignment = VerticalAlignment.Top, Children = { unitText } };
             Grid.SetColumn(_unit, 2); _layout.Children.Add(_unit);
         }

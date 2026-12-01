@@ -342,7 +342,7 @@ public sealed partial class EditMetadataDialog : ContentDialog
     private Grid Label(string key, string text)
     {
         var row = new Grid();
-        var labelBlock = new TextBlock { Text = text, FontSize = 12, Height = 12, LineHeight = 12, LineStackingStrategy = LineStackingStrategy.BlockLineHeight, VerticalAlignment = VerticalAlignment.Center, Foreground = Brush("SecondaryTextBrush"), FontWeight = FontWeights.Medium }.Keyed(FieldKey(key) ?? "");
+        var labelBlock = new TextBlock { Text = text, FontSize = 12, LineHeight = 12, LineStackingStrategy = LineStackingStrategy.BlockLineHeight, VerticalAlignment = VerticalAlignment.Center, Foreground = Brush("SecondaryTextBrush"), FontWeight = FontWeights.Medium }.Keyed(FieldKey(key) ?? "");
         _labelBlocks[key] = labelBlock; row.Children.Add(labelBlock);
         if (_state.FieldLockMap.TryGetValue(key, out var field))
         {

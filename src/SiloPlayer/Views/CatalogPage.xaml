@@ -21,7 +21,7 @@
         <Grid x:Name="HeaderGrid" Grid.Row="0" Margin="40,24,40,24" ColumnDefinitions="*,Auto" RowSpacing="12">
             <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
             <StackPanel Spacing="12">
-                <TextBlock x:Name="PageTitleText" Text="Catalog" FontSize="56" FontWeight="ExtraBold" CharacterSpacing="-50" LineHeight="53.2" LineStackingStrategy="BlockLineHeight"
+                <TextBlock x:Name="PageTitleText" Text="Catalog" TextWrapping="Wrap" FontSize="56" FontWeight="ExtraBold" CharacterSpacing="-50" LineHeight="53.2" LineStackingStrategy="BlockLineHeight"
                            Foreground="{StaticResource PrimaryTextBrush}" />
                 <TextBlock x:Name="PageSubtitleText" Text="Refine the archive by type, era, rating, or genre."
                            FontSize="14" LineHeight="20" LineStackingStrategy="BlockLineHeight" Foreground="{StaticResource SecondaryTextBrush}"/>

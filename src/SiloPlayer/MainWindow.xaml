@@ -782,7 +782,7 @@
 
                         <StackPanel x:Name="PlayingNextMetadata" HorizontalAlignment="Center" Spacing="5" MaxWidth="650">
                             <TextBlock x:Name="PlayingNextSeriesText" Text="" FontSize="24"
-                                       FontWeight="SemiBold" Foreground="White" HorizontalAlignment="Center" />
+                                       FontWeight="SemiBold" Foreground="White" HorizontalAlignment="Center" TextTrimming="CharacterEllipsis" />
                             <TextBlock x:Name="PlayingNextTitleText" Text="" FontSize="16"
                                        FontWeight="SemiBold" Foreground="#EBFFFFFF"
                                        TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis"
