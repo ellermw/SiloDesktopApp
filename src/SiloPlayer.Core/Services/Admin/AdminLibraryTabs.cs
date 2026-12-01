@@ -163,7 +163,7 @@ public static class AdminLibraryTabs
 /// that <c>&lt;bdi&gt;</c> stands for (a first-strong isolate around each name still let two Arabic
 /// names trade places, official #5639), so each separator is held between left-to-right marks
 /// (U+200E), which no name can reorder, and a name whose first strong letter is right-to-left reads
-/// in its own right-to-left embedding (U+202B â¦ U+202C). For display only: never send, compare or copy this form.
+/// in its own right-to-left embedding (U+202B ... U+202C). For display only: never send, compare or copy this form.
 /// </summary>
 public static class AdminPathText
 {
@@ -193,7 +193,7 @@ public static class AdminPathText
     public static string Isolate(string path)
     {
         if (string.IsNullOrEmpty(path)) return path ?? "";
-        var separator = path.Contains('/') ? '/' : '\';
+        var separator = path.Contains('/') ? '/' : '\\';
         var text = new System.Text.StringBuilder(path.Length + 16);
         var start = 0;
         for (var separators = 0; separators < MaxSeparators; separators++)
