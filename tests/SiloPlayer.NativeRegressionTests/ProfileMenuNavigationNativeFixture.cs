@@ -274,12 +274,12 @@ internal static class ProfileMenuNavigationNativeFixture
             var path = request.RequestUri.AbsolutePath;
             if (path == "/api/v2/profiles" && FailProfiles)
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("{}") });
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "issues-list" && path.StartsWith("/api/v2/issues", StringComparison.Ordinal))
+                return IssuesListNativeFixture.RespondSidebarAsync(request, ct);
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY")?.StartsWith("sidebar-review-", StringComparison.Ordinal) == true)
                 return SidebarReviewNativeFixture.RespondAsync(request, ct);
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") is "sidebar-publication" or "sidebar-detached-publication")
                 return SidebarPublicationNativeFixture.RespondAsync(request, ct);
-            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "issues-list" && path.StartsWith("/api/v2/issues", StringComparison.Ordinal))
-                return IssuesListNativeFixture.RespondSidebarAsync(request, ct);
             if (path == "/api/v2/auth/logout") Logouts++;
             var partyProbe = Environment.GetEnvironmentVariable("SILO_NATIVE_WATCH_PARTY_FREEZE") == "1";
             var itemCount = partyProbe ? 100 : 1;
