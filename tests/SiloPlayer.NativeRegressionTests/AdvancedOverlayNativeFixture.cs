@@ -304,7 +304,7 @@ internal static class AdvancedOverlayNativeFixture
         foreach (var pair in single.ValueImages!) many[pair.Key] = pair.Value;
         foreach (var key in new[] { "480p", "576p", "720p", "1080i", "1080p", "1440p", "4K", "DV", "HDR10", "HDR10+", "HLG", "SDR", "8K" }) many[key] = service.Images[0].Ref;
         updateItem.Invoke(page, ["resolution", single with { ValueImages = many }]);
-        await ScrollbarGutterSurfaces.FlyoutAsync(flyout, async () => { flyout.ShowAt(images); await Task.Delay(200); }, surface, "Badge Images flyout, fourteen value images", "gutter-overlay-images");
+        await ScrollbarGutterSurfaces.FlyoutAsync(flyout, async () => { flyout.ShowAt(adjust); await Task.Delay(200); }, surface, "Badge Images flyout, fourteen value images", "gutter-overlay-images");
         updateItem.Invoke(page, ["resolution", ((CardOverlayPrefs)Get(page, "_cardOverlayDraft")!).Items["resolution"] with { ValueImages = single.ValueImages }]);
         flyout.Hide();
         var originalWidth = surface.Width;
