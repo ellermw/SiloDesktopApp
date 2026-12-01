@@ -6,7 +6,6 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
-using SiloPlayer.Controls;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Playback;
 using SiloPlayer.Core.Services;
@@ -245,7 +244,7 @@ internal static class MarkerDetailsNativeFixture
         using var manager = new PlaybackManager(playbackApi, catalog, auth, client);
         using var services = new ServiceCollection().AddSingleton(vm).AddSingleton(player).AddSingleton(client).AddSingleton(auth).BuildServiceProvider();
         slot.SetValue(null, new Services(services, previous));
-        SettingsPage? page = null; PlayerOverlay? overlay = null;
+        SettingsPage? page = null;
         try
         {
             page = new SettingsPage { Width = 800, Height = 700 }; parent.Children.Add(page);
@@ -269,25 +268,69 @@ internal static class MarkerDetailsNativeFixture
             manager.UseWatchDetail(detail);
             typeof(PlaybackManager).GetProperty("CurrentSession")!.SetValue(manager, new PlaybackStartResponse { MediaFileId = 7 });
             Set(player, "_playbackManager", manager); typeof(PlayerService).GetProperty("Versions")!.SetValue(player, detail.Versions);
-            overlay = new PlayerOverlay { Width = 800, Height = 500 }; parent.Children.Add(overlay);
+            using var mpv = new MpvPlayer();
+            mpv.Initialize(16, 16);
+            Set(player, "_mpv", mpv);
+            var script = Path.Combine(Program.ResultDirectory, "marker-details-osc.lua");
+            var osc = await File.ReadAllTextAsync(Path.Combine(Program.AppDirectory, "libs", "mpv", "scripts", "silo-osc.lua"));
+            await File.WriteAllTextAsync(script, osc + """
+
+                mp.register_script_message("marker-fixture-probe", function(position, id)
+                    state.time_pos = tonumber(position)
+                    state.osd_width, state.osd_height = 1280, 720
+                    state.osc_disabled = false
+                    check_skip_markers()
+                    render_skip_button()
+                    mp.commandv("script-message", "silo-marker-fixture-render", id,
+                        state.skip_visible and "shown" or "hidden", state.skip_overlay and state.skip_overlay.data or "")
+                end)
+                mp.set_property_bool("user-data/marker-fixture-ready", true)
+                """);
+            Call(mpv, "Command", (object)new[] { "load-script", script });
+            await Until(() => mpv.GetPropertyFlag("user-data/marker-fixture-ready"));
+            var nextProbe = 0;
+            async Task<string> PaintAsync(int position)
+            {
+                typeof(PlayerService).GetProperty("Position")!.SetValue(player, (double)position);
+                Call(player, "SendMarkersToOsc");
+                var id = (++nextProbe).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                var render = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                void Observe(string[] args)
+                {
+                    if (args.Length == 4 && args[0] == "silo-marker-fixture-render" && args[1] == id)
+                        render.TrySetResult(args[2] == "shown" ? args[3] : "");
+                }
+                mpv.ScriptMessageReceived += Observe;
+                try
+                {
+                    mpv.SendScriptMessage("marker-fixture-probe", position.ToString(System.Globalization.CultureInfo.InvariantCulture), id);
+                    return await render.Task.WaitAsync(TimeSpan.FromSeconds(4));
+                }
+                finally { mpv.ScriptMessageReceived -= Observe; }
+            }
             await player.RefreshMarkerDetailsPreferencesAsync();
-            void Paint(double position) { typeof(PlayerService).GetProperty("Position")!.SetValue(player, position); Call(overlay, "UpdateSkipButtons", position); }
-            Paint(10);
-            var text = (TextBlock)overlay.FindName("SkipMarkerDetailsText");
-            Check(text.Visibility == Visibility.Visible && text.Text == "92% · TheIntroDB", "Native skip control shows effective marker details");
-            await MediaParityNativeFixture.CaptureAsync(overlay, "marker-details-overlay.png");
-            Paint(45);
-            Check(text.Text == "92% · TheIntroDB" && player.ActiveIntro?.Source == "plugin", "Repeated marker retains per-kind provenance");
-            version.Intro = new() { Start = 5, End = 30, Source = "manual" }; Paint(10);
-            Check(text.Text == "Edited", "Live manual replacement does not invent confidence");
-            version.Intro = null; Paint(10);
-            Check(text.Visibility == Visibility.Collapsed && text.Text == "", "Version without metadata never inherits primary-file provenance");
+            var rendered = await PaintAsync(10);
+            Check(rendered.Contains("92% \u00b7 TheIntroDB", StringComparison.Ordinal), "OSC skip control shows effective marker details");
+            rendered = await PaintAsync(45);
+            Check(rendered.Contains("92% \u00b7 TheIntroDB", StringComparison.Ordinal) && player.ActiveIntro?.Source == "plugin",
+                "Repeated marker retains per-kind provenance");
+            version.Intro = new() { Start = 5, End = 30, Source = "manual" };
+            rendered = await PaintAsync(10);
+            Check(rendered.Contains("Edited", StringComparison.Ordinal) && !rendered.Contains("92%", StringComparison.Ordinal),
+                "Live manual replacement does not invent confidence");
+            version.Intro = null;
+            rendered = await PaintAsync(10);
+            Check(rendered.Contains("Skip Intro", StringComparison.Ordinal) &&
+                !rendered.Contains("Edited", StringComparison.Ordinal) && !rendered.Contains("TheIntroDB", StringComparison.Ordinal),
+                "Version without metadata never inherits primary-file provenance");
             version.Intro = detail.Intro;
             wire.HeldEffective = new(TaskCreationOptions.RunContinuationsAsynchronously);
             var held = player.RefreshMarkerDetailsPreferencesAsync(); await Until(() => wire.HeldRequested);
             client.SetProfile("other"); wire.HeldEffective.SetResult(); await held;
-            Paint(10);
-            Check(text.Visibility == Visibility.Collapsed && !player.MarkerDetails.ShowSource, "Retired profile preference response cannot paint marker details");
+            rendered = await PaintAsync(10);
+            Check(rendered.Contains("Skip Intro", StringComparison.Ordinal) && !rendered.Contains("TheIntroDB", StringComparison.Ordinal) &&
+                !player.MarkerDetails.ShowSource, "Retired profile preference response cannot paint marker details");
+            Set(player, "_mpv", null);
             client.SetProfile("fixture"); Set(vm, "_markerDetailsSettingsContext", client.CaptureContext());
 
             // Two queued failures on one key must restore the last accepted
@@ -312,7 +355,7 @@ internal static class MarkerDetailsNativeFixture
         finally
         {
             wire.HeldEffective?.TrySetResult(); wire.HeldWrite?.TrySetResult();
-            if (overlay is not null) parent.Children.Remove(overlay);
+            Set(player, "_mpv", null);
             if (page is not null) parent.Children.Remove(page);
             await Task.Delay(100); Set(player, "_playbackManager", null); slot.SetValue(null, previous);
         }

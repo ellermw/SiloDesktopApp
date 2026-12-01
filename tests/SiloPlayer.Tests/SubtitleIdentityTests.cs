@@ -67,36 +67,33 @@ public sealed class SubtitleIdentityTests
     }
 
     [Fact]
-    public void LegacyFlyoutKeepsUrllessUnavailableRowsAndAttachesTheirOnlyBadge()
+    public void NativeMenuKeepsUrllessUnavailableRowsAndExplainsWhyTheyAreDisabled()
     {
-        var source = File.ReadAllText(Path.Combine(TestRepository.Root, "src", "SiloPlayer", "Controls", "PlayerOverlay.xaml.cs"));
-        var start = source.IndexOf("private void PopulateSubtitleFlyout()", StringComparison.Ordinal);
-        var end = source.IndexOf("// Match the compact WebUI delay control", start, StringComparison.Ordinal);
-        Assert.True(start >= 0 && end > start);
-        var method = source[start..end];
-        Assert.Contains("_playerService.CaptureSubtitleMenuSnapshot()", method, StringComparison.Ordinal);
-        Assert.Contains("menu?.Entries", method, StringComparison.Ordinal);
-        Assert.DoesNotContain("GetSubtitleUrls()", method, StringComparison.Ordinal);
-        var badge = method.IndexOf("if (track.Unplayable) badges.Children.Add(CreatePlayerMenuBadge(\"Unavailable\"))", StringComparison.Ordinal);
-        var attach = method.IndexOf("if (badges.Children.Count > 0) descriptor.Children.Add(badges)", StringComparison.Ordinal);
-        Assert.True(badge >= 0 && attach > badge);
-        Assert.Contains("item.IsEnabled = false;", method, StringComparison.Ordinal);
-        Assert.Contains("SetHelpText(item, \"Subtitle unavailable\")", method, StringComparison.Ordinal);
+        var services = Path.Combine(TestRepository.Root, "src", "SiloPlayer", "Services");
+        var source = File.ReadAllText(Path.Combine(services, "PlayerService.NativeSubtitles.cs"));
+        var menu = File.ReadAllText(Path.Combine(services, "PlaybackMenus", "PlaybackChoiceMenu.cs"));
+        Assert.Contains("var tracks = session.SubtitleUrls.ToArray();", source);
+        Assert.Contains("foreach (var track in tracks.OrderBy(", source);
+        Assert.Contains("var available = availableTracks.Contains(track);", source);
+        Assert.Contains("IsEnabled: available", source);
+        Assert.Contains("DisabledReason: available ? \"\" : \"Subtitle unavailable\"", source);
+        Assert.Contains("choice.DisabledReason", menu);
+        Assert.Contains("AutomationProperties.SetName(item, name);", menu);
     }
 
     [Fact]
-    public void LegacyFlyoutSearchPassesRetainedInventoryLanguageToCapturedAuthority()
+    public void NativeSubtitleSearchBindsTheCurrentSessionAndPlaybackAuthority()
     {
-        var source = File.ReadAllText(Path.Combine(TestRepository.Root, "src", "SiloPlayer", "Controls", "PlayerOverlay.xaml.cs"));
-        var start = source.IndexOf("private void PopulateSubtitleFlyout()", StringComparison.Ordinal);
-        var end = source.IndexOf("private void SubtitleFlyout_Opening(", StringComparison.Ordinal);
+        var source = File.ReadAllText(Path.Combine(TestRepository.Root, "src", "SiloPlayer", "Services", "PlayerService.cs"));
+        var start = source.IndexOf("private async Task ShowSubtitleSearchDialogAsync(", StringComparison.Ordinal);
+        var end = source.IndexOf("private async Task ShowSubtitleAppearanceDialogAsync(", start, StringComparison.Ordinal);
         Assert.True(start >= 0 && end > start);
         var method = source[start..end];
-        Assert.Contains("var menu = _playerService.CaptureSubtitleMenuSnapshot();", method, StringComparison.Ordinal);
-        Assert.Contains("var searchAuthority = _playerService.ActiveAuthority;", method, StringComparison.Ordinal);
-        Assert.Contains("new SubtitleSearchDialog(searchAuthority, session.MediaFileId,", method, StringComparison.Ordinal);
-        Assert.Contains("menu?.Entries.FirstOrDefault(entry => entry.Track.Index == activeSubtitleIndex).Track?.Language", method, StringComparison.Ordinal);
-        Assert.DoesNotContain("subtitleUrls", method, StringComparison.Ordinal);
+        Assert.Contains("var session = _playbackManager?.CurrentSession;", method);
+        Assert.Contains("var snapshot = CapturePlaybackUiSnapshot();", method);
+        Assert.Contains("SubtitleSearchDialog(_activeAuthority, session.MediaFileId, preferredLanguage)", method);
+        Assert.Contains("await ShowOwnedSubtitleDialogAsync(dialog, snapshot, hostHwnd);", method);
+        Assert.Contains("!ReferenceEquals(session, _playbackManager?.CurrentSession)", method);
     }
 
     [Fact]
@@ -624,18 +621,17 @@ public sealed class SubtitleIdentityTests
     }
 
     [Fact]
-    public void LegacyFlyoutSearchUsesRetainedInventoryLanguage()
+    public void NativeSubtitleSearchUsesTheFirstNonemptyCurrentInventoryLanguage()
     {
-        var source = File.ReadAllText(Path.Combine(TestRepository.Root, "src", "SiloPlayer", "Controls", "PlayerOverlay.xaml.cs"));
-        var start = source.IndexOf("private void PopulateSubtitleFlyout()", StringComparison.Ordinal);
-        var end = source.IndexOf("private void SubtitleFlyout_Opening(", StringComparison.Ordinal);
+        var source = File.ReadAllText(Path.Combine(TestRepository.Root, "src", "SiloPlayer", "Services", "PlayerService.cs"));
+        var start = source.IndexOf("private async Task ShowSubtitleSearchDialogAsync(", StringComparison.Ordinal);
+        var end = source.IndexOf("private async Task ShowSubtitleAppearanceDialogAsync(", start, StringComparison.Ordinal);
         Assert.True(start >= 0 && end > start);
         var method = source[start..end];
-        Assert.Contains("var menu = _playerService.CaptureSubtitleMenuSnapshot();", method, StringComparison.Ordinal);
-        Assert.Contains("var searchAuthority = _playerService.ActiveAuthority;", method, StringComparison.Ordinal);
-        Assert.Contains("new SubtitleSearchDialog(searchAuthority, session.MediaFileId,", method, StringComparison.Ordinal);
-        Assert.Contains("menu?.Entries.FirstOrDefault(entry => entry.Track.Index == activeSubtitleIndex).Track?.Language", method, StringComparison.Ordinal);
-        Assert.DoesNotContain("subtitleUrls", method, StringComparison.Ordinal);
+        Assert.Contains("var preferredLanguage = session.SubtitleUrls", method);
+        Assert.Contains(".Select(track => track.Language)", method);
+        Assert.Contains(".FirstOrDefault(language => !string.IsNullOrWhiteSpace(language))", method);
+        Assert.Contains("SubtitleSearchDialog(_activeAuthority, session.MediaFileId, preferredLanguage)", method);
     }
 
     [Fact]

@@ -49,7 +49,6 @@ internal sealed class AdminUsersCreateForm
     private readonly ComboBox _group = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly TextBlock _groupHelp = Text("", 12, true);
     private NewPasswordField? _passwordField;
-    private string _tab = "account";
     private string? _pickedGroup;
     private bool _groupPicked;
     private bool _syncing;
@@ -108,7 +107,6 @@ internal sealed class AdminUsersCreateForm
 
     internal void ShowTab(string tab)
     {
-        _tab = tab;
         foreach (var (key, element) in _tabs) element.Visibility = key == tab ? Visibility.Visible : Visibility.Collapsed;
         foreach (var (key, line) in _tabUnderline) line.Visibility = key == tab ? Visibility.Visible : Visibility.Collapsed;
         foreach (var (key, button) in _tabButtons) AutomationProperties.SetItemStatus(button, key == tab ? "selected" : "");

@@ -1253,10 +1253,16 @@ local marker_regions = {
 }
 
 local show_osc -- forward declaration; marker editor can open before input setup
+function state.should_tick()
+    return not state.osc_disabled and (not state.idle or state.playback_loading or
+        state.playback_buffering or state.transport_reloading)
+end
+
 local function request_tick()
-    -- The periodic renderer normally paints within 33 ms. Resuming is a
-    -- harmless immediate nudge when a callback fires while the timer is idle.
-    if state.tick_timer then state.tick_timer:resume() end
+    if state.tick_timer and state.should_tick() and not state.tick_timer:is_enabled() then
+        state.last_fade_time = mp.get_time()
+        state.tick_timer:resume()
+    end
 end
 
 local function each_marker_range(visit)
@@ -3479,12 +3485,14 @@ local function arm_osc_hide(delay)
 end
 
 show_osc = function()
+    if not state.should_tick() then return end
     state.visible = true
     state.target_alpha = 1
     if state.controller_focus_name then
         state.controller_focus_deadline = mp.get_time() + config.hide_timeout
     end
     arm_osc_hide(config.hide_timeout)
+    request_tick()
 end
 
 local function dismiss_transport_menus_for_fade()
@@ -3555,6 +3563,19 @@ local render_translation_buffering
 local render_pause_indicator
 local render_playback_wait
 
+function state.suspend_idle_osc()
+    -- Settle the HUD once so suspension cannot strand a partial fade.
+    if state.tick_timer then state.tick_timer:stop() end
+    if state.hide_timer then state.hide_timer:kill(); state.hide_timer = nil end
+    dismiss_transport_menus_for_fade()
+    local had_hud = state.current_alpha > 0
+    state.visible = false
+    state.current_alpha, state.target_alpha = 0, 0
+    if had_hud then render_osc() end
+    render_pause_indicator()
+    request_cursor_visibility(true)
+end
+
 local function tick()
     if render_buffering_quality then render_buffering_quality() end
     local now = mp.get_time()
@@ -3614,12 +3635,8 @@ local function tick()
         end
     end
 
-    -- Cursor visibility
-    if state.current_alpha > 0.1 then
-        request_cursor_visibility(true)
-    else
-        request_cursor_visibility(false)
-    end
+    -- The failure card owns the pointer independently of the transport fade.
+    request_cursor_visibility(state.playback_failure_visible or state.current_alpha > 0.1)
 end
 
 --------------------------------------------------------------------------------
@@ -3639,7 +3656,11 @@ local function get_mouse_pos()
     return state.mouse_x, state.mouse_y
 end
 
+state.embedded_pointer = mp.get_property_number("options/wid", 0) > 0
 local function handle_mouse_move()
+    -- The embedded host sends client coordinates and screen-space movement.
+    -- Its script message owns hover, dragging and controller focus.
+    if state.embedded_pointer then return end
     if state.native_menu_request or native_dialog_active() then return end
     local mx, my = get_mouse_pos()
     if mx == nil or my == nil or mx < 0 or my < 0 then return end
@@ -3647,10 +3668,7 @@ local function handle_mouse_move()
     local moved = mx ~= state.mouse_x or my ~= state.mouse_y
     state.mouse_x = mx
     state.mouse_y = my
-    -- Embedded input ownership belongs to the host's screen-space movement
-    -- flag, not this duplicate client-space binding (in either delivery order).
-    -- Keep native mouse ownership for standalone/headless mpv callers.
-    if moved and mp.get_property_number("options/wid", 0) <= 0 then
+    if moved then
         state.controller_focus_name = nil
         show_osc()
     end
@@ -4436,6 +4454,8 @@ local function render_playback_failure()
         return
     end
 
+    -- The card is rendered on demand, even when the idle HUD timer is stopped.
+    request_cursor_visibility(true)
     update_osd_dimensions()
     local ass = assdraw.ass_new()
     local W = state.osd_width
@@ -5495,7 +5515,7 @@ end
 -- Matches the webui player chrome (64x64 circle bg-black/50 + Play icon).
 render_pause_indicator = function()
     -- A continuing reload's spinner owns the centre; its freeze is not a viewer pause.
-    local should_show = state.pause and not state.osc_disabled and not state.translation_buffering
+    local should_show = state.pause and state.should_tick() and not state.translation_buffering
         and not state.transport_reloading
         and state.current_alpha < 0.1 and not (state.touch_input and state.native_menu_request)
 
@@ -6605,7 +6625,7 @@ local function handle_mouse_leave()
     request_tick()
     state.mouse_in_window = false
     state.mouse_in_bar = false
-    if not state.dragging_seek and not state.dragging_volume then
+    if state.should_tick() and not state.dragging_seek and not state.dragging_volume then
         arm_osc_hide(0.5)
     end
 end
@@ -6836,6 +6856,8 @@ local function observe_properties()
         state.pressed_control = nil
         state.osc_disabled = (val == "false")
         if state.osc_disabled then
+            if state.tick_timer then state.tick_timer:stop() end
+            if state.hide_timer then state.hide_timer:kill(); state.hide_timer = nil end
             trickplay.remove()
             trickplay.focus(-1)
             dismiss_transport_menus_for_fade()
@@ -7164,6 +7186,7 @@ local function observe_properties()
         state.playback_spinner_frame = -1
         render_playback_wait()
         render_pause_indicator()
+        request_tick()
     end)
 
     mp.register_script_message("osc-set-transport-reloading", function(value)
@@ -7583,7 +7606,12 @@ local function observe_properties()
     end)
 
     mp.observe_property("idle-active", "bool", function(_, val)
-        state.idle = val or true
+        state.idle = val ~= false
+        if state.idle and not state.should_tick() then
+            state.suspend_idle_osc()
+        else
+            request_tick()
+        end
     end)
 
     mp.observe_property("media-title", "string", function(_, val)
@@ -7940,39 +7968,54 @@ local function setup_script_messages()
             state.controller_focus_name = request.focus_name; show_osc(); request_tick()
         end
     end)
-    for _, menu_kind in ipairs({'audio','subtitle','quality','chapters','speed','more','party'}) do
-        local kind = menu_kind
-        mp.register_script_message('osc-native-' .. kind .. '-scope', function(token)
-            if kind == 'audio' then
-                -- Revocation must not silently reopen the ASS fallback.
-                state.native_audio_capable = true
-                state.native_audio_legacy = token == 'legacy'
+    local native_scope_order = {'subtitle','audio','quality','speed','party','chapters','more'}
+    local function set_native_scope(kind, token)
+        local availability_changed = false
+        if kind == 'audio' then
+            -- Revocation must not silently reopen the ASS fallback.
+            local legacy = token == 'legacy'
+            availability_changed = not state.native_audio_capable or state.native_audio_legacy ~= legacy
+            state.native_audio_capable = true
+            state.native_audio_legacy = legacy
+            if not legacy and state.audio_menu_visible then
+                state.audio_menu_visible = false
+                if state.keyboard_menu_kind == 'audio' then set_keyboard_transport_menu('audio', false) end
+                render_audio_menu()
             end
-            local scope = token and #token == 32 and token:match('^%x+$') and token or nil
-            local key = 'native_' .. kind .. '_scope'
-            if scope ~= state[key] then
-                if kind == 'party' then
-                    state.watch_party_end_confirm = false
-                    state.watch_party_actions = {}
-                end
-                if scope and state.native_dialog_request and state.native_dialog_request.kind == kind
-                    and state.native_dialog_request.owner ~= scope then state.native_dialog_request = nil end
-                if kind == 'quality' or kind == 'speed' then state.native_speed_handoff = nil end
-                local request = state.native_menu_request
-                if request and (request.kind == kind or (not request.kind and kind == 'audio')) then
-                    state.native_menu_request = nil
-                    render_pause_indicator()
-                end
-                if kind == "more" then state.native_more_closed = nil end
-                if kind == "subtitle" and scope and state.native_subtitle_dialog_request
-                    and state.native_subtitle_dialog_request.owner ~= scope then state.native_subtitle_dialog_request = nil end
-                state[key] = scope
-                -- Sequences span all kinds sharing one host/gate. Rotating an
-                -- unrelated capability cannot reset a live request sequence.
-                request_tick()
-            end
-        end)
+        end
+        local scope = token and #token == 32 and token:match('^%x+$') and token or nil
+        local key = 'native_' .. kind .. '_scope'
+        if scope == state[key] then
+            if availability_changed then request_tick() end
+            return
+        end
+        if kind == 'party' then
+            state.watch_party_end_confirm = false
+            state.watch_party_actions = {}
+        end
+        if scope and state.native_dialog_request and state.native_dialog_request.kind == kind
+            and state.native_dialog_request.owner ~= scope then state.native_dialog_request = nil end
+        if kind == 'quality' or kind == 'speed' then state.native_speed_handoff = nil end
+        local request = state.native_menu_request
+        if request and (request.kind == kind or (not request.kind and kind == 'audio')) then
+            state.native_menu_request = nil
+            render_pause_indicator()
+        end
+        if kind == "more" then state.native_more_closed = nil end
+        if kind == "subtitle" and scope and state.native_subtitle_dialog_request
+            and state.native_subtitle_dialog_request.owner ~= scope then state.native_subtitle_dialog_request = nil end
+        state[key] = scope
+        -- Sequences span all kinds sharing one host/gate. Rotating an
+        -- unrelated capability cannot reset a live request sequence.
+        request_tick()
     end
+    for _, menu_kind in ipairs(native_scope_order) do
+        local kind = menu_kind
+        mp.register_script_message('osc-native-' .. kind .. '-scope', function(token) set_native_scope(kind, token) end)
+    end
+    mp.register_script_message('osc-native-scopes', function(...)
+        for index, kind in ipairs(native_scope_order) do set_native_scope(kind, select(index, ...)) end
+    end)
     mp.register_script_message('osc-native-speed-handoff', function(token, sequence)
         -- The first host must acknowledge close/release before a second request.
         -- A rotated scope or newer intent retires this exact handoff.
@@ -8213,9 +8256,13 @@ local function init()
     state.osc_overlay_shown = false
     state.stats_overlay = mp.create_osd_overlay("ass-events")
 
-    -- Main tick timer (60fps target for smooth animation)
-    local tick_interval = 1 / 30  -- 30fps for efficiency, still smooth enough
-    state.tick_timer = mp.add_periodic_timer(tick_interval, tick)
+    state.tick_timer = mp.add_periodic_timer(1 / 30, function()
+        if state.should_tick() then
+            tick()
+        else
+            state.suspend_idle_osc()
+        end
+    end)
 
     -- Show OSC briefly on file load
     mp.register_event("file-loaded", function()

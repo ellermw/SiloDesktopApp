@@ -44,7 +44,12 @@ internal sealed class AdminAccessPageUi
     internal void Fit()
     {
         var width = Scroller.ActualWidth - ScrollContent.Margin.Left - ScrollContent.Margin.Right;
-        if (width > 0) ScrollContent.Width = Math.Min(ScrollContent.MaxWidth, width);
+        if (width > 0)
+        {
+            ScrollContent.Width = Math.Min(ScrollContent.MaxWidth, width);
+            if (Body.HorizontalAlignment == HorizontalAlignment.Left)
+                Body.Width = Math.Min(Body.MaxWidth, ScrollContent.Width);
+        }
         Actions.Orientation = width is > 0 and < 560 ? Orientation.Vertical : Orientation.Horizontal;
     }
     private void QueueRender()

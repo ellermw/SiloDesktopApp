@@ -94,8 +94,6 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
     private CancellationTokenSource? _loadCts;
     private CancellationTokenSource? _overlayLoadCts;
     private CancellationTokenSource? _playbackPrefetchCts;
-    private MediaItem? _deferredPosterItem;
-    private MediaItem? _deferredOverlayItem;
     private bool _isKeyboardFocusWithin;
     private bool _quickActionPending;
     private bool _observingOverlayPreferences;
@@ -344,7 +342,6 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
         _loadCts?.Cancel();
         _loadCts?.Dispose();
         _loadCts = null;
-        _deferredPosterItem = null;
 
         TitleText.Text = "";
         EpisodeTitleText.Text = "";
@@ -449,27 +446,22 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
         if (DeferOverlayLoading)
         {
             ClearOverlayPanels();
-            _deferredOverlayItem = item;
         }
         else
         {
-            _deferredOverlayItem = null;
             RefreshOverlayPreferences(item, refreshArtwork: false);
         }
 
         if (SuppressImageLoading)
         {
-            _deferredPosterItem = null;
             return;
         }
 
         if (DeferImageLoading)
         {
-            _deferredPosterItem = item;
             return;
         }
 
-        _deferredPosterItem = null;
         if (!_preserveArtworkOnUpdate || (PosterImage.Source == null && !string.IsNullOrEmpty(imageUrl)))
             _ = LoadPosterAsync(item, ct);
     }

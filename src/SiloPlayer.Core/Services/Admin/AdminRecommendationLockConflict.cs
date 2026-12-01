@@ -23,7 +23,6 @@ public static partial class AdminRecommendationLockConflict
     [GeneratedRegex(@"\{([A-Za-z_][A-Za-z0-9_]*)\}", RegexOptions.CultureInvariant)]
     private static partial Regex Placeholder();
 
-    public static bool IsKnownKey(string? key) => key != null && Catalog.ContainsKey(key);
 
     /// <summary>The conflict text to show: the catalog's text for the status's key with its arguments, or the server's English text when that cannot be built.</summary>
     public static string Text(AdminRecommendationStatus status) => Text(status.LockConflictKey, status.LockConflictArgs, status.LockConflict);

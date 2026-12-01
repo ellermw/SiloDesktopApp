@@ -182,10 +182,15 @@ internal static partial class SubtitleIdentityNativeFixture
             new() { Index = 503, Source = "external", Url = "" }];
         try
         {
+            await Task.Delay(100); // Let the accepted subtitle selection's track change reach mpv observers.
+            object? cache = null;
+            var rebuilds = 0;
             var clock = Stopwatch.StartNew();
             for (var i = 0; i < 20; i++)
             {
                 var snapshot = service.CaptureSiloCastState();
+                var nextCache = Get(service, "_castSubtitleRows");
+                if (!ReferenceEquals(nextCache, cache)) { rebuilds++; cache = nextCache; }
                 var ids = snapshot["subtitleTracks"]!.AsArray().Select(row => row!["trackId"]!.GetValue<int>()).ToHashSet();
                 Require(ids.Count == 257 && ids.Contains(3) && ids.Contains(501) && !ids.Overlaps([502, 503, 504]) &&
                     snapshot["selectedSubtitleTrackId"]!.GetValue<int>() == 3,
@@ -193,7 +198,17 @@ internal static partial class SubtitleIdentityNativeFixture
             }
             Require(clock.Elapsed < TimeSpan.FromSeconds(5) && server.Requests == reads && wire.PreferenceWrites == writes && mpv.GetPropertyDouble("sid") == 1 && mpv.IsPaused,
                 "Bounded SiloCast captures fetched sidecars, wrote preferences, blocked, or changed playback.");
-            Program.Log($"PASS: actual mixed 260-row native/URL inventory captured20times within bound ({clock.Elapsed.TotalMilliseconds:F1}ms); source separately verifies one inventory read, not a measured runtime call count.");
+            Require(rebuilds == 1, $"Expected one subtitle inventory rebuild across 20 captures, observed {rebuilds}.");
+            Program.Log($"PASS: mixed 260-row SiloCast inventory rebuilt {rebuilds} time across 20 captures ({clock.Elapsed.TotalMilliseconds:F1} ms).");
+            var readyAi = new SubtitleTrackInfo { Index = 601, Source = "ai_generated", Url = server.Origin + "/ready.srt" };
+            lock (manager.SubtitleInventorySyncRoot) session.SubtitleUrls = [.. session.SubtitleUrls, readyAi];
+            var tracks = service.CaptureSiloCastState()["subtitleTracks"]!.AsArray();
+            Require(tracks.Any(row => row!["trackId"]!.GetValue<int>() == 602) &&
+                !ReferenceEquals(cache, Get(service, "_castSubtitleRows")), "New AI sidecar did not invalidate the cast inventory.");
+            lock (manager.SubtitleInventorySyncRoot) readyAi.Unplayable = true;
+            tracks = service.CaptureSiloCastState()["subtitleTracks"]!.AsArray();
+            Require(!tracks.Any(row => row!["trackId"]!.GetValue<int>() == 602), "An in-place availability change did not retire the cast subtitle.");
+            Program.Log("PASS: SiloCast publishes a new AI sidecar and retires it after an in-place inventory change.");
         }
         finally { session.SubtitleUrls = original; }
     }

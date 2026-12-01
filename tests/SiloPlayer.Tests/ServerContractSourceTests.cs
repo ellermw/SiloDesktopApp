@@ -395,13 +395,12 @@ public sealed class ServerContractSourceTests
 
         Assert.True(File.Exists(Path.Combine(assets, "silo-icon-1024.png")));
         Assert.True(File.Exists(Path.Combine(assets, "silo-wordmark-sidebar.png")));
-        Assert.True(File.Exists(Path.Combine(assets, "silo-mark-transparent.png")));
         Assert.True(new FileInfo(Path.Combine(assets, "app.ico")).Length > 10000);
         Assert.Contains("silo-wordmark-sidebar.png", mainWindow);
+        Assert.Contains("ms-appx:///Assets/silo-icon-1024.png", mainWindow);
         Assert.DoesNotContain("&#x25B6;", mainWindow);
         Assert.Contains(@"Assets\silo-icon-1024.png", project);
         Assert.Contains(@"Assets\silo-wordmark-sidebar.png", project);
-        Assert.Contains(@"Assets\silo-mark-transparent.png", project);
     }
 
     [Fact]

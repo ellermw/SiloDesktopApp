@@ -2042,7 +2042,7 @@ public partial class PlayerService : IDisposable
     /// <summary>
     /// Fired instead of <see cref="PlaybackEnded"/> when the current episode
     /// finishes AND a next episode is available (NextEpisode* fields are set).
-    /// The PlayerOverlay uses this to show its "Up next" screen. If the user
+    /// MainWindow uses this to show its "Up next" screen. If the user
     /// cancels, call <see cref="CancelPlayingNext"/>; if they accept, call
     /// <see cref="ContinuePlayingNextAsync"/>.
     /// </summary>
@@ -2455,7 +2455,10 @@ public partial class PlayerService : IDisposable
             _videoWindow?.EnterPictureInPicture();
         }
         else
+        {
+            _mpv?.SendScriptMessage("osc-set-visibility", "false");
             _videoWindow?.Hide();
+        }
 
         PublishNativeMenuScopes();
         InvokeSubscribersSafely(StateChanged, newState, nameof(StateChanged));

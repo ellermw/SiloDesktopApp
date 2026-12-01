@@ -15,10 +15,11 @@ using static SiloPlayer.Views.Admin.AdminUserResourceUi;
 namespace SiloPlayer.Views.Admin;
 
 /// <summary>Official AdminAccessGroups list, create, editor, delete and member workflows at 217ff25. No dependency on the Users page.</summary>
-public sealed partial class AdminAccessGroupsPage : Page, IAdminNavigationGuard, IAdminPageSuspension
+public sealed partial class AdminAccessGroupsPage : Page, IAdminNavigationGuard, IAdminPageSuspension, IAdminGutterScrollPage
 {
     private readonly AdminUserResourcesApi _api;
     private readonly AdminUserResourceHost _host;
+    FrameworkElement IAdminGutterScrollPage.ScrollContent => _host.Body;
     private AdminRouteRequest _route = new(AdminRoute.AccessGroups);
     private IReadOnlyList<JsonElement> _groups = [], _libraries = [];
     private bool _available, _librariesReady;
@@ -35,9 +36,10 @@ public sealed partial class AdminAccessGroupsPage : Page, IAdminNavigationGuard,
         _host = new(this, new(App.Services.GetRequiredService<AdminMonitorAuthority>()), LoadAsync, Clear);
         _host.StateChanged += UpdateActions;
         _leave = new(() => Session.Owner, () => Dirty, Discard);
-        SizeChanged += (_, _) =>
+        // The body, not the page: the page spans the shell gutters (IAdminGutterScrollPage).
+        _host.Body.SizeChanged += (_, _) =>
         {
-            var columns = ActualWidth >= 1280 ? 3 : ActualWidth >= 768 ? 2 : 1; var wide = ActualWidth >= 1024;
+            var width = _host.Body.ActualWidth; var columns = width >= 1280 ? 3 : width >= 768 ? 2 : 1; var wide = width >= 1024;
             if (columns == _cardColumns && wide == _cardWide) return; _cardColumns = columns; _cardWide = wide;
             if (_route.Segments.Count == 0 && _available && _groups.Count > 0) RenderList();
         };

@@ -180,17 +180,6 @@ public partial class AdminMonitorApi
         return receipt;
     }
 
-    public async Task<AdminActivityCommandCapabilities> GetActivityCommandCapabilitiesAsync(MonitorAuthorityLease lease, CancellationToken ct = default)
-    {
-        var token = ActivityToken(lease, ct, out var linked);
-        using var linkedScope = linked;
-        lease.ThrowIfRetired();
-        var capabilities = await client.SendRequestAsync<AdminActivityCommandCapabilities>(lease.Context, HttpMethod.Get,
-            "/api/v2/admin/sessions/command-capabilities", null, token).ConfigureAwait(false);
-        lease.ThrowIfRetired();
-        return capabilities;
-    }
-
     /// <summary>
     /// One page of accounts seen from <paramref name="ip"/> in the last 30 days.
     /// <paramref name="priorCursors"/> are cursors already read for this lookup;

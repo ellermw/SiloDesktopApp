@@ -6,7 +6,6 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
-using Microsoft.UI.Xaml.Markup;
 using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Models.Admin;
@@ -99,7 +98,7 @@ internal static class LogsNativeUi
             _ => null
         };
         if (data == null) return name == "download" ? WebUiIcon.Navigation(name, size) : WebUiIcon.Create(name, size);
-        var path = (Microsoft.UI.Xaml.Shapes.Path)XamlReader.Load("<Path xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Data='" + data + "' StrokeThickness='2' StrokeStartLineCap='Round' StrokeEndLineCap='Round' StrokeLineJoin='Round'/>");
+        var path = SiloPlayer.Controls.WebUiIcon.CreatePath(data);
         path.Stroke = foreground ?? Brush("PrimaryTextBrush"); var canvas = new Canvas { Width = 24, Height = 24 }; canvas.Children.Add(path); return new Viewbox { Width = size, Height = size, Child = canvas, IsHitTestVisible = false };
     }
     internal static Border Banner(string message, bool error = false)

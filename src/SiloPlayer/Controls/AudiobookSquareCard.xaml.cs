@@ -190,10 +190,4 @@ public sealed partial class AudiobookSquareCard : UserControl
         MediaItemMenu.Build(MediaItem, MediaItemMenu.Surface.Default, owner: this).ShowAt(this);
         args.Handled = true;
     }
-
-    private static string FormatDuration(double seconds)
-    {
-        var span = TimeSpan.FromSeconds(seconds);
-        return span.TotalHours >= 1 ? $"{(int)span.TotalHours}h {span.Minutes}m" : $"{Math.Max(1, span.Minutes)}m";
-    }
 }

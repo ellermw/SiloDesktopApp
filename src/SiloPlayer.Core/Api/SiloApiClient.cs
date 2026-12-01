@@ -688,37 +688,6 @@ public partial class SiloApiClient
         return await SendAsync<T>(request, ct);
     }
 
-    public Task<T> PutJsonWithFileAsync<T>(
-        string path, object body, string fileFieldName, string fileName,
-        byte[] fileBytes, string contentType, CancellationToken ct = default)
-        => SendJsonWithFileAsync<T>(HttpMethod.Put, path, body, fileFieldName, fileName, fileBytes, contentType, ct);
-
-    private async Task<T> SendJsonWithFileAsync<T>(
-        HttpMethod method, string path, object body, string fileFieldName,
-        string fileName, byte[] fileBytes, string contentType, CancellationToken ct)
-    {
-        using var request = new HttpRequestMessage(method, BuildUrl(path));
-        AddHeaders(request);
-        using var jsonContent = CreateJsonContent(body);
-        var json = await jsonContent.ReadAsStringAsync(ct).ConfigureAwait(false);
-        var form = new MultipartFormDataContent();
-        form.Add(new StringContent(json, System.Text.Encoding.UTF8, "application/json"), "data");
-        var fileContent = new ByteArrayContent(fileBytes);
-        fileContent.Headers.ContentType = new MediaTypeHeaderValue(contentType);
-        form.Add(fileContent, fileFieldName, fileName);
-        request.Content = form;
-        return await SendAsync<T>(request, ct).ConfigureAwait(false);
-    }
-
-    public async Task<byte[]> GetBytesAsync(string path, CancellationToken ct = default)
-    {
-        using var request = new HttpRequestMessage(HttpMethod.Get, BuildUrl(path));
-        AddHeaders(request);
-        using var response = await SendWithRetryAsync(request, ct).ConfigureAwait(false);
-        if (!response.IsSuccessStatusCode) await ThrowApiException(response, request, ct).ConfigureAwait(false);
-        return await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
-    }
-
     public async Task<byte[]> SendRawBytesRequestAsync(ApiRequestContext context, HttpMethod method, string path, CancellationToken ct = default)
     {
         using var request = CreateContextBoundRequest(context, method, path, null);

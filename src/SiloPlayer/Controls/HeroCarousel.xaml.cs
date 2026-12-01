@@ -53,7 +53,20 @@ public sealed partial class HeroCarousel : UserControl
     // _isPaused is the viewer's own Pause choice. Pointing at the hero or focusing inside it only holds the
     // slideshow: it must not flip the button to "Play slideshow", and leaving must not clear a pause the viewer
     // chose (official #4923).
-    private bool IsAutoAdvancePaused => _isPaused || _isPointerOver || _isKeyboardFocusWithin || _isOffScreen;
+    private bool _hostActive = true;
+    private bool IsAutoAdvancePaused => _isPaused || _isPointerOver || _isKeyboardFocusWithin || _isOffScreen || !_hostActive;
+
+    internal void SetHostActive(bool active)
+    {
+        if (_hostActive == active) return;
+        _hostActive = active;
+        if (active) ResumeCarouselCycleIfAllowed();
+        else
+        {
+            StopAutoAdvance();
+            PauseProgressRail();
+        }
+    }
 
     public static readonly DependencyProperty ItemsSourceProperty =
         DependencyProperty.Register(

@@ -45,6 +45,8 @@ internal sealed class BadgeLifetime
 
 internal static class OverlayBadgeRenderer
 {
+    // All of these casters use the same shadow with no custom receivers.
+    [ThreadStatic] private static ThemeShadow? _badgeShadow;
     private static readonly SemaphoreSlim ImageDecodes = new(2, 2);
     /// <param name="lifetime">A card's badges live while it is attached (and refresh their caption then); without it a badge follows its own Loaded and Unloaded.</param>
     internal static Border Build(string text, string id, OverlayItemConfig config, string preset, double scale,
@@ -135,7 +137,7 @@ internal static class OverlayBadgeRenderer
         bool Live() => lifetime is null ? badge.IsLoaded : attached;
         if (look.BoxShadow || look.TextShadow)
         {
-            badge.Shadow = new ThemeShadow();
+            badge.Shadow = _badgeShadow ??= new ThemeShadow();
             badge.Translation = new Vector3(0, 0, (float)((look.BoxShadow ? 8 : 3) * scale));
         }
         var epoch = 0;

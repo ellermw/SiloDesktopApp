@@ -31,14 +31,20 @@ public sealed class ChapterThumbnailRealtimeParitySourceTests
     }
 
     [Fact]
-    public void PlayerOverlay_RefreshesOpenChapterMenuWithoutRestartingPlayback()
+    public void NativeChapters_RefreshesOpenChapterMenuWithoutRestartingPlayback()
     {
-        var source = File.ReadAllText(SourcePath("src", "SiloPlayer", "Controls", "PlayerOverlay.xaml.cs"));
+        var source = File.ReadAllText(SourcePath("src", "SiloPlayer", "Services", "PlayerService.NativeChapters.cs"));
 
-        Assert.Contains("_playerService.ChaptersChanged += OnChaptersChanged", source);
-        Assert.Contains("_playerService.ChaptersChanged -= OnChaptersChanged", source);
-        Assert.Contains("if (ChaptersFlyout.IsOpen)", source);
-        Assert.Contains("PopulateChaptersFlyout()", source);
+        Assert.Contains("ChaptersChanged += Refresh", source);
+        Assert.Contains("ChaptersChanged -= Refresh", source);
+        var refreshStart = source.IndexOf("void Refresh()", StringComparison.Ordinal);
+        var refreshEnd = source.IndexOf("void PositionUpdated(", refreshStart, StringComparison.Ordinal);
+        Assert.True(refreshStart >= 0 && refreshEnd > refreshStart);
+        var refresh = source[refreshStart..refreshEnd];
+        Assert.Contains("if (!Current() || menu == null) return;", refresh);
+        Assert.Contains("Volatile.Write(ref chapters, Snapshot());", refresh);
+        Assert.Contains("menu.UpdateChoices(Choices());", refresh);
+        Assert.DoesNotContain("Seek", refresh);
     }
 
     private static string SourcePath(params string[] parts)

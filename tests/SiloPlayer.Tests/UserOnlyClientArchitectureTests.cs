@@ -64,16 +64,21 @@ public sealed class UserOnlyClientArchitectureTests
     public void PlayerContainsNoWritableMarkerEditorSurface()
     {
         var root = FindRepositoryRoot();
-        var playerOverlay = File.ReadAllText(Path.Combine(
-            root, "src", "SiloPlayer", "Controls", "PlayerOverlay.xaml"));
-        var playerOverlayCode = File.ReadAllText(Path.Combine(
-            root, "src", "SiloPlayer", "Controls", "PlayerOverlay.xaml.cs"));
-        var playerService = File.ReadAllText(Path.Combine(
-            root, "src", "SiloPlayer", "Services", "PlayerService.cs"));
+        var osc = File.ReadAllText(Path.Combine(root, "libs", "mpv", "scripts", "silo-osc.lua"));
+        var services = Path.Combine(root, "src", "SiloPlayer", "Services");
+        var surfaces = Directory.EnumerateFiles(services, "PlayerService*.cs")
+            .Concat(Directory.EnumerateFiles(Path.Combine(services, "PlaybackMenus"), "*.cs"))
+            .Select(File.ReadAllText);
 
-        Assert.DoesNotContain("MarkerEditButton", playerOverlay, StringComparison.Ordinal);
-        Assert.DoesNotContain("MarkerEditorPanel", playerOverlayCode, StringComparison.Ordinal);
-        Assert.DoesNotContain("silo-marker-save", playerService, StringComparison.Ordinal);
+        Assert.DoesNotContain("MarkerEditButton", osc, StringComparison.Ordinal);
+        Assert.DoesNotContain("MarkerEditorPanel", osc, StringComparison.Ordinal);
+        Assert.DoesNotContain("silo-marker-save", osc, StringComparison.Ordinal);
+        Assert.All(surfaces, source =>
+        {
+            Assert.DoesNotContain("MarkerEditButton", source, StringComparison.Ordinal);
+            Assert.DoesNotContain("MarkerEditorPanel", source, StringComparison.Ordinal);
+            Assert.DoesNotContain("silo-marker-save", source, StringComparison.Ordinal);
+        });
     }
 
     [Fact]

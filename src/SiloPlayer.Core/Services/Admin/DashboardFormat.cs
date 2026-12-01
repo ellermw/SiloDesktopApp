@@ -54,8 +54,7 @@ public static class DashboardFormat
         while (true)
         {
             var decimals = unit > 0 && value < 100 ? 1 : 0;
-            var rounded = Math.Round(value, decimals, MidpointRounding.ToEven);
-            rounded = double.Parse(value.ToString("F" + decimals, CultureInfo.InvariantCulture), CultureInfo.InvariantCulture);
+            var rounded = double.Parse(value.ToString("F" + decimals, CultureInfo.InvariantCulture), CultureInfo.InvariantCulture);
             if (rounded >= 1000 && unit < DataUnits.Length - 1)
             {
                 value /= 1000;

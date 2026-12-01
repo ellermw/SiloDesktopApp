@@ -128,28 +128,35 @@
                         </Button>
                     </Grid>
 
-                    <ScrollViewer Grid.Row="2" Padding="12">
-                        <Grid>
-                            <ListView x:Name="ContentsList" SelectionChanged="ContentsList_SelectionChanged" SelectionMode="Single" />
-                            <TextBlock x:Name="ContentsEmptyText" Text="No contents found." loc:Localized.Text="web.reader.toc.empty" Visibility="Collapsed"
-                                       FontSize="14" Opacity="0.65" TextAlignment="Center" Margin="8,32" />
+                    <Grid Grid.Row="2" Padding="12">
+                        <ListView x:Name="ContentsList" SelectionChanged="ContentsList_SelectionChanged" SelectionMode="Single" />
+                        <TextBlock x:Name="ContentsEmptyText" Text="No contents found." loc:Localized.Text="web.reader.toc.empty" Visibility="Collapsed"
+                                   FontSize="14" Opacity="0.65" TextAlignment="Center" Margin="8,32" />
 
-                            <StackPanel x:Name="SearchPanel" Visibility="Collapsed" Spacing="10">
-                                <Grid ColumnSpacing="6"><Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                                    <TextBox x:Name="SearchBox" PlaceholderText="Search this book" KeyDown="SearchBox_KeyDown" AutomationProperties.Name="Search text" loc:Localized.Name="web.reader.search.input" />
-                                    <Button Grid.Column="1" Click="RunSearch_Click" Width="38" Padding="0" ToolTipService.ToolTip="Run search" AutomationProperties.Name="Run search" loc:Localized.ToolTip="web.reader.search.run" loc:Localized.Name="web.reader.search.run"><FontIcon Glyph="&#xE721;" FontSize="14" /></Button>
-                                </Grid>
-                                <TextBlock x:Name="SearchStatusText" Opacity="0.7" FontSize="12" />
-                                <ListView x:Name="SearchResultsList" SelectionChanged="SearchResultsList_SelectionChanged" />
-                            </StackPanel>
+                        <Grid x:Name="SearchPanel" Visibility="Collapsed" RowSpacing="10">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                            </Grid.RowDefinitions>
+                            <Grid ColumnSpacing="6"><Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                <TextBox x:Name="SearchBox" PlaceholderText="Search this book" KeyDown="SearchBox_KeyDown" AutomationProperties.Name="Search text" loc:Localized.Name="web.reader.search.input" />
+                                <Button Grid.Column="1" Click="RunSearch_Click" Width="38" Padding="0" ToolTipService.ToolTip="Run search" AutomationProperties.Name="Run search" loc:Localized.ToolTip="web.reader.search.run" loc:Localized.Name="web.reader.search.run"><FontIcon Glyph="&#xE721;" FontSize="14" /></Button>
+                            </Grid>
+                            <TextBlock Grid.Row="1" x:Name="SearchStatusText" Opacity="0.7" FontSize="12" />
+                            <ListView Grid.Row="2" x:Name="SearchResultsList" SelectionChanged="SearchResultsList_SelectionChanged" />
+                        </Grid>
 
-                            <StackPanel x:Name="AnnotationsPanel" Visibility="Collapsed" Spacing="8">
+                        <ScrollViewer x:Name="AnnotationsPanel" Visibility="Collapsed">
+                            <StackPanel Spacing="8">
                                 <TextBlock Text="Highlights and bookmarks" FontSize="14" FontWeight="SemiBold" />
                                 <TextBlock x:Name="EmptyAnnotationsText" Text="No annotations yet." loc:Localized.Text="web.reader.notes.empty" HorizontalAlignment="Center" Margin="0,28" Opacity="0.65" />
                                 <StackPanel x:Name="AnnotationsList" Spacing="8" />
                             </StackPanel>
+                        </ScrollViewer>
 
-                            <StackPanel x:Name="SettingsPanel" Visibility="Collapsed" Spacing="14">
+                        <ScrollViewer x:Name="SettingsPanel" Visibility="Collapsed">
+                            <StackPanel Spacing="14">
                                 <Button Click="ResetSettings_Click" HorizontalAlignment="Stretch" AutomationProperties.Name="Reset reader settings" loc:Localized.Name="web.reader.settings.resetAria">
                                     <StackPanel Orientation="Horizontal" Spacing="7"><FontIcon Glyph="&#xE777;" FontSize="14" /><TextBlock Text="Reset" loc:Localized.Text="web.reader.settings.reset" /></StackPanel>
                                 </Button>
@@ -227,8 +234,8 @@
                                     <ComboBoxItem Content="Paginated" Tag="paginated" /><ComboBoxItem Content="Scrolled" Tag="scrolled" />
                                 </ComboBox>
                             </StackPanel>
-                        </Grid>
-                    </ScrollViewer>
+                        </ScrollViewer>
+                    </Grid>
                 </Grid>
             </Border>
         </Grid>

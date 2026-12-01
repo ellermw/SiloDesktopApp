@@ -63,7 +63,6 @@ public sealed partial class ItemDetailPage : Page
     private bool _episodesTranslationInterrupted;
     private EpisodeSpoilerPreferences? _episodeSpoilerPreferences;
     private string? _revealedEpisodeOverviewId;
-    private int _episodeSpoilerRevision;
     private int _overviewTranslationStatusReads;
     private bool _overviewTranslationInterrupted;
     // Pending or failed artwork needs the remount recovery that retained cards skip.
@@ -882,13 +881,13 @@ public sealed partial class ItemDetailPage : Page
             BuildSeasonCards();
 
         if (_tvViewport != null) SizeTvViewport();
-        UpdateSimilarGridLayout(width, contentGutter);
+        UpdateSimilarGridLayout(width);
         foreach (var panel in ExtrasGroupsPanel.Children.OfType<StackPanel>())
             if (panel.Children.LastOrDefault() is Grid extrasGrid) ReflowExtras(extrasGrid, width);
         LayoutAudiobook(width);
     }
 
-    private void UpdateSimilarGridLayout(double width, double gutter)
+    private void UpdateSimilarGridLayout(double width)
     {
         var viewport = WebUiViewport.Width(this, width);
         var cardWidth = _uiCustomizationService.CardPresentation.PosterSize switch
@@ -2728,33 +2727,10 @@ public sealed partial class ItemDetailPage : Page
     private static string MangaChapterLabel(MangaChapter chapter)
         => SiloPlayer.Core.Helpers.MangaChapterPresentation.ChapterLabel(chapter);
 
-    private static string FormatBookDuration(double seconds)
-    {
-        var span = TimeSpan.FromSeconds(Math.Max(0, seconds));
-        return span.TotalHours >= 1
-            ? $"{(int)span.TotalHours}h {span.Minutes:00}m"
-            : span.TotalMinutes >= 1
-                ? $"{span.Minutes}m {span.Seconds:00}s"
-                : $"{span.Seconds}s";
-    }
-
     private static string FormatClock(double seconds)
     {
         var span = TimeSpan.FromSeconds(Math.Max(0, seconds));
         return span.TotalHours >= 1 ? $"{(int)span.TotalHours}:{span.Minutes:00}:{span.Seconds:00}" : $"{span.Minutes}:{span.Seconds:00}";
-    }
-
-    private static string FormatChapterStart(double seconds)
-    {
-        var span = TimeSpan.FromSeconds(Math.Max(0, seconds));
-        return $"{(int)span.TotalHours}:{span.Minutes:00}:{span.Seconds:00}";
-    }
-
-    private static string FormatChapterDuration(double seconds)
-    {
-        if (seconds <= 0) return "";
-        var span = TimeSpan.FromSeconds(seconds);
-        return $"{(int)span.TotalMinutes}m {span.Seconds:00}s";
     }
 
     // ===== Scores Row =====
@@ -2781,7 +2757,6 @@ public sealed partial class ItemDetailPage : Page
         // Overview loading/reveal changes do not retire unchanged card actions or still loads.
         if (_episodeCardSpoilerOwner == cardOwner) return;
         _episodeCardSpoilerOwner = cardOwner;
-        if (item.Type == "episode") ++_episodeSpoilerRevision;
         if (item.Type == "episode") BuildSiblingEpisodeCards();
     }
     private void RevealEpisodeOverviewButton_Click(object sender, RoutedEventArgs e)
@@ -2885,16 +2860,14 @@ public sealed partial class ItemDetailPage : Page
         if (!string.IsNullOrEmpty(best.Resolution))
         {
             QualityBadgesPanel.Children.Add(CreateQualityBadge(
-                best.Resolution,
-                (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["BadgeResolutionBrush"]));
+                best.Resolution));
         }
 
         var videoRange = MediaVideoRange.Label(best);
         if (!string.IsNullOrEmpty(videoRange))
         {
             QualityBadgesPanel.Children.Add(CreateQualityBadge(
-                videoRange,
-                (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["BadgeHdrBrush"]));
+                videoRange));
         }
 
         // QualityBadges.tsx receives audioLabel from pickBestAttributes().
@@ -2905,9 +2878,7 @@ public sealed partial class ItemDetailPage : Page
         if (!string.IsNullOrEmpty(audioLabel))
         {
             QualityBadgesPanel.Children.Add(CreateQualityBadge(
-                audioLabel!,
-                (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["BadgeBackgroundBrush"],
-                (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["BadgeTextBrush"]));
+                audioLabel!));
         }
 
         QualityBadgesPanel.Visibility = QualityBadgesPanel.Children.Count > 0
@@ -2915,9 +2886,7 @@ public sealed partial class ItemDetailPage : Page
     }
 
     private static Border CreateQualityBadge(
-        string text,
-        Microsoft.UI.Xaml.Media.Brush background,
-        Microsoft.UI.Xaml.Media.Brush? foreground = null)
+        string text)
     {
         // QualityBadges.tsx uses the active server primary color for every
         // badge (10% fill, 20% border, full-color text). Derive those brushes
@@ -5137,16 +5106,14 @@ public sealed partial class ItemDetailPage : Page
             if (!string.IsNullOrEmpty(selectedVersion.Resolution))
             {
                 QualityBadgesPanel.Children.Add(CreateQualityBadge(
-                    selectedVersion.Resolution,
-                    (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["BadgeResolutionBrush"]));
+                    selectedVersion.Resolution));
             }
 
             var videoRange = MediaVideoRange.Label(selectedVersion);
             if (!string.IsNullOrEmpty(videoRange))
             {
                 QualityBadgesPanel.Children.Add(CreateQualityBadge(
-                    videoRange,
-                    (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["BadgeHdrBrush"]));
+                    videoRange));
             }
             // The current WebUI resolves the hero audio badge from every audio
             // track on the selected file, then displays the highest-ranked codec
@@ -5155,9 +5122,7 @@ public sealed partial class ItemDetailPage : Page
             if (!string.IsNullOrEmpty(audioLabel))
             {
                 QualityBadgesPanel.Children.Add(CreateQualityBadge(
-                    audioLabel,
-                    (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["BadgeBackgroundBrush"],
-                    (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["BadgeTextBrush"]));
+                    audioLabel));
             }
         }
 
@@ -5168,22 +5133,18 @@ public sealed partial class ItemDetailPage : Page
             if (userData != null && !string.IsNullOrEmpty(userData.LastResolution))
             {
                 QualityBadgesPanel.Children.Add(CreateQualityBadge(
-                    userData.LastResolution,
-                    (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["BadgeResolutionBrush"]));
+                    userData.LastResolution));
 
                 if (userData.LastHdr == true)
                 {
                     QualityBadgesPanel.Children.Add(CreateQualityBadge(
-                        "HDR",
-                        (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["BadgeHdrBrush"]));
+                        "HDR"));
                 }
 
                 if (!string.IsNullOrEmpty(userData.LastCodecVideo))
                 {
                     QualityBadgesPanel.Children.Add(CreateQualityBadge(
-                        userData.LastCodecVideo.ToUpperInvariant(),
-                        (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["BadgeBackgroundBrush"],
-                        (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["BadgeTextBrush"]));
+                        userData.LastCodecVideo.ToUpperInvariant()));
                 }
             }
         }
@@ -8703,17 +8664,6 @@ public sealed partial class ItemDetailPage : Page
         SiloPlayer.Controls.MediaItemCardActions.BindText(EpisodeCountText, "Text", element => element.Text = SiloPlayer.Core.Localization.AppStrings.Uppercase(SiloPlayer.Core.Localization.AppStrings.Get("web.detail.badges.episodes", new Dictionary<string, object?> { ["count_text"] = (episodeCount).ToString("N0", SiloPlayer.Core.Localization.AppStrings.FormatCulture),  ["count"] = episodeCount })));
         EpisodeCountBadge.Visibility = episodeCount > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
-
-    private static StackPanel MakeEpisodeOverlayHost(
-        HorizontalAlignment horizontal,
-        VerticalAlignment vertical) => new()
-    {
-        Orientation = Orientation.Vertical,
-        Spacing = 3,
-        Margin = new Thickness(6),
-        HorizontalAlignment = horizontal,
-        VerticalAlignment = vertical,
-    };
 
     private long _cardArtworkLoadRevision;
     private async Task LoadEpisodeStillAsync(Border stillBorder, Episode episode)

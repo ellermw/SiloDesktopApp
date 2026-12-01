@@ -604,7 +604,8 @@ public sealed partial class AdminShellPage : Page
         void Attach()
         {
             if (!_active || !ReferenceEquals(_frame.Content, page)) return;
-            var content = FindPageScroller(page)?.Content as StackPanel
+            var content = ((page as Page)?.Content as ScrollViewer)?.Content as StackPanel
+                ?? FindPageScroller(page)?.Content as StackPanel
                 ?? (page as IAdminGutterScrollPage)?.ScrollContent as StackPanel;
             if (content != null && !content.Children.Contains(_restartBannerHost))
             {

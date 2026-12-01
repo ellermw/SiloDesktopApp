@@ -16,7 +16,6 @@
         <converters:BoolToVisibilityConverter x:Key="BoolToVis" />
         <converters:BoolToVisibilityConverter x:Key="InverseBoolToVis" Invert="True" />
         <converters:NullToVisibilityConverter x:Key="NullToVis" />
-        <converters:NullToVisibilityConverter x:Key="InverseNullToVis" Invert="True" />
     </Page.Resources>
 
     <Grid>
@@ -132,7 +131,7 @@
                         Content="Retry"
                         Margin="0,8,0,0"
                         HorizontalAlignment="Center"
-                        Command="{x:Bind ViewModel.LoadCommand}"  loc:Localized.Content="common.retry"/>
+                        Click="RetryLayout_Click"  loc:Localized.Content="common.retry"/>
                 </StackPanel>
             </Border>
         </Grid>
