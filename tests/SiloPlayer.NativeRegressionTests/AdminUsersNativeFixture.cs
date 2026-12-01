@@ -51,6 +51,8 @@ internal static class AdminUsersNativeFixture
         internal bool LoseNextWriteResponse;
         internal bool LoseNextResetResponse;
         internal bool RejectNextAccountWrite;
+        internal bool PreferenceRemovedElsewhere;
+        internal int PreferenceDeleteAttempts;
         internal int AvatarReads;
         internal bool FailNextFixturePage;
         internal int FixturePageCalls;
@@ -236,6 +238,12 @@ internal static class AdminUsersNativeFixture
             }
             if (request.Method == HttpMethod.Post && path == "/api/v2/admin/users/2/impersonate")
                 throw new HttpRequestException("Synthetic View as response lost.");
+            if (request.Method == HttpMethod.Delete && path == "/api/v2/admin/users/2/settings/values/synthetic.setting")
+            {
+                PreferenceDeleteAttempts++;
+                PreferenceRemovedElsewhere = true;
+                return new(HttpStatusCode.NotFound);
+            }
             if (request.Method != HttpMethod.Get)
             {
                 if (path == "/api/v2/admin/invite-codes" && request.Method == HttpMethod.Post && LoseCodeWrite)
@@ -344,7 +352,8 @@ internal static class AdminUsersNativeFixture
                 return Json(profile.ToJsonString());
             }
             if (path.EndsWith("/sections/settings", StringComparison.Ordinal)) return Json("""{"items":[{"id":"home1","title":"Continue watching","position":0,"hidden":false}]}""");
-            if (path.EndsWith("/settings/values", StringComparison.Ordinal)) return Json("""{"items":[{"key":"synthetic.setting","scope":"profile","profile_id":"p2","value":0,"revision":"r1"}],"page":{"has_more":false}}""");
+            if (path.EndsWith("/settings/values", StringComparison.Ordinal))
+                return PreferenceRemovedElsewhere ? Items("") : Items("""{"key":"synthetic.setting","scope":"profile","profile_id":"p2","value":0,"revision":"r1"}""");
             if (path == "/api/v2/settings/contract") return Json("""{"definitions":[{"key":"synthetic.setting","label":"Synthetic setting","category":"display","introduced_in":1,"persistence":"remote","allowed_scopes":["account","profile","profile_device","profile_client","profile_library","profile_series"],"value_schema":{"type":"integer","nullable":true,"minimum":0},"default_value":7,"resolution_order":["profile_device","profile","account","default"]}]}""");
             if (path.EndsWith("/identities", StringComparison.Ordinal)) return Json("""{"items":[{"id":"external1","provider_name":"Synthetic provider","external_subject":"Issuer|Exact"}]}""");
             if (path.EndsWith("/plugins/installations", StringComparison.Ordinal)) return Json("""{"items":[{"id":"provider1","plugin_id":"synthetic","metadata":{"name":"Synthetic provider"},"capabilities":[{"id":"auth1","type":"auth_provider.v1"}],"auth_bindings":[{"capability_id":"auth1"}]}],"page":{"has_more":false}}""");
@@ -627,8 +636,10 @@ internal static class AdminUsersNativeFixture
             await InvokeAsync(FindButton(users, "Preferences")); await SettledAsync(() => Ready(users) && shell.CurrentRequest.Get("tab") == "preferences");
             foreach (var action in new[] { "View JSON · synthetic.setting", "Edit · synthetic.setting" })
             { await InvokeAsync(FindButton(users, action)); await CloseDialogAsync(users, action); }
-            var resetSettingConfirm = await OpenConfirmAsync(window, users, "Remove Synthetic setting", "confirm-reset-setting", "Go back to the app default?", "Use app default", false, "", "Synthetic setting goes back to the app default");
-            await ConfirmCloseAsync(users, resetSettingConfirm);
+            await OpenConfirmAsync(window, users, "Remove Synthetic setting", "confirm-reset-setting", "Go back to the app default?", "Use app default", false, "", "Synthetic setting goes back to the app default");
+            await InvokeAsync(DialogButton(window, "PrimaryButton"));
+            await SettledAsync(() => Ready(users) && Field(users, "_dialog") == null && FindButton(users, "Remove Synthetic setting") == null);
+            Check(server.PreferenceDeleteAttempts == 1, "Preferences closes and removes the row after a confirmed concurrent deletion without replaying DELETE");
             var resetHomeConfirm = await OpenConfirmAsync(window, users, "Reset this profile Home layout", "confirm-reset-home", "Reset Primary's Home sections?", "Reset", false, "", "Home goes back to the server's section order");
             await ConfirmCloseAsync(users, resetHomeConfirm);
             // Hiding a Home row is saved the moment it is clicked, as on the web: one guarded write, no window.

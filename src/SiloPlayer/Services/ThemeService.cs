@@ -279,6 +279,10 @@ public class ThemeService
                 ColorFromHex(DestructiveTheme.Mix(DestructiveTheme.ContrastBoost, weight, BrushHex(res, token + "Brush"))));
         }
         ApplyDestructive(res, colors, highContrast);
+        var success = BrushHex(res, "SuccessBrush");
+        var successLabel = highContrast ? DestructiveTheme.Mix(DestructiveTheme.ContrastBoost, .40, success) : success;
+        UpdateBrush(res, "SuccessLabelBrush", successLabel);
+        UpdateColor(res, "SuccessLabelColor", successLabel);
         RefreshDerivedControlResources(res);
         ApplySystemContrast(res);
         // When contrast is active, ApplySystemPalette raises the event after applying it.
@@ -337,7 +341,7 @@ public class ThemeService
         "PrimaryText", "SecondaryText", "TertiaryText", "SecondaryForeground", "CardForeground",
         "PopoverForeground", "ThemeAccentForeground", "SidebarForeground", "SidebarAccentForeground",
         "Border", "InputBorder", "SidebarBorder",
-        "Error", "ErrorLabel", // red text, icons, borders and labels read as text
+        "Error", "ErrorLabel", "SuccessLabel", // status labels read as text
     ];
     // The destructive fill is a solid button or badge fill: Highlight with HighlightText on it, like the accent.
     private static readonly string[] SystemHighlightTokens = ["Accent", "Ring", "SidebarPrimary", "SidebarRing", "DestructiveFill"];

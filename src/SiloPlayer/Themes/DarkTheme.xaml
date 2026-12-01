@@ -119,7 +119,9 @@
     <SolidColorBrush x:Key="ErrorTintBrush" Color="{StaticResource ErrorColor}" Opacity="0.1" />
     <SolidColorBrush x:Key="WarningBrush" Color="{StaticResource WarningColor}" />
     <!-- WebUI semantic OKLCH status colors converted to sRGB. -->
-    <SolidColorBrush x:Key="SuccessBrush" Color="#57CB60" />
+    <Color x:Key="SuccessLabelColor">#57CB60</Color>
+    <SolidColorBrush x:Key="SuccessBrush" Color="{StaticResource SuccessLabelColor}" />
+    <SolidColorBrush x:Key="SuccessLabelBrush" Color="{StaticResource SuccessLabelColor}" />
     <SolidColorBrush x:Key="InfoBrush" Color="#4BA3F7" />
 
     <!-- ===== Brushes: New Semantic Tokens ===== -->

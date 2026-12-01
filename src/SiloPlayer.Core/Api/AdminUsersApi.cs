@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin;
@@ -260,15 +261,64 @@ public sealed partial class AdminUsersApi(SiloApiClient client)
                 else throw new ArgumentOutOfRangeException(nameof(write));
                 break;
         }
-        foreach (var readback in write.Readbacks ?? [])
+        var readbacks = write.Readbacks ?? [];
+        var settingsPath = root + "/settings/values";
+        // Shortcut repair is a separate operation. Preserve any caller's strong validators as well.
+        var resetReadbacks = operation == AdminUsersOperation.ResetSetting && write.SettingKey != "nav.shortcuts"
+            ? readbacks.Where(row => row.Path.StartsWith(settingsPath + "?", StringComparison.Ordinal)).ToArray()
+            : null;
+        if (resetReadbacks?.Any(row => row.Strong) == true) resetReadbacks = null;
+        foreach (var readback in readbacks)
         {
+            if (resetReadbacks?.Contains(readback) == true) continue;
             var current = await ReadAsync(lease, readback.Path, ct).ConfigureAwait(false);
             if (readback.Strong) AdminValidators.RequireStrong(current.ETag);
             if ((readback.Strong && current.ETag != readback.ETag) || !MatchesReadback(write, root, readback, current.Body!)) throw new AdminUsersReviewRequiredException();
         }
+        if (resetReadbacks != null)
+        {
+            var current = await ReadSettingValuesAsync(lease, settingsPath, ct).ConfigureAwait(false);
+            var unchanged = resetReadbacks.Length == current.Count && resetReadbacks.Zip(current).All(pair =>
+                pair.First.Path == pair.Second.Path && JsonNode.DeepEquals(pair.First.Body, pair.Second.Body));
+            if (!unchanged)
+            {
+                if (!IsConfirmedSettingRemoval(write, resetReadbacks, current)) throw new AdminUsersReviewRequiredException();
+                lease.ThrowIfRetired();
+                ct.ThrowIfCancellationRequested();
+                return new(null, null);
+            }
+        }
         lease.ThrowIfRetired();
         ct.ThrowIfCancellationRequested();
-        var result = await client.AdminUsersSendAsync(lease, method, path, body, tag, ct, writeAttempted).ConfigureAwait(false);
+        AdminUsersDocument result;
+        try { result = await client.AdminUsersSendAsync(lease, method, path, body, tag, ct, writeAttempted).ConfigureAwait(false); }
+        catch (ApiException error) when (error.StatusCode == 404 && resetReadbacks != null)
+        {
+            // A missing route and an already-removed value can both return 404.
+            var confirmed = false;
+            try
+            {
+                var current = await ReadSettingValuesAsync(lease, settingsPath, ct).ConfigureAwait(false);
+                confirmed = IsConfirmedSettingRemoval(write, resetReadbacks, current);
+            }
+            catch (Exception confirmationError) when (lease.IsCurrent && !ct.IsCancellationRequested &&
+                (CanRetainAfterReadFailure(confirmationError) || confirmationError is
+                    ApiException { StatusCode: not (401 or 403) } or InvalidDataException or JsonException or ArgumentException))
+            {
+                // A failed proof leaves the original DELETE refusal in place.
+            }
+            lease.ThrowIfRetired();
+            ct.ThrowIfCancellationRequested();
+            if (!confirmed) throw;
+            var latest = await ReviewAsync(lease, target.Text("id"), ct).ConfigureAwait(false);
+            if (latest.ETag != fresh.ETag || !JsonNode.DeepEquals(latest.User, target)) throw new AdminUsersReviewRequiredException();
+            RequireCapability(AdminUsersRules.Available(latest.Capabilities), "/api/v2/admin/users/capabilities");
+            Require(AdminUsersRules.CanManage(latest.User, lease.AccountId, latest.Viewer.Flag("is_owner")));
+            await GuardNestedWriteAsync(lease, latest, write, body, ct).ConfigureAwait(false);
+            lease.ThrowIfRetired();
+            ct.ThrowIfCancellationRequested();
+            return new(null, null);
+        }
         if (write.Operation == AdminUsersOperation.Quota) client.InvalidateRequestStatus();
         try
         {
