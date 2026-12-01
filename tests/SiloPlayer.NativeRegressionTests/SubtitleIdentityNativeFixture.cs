@@ -1,5 +1,6 @@
 using System.Net;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -13,6 +14,9 @@ using SiloPlayer.Services;
 
 internal static partial class SubtitleIdentityNativeFixture
 {
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void WaitForMpvRequests(IntPtr handle);
+
     private static async Task RunAdditionalIdentityCasesAsync(StackPanel parent)
     {
         var assets = Path.GetFullPath(Path.Combine(Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_READER_FIXTURES")!, "..", "fixtures", "subtitle-identity"));
@@ -1029,6 +1033,21 @@ internal static partial class SubtitleIdentityNativeFixture
             var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var inventory = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
             var notices = 0;
+            async Task DrainNoticeProbeAsync()
+            {
+                // Finish the player's asynchronous notice commands before the synchronous Lua marker.
+                var library = NativeLibrary.Load(Path.Combine(Program.AppDirectory, "libmpv-2.dll"));
+                try
+                {
+                    var wait = Marshal.GetDelegateForFunctionPointer<WaitForMpvRequests>(
+                        NativeLibrary.GetExport(library, "mpv_wait_async_requests"));
+                    wait((IntPtr)Get(mpv, "_mpvHandle")!);
+                }
+                finally { NativeLibrary.Free(library); }
+                ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                Call(mpv, "Command", (object)new[] { "script-message", "silo-identity-auto-drain" });
+                await ready.Task.WaitAsync(TimeSpan.FromSeconds(4));
+            }
             void Observe(string[] message)
             {
                 if (message.FirstOrDefault() == "silo-identity-ready") ready.TrySetResult();
@@ -1127,9 +1146,7 @@ internal static partial class SubtitleIdentityNativeFixture
                         var owner = new CancellationTokenSource();
                         Set(service, "_loadedMediaInitCts", owner);
                         await (Task)Call(service, "InitializeLoadedMediaAsync", Get(service, "_loadedMediaInitGeneration"), owner)!;
-                        ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                        Call(mpv, "Command", (object)new[] { "script-message", "silo-identity-auto-drain" });
-                        await ready.Task.WaitAsync(TimeSpan.FromSeconds(4));
+                        await DrainNoticeProbeAsync();
                         Require(service.ActiveSubtitleServerIndex == (hasFallback ? 2 : -1) &&
                             (hasFallback ? mpv.GetPropertyDouble("sid") == 1 : mpv.GetPropertyDouble("sid") <= 0) &&
                             Volatile.Read(ref notices) == 0 && wire.PreferenceWrites == 0,
@@ -1149,9 +1166,7 @@ internal static partial class SubtitleIdentityNativeFixture
                         var owner = new CancellationTokenSource();
                         Set(service, "_loadedMediaInitCts", owner);
                         await (Task)Call(service, "InitializeLoadedMediaAsync", Get(service, "_loadedMediaInitGeneration"), owner)!;
-                        ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                        Call(mpv, "Command", (object)new[] { "script-message", "silo-identity-auto-drain" });
-                        await ready.Task.WaitAsync(TimeSpan.FromSeconds(4));
+                        await DrainNoticeProbeAsync();
                         var expectUnavailableNotice = requested == 9 || missing;
                         Require(!session.SubtitleReconciliationFailed &&
                             Volatile.Read(ref notices) == noticesBeforeLoad + (expectUnavailableNotice ? 1 : 0),
@@ -1237,9 +1252,7 @@ internal static partial class SubtitleIdentityNativeFixture
                             mpv.GetPropertyDouble("sid") == 2 && wire.PreferenceWrites == 0,
                             "Unavailable pre-play selection changed the retained route/Auto intent or recorded explicit Off.");
                     }
-                    ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                    Call(mpv, "Command", (object)new[] { "script-message", "silo-identity-auto-drain" });
-                    await ready.Task.WaitAsync(TimeSpan.FromSeconds(4));
+                    await DrainNoticeProbeAsync();
                     Require(Volatile.Read(ref notices) == noticesBeforeRefusal + 2,
                         "Refused explicit pre-play choices did not show unavailable feedback.");
                 }
