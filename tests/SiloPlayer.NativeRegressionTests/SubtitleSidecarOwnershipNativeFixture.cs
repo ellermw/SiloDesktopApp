@@ -375,7 +375,7 @@ internal static class SubtitleSidecarOwnershipNativeFixture
     internal static async Task RunBurnReadinessAsync(StackPanel parent)
     {
         var failures = new List<string>();
-        foreach (var choice in new[] { "busy-text", "busy-text-loading", "busy-text-switching", "ready-then-busy", "ready-then-busy-new-session", "changed-file-busy", "changed-file-newer", "changed-file-cast", "changed-file-cast-newer-off" })
+        foreach (var choice in new[] { "busy-text", "busy-text-loading", "busy-text-switching", "ready-then-busy", "changed-file-busy", "changed-file-newer", "changed-file-cast", "changed-file-cast-newer-off" })
         {
             try
             {
@@ -390,8 +390,7 @@ internal static class SubtitleSidecarOwnershipNativeFixture
     private static async Task CheckAcceptedReloadAsync(StackPanel parent, string choice)
     {
         using var subtitles = new HeldSubtitleServer(false);
-        using var wire = new Wire(subtitles.Origin) { SupportBurnInReplan = true, StartsBurned = choice != "bitmap" && !choice.StartsWith("bitmap-", StringComparison.Ordinal), HoldNextReplan = true,
-            ChangeSessionOnReplan = choice == "ready-then-busy-new-session" };
+        using var wire = new Wire(subtitles.Origin) { SupportBurnInReplan = true, StartsBurned = choice != "bitmap" && !choice.StartsWith("bitmap-", StringComparison.Ordinal), HoldNextReplan = true };
         using var http = new HttpClient(wire);
         var api = new SiloApiClient(http); api.SetBaseUrl("https://sidecar-ownership.invalid"); api.SetProfile("fixture");
         using var auth = new AuthService(api, new AuthApi(api));
@@ -415,7 +414,7 @@ internal static class SubtitleSidecarOwnershipNativeFixture
         var castChoice = choice.StartsWith("changed-file-cast", StringComparison.Ordinal);
         var selected = choice == "bitmap" || choice.StartsWith("bitmap-", StringComparison.Ordinal) ? 2 : choice == "off" ? -1 : castChoice ? 1 : 0;
         var track = selected < 0 ? null : manager.CurrentSession!.SubtitleUrls.Single(t => t.Index == selected);
-        if (choice.StartsWith("busy-text", StringComparison.Ordinal) || choice is "ready-then-busy" or "ready-then-busy-new-session" or "changed-file-busy" or "changed-file-newer" || castChoice)
+        if (choice.StartsWith("busy-text", StringComparison.Ordinal) || choice is "ready-then-busy" or "changed-file-busy" or "changed-file-newer" || castChoice)
         {
             wire.HoldNextReplan = false;
             wire.SidecarReadCount = () => subtitles.EngRequests;
@@ -426,7 +425,22 @@ internal static class SubtitleSidecarOwnershipNativeFixture
             wire.HoldNextReplan = choice is "changed-file-newer" or "changed-file-cast-newer-off";
             subtitles.BusyChangedFile = choice == "changed-file-busy";
             subtitles.MediaRelease.TrySetResult();
-            Set(service, "_activeSubtitleServerIndex", 2); manager.RecordLocalSubtitleSelection(2);
+            if (busyText)
+            {
+                // Let the app load the burned session itself: its load records the burned subtitle as the
+                // executed choice that a refused text pick restores. A seeded index has nothing to restore.
+                var prepare = (Task)Call(service, "PreparePlaybackTransportAsync", manager.CurrentSession!, version,
+                    subtitles.Origin + "/stream/direct/replacement.wav", 0d, CancellationToken.None)!;
+                await prepare;
+                var prepared = prepare.GetType().GetProperty("Result")!.GetValue(prepare)!;
+                Call(service, "ApplyPreparedTransport", prepared);
+                Call(service, "BeginMpvLoad", prepared, startsPaused);
+                await loaded.Task.WaitAsync(TimeSpan.FromSeconds(6));
+                await Until(() => !service.IsLoading && Get(service, "_loadedMediaInitCts") == null);
+                Require(service.ActiveSubtitleServerIndex == 2 && manager.CurrentSession!.IsSubtitleBurnedIn && wire.Replans == 0,
+                    "The burned session did not load with its burned subtitle applied.");
+            }
+            else { Set(service, "_activeSubtitleServerIndex", 2); manager.RecordLocalSubtitleSelection(2); }
             typeof(PlayerService).GetMethod("FlushLogs", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, null);
             var noticeLogStart = new FileInfo(Path.Combine(Program.ResultDirectory, "mpv_log.txt")).Length;
             var subtitleErrorPath = Path.Combine(Program.ResultDirectory, "player_subtitle_error.txt");
@@ -482,10 +496,12 @@ internal static class SubtitleSidecarOwnershipNativeFixture
                         manager.SubtitleSelectionForLoad == 2 && wire.PreferenceWrites == 0 && subtitles.EngRequests == 4,
                         "A busy text read committed a replacement over the applied burned subtitle or persisted an unapplied choice.");
                 }
-                else if (choice.StartsWith("ready-then-busy", StringComparison.Ordinal))
+                else if (choice == "ready-then-busy")
                 {
-                    Require(!wire.ChangeSessionOnReplan || manager.SessionId == "fixture-1",
-                        "The carry regression did not replace the subtitle-sync session.");
+                    // A replan answers under the same session_id (server playback protocol v3 §6), so its
+                    // ready session-scoped sidecar stays usable. A different session is a different sidecar
+                    // URL, which the WebUI also fetches again; no replan produces one.
+                    Require(manager.SessionId == "fixture", "The burn-in replan changed the playback session.");
                     Require(wire.ReadsAtReplan.SequenceEqual(new[] { 1 }), "The burned transport was replanned before the advertised text sidecar was ready.");
                     var map = (Dictionary<int, int>)Get(service, "_loadedExternalSubtitleSids")!;
                     Require(subtitles.EngRequests == 1 && map.TryGetValue(0, out var sid) && mpv.GetPropertyDouble("sid") == sid &&
@@ -3298,7 +3314,6 @@ internal static class SubtitleSidecarOwnershipNativeFixture
         public bool ChangeFileOnReplan;
         public bool PreplayWithoutRoute;
         public WatchDetailResponse? InitialWatchDetail;
-        public bool ChangeSessionOnReplan;
         public bool RejectReplan, RejectStart;
         public bool ReorderVersionOnStart;
         public int Replans;
@@ -3407,7 +3422,7 @@ internal static class SubtitleSidecarOwnershipNativeFixture
             if (PreplayWithoutRoute) inventory = [new { track_id = "index-only", combined_index = 9, stream_index = 77,
                 language = "eng", codec = "webvtt", source = "embedded", native_selectable = false }];
             if (SupportBurnInReplan) inventory.Add(new { track_id = $"sub:{file}:{2 + offset}", combined_index = 2 + offset, language = "eng", codec = "dvd_subtitle", source = "embedded", delivery = "burn_in_only", label = "English (DVD)" });
-            var sessionId = ChangeSessionOnReplan && Replans > 0 ? $"fixture-{Replans}" : "fixture";
+            var sessionId = "fixture";
             return Json(JsonSerializer.Serialize(new
             {
                 protocol_version = 3, outcome = "playable", session_id = sessionId,
