@@ -106,7 +106,7 @@ public sealed class IssueStatusStore : IDisposable
             var owner = CaptureOwner();
             if (!fresh && _snapshot is { } snapshot && snapshot.Owner == owner && _clock.GetElapsedTime(snapshot.ReadAt) < StaleAfter)
                 return snapshot.Value.Copy();
-            if (_flight is { } pending && pending.Owner == owner) flight = pending;
+            if (_flight is { } pending && pending.Owner == owner && !pending.Result.Task.IsCompleted) flight = pending;
             else
             {
                 superseded = _flight;

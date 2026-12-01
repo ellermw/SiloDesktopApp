@@ -9,6 +9,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Models.Catalog;
 using SiloPlayer.Core.Models.Issues;
 using SiloPlayer.Core.Models.Playback;
@@ -70,12 +71,13 @@ internal static class ReportIssueDialogNativeFixture
             {
                 window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(width, height)); window.AppWindow.Show(false);
                 frame.Width = width; frame.Height = height; await Task.Delay(250);
-                await MenuAsync(frame, store, wire, requested, width);
+                await MenuAsync(frame, store, auth, wire, requested, width);
                 await MovieAsync(frame, api, store, accessibility, wire, width, "");
                 await KindsAsync(frame, api, store, accessibility, wire, width);
                 await RefusalsAsync(frame, api, store, accessibility, wire, width);
                 await StatusAsync(frame, api, store, accessibility, wire, width);
             }
+            await LiveDisclosureAndLocaleAsync(frame, api, store, accessibility, wire);
             prefs = settings.Load(); prefs.UiTextScale = "x-large"; settings.Save(prefs);
             foreach (var (width, height) in new[] { (1100, 900), (460, 740) })
             {
@@ -95,12 +97,14 @@ internal static class ReportIssueDialogNativeFixture
 
     // --- the More menu on a title's page -----------------------------------------------------------------------------
 
-    private static async Task MenuAsync(Frame frame, IssueStatusStore store, Wire wire, List<(Type Page, object? Parameter)> requested, int width)
+    private static async Task MenuAsync(Frame frame, IssueStatusStore store, AuthService auth, Wire wire, List<(Type Page, object? Parameter)> requested, int width)
     {
         var page = new ItemDetailPage { Width = frame.Width, Height = frame.Height };
         frame.Content = page; await Task.Delay(200);
-        typeof(ItemDetailPage).GetField("_navigationCts", Private)!.SetValue(page, new CancellationTokenSource());
+        using var visit = new CancellationTokenSource();
+        typeof(ItemDetailPage).GetField("_navigationCts", Private)!.SetValue(page, visit);
         var flyout = (MenuFlyout)typeof(ItemDetailPage).GetField("MoreFlyout", Private)!.GetValue(page)!;
+        var more = (Button)typeof(ItemDetailPage).GetField("MoreButton", Private)!.GetValue(page)!;
         MenuFlyoutItem? Entry() => Flatten(flyout.Items).OfType<MenuFlyoutItem>().FirstOrDefault(item => AutomationProperties.GetAutomationId(item) == "report-problem");
         void Show(MediaItemDetail item)
         {
@@ -111,14 +115,13 @@ internal static class ReportIssueDialogNativeFixture
         var movie = new MediaItemDetail
         {
             ContentId = "m-1917", Type = "movie", Title = "1917",
-            Versions = [new FileVersion { FileId = 11, Resolution = "1080p", CodecVideo = "h264", EditionRaw = "Theatrical" },
-                        new FileVersion { FileId = 12, Resolution = "2160p", Hdr = true, CodecVideo = "hevc", EditionRaw = "Director's Cut" }],
+            Versions = [new FileVersion { FileId = 11, Resolution = "1080p", CodecVideo = "h264", EditionRaw = "Theatrical" }],
         };
 
         // Reporting off: no entry. On: the entry, in its own group after the others and outside Manage.
         wire.Status = "disabled"; store.Reset();
         Show(movie);
-        await Task.Delay(400);
+        await store.GetAsync();
         Require(Entry() == null, "reporting off offers no Report an issue");
         wire.Status = "available";
         await store.GetFreshAsync();
@@ -129,6 +132,16 @@ internal static class ReportIssueDialogNativeFixture
         var at = top.IndexOf(entry);
         Require(at >= 0, "the entry is in the menu itself, not inside Manage");
         Require(at == 0 || top[at - 1] is MenuFlyoutSeparator, "the entry starts its own group");
+
+        wire.Status = "fail-menu"; store.Reset();
+        Show(movie);
+        try { await store.GetAsync(); throw new InvalidOperationException("Expected the initial status probe to fail."); }
+        catch (ApiException error) when (error.StatusCode == 400) { }
+        Require(Entry() == null, "a failed initial probe does not offer reporting");
+        wire.Status = "available";
+        flyout.ShowAt(more);
+        await Until(() => Entry() != null);
+        flyout.Hide(); await Task.Delay(200);
         foreach (var (kind, item) in new[]
         {
             ("series", new MediaItemDetail { ContentId = "s-sev", Type = "series", Title = "Severance" }),
@@ -144,32 +157,54 @@ internal static class ReportIssueDialogNativeFixture
 
         // The entry as the menu shows it.
         Show(movie); await Task.Delay(100);
-        var more = (Button)typeof(ItemDetailPage).GetField("MoreButton", Private)!.GetValue(page)!;
         flyout.ShowAt(more); await Task.Delay(400);
         var presenter = VisualTreeHelper.GetOpenPopupsForXamlRoot(frame.XamlRoot).Select(popup => popup.Child).OfType<FrameworkElement>()
             .SelectMany(child => Descendants(child).Prepend(child)).OfType<MenuFlyoutPresenter>().FirstOrDefault();
         if (presenter != null) await Capture(presenter, $"report-issue-menu-{width}.png");
         flyout.Hide(); await Task.Delay(200);
 
-        // Choosing it opens the dialog for this movie, starting on the explicitly picked version.
-        typeof(ItemDetailPage).GetField("_selectedVersionWasExplicit", Private)!.SetValue(page, true);
-        typeof(ItemDetailPage).GetField("_selectedVersion", Private)!.SetValue(page, movie.Versions[1]);
+        // Paint a different /watch inventory, then pin a file through the real playback menu.
+        var watch = new WatchDetailResponse { ContentId = movie.ContentId, Versions =
+        [
+            new() { FileId = 12, Resolution = "2160p", Hdr = true, CodecVideo = "hevc", EditionRaw = "Director's Cut", FileSize = 5_000_000_000, FileName = "1917.WEB-DL.mkv" },
+            new() { FileId = 13, Resolution = "2160p", Hdr = true, CodecVideo = "hevc", EditionRaw = "Director's Cut", FileSize = 25_000_000_000, FileName = "1917.Remux.mkv" },
+        ] };
+        await (Task)typeof(ItemDetailPage).GetMethod("RefreshWatchDetailPresentationAsync", Private)!.Invoke(page, [watch])!;
+        var versions = (MenuFlyout)typeof(ItemDetailPage).GetField("VersionFlyout", Private)!.GetValue(page)!;
+        var picked = width >= 640 ? 13 : 12;
+        var fileAction = versions.Items.OfType<MenuFlyoutItem>().Single(item => Equals(item.Tag, picked));
+        ((IInvokeProvider)new MenuFlyoutItemAutomationPeer(fileAction).GetPattern(PatternInterface.Invoke)).Invoke();
+        var selected = typeof(ItemDetailPage).GetField("_selectedVersion", Private)!;
+        var pinned = typeof(ItemDetailPage).GetProperty("IsSelectedVersionPinned", Private)!;
+        await Until(() => (bool)pinned.GetValue(page)! && selected.GetValue(page) is FileVersion file && file.FileId == picked);
+        var fileId = picked.ToString(System.Globalization.CultureInfo.InvariantCulture);
         ((IInvokeProvider)new MenuFlyoutItemAutomationPeer(Entry()!).GetPattern(PatternInterface.Invoke)).Invoke();
         ReportIssueDialog? dialog = null;
         await Until(() => (dialog = FindDialog(frame)) != null && dialog.Model.StatusState == ReportIssueStatusState.Ready);
         Require(dialog!.Model.Kind == "movie" && dialog.Model.ContentId == "m-1917" && dialog.Model.SubjectText == "1917", "the dialog reports this movie");
-        Require(dialog.Model.ShowVersionPicker && dialog.Model.FileId == "12" && dialog.Model.Versions.Count == 2 &&
-            dialog.Model.Versions[1].Label.StartsWith("Director's Cut · ", StringComparison.Ordinal), "the picker starts on the picked version: " + string.Join(" | ", dialog.Model.Versions.Select(v => v.Label)));
+        var labels = Descendants(dialog).OfType<ComboBox>().Single().Items.Cast<string>().ToArray();
+        Require(dialog.Model.ShowVersionPicker && dialog.Model.FileId == fileId && dialog.Model.Versions.Count == 2 &&
+            labels[2].StartsWith("Director's Cut · ", StringComparison.Ordinal), "the picker starts on the picked /watch version: " + string.Join(" | ", labels));
+        Require(labels[1].Contains("WEB-DL") && labels[2].Contains("Remux"), "matching quality labels are distinguished by the playback menu's release hints");
         Press(dialog, "Video");
         wire.Created.Clear();
         Invoke(Command(dialog, "PrimaryButton"));
         await Until(() => dialog.Model.Created != null);
-        Require(wire.Created.Single().GetProperty("media_file_id").GetString() == "12", "the picked version is sent");
+        Require(wire.Created.Single().GetProperty("media_file_id").GetString() == fileId, "the picked version is sent");
         requested.Clear();
         Invoke(Command(dialog, "PrimaryButton")); // View issue
         await Until(() => requested.Count == 1);
         Require(requested[0].Page == typeof(IssueDetailPage) && Equals(requested[0].Parameter, "rep-new"), "View issue opens the report");
+
+        ((IInvokeProvider)new MenuFlyoutItemAutomationPeer(Entry()!).GetPattern(PatternInterface.Invoke)).Invoke();
+        await Until(() => (dialog = FindDialog(frame)) != null && dialog.Model.StatusState == ReportIssueStatusState.Ready);
+        Press(dialog!, "Video");
+        if (width >= 640) visit.Cancel();
+        else auth.SelectProfile("other", profile: new() { Id = "other", Name = "Other" });
+        await Until(() => FindDialog(frame) == null);
+        Require(wire.Created.Count == 1 && requested.Count == 1, "leaving the visit or switching profiles retires the unsent draft");
         frame.Content = null; await Task.Delay(200);
+        if (width < 640) auth.SelectProfile("viewer", profile: new() { Id = "viewer", Name = "Viewer", IsPrimary = true });
         Program.Log($"PASS: report issue at {width}px: the More menu offers it on a movie, series, season and episode only while reporting is on, in its own group; it opens the dialog on the picked version, and View issue opens the report.");
     }
 
@@ -217,11 +252,19 @@ internal static class ReportIssueDialogNativeFixture
             await RequireLayout(frame, dialog, width, "filled");
             await Capture(dialog, $"report-issue-movie-filled-{width}.png");
 
-            wire.Hold = new();
+            var hold = wire.Hold = new TaskCompletionSource();
             Invoke(Command(dialog, "PrimaryButton"));
-            await Until(() => Text(Command(dialog, "PrimaryButton")) == "Sending…" && !box.IsEnabled && Pills(dialog).All(pill => !pill.IsEnabled) && !picker.IsEnabled);
-            await Capture(dialog, $"report-issue-sending-{width}.png");
-            wire.Hold.SetResult();
+            try
+            {
+                await Until(() => wire.Created.Count == 1 && Text(Command(dialog, "PrimaryButton")) == "Sending…" && !box.IsEnabled && Pills(dialog).All(pill => !pill.IsEnabled) && !picker.IsEnabled);
+                var corner = ((Grid)Surface(dialog).Child).Children.OfType<Button>().Single();
+                Require(!corner.IsEnabled && !Command(dialog, "CloseButton").IsEnabled, "the close controls are disabled until the POST answers");
+                dialog.Hide(); // Same dismissal path as the corner button; Closing must veto it while sending.
+                await Task.Delay(100);
+                Require(FindDialog(frame) == dialog, "dismissal cannot discard a pending receipt");
+                await Capture(dialog, $"report-issue-sending-{width}.png");
+            }
+            finally { hold.TrySetResult(); }
             await Until(() => dialog.Model.Created != null);
             var body = wire.Created.Single();
             Require(body.GetProperty("target").GetProperty("kind").GetString() == "movie" && body.GetProperty("target").GetProperty("content_id").GetString() == "c-movie" &&
@@ -338,9 +381,53 @@ internal static class ReportIssueDialogNativeFixture
         finally { dialog.Hide(); await Task.Delay(150); wire.Status = "available"; }
     }
 
+    private static async Task LiveDisclosureAndLocaleAsync(Frame frame, IssuesApi api, IssueStatusStore store, AccessibilityService accessibility, Wire wire)
+    {
+        wire.Reset();
+        var versions = Versions();
+        versions[1].PresentationPartIndex = 2;
+        versions[1].PresentationPartTotal = 2;
+        var (dialog, showing) = await Open(frame, api, store, accessibility, "movie", versions, "12");
+        var locales = LocaleService.Shared;
+        var previous = locales.Current.Resolution;
+        try
+        {
+            Press(dialog, "Audio");
+            var note = Descendants(dialog).OfType<TextBox>().First(field => field.AcceptsReturn);
+            note.Text = "Audio drops in the second part.";
+            var picker = Descendants(dialog).OfType<ComboBox>().Single();
+            var originalLabel = (string)picker.SelectedItem;
+            Require(originalLabel.EndsWith(" · Part 2", StringComparison.Ordinal), "the chosen file is a multipart version");
+
+            wire.Status = "tracker";
+            await store.GetFreshAsync();
+            await Until(() => Texts(dialog).Contains(AppStrings.Get("web.issues.report.descriptionTracker")) && Command(dialog, "PrimaryButton").IsEnabled);
+            Require(note.Text == "Audio drops in the second part." && wire.Created.Count == 0, "the disclosure changes without losing or sending the draft");
+
+            wire.Refuse = "quota";
+            Invoke(Command(dialog, "PrimaryButton"));
+            var originalError = AppStrings.Get("web.issues.report.error.quota");
+            await Until(() => Texts(dialog).Contains(originalError) && !dialog.Model.IsSending);
+
+            locales.Apply(locales.Create(AppLocaleResolution.Resolve("de", [], "en-US")));
+            await Until(() => Texts(dialog).Contains(AppStrings.Get("web.issues.report.error.quota")) && (string)picker.SelectedItem != originalLabel);
+            Require(!Texts(dialog).Contains(originalError) && ((string)picker.SelectedItem).EndsWith(" · Teil 2", StringComparison.Ordinal), "the refusal and part label use the new locale");
+            Require(dialog.Model.FileId == "12" && note.Text == "Audio drops in the second part.", "relocalizing preserves the file and draft");
+            Invoke(Command(dialog, "CloseButton")); await showing;
+        }
+        finally
+        {
+            dialog.Hide();
+            locales.Apply(locales.Create(previous));
+            wire.Reset();
+            await Task.Delay(150);
+        }
+    }
+
     // --- helpers -----------------------------------------------------------------------------------------------------------
 
-    private static ReportIssueVersion[] Versions() => [new("11", "Theatrical · 1080p"), new("12", "Director's Cut · 2160p HDR · HEVC")];
+    private static FileVersion[] Versions() =>
+        [new() { FileId = 11, EditionRaw = "Theatrical", Resolution = "1080p" }, new() { FileId = 12, EditionRaw = "Director's Cut", Resolution = "2160p", Hdr = true, CodecVideo = "hevc" }];
 
     private static IssueTarget Subject(string kind) => kind switch
     {
@@ -351,7 +438,7 @@ internal static class ReportIssueDialogNativeFixture
     };
 
     private static async Task<(ReportIssueDialog Dialog, Windows.Foundation.IAsyncOperation<ContentDialogResult> Showing)> Open(Frame frame, IssuesApi api,
-        IssueStatusStore store, AccessibilityService accessibility, string kind, ReportIssueVersion[] versions, string? defaultFileId,
+        IssueStatusStore store, AccessibilityService accessibility, string kind, FileVersion[] versions, string? defaultFileId,
         ReportIssueStatusState settle = ReportIssueStatusState.Ready)
     {
         var model = new ReportIssueViewModel(api, store, kind, "c-" + kind, Subject(kind), versions, defaultFileId);
@@ -514,6 +601,7 @@ internal static class ReportIssueDialogNativeFixture
                 return Status switch
                 {
                     "fail" => Problem(HttpStatusCode.InternalServerError, "internal", null),
+                    "fail-menu" => Problem(HttpStatusCode.BadRequest, "bad_request", null),
                     "disabled" => Json(new { allowed = false, categories = Array.Empty<string>(), comments_supported = false, revision = "r-off", shared_with_tracker = false, state = "disabled" }),
                     _ => Json(new { allowed = true, categories, comments_supported = true, revision = "r-" + Status, shared_with_tracker = Status == "tracker", state = "available" }),
                 };

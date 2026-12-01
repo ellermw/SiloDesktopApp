@@ -28,6 +28,10 @@ public sealed class ReportIssueDialog : ContentDialog
     private readonly ReportIssueViewModel _model;
     private readonly AccessibilityService? _accessibility;
     private readonly CancellationTokenSource _lifetime = new();
+    private readonly CancellationToken _token;
+    private CancellationTokenRegistration _ownerRegistration;
+    private readonly Button _cornerClose;
+    private bool _closed;
     private readonly Grid _header = new();
     private readonly StackPanel _titleRow = new() { Orientation = Orientation.Horizontal, Spacing = 8 };
     private readonly ContentPresenter _titleIcon = new() { Visibility = Visibility.Collapsed, VerticalAlignment = VerticalAlignment.Center };
@@ -61,11 +65,13 @@ public sealed class ReportIssueDialog : ContentDialog
 
     public ReportIssueViewModel Model => _model;
 
-    public ReportIssueDialog(ReportIssueViewModel model, AccessibilityService? accessibility)
+    public ReportIssueDialog(ReportIssueViewModel model, AccessibilityService? accessibility, CancellationToken ownerLifetime = default)
     {
         _model = model;
         _accessibility = accessibility;
+        _token = _lifetime.Token;
         EditorDialogPresentation.Configure(this, MaxDialogWidth, DialogPadding);
+        _cornerClose = EditorDialogPresentation.CornerClose(this);
         // DialogHeader gap-2: the title, the subject and the description sit 8px apart; the form's sections 16px (grid gap-4).
         Resources["ContentDialogTitleMargin"] = new Thickness(0, 0, 0, 8);
 
@@ -75,6 +81,7 @@ public sealed class ReportIssueDialog : ContentDialog
         Title = _header;
 
         _subject.TextReadingOrder = TextReadingOrder.DetectFromContent;
+        AutomationProperties.SetLiveSetting(_description, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
         var heading = new StackPanel { Spacing = 8, Children = { _subject, _description } };
         _form.Children.Add(heading);
 
@@ -102,7 +109,7 @@ public sealed class ReportIssueDialog : ContentDialog
         {
             Content = _statusRetryText, Style = (Style)Application.Current.Resources["OutlineButtonStyle"], MinHeight = 32, Height = 32, Padding = new Thickness(12, 0, 12, 0),
         };
-        _statusRetry.Click += async (_, _) => await _model.OpenAsync(_lifetime.Token);
+        _statusRetry.Click += async (_, _) => await _model.OpenAsync(_token);
         AutomationProperties.SetLiveSetting(_statusErrorText, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Assertive);
         _statusError.Children.Add(_statusErrorText);
         _statusError.Children.Add(_statusRetry);
@@ -126,22 +133,30 @@ public sealed class ReportIssueDialog : ContentDialog
         _version.SelectionChanged += (_, _) =>
         {
             if (_syncing || _version.SelectedIndex < 0) return;
-            _model.FileId = _version.SelectedIndex == 0 ? ReportIssueViewModel.AllVersions : _model.Versions[_version.SelectedIndex - 1].FileId;
+            _model.FileId = _version.SelectedIndex == 0 ? ReportIssueViewModel.AllVersions : ReportIssueViewModel.VersionId(_model.Versions[_version.SelectedIndex - 1]);
         };
         _model.PropertyChanged += Model_PropertyChanged;
 
-        var close = EditorDialogPresentation.CornerClose(this);
-        _scroll.Loaded += (_, _) => { EditorDialogPresentation.PlaceCornerClose(this, _header, close); Reflow(); };
+        _scroll.Loaded += (_, _) => { EditorDialogPresentation.PlaceCornerClose(this, _header, _cornerClose); Reflow(); };
         Opened += async (_, _) =>
         {
-            EditorDialogPresentation.PlaceCornerClose(this, _header, close);
+            _ownerRegistration = ownerLifetime.Register(() => { _lifetime.Cancel(); CloseRetiredDialog(); });
+            _model.StatusStore.Changed += StatusChanged;
+            if (_token.IsCancellationRequested || !_model.IsCurrentOwner) { CloseRetiredDialog(); return; }
+            EditorDialogPresentation.PlaceCornerClose(this, _header, _cornerClose);
             if (XamlRoot != null) XamlRoot.Changed += RootChanged;
             Reflow();
             ScaleOnce(ref _scaledForm, _form, _titleRow);
-            await _model.OpenAsync(_lifetime.Token);
+            await _model.OpenAsync(_token);
         };
         PrimaryButtonClick += async (_, args) =>
         {
+            if (_token.IsCancellationRequested || !_model.IsCurrentOwner)
+            {
+                args.Cancel = true;
+                CloseRetiredDialog();
+                return;
+            }
             if (_model.Created is { } created)
             {
                 // "View issue": the page opens it once the dialog has closed.
@@ -150,12 +165,21 @@ public sealed class ReportIssueDialog : ContentDialog
             }
             args.Cancel = true;
             var deferral = args.GetDeferral();
-            try { await _model.SubmitAsync(); }
-            finally { deferral.Complete(); }
+            try { await _model.SubmitAsync(_token); }
+            finally
+            {
+                deferral.Complete();
+                if (_token.IsCancellationRequested || !_model.IsCurrentOwner) CloseRetiredDialog();
+            }
         };
+        Closing += (_, args) => { if (_model.IsSending) args.Cancel = true; };
         Closed += (_, _) =>
         {
+            _closed = true;
+            _ownerRegistration.Dispose();
             _lifetime.Cancel();
+            _lifetime.Dispose();
+            _model.StatusStore.Changed -= StatusChanged;
             _model.PropertyChanged -= Model_PropertyChanged;
             if (XamlRoot != null) XamlRoot.Changed -= RootChanged;
         };
@@ -163,8 +187,26 @@ public sealed class ReportIssueDialog : ContentDialog
         Render();
     }
 
+    private void StatusChanged() => DispatcherQueue.TryEnqueue(() =>
+    {
+        if (_closed) return;
+        if (_token.IsCancellationRequested || !_model.IsCurrentOwner) CloseRetiredDialog();
+        else _model.FollowStatus();
+    });
+
+    private void CloseRetiredDialog() => DispatcherQueue.TryEnqueue(() =>
+    {
+        // If a send owns a button deferral, it will close after cancellation settles and releases it.
+        if (!_closed && !_model.IsSending) Hide();
+    });
+
     private void Model_PropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName == nameof(ReportIssueViewModel.IsSending))
+        {
+            _cornerClose.IsEnabled = !_model.IsSending;
+            if (FindCommands() is { } commands) commands.Close.IsEnabled = !_model.IsSending;
+        }
         if (e.PropertyName == nameof(ReportIssueViewModel.Categories)) BuildCategories();
         if (e.PropertyName == nameof(ReportIssueViewModel.Created) && _model.Created != null) ShowSent();
         Render();
@@ -181,6 +223,7 @@ public sealed class ReportIssueDialog : ContentDialog
         Resources["ContentDialogMaxWidth"] = Math.Min(MaxDialogWidth, Math.Max(0, (XamlRoot?.Size.Width ?? 1024) - 32));
         EditorDialogPresentation.ReflowCommands(this, narrow, DialogPadding, buttonHeight: 36, stackNarrow: true);
         var commands = FindCommands();
+        if (commands is { } available) available.Close.IsEnabled = !_model.IsSending;
         if (commands is { } found && _model.Created != null)
         {
             // Sent: View issue (outline) then Done (primary), as the WebUI footer; stacked with Done first.
@@ -242,8 +285,17 @@ public sealed class ReportIssueDialog : ContentDialog
         _syncing = true;
         _version.Items.Clear();
         _version.Items.Add(AppStrings.Get("web.issues.version.all"));
-        foreach (var version in _model.Versions) _version.Items.Add(version.Label);
-        var index = _model.FileId == ReportIssueViewModel.AllVersions ? 0 : 1 + _model.Versions.ToList().FindIndex(version => version.FileId == _model.FileId);
+        var versions = _model.Versions;
+        var labels = versions.Select(file => IssueText.VersionChoiceLabel(file.EditionRaw, ItemDetailPage.BuildQualitySummary(file),
+            file.FileId, file.PresentationPartIndex, file.PresentationPartTotal)).ToArray();
+        foreach (var group in Enumerable.Range(0, labels.Length).GroupBy(i => labels[i]).Where(group => group.Count() > 1).ToArray())
+            foreach (var i in group)
+                if (ItemDetailPage.BuildVersionDetailLine(versions[i]) is { Length: > 0 } detail) labels[i] += " — " + detail;
+        foreach (var group in Enumerable.Range(0, labels.Length).GroupBy(i => labels[i]).Where(group => group.Count() > 1).ToArray())
+            foreach (var i in group)
+                labels[i] += " — " + IssueText.VersionChoiceLabel(null, null, versions[i].FileId, null, null);
+        foreach (var label in labels) _version.Items.Add(label);
+        var index = _model.FileId == ReportIssueViewModel.AllVersions ? 0 : 1 + versions.ToList().FindIndex(file => ReportIssueViewModel.VersionId(file) == _model.FileId);
         _version.SelectedIndex = Math.Max(0, index);
         _syncing = false;
     }
@@ -257,7 +309,11 @@ public sealed class ReportIssueDialog : ContentDialog
             _title.Text = AppStrings.Get("web.issues.report.title");
             _subject.Text = _model.SubjectText ?? "";
             _subject.Visibility = _model.SubjectText == null ? Visibility.Collapsed : Visibility.Visible;
-            _description.Text = AppStrings.Get(_model.DescriptionKey);
+            var status = _model.StatusState;
+            _description.Text = status == ReportIssueStatusState.Unavailable ? "" : _model.DescriptionKey is { } disclosure
+                ? AppStrings.Get(disclosure) : status == ReportIssueStatusState.Loading
+                    ? AppStrings.Get("web.item.menu.loading", fallback: "Loading…") : "";
+            _description.Visibility = _description.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             _categoryLabel.Text = AppStrings.Get("web.issues.report.categoryLabel");
             AutomationProperties.SetName(_categories, _categoryLabel.Text);
             foreach (var pill in _categories.Children.OfType<PillButton>())
@@ -270,7 +326,7 @@ public sealed class ReportIssueDialog : ContentDialog
                     pill.CornerRadius = new CornerRadius(16); pill.MinHeight = 32; pill.Height = 32; pill.Padding = new Thickness(12, 0, 12, 0);
                     pill.Pressed = chosen;
                 }
-                pill.IsEnabled = !sending;
+                pill.IsEnabled = !sending && status != ReportIssueStatusState.Unavailable;
                 ((TextBlock)pill.Content).Foreground = IssueUi.Resource(chosen ? "AccentForegroundBrush" : "PrimaryTextBrush");
             }
             _versionPanel.Visibility = _model.ShowVersionPicker ? Visibility.Visible : Visibility.Collapsed;
@@ -288,13 +344,15 @@ public sealed class ReportIssueDialog : ContentDialog
             _playback.Text = AppStrings.Get("web.issues.report.playbackIncluded");
             _playback.Visibility = _model.Playback != null ? Visibility.Visible : Visibility.Collapsed;
             _error.Text = _model.Error ?? "";
-            _error.Visibility = _model.Error == null ? Visibility.Collapsed : Visibility.Visible;
-            _statusError.Visibility = _model.StatusState == ReportIssueStatusState.Failed ? Visibility.Visible : Visibility.Collapsed;
-            _statusErrorText.Text = IssuesPageGate.ErrorText(_model.StatusError);
+            _error.Visibility = _error.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            _statusError.Visibility = status is ReportIssueStatusState.Failed or ReportIssueStatusState.Unavailable ? Visibility.Visible : Visibility.Collapsed;
+            _statusErrorText.Text = status == ReportIssueStatusState.Unavailable && _model.UnavailableKey is { } denied
+                ? AppStrings.Get(denied, fallback: "Issue reporting isn't available to this profile.") : IssuesPageGate.ErrorText(_model.StatusError);
+            _statusRetry.Visibility = status == ReportIssueStatusState.Failed ? Visibility.Visible : Visibility.Collapsed;
             _statusRetryText.Text = AppStrings.Get("common.tryAgain");
             PrimaryButtonText = AppStrings.Get(sending ? "web.issues.report.sending" : "web.issues.report.send");
             CloseButtonText = AppStrings.Get("common.cancel");
-            IsPrimaryButtonEnabled = _model.CanSubmit;
+            IsPrimaryButtonEnabled = !_token.IsCancellationRequested && _model.CanSubmit;
         }
         else
         {
@@ -302,7 +360,7 @@ public sealed class ReportIssueDialog : ContentDialog
             _sentDescription.Text = AppStrings.Get("web.issues.report.sent.description");
             PrimaryButtonText = AppStrings.Get("web.issues.report.sent.view");
             CloseButtonText = AppStrings.Get("common.done");
-            IsPrimaryButtonEnabled = true;
+            IsPrimaryButtonEnabled = !_token.IsCancellationRequested && !sending && _model.IsCurrentOwner;
         }
         _syncing = false;
     }

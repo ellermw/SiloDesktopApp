@@ -3,6 +3,7 @@ using System.Text.Json;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Models.Issues;
+using SiloPlayer.Core.Models.Playback;
 using SiloPlayer.Core.Services;
 using SiloPlayer.ViewModels;
 
@@ -15,13 +16,17 @@ public sealed class ReportIssueViewModelTests
         {"allowed":true,"categories":["audio","video","lighting","other","audio","subtitles"],"comments_supported":true,
          "revision":"rev-7","shared_with_tracker":true,"state":"available"}
         """;
+    private const string StatusWithoutVideo = """
+        {"allowed":true,"categories":["audio","other"],"shared_with_tracker":true,"state":"available"}
+        """;
+    private static readonly string StatusAdminsOnly = IssueFixtures.StatusAvailable.Replace("\"shared_with_tracker\":true", "\"shared_with_tracker\":false", StringComparison.Ordinal);
 
     private sealed record Setup(IssueHarness Harness, IssueStatusStore Status, ReportIssueViewModel Model, List<string> Ids) : IDisposable
     {
         public void Dispose() { Status.Dispose(); Harness.Dispose(); }
     }
 
-    private static Setup Create(string kind, IReadOnlyList<ReportIssueVersion>? versions = null, string? defaultFileId = null,
+    private static Setup Create(string kind, IReadOnlyList<FileVersion>? versions = null, string? defaultFileId = null,
         ReportIssuePlayback? playback = null, Func<HttpRequestMessage, HttpResponseMessage>? create = null, string status = IssueFixtures.StatusAvailable)
     {
         var harness = new IssueHarness();
@@ -38,7 +43,8 @@ public sealed class ReportIssueViewModelTests
         return new(harness, store, model, ids);
     }
 
-    private static readonly ReportIssueVersion[] TwoVersions = [new("11", "Theatrical · 1080p"), new("12", "Director's Cut · 2160p HDR")];
+    private static readonly FileVersion[] TwoVersions =
+        [new() { FileId = 11, EditionRaw = "Theatrical", Resolution = "1080p" }, new() { FileId = 12, EditionRaw = "Director's Cut", Resolution = "2160p", Hdr = true }];
 
     private static JsonElement Sent(Setup s, int index = 0) => JsonDocument.Parse(
         s.Harness.Wire.Calls.Where(call => call.Method == HttpMethod.Post).ElementAt(index).Body!).RootElement;
@@ -93,10 +99,102 @@ public sealed class ReportIssueViewModelTests
     public async Task TheDescriptionSaysWhenTheReportGoesToTheTracker()
     {
         using var s = Create("movie", status: StatusWithOddCategories);
-        Assert.Equal("web.issues.report.description", s.Model.DescriptionKey);
+        Assert.Null(s.Model.DescriptionKey);
         await s.Model.OpenAsync();
-        Assert.True(s.Model.SharedWithTracker);
+        Assert.True(s.Model.SharedWithTracker == true);
         Assert.Equal("web.issues.report.descriptionTracker", s.Model.DescriptionKey);
+    }
+
+    [Theory]
+    [InlineData(IssueFixtures.StatusNotAllowed, ReportIssueStatusState.Unavailable, "video")]
+    [InlineData("""{"allowed":false,"categories":[],"state":"disabled"}""", ReportIssueStatusState.Unavailable, null)]
+    [InlineData(IssueFixtures.StatusNotConfigured, ReportIssueStatusState.Unavailable, null)]
+    [InlineData(StatusWithoutVideo, ReportIssueStatusState.Ready, null)]
+    [InlineData(null, ReportIssueStatusState.Unavailable, null)]
+    public async Task ADelayedStatusDisarmsADeniedOrRemovedCategory(string? answer, ReportIssueStatusState state, string? selection)
+    {
+        using var s = Create("movie");
+        await s.Status.GetAsync();
+        var model = new ReportIssueViewModel(s.Harness.Api, s.Status, "movie", "c-1", null);
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        s.Harness.Wire.RespondAsync = async request =>
+        {
+            await hold.Task;
+            return request.Method == HttpMethod.Post ? IssueWire.Json(IssueFixtures.EpisodeReport, HttpStatusCode.Created)
+                : answer == null ? new HttpResponseMessage(HttpStatusCode.NotFound) : IssueWire.Json(answer);
+        };
+        var opening = model.OpenAsync();
+        Assert.Contains("video", model.Categories);
+        model.Category = "video";
+        model.Description = "A draft";
+        Assert.False(model.CanSubmit);
+        hold.SetResult();
+        await opening;
+
+        Assert.Equal(state, model.StatusState);
+        Assert.Equal(selection, model.Category);
+        Assert.Equal("A draft", model.Description);
+        if (state == ReportIssueStatusState.Unavailable) Assert.NotNull(model.UnavailableKey);
+        Assert.False(model.CanSubmit);
+        model.Category = "video"; // Even a stale click cannot re-arm a removed selection.
+        await model.SubmitAsync();
+        Assert.DoesNotContain(s.Harness.Wire.Calls, call => call.Method == HttpMethod.Post);
+    }
+
+    [Fact]
+    public async Task AFailedRefreshDoesNotHideTheKnownTrackerAudienceOrEnableSend()
+    {
+        using var s = Create("movie");
+        await s.Status.GetAsync();
+        var reopened = new ReportIssueViewModel(s.Harness.Api, s.Status, "movie", "c-1", null);
+        Assert.Equal("web.issues.report.descriptionTracker", reopened.DescriptionKey);
+        s.Harness.Wire.Respond = _ => IssueWire.Problem(HttpStatusCode.InternalServerError, "internal");
+        await reopened.OpenAsync();
+        Assert.Equal(ReportIssueStatusState.Failed, reopened.StatusState);
+        Assert.Equal("web.issues.report.descriptionTracker", reopened.DescriptionKey);
+        Assert.False(reopened.CanSubmit);
+    }
+
+    [Fact]
+    public async Task SendRechecksTheAudienceAndRequiresAnotherClickIfItChanged()
+    {
+        using var s = Create("movie", status: StatusAdminsOnly);
+        await s.Model.OpenAsync();
+        Assert.Equal("web.issues.report.description", s.Model.DescriptionKey);
+        s.Model.Category = "video";
+        s.Model.Description = "An unsent draft";
+        s.Harness.Wire.Respond = request => request.Method == HttpMethod.Post
+            ? IssueWire.Json(IssueFixtures.EpisodeReport, HttpStatusCode.Created) : IssueWire.Json(IssueFixtures.StatusAvailable);
+
+        await s.Model.SubmitAsync();
+        Assert.DoesNotContain(s.Harness.Wire.Calls, call => call.Method == HttpMethod.Post);
+        Assert.Equal("web.issues.report.descriptionTracker", s.Model.DescriptionKey);
+        Assert.Equal("An unsent draft", s.Model.Description);
+        Assert.True(s.Model.CanSubmit);
+
+        await s.Model.SubmitAsync();
+        Assert.Equal("An unsent draft", Sent(s).GetProperty("description").GetString());
+    }
+
+    [Fact]
+    public async Task AVisitCancelledWhileConfirmingStatusNeverStartsThePost()
+    {
+        using var s = Create("movie");
+        using var visit = new CancellationTokenSource();
+        await s.Model.OpenAsync();
+        s.Model.Category = "video";
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        s.Harness.Wire.RespondAsync = async request =>
+        {
+            if (request.Method == HttpMethod.Get) await hold.Task;
+            return IssueWire.Json(IssueFixtures.StatusAvailable);
+        };
+        var sending = s.Model.SubmitAsync(visit.Token);
+        visit.Cancel();
+        hold.SetResult();
+        await sending;
+        Assert.DoesNotContain(s.Harness.Wire.Calls, call => call.Method == HttpMethod.Post);
+        Assert.Null(s.Model.Created);
     }
 
     [Theory]

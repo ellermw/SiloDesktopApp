@@ -12,6 +12,7 @@ public sealed partial class ItemDetailPage
 {
     private DetailVersionSelection _detailVersions = new();
     private ApiIdentityContext? _detailVersionOwner;
+    private ApiIdentityContext? _watchDetailOwner;
     private int _versionQualityRevision;
     private int? _trackSelectionFileId;
     private ApiIdentityContext? _trackSelectionOwner;
@@ -157,6 +158,7 @@ public sealed partial class ItemDetailPage
 
     private async Task RefreshWatchDetailPresentationAsync(WatchDetailResponse watchDetail)
     {
+        _watchDetailOwner = App.Services.GetRequiredService<SiloApiClient>().CaptureIdentityContext();
         _watchDetail = watchDetail;
         var inventoryBeforePaint = _subtitleInventoryRevision;
         UpdatePlayButton();
