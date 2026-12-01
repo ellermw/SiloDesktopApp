@@ -94,7 +94,7 @@ public static class UpdateTransactionRunner
             staged = SideBySideInstallation.TryResumeStaged(request.InstallationRoot, package, ct);
             if (staged is null)
             {
-                SideBySideInstallation.RecoverInterruptedTransaction(request.InstallationRoot);
+                SideBySideInstallation.RecoverInterruptedTransaction(request.InstallationRoot, environment.IsVersionInUse);
                 staged = SideBySideInstallation.Stage(request.InstallationRoot, package,
                     progress => environment.Send(new("progress", Text: progress.Stage,
                         Completed: progress.CompletedBytes, Total: progress.TotalBytes), ct), ct);
@@ -164,7 +164,7 @@ public static class UpdateTransactionRunner
             }
             if (installationLock is not null && !activated)
             {
-                try { SideBySideInstallation.RecoverInterruptedTransaction(request.InstallationRoot); }
+                try { SideBySideInstallation.RecoverInterruptedTransaction(request.InstallationRoot, environment.IsVersionInUse); }
                 catch { /* The journal remains available for a privileged retry. */ }
             }
             // After activation, leave pending recovery intact. A slow or still-live

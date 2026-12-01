@@ -211,7 +211,9 @@ public static partial class SideBySideInstallation
     }
 
     /// <summary>Explicit privileged crash recovery, called under the root mutex before beginning new work.</summary>
-    public static void RecoverInterruptedTransaction(string root)
+    public static void RecoverInterruptedTransaction(string root) => RecoverInterruptedTransaction(root, IsVersionDirectoryInUse);
+
+    internal static void RecoverInterruptedTransaction(string root, Func<string, bool> isVersionInUse)
     {
         root = CanonicalRoot(root);
         var journal = ReadJournal(root);
@@ -224,7 +226,7 @@ public static partial class SideBySideInstallation
         else if (journal is not null && journal.Phase != "pending")
         {
             Rollback(root, journal.TransactionId);
-            CleanupOwnedVersions(root, IsVersionDirectoryInUse);
+            CleanupOwnedVersions(root, isVersionInUse);
         }
         // Staging left by an interrupted or earlier run. A pending journal keeps its own; this run's
         // authority manifest may already be fetched, so authority copies are left to Confirm.
@@ -448,8 +450,9 @@ public static partial class SideBySideInstallation
                 try
                 {
                     if (process.HasExited) continue;
-                    if (process.MainModule?.FileName is not { Length: > 0 } path) inUse = null;
-                    else if (Path.GetFullPath(path).StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return true;
+                    // Resolve the executable with limited query access, including for elevated update hosts.
+                    var path = UpdatePipeIdentity.InspectProcess(process.Id).Image;
+                    if (path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return true;
                 }
                 catch { inUse = null; }
             }
