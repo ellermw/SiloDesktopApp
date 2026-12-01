@@ -283,6 +283,12 @@ internal static class AdminAutoscanActivityNativeFixture
             Check(AutomationProperties.GetName(Find<Button>(page, "AutoscanActivityDetails_1000")) == "107 paths · 55+ linked", "Details button names its paths and linked scans, with a lower-bound mark");
             Check(TextShown(page, "Error") && TextShown(page, "2m 5s"), "error badge and duration");
             Check(TextShown(page, "107 changes") && TextShown(page, "41 targets") && TextShown(page, "55 created") && TextShown(page, "3 reused") && TextShown(page, "3 suppressed"), "poll metric strip");
+            // Official #5641: the counts read the success, info and warning label tokens, not the Tailwind palette.
+            bool Reads(string text, string brush) => Descendants(page).OfType<TextBlock>().Any(t => t.Text == text && ReferenceEquals(t.Foreground, Application.Current.Resources[brush]));
+            Check(Reads("55 created", "SuccessLabelBrush") && Reads("3 reused", "InfoLabelBrush") && Reads("3 suppressed", "WarningLabelBrush"),
+                "poll metric counts use the status label tokens");
+            Program.Log("TRACE autoscan labels success=" + ((SolidColorBrush)Application.Current.Resources["SuccessLabelBrush"]).Color + " warning=" + ((SolidColorBrush)Application.Current.Resources["WarningLabelBrush"]).Color
+                + " info=" + ((SolidColorBrush)Application.Current.Resources["InfoLabelBrush"]).Color);
             Check(!Descendants(page).OfType<Expander>().Any(), "poll details are not an inline disclosure");
             Check(TextShown(page, "Showing 1–25 of 75 polls"), "poll page summary");
             await Capture(page, "admin-autoscan-activity-polls-1440.png");
@@ -296,6 +302,8 @@ internal static class AdminAutoscanActivityNativeFixture
             var error = Find<ScrollViewer>(inspector.Root, "AutoscanInspectorError");
             await Until(() => error.ScrollableHeight > 0, "a long error scrolls inside its bounded box");
             Check(error.MaxHeight == 128 && error.IsTabStop, "the error box is bounded and keyboard focusable");
+            Check(error.Content is TextBlock { Foreground: var errorText } && ReferenceEquals(errorText, Application.Current.Resources["ErrorLabelBrush"]),
+                "the error text on its red tint is the label red (official #5640)");
             Check(TextShown(window.Content, "Synthetic Source"), "inspector names the source in its title");
             await Capture(shell, "admin-autoscan-activity-inspector-1440.png");
             var pathsNext = Find<Button>(inspector.Root, "AutoscanInspectorPathsNext"); pathsNext.Focus(FocusState.Keyboard);

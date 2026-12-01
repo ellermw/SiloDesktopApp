@@ -166,6 +166,14 @@ internal static class UpstreamOct18UiNativeFixture
             Check(recovery.Visibility == Visibility.Collapsed, "Directory credentials must not offer local recovery.");
             vm.SelectedCredentialProvider = local; await Task.Delay(30);
             Check(recovery.Visibility == Visibility.Visible, "Available local recovery must return.");
+            // Official #5640: the sign-in error on its red tint is the label red (#F37373), not the plain red (#EF4444).
+            vm.ErrorMessage = "That password is not right."; page.Width = 460; page.UpdateLayout(); await Task.Delay(60);
+            var errorPanel = (Border)page.FindName("ErrorBorder");
+            Check(errorPanel.Visibility == Visibility.Visible && errorPanel.Child is TextBlock { Foreground: var errorText } && ReferenceEquals(errorText, Application.Current.Resources["ErrorLabelBrush"]),
+                "The sign-in error text on its red tint must use the label red.");
+            Program.Log("TRACE login error text " + ((SolidColorBrush)Application.Current.Resources["ErrorLabelBrush"]).Color + " on tint of " + ((SolidColorBrush)Application.Current.Resources["ErrorBrush"]).Color);
+            await MediaParityNativeFixture.CaptureAsync(page, "oct18-login-error-460.png");
+            vm.ErrorMessage = null;
             Program.Log("PASS: October18 native recovery below password/right aligned at360/460/1280/3840, reveal works and capability/provider gating remains.");
         }
         finally { parent.Children.Remove(page); }

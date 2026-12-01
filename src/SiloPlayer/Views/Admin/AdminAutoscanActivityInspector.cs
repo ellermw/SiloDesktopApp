@@ -131,7 +131,7 @@ public sealed class AutoscanInspector
         if (!string.IsNullOrEmpty(_event.ErrorMessage))
         {
             // A long error scrolls inside its own bounded box, which a keyboard can focus.
-            var message = SafeText(_event.ErrorMessage, 12); message.Foreground = Solid(Destructive); message.IsTextSelectionEnabled = true;
+            var message = SafeText(_event.ErrorMessage, 12); message.Foreground = Brush("ErrorLabelBrush"); message.IsTextSelectionEnabled = true; // official #5640: red text on its red tint is the label red
             var scroll = new ScrollViewer
             {
                 Content = message, MaxHeight = 128, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,

@@ -102,7 +102,8 @@ internal static class SharedDestructiveThemeNativeFixture
         surface.Children.Add(card);
         // The sign-in style error panel: beta paints a literal #2DEF6B73; the shared tint replaces it.
         var tintBrush = Brush("ErrorTintBrush") ?? new SolidColorBrush(Color.FromArgb(0x2D, 0xEF, 0x6B, 0x73));
-        var panelText = new TextBlock { Text = "That password is not right.", Foreground = (Brush)Res["ErrorBrush"], TextWrapping = TextWrapping.Wrap };
+        // Red text on its own red tint is the label red, as on the Login page (official #5640).
+        var panelText = new TextBlock { Text = "That password is not right.", Foreground = (Brush)Res["ErrorLabelBrush"], TextWrapping = TextWrapping.Wrap };
         var panel = new Border { Background = tintBrush, CornerRadius = new CornerRadius(8), Padding = new Thickness(12, 10, 12, 10), Child = panelText };
         surface.Children.Add(panel);
         // A red label on its own tint (the failed pill) and the shared red badge.
@@ -114,6 +115,13 @@ internal static class SharedDestructiveThemeNativeFixture
         var badges = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
         badges.Children.Add(pill); badges.Children.Add(badge);
         surface.Children.Add(badges);
+        // Status labels on their own tints (official #5641 success, warning and info label tokens), as the Autoscan Activity badges draw them.
+        var statusPills = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
+        foreach (var (tone, text) in new[] { ("Success", "Success"), ("Warning", "Unresolved"), ("Info", "Running") })
+            statusPills.Children.Add(new Border { Background = new SolidColorBrush(Brush(tone + "Brush")!.Color) { Opacity = 0.10 }, BorderThickness = new Thickness(1),
+                BorderBrush = new SolidColorBrush(Brush(tone + "Brush")!.Color) { Opacity = 0.30 }, CornerRadius = new CornerRadius(6), Padding = new Thickness(8, 2, 8, 2),
+                Child = new TextBlock { Text = text, FontSize = 12, Foreground = (Brush)Res[tone + "LabelBrush"] } });
+        surface.Children.Add(statusPills);
         parent.Children.Add(surface);
 
         // An error toast (the shared label red, not the old rose), the Downloads failed badge and the Subtitle search error panel.
@@ -195,7 +203,9 @@ internal static class SharedDestructiveThemeNativeFixture
             Check(Luminance(Sample(hover)) < Luminance(Sample(rest)), "hover is darker than rest");
 
             // ── Error text, tint, shared badge ──
-            Check(ReferenceEquals(errorLine.Foreground, Res["ErrorBrush"]) && ReferenceEquals(panelText.Foreground, Res["ErrorBrush"]), "error text resolves the shared error brush");
+            Check(ReferenceEquals(errorLine.Foreground, Res["ErrorBrush"]) && ReferenceEquals(panelText.Foreground, Res["ErrorLabelBrush"]), "error text resolves the shared error brush; text on the red tint the label brush");
+            Check(Hex(Brush("SuccessLabelBrush")) == "#57CB60" && Hex(Brush("WarningLabelBrush")) == "#EAB532" && Hex(Brush("InfoLabelBrush")) == "#4BA3F7",
+                $"status labels are their tones ({Hex(Brush("SuccessLabelBrush"))}, {Hex(Brush("WarningLabelBrush"))}, {Hex(Brush("InfoLabelBrush"))})");
             Check(badge.Background is SolidColorBrush badgeFill && Hex(badgeFill) == "#DC2626" && Math.Abs(badgeFill.Opacity - 1) < 1e-4
                 && badge.Child is TextBlock { Foreground: SolidColorBrush badgeText } && Hex(badgeText) == "#FFFFFF", "the red badge is the fill under white");
 
@@ -219,6 +229,13 @@ internal static class SharedDestructiveThemeNativeFixture
             Check(ReferenceEquals(errorBrush, Brush("ErrorBrush")) && ReferenceEquals(fillBrush, Brush("DestructiveFillBrush")), "a theme switch updates the brushes in place");
             Check(Hex(((SolidColorBrush)errorLine.Foreground)) == "#F9BEBE" && Hex(((SolidColorBrush)panelText.Foreground)) == "#F9BEBE", "high contrast lightens red text (mix 65% toward the boost) on live elements");
             Check(Hex(Brush("ErrorLabelBrush")) == "#F9BEBE", "high contrast label is the lightened red");
+            Check(Hex(Brush("SuccessLabelBrush")) == "#9AE0A0" && Hex(Brush("WarningLabelBrush")) == "#F1CF7A" && Hex(Brush("InfoLabelBrush")) == "#A5D1FB",
+                $"high contrast lightens the status labels 40/35/50% ({Hex(Brush("SuccessLabelBrush"))}, {Hex(Brush("WarningLabelBrush"))}, {Hex(Brush("InfoLabelBrush"))})");
+            foreach (var tone in new[] { "Success", "Warning", "Info" })
+            {
+                var hovered = Over(new SolidColorBrush(Brush(tone + "Brush")!.Color) { Opacity = 0.10 }, Brush("SurfaceHoverBrush")!.Color);
+                Check(Contrast(Brush(tone + "LabelBrush")!.Color, hovered) >= 5, $"high contrast {tone} label on its tint over a hovered row is {Contrast(Brush(tone + "LabelBrush")!.Color, hovered):0.00}:1");
+            }
             Check(Hex(Brush("DestructiveFillBrush")) == "#DC2626" && Hex(Brush("WebUiDestructiveHoverBrush")) == "#DC2626" && Hex(Brush("WebUiDestructivePressedBrush")) == "#DC2626", "high contrast leaves the fill and its hover and pressed states");
             Check(Root(rest).Background is SolidColorBrush && Hex((SolidColorBrush)Root(rest).Background) == "#DC2626", "the live button keeps its fill");
             CheckSharedConsumers("high contrast");
@@ -272,6 +289,7 @@ internal static class SharedDestructiveThemeNativeFixture
                     $"{name}: label on the hover and pressed fills is {Contrast(foregroundBrush.Color, Over(hoverFill, window)):0.00}:1 and {Contrast(foregroundBrush.Color, Over(pressFill, window)):0.00}:1");
                 Check(Root(rest).Background is SolidColorBrush liveRest && liveRest.Color == highlight, $"{name}: the live button rests on Highlight");
                 Check(((SolidColorBrush)errorLine.Foreground).Color == windowText && ((SolidColorBrush)panelText.Foreground).Color == windowText && ((SolidColorBrush)((TextBlock)pill.Child).Foreground).Color == windowText, $"{name}: live error text and label follow");
+                Check(Brush("SuccessLabelBrush")!.Color == windowText && Brush("WarningLabelBrush")!.Color == windowText && Brush("InfoLabelBrush")!.Color == windowText, $"{name}: status labels are WindowText");
                 CheckSharedConsumers(name);
                 var image2 = new RenderTargetBitmap(); await image2.RenderAsync(surface);
                 var pixels2 = (await image2.GetPixelsAsync()).ToArray(); var scale2 = image2.PixelWidth / surface.ActualWidth;
