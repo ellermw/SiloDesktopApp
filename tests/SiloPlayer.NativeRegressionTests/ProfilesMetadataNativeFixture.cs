@@ -259,7 +259,10 @@ internal static class ProfilesMetadataNativeFixture
                 await Until(() => Descendants((DependencyObject)scope).OfType<ComboBox>().Any(b => b.Items.Count == 2));
                 var picker = Descendants((DependencyObject)scope).OfType<ComboBox>().Single();
                 picker.SelectedItem = picker.Items.OfType<ComboBoxItem>().Single(i => Equals(i.Tag, 7));
-            } await Until(() => wire.HintReads > 0 || !wire.SupportsHints && ((Button)dialog.FindName("SearchButton")).IsEnabled); await run(dialog); }
+            } await Until(() => wire.HintReads > 0 || !wire.SupportsHints && ((Button)dialog.FindName("SearchButton")).IsEnabled);
+                // Official e2037e02d: the summary shows the kind's label, not the raw API type the dialog still works with.
+                Check(((TextBlock)dialog.FindName("CurrentTypeText")).Text == "Movie", "Match Item shows the raw API type instead of its label");
+                await run(dialog); }
             finally { wire.HintsGate?.TrySetResult(); dialog.Hide(); await showing; wire.HintsGate = null; wire.HintReads = 0; }
         }
         wire.SupportsHints = true; wire.DenyAdminCapabilities = true;
