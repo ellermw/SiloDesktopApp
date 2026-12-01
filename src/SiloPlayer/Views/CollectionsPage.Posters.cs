@@ -232,8 +232,11 @@ public sealed partial class CollectionsPage
             var width = card.ActualWidth;
             if (width <= 0) return;
             var narrowLayout = ActualWidth < 1024;
-            var chip = width < (narrowLayout ? 88 : 80) ? Math.Max(24, width / 2 - 8) : narrowLayout ? 36 : 32;
             var inset = width < 96 ? 6 : 8;
+            // Half the card less the 6 px inset and half the 4 px gap, floored to a device pixel: layout rounding would round a half pixel
+            // up on both chips and leave a 3 px gap.
+            var scale = card.XamlRoot?.RasterizationScale ?? 1;
+            var chip = width < (narrowLayout ? 88 : 80) ? Math.Max(24, Math.Floor((width / 2 - 8) * scale) / scale) : narrowLayout ? 36 : 32;
             foreach (var corner in new[] { handle, more }) { corner.Width = chip; corner.Height = chip; corner.Margin = new Thickness(inset); }
             if (placeholder == null || icon == null || title == null) return;
             placeholder.Margin = new Thickness(12, inset, 12, 12);
