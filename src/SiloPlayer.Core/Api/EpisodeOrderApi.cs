@@ -10,8 +10,15 @@ public sealed class EpisodeOrderApi(SiloApiClient client, MediaMaintenanceApi ma
 {
     private const string OrderRoute = "/episode-order";
     private const string SeasonsRoute = "/custom-seasons";
-    private const double DefaultPollSeconds = 1.5;
+    private const double MinPollSeconds = 1.5;
     private static readonly TimeSpan CustomSeasonsTimeout = TimeSpan.FromSeconds(60);
+    private readonly TimeSpan _renumberWaitTimeout = TimeSpan.FromMinutes(2);
+
+    internal EpisodeOrderApi(SiloApiClient client, MediaMaintenanceApi maintenance, TimeSpan renumberWaitTimeout)
+        : this(client, maintenance)
+    {
+        _renumberWaitTimeout = renumberWaitTimeout;
+    }
 
     /// <summary>
     /// Null means unsupported. A server that reports support can still refuse this series.
@@ -141,22 +148,29 @@ public sealed class EpisodeOrderApi(SiloApiClient client, MediaMaintenanceApi ma
     private async Task<EpisodeOrderSaveResult> WaitForRenumberingAsync(
         ApiIdentityContext identity, ApiRequestContext owner, EpisodeOrderJobReceipt receipt, CancellationToken ct)
     {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        budget.CancelAfter(_renumberWaitTimeout);
+        var pollToken = budget.Token;
         var job = receipt.Job;
         var jobId = job.Id;
-        var delay = receipt.RetryAfterSeconds ?? DefaultPollSeconds;
+        var retryAfterSeconds = receipt.RetryAfterSeconds;
         while (!job.IsFinished && (job.State is "queued" or "running" or "canceling") && !string.IsNullOrWhiteSpace(jobId))
         {
             try
             {
-                await Task.Delay(TimeSpan.FromSeconds(Math.Min(delay, (uint.MaxValue - 1d) / 1000)), ct).ConfigureAwait(false);
-                RequireCommittedOwner(identity, owner, ct);
-                var read = await maintenance.GetJobAsync(identity, jobId, ct).ConfigureAwait(false);
+                var pollSeconds = Math.Max(MinPollSeconds, retryAfterSeconds ?? MinPollSeconds);
+                // A hint beyond the wait budget must not cause an earlier poll.
+                var delay = pollSeconds >= _renumberWaitTimeout.TotalSeconds
+                    ? Timeout.InfiniteTimeSpan : TimeSpan.FromSeconds(pollSeconds);
+                await Task.Delay(delay, pollToken).ConfigureAwait(false);
+                RequireCommittedOwner(identity, owner, pollToken);
+                var read = await maintenance.GetJobAsync(identity, jobId, pollToken).ConfigureAwait(false);
                 job = read.Job;
-                delay = read.RetryAfterSeconds ?? DefaultPollSeconds;
+                retryAfterSeconds = read.RetryAfterSeconds;
             }
             catch (ApiException error) when (error.StatusCode is 429 or 502 or 503 or 504)
             {
-                delay = Math.Max(DefaultPollSeconds, error.RetryAfterSeconds ?? DefaultPollSeconds);
+                retryAfterSeconds = error.RetryAfterSeconds;
             }
             catch (Exception error) when (IsRequestFailure(error, default))
             {

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
@@ -88,10 +89,11 @@ public sealed class EpisodeOrderTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task SavesFixtureBodyOnceThenFollowsJobUsingItsRetryHint(bool arrangement)
+    public async Task SavesFixtureBodyOnceThenFollowsJobWithoutPollingTooSoon(bool arrangement)
     {
         var accepted = false;
         var polls = 0;
+        var sinceLastPoll = new Stopwatch();
         using var wire = new Wire(request =>
         {
             if (request.Method == HttpMethod.Put)
@@ -106,6 +108,8 @@ public sealed class EpisodeOrderTests
 
             Assert.True(accepted);
             Assert.Equal(Job, request.RequestUri!.PathAndQuery);
+            Assert.True(sinceLastPoll.Elapsed >= TimeSpan.FromMilliseconds(1400), "Retry-After: 0 must not bypass the poll delay.");
+            sinceLastPoll.Restart();
             return JobResponse(++polls == 1 ? "running" : "succeeded");
         });
         var result = await Save(wire, arrangement, receipt =>
@@ -117,11 +121,33 @@ public sealed class EpisodeOrderTests
             Assert.Equal(Job, receipt.Location?.OriginalString);
             Assert.Equal(0, receipt.RetryAfterSeconds);
             accepted = true;
+            sinceLastPoll.Start();
         });
         Assert.Equal(EpisodeOrderSaveOutcome.Applied, result.Outcome);
         Assert.True(result.Job?.Succeeded);
         Assert.Equal(2, polls);
         Assert.Single(wire.Seen, request => request.Method == HttpMethod.Put);
+    }
+
+    [Fact]
+    public async Task RenumberWaitBudgetExpiresBeforeALongRetryHint()
+    {
+        using var wire = new Wire(request =>
+        {
+            Assert.Equal(HttpMethod.Put, request.Method);
+            var response = Queued(false);
+            response.Headers.RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromMinutes(10));
+            return response;
+        });
+        var api = new EpisodeOrderApi(wire.Client, new(wire.Client), TimeSpan.FromMilliseconds(50));
+
+        var result = await api.SaveEpisodeOrderAndWaitAsync(wire.Owner, "item-1", SentETag, Dvd)
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(EpisodeOrderSaveOutcome.RenumberUnconfirmed, result.Outcome);
+        Assert.Equal("queued", result.Job?.State);
+        Assert.Single(wire.Seen, request => request.Method == HttpMethod.Put);
+        Assert.DoesNotContain(wire.Seen, request => request.RequestUri!.AbsolutePath == Job);
     }
 
     [Fact]
