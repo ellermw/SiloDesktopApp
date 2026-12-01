@@ -19,7 +19,7 @@ public sealed class CurrentCollectionsParitySourceTests
         Assert.DoesNotContain("Smart Wizard", xaml);
         Assert.Contains("BuildCollectionGroupSection", code);
         Assert.Contains("BuildServerCollectionRows", code);
-        Assert.Contains("Move to group", code);
+        Assert.Contains("Move to group", ReadRepoFile("src", "SiloPlayer", "Views", "CollectionsPage.Posters.cs"));
         Assert.Contains("GroupDragPrefix", code);
         Assert.Contains("DropGroupAsync", viewModel);
         Assert.Contains("DropCollectionAsync", viewModel);
@@ -90,12 +90,12 @@ public sealed class CurrentCollectionsParitySourceTests
         Assert.Contains("LoadMoreAsync", browseCode);
         Assert.Contains("response.Total", browseCode);
         Assert.Contains("CollectionBrowsePage_SizeChanged", browseCode);
-        Assert.Contains("BuildExtraRules", browseCode);
+        Assert.Contains("queryGroups: _browseQuery.Groups", browseCode);
         Assert.Contains("SetCatalogGridLayout", browseCode);
         Assert.Contains("CollectionEditorPage_SizeChanged", editorCode);
         Assert.Contains("ImportedSourceBanner", ReadRepoFile("src", "SiloPlayer", "Views", "CollectionEditorPage.xaml"));
         Assert.Contains("EditorBodyGrid", ReadRepoFile("src", "SiloPlayer", "Views", "CollectionEditorPage.xaml"));
-        Assert.Contains("manual-item:", editorCode);
+        Assert.Contains("MoveManualItemAsync", ReadRepoFile("src", "SiloPlayer", "Views", "CollectionEditorPage.Manual.cs"));
     }
 
     private static string ReadRepoFile(params string[] parts)

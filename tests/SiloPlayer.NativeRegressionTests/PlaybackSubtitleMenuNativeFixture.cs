@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Models.Playback;
 using SiloPlayer.Core.Models.Settings;
 using SiloPlayer.Core.Services;
@@ -92,6 +93,38 @@ internal static partial class PlaybackAudioMenuNativeFixture
             var root = (Grid)Get(menu, "_root")!;
             Require(Descendants<Button>(root).Any(button => AutomationProperties.GetName(button) == "Add Subtitles"), "Subtitle upload/search handoff is unreachable.");
             Require(Descendants<Button>(root).Any(button => AutomationProperties.GetName(button) == "Appearance…"), "Subtitle appearance handoff is unreachable.");
+            const string generate = "Generate subtitles with AI…";
+            const string translate = "Translate with AI…";
+            var ai = Descendants<Button>(root).Single(button => Equals(button.Content, translate));
+            bool AiVisible(Button button) => ((FrameworkElement)button.Parent).Visibility == Visibility.Visible;
+            async Task SetAiMode(bool canTranslate, bool canTranscribe, string? title, string? accessibleName)
+            {
+                wire.EnableSubtitleAiTranslation = canTranslate; wire.EnableSubtitleAiTranscription = canTranscribe;
+                await (Task)Call(service, "SendSubtitleAiAvailabilityToOscAsync", CancellationToken.None)!;
+                await Until(() => title == null ? !AiVisible(ai) : AiVisible(ai) && Equals(ai.Content, title) &&
+                    AutomationProperties.GetName(ai) == accessibleName, "Native Subtitle AI menu did not update its visible and accessibility labels.");
+                Require(ReferenceEquals(Menu(service), menu), "Changing subtitle AI capability dismissed the menu.");
+            }
+            if (!failureCase)
+            {
+                await SetAiMode(true, false, translate, "Translate subtitles with AI");
+                await SetAiMode(true, true, translate, "Translate subtitles with AI");
+                await SetAiMode(false, true, generate, generate);
+                var locale = LocaleService.Shared;
+                var previousLocale = locale.Current.Resolution;
+                try
+                {
+                    locale.Apply(locale.Create(AppLocaleResolution.Resolve("de", ["en-US"], "en-US")));
+                    await Until(() => root.Language == "de", "The open Subtitle menu missed the locale change.");
+                    Require(AiVisible(ai) && Equals(ai.Content, generate) && AutomationProperties.GetName(ai) == generate,
+                        "The pending catalog key lost its English fallback after a locale change.");
+                    await SetAiMode(true, false, AppStrings.Get("web.subtitles.menu.translateWithAi"),
+                        AppStrings.Get("web.subtitles.translate.titleTranslate"));
+                }
+                finally { locale.Apply(locale.Create(previousLocale)); }
+                await SetAiMode(false, false, null, null);
+                Program.Log("PASS: the open native Subtitle menu presents all four AI capabilities and retains the Generate fallback across a locale change.");
+            }
             Require(Descendants<Button>(root).Where(button => AutomationProperties.GetName(button).StartsWith("Subtitle delay", StringComparison.Ordinal)).All(button => !button.IsEnabled), "Delay should be disabled while Off.");
             Call(menu, "Input", "end");
             Require(list.SelectedIndex == list.Items.Count - 1 && Descendants<ScrollViewer>(list).Any(scroll => scroll.VerticalOffset > 0), "Subtitle End did not scroll to the last original track.");
@@ -191,6 +224,18 @@ internal static partial class PlaybackAudioMenuNativeFixture
             Call(menu, "UpdateChoices", endpoints); Call(menu, "Input", "end");
             Require(list.SelectedIndex == 1, "End did not skip a disabled last row.");
             Call(menu, "Input", "home"); Require(list.SelectedIndex == 1, "Home did not skip a disabled first row.");
+            ai = Descendants<Button>((Grid)Get(menu, "_root")!).Single(button => Equals(button.Content, translate));
+            await SetAiMode(false, true, generate, generate);
+            var replacement = Version(); replacement.FileId = 43; replacement.AudioTracks = [];
+            session.MediaFileId = replacement.FileId;
+            Property(service, "Versions", new List<FileVersion> { Version(), replacement });
+            Set(service, "_playbackFileGeneration", (long)Get(service, "_playbackFileGeneration")! + 1);
+            Call(service, "PublishNativeMenuScopes");
+            await Until(() => Menu(service) == null, "Changing the playback file did not retire the open Subtitle menu.");
+            menu = await Open();
+            ai = Descendants<Button>((Grid)Get(menu, "_root")!).Single(button => Equals(button.Content, translate));
+            await SetAiMode(false, true, null, null);
+            Program.Log("PASS: a replacement file with no audio does not inherit the old native Generate action.");
             Call(menu, "Input", "cancel");
             Program.Log("PASS: actual native Subtitle choices/Off, original server indices, long-list scrolling, fixed actions, live delay, pause, empty inventory and profile retirement.");
         }

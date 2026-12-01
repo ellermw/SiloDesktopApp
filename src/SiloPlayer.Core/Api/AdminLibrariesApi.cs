@@ -355,6 +355,7 @@ public sealed record AdminLibraryWrite
     public bool? BoxSetsEnabled { get; init; }
     public int? BoxSetMinMovies { get; init; }
     public bool? BoxSetsInSearch { get; init; }
+    public string? EpisodeOrderProvider { get; init; }
 
     internal Dictionary<string, object?> ToCreateBody()
     {
@@ -384,6 +385,7 @@ public sealed record AdminLibraryWrite
         body["trailer_kinds"] = TrailerKinds.ToList();
         body["realtime_monitoring"] = RealtimeMonitoring;
         AddOptional(body);
+        if (EpisodeOrderProvider != null) body["episode_order_provider"] = EpisodeOrderProvider;
         return body;
     }
 

@@ -333,10 +333,13 @@ public sealed partial class NotificationsPage : Page
         // 16px side gutters, widening to 24px from the 640px breakpoint.
         var viewport = WebUiViewport.Width(this, width);
         var gutter = viewport >= 640 ? 24 : 16;
-        PageContent.Padding = new Thickness(gutter, 0, gutter, 0);
-        NotificationsList.Padding = new Thickness(0, viewport >= 1024 ? 64 : 48, 0, 100);
-        PageContent.Width = Math.Min(width, 1024);
-        InboxHeader.Width = Math.Max(0, PageContent.Width - 2 * gutter);
+        // The list fills the page, so its scrollbar sits at the window edge like the WebUI's page scroll,
+        // not at the edge of the centred column where it covered the timestamps. The column and its
+        // gutters are kept by padding the list instead of narrowing it.
+        var column = Math.Min(width, 1024);
+        var side = (width - column) / 2 + gutter;
+        NotificationsList.Padding = new Thickness(side, viewport >= 1024 ? 64 : 48, side, 100);
+        InboxHeader.Width = Math.Max(0, column - 2 * gutter);
         var narrowToolbar = InboxHeader.Width < 640;
         Grid.SetRow(InboxFilters, narrowToolbar ? 1 : 0);
         Grid.SetColumn(InboxFilters, narrowToolbar ? 0 : 1);

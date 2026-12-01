@@ -183,6 +183,7 @@ i18n.text_default = {
     ["web.subtitles.menu.resetDelay"] = "Reset",
     ["web.subtitles.menu.addSubtitles"] = "Add Subtitles…",
     ["web.subtitles.menu.translateWithAi"] = "Translate with AI…",
+    ["web.subtitles.menu.generateWithAi"] = "Generate subtitles with AI…",
     ["web.subtitles.menu.appearance"] = "Appearance…",
     ["bufferingQuality.prompt.title"] = "Playback keeps buffering",
     ["bufferingQuality.cantLower"] = "Can't lower quality for this video",
@@ -433,7 +434,7 @@ local state = {
     subtitle_menu_overlay = nil,
     subtitle_menu_items = {},
     subtitle_menu_offset = 1,
-    subtitle_ai_available = false,
+    subtitle_ai_mode = nil,
     restore_subtitle_focus_after_dialog = false,
 
     -- Audio track menu
@@ -3822,7 +3823,7 @@ local function render_subtitle_menu()
         if selected_sync.reset then sync_rows = sync_rows + 1 end
         if selected_sync.reload then sync_rows = sync_rows + 1 end
     end
-    local action_count = (state.subtitle_ai_available and 4 or 3) + sync_rows
+    local action_count = (state.subtitle_ai_mode and 4 or 3) + sync_rows
     -- Keep the entire popup above the seek bar's pointer target. Deriving the
     -- track window from the screen height alone can make a clamped popup cover
     -- the timeline on shorter/windowed playback surfaces.
@@ -4057,7 +4058,7 @@ local function render_subtitle_menu()
     })
     cy = cy + item_h
 
-    if state.subtitle_ai_available then
+    if state.subtitle_ai_mode then
         keyboard_row = keyboard_row + 1
         if state.keyboard_menu_kind == "subtitles"
             and state.keyboard_menu_index == keyboard_row then
@@ -4065,7 +4066,8 @@ local function render_subtitle_menu()
                 cy + item_h, 4, config.text_color, "E6", 1.0)
         end
         draw_text(ass, menu_x + padding + math.floor(24 * sc), cy + item_h / 2,
-            ass_escape_text(T("web.subtitles.menu.translateWithAi")), fs, config.dim_text_color, "00", 1.0, 4)
+            ass_escape_text(state.subtitle_ai_mode == "generate" and T("web.subtitles.menu.generateWithAi")
+                or T("web.subtitles.menu.translateWithAi")), fs, config.dim_text_color, "00", 1.0, 4)
         table.insert(state.subtitle_menu_items, {
             x = menu_x, y = cy, w = menu_w, h = item_h, action = "ai"
         })
@@ -6823,8 +6825,9 @@ local function observe_properties()
         if error_text and error_text ~= "" then mp.osd_message(error_text, 4) end
         render_subtitle_menu()
     end)
-    mp.register_script_message("osc-set-subtitle-ai-available", function(val)
-        state.subtitle_ai_available = (val == "true" or val == "1")
+    mp.register_script_message("osc-set-subtitle-ai-mode", function(mode)
+        state.subtitle_ai_mode = (mode == "translate" or mode == "generate") and mode or nil
+        if state.subtitle_menu_visible then render_subtitle_menu() end
     end)
 
     mp.register_script_message("osc-native-subtitle-dialog-opening", function(token, sequence)
@@ -7391,6 +7394,7 @@ local function observe_properties()
                 state.last_subtitle = -1
                 state.last_subtitle_track = nil
                 state.active_subtitle = -1
+                state.subtitle_ai_mode = nil
                 state.subtitle_menu_visible = false
                 state.subtitle_menu_items = {}
                 if state.keyboard_menu_kind == "subtitles" then
@@ -8267,6 +8271,7 @@ local function init()
     -- Show OSC briefly on file load
     mp.register_event("file-loaded", function()
         dismiss_transport_menus_for_fade()
+        state.subtitle_ai_mode = nil
         state.idle = false
         -- Reset drag state from previous session (mpv instance is reused)
         state.dragging_seek = false

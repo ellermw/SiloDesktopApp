@@ -27,6 +27,7 @@ public sealed partial class AddToCollectionDialog : ContentDialog
         _collectionsApi = App.Services.GetRequiredService<CollectionsApi>();
 
         InitializeComponent();
+        SiloPlayer.Helpers.ScrollbarGutter.Reserve(CollectionsScroller); // checkboxes and badges keep clear of the scrollbar while they scroll
         DescriptionText.Text = string.IsNullOrWhiteSpace(itemTitle)
             ? "Pick a manual collection."
             : $"Pick a manual collection to add \u201c{itemTitle}\u201d to.";

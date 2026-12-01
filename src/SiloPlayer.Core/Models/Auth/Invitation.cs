@@ -37,10 +37,3 @@ public sealed class InvitationCapabilitiesResponse
     /// </summary>
     public bool TokenInBody { get; set; }
 }
-
-/// <summary>Deprecated path-token acceptance body; the token is in the URL, so only legacy servers see it.</summary>
-public sealed class AcceptInvitationRequest
-{
-    public string Password { get; set; } = "";
-    public string? Email { get; set; }
-}

@@ -189,6 +189,9 @@ public sealed partial class LibraryPage : Page,
         _eventChannel = App.Services.GetRequiredService<EventChannelClient>();
         _authService = App.Services.GetRequiredService<AuthService>();
         this.InitializeComponent();
+        RecommendedPanel.RegisterPropertyChangedCallback(VisibilityProperty, (_, _) =>
+            RecommendedHeroCarousel.SetHostActive(RecommendedPanel.Visibility == Visibility.Visible));
+        RecommendedHeroCarousel.SetHostActive(RecommendedPanel.Visibility == Visibility.Visible);
         Loaded += LibraryPage_Loaded;
         Unloaded += LibraryPage_Unloaded;
         SiloPlayer.Services.AppLocalization.Register(this, RefreshLibraryLocalization);
@@ -1488,6 +1491,7 @@ public sealed partial class LibraryPage : Page,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             Content = optionsHost,
         };
+        ScrollbarGutter.Reserve(optionsScroll); // facet checkboxes and counts stay clear of the scrollbar while it scrolls
         var footer = new Grid
         {
             ColumnDefinitions =

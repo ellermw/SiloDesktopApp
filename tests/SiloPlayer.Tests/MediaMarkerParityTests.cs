@@ -52,6 +52,24 @@ public sealed class MediaMarkerParityTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => new MediaMarkerApi(client).SetMarkersAsync(context, "episode/one", new()));
         Assert.Single(handler.Paths);
     }
+
+    [Fact]
+    public async Task FileMarkerReadsAndWriteUseOnlyTheSelectedFile()
+    {
+        using var handler = new Wire(HttpStatusCode.OK);
+        using var http = new HttpClient(handler);
+        var client = Client(http);
+        var owner = client.CaptureContext();
+        var api = new MediaMarkerApi(client);
+        await api.GetFileMarkersAsync(owner, 52);
+        await api.GetFileHistoryAsync(owner, 52);
+        await api.SetFileMarkersAsync(owner, 52, new() { ["intro"] = null });
+        Assert.Equal(new[] { "GET /api/v2/markers/files/52", "GET /api/v2/admin/markers/files/52/history?limit=25", "PUT /api/v2/markers/files/52" }, handler.Requests);
+
+        client.SetProfile("different-fixture-profile");
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => api.SetFileMarkersAsync(owner, 52, new()));
+        Assert.Equal(3, handler.Requests.Count);
+    }
     [Theory]
     [InlineData("episode", "intro", 404, 2)]
     [InlineData("episode", "credits", 404, 1)]
@@ -76,7 +94,12 @@ public sealed class MediaMarkerParityTests
     private sealed class Wire(HttpStatusCode code) : HttpMessageHandler
     {
         public List<string> Paths { get; } = [];
+        public List<string> Requests { get; } = [];
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-        { Paths.Add(request.RequestUri!.AbsolutePath); return Task.FromResult(new HttpResponseMessage(code) { Content = new StringContent("{\"error\":\"fixture_error\",\"message\":\"fixture rejection\"}") }); }
+        {
+            Paths.Add(request.RequestUri!.AbsolutePath);
+            Requests.Add(request.Method + " " + request.RequestUri.PathAndQuery);
+            return Task.FromResult(new HttpResponseMessage(code) { Content = new StringContent("{\"error\":\"fixture_error\",\"message\":\"fixture rejection\"}") });
+        }
     }
 }

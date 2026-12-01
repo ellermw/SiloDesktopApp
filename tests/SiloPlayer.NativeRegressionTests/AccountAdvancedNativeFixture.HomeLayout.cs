@@ -100,6 +100,27 @@ internal static partial class AccountAdvancedNativeFixture
         wire.HomeStatus = HttpStatusCode.OK;
         await CloseAsync(preview);
         Program.Log("PASS actual Home layout import: rows added since the export offered and checked, only checked rows hidden, unmatched and tokenless files import as before, hide-only page keeps its overrides, rejected page named");
+
+        // Scrollbar gutter: a preview that fits keeps its full width with no gutter. One offering fifteen added rows scrolls with its
+        // check boxes clear of the bar and Import/Cancel outside the scroll area, at default and Extra Large text, and its buttons
+        // stay in a 420px tall window.
+        wire.SavedHomeOverrides = [];
+        preview = await OpenAsync(File("""{"section_id":"default-continue-watching","position":0,"hidden":true}""", null));
+        ScrollbarGutterSurfaces.Fits((ScrollViewer)preview.Content, 0, "Home layout import preview, one row");
+        await CloseAsync(preview);
+        wire.BaselineRows = [("default-continue-watching", "Continue Watching", "tok-cw"), .. Enumerable.Range(1, 15).Select(n => ($"s-added-{n}", $"Added server row {n} with a longer title", $"tok-added-{n}"))];
+        preview = await OpenAsync(File("", """["tok-cw"]"""));
+        Check(All<CheckBox>(preview).Count() == 15, "The preview did not offer the fifteen rows added since the export");
+        frame.Width = 800; await Layout(frame);
+        var added = preview;
+        await ScrollbarGutterSurfaces.OverflowAsync(() => (ScrollViewer)added.Content, (DependencyObject)((ScrollViewer)added.Content).Content, "Home layout import preview, fifteen added rows", added,
+            "gutter-home-layout-preview", (viewer, at) => ScrollbarGutterSurfaces.Reachable(ScrollbarGutterSurfaces.Commands(added), viewer, at));
+        ((Window)frame.Tag).AppWindow.ResizeClient(new(800, 420)); frame.UpdateLayout(); await Task.Delay(300); frame.UpdateLayout();
+        ScrollbarGutterSurfaces.Reachable(ScrollbarGutterSurfaces.Commands(added), (ScrollViewer)added.Content, "Home layout import preview, 800x420 window");
+        await Capture(added, "gutter-home-layout-preview-420.png");
+        frame.Width = 1440; await Layout(frame);
+        await CloseAsync(added);
+        await GuttersAsync(frame, page, wire);
     }
 
     internal sealed partial class State

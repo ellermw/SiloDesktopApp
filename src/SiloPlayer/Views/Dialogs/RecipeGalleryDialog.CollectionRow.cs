@@ -141,7 +141,7 @@ public static partial class RecipeGalleryDialog
         bar.Children.Add(search); Grid.SetColumn(kindFrame, 1); bar.Children.Add(kindFrame); Grid.SetColumn(libraryButton, 2); bar.Children.Add(libraryButton);
         var barRule = new Border { Height = 1, Background = Resource("BorderBrush") };
         var results = new StackPanel { Name = "HomeRowCollectionsResults", Spacing = 2, Padding = new Thickness(6) };
-        var scroller = new ScrollViewer { Content = results, MaxHeight = 280, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        var scroller = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = results, MaxHeight = 280, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
         var status = new TextBlock { Name = "HomeRowCollectionsStatus", FontSize = 14, Foreground = Resource("SecondaryTextBrush"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(16, 24, 16, 24) };
         var chooserBody = new StackPanel { Children = { bar, barRule, scroller, status } };
         var chooserFrame = new Border { BorderBrush = Resource("BorderBrush"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(16), Child = chooserBody };

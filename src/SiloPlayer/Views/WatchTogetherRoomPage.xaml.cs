@@ -74,6 +74,8 @@ public sealed partial class WatchTogetherRoomPage : Page
     {
         ViewModel = App.Services.GetRequiredService<WatchTogetherCoordinator>().ActiveRoom ?? App.Services.GetRequiredService<WatchTogetherRoomViewModel>();
         this.InitializeComponent();
+        // The episode picker and activity list keep chat timestamps and actions clear of the scrollbar while they scroll.
+        SiloPlayer.Helpers.ScrollbarGutter.Reserve(PickerEpisodeScroll); SiloPlayer.Helpers.ScrollbarGutter.Reserve(ActivityScroller);
         // Official #4287: Enter confirming an IME candidate must not start the host content search.
         ImeCompositionGuard.Attach(HostSearchBox);
         Loaded += (_, _) => ObservePickerSpoilers();
@@ -135,7 +137,7 @@ public sealed partial class WatchTogetherRoomPage : Page
         RoomHeaderActions.SizeChanged += (_, _) => UpdateHeaderWidth();
         for (var index = 0; index < ShelfPicker.Items.Count; index++)
         {
-            var chip = new Button { Content = ((ComboBoxItem)ShelfPicker.Items[index]).Content, Tag = index, CornerRadius = new CornerRadius(12), Height = 24, MinHeight = 0, Padding = new Thickness(12, 0, 12, 0), FontSize = 12, BorderThickness = new Thickness(0) };
+            var chip = new Button { Content = ((ComboBoxItem)ShelfPicker.Items[index]).Content, Tag = index, CornerRadius = new CornerRadius(12), MinHeight = 24, Padding = new Thickness(12, 0, 12, 0), FontSize = 12, BorderThickness = new Thickness(0) };
             chip.Click += (_, _) =>
             {
                 ShelfPicker.SelectedIndex = (int)chip.Tag;
@@ -525,8 +527,14 @@ public sealed partial class WatchTogetherRoomPage : Page
         var activityButton = new Button { Height = 36, HorizontalAlignment = HorizontalAlignment.Stretch, Background = null, CornerRadius = new CornerRadius(0) };
         Grid.SetColumn(activityButton, 1); tabs.Children.Add(peopleButton); tabs.Children.Add(activityButton); panel.Children.Add(tabs);
         var people = new StackPanel(); var activity = new StackPanel();
-        var peopleScroll = new ScrollViewer { Content = people, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-        var activityScroll = new ScrollViewer { Content = activity, Visibility = Visibility.Collapsed, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        var peopleScroll = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = people, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        var activityScroll = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = activity, Visibility = Visibility.Collapsed, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        // While a pane scrolls its rows follow the room beside the gutter instead of keeping the width they were measured at.
+        foreach (var (scroll, rows) in new[] { (peopleScroll, people), (activityScroll, activity) })
+        {
+            void Fit() => rows.MaxWidth = scroll.Padding.Right > 0 && scroll.ActualWidth > 0 ? Math.Max(0, scroll.ActualWidth - scroll.Padding.Left - scroll.Padding.Right) : double.PositiveInfinity;
+            scroll.RegisterPropertyChangedCallback(Control.PaddingProperty, (_, _) => Fit()); scroll.SizeChanged += (_, _) => Fit();
+        }
         Grid.SetRow(peopleScroll, 1); Grid.SetRow(activityScroll, 1); panel.Children.Add(peopleScroll); panel.Children.Add(activityScroll);
         void Refresh()
         {
@@ -977,7 +985,7 @@ public sealed partial class WatchTogetherRoomPage : Page
                 together && _nextUp.TryGetValue(item.ContentId, out var next) ? next.SeasonNumber : null);
             cards.Children.Add(button);
         }
-        shelf.Children.Add(new ScrollViewer { Content = cards, HorizontalScrollMode = ScrollMode.Enabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled });
+        shelf.Children.Add(SiloPlayer.Helpers.ScrollbarGutter.ReserveBottom(new ScrollViewer { Content = cards, HorizontalScrollMode = ScrollMode.Enabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled }));
         BrowseShelfRows.Children.Add(shelf);
     }
 

@@ -618,7 +618,7 @@ internal static class AdminSignInSecurityNativeFixture
     private static async Task CheckManagedSignUpAsync(Window window, Frame outer, Server server, List<FrameworkElement> visited)
     {
         server.ManagedSignup = true; server.Writes.Clear();
-        var page = await Open(outer, "/admin/settings/sign-in", "AdminSignInSettingsPage", visited);
+        var page = (AdminSignInSettingsPage)await Open(outer, "/admin/settings/sign-in", "AdminSignInSettingsPage", visited);
         await Until(() => Descendants(page).OfType<ToggleSwitch>().Any(t => Id(t) == "SignIn_auth.local_password_login" && t.IsEnabled));
         var expected = SiloPlayer.Core.Services.Admin.AdminText.T("web.admin.settings.fields.managedByEnv", new { env = Server.ManagedName });
         var signup = Descendants(page).OfType<ToggleSwitch>().Single(t => Id(t) == "SignIn_signup.enabled");
@@ -647,6 +647,8 @@ internal static class AdminSignInSecurityNativeFixture
             var bounds = note.TransformToVisual(page).TransformBounds(new Windows.Foundation.Rect(0, 0, note.ActualWidth, note.ActualHeight));
             var toggle = signup.TransformToVisual(page).TransformBounds(new Windows.Foundation.Rect(0, 0, signup.ActualWidth, signup.ActualHeight));
             Check(bounds.Left >= -1 && bounds.Right <= page.ActualWidth + 1 && toggle.Right <= page.ActualWidth + 1 && !note.IsTextTrimmed, $"the note and the read-only switch fit the page at {width}px (note {bounds.Left:0}..{bounds.Right:0}, switch to {toggle.Right:0}, page {page.ActualWidth:0})");
+            var minimum = Descendants(page).OfType<NumberBox>().Single(box => Id(box) == "SignIn_auth.password_min_length" && box.IsLoaded);
+            AdminSettingsColumnProbe.CheckLayout(Check, page.ScrollContent, $"Sign-in at {width}px", width >= 800, signup, minimum);
             if (width == 560) Check(note.ActualHeight > note.FontSize * 2, "the long variable name wraps onto more than one line at 560px (" + Math.Round(note.ActualHeight) + "px high)");
             await Capture(outer, "access-sign-in-managed-" + width + ".png");
         }
