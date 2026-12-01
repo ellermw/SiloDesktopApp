@@ -158,7 +158,7 @@ internal static class AdminSignInProvisioningNativeFixture
         {
             var ownership = new JsonObject { ["config_fields"] = new JsonObject { ["oidc"] = new JsonArray("issuer", "lookup_user") }, ["binding_fields"] = new JsonObject() };
             var oidc = Schema("oidc", "Provider", true, "{\"issuer\":{\"type\":\"string\"},\"client_secret\":{\"type\":\"string\",\"writeOnly\":true},\"note\":{\"type\":\"string\"},\"lookup_user\":{\"type\":\"string\"}}",
-                FormField("issuer", "Issuer URL", "TEXT", required: true, placeholder: "https://issuer.example"), FormField("client_secret", "Client secret", "PASSWORD", secret: true, multiline: true), FormField("note", "Note", "TEXT"), FormField("lookup_user", "Look-up user", "TEXT"));
+                FormField("issuer", "Issuer URL", "TEXT", required: true, placeholder: "https://issuer.example"), FormField("client_secret", "Client secret", "PASSWORD", secret: true, multiline: true), FormField("note", "Note", "TEXT", multiline: true), FormField("lookup_user", "Look-up user", "TEXT"));
             var oidcConfig = new JsonObject { ["key"] = "oidc", ["value"] = new JsonObject { ["issuer"] = "https://issuer.invalid", ["note"] = "n", ["lookup_user"] = "managed-user" }, ["configured_secrets"] = new JsonArray("client_secret") };
             var ldap = Schema("ldap", "Directory", true, "{\"bind_dn\":{\"type\":\"string\"}}", FormField("bind_dn", "Bind DN", "TEXT", required: true));
             JsonObject Plain() => Schema("plain", "Settings", false, "{\"label\":{\"type\":\"string\"}}", FormField("label", "Label", "TEXT"));
@@ -229,6 +229,12 @@ internal static class AdminSignInProvisioningNativeFixture
             Check(!Descendants(page).OfType<TextBox>().Any(t => Id(t) == "SignIn_3_oidc_client_secret"), "no plain text box for the secret");
             Check(Descendants(page).OfType<PasswordBox>().Single(p => Id(p) == "SignIn_3_oidc_client_secret").PlaceholderText == "Saved. Type to replace." && Descendants(page).OfType<PasswordBox>().Single(p => Id(p) == "SignIn_3_oidc_client_secret").Password == "", "a saved secret starts empty and says it is saved");
             var note = Input(page, "SignIn_3_oidc_note"); var noteKept = note; var builds = Builds(page);
+            // Official #5549: the setup form's one-line, secret and multi-line fields all draw the --input edge (#6A6A74 on the default theme).
+            var inputEdge = Application.Current.Resources["InputBorderBrush"];
+            var secretField = Descendants(page).OfType<PasswordBox>().Single(p => Id(p) == "SignIn_3_oidc_client_secret");
+            Check(note.AcceptsReturn && ReferenceEquals(note.BorderBrush, inputEdge) && ReferenceEquals(issuer.BorderBrush, inputEdge) && ReferenceEquals(secretField.BorderBrush, inputEdge)
+                && ReferenceEquals(note.Resources["TextControlBorderBrushPointerOver"], inputEdge), "the setup form's text area, text box and secret box share the input edge");
+            Program.Log("TRACE sign-in setup field edge " + ((Microsoft.UI.Xaml.Media.SolidColorBrush)inputEdge).Color);
             // An idle page is watched for a bounded 500 ms against the page's own count of how often the form was drawn (the defect being guarded drew it about 20 times a second).
             Check(await Quiet(page, 500) && ReferenceEquals(noteKept, Input(page, "SignIn_3_oidc_note")), "an idle page does not rebuild its form (drawn " + Builds(page) + " times, still the same box)");
             await Type(page, "SignIn_3_oidc_note", "changed note", ("3", "oidc", "note"));
