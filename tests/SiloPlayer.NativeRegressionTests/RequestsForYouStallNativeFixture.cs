@@ -14,6 +14,7 @@ using SiloPlayer;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Catalog;
+using SiloPlayer.Core.Models.Home;
 using SiloPlayer.Core.Models.Requests;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Helpers;
