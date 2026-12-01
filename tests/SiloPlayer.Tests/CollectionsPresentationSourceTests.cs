@@ -48,7 +48,7 @@ public sealed class CollectionsPresentationSourceTests
         Assert.Contains("BuildSharedCollectionCard(entry.Collection, entry.Owner)", wall);
         Assert.Contains("PersonalCollectionOwnership.Split(", wall);
         Assert.Contains("_loadGeneration", vm);
-        Assert.Contains("Task.WhenAll(PersonalAsync(), ServerAsync())", vm);   // neither read waits for the other
+        Assert.Contains("Task.WhenAll(PersonalAsync(), personalOnly ? Task.CompletedTask : ServerAsync(), referenceTask)", vm);   // neither read waits for the other
     }
 
     [Fact]

@@ -17,6 +17,17 @@ public class CollectionsApi(SiloApiClient client)
     private readonly Dictionary<(string Server, string Path), long> _collectionAccessWrites = new();
     private long _collectionAccessGeneration;
 
+    // Collection metadata, artwork and membership in the server wall can change on other routes.
+    // Personal group and card order writes do not invalidate this snapshot.
+    public long ServerCollectionsWriteGeneration => client.ServerCollectionsWriteGeneration;
+
+    private async Task<T> RecordServerCollectionsWriteAsync<T>(Task<T> write)
+    {
+        var result = await write;
+        client.RecordServerCollectionsWrite();
+        return result;
+    }
+
     private void RecordCollectionAccessWrite(string path, ApiRequestContext context)
     {
         lock (_baselineLock) _collectionAccessWrites[(context.BaseUrl, path)] = ++_collectionAccessGeneration;
@@ -111,7 +122,8 @@ public class CollectionsApi(SiloApiClient client)
     {
         var body = JsonNode.Parse(V2Json.Body(request).GetRawText())!.AsObject();
         body.Remove("description"); body.Remove("group_id");
-        var created = await client.PostAsync<Collection>("/api/v2/collections", JsonSerializer.SerializeToElement(body), ct);
+        var created = await RecordServerCollectionsWriteAsync(
+            client.PostAsync<Collection>("/api/v2/collections", JsonSerializer.SerializeToElement(body), ct));
         if (request.Description != null || request.GroupId != null)
             created = await UpdateCollectionAsync(created.Id, new() { Description = request.Description, GroupId = request.GroupId }, ct);
         return created;
@@ -122,17 +134,17 @@ public class CollectionsApi(SiloApiClient client)
         string contentType, CancellationToken ct = default)
     {
         var created = await CreateCollectionAsync(request, ct);
-        return await client.PutMultipartAsync<Collection>($"/api/v2/collections/{Uri.EscapeDataString(created.Id)}/poster", "poster", posterFileName, posterBytes, contentType, ct);
+        return await UploadCollectionPosterAsync(created.Id, posterFileName, posterBytes, contentType, ct);
     }
 
     public Task<ImportUserCollectionResponse> ImportUserMDBListCollectionAsync(ImportUserMDBListCollectionRequest request, CancellationToken ct = default)
-        => client.PostAsync<ImportUserCollectionResponse>("/api/v2/collections/import/mdblist", V2Json.Body(request), ct);
+        => RecordServerCollectionsWriteAsync(client.PostAsync<ImportUserCollectionResponse>("/api/v2/collections/import/mdblist", V2Json.Body(request), ct));
 
     public Task<ImportUserCollectionResponse> ImportUserTMDBCollectionAsync(ImportUserTMDBCollectionRequest request, CancellationToken ct = default)
-        => client.PostAsync<ImportUserCollectionResponse>("/api/v2/collections/import/tmdb", V2Json.Body(request), ct);
+        => RecordServerCollectionsWriteAsync(client.PostAsync<ImportUserCollectionResponse>("/api/v2/collections/import/tmdb", V2Json.Body(request), ct));
 
     public Task<ImportUserCollectionResponse> ImportUserTMDBListCollectionAsync(ImportUserTMDBListCollectionRequest request, CancellationToken ct = default)
-        => client.PostAsync<ImportUserCollectionResponse>("/api/v2/collections/import/tmdb-list", V2Json.Body(request), ct);
+        => RecordServerCollectionsWriteAsync(client.PostAsync<ImportUserCollectionResponse>("/api/v2/collections/import/tmdb-list", V2Json.Body(request), ct));
 
     public Task<CollectionPreviewResponse> PreviewCollectionAsync(CollectionPreviewRequest request, CancellationToken ct = default)
         => client.PostAsync<CollectionPreviewResponse>("/api/v2/collections/preview", V2Json.Body(request), ct);
@@ -143,11 +155,11 @@ public class CollectionsApi(SiloApiClient client)
         var body = JsonNode.Parse(V2Json.Body(request).GetRawText())!.AsObject();
         body.Remove("poster_source_url");
         var result = body.Count > 0
-            ? await PatchAsync<Collection>(path, JsonSerializer.SerializeToElement(body), ct)
+            ? await PatchAsync<Collection>(path, JsonSerializer.SerializeToElement(body), ct, affectsServerCollections: true)
             : await GetCollectionAsync(id, ct);
         if (!string.IsNullOrWhiteSpace(request.PosterSourceUrl))
-            result = await client.PutMultipartFieldsAsync<Collection>(path + "/poster",
-                new Dictionary<string, string> { ["source_url"] = request.PosterSourceUrl }, ct);
+            result = await RecordServerCollectionsWriteAsync(client.PutMultipartFieldsAsync<Collection>(path + "/poster",
+                new Dictionary<string, string> { ["source_url"] = request.PosterSourceUrl }, ct));
         return result;
     }
 
@@ -156,8 +168,12 @@ public class CollectionsApi(SiloApiClient client)
         byte[] posterBytes, string contentType, CancellationToken ct = default)
     {
         await UpdateCollectionAsync(id, request, ct);
-        return await client.PutMultipartAsync<Collection>($"/api/v2/collections/{Uri.EscapeDataString(id)}/poster", "poster", posterFileName, posterBytes, contentType, ct);
+        return await UploadCollectionPosterAsync(id, posterFileName, posterBytes, contentType, ct);
     }
+
+    private Task<Collection> UploadCollectionPosterAsync(string id, string fileName, byte[] bytes, string contentType, CancellationToken ct)
+        => RecordServerCollectionsWriteAsync(client.PutMultipartAsync<Collection>(
+            $"/api/v2/collections/{Uri.EscapeDataString(id)}/poster", "poster", fileName, bytes, contentType, ct));
 
     public Task DeleteCollectionAsync(string id, CancellationToken ct = default)
         => DeleteAsync($"/api/v2/collections/{Uri.EscapeDataString(id)}", ct);
@@ -215,14 +231,17 @@ public class CollectionsApi(SiloApiClient client)
             new ReorderCollectionGroupsRequest { OrderedIds = [.. orderedIds] },
             ct);
 
-    public Task DeleteCollectionImageAsync(string id, CancellationToken ct = default)
-        => client.DeleteAsync($"/api/v2/collections/{Uri.EscapeDataString(id)}/image?type=poster", ct);
+    public async Task DeleteCollectionImageAsync(string id, CancellationToken ct = default)
+    {
+        await client.DeleteAsync($"/api/v2/collections/{Uri.EscapeDataString(id)}/image?type=poster", ct);
+        client.RecordServerCollectionsWrite();
+    }
 
     public Task<UserCollectionSyncResult> SyncCollectionAsync(string id, CancellationToken ct = default)
-        => client.SendRequestAsync<UserCollectionSyncResult>(HttpMethod.Post,
+        => RecordServerCollectionsWriteAsync(client.SendRequestAsync<UserCollectionSyncResult>(HttpMethod.Post,
             $"/api/v2/collections/{Uri.EscapeDataString(id)}/sync",
             null, null,
-            ct);
+            ct));
 
     public async Task<CollectionItemsResponse> GetCollectionItemsAsync(string id, CancellationToken ct = default)
     {
@@ -241,6 +260,7 @@ public class CollectionsApi(SiloApiClient client)
         if (!client.IsCurrentContext(context)) throw new OperationCanceledException("Collection context changed.", ct);
         var position = existing.Items.Count == 0 ? 0 : existing.Items.Max(item => item.Position) + 1;
         await client.PutNoContentAsync($"/api/v2/collections/{Uri.EscapeDataString(collectionId)}/items/{Uri.EscapeDataString(itemId)}", new { position }, ct);
+        client.RecordServerCollectionsWrite();
         RememberBaseline($"/api/v2/collections/{Uri.EscapeDataString(collectionId)}/items/order", new { ordered_ids = existing.Items.OrderBy(i => i.Position).Select(i => i.MediaItemId).Where(id => id != itemId).Append(itemId).ToArray() }, context);
     }
 
@@ -256,6 +276,7 @@ public class CollectionsApi(SiloApiClient client)
         var orderPath = $"/api/v2/collections/{Uri.EscapeDataString(collectionId)}/items/order";
         _baselines.TryGetValue(orderPath, out var baseline);
         await client.PutNoContentAsync($"/api/v2/collections/{Uri.EscapeDataString(collectionId)}/items/{Uri.EscapeDataString(itemId)}", new { position }, ct);
+        client.RecordServerCollectionsWrite();
         if (baseline.Context == context && baseline.Fingerprint != null)
             RememberBaseline(orderPath, new { ordered_ids = JsonSerializer.Deserialize<string[]>(baseline.Fingerprint)!.Where(id => id != itemId).Append(itemId).ToArray() }, context);
     }
@@ -266,6 +287,7 @@ public class CollectionsApi(SiloApiClient client)
         var orderPath = $"/api/v2/collections/{Uri.EscapeDataString(collectionId)}/items/order";
         _baselines.TryGetValue(orderPath, out var baseline);
         await client.DeleteAsync($"/api/v2/collections/{Uri.EscapeDataString(collectionId)}/items/{Uri.EscapeDataString(itemId)}", ct);
+        client.RecordServerCollectionsWrite();
         if (baseline.Context == context && baseline.Fingerprint != null)
             RememberBaseline(orderPath, new { ordered_ids = JsonSerializer.Deserialize<string[]>(baseline.Fingerprint)!.Where(id => id != itemId).ToArray() }, context);
     }
@@ -275,6 +297,7 @@ public class CollectionsApi(SiloApiClient client)
         if (position < 0) throw new ArgumentOutOfRangeException(nameof(position));
         var context = client.CaptureContext();
         await client.PutNoContentAsync($"/api/v2/collections/{Uri.EscapeDataString(collectionId)}/items/{Uri.EscapeDataString(itemId)}", new { position }, ct);
+        client.RecordServerCollectionsWrite();
         if (!client.IsCurrentContext(context)) throw new OperationCanceledException("Collection context changed.", ct);
         await GetCollectionItemsAsync(collectionId, ct);
     }
@@ -339,7 +362,7 @@ public class CollectionsApi(SiloApiClient client)
         => PutAsync(
             $"/api/v2/collections/{Uri.EscapeDataString(collectionId)}/items/order",
             new ReorderCollectionsRequest { OrderedIds = [.. orderedIds] },
-            ct);
+            ct, affectsServerCollections: true);
 
     private async Task<string> RevisionAsync(string path, CancellationToken ct)
     {
@@ -358,13 +381,14 @@ public class CollectionsApi(SiloApiClient client)
             throw new ApiException("precondition_failed", "Collections changed elsewhere. Reload before saving.", 412);
         return result.ETag ?? throw new InvalidDataException("The server did not return the collection revision.");
     }
-    private async Task<T> PatchAsync<T>(string path, object body, CancellationToken ct)
+    private async Task<T> PatchAsync<T>(string path, object body, CancellationToken ct, bool affectsServerCollections = false)
     {
         var context = client.CaptureContext();
         var tag = await RevisionAsync(path, ct);
         try
         {
             var result = await client.PatchWithETagResponseAsync<T>(path, body, tag, ct);
+            if (affectsServerCollections) client.RecordServerCollectionsWrite();
             if (body is JsonElement patch && (patch.TryGetProperty("is_shared", out _) || patch.TryGetProperty("allowed_profile_ids", out _)))
                 RecordCollectionAccessWrite(path, context);
             if (!client.IsCurrentContext(context)) throw new OperationCanceledException("Collection context changed.", ct);
@@ -379,7 +403,7 @@ public class CollectionsApi(SiloApiClient client)
             throw new ApiException("precondition_failed", "Collections changed elsewhere. Reload before saving.", 412);
         }
     }
-    private async Task PutAsync(string path, object body, CancellationToken ct, string? revisionPath = null)
+    private async Task PutAsync(string path, object body, CancellationToken ct, string? revisionPath = null, bool affectsServerCollections = false)
     {
         var context = client.CaptureContext();
         var readPath = revisionPath ?? path;
@@ -387,6 +411,7 @@ public class CollectionsApi(SiloApiClient client)
         try
         {
             await client.PutWithETagAsync<JsonElement>(path, V2Json.Body(body), tag, ct);
+            if (affectsServerCollections) client.RecordServerCollectionsWrite();
         }
         catch (ApiException ex) when (ex.StatusCode == 412)
         {
@@ -409,7 +434,11 @@ public class CollectionsApi(SiloApiClient client)
             _revisions.TryRemove(path, out _);
             throw new ApiException("precondition_failed", "Collections changed elsewhere. Reload before saving.", 412);
         }
-        if (!path.StartsWith("/api/v2/collections/groups/", StringComparison.Ordinal)) RecordCollectionAccessWrite(path, context);
+        if (!path.StartsWith("/api/v2/collections/groups/", StringComparison.Ordinal))
+        {
+            client.RecordServerCollectionsWrite();
+            RecordCollectionAccessWrite(path, context);
+        }
         if (!client.IsCurrentContext(context)) throw new OperationCanceledException("Collection context changed.", ct);
         lock (_baselineLock)
         {

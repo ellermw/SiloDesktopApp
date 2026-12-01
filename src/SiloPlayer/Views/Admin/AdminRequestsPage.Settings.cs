@@ -12,7 +12,6 @@ namespace SiloPlayer.Views.Admin;
 
 public sealed partial class AdminRequestsPage
 {
-    private AdminRequestDocument? _general;
     private RequestForm? _generalDraft;
     private AdminRequestDocument? _routing;
     private AdminRequestRoutes? _routes;
@@ -32,7 +31,7 @@ public sealed partial class AdminRequestsPage
         {
             var general = await _api.GetSettingsAsync(owner);
             if (!Current(owner) || generation != _generation) return;
-            _general = general; _generalDraft = new(general.Value); var form = _generalDraft;
+            _generalDraft = new(general.Value); var form = _generalDraft;
             form.Panel.Children.Add(U.Text(S("web.admin.settings.requests.general.label"), 20));
             form.Flag("requests_enabled", S("web.admin.settings.requests.general.allowRequests"), "AdminRequestsEnabled", S("web.admin.settings.requests.general.allowRequestsDescription"));
             var approval = Select("AdminRequestsApproval", [("true", S("web.admin.settings.requests.general.approvalAuto")), ("false", S("web.admin.settings.requests.general.approvalAdmin"))], J.Flag(form.Data, "global_auto_approval_enabled") ? "true" : "false");
@@ -55,8 +54,8 @@ public sealed partial class AdminRequestsPage
                 try
                 {
                     var draft = form.Read();
-                    var saved = await _api.SaveDocumentAsync(action, general, draft); action.ThrowIfRetired();
-                    if (!Current(owner)) return; _general = saved; _dirty = false; Notice(""); await ReloadAsync();
+                    await _api.SaveDocumentAsync(action, general, draft); action.ThrowIfRetired();
+                    if (!Current(owner)) return; _dirty = false; Notice(""); await ReloadAsync();
                 }
                 catch (Exception error)
                 {

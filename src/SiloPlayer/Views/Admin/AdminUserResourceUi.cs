@@ -361,7 +361,7 @@ internal sealed class AdminUserResourceHost : IDisposable
         Reload.HorizontalAlignment = HorizontalAlignment.Left;
         _interactionRoot.Content = Content; Status.Visibility = Visibility.Collapsed; Recovery.Visibility = Visibility.Collapsed;
         Body.Children.Add(Status); Body.Children.Add(Recovery); Body.Children.Add(Reload); Body.Children.Add(_interactionRoot); Body.Padding = new(0, 0, 0, 24);
-        page.Content = new ScrollViewer { Content = Body, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        page.Content = new ScrollViewer { Content = Body, HorizontalContentAlignment = HorizontalAlignment.Stretch, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         page.Loaded += Loaded; page.Unloaded += Unloaded;
         controller.Changed += Changed; controller.Retired += Retired;
     }

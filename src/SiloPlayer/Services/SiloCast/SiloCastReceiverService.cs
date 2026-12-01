@@ -15,6 +15,7 @@ namespace SiloPlayer.Services.SiloCast;
 public sealed class SiloCastReceiverService(SettingsService settings, AuthService localAuth,
     SiloApiClient localApi, PlayerService player, SiloCastHandoff? handoff = null) : IAsyncDisposable
 {
+    private static readonly TimeSpan NetworkCategoryCheckInterval = TimeSpan.FromSeconds(30);
     private readonly SiloCastHandoff _handoff = handoff ?? new();
     private readonly SemaphoreSlim _lifecycle = new(1, 1);
     private readonly SemaphoreSlim _operations = new(1, 1);
@@ -38,6 +39,7 @@ public sealed class SiloCastReceiverService(SettingsService settings, AuthServic
     private string _status = "Off";
     private long _playbackGeneration;
     private int _advertisementDirty;
+    private string? _lastRefreshNetwork; // Guarded by _lifecycle.
     private readonly CancellationTokenSource _shutdown = new();
     public string Status { get { lock (_gate) return _status; } }
     public bool CanDisconnect { get { lock (_gate) return _controller != null || _remoteScope != null; } }
@@ -130,19 +132,40 @@ public sealed class SiloCastReceiverService(SettingsService settings, AuthServic
         });
     }
 
-    public Task RefreshAsync() => Task.Run(RefreshCoreAsync);
+    public Task RefreshAsync() => Task.Run(() => RefreshCoreAsync(onlyIfNetworkChanged: false));
 
-    private async Task RefreshCoreAsync()
+    private static string NetworkSignature(IReadOnlyList<IPAddress> addresses) =>
+        string.Join(",", addresses.Select(a => a.ToString()).Order(StringComparer.Ordinal));
+
+    private async Task RefreshCoreAsync(bool onlyIfNetworkChanged)
     {
         await _lifecycle.WaitAsync();
         try
         {
             if (_disposed != 0) return;
+            if (onlyIfNetworkChanged)
+            {
+                // Compare under the same gate as address-change refreshes so a
+                // probe queued behind one sees the network it already handled.
+                if (!localAuth.IsLoggedIn || !settings.Load().SiloCastEnabled || string.IsNullOrWhiteSpace(localApi.BaseUrl)) return;
+                if (NetworkSignature(SiloCastNetwork.GetEligibleAddresses()) == _lastRefreshNetwork) return;
+            }
+            await RestartListenerAsync();
+        }
+        finally { _lifecycle.Release(); }
+    }
+
+    private async Task RestartListenerAsync()
+    {
+        try
+        {
+            _lastRefreshNetwork = null;
             await StopListenerAsync();
             if (!settings.Load().SiloCastEnabled) { await EndRemotePlaybackAsync(); SetStatus("Off"); return; }
             if (!localAuth.IsLoggedIn || string.IsNullOrWhiteSpace(localApi.BaseUrl))
             { await EndRemotePlaybackAsync(); SetStatus("Sign in to enable SiloCast"); return; }
             var addresses = SiloCastNetwork.GetEligibleAddresses();
+            _lastRefreshNetwork = NetworkSignature(addresses);
             if (addresses.Count == 0) { SetStatus("No private local network available"); return; }
             _serverId = SiloCastProtocol.ServerId(localApi.BaseUrl);
             _serverName = settings.Load().Servers.FirstOrDefault(s => ServerUrlIdentity.Normalize(s.Url) == localApi.BaseUrl)?.Name ?? "Silo";
@@ -172,12 +195,11 @@ public sealed class SiloCastReceiverService(SettingsService settings, AuthServic
             SetStatus("SiloCast unavailable — check your private network and firewall");
             throw;
         }
-        finally { _lifecycle.Release(); }
     }
 
-    private async Task RefreshSafelyAsync()
+    private async Task RefreshSafelyAsync(bool onlyIfNetworkChanged = false)
     {
-        try { await RefreshAsync(); }
+        try { await Task.Run(() => RefreshCoreAsync(onlyIfNetworkChanged)); }
         catch (Exception ex) { LocalLog.AppendLine("silocast.txt", $"receiver_start_failed | {ex.GetType().Name}"); }
     }
 
@@ -609,7 +631,6 @@ public sealed class SiloCastReceiverService(SettingsService settings, AuthServic
     {
         var lastServer = localApi.BaseUrl;
         var networkCheck = DateTimeOffset.MinValue;
-        string? lastNetwork = null;
         while (_disposed == 0)
         {
             try { await Task.Delay(1000, _shutdown.Token); } catch (OperationCanceledException) { break; }
@@ -617,12 +638,12 @@ public sealed class SiloCastReceiverService(SettingsService settings, AuthServic
             {
                 if (localApi.BaseUrl != lastServer)
                 { lastServer = localApi.BaseUrl; await EndRemotePlaybackAsync(); await RefreshSafelyAsync(); }
-                if (settings.Load().SiloCastEnabled && DateTimeOffset.UtcNow >= networkCheck)
+                if (localAuth.IsLoggedIn && settings.Load().SiloCastEnabled && DateTimeOffset.UtcNow >= networkCheck)
                 {
-                    networkCheck = DateTimeOffset.UtcNow.AddSeconds(5);
-                    var network = string.Join(",", SiloCastNetwork.GetEligibleAddresses().Select(a => a.ToString()).Order());
-                    if (lastNetwork != null && network != lastNetwork) await RefreshSafelyAsync();
-                    lastNetwork = network;
+                    // Address changes already trigger RefreshSafelyAsync. This
+                    // catches category changes that leave the address intact.
+                    networkCheck = DateTimeOffset.UtcNow + NetworkCategoryCheckInterval;
+                    await RefreshSafelyAsync(onlyIfNetworkChanged: true);
                 }
                 var identity = _identity;
                 if (identity != null && (identity.ExpiresAt <= DateTimeOffset.UtcNow || !identity.Auth.IsLoggedIn ||

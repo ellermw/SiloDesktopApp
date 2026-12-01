@@ -130,7 +130,6 @@ public static class AdminHomeSectionsDescription
         return parts;
     }
 
-    private static string? RefId(JsonNode? node) => node is JsonObject entry ? Str(entry["library_collection_id"]) ?? Str(entry["user_collection_id"]) : null;
 
     /// <summary>The library collection ids a row of collections lists, in order.</summary>
     public static IReadOnlyList<string> CollectionIds(JsonObject config) =>

@@ -42,8 +42,10 @@ public sealed class ChapterThumbnailRealtimeParitySourceTests
         Assert.True(refreshStart >= 0 && refreshEnd > refreshStart);
         var refresh = source[refreshStart..refreshEnd];
         Assert.Contains("if (!Current() || menu == null) return;", refresh);
-        Assert.Contains("chapters = Snapshot();", refresh);
+        Assert.Contains("Volatile.Write(ref chapters, Snapshot());", refresh);
+        Assert.Contains("Volatile.Write(ref active, ActiveChapter(chapters, Position));", refresh);
         Assert.Contains("menu.UpdateChoices(Choices());", refresh);
+        Assert.Contains("else dispatcher?.TryEnqueue(Apply);", refresh);
         Assert.DoesNotContain("Seek", refresh);
     }
 

@@ -322,7 +322,7 @@ internal static class RequestViewerNativeFixture
             throw new InvalidOperationException("Native rule edit lost range types or mixed group structure.");
         parent.Children.Remove(editor);
         var page = new SearchPage { Width = 900, Height = 700 }; parent.Children.Add(page);
-        page.ViewModel.PeopleResults.Add(new() { Id = "fixture", Name = "Fixture Person" }); Invoke(page, "UpdatePeopleSection");
+        page.ViewModel.PeopleResults.Add(new() { Id = "fixture", Name = "Fixture Person" }); Invoke(page, "UpdateResultsState");
         if (((StackPanel)page.FindName("PeopleSection")).Visibility != Visibility.Visible) throw new InvalidOperationException("Native full search hides people results.");
         page.ViewModel.OutsidePage = 2; page.ViewModel.OutsideTotalPages = 4; Invoke(page, "UpdateRequestResults");
         if (((TextBlock)page.FindName("RequestPageText")).Text != "Page 2 of 4" || !((Button)page.FindName("RequestNextButton")).IsEnabled)

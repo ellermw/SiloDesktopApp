@@ -133,7 +133,7 @@ public sealed class CollectionPosterCard : UserControl
         if (card.IsAnotherProfilesCollection(viewing))
         {
             _byline = new TextBlock { FontSize = 12, Foreground = Resource("SecondaryTextBrush"), TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(2, 0, 2, 0) };
-            SetByline(card, HomeRowOwnerNames.NameOf(card.CreatorProfileId!));
+            SetByline(HomeRowOwnerNames.NameOf(card.CreatorProfileId!));
             stack.Children.Add(_byline);
             if (!HomeRowOwnerNames.Known(card.CreatorProfileId!))
                 _ = NameOwnerAsync(card, generation);
@@ -154,7 +154,7 @@ public sealed class CollectionPosterCard : UserControl
         Content = frame;
     }
 
-    private void SetByline(SectionCollectionCard card, string owner)
+    private void SetByline(string owner)
     {
         if (_byline == null) return;
         _byline.Text = CollectionText.Get("web.collections.posterCard.byOwner", "by " + owner, ("owner", owner));
@@ -166,7 +166,7 @@ public sealed class CollectionPosterCard : UserControl
         {
             await HomeRowOwnerNames.EnsureAsync();
             if (generation != _generation || !ReferenceEquals(Card, card)) return;
-            SetByline(card, HomeRowOwnerNames.NameOf(card.CreatorProfileId!));
+            SetByline(HomeRowOwnerNames.NameOf(card.CreatorProfileId!));
         }
         catch (OperationCanceledException) { }
         catch { /* The byline keeps its neutral name when the profile list cannot be read. */ }
