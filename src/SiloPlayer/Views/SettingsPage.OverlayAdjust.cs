@@ -112,7 +112,8 @@ public sealed partial class SettingsPage
                 AutomationProperties.SetAutomationId(toggle, "BadgeAdjustShowIcon");
                 toggle.Toggled += (_, _) => Change(item => (item.ShowIcon ?? presetIcon) == toggle.IsOn ? item : item with { ShowIcon = toggle.IsOn });
                 Grid.SetColumn(toggle, 1);
-                iconRow.Children.Add(BadgeAdjustText(showIcon, heading: true));
+                var iconLabel = BadgeAdjustText(showIcon, heading: true); iconLabel.VerticalAlignment = VerticalAlignment.Center; toggle.VerticalAlignment = VerticalAlignment.Center;
+                iconRow.Children.Add(iconLabel);
                 iconRow.Children.Add(toggle);
                 body.Children.Add(iconRow);
             }
