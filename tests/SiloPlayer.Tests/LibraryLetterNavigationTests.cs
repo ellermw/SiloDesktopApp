@@ -1247,8 +1247,20 @@ public sealed class LibraryLetterNavigationTests
         try
         {
             using var operation = SiloPlayer.Core.Services.LocalLog.BeginOperation("letters-test", directory);
-            using var wire = new Wire { FailIndex = true }; var model = wire.Create();
-            await model.LoadCommand.ExecuteAsync(null);
+            using var wire = new Wire { HoldIndex = true, FailIndex = true }; var model = wire.Create();
+            var load = model.LoadCommand.ExecuteAsync(null);
+            Task index;
+            try
+            {
+                await wire.IndexStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                await load.WaitAsync(TimeSpan.FromSeconds(5));
+                // Join the same optional read before allowing its failure to clear the task.
+                index = model.EnsureLetterIndexAsync();
+            }
+            finally { wire.ReleaseIndex.TrySetResult(); }
+            await index.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(1, wire.IndexRequests);
+            Assert.True(model.LetterIndexFailed);
             TestLogIsolation.Flush(directory);
             var log = File.ReadAllText(Path.Combine(directory, "catalog_errors.txt"));
             Assert.Contains("catalog_letters library=7 order=asc type=all group_count=0 query_fingerprint=", log);
