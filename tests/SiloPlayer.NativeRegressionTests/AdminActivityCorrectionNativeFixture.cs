@@ -78,6 +78,18 @@ internal static partial class AdminMonitorShellNativeFixture
             if (page.IsWideTable) Check(!Descendants((StackPanel)Field(page, "_tableHost")!).OfType<TextBlock>().Any(t => t.Text == "Route"), "uniform server routes omit the redundant column");
             else CheckCompactBitrate((StackPanel)Field(page, "_tableHost")!, width);
         }
+        // Official #5605: every stream on the same transcode node still shows the Route column, since the node is worth naming.
+        server.SameTranscodeNode = true;
+        await store.RefreshSessionsAsync();
+        window.AppWindow.ResizeClient(new(1800, 1000));
+        await Task.Delay(250);
+        var sameNodeTable = (StackPanel)Field(page, "_tableHost")!;
+        Check(page.IsWideTable && Descendants(sameNodeTable).OfType<TextBlock>().Any(t => string.Equals(t.Text, "Route", StringComparison.OrdinalIgnoreCase) && t.ActualWidth > 0)
+            && Descendants(sameNodeTable).OfType<TextBlock>().Any(t => t.Text.EndsWith("· gpu-1", StringComparison.Ordinal) && t.ActualWidth > 0),
+            "streams that all transcode on one node keep the Route column and name the node");
+        await CaptureAsync(frame, "activity-route-same-node-1800.png");
+        server.SameTranscodeNode = false;
+        await store.RefreshSessionsAsync();
         window.AppWindow.ResizeClient(new(800, 1000));
         await Task.Delay(120);
         var toolbar = (StackPanel)Field(page, "_filterHost")!;

@@ -156,6 +156,47 @@ public sealed class AdminMonitorCorrectionsTests
         Assert.True(P.SessionRoutesVary([a, b]));
     }
 
+    // Official adminActivityPresentation.test.ts "route column" (#5605): a node shows the column even when every stream takes it.
+    [Fact]
+    public void RouteColumnShowsWhenTheOnlyStreamGoesThroughAProxyNode()
+    {
+        var proxied = new AdminActivitySession
+        {
+            RoutingWorkload = "direct_play", RoutingExecution = "none", RoutingEgress = "proxy", RoutingEgressNodeId = "1", RoutingEgressNodeName = "proxy-1",
+        };
+        Assert.True(P.SessionRoutesVary([proxied]));
+    }
+
+    [Fact]
+    public void RouteColumnShowsWhenTheOnlyStreamTranscodesOnATranscodeNode()
+    {
+        var transcoded = new AdminActivitySession
+        {
+            RoutingWorkload = "video_transcode", RoutingExecution = "transcode", RoutingExecutionNodeId = "2", RoutingExecutionNodeName = "gpu-1", RoutingEgress = "api",
+        };
+        Assert.True(P.SessionRoutesVary([transcoded]));
+    }
+
+    [Fact]
+    public void RouteColumnStaysHiddenWhenTheApiServerServesEveryStreamItself()
+    {
+        static AdminActivitySession ApiServed(string id) => new()
+        {
+            SessionId = id, RoutingWorkload = "direct_play", RoutingExecution = "none", RoutingEgress = "api",
+        };
+        Assert.False(P.SessionRoutesVary([ApiServed("s1"), ApiServed("s2")]));
+    }
+
+    [Fact]
+    public void RouteColumnShowsWhenDifferentApiServersServeTheStreams()
+    {
+        static AdminActivitySession ApiServed(string id, string node) => new()
+        {
+            SessionId = id, RoutingWorkload = "direct_play", RoutingExecution = "none", RoutingEgress = "api", ReportingNode = node,
+        };
+        Assert.True(P.SessionRoutesVary([ApiServed("s1", "api-1"), ApiServed("s2", "api-2")]));
+    }
+
     [Fact]
     public void ConcurrentBandsUseThePeakMinuteSplitRatherThanIndependentPeaks()
     {
