@@ -58,8 +58,9 @@ public sealed partial class CollectionsPage
         {
             placeholder = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center, Margin = new(12) };
             var user = WebUiIcon.Create("user", 20, Brush("SecondaryTextBrush")); user.Opacity = .6; user.HorizontalAlignment = HorizontalAlignment.Center; placeholder.Children.Add(user);
+            // Lines break between words only, as in the WebUI title: a word wider than a narrow card runs to its edge instead of splitting.
             placeholderTitle = new TextBlock { Text = collection.Name, FontSize = 14, FontWeight = FontWeights.Medium, Foreground = Brush("SecondaryTextBrush"), MaxLines = 3,
-                TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center };
+                TextWrapping = TextWrapping.WrapWholeWords, TextAlignment = TextAlignment.Center };
             placeholder.Children.Add(placeholderTitle); poster.Child = placeholder; placeholderIcon = user;
         }
         poster.Loaded += (_, _) => ClipCollectionPoster(poster); poster.SizeChanged += (_, _) => ClipCollectionPoster(poster);
