@@ -98,6 +98,23 @@ public static class IssueText
             : title;
     }
 
+    /// <summary>A list row's bold line: the title, or "A title you can no longer open" for a receipt (WebUI <c>IssueRow</c>).</summary>
+    public static string RowTitle(IssueReport report) =>
+        report.Receipt ? T("web.issues.receipt.title") : TargetTitle(report.Target);
+
+    /// <summary>
+    /// A list row's muted line: "{detail} · {category} · {date}", or "{category} · {date}" for a movie, a series or a receipt.
+    /// <paramref name="date"/> is the report's creation date as the page formats it (medium date).
+    /// </summary>
+    public static string RowLine(IssueReport report, string date)
+    {
+        var category = CategoryLabel(report.Category);
+        var detail = report.Receipt || report.Target == null ? null : TargetDetail(report.Target);
+        return detail != null
+            ? T("web.issues.list.rowDetail", new() { ["detail"] = detail, ["category"] = category, ["date"] = date })
+            : T("web.issues.list.rowDetailNoTarget", new() { ["category"] = category, ["date"] = date });
+    }
+
     /// <summary>The version a report is about: "All versions", the server's label, its resolution, or "Specific version".</summary>
     public static string VersionLabel(IssueVersion? version)
     {

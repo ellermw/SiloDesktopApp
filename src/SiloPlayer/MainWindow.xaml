@@ -286,6 +286,12 @@
                         <FontIcon Glyph="&#xE81C;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
+                <!-- AppSidebar.tsx: Issues (Flag) after History, only while the viewer can report issues. -->
+                <NavigationViewItem x:Name="IssuesNavItem" Content="Issues" loc:Localized.Content="web.issues.sidebar.label" Tag="Issues" Visibility="Collapsed">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE7C1;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
                 <NavigationViewItem Content="Downloads" loc:Localized.Content="web.setup.features.downloads" Tag="Downloads">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE896;" />

@@ -40,6 +40,8 @@ public sealed partial class MainWindow : Window
     private readonly CatalogApi _catalogApi;
     private readonly RequestsApi _requestsApi;
     private readonly NotificationsApi _notificationsApi;
+    // Optional: hosts that build the shell without the issues services keep the entry hidden.
+    private readonly SiloPlayer.Core.Services.IssueStatusStore? _issueStatus;
     private readonly EventChannelClient _eventChannel;
     private readonly RealtimeMediaStateRefresh _realtimeMediaStateRefresh;
     private bool _windowClosed;
@@ -88,7 +90,7 @@ public sealed partial class MainWindow : Window
                 "Home" => "house", "Search" => "search", "Recommendations" => "sparkles",
                 "Requests" => "send", "Calendar" => "calendar-days", "Notifications" => "bell",
                 "Favorites" => "heart", "Watchlist" => "list", "WatchParty" => "users-round",
-                "Collections" => "folder-open", "History" => "clock", "Downloads" => "download", _ => null,
+                "Collections" => "folder-open", "History" => "clock", "Issues" => "flag", "Downloads" => "download", _ => null,
             };
             if (icon != null) item.Icon = SiloPlayer.Controls.WebUiIcon.Navigation(icon);
         }
@@ -122,6 +124,9 @@ public sealed partial class MainWindow : Window
         _apiClient.LocalizedReads.Invalidated += OnPinMetadataLanguageChanged;
         _requestsApi = App.Services.GetRequiredService<RequestsApi>();
         _notificationsApi = App.Services.GetRequiredService<NotificationsApi>();
+        _issueStatus = App.Services.GetService<SiloPlayer.Core.Services.IssueStatusStore>();
+        // The entry follows every new status answer (and a forgotten one on a viewer change) without a restart.
+        if (_issueStatus != null) _issueStatus.Changed += () => DispatcherQueue.TryEnqueue(UpdateIssuesNavItem);
         _eventChannel = App.Services.GetRequiredService<EventChannelClient>();
         _realtimeMediaStateRefresh = new RealtimeMediaStateRefresh(_apiClient,
             callback => DispatcherQueue.TryEnqueue(() => callback()));
@@ -2402,8 +2407,26 @@ public sealed partial class MainWindow : Window
             NotificationsNavItem.Visibility = Visibility.Collapsed;
         }
 
+        await RefreshIssuesNavItemAsync(shellKey, cancellationToken);
         UpdateSidebarPanePresentation(NavView.IsPaneOpen);
     }
+
+    /// <summary>
+    /// AppSidebar.tsx <c>showIssuesNav</c>: Issues shows only while the status says the viewer can report. A status that is
+    /// loading, failed or unknown, a server without issues and a viewer who may not report all keep it hidden.
+    /// </summary>
+    private async Task RefreshIssuesNavItemAsync(string shellKey, CancellationToken cancellationToken)
+    {
+        if (_issueStatus == null) { IssuesNavItem.Visibility = Visibility.Collapsed; return; }
+        try { await _issueStatus.GetAsync(cancellationToken); }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { return; }
+        catch { }
+        if (!IsCurrentShellHydration(shellKey, cancellationToken)) return;
+        UpdateIssuesNavItem();
+    }
+
+    private void UpdateIssuesNavItem() =>
+        IssuesNavItem.Visibility = _issueStatus?.CanReport == true ? Visibility.Visible : Visibility.Collapsed;
 
     private void UpdateSidebarPanePresentation(bool isOpen)
     {
@@ -2643,6 +2666,7 @@ public sealed partial class MainWindow : Window
             var type when type == typeof(WatchTogetherJoinPage) => FindNavigationItemByStringTag("WatchParty"),
             var type when type == typeof(CollectionsPage) => FindNavigationItemByStringTag("Collections"),
             var type when type == typeof(DownloadsPage) => FindNavigationItemByStringTag("Downloads"),
+            var type when type == typeof(IssuesPage) => FindNavigationItemByStringTag("Issues"),
             var type when type == typeof(LibraryPage) => FindLibraryNavigationItem(parameter),
             var type when type == typeof(CollectionBrowsePage) => FindCollectionNavigationItem(parameter),
             var type when type == typeof(PluginRoutePage) => FindPluginNavigationItem(parameter),
@@ -4140,6 +4164,9 @@ public sealed partial class MainWindow : Window
                         break;
                     case "Collections":
                         _navigationService.Navigate<CollectionsPage>();
+                        break;
+                    case "Issues":
+                        _navigationService.Navigate<IssuesPage>();
                         break;
                     case "Downloads":
                         _navigationService.Navigate<DownloadsPage>();
