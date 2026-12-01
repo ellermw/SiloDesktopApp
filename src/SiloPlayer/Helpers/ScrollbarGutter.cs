@@ -118,7 +118,11 @@ public static class ScrollbarGutter
             ? Math.Max(floor.Bottom, GetHeight(scroller)) : floor.Bottom;
         var next = new Thickness(padding.Left, padding.Top, right, bottom);
         scroller.SetValue(WrittenProperty, next);
-        if (!Same(padding, next)) scroller.Padding = next;
+        if (Same(padding, next)) return;
+        scroller.Padding = next;
+        // Content that fills its width (wrapped or trimmed text, stretched rows) keeps the width it was last measured at unless it is
+        // measured again for the room beside the new gutter.
+        (scroller.Content as UIElement)?.InvalidateMeasure();
     }
 
     private static bool Same(Thickness a, Thickness b) =>
