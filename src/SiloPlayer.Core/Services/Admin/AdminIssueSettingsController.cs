@@ -83,7 +83,8 @@ public sealed record AdminIssueSettingsState
     public bool DestinationDirty => Settings != null && Draft!.Destination != (Settings.ActiveTrackerConnectionId ?? "");
     public int Changes => (EnabledDirty ? 1 : 0) + (DestinationDirty ? 1 : 0);
     public bool Busy => Saving || Testing || Deleting;
-    public bool CanSave => Owner?.IsCurrent == true && !Busy && !SettingsLoading && !Conflict && Changes > 0;
+    public bool CanSave => Owner?.IsCurrent == true && !Busy && !SettingsLoading && !SettingsFailed && !Conflict && Changes > 0 &&
+        Draft is { } draft && (draft.Destination == "" || Trackers.Any(row => row.Id == draft.Destination));
 }
 
 public sealed record AdminIssueSettingsNotice(string Text, bool Error);
@@ -136,7 +137,7 @@ public sealed class AdminIssueSettingsController : IDisposable
     {
         if (State.Owner is not { } owner) return;
         Update(owner, state => !state.Saving && state.Settings is { } saved
-            ? Adopt(state, state.LatestSettings ?? saved) : state);
+            ? Adopt(state, state.LatestSettings ?? saved) with { SettingsFailed = state.SettingsFailed } : state);
     }
 
     public Task ReloadAsync()
@@ -199,29 +200,55 @@ public sealed class AdminIssueSettingsController : IDisposable
         if (!Begin(state => CanUseTracker(state, reviewed.Id, expectedOwner), state => state with { Deleting = true }, out var before)) return false;
         var owner = before.Owner!;
         var deleted = false;
+        var gone = false;
         try
         {
             await _api.DeleteTrackerConnectionAsync(owner, reviewed.Id, reviewed.ETag).ConfigureAwait(false);
             deleted = IsCurrent(owner);
+            gone = true;
             Announce(owner, Text("trackers.toast.deleted"));
         }
-        catch (Exception error) { Announce(owner, Describe(error, "trackers.toast.deleteFailed"), error: true); }
+        catch (Exception error)
+        {
+            gone = error is ApiException { StatusCode: 404 };
+            Announce(owner, Describe(error, "trackers.toast.deleteFailed"), error: true);
+        }
         finally
         {
             if (IsCurrent(owner))
-                await Task.WhenAll(ReadTrackersAsync(owner), ReadSettingsAsync(owner, adopt: false)).ConfigureAwait(false);
-            Update(owner, state => state with { Deleting = false });
+                await Task.WhenAll(ReadTrackersAsync(owner), ReadSettingsAsync(owner, adopt: false,
+                    deletedTrackerId: gone ? reviewed.Id : null)).ConfigureAwait(false);
+            Update(owner, state => state with
+            {
+                Deleting = false,
+                Trackers = gone && state.TrackersFailed ? state.Trackers.Where(row => row.Id != reviewed.Id).ToArray() : state.Trackers,
+            });
         }
         return deleted;
     }
 
-    private async Task ReadSettingsAsync(MonitorAuthorityLease owner, bool adopt)
+    private async Task ReadSettingsAsync(MonitorAuthorityLease owner, bool adopt, string? deletedTrackerId = null)
     {
         try
         {
             var settings = await _availability.ReadAsync(owner).ConfigureAwait(false);
-            Update(owner, state => adopt || state.Changes == 0
-                ? Adopt(state, settings) : state with { LatestSettings = settings, SettingsLoading = false, SettingsFailed = false });
+            Update(owner, state =>
+            {
+                var wasClean = state.Changes == 0;
+                state = ClearDeletedDestination(state, deletedTrackerId);
+                if (adopt || wasClean || state.Changes == 0)
+                    return ClearDeletedDestination(Adopt(state, settings), deletedTrackerId);
+                var refreshed = state with { LatestSettings = settings, SettingsLoading = false, SettingsFailed = false };
+                if (deletedTrackerId == null || state.Conflict) return refreshed;
+
+                // Rebase only if the server settings are unchanged or the delete cleared their destination.
+                var previous = AdminIssueSettingsDraft.From(state.Settings!);
+                var current = AdminIssueSettingsDraft.From(settings);
+                if (previous.Enabled != current.Enabled || (previous.Destination != current.Destination &&
+                    !(previous.Destination == deletedTrackerId && current.Destination == "")))
+                    return refreshed with { Conflict = true };
+                return refreshed with { Settings = settings };
+            });
         }
         catch (ApiException error) when (error.StatusCode is 404 or 501)
         {
@@ -229,9 +256,13 @@ public sealed class AdminIssueSettingsController : IDisposable
         }
         catch (Exception)
         {
-            Update(owner, state => state with { SettingsLoading = false, SettingsFailed = true });
+            Update(owner, state => ClearDeletedDestination(state, deletedTrackerId) with { SettingsLoading = false, SettingsFailed = true });
         }
     }
+
+    private static AdminIssueSettingsState ClearDeletedDestination(AdminIssueSettingsState state, string? deletedTrackerId) =>
+        deletedTrackerId != null && state.Draft is { } draft && draft.Destination == deletedTrackerId
+            ? state with { Draft = draft with { Destination = "" } } : state;
 
     private async Task ReadTrackersAsync(MonitorAuthorityLease owner)
     {

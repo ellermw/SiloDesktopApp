@@ -242,6 +242,7 @@ public sealed class AdminIssueSettingsControllerTests
     [InlineData(204, false)]
     [InlineData(204, true)]
     [InlineData(404, false)]
+    [InlineData(404, true)]
     [InlineData(412, false)]
     [InlineData(428, false)]
     public async Task DeleteUsesTheReviewedValidatorAndRereadsSettingsAndTrackersOnSuccessAndError(int status, bool dirty)
@@ -251,6 +252,7 @@ public sealed class AdminIssueSettingsControllerTests
         var captured = Assert.Single(h.Page.State.Trackers);
         var owner = h.Page.State.Owner!;
         if (dirty) h.Page.SetEnabled(false);
+        var trackerGone = status is 204 or 404;
         h.Override = request =>
         {
             if (request.Method == HttpMethod.Delete)
@@ -258,7 +260,7 @@ public sealed class AdminIssueSettingsControllerTests
                 Assert.Equal("\"listed\"", request.Headers.IfMatch.Single().ToString());
                 return status == 204 ? new(HttpStatusCode.NoContent) : Problem(status);
             }
-            return status != 204 ? null : request.RequestUri!.AbsolutePath == Settings
+            return !trackerGone ? null : request.RequestUri!.AbsolutePath == Settings
                 ? AdminMonitorKit.Json("""{"enabled":true,"etag":"\"cleared\""}""")
                 : AdminMonitorKit.Json("""{"items":[]}""");
         };
@@ -266,15 +268,52 @@ public sealed class AdminIssueSettingsControllerTests
         Assert.Equal(new AdminIssueSettingsNotice(status == 204 ? "Tracker deleted" : "The operation was refused.", status != 204), Assert.Single(h.Notices));
         Assert.Equal(2, h.Kit.Http.Requests.Count(request => request == "GET " + Trackers));
         Assert.Equal(2, h.Kit.Http.Requests.Count(request => request == "GET " + Settings));
-        Assert.Equal(status == 204 && !dirty ? "\"cleared\"" : "\"saved\"", h.Page.State.Settings!.ETag);
+        Assert.Equal(trackerGone ? "\"cleared\"" : "\"saved\"", h.Page.State.Settings!.ETag);
         if (dirty)
         {
-            Assert.Equal(new AdminIssueSettingsDraft(false, "one"), h.Page.State.Draft);
+            Assert.Equal(new AdminIssueSettingsDraft(false, ""), h.Page.State.Draft);
+            Assert.Equal(1, h.Page.State.Changes);
+            Assert.True(h.Page.State.CanSave);
             h.Page.Discard();
             Assert.Equal(new AdminIssueSettingsDraft(true, ""), h.Page.State.Draft);
             Assert.Equal("\"cleared\"", h.Page.State.Settings!.ETag);
+
+            h.Override = request =>
+            {
+                if (request.Method != HttpMethod.Patch) return null;
+                Assert.Equal("\"cleared\"", request.Headers.IfMatch.Single().ToString());
+                return AdminMonitorKit.Json(New);
+            };
+            h.Page.SetEnabled(false);
+            await h.Page.SaveAsync();
+            var index = Array.IndexOf(h.Kit.Http.Requests.ToArray(), "PATCH " + Settings);
+            using var body = JsonDocument.Parse(h.Kit.Http.Bodies.ToArray()[index]);
+            Assert.False(body.RootElement.GetProperty("enabled").GetBoolean());
+            Assert.Equal("", body.RootElement.GetProperty("active_tracker_connection_id").GetString());
+            Assert.Equal("\"new\"", h.Page.State.Settings!.ETag);
         }
-        if (status == 204) Assert.Empty(h.Page.State.Trackers);
+        if (trackerGone) Assert.Empty(h.Page.State.Trackers);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DeleteDoesNotEnableSavingAgainstFailedOrConflictingSettingsRead(bool readFailed)
+    {
+        using var h = new Harness();
+        await h.Page.OpenAsync();
+        h.Page.SetEnabled(false);
+        h.Override = request => request.Method == HttpMethod.Delete ? new(HttpStatusCode.NoContent)
+            : request.RequestUri!.AbsolutePath == Settings ? (readFailed ? Problem(503) : AdminMonitorKit.Json(New))
+            : AdminMonitorKit.Json("""{"items":[]}""");
+
+        Assert.True(await h.Page.DeleteAsync(Assert.Single(h.Page.State.Trackers), h.Page.State.Owner!));
+        Assert.Equal(new AdminIssueSettingsDraft(false, ""), h.Page.State.Draft);
+        Assert.Equal(readFailed, h.Page.State.SettingsFailed);
+        Assert.Equal(!readFailed, h.Page.State.Conflict);
+        Assert.False(h.Page.State.CanSave);
+        await h.Page.SaveAsync();
+        Assert.DoesNotContain("PATCH " + Settings, h.Kit.Http.Requests);
     }
 
     [Fact]

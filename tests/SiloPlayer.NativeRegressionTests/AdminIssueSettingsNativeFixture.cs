@@ -30,6 +30,7 @@ internal static class AdminIssueSettingsNativeFixture
     private const string Settings = "/api/v2/admin/issue-settings";
     private const string Trackers = "/api/v2/admin/issue-trackers";
     private const string Counts = "/api/v2/admin/issues/counts";
+    private const string ViewerStatus = "/api/v2/issues/status";
     private static readonly int[] Widths = [1440, 800, 560];
     private static readonly List<string> Failures = [];
 
@@ -38,9 +39,10 @@ internal static class AdminIssueSettingsNativeFixture
         public TaskCompletionSource? LoadGate;
         public TaskCompletionSource? SaveGate;
         public TaskCompletionSource? TestGate;
-        public int SettingsReadStatus = 200, TrackersReadStatus = 200, SaveStatus = 200, DeleteStatus = 204, TestMode;
+        public int SettingsReadStatus = 200, TrackersReadStatus = 200, SaveStatus = 200, TestMode;
         public bool Enabled = true, HasRows = true, HasPlugin = true, HasPrimary = true, HasSecondary = true, Tested;
-        public string Destination = "primary";
+        public string Destination = "primary", PrimaryTag = "\"primary-listed\"";
+        private const string SecondaryTag = "\"secondary-listed\"";
         public int Revision = 1;
         public string? SaveTag, DeleteTag, SaveBody;
         public readonly ConcurrentQueue<string> Requests = new();
@@ -74,8 +76,8 @@ internal static class AdminIssueSettingsNativeFixture
             {
                 if (TrackersReadStatus != 200) return Problem(TrackersReadStatus, "Tracker read refused");
                 var rows = new List<object>();
-                if (HasRows && HasPrimary) rows.Add(Connection("primary", "Home Tracker", "tracker-plugin", true, !Tested || TestMode == 0));
-                if (HasRows && HasSecondary) rows.Add(Connection("secondary", "Backup Tracker", "removed-plugin", false, false));
+                if (HasRows && HasPrimary) rows.Add(Connection("primary", "Home Tracker", "tracker-plugin", true, !Tested || TestMode == 0, PrimaryTag));
+                if (HasRows && HasSecondary) rows.Add(Connection("secondary", "Backup Tracker", "removed-plugin", false, false, SecondaryTag));
                 return Json(JsonSerializer.Serialize(new { items = rows }));
             }
             if (path == Trackers + "/primary/test")
@@ -90,15 +92,19 @@ internal static class AdminIssueSettingsNativeFixture
                     _ => Problem(503, "Tracker test refused."),
                 };
             }
-            if (path == Trackers + "/primary" && request.Method == HttpMethod.Delete)
+            if (request.Method == HttpMethod.Delete && (path == Trackers + "/primary" || path == Trackers + "/secondary"))
             {
+                var primary = path == Trackers + "/primary";
                 DeleteTag = request.Headers.IfMatch.Single().ToString();
-                if (DeleteStatus != 204) return Problem(DeleteStatus, "Tracker changed.");
-                HasPrimary = false;
-                if (Destination == "primary") { Destination = ""; Revision++; }
+                if (!HasRows || !(primary ? HasPrimary : HasSecondary)) return Problem(404, "Tracker not found.");
+                if (DeleteTag != (primary ? PrimaryTag : SecondaryTag)) return Problem(412, "Tracker changed.");
+                if (primary) HasPrimary = false;
+                else HasSecondary = false;
+                if (Destination == (primary ? "primary" : "secondary")) { Destination = ""; Revision++; }
                 return new(HttpStatusCode.NoContent);
             }
             if (path == Counts) return Json("""{"open":3,"resolved":1,"dismissed":0,"enabled":true}""");
+            if (path == ViewerStatus) return Enabled ? Json("""{"state":"available","allowed":true}""") : Json("""{"state":"disabled","allowed":false}""");
             return Json("{}");
         }
 
@@ -107,14 +113,14 @@ internal static class AdminIssueSettingsNativeFixture
             enabled = Enabled, active_tracker_connection_id = Destination, etag = $"\"settings-{Revision}\"",
         }));
 
-        private static object Connection(string id, string name, string plugin, bool enabled, bool ok) => new
+        private static object Connection(string id, string name, string plugin, bool enabled, bool ok, string etag) => new
         {
             id, name, plugin_id = plugin, capability_id = "issue-tracker", enabled,
             base_url = $"https://{id}.fixture.invalid", match_by_email = false, api_key_set = false,
             secret_config_set = Array.Empty<string>(), config = new { }, @namespace = "synthetic",
             last_check_at = DateTimeOffset.UtcNow.AddMinutes(-4), last_check_ok = ok,
             last_check_message = ok ? "" : "Tracker is offline.", created_at = DateTimeOffset.UtcNow.AddDays(-1),
-            etag = $"\"{id}-listed\"",
+            etag,
         };
 
         private static HttpResponseMessage Problem(int code, string detail)
@@ -144,6 +150,7 @@ internal static class AdminIssueSettingsNativeFixture
         var toast = new ToastService();
         var settings = new SettingsService(Program.ResultDirectory);
         var collection = new ServiceCollection().AddSingleton(client).AddSingleton(authority).AddSingleton(new AdminMonitorApi(client))
+            .AddSingleton(_ => new IssueStatusStore(new IssuesApi(client), client, auth))
             .AddSingleton(navigation).AddSingleton(toast).AddSingleton(settings).AddAdminIssues().AddAdminPlugins();
         await using var services = collection.BuildServiceProvider();
         var servicesField = typeof(SiloPlayer.App).GetField("_services", BindingFlags.Static | BindingFlags.NonPublic)!;
@@ -195,6 +202,8 @@ internal static class AdminIssueSettingsNativeFixture
                 "destination choices include Silo only and disabled trackers by name");
             await CaptureWidthsAsync(window, host, Page(), "populated");
 
+            var viewerStatus = services.GetRequiredService<IssueStatusStore>();
+            Check((await viewerStatus.GetAsync()).CanReport, "viewer reporting is allowed before the settings save");
             Find<ToggleSwitch>(Page(), "IssuesEnabled")!.IsOn = false;
             picker.SelectedIndex = 0;
             await Until(() => Shown(Page(), "IssuesSave") && Page().Controller?.State.Changes == 2, "two staged changes");
@@ -219,6 +228,7 @@ internal static class AdminIssueSettingsNativeFixture
             Click(Page(), "IssuesSave");
             await Until(() => HasText(toasts, "Settings change refused"), "server refusal toast");
             Check(Page().Controller!.State.Changes == 2, "a save refusal preserves the draft");
+            Check(viewerStatus.CanReport, "a refused save leaves the viewer status cached");
             server.SaveStatus = 200;
             await Until(() => Find<Button>(Page(), "IssuesSave")?.IsEnabled == true, "retry available");
             var saving = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -232,6 +242,9 @@ internal static class AdminIssueSettingsNativeFixture
             await Until(() => HasText(toasts, "Settings saved") && server.Requests.Contains("GET " + Counts), "success toast and refreshed counts");
             Check(server.SaveTag == "\"settings-2\"" && server.SaveBody == """{"enabled":false,"active_tracker_connection_id":""}""",
                 "saving uses the reloaded validator and both settings fields");
+            Check(viewerStatus.Current == null, "the accepted save invalidates the cached viewer status");
+            Check(!(await viewerStatus.GetAsync()).CanReport && server.Requests.Count(line => line == "GET " + ViewerStatus) == 2,
+                "the next viewer status read sees that reporting is off");
             Check(!HasText(Find<FrameworkElement>(Page(), "IssuesTracker_primary")!, "Active"), "Silo only clears the former destination badge");
             await CaptureWidthsAsync(window, host, Page(), "saved");
 
@@ -278,16 +291,29 @@ internal static class AdminIssueSettingsNativeFixture
 
             Click(Page(), "IssuesDelete_primary");
             await Until(() => Dialog(host) is { IsLoaded: true }, "reopened delete confirmation");
-            server.DeleteStatus = 412;
+            server.PrimaryTag = "\"primary-updated\"";
             Invoke(DialogButton(Dialog(host)!, "Delete"));
-            await Until(() => HasText(toasts, "Tracker changed.") && Dialog(host) is { IsPrimaryButtonEnabled: true }, "delete refusal retains confirmation");
-            Check(Shown(Page(), "IssuesTracker_primary"), "a refused delete keeps the connection listed");
-            server.DeleteStatus = 204;
+            await Until(() => HasText(toasts, "Tracker changed.") && Dialog(host) == null && !Page().RequiresLeaveConfirmation &&
+                Find<Button>(Page(), "IssuesDelete_primary") is { IsEnabled: true }, "stale validator closes confirmation and refreshes the tracker");
+            Check(server.DeleteTag == "\"primary-listed\"" && Shown(Page(), "IssuesTracker_primary"), "a refused delete sends the reviewed ETag and keeps the connection listed");
+
+            picker.SelectedIndex = 1;
+            await Until(() => Page().Controller?.State.Draft?.Destination == "primary", "tracker staged as destination");
+            Click(Page(), "IssuesDelete_primary");
+            await Until(() => Dialog(host) is { IsLoaded: true }, "confirmation for the refreshed tracker");
             Invoke(DialogButton(Dialog(host)!, "Delete"));
             await Until(() => Dialog(host) == null && !Page().RequiresLeaveConfirmation &&
-                !Shown(Page(), "IssuesTracker_primary") && HasText(toasts, "Tracker deleted"),
-                "confirmed delete rereads the tracker list");
-            Check(server.DeleteTag == "\"primary-listed\"", "delete uses the reviewed row ETag");
+                !Shown(Page(), "IssuesTracker_primary") && HasText(toasts, "Tracker deleted") && picker.SelectedIndex == 0,
+                "confirmed delete refreshes the list and resets the removed draft destination to Silo only");
+            Check(server.DeleteTag == server.PrimaryTag, "the new confirmation uses the refreshed row ETag");
+
+            Click(Page(), "IssuesDelete_secondary");
+            await Until(() => Dialog(host) is { IsLoaded: true }, "confirmation for the second tracker");
+            server.HasSecondary = false;
+            Invoke(DialogButton(Dialog(host)!, "Delete"));
+            await Until(() => HasText(toasts, "Tracker not found.") && Dialog(host) == null && !Page().RequiresLeaveConfirmation &&
+                !Shown(Page(), "IssuesTracker_secondary"), "missing tracker closes confirmation and disappears from the list");
+            Check(server.Requests.Count(line => line == "DELETE " + Trackers + "/secondary") == 1, "a missing tracker is not retried");
 
             async Task<AdminIssueSettingsPage> ReopenAsync()
             {

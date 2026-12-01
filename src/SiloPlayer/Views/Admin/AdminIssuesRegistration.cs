@@ -1,5 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin;
 
 namespace SiloPlayer.Views.Admin;
@@ -8,7 +9,12 @@ public static class AdminIssuesRegistration
 {
     public static IServiceCollection AddAdminIssues(this IServiceCollection services)
     {
-        services.AddSingleton<AdminIssuesApi>();
+        services.AddSingleton(provider =>
+        {
+            var api = new AdminIssuesApi(provider.GetRequiredService<SiloApiClient>());
+            api.ReportingSettingsChanged += provider.GetRequiredService<IssueStatusStore>().Reset;
+            return api;
+        });
         services.AddSingleton<AdminIssueCountStore>();
         services.AddSingleton<AdminIssueSettingsAvailability>();
         services.AddTransient<AdminIssueSettingsController>();

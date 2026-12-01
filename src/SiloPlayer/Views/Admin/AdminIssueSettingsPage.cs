@@ -168,7 +168,7 @@ public sealed partial class AdminIssueSettingsPage : Page, IAdminGutterScrollPag
         _queue.IsEnabled = AdminShellPage.CanOpen(new AdminRouteRequest(AdminRoute.IssueQueue));
         var draft = state.Owner?.IsCurrent == true ? state.Draft : null;
         _settingsLoading.Visibility = Visible(state.SettingsLoading && draft == null);
-        _settingsError.Visibility = Visible(!state.SettingsLoading && state.SettingsFailed && draft == null);
+        _settingsError.Visibility = Visible(!state.SettingsLoading && state.SettingsFailed && !state.Conflict);
         _enabledRow.Visibility = _destinationRow.Visibility = Visible(draft != null);
         _conflict.Visibility = Visible(draft != null && state.Conflict);
         _reload.IsEnabled = !state.SettingsLoading && !state.Busy;
@@ -205,7 +205,9 @@ public sealed partial class AdminIssueSettingsPage : Page, IAdminGutterScrollPag
             foreach (var row in trackers)
                 Add(row.Id, row.Enabled ? row.Name : T("settings.general.connectionOff", new { name = row.Name }));
         }
-        _destination.SelectedItem = _destination.Items.Cast<ComboBoxItem>().FirstOrDefault(item => (string)item.Tag == selected);
+        var item = _destination.Items.Cast<ComboBoxItem>().FirstOrDefault(option => (string)option.Tag == selected);
+        _destination.PlaceholderText = item == null ? T("settings.general.destinationUnavailable") : "";
+        _destination.SelectedItem = item;
 
         void Add(string id, string label) => _destination.Items.Add(new ComboBoxItem { Content = label, Tag = id, MinHeight = 32, CornerRadius = new(6) });
     }
@@ -349,7 +351,8 @@ public sealed partial class AdminIssueSettingsPage : Page, IAdminGutterScrollPag
             var deferral = args.GetDeferral();
             dialog.IsPrimaryButtonEnabled = false;
             dialog.IsSecondaryButtonEnabled = false;
-            try { args.Cancel = !await controller.DeleteAsync(row, owner) && owner.IsCurrent; }
+            // A retry needs a fresh confirmation of the refreshed row and its validator.
+            try { await controller.DeleteAsync(row, owner); }
             finally
             {
                 dialog.IsPrimaryButtonEnabled = true;

@@ -72,6 +72,7 @@ public static class AdminIssuesText
         ["web.admin.issues.settings.general.connectionOff"] = "{name} (disabled)",
         ["web.admin.issues.settings.general.destination"] = "Send issues to",
         ["web.admin.issues.settings.general.destinationDescription"] = "Silo always keeps every issue. A connected tracker also gets a copy and syncs status changes.",
+        ["web.admin.issues.settings.general.destinationUnavailable"] = "Tracker unavailable",
         ["web.admin.issues.settings.general.enabled"] = "Allow issues",
         ["web.admin.issues.settings.general.enabledDescription"] = "Let people report issues with movies, series, seasons, and episodes from a title's page or the player.",
         ["web.admin.issues.settings.general.label"] = "General",
