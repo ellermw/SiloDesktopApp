@@ -195,14 +195,16 @@ public sealed partial class AdminRequestsPage : Page, IAdminGutterScrollPage, IA
     }
 
     /// <summary>Saves inside the modal; a conflict or unknown result locks Save until an explicit canonical reopen.</summary>
-    private async Task EditAsync(string title, StackPanel fields, Func<MonitorAuthorityLease, Task> save, string? saveLabel = null, Func<Task>? reload = null, bool mutates = true)
+    private async Task EditAsync(string title, StackPanel fields, Func<MonitorAuthorityLease, Task> save, string? saveLabel = null, Func<Task>? reload = null, bool mutates = true, bool errorBox = false)
     {
         if (_dialog != null || _lifetime == null) return;
         if (_pendingWriteReview != null) { Notice("Reload and review the previous change before making another change."); return; }
         using var action = _lifetime.CaptureAction(); var pageOwner = Owner;
-        var errorText = U.Text("", 13); errorText.Visibility = Visibility.Collapsed;
+        var errorText = U.Text("", 13);
+        FrameworkElement errorNotice = errorBox ? ErrorNotice.Wrap(errorText, new Thickness(12, 8, 12, 8), .4) : errorText;
+        errorNotice.Visibility = Visibility.Collapsed;
         var fieldHost = new ContentControl { Content = fields, HorizontalContentAlignment = HorizontalAlignment.Stretch };
-        var editor = Stack(fieldHost, errorText); var dialog = new ContentDialog { XamlRoot = XamlRoot, Title = title,
+        var editor = Stack(fieldHost, errorNotice); var dialog = new ContentDialog { XamlRoot = XamlRoot, Title = title,
             Content = new ScrollViewer { Content = editor, MaxHeight = Math.Max(240, Math.Min(620, XamlRoot.Size.Height - 230)), HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled },
             PrimaryButtonText = saveLabel ?? S("common.save"), CloseButtonText = S("common.cancel"), DefaultButton = ContentDialogButton.None };
         var sending = false; var completed = false; var reopen = false;
@@ -218,7 +220,10 @@ public sealed partial class AdminRequestsPage : Page, IAdminGutterScrollPage, IA
             {
                 if (action.IsCurrent && Current(pageOwner))
                 {
-                    errorText.Text = AdminRequestRules.Error(error, true); errorText.Visibility = Visibility.Visible;
+                    errorNotice.Visibility = Visibility.Visible;
+                    var message = AdminRequestRules.Error(error, true);
+                    if (errorBox) U.UpdateLiveText(errorText, message);
+                    else errorText.Text = message;
                     if (error is ApiException { StatusCode: 422 } validation) MarkValidationErrors(fields, validation);
                     if (error is ArgumentException || error is ApiException { StatusCode: 422 }) { if (mutates) SetWriteReview(null); fieldHost.IsEnabled = true; dialog.IsPrimaryButtonEnabled = true; }
                     else reloadButton.Visibility = reload == null ? Visibility.Collapsed : Visibility.Visible;

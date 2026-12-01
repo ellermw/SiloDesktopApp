@@ -458,6 +458,34 @@ internal static class AccountLatestNativeFixture
         Click(Buttons(body).Single(button => Equals(button.Content, "Cancel sign-in")));
         Check(!await NativeOAuthCallbacks.TryHandleAsync(old) && wire.CompleteWrites == 0, "Canceled OAuth identity callback redeemed code");
         Click(Buttons(body).Single(button => Equals(button.Content, "Connect Fixture SSO")));
+        All<PasswordBox>(body).Single(box => Equals(box.Header, "Silo password")).Password = "fixture-local";
+        start = null;
+        Click(Buttons(body).Single(button => Equals(button.Content, "Continue to Fixture SSO"))); await Until(() => start is not null);
+        var failure = Callback(start!).Replace("&link=1&code=fixture-link-code", "&error=not_permitted", StringComparison.Ordinal);
+        Check(await NativeOAuthCallbacks.TryHandleAsync(failure) && wire.CompleteWrites == 0, "OAuth error callback was not handled without redeeming a code");
+        var banner = (Border)body.Children[0];
+        Check(banner.Child is TextBlock label && ReferenceEquals(label.Foreground, Application.Current.Resources["ErrorLabelBrush"])
+            && ReferenceEquals(banner.Background, Application.Current.Resources["ErrorTintBrush"]) && banner.BorderThickness.Left == 1,
+            "OAuth refusal shows the tinted alert above the provider list");
+        // The settings page normally supplies this background. Include it in the
+        // cropped capture so the translucent error tint is shown on that surface.
+        var previousBackground = body.Background;
+        body.Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AppBackgroundBrush"];
+        try
+        {
+            foreach (var scale in new[] { "default", "x-large" })
+            {
+                TextClipProbe.TextSize(body, scale);
+                await MediaParityNativeFixture.CaptureAsync(body, $"account-sign-in-error-{scale}.png");
+                TextClipProbe.NotCut(banner, "account callback alert " + scale);
+            }
+        }
+        finally
+        {
+            body.Background = previousBackground;
+            TextClipProbe.TextSize(body, "default");
+        }
+        Click(Buttons(body).Single(button => Equals(button.Content, "Connect Fixture SSO")));
         password = All<PasswordBox>(body).Single(box => Equals(box.Header, "Silo password")); password.Password = "fixture-local"; start = null;
         Click(Buttons(body).Single(button => Equals(button.Content, "Continue to Fixture SSO"))); await Until(() => start is not null);
         var callback = Callback(start!); var generation = auth.SessionGeneration;
