@@ -69,6 +69,26 @@ public class ToastService
     public void Warning(string message, string actionLabel, Func<Task> action)
         => Show(message, ToastContainer.ToastKind.Warning, actionLabel, action);
 
+    /// <summary>A persistent toast whose completion replaces its contents in the same position.</summary>
+    internal Action<string?, ToastContainer.ToastKind> StartProgress(string message, string detail, Func<bool> isCurrent)
+    {
+        var container = _container;
+        var dispatcher = _dispatcher;
+        if (container == null || dispatcher == null) return (_, _) => { };
+        Microsoft.UI.Xaml.Controls.Border? toast = null;
+        dispatcher.TryEnqueue(() =>
+        {
+            if (ReferenceEquals(_container, container) && isCurrent())
+                toast = container.ShowProgress(message, detail);
+        });
+        return (completion, kind) => dispatcher.TryEnqueue(() =>
+        {
+            if (toast == null || !ReferenceEquals(_container, container)) return;
+            container.FinishProgress(toast, isCurrent() ? completion : null, kind);
+            toast = null;
+        });
+    }
+
     private void Show(string message, ToastContainer.ToastKind kind, string? actionLabel = null, Func<Task>? action = null)
     {
         var container = _container;

@@ -1,4 +1,5 @@
 using Microsoft.UI;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
@@ -24,7 +25,7 @@ public sealed partial class ToastContainer : UserControl
         SiloPlayer.Services.AppLocalization.Register(this, () => SiloPlayer.Services.AppLocalization.ApplyDirection(this));
     }
 
-    public enum ToastKind { Success, Error, Info, Warning }
+    public enum ToastKind { Success, Error, Info, Warning, Progress }
 
     internal bool HasToasts => ToastStack.Children.Count != 0;
     internal IEnumerable<FrameworkElement> Toasts => ToastStack.Children.OfType<FrameworkElement>();
@@ -71,7 +72,35 @@ public sealed partial class ToastContainer : UserControl
 
         sbIn.Begin();
 
-        // Auto-dismiss timer.
+        StartTimer(toast, durationMs);
+        ToastsChanged?.Invoke();
+    }
+
+    internal Border ShowProgress(string message, string detail)
+    {
+        var toast = BuildToast(message, ToastKind.Progress, null, null, detail: detail);
+        ToastStack.Children.Insert(0, toast);
+        ToastsChanged?.Invoke();
+        return toast;
+    }
+
+    internal void FinishProgress(Border toast, string? message, ToastKind kind)
+    {
+        if (!ToastStack.Children.Contains(toast) || _dismissing.Contains(toast)) return;
+        if (message == null)
+        {
+            ToastStack.Children.Remove(toast);
+        }
+        else
+        {
+            BuildToast(message, kind, null, null, toast);
+            StartTimer(toast, 4000);
+        }
+        ToastsChanged?.Invoke();
+    }
+
+    private void StartTimer(Border toast, int durationMs)
+    {
         var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(durationMs) };
         _timers.Add(toast, timer);
         timer.Tick += (_, _) =>
@@ -80,7 +109,6 @@ public sealed partial class ToastContainer : UserControl
             DismissToast(toast);
         };
         timer.Start();
-        ToastsChanged?.Invoke();
     }
 
     private void DismissToast(Border toast)
@@ -118,7 +146,8 @@ public sealed partial class ToastContainer : UserControl
         retirement.Start();
     }
 
-    private Border BuildToast(string message, ToastKind kind, string? actionLabel, Func<Task>? action)
+    private Border BuildToast(string message, ToastKind kind, string? actionLabel, Func<Task>? action,
+        Border? existing = null, string? detail = null)
     {
         // An error toast uses the shared label red (--destructive-label, 5.24:1 on the raised surface the
         // toast sits on; the plain text red is 3.89:1 there). It is the live brush, so it follows the in-app
@@ -131,7 +160,7 @@ public sealed partial class ToastContainer : UserControl
             _ => ("\uE946", (Brush)new SolidColorBrush((Color)Application.Current.Resources["AccentColor"])),
         };
 
-        var root = new Border
+        var root = existing ?? new Border
         {
             Background = (SolidColorBrush)Application.Current.Resources["SurfaceRaisedBrush"],
             BorderBrush = accent,
@@ -142,6 +171,9 @@ public sealed partial class ToastContainer : UserControl
             MaxWidth = 360,
             IsHitTestVisible = true,
         };
+        root.BorderBrush = accent;
+        var scale = kind == ToastKind.Progress || existing != null
+            ? App.Services.GetService<Services.AccessibilityService>()?.TextScaleFactor ?? 1 : 1;
 
         // Accent stripe on the left edge.
         var grid = new Grid { ColumnSpacing = 12 };
@@ -149,20 +181,23 @@ public sealed partial class ToastContainer : UserControl
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        var icon = new FontIcon
+        var icon = kind == ToastKind.Progress
+            ? (FrameworkElement)new ProgressRing { Width = 16, Height = 16, IsActive = true }
+            : new FontIcon
         {
             Glyph = iconGlyph,
             FontSize = 16,
             Foreground = accent,
             VerticalAlignment = VerticalAlignment.Center,
         };
+        icon.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(icon, 0);
         grid.Children.Add(icon);
 
         var text = new TextBlock
         {
             Text = message,
-            FontSize = 13,
+            FontSize = 13 * scale,
             FontWeight = FontWeights.Medium,
             Foreground = (SolidColorBrush)Application.Current.Resources["PrimaryTextBrush"],
             TextWrapping = TextWrapping.Wrap,
@@ -171,6 +206,9 @@ public sealed partial class ToastContainer : UserControl
         Grid.SetColumn(text, 1);
         var content = new StackPanel { Spacing = 6 };
         content.Children.Add(text);
+        if (!string.IsNullOrEmpty(detail))
+            content.Children.Add(new TextBlock { Text = detail, FontSize = 12 * scale, TextWrapping = TextWrapping.Wrap,
+                Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"] });
         if (actionLabel != null && action != null)
         {
             var button = new Button { Content = actionLabel, Padding = new Thickness(10, 4, 10, 4), HorizontalAlignment = HorizontalAlignment.Left,

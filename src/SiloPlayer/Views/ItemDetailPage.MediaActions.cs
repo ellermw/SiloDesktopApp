@@ -129,12 +129,18 @@ public sealed partial class ItemDetailPage
             }, AuthorizationPolicy.IsActingAdmin);
         // Keep the existing action instances and handlers, including capability-hidden
         // actions that can become visible after the menu has been built.
+        if (curate && item.Type == "series" && HasEpisodeOrder(item))
+        {
+            Add(() => SiloPlayer.Core.Localization.AppStrings.Get("web.detail.actions.episodeOrder"), "episode-order",
+                "list-ordered", () => ShowEpisodeOrderAsync(item), AuthorizationPolicy.CanCurateMetadata);
+            actions[^1].IsEnabled = !IsEpisodeOrderPending(item);
+        }
         static int Rank(MenuFlyoutItemBase entry)
         {
             var identity = Microsoft.UI.Xaml.Automation.AutomationProperties.GetAutomationId(entry);
             if (identity.Length > 0) return identity switch
             { "watchlist" => 20, "not-interested" => 24, "allowance" => 25, "edit-markers" => 110,
-                "redetect" => 111, "previews" => 112, "split" => 113, "history" => 121, _ => 0 };
+                "redetect" => 111, "previews" => 112, "split" => 113, "episode-order" => 114, "history" => 121, _ => 0 };
             return SiloPlayer.Services.Localized.GetText(entry) switch
             {
                 "web.detail.actions.shuffle" => 10, "web.detail.actions.playFromBeginning" => 11,
