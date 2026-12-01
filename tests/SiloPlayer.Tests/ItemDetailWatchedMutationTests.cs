@@ -112,8 +112,18 @@ public sealed class ItemDetailWatchedMutationTests
             reads++;
             return Task.FromResult(new MediaItemDetail { ContentId = id });
         });
-        DetailCacheInvalidation.Attach(cache);
-        var revision = DetailCacheInvalidation.AttachUserStateRevision();
+        // Exercise the app-lifetime subscriptions with only this client's
+        // publication; unrelated parallel tests can clear the default cache.
+        scope.Client.SetBaseUrl("https://watched-navigation-fixture.invalid");
+        var context = scope.Client.CaptureContext();
+        var messenger = new WeakReferenceMessenger();
+        DetailCacheInvalidation.Attach(cache, messenger);
+        var revision = DetailCacheInvalidation.AttachUserStateRevision(messenger);
+        var bridge = new object();
+        WeakReferenceMessenger.Default.Register<MediaSurfaceChanged>(bridge, (_, message) =>
+        {
+            if (message.Context == context) messenger.Send(message);
+        });
         try
         {
             // An unrelated entry proves the app-lifetime Clear ran, not just
@@ -142,8 +152,7 @@ public sealed class ItemDetailWatchedMutationTests
         }
         finally
         {
-            WeakReferenceMessenger.Default.UnregisterAll(cache);
-            WeakReferenceMessenger.Default.UnregisterAll(revision);
+            WeakReferenceMessenger.Default.UnregisterAll(bridge);
         }
     }
 

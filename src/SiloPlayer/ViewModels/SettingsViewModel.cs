@@ -430,14 +430,22 @@ public partial class SettingsViewModel : ObservableObject
         await SaveContractProfileSettingAsync(SeekPreferences.Keys[index], value);
         try
         {
-            var response = await _settingsApi.GetContractEffectiveSettingsAsync(SeekPreferences.Keys);
-            if (!_settingsApi.IsCurrentContext(context)) return;
-            var seeks = SeekPreferences.Read(response);
-            _suppressSeekSave = true;
+            await ReloadSeekIntervalsAsync(context);
+        }
+        catch (Exception ex) { if (_settingsApi.IsCurrentContext(context)) ShowError($"Could not reload seek settings: {ex.DisplayMessage()}"); }
+    }
+
+    private async Task ReloadSeekIntervalsAsync(ApiRequestContext context)
+    {
+        var response = await _settingsApi.GetContractEffectiveSettingsAsync(context, SeekPreferences.Keys);
+        if (!_settingsApi.IsCurrentContext(context)) return;
+        var seeks = SeekPreferences.Read(response);
+        _suppressSeekSave = true;
+        try
+        {
             VideoSkipBackSeconds = seeks.VideoBack; VideoSkipForwardSeconds = seeks.VideoForward;
             AudiobookSkipBackSeconds = seeks.AudiobookBack; AudiobookSkipForwardSeconds = seeks.AudiobookForward;
         }
-        catch (Exception ex) { if (_settingsApi.IsCurrentContext(context)) ShowError($"Could not reload seek settings: {ex.DisplayMessage()}"); }
         finally { _suppressSeekSave = false; }
     }
     [RelayCommand]
@@ -455,8 +463,11 @@ public partial class SettingsViewModel : ObservableObject
                 await _settingsApi.SetContractSettingValueAsync(context, SeekPreferences.Keys[index], "profile", value);
                 savedKey = SeekPreferences.Keys[index];
             }
+            // Let the initial read finish before publishing the newly imported values.
+            while (LoadCommand.ExecutionTask is { IsCompleted: false } load) await load;
             if (!_settingsApi.IsCurrentContext(context)) return;
-            await LoadCommand.ExecuteAsync(null);
+            await ReloadSeekIntervalsAsync(context);
+            if (!_settingsApi.IsCurrentContext(context)) return;
             ShowStatus("Imported this PC's audiobook intervals into the selected profile");
         }
         catch (Exception ex) { if (_settingsApi.IsCurrentContext(context)) ShowError($"Import stopped; an interval may already have been saved: {ex.DisplayMessage()}"); }
@@ -588,10 +599,18 @@ public partial class SettingsViewModel : ObservableObject
     [ObservableProperty]
     private string _sectionOverrides = "";
 
+    private CancellationTokenSource? _libraryCardRead;
+
+    public void CancelLibraryCardRead() => _libraryCardRead?.Cancel();
+
+    // Repeated command executions join the current load. Only navigation cancels the library read.
     [RelayCommand]
-    private async Task LoadAsync()
+    private Task LoadAsync() => LoadCommand.ExecutionTask is { IsCompleted: false } load ? load : LoadSettingsAsync();
+
+    private async Task LoadSettingsAsync()
     {
         if (IsLoading) return;
+        using var libraryRead = _libraryCardRead = new CancellationTokenSource();
         IsLoading = true;
         ErrorMessage = null;
         StatusMessage = null;
@@ -676,7 +695,7 @@ public partial class SettingsViewModel : ObservableObject
             }
 
             await Task.WhenAll(
-                LoadLibraryCardsAsync(),
+                LoadLibraryCardsAsync(libraryRead.Token),
                 _themeService.SyncFromServerAsync(),
                 LoadDateAsync(),
                 LoadTimeAsync(),
@@ -700,6 +719,7 @@ public partial class SettingsViewModel : ObservableObject
         }
         finally
         {
+            _libraryCardRead = null;
             IsLoading = false;
         }
     }
@@ -825,26 +845,24 @@ public partial class SettingsViewModel : ObservableObject
         }
     }
 
-    private async Task LoadLibraryCardsAsync()
+    private async Task LoadLibraryCardsAsync(CancellationToken ct)
     {
+        var context = _settingsApi.CaptureContext();
         try
         {
-            var libraries = await _catalogApi.GetLibrariesAsync(includeHidden: true);
+            var libraries = await _catalogApi.GetLibrariesAsync(ct, includeHidden: true);
+            var disabledTask = ReadIdsAsync("disabled_library_ids");
+            var orderTask = ReadIdsAsync("library_order");
+            await Task.WhenAll(disabledTask, orderTask);
+            var disabledIds = await disabledTask;
+            var libraryOrder = await orderTask;
 
-            _disabledLibraryIds = [];
-            var libraryOrder = new List<int>();
-            try
+            async Task<List<int>> ReadIdsAsync(string key)
             {
-                var disabled = await _settingsApi.GetSettingAsync("disabled_library_ids");
-                _disabledLibraryIds = ParseLibraryIds(disabled.Value).ToHashSet();
+                try { return ParseLibraryIds((await _settingsApi.GetSettingAsync(context, key, ct)).Value); }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+                catch { return []; }
             }
-            catch { }
-            try
-            {
-                var order = await _settingsApi.GetSettingAsync("library_order");
-                libraryOrder = ParseLibraryIds(order.Value);
-            }
-            catch { }
 
             if (libraryOrder.Count > 0)
             {
@@ -855,10 +873,14 @@ public partial class SettingsViewModel : ObservableObject
             LibraryPlaybackPrefsResponse? prefsResponse = null;
             try
             {
-                prefsResponse = await _settingsApi.GetLibraryPlaybackPrefsAsync();
+                prefsResponse = await _settingsApi.GetLibraryPlaybackPrefsAsync(ct);
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch { /* Server may not support this endpoint yet */ }
 
+            ct.ThrowIfCancellationRequested();
+            if (!_settingsApi.IsCurrentContext(context)) return;
+            _disabledLibraryIds = disabledIds.ToHashSet();
             var prefsMap = new Dictionary<int, LibraryPlaybackPreference>();
             if (prefsResponse?.Preferences != null)
             {
@@ -876,10 +898,11 @@ public partial class SettingsViewModel : ObservableObject
             UpdateLibraryCounts();
             OnPropertyChanged(nameof(TotalLibraryCount));
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested || !_settingsApi.IsCurrentContext(context)) { }
         catch (Exception ex)
         {
             // Non-fatal: the rest of settings still work
-            ErrorMessage = $"Failed to load libraries: {ex.DisplayMessage()}";
+            if (_settingsApi.IsCurrentContext(context)) ErrorMessage = $"Failed to load libraries: {ex.DisplayMessage()}";
         }
     }
 
@@ -1431,49 +1454,65 @@ public partial class SettingsViewModel : ObservableObject
     [ObservableProperty]
     private bool _isLoadingWatchProviders;
 
-    public async Task LoadWatchProvidersAsync()
+    private long _watchProviderReadGeneration;
+
+    public async Task LoadWatchProvidersAsync(CancellationToken ct = default)
     {
-        if (IsLoadingWatchProviders) return;
+        var owner = ++_watchProviderReadGeneration;
+        var context = _settingsApi.CaptureContext();
+        bool Current() => !ct.IsCancellationRequested && owner == _watchProviderReadGeneration && _settingsApi.IsCurrentContext(context);
         IsLoadingWatchProviders = true;
         ErrorMessage = null;
 
         try
         {
-            var providers = await _watchProvidersApi.GetProvidersAsync();
+            var providers = await _watchProvidersApi.GetProvidersAsync(ct);
+            if (!Current()) return;
+            var cards = providers.Providers.Select(provider => new WatchProviderCardViewModel(provider)).ToArray();
             WatchProviderCards.Clear();
-
-            foreach (var provider in providers.Providers)
+            foreach (var card in cards) WatchProviderCards.Add(card);
+            using var reads = new SemaphoreSlim(4);
+            await Task.WhenAll(cards.Select(async card =>
             {
-                var card = new WatchProviderCardViewModel(provider);
-                WatchProviderCards.Add(card);
-                await LoadWatchProviderCardStateAsync(card);
-            }
+                await reads.WaitAsync(ct);
+                try
+                {
+                    if (Current()) await LoadWatchProviderCardStateAsync(card, ct, Current);
+                }
+                finally { reads.Release(); }
+            }));
         }
+        catch (OperationCanceledException) when (!Current()) { }
         catch (Exception ex)
         {
-            ErrorMessage = $"Failed to load watch providers: {ex.DisplayMessage()}";
+            if (Current()) ErrorMessage = $"Failed to load watch providers: {ex.DisplayMessage()}";
         }
         finally
         {
-            IsLoadingWatchProviders = false;
+            if (owner == _watchProviderReadGeneration) IsLoadingWatchProviders = false;
         }
     }
 
-    private async Task LoadWatchProviderCardStateAsync(WatchProviderCardViewModel card)
+    private async Task LoadWatchProviderCardStateAsync(WatchProviderCardViewModel card, CancellationToken ct = default,
+        Func<bool>? isCurrent = null)
     {
+        bool Current() => !ct.IsCancellationRequested && isCurrent?.Invoke() != false;
+        var wasBusy = card.IsBusy;
         card.IsBusy = true;
         try
         {
-            card.Connection = await _watchProvidersApi.GetConnectionAsync(card.ProviderKey);
+            var connection = await _watchProvidersApi.GetConnectionAsync(card.ProviderKey, ct);
+            if (!Current()) return;
+            card.Connection = connection;
             card.AuthSession = null;
             card.LatestRun = null;
 
-            if (card.Connection.Connected)
+            if (connection.Connected)
             {
                 try
                 {
-                    var runs = await _watchProvidersApi.GetSyncRunsAsync(card.ProviderKey);
-                    card.LatestRun = runs.Runs.FirstOrDefault();
+                    var runs = await _watchProvidersApi.GetSyncRunsAsync(card.ProviderKey, ct);
+                    if (Current()) card.LatestRun = runs.Runs.FirstOrDefault();
                 }
                 catch
                 {
@@ -1481,13 +1520,15 @@ public partial class SettingsViewModel : ObservableObject
                 }
             }
         }
+        catch (OperationCanceledException) when (!Current()) { }
         catch (Exception ex)
         {
-            ErrorMessage = $"Failed to load {card.DisplayName}: {ex.DisplayMessage()}";
+            if (Current()) ErrorMessage = $"Failed to load {card.DisplayName}: {ex.DisplayMessage()}";
         }
         finally
         {
-            card.IsBusy = false;
+            // Each list load creates new card instances. Restore this card even if its read was retired.
+            card.IsBusy = wasBusy;
         }
     }
 

@@ -90,6 +90,73 @@ internal static class ShellLocalizationNativeFixture
             Check(login.ErrorMessage == AppStrings.Get("web.auth.login.device.denied"), "phone sign-in denial did not refresh to Arabic");
             login.CancelDeviceLogin();
             Program.Log("TRACE: retained OAuth refusal and phone sign-in denial refresh through actual auth wire.");
+            // Text size: the sign-in page with a long server name, credential fields, and sign-up link.
+            var loginPage = host.Children.OfType<LoginPage>().Single();
+            var loginState = (login.ServerName, login.ShowPasswordForm, login.HasCredentialProviderPicker, login.IsSignupEnabled);
+            try
+            {
+                Apply("en");
+                login.ServerName = "Riverside Community Media Library and Archive";
+                login.ShowPasswordForm = login.HasCredentialProviderPicker = login.IsSignupEnabled = true;
+                await Settle(loginPage);
+                foreach (var size in new[] { "large", "x-large" })
+                {
+                    TextClipProbe.TextSize(loginPage, size); await Settle(loginPage);
+                    foreach (var key in new[] { "web.auth.username", "web.auth.login.providerLabel", "web.auth.login.noAccount" })
+                        Check(All<TextBlock>(loginPage).Any(text => Localized.GetText(text) == key && text.ActualWidth > 0 && TextClipProbe.Shown(text)), $"Sign-in page, {size}: {key} is shown");
+                    TextClipProbe.NotCut(loginPage, $"Sign-in page, {size}");
+                    await MediaParityNativeFixture.CaptureAsync(loginPage, $"clip-sign-in-{size}.png");
+                }
+            }
+            catch (InvalidOperationException error) { Program.Log("FAIL: " + error.Message); Check(false, error.Message); }
+            finally
+            {
+                TextClipProbe.TextSize(loginPage, "default");
+                (login.ServerName, login.ShowPasswordForm, login.HasCredentialProviderPicker, login.IsSignupEnabled) = loginState;
+            }
+            // Text size: a slide sheet with a long title beside its header actions and Close, and a line-tab strip, at Large and Extra Large.
+            try
+            {
+                Apply("en");
+                var sheet = new SiloPlayer.Controls.SlideSheet { Title = "Filters for the Riverside Community Media Library and Archive" };
+                var modes = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+                modes.Children.Add(new Button { Content = "Guided" }); modes.Children.Add(new Button { Content = "Advanced" });
+                sheet.ConfigureFilterHeader(modes, "Refine your catalog results with the filters below.");
+                sheet.SheetContent = new TextBlock { Text = "Genres, years and ratings appear here.", TextWrapping = TextWrapping.Wrap };
+                var sheetHost = new Grid { Width = 460, Height = 420, Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AppBackgroundBrush"] };
+                sheetHost.Children.Add(sheet);
+                // A sheet without filter modes keeps its Close button beside the title.
+                var plain = new SiloPlayer.Controls.SlideSheet { Title = "Add to a collection from the Riverside Community Media Library", SheetContent = new TextBlock { Text = "Collections appear here.", TextWrapping = TextWrapping.Wrap } };
+                var plainHost = new Grid { Width = 460, Height = 240, Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AppBackgroundBrush"] };
+                plainHost.Children.Add(plain);
+                var tabStyle = (Style)Application.Current.Resources["WebUiLineTabStyle"];
+                var tabs = new Grid { Width = 460, Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AppBackgroundBrush"] };
+                foreach (var (label, column) in new[] { ("Discover", 0), ("Yours", 1), ("Everyone’s", 2) })
+                {
+                    tabs.ColumnDefinitions.Add(new ColumnDefinition());
+                    var tab = new Button { Style = tabStyle, HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Center, Content = new TextBlock { Text = label, FontSize = 14 } };
+                    Grid.SetColumn(tab, column); tabs.Children.Add(tab);
+                }
+                var stack = new StackPanel { Spacing = 16 }; stack.Children.Add(tabs); stack.Children.Add(sheetHost); stack.Children.Add(plainHost);
+                host.Children.Clear(); host.Children.Add(stack);
+                sheet.IsOpen = true; plain.IsOpen = true; await Settle(stack); await Task.Delay(600); stack.UpdateLayout();
+                var title = (TextBlock)sheet.FindName("TitleText"); var actions = (FrameworkElement)sheet.FindName("HeaderActionsHost");
+                var plainTitle = (TextBlock)plain.FindName("TitleText"); var close = (FrameworkElement)plain.FindName("CloseButton");
+                foreach (var size in new[] { "large", "x-large" })
+                {
+                    TextClipProbe.TextSize(stack, size); await Settle(stack); await Task.Delay(150);
+                    TextClipProbe.NotCut((DependencyObject)sheet.FindName("HeaderBorder"), $"Slide sheet header, {size}");
+                    TextClipProbe.Apart(title, actions, sheet, $"Filter sheet title and header actions, {size}");
+                    TextClipProbe.NotCut((DependencyObject)plain.FindName("HeaderBorder"), $"Plain sheet header, {size}");
+                    TextClipProbe.Apart(plainTitle, close, plain, $"Plain sheet title and Close, {size}");
+                    TextClipProbe.NotCut(tabs, $"Line-tab strip, {size}");
+                    foreach (var tab in tabs.Children.OfType<Button>())
+                        Check(tab.ActualHeight + .5 >= ((TextBlock)tab.Content).ActualHeight + tab.Padding.Top + tab.Padding.Bottom, $"Line tab '{((TextBlock)tab.Content).Text}' is shorter than its label at {size}");
+                    await MediaParityNativeFixture.CaptureAsync(stack, $"clip-sheet-header-and-tabs-{size}.png");
+                }
+                TextClipProbe.TextSize(stack, "default"); sheet.IsOpen = false; plain.IsOpen = false; host.Children.Clear();
+            }
+            catch (InvalidOperationException error) { Program.Log("FAIL: " + error.Message); Check(false, error.Message); }
             await Show(new SignupPage(), "web.auth.createAccount", page => (string)All<Button>(page).Single(button => Localized.GetContent(button) == "web.auth.createAccount" || Equals(button.Content, "Create account")).Content);
             var profilePage = new ProfileSelectPage();
             await Show(profilePage, "web.profiles.picker.title", page => ((TextBlock)page.FindName("ProfilePickerTitle")).Text);
@@ -100,6 +167,37 @@ internal static class ShellLocalizationNativeFixture
             serverVm.IsAddingServer = true; serverVm.NewServerName = "Custom server 日本語"; serverVm.NewServerUrl = "https://custom.invalid";
             await Show(new ServerSelectPage(), "common.cancel", page => (string)All<Button>(page).Single(button => button.Command == serverVm.CancelAddServerCommand).Content);
             Check(serverVm.NewServerName == "Custom server 日本語" && serverVm.NewServerUrl == "https://custom.invalid", "server draft data changed on locale switch");
+            // Scrollbar gutter: the server list fits with two servers (no gutter) and scrolls with nine, at default and Extra Large text.
+            try
+            {
+                var serverPage = host.Children.OfType<ServerSelectPage>().Single();
+                Apply("en"); serverVm.IsAddingServer = false; await Settle(serverPage);
+                var saved = serverVm.Servers.ToArray();
+                var serverList = (ListView)serverPage.FindName("ServerList");
+                ScrollViewer ServerScroller() => All<ScrollViewer>(serverList).First();
+                serverVm.Servers.Clear();
+                serverVm.Servers.Add(new() { Name = "Living room server", Url = "https://living-room.invalid" });
+                serverVm.Servers.Add(new() { Name = "Office", Url = "https://office.invalid" });
+                await Settle(serverPage); await Task.Delay(200);
+                ScrollbarGutterProbe.Fits(ServerScroller(), true, 0, "Server list, two servers");
+                ScrollbarGutterProbe.Require(serverList.Padding.Right == 0, "Server list, two servers: the list keeps no right gutter while it fits (" + serverList.Padding.Right + ")");
+                await MediaParityNativeFixture.CaptureAsync(serverPage, "gutter-server-list-fits.png");
+                for (var i = 3; i <= 9; i++)
+                    serverVm.Servers.Add(new() { Name = $"Family server {i} with a long display name", Url = $"https://family-{i}.reverse-proxy.example.invalid:8443" });
+                foreach (var size in new[] { "default", "x-large" })
+                {
+                    ScrollbarGutterProbe.TextSize(serverPage, size); await Settle(serverPage);
+                    ServerScroller().ChangeView(null, 0, null, true); await Task.Delay(200);
+                    ScrollbarGutterProbe.Require(serverList.Padding.Right == 16, $"Server list, nine servers, {size}: the scrolling list reserves its 16px gutter ({serverList.Padding.Right})");
+                    await ScrollbarGutterProbe.OverflowAsync(ServerScroller(), true, $"Server list, nine servers, {size}", reservesGutter: false);
+                    ServerScroller().ChangeView(null, ServerScroller().ScrollableHeight / 2, null, true); await Task.Delay(200);
+                    ScrollbarGutterProbe.ShowBars(ServerScroller());
+                    await MediaParityNativeFixture.CaptureAsync(serverPage, $"gutter-server-list-{size}.png");
+                }
+                ScrollbarGutterProbe.TextSize(serverPage, "default");
+                serverVm.Servers.Clear(); foreach (var server in saved) serverVm.Servers.Add(server);
+            }
+            catch (InvalidOperationException error) { Program.Log("FAIL: " + error.Message); Check(false, error.Message); }
             var plugin = new PluginRoutePage();
             typeof(PluginRoutePage).GetMethod("ShowError", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(plugin, ["Synthetic native plugin fallback"]);
             host.Children.Clear(); host.Children.Add(plugin); Apply("ar"); await Settle(plugin);

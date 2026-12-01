@@ -223,7 +223,7 @@ public sealed partial class SubtitleAppearanceDialog : ContentDialog
         ["top"] = "web.settings.subtitleOptions.position.top",
     };
 
-    private static string ColorKey(Panel host, string label, bool background) =>
+    private static string ColorKey(string label, bool background) =>
         (background ? "web.settings.subtitleOptions.backgroundColor." : "web.settings.subtitleOptions.fontColor.") + (label switch
         {
             "Dark Gray" => "darkGray", "Dark Red" => "darkRed", "Dark Green" => "darkGreen",
@@ -248,7 +248,7 @@ public sealed partial class SubtitleAppearanceDialog : ContentDialog
             foreach (var button in host.Children.OfType<Button>())
                 if (button.Tag is string hex && palette.FirstOrDefault(entry => entry.Hex == hex) is { Label: { } label })
                 {
-                    var name = T(ColorKey(host, label, background), label);
+                    var name = T(ColorKey(label, background), label);
                     AutomationProperties.SetName(button, name); ToolTipService.SetToolTip(button, name);
                 }
         SyncSwatches(FontColorSwatchHost, () => _state.FontColor);

@@ -1,5 +1,4 @@
 using Microsoft.UI.Xaml.Automation;
-using Microsoft.UI.Xaml.Markup;
 using Microsoft.UI.Xaml.Media;
 
 namespace SiloPlayer.Controls;
@@ -21,8 +20,11 @@ public static partial class CatalogFilterBadgeView
             LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
             Foreground = foreground, VerticalAlignment = VerticalAlignment.Center,
         });
-        var icon = (Viewbox)XamlReader.Load("<Viewbox xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Width='12' Height='12'><Canvas Width='24' Height='24'><Path Data='M18 6 6 18 M6 6l12 12' StrokeThickness='2' StrokeStartLineCap='Round' StrokeEndLineCap='Round' /></Canvas></Viewbox>");
-        ((Microsoft.UI.Xaml.Shapes.Path)((Canvas)icon.Child).Children[0]).Stroke = foreground;
+        var path = WebUiIcon.CreatePath("M18 6 6 18 M6 6l12 12");
+        path.StrokeLineJoin = PenLineJoin.Miter;
+        path.Stroke = foreground;
+        var canvas = new Canvas { Width = 24, Height = 24, Children = { path } };
+        var icon = new Viewbox { Width = 12, Height = 12, Child = canvas };
         var button = new Button
         {
             Width = 16, Height = 16, MinWidth = 0, MinHeight = 0, Padding = new Thickness(2),

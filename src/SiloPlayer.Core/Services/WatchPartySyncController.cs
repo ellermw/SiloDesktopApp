@@ -76,7 +76,6 @@ public sealed class WatchPartySyncController(IWatchPartyPlayback player, Action<
     public event Action<string>? Notice;
     public event Action<string>? ClosePlaybackRequested;
     public event Action? LowerQualityRequested;
-    public bool HasSession => _session != null;
     public double? StartupPosition(long now)
     {
         if (!_connected || _session == null || _room?.Phase != "playing") return null;

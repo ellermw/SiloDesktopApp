@@ -562,10 +562,21 @@ public sealed class LibraryBackgroundRefreshTests
             if (churn) { wire.ChangeSnapshotAt = 560; wire.SnapshotChangesRemaining = 20; }
             else wire.FailWindowAt = 560;
 
+            // The HTTP handler becoming idle does not mean the view model
+            // has finished deserializing and publishing the replacement reads.
+            var lettersFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var countFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            model.PropertyChanged += (_, args) =>
+            {
+                if (args.PropertyName == nameof(model.IsLetterIndexLoading) && !model.IsLetterIndexLoading && wire.LetterReads == 2)
+                    lettersFinished.TrySetResult();
+                if (args.PropertyName == nameof(model.IsExactCountLoading) && !model.IsExactCountLoading && wire.CountReads == 2)
+                    countFinished.TrySetResult();
+            };
             var result = await model.RefreshInPlaceAsync(500, 60, kind: LibraryViewModel.CatalogRefreshKind.ContentChanged);
 
             Assert.Equal(churn ? LibraryViewModel.CatalogRefreshResult.Deferred : LibraryViewModel.CatalogRefreshResult.Failed, result);
-            await wire.Idle();
+            await lettersFinished.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal(2, wire.LetterReads);
             Assert.Equal(1, wire.CountReads);
             Assert.NotNull(model.LetterIndex);
@@ -573,7 +584,7 @@ public sealed class LibraryBackgroundRefreshTests
             Assert.False(model.LetterIndexFailed);
             var reads = wire.Requests.Count;
             await model.LoadWindowAsync(500, 60);
-            await wire.Idle();
+            await countFinished.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal(2, wire.CountReads);
             var recovery = wire.Requests.Skip(reads).ToArray();
             Assert.Equal(2, recovery.Length);

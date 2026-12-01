@@ -1,5 +1,4 @@
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Markup;
 using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Controls;
 
@@ -19,7 +18,7 @@ internal static class AdminPlaybackNodeIcons
     {
         if (Path(name) is not { } data) return AdminMonitorUi.Icon(name, size, foreground);
         var canvas = new Canvas { Width = 24, Height = 24 };
-        var path = (Microsoft.UI.Xaml.Shapes.Path)XamlReader.Load($"<Path xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Data='{data}' StrokeStartLineCap='Round' StrokeEndLineCap='Round' StrokeLineJoin='Round'/>");
+        var path = SiloPlayer.Controls.WebUiIcon.CreatePath(data);
         path.Stroke = foreground; path.StrokeThickness = 2; canvas.Children.Add(path);
         return new Viewbox { Width = size, Height = size, Child = canvas, IsHitTestVisible = false };
     }

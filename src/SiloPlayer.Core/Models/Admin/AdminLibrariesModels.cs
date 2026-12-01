@@ -28,6 +28,7 @@ public sealed class AdminLibrary
     public bool BoxSetsInSearch { get; set; }
     public List<string> TrailerKinds { get; set; } = [];
     public bool RealtimeMonitoring { get; set; }
+    public string EpisodeOrderProvider { get; set; } = "";
     public long SortOrder { get; set; }
     public string? PosterUrl { get; set; }
     public DateTimeOffset? LastScannedAt { get; set; }
@@ -44,11 +45,12 @@ public sealed class AdminLibraryCollection
     public ApiPageInfo? Page { get; set; }
 }
 
-/// <summary>v2 <c>LibraryCapabilities</c>: feature detection for realtime monitoring and seek previews.</summary>
+/// <summary>v2 <c>LibraryCapabilities</c>: feature detection for library management.</summary>
 public sealed class AdminLibraryCapabilities
 {
     public bool Allowed { get; set; }
     public bool BoxSets { get; set; }
+    public bool EpisodeOrdering { get; set; }
     public bool IgnoreUnmatched { get; set; }
     public bool RealtimeMonitoring { get; set; }
     public string Revision { get; set; } = "";

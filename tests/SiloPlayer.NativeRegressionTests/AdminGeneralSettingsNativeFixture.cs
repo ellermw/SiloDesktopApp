@@ -338,6 +338,8 @@ internal static class AdminGeneralSettingsNativeFixture
                 var scrollContent = (FrameworkElement)scroller.Content;
                 Program.Log($"TRACE settings width={width} viewport={scroller.ActualWidth} bodyLeft={bodyLeft} expectedLeft={expectedLeft} contentWidth={scrollContent.ActualWidth} desired={scrollContent.DesiredSize.Width} margin={scrollContent.Margin} alignment={scrollContent.HorizontalAlignment} presenter={scroller.HorizontalContentAlignment}");
                 Check(Math.Abs(bodyLeft - expectedLeft) < 1.5, $"General settings column starts at the shared frame gutter at {width}x{height}");
+                AdminSettingsColumnProbe.CheckLayout(Check, scrollContent, $"General at {width}x{height}", true,
+                    name, Input(page, "branding.login_subtitle"), Input(page, "server.public_url"));
                 foreach (var edge in new[] { 8d, scroller.ActualWidth - 18 })
                 {
                     var point = scroller.TransformToVisual(null).TransformPoint(new(edge, scroller.ActualHeight / 2));

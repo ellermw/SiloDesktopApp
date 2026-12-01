@@ -59,9 +59,9 @@
                     <StackPanel Spacing="4">
                         <TextBlock x:Name="TitleText" FontSize="30" FontWeight="SemiBold" LineHeight="36" LineStackingStrategy="BlockLineHeight" CharacterSpacing="-25"
                                    TextWrapping="Wrap" Foreground="{StaticResource PrimaryTextBrush}" />
-                        <TextBlock x:Name="AuthorText" FontSize="16" LineHeight="24" LineStackingStrategy="BlockLineHeight"
+                        <TextBlock x:Name="AuthorText" FontSize="16" LineHeight="24" LineStackingStrategy="BlockLineHeight" TextWrapping="Wrap"
                                    Foreground="{StaticResource SecondaryTextBrush}" />
-                        <TextBlock x:Name="NarratorText" FontSize="14" LineHeight="20" LineStackingStrategy="BlockLineHeight"
+                        <TextBlock x:Name="NarratorText" FontSize="14" LineHeight="20" LineStackingStrategy="BlockLineHeight" TextWrapping="Wrap"
                                    Foreground="{StaticResource SecondaryTextBrush}" />
                     </StackPanel>
 

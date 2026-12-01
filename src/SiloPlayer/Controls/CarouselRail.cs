@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Windows.System;
 
 namespace SiloPlayer.Controls;
 
@@ -39,13 +40,7 @@ public sealed class CarouselRail : Grid
         GotFocus += (_, _) => { _focused = true; UpdateArrows(); };
         LostFocus += (_, _) => { _focused = false; UpdateArrows(); };
         scroll.ViewChanged += (_, _) => UpdateArrows(); SizeChanged += (_, _) => UpdateArrows(); Loaded += (_, _) => UpdateArrows();
-        KeyDown += (_, e) =>
-        {
-            if (e.Key == Windows.System.VirtualKey.Left) { Move(-1); e.Handled = true; }
-            else if (e.Key == Windows.System.VirtualKey.Right) { Move(1); e.Handled = true; }
-            else if (e.Key == Windows.System.VirtualKey.Home) { scroll.ChangeView(0, null, null, ReduceMotion); e.Handled = true; }
-            else if (e.Key == Windows.System.VirtualKey.End) { scroll.ChangeView(scroll.ScrollableWidth, null, null, ReduceMotion); e.Handled = true; }
-        };
+        KeyDown += (_, e) => e.Handled = HandleNavigationKey(e.Key);
         scroll.AddHandler(PointerPressedEvent, new PointerEventHandler((_, e) =>
         {
             var point = e.GetCurrentPoint(scroll); if (!point.Properties.IsLeftButtonPressed) return;
@@ -66,6 +61,18 @@ public sealed class CarouselRail : Grid
         }), true);
         scroll.PointerCanceled += (_, _) => { _pointer = null; _dragging = false; };
         scroll.PointerCaptureLost += (_, _) => { _pointer = null; _dragging = false; };
+    }
+
+    private bool HandleNavigationKey(VirtualKey key)
+    {
+        switch (key)
+        {
+            case VirtualKey.Left: Move(-1); return true;
+            case VirtualKey.Right: Move(1); return true;
+            case VirtualKey.Home: _scroll.ChangeView(0, null, null, ReduceMotion); return true;
+            case VirtualKey.End: _scroll.ChangeView(_scroll.ScrollableWidth, null, null, ReduceMotion); return true;
+            default: return false;
+        }
     }
     private Button Arrow(string icon, string name, HorizontalAlignment alignment, int direction)
     {
