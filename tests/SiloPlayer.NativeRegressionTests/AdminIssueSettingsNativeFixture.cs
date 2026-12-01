@@ -25,7 +25,7 @@ using Windows.Graphics.Imaging;
 using Windows.Storage;
 
 /// <summary>Production Issues settings registration and views with a synthetic HTTP server.</summary>
-internal static class AdminIssueSettingsNativeFixture
+internal static partial class AdminIssueSettingsNativeFixture
 {
     private const string Settings = "/api/v2/admin/issue-settings";
     private const string Trackers = "/api/v2/admin/issue-trackers";
@@ -34,12 +34,13 @@ internal static class AdminIssueSettingsNativeFixture
     private static readonly int[] Widths = [1440, 800, 560];
     private static readonly List<string> Failures = [];
 
-    private sealed class Server : HttpMessageHandler
+    private sealed partial class Server : HttpMessageHandler
     {
         public TaskCompletionSource? LoadGate;
+        public TaskCompletionSource? KindsGate;
         public TaskCompletionSource? SaveGate;
         public TaskCompletionSource? TestGate;
-        public int SettingsReadStatus = 200, TrackersReadStatus = 200, SaveStatus = 200, TestMode;
+        public int SettingsReadStatus = 200, TrackersReadStatus = 200, KindsReadStatus = 200, SaveStatus = 200, TestMode;
         public bool Enabled = true, HasRows = true, HasPlugin = true, HasPrimary = true, HasSecondary = true, Tested;
         public string Destination = "primary", PrimaryTag = "\"primary-listed\"";
         private const string SecondaryTag = "\"secondary-listed\"";
@@ -51,6 +52,7 @@ internal static class AdminIssueSettingsNativeFixture
         {
             var path = request.RequestUri!.AbsolutePath;
             Requests.Enqueue($"{request.Method} {path}");
+            if (await TrackerEditorResponseAsync(request, path, ct) is { } editorResponse) return editorResponse;
             if (request.Method == HttpMethod.Get && (path == Settings || path == Trackers || path == Trackers + "/available") && LoadGate is { } gate)
                 await gate.Task.WaitAsync(ct);
 
@@ -68,16 +70,19 @@ internal static class AdminIssueSettingsNativeFixture
                 Revision++;
                 return SettingsAnswer();
             }
-            if (path == Trackers + "/available") return Json(HasPlugin ? """
-                {"items":[{"plugin_id":"tracker-plugin","capability_id":"issue-tracker","display_name":"Ticket Server",
-                 "description":"Tracks issues","api_key_optional":true,"base_url_optional":false,"matches_reporters_by_email":true,"connection_schema":null}]}
-                """ : """{"items":[]}""");
+            if (path == Trackers + "/available")
+            {
+                if (KindsGate is { } kinds) await kinds.Task.WaitAsync(ct);
+                return KindsReadStatus != 200 ? Problem(KindsReadStatus, "Tracker kinds read refused")
+                    : Json(HasPlugin ? TrackerKinds : """{"items":[]}""");
+            }
             if (path == Trackers)
             {
                 if (TrackersReadStatus != 200) return Problem(TrackersReadStatus, "Tracker read refused");
                 var rows = new List<object>();
-                if (HasRows && HasPrimary) rows.Add(Connection("primary", "Home Tracker", "tracker-plugin", true, !Tested || TestMode == 0, PrimaryTag));
+                if (HasRows && HasPrimary) rows.Add(Connection("primary", "Home Tracker", "tracker-plugin", true, !Tested || TestMode == 0, PrimaryTag, PrimaryOptionalSecret));
                 if (HasRows && HasSecondary) rows.Add(Connection("secondary", "Backup Tracker", "removed-plugin", false, false, SecondaryTag));
+                if (Created) rows.Add(Connection("created", "New Tracker", "tracker-plugin", true, true));
                 return Json(JsonSerializer.Serialize(new { items = rows }));
             }
             if (path == Trackers + "/primary/test")
@@ -113,11 +118,13 @@ internal static class AdminIssueSettingsNativeFixture
             enabled = Enabled, active_tracker_connection_id = Destination, etag = $"\"settings-{Revision}\"",
         }));
 
-        private static object Connection(string id, string name, string plugin, bool enabled, bool ok, string etag) => new
+        private static object Connection(string id, string name, string plugin, bool enabled, bool ok, string etag = "\"created-listed\"", bool optionalSecret = true) => new
         {
             id, name, plugin_id = plugin, capability_id = "issue-tracker", enabled,
-            base_url = $"https://{id}.fixture.invalid", match_by_email = false, api_key_set = false,
-            secret_config_set = Array.Empty<string>(), config = new { }, @namespace = "synthetic",
+            base_url = $"https://{id}.fixture.invalid", match_by_email = false, api_key_set = id == "primary",
+            secret_config_set = id == "primary" ? optionalSecret ? new[] { "required_secret", "optional_secret" } : new[] { "required_secret" } : Array.Empty<string>(),
+            config = id == "primary" ? new Dictionary<string, string> { ["project"] = "Current" } : new Dictionary<string, string>(),
+            @namespace = "synthetic",
             last_check_at = DateTimeOffset.UtcNow.AddMinutes(-4), last_check_ok = ok,
             last_check_message = ok ? "" : "Tracker is offline.", created_at = DateTimeOffset.UtcNow.AddDays(-1),
             etag,
@@ -137,7 +144,8 @@ internal static class AdminIssueSettingsNativeFixture
     internal static async Task RunAsync(Window window)
     {
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var server = new Server { LoadGate = gate };
+        var kindsGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var server = new Server { LoadGate = gate, KindsGate = kindsGate, KindsReadStatus = 503 };
         using var http = new HttpClient(server);
         var client = new SiloApiClient(http);
         client.SetBaseUrl("https://fixture.invalid");
@@ -149,15 +157,17 @@ internal static class AdminIssueSettingsNativeFixture
         var navigation = new NavigationService();
         var toast = new ToastService();
         var settings = new SettingsService(Program.ResultDirectory);
+        var theme = new ThemeService(settings, new SettingsApi(client));
+        var accessibility = new AccessibilityService(settings, theme);
         var collection = new ServiceCollection().AddSingleton(client).AddSingleton(authority).AddSingleton(new AdminMonitorApi(client))
             .AddSingleton(_ => new IssueStatusStore(new IssuesApi(client), client, auth))
-            .AddSingleton(navigation).AddSingleton(toast).AddSingleton(settings).AddAdminIssues().AddAdminPlugins();
+            .AddSingleton(navigation).AddSingleton(toast).AddSingleton(settings).AddSingleton(accessibility).AddAdminIssues().AddAdminPlugins();
         await using var services = collection.BuildServiceProvider();
         var servicesField = typeof(SiloPlayer.App).GetField("_services", BindingFlags.Static | BindingFlags.NonPublic)!;
         var previous = servicesField.GetValue(null);
         var previousContent = window.Content;
         var previousName = DocumentTitle.AppName;
-        new ThemeService(settings, new SettingsApi(client)).ApplyTheme("midnight-cinema");
+        theme.ApplyTheme("midnight-cinema");
         var outer = new Frame();
         var toasts = new ToastContainer();
         var host = new Grid { Children = { outer, toasts } };
@@ -182,7 +192,18 @@ internal static class AdminIssueSettingsNativeFixture
             await CaptureWidthsAsync(window, host, Page(), "loading");
             server.LoadGate = null;
             gate.SetResult();
-            await Until(() => Shown(Page(), "IssuesTracker_secondary") && Shown(Page(), "IssuesEnabled"), "settings and tracker rows");
+            await Until(() => Shown(Page(), "IssuesEnabled") && Find<Button>(Page(), "IssuesTest_primary")?.IsEnabled == true,
+                "settings and tracker rows while kinds load");
+            Check(Find<Button>(Page(), "IssuesEdit_primary") is { IsEnabled: false }, "Edit waits for the tracker kinds");
+            server.KindsGate = null;
+            kindsGate.SetResult();
+            await Until(() => Shown(Page(), "IssuesRetryTrackerKinds"), "tracker kinds read error with a retry");
+            Check(Find<Button>(Page(), "IssuesEdit_primary") is { IsEnabled: false } &&
+                !HasText(Page(), "Tracker plugin unavailable", startsWith: true), "a failed kinds read blocks editing without implying a missing plugin");
+            server.KindsReadStatus = 200;
+            Click(Page(), "IssuesRetryTrackerKinds");
+            await Until(() => !Shown(Page(), "IssuesRetryTrackerKinds") && Find<Button>(Page(), "IssuesEdit_primary")?.IsEnabled == true,
+                "kinds retry restores editing without reopening the page");
 
             await ResizeAsync(window, host, 1440);
             await Until(() => SidebarHasIssues(shell), "visible Issues sidebar topic");
@@ -190,7 +211,8 @@ internal static class AdminIssueSettingsNativeFixture
             var matches = AdminNavigation.SearchGroups("send issues to", AdminShellPage.CreateRegistry().IsVisible);
             Check(matches.SelectMany(group => group.Pages).Any(hit => hit.Route == request.Route), "Issues settings is searchable by the destination label");
             Check(Find<Button>(Page(), "IssuesOpenQueue")?.IsEnabled == false, "Open queue waits for the queue page registration");
-            Check(!Visuals(Page()).OfType<Button>().Any(button => button.Content?.ToString() is "Add tracker" or "Edit"), "tracker editor controls stay hidden");
+            Check(Find<Button>(Page(), "IssuesAddTracker")?.IsEnabled == true && Find<Button>(Page(), "IssuesEdit_primary")?.IsEnabled == true,
+                "tracker add and edit actions are available with a kind installed");
             Check(HasText(Find<FrameworkElement>(Page(), "IssuesTracker_primary")!, "Active") &&
                 HasText(Page(), "Ticket Server · https://primary.fixture.invalid") &&
                 HasText(Page(), "Connected ", startsWith: true), "the saved destination, kind, URL, and passing test render");
@@ -201,6 +223,7 @@ internal static class AdminIssueSettingsNativeFixture
             Check(picker.Items.Cast<ComboBoxItem>().Select(item => item.Content?.ToString()).SequenceEqual(["Silo only", "Home Tracker", "Backup Tracker (disabled)"]),
                 "destination choices include Silo only and disabled trackers by name");
             await CaptureWidthsAsync(window, host, Page(), "populated");
+            await RunTrackerEditorAsync(window, host, Page(), toasts, server, accessibility);
 
             var viewerStatus = services.GetRequiredService<IssueStatusStore>();
             Check((await viewerStatus.GetAsync()).CanReport, "viewer reporting is allowed before the settings save");
@@ -375,6 +398,7 @@ internal static class AdminIssueSettingsNativeFixture
         finally
         {
             gate.TrySetResult();
+            kindsGate.TrySetResult();
             toast.Unregister();
             outer.Content = null;
             window.Content = previousContent;
@@ -406,9 +430,9 @@ internal static class AdminIssueSettingsNativeFixture
         host.UpdateLayout();
     }
 
-    private static ContentDialog? Dialog(FrameworkElement host) => host.XamlRoot == null ? null
+    private static ContentDialog? Dialog(FrameworkElement host, string id = "IssuesDeleteDialog") => host.XamlRoot == null ? null
         : VisualTreeHelper.GetOpenPopupsForXamlRoot(host.XamlRoot).SelectMany(popup => Visuals(popup.Child)).OfType<ContentDialog>()
-            .FirstOrDefault(dialog => AutomationProperties.GetAutomationId(dialog) == "IssuesDeleteDialog");
+            .FirstOrDefault(dialog => AutomationProperties.GetAutomationId(dialog) == id);
 
     private static Button DialogButton(ContentDialog dialog, string text) =>
         Visuals(dialog).OfType<Button>().First(button => button.Content?.ToString() == text);

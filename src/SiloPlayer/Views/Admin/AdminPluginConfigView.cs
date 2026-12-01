@@ -1,6 +1,7 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Models.Admin;
 using SiloPlayer.Core.Services.Admin;
@@ -20,7 +21,7 @@ internal sealed class AdminPluginConfigView : UserControl, IDisposable
     private sealed record SectionRow(AdminPluginFormSection Section, StackPanel Box, StackPanel Fields, Button? Toggle, TextBlock Title);
 
     private readonly AdminPluginConfigDraft _draft;
-    private readonly Func<AdminPluginConfigWrite, Task<AdminPluginWriteOutcome>> _save;
+    private readonly Func<AdminPluginConfigWrite, Task<AdminPluginWriteOutcome>>? _save;
     private readonly Func<AdminPluginConfigWrite, Task<AdminPluginCheck?>>? _test;
     private readonly Action<AdminPluginConfigView>? _settled;
     private readonly StackPanel _root = Stack(16);
@@ -30,6 +31,7 @@ internal sealed class AdminPluginConfigView : UserControl, IDisposable
     private readonly Dictionary<string, bool> _opened = new(StringComparer.Ordinal);
     private readonly List<PasswordBox> _passwords = [];
     private readonly List<Action> _secretLabels = [];
+    private IReadOnlyDictionary<string, string> _serverErrors = new Dictionary<string, string>();
     private readonly TextBlock _result = Text("", 13);
     private readonly TextBlock _summary = Text("", 13);
     private Button? _saveButton;
@@ -43,7 +45,9 @@ internal sealed class AdminPluginConfigView : UserControl, IDisposable
     public string Fingerprint => _draft.Fingerprint;
     public bool IsDirty => !_disposed && _draft.IsDirty;
 
-    internal AdminPluginConfigView(AdminPluginConfigDraft draft, Func<AdminPluginConfigWrite, Task<AdminPluginWriteOutcome>> save, Func<AdminPluginConfigWrite, Task<AdminPluginCheck?>>? test, bool saving = false, Action<AdminPluginConfigView>? settled = null)
+    internal event Action? DraftChanged;
+
+    internal AdminPluginConfigView(AdminPluginConfigDraft draft, Func<AdminPluginConfigWrite, Task<AdminPluginWriteOutcome>>? save = null, Func<AdminPluginConfigWrite, Task<AdminPluginCheck?>>? test = null, bool saving = false, Action<AdminPluginConfigView>? settled = null, bool expandSections = false)
     {
         _draft = draft; _save = save; _test = test; _settled = settled; Content = _root; IsTabStop = false;
         AutomationProperties.SetAutomationId(this, "PluginConfig_" + draft.Schema.Key);
@@ -66,7 +70,8 @@ internal sealed class AdminPluginConfigView : UserControl, IDisposable
             head.Children.Add(titles);
             Button? toggle = null;
             var fieldsHost = FieldList(fields);
-            if (section.Collapsible)
+            if (expandSections) _opened[section.Key] = true;
+            if (section.Collapsible && !expandSections)
             {
                 toggle = AdminSettingsUi.Action(AdminPluginsText.T("web.common.schemaForm.hideSection"), "PluginConfigSection_" + draft.Schema.Key + "_" + section.Key);
                 Grid.SetColumn(toggle, 1); head.Children.Add(toggle);
@@ -84,12 +89,15 @@ internal sealed class AdminPluginConfigView : UserControl, IDisposable
             _testButton = AdminSettingsUi.Action(AdminPluginsText.T("web.admin.common.connectionCheck.check"), "PluginConfigTest_" + draft.Schema.Key, secondary: true);
             _testButton.Click += async (_, _) => await TestAsync(); actions.Children.Add(_testButton);
         }
-        _saveButton = AdminSettingsUi.Action(string.IsNullOrWhiteSpace(form.SubmitLabel) ? AdminPluginsText.T("web.admin.plugins.configForm.save") : form.SubmitLabel!, "PluginConfigSave_" + draft.Schema.Key);
-        _saveButton.Click += async (_, _) => await SaveAsync(); actions.Children.Add(_saveButton);
-        _root.Children.Add(actions);
+        if (save != null)
+        {
+            _saveButton = AdminSettingsUi.Action(string.IsNullOrWhiteSpace(form.SubmitLabel) ? AdminPluginsText.T("web.admin.plugins.configForm.save") : form.SubmitLabel!, "PluginConfigSave_" + draft.Schema.Key);
+            _saveButton.Click += async (_, _) => await SaveAsync(); actions.Children.Add(_saveButton);
+        }
+        if (actions.Children.Count > 0) _root.Children.Add(actions);
         AutomationProperties.SetLiveSetting(_result, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite); AutomationProperties.SetAutomationId(_result, "PluginConfigResult_" + draft.Schema.Key);
         AutomationProperties.SetLiveSetting(_summary, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Assertive);
-        _root.Children.Add(_result); _root.Children.Add(_summary);
+        if (actions.Children.Count > 0) { _root.Children.Add(_result); _root.Children.Add(_summary); }
         _syncing = false; Refresh(); SetBusy(saving);
     }
 
@@ -238,7 +246,7 @@ internal sealed class AdminPluginConfigView : UserControl, IDisposable
             if (canClear)
             {
                 clear = AdminSettingsUi.Action("", "PluginConfigClear_" + _draft.Schema.Key + "_" + key); Grid.SetColumn(clear, 1); line.Children.Add(clear);
-                clear.Click += (_, _) => { _draft.ToggleClear(key); _result.Text = ""; Refresh(); };
+                clear.Click += (_, _) => { _draft.ToggleClear(key); _result.Text = ""; Refresh(); DraftChanged?.Invoke(); };
             }
             _secretLabels.Add(() =>
             {
@@ -261,12 +269,14 @@ internal sealed class AdminPluginConfigView : UserControl, IDisposable
     {
         if (_syncing || _disposed || _busy) return;
         _draft.Set(field, value); _result.Text = ""; _summary.Text = ""; _checkSerial++; Refresh();
+        DraftChanged?.Invoke();
     }
 
     private void SetOption(AdminPluginField field, string optionValue, bool selected)
     {
         if (_syncing || _disposed || _busy) return;
         _draft.SetOption(field, optionValue, selected); _result.Text = ""; _summary.Text = ""; _checkSerial++; Refresh();
+        DraftChanged?.Invoke();
     }
 
     private bool SectionOpen(AdminPluginFormSection section, bool forceOpen) => forceOpen || (_opened.TryGetValue(section.Key, out var open) ? open : !section.CollapsedDefault);
@@ -280,7 +290,7 @@ internal sealed class AdminPluginConfigView : UserControl, IDisposable
         {
             var visible = row.Field.ShowWhen.Count == 0 || _draft.Conditions(row.Field.ShowWhen);
             row.Row.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
-            if (visible && errors.TryGetValue(row.Field.Key, out var message)) { row.Error.Text = message; row.Error.Visibility = Visibility.Visible; }
+            if (visible && (_serverErrors.TryGetValue(row.Field.Key, out var message) || errors.TryGetValue(row.Field.Key, out message))) { row.Error.Text = message; row.Error.Visibility = Visibility.Visible; }
             else { row.Error.Text = ""; row.Error.Visibility = Visibility.Collapsed; }
         }
         foreach (var (group, rows) in _switchGroups) group.Visibility = rows.Any(row => row.Row.Visibility == Visibility.Visible) ? Visibility.Visible : Visibility.Collapsed;
@@ -289,7 +299,7 @@ internal sealed class AdminPluginConfigView : UserControl, IDisposable
             var visible = _draft.Conditions(section.Section.ShowWhen);
             section.Box.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
             // A section holding an unresolved error opens, so setup cannot hide behind a collapsed section.
-            var failing = section.Section.FieldKeys.Any(errors.ContainsKey);
+            var failing = section.Section.FieldKeys.Any(key => errors.ContainsKey(key) || _serverErrors.ContainsKey(key));
             var collapsible = section.Section.Collapsible; var open = !collapsible || SectionOpen(section.Section, failing);
             section.Fields.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
             if (section.Toggle != null)
@@ -308,6 +318,23 @@ internal sealed class AdminPluginConfigView : UserControl, IDisposable
         _busy = busy; IsEnabled = !busy; if (_saveButton != null) _saveButton.IsEnabled = !busy && !_draft.AllManaged;
     }
 
+    internal void SetServerErrors(IReadOnlyDictionary<string, string> errors)
+    {
+        _serverErrors = errors;
+        Refresh();
+    }
+
+    internal bool HasVisibleField(string key)
+    {
+        if (!_rows.TryGetValue(key, out var row)) return false;
+        for (DependencyObject? element = row.Row; element != null; element = VisualTreeHelper.GetParent(element))
+        {
+            if (element is UIElement { Visibility: Visibility.Collapsed }) return false;
+            if (ReferenceEquals(element, _root)) return true;
+        }
+        return false;
+    }
+
     private AdminPluginConfigWrite? BuildWrite()
     {
         var errors = _draft.Errors();
@@ -324,7 +351,7 @@ internal sealed class AdminPluginConfigView : UserControl, IDisposable
 
     private async Task SaveAsync()
     {
-        if (_disposed || _busy) return;
+        if (_disposed || _busy || _save == null) return;
         var write = BuildWrite(); if (write == null) return;
         SetBusy(true); _result.Text = "";
         // A save that never completed its await (an exception) is treated as not sent: what was typed stays.

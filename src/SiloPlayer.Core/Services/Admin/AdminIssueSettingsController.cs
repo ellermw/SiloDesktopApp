@@ -74,6 +74,7 @@ public sealed record AdminIssueSettingsState
     public bool TrackersLoading { get; init; }
     public bool TrackersFailed { get; init; }
     public bool KindsLoading { get; init; }
+    public bool KindsFailed { get; init; }
     public bool Unsupported { get; init; }
     public bool Saving { get; init; }
     public bool Testing { get; init; }
@@ -83,6 +84,8 @@ public sealed record AdminIssueSettingsState
     public bool DestinationDirty => Settings != null && Draft!.Destination != (Settings.ActiveTrackerConnectionId ?? "");
     public int Changes => (EnabledDirty ? 1 : 0) + (DestinationDirty ? 1 : 0);
     public bool Busy => Saving || Testing || Deleting;
+    public bool CanOpenTrackerEditor => Owner?.IsCurrent == true && !Busy && !Unsupported &&
+        !SettingsLoading && !KindsLoading && !KindsFailed;
     public bool CanSave => Owner?.IsCurrent == true && !Busy && !SettingsLoading && !SettingsFailed && !Conflict && Changes > 0 &&
         Draft is { } draft && (!DestinationDirty || draft.Destination == "" || Trackers.Any(row => row.Id == draft.Destination));
 }
@@ -150,8 +153,22 @@ public sealed class AdminIssueSettingsController : IDisposable
     public Task RetryTrackersAsync()
     {
         if (!Begin(state => state.TrackersFailed && !state.Busy && !state.TrackersLoading,
-            state => state with { TrackersLoading = true, KindsLoading = true }, out var before)) return Task.CompletedTask;
-        return Task.WhenAll(ReadTrackersAsync(before.Owner!), ReadKindsAsync(before.Owner!));
+            state => state with { TrackersLoading = true }, out var before)) return Task.CompletedTask;
+        return ReadTrackersAsync(before.Owner!);
+    }
+
+    public Task RetryKindsAsync()
+    {
+        if (!Begin(state => state.KindsFailed && !state.Busy && !state.KindsLoading,
+            state => state with { KindsLoading = true, KindsFailed = false }, out var before)) return Task.CompletedTask;
+        return ReadKindsAsync(before.Owner!);
+    }
+
+    public async Task RefreshConnectionsAsync(MonitorAuthorityLease owner)
+    {
+        if (!Begin(state => ReferenceEquals(owner, state.Owner) && !state.Busy && !state.SettingsLoading,
+            state => state with { SettingsLoading = true }, out _)) return;
+        await Task.WhenAll(ReadTrackersAsync(owner), ReadSettingsAsync(owner, adopt: false)).ConfigureAwait(false);
     }
 
     public async Task SaveAsync()
@@ -282,9 +299,9 @@ public sealed class AdminIssueSettingsController : IDisposable
         try
         {
             var kinds = await _api.ListAvailableTrackersAsync(owner).ConfigureAwait(false);
-            Update(owner, state => state with { Kinds = kinds, KindsLoading = false });
+            Update(owner, state => state with { Kinds = kinds, KindsLoading = false, KindsFailed = false });
         }
-        catch (Exception) { Update(owner, state => state with { KindsLoading = false }); }
+        catch (Exception) { Update(owner, state => state with { KindsLoading = false, KindsFailed = true }); }
     }
 
     private async Task RefreshCountsAsync(MonitorAuthorityLease owner)
