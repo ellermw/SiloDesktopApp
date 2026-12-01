@@ -180,7 +180,9 @@ internal static class ExpiredSessionResumeNativeFixture
             await Until(() => Replaced(run), 45, name + ": the expired session was not replaced after the 503.");
             await PlayingAsync(run);
             AssertOneReplacement(run, expected: CutSeconds - 2, tolerance: 2.6);
-            Check(run.Media.LoadsAfterRefusal(run.SessionId) == 1, $"{name}: the same attempt was reopened {run.Media.LoadsAfterRefusal(run.SessionId)} times before the definite answer, expected once.");
+            // One reopen of the same attempt (its reader asks for byte 0 once per mpv probe call); none after the 404
+            // (AssertOneReplacement: no load of the old URL once a session request answered 404 or 410).
+            Check(run.Media.ReopenSeen(run.SessionId), name + ": the 503 did not keep the same attempt for a reopen.");
             var statuses = wire.ProgressStatuses(run.SessionId);
             var unavailable = Array.IndexOf(statuses, 503);
             Check(unavailable >= 0 && Array.IndexOf(statuses, 404, unavailable) > unavailable, $"{name}: the checks answered [{string.Join(",", statuses)}].");
@@ -374,7 +376,8 @@ internal static class ExpiredSessionResumeNativeFixture
     /// <summary>
     /// Twenty seconds of silent PCM per session over byte ranges. A cut session's responses stop after six seconds and are
     /// dropped once the session is refused, like a stream the server stops serving; its reconnects get the refusal.
-    /// A load from byte zero after the refusal is a reopen of that attempt's URL.
+    /// A request from byte zero after the refusal is a reopen of that attempt's URL (one reopen can make several, one per
+    /// mpv probe call once its reader fails).
     /// </summary>
     internal sealed class MediaServer : IDisposable
     {
@@ -403,6 +406,7 @@ internal static class ExpiredSessionResumeNativeFixture
         /// <summary>The server answered a session request 404 or 410 for this attempt: any later load of its URL is a violation.</summary>
         internal void Block(string session) => Get(session).Blocked = true;
         internal void OnReopen(string session, Action action) => Get(session).OnReopen = action;
+        internal bool ReopenSeen(string session) => Volatile.Read(ref Get(session).OnReopen) == null && LoadsAfterRefusal(session) > 0;
         internal int LoadsAfterRefusal(string session) => Volatile.Read(ref Get(session).LoadsAfterRefusal);
         internal int Violations(string session) => Volatile.Read(ref Get(session).Violations);
         private Entry Get(string session) => _entries.GetOrAdd(session, _ => new());
