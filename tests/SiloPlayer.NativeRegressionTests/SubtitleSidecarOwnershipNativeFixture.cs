@@ -1576,11 +1576,24 @@ internal static class SubtitleSidecarOwnershipNativeFixture
             if (translationCompleted)
             {
                 livePath = Path.Combine(Program.ResultDirectory, "busy-live-translation.vtt");
-                await File.WriteAllTextAsync(livePath, "WEBVTT\n\n00:00:00.000 --> 00:00:59.000\nLive translation\n");
-                Require(mpv.AddSubtitle(livePath, "AI translation", "en", select: true), "Live translation failed to attach.");
-                priorSid = mpv.GetPropertyDouble("sid");
-                Set(service, "_liveSubtitleSid", (int)priorSid); Set(service, "_liveSubtitlePath", livePath);
+                await File.WriteAllTextAsync(livePath, "WEBVTT\n\n");
+                // BeginLiveSubtitleTranslation's state, with this fixture's cue file instead of the installed
+                // app's live-subtitles folder; the app's own cue handler then attaches and shows the live SID.
+                Set(service, "_liveSubtitlePath", livePath);
                 Set(service, "_liveSubtitleJobId", 73L); Set(service, "_liveSubtitleFileId", 42);
+                Set(service, "_liveSubtitleActivation", Call(service, "CaptureSubtitleActivationIntent", (object?)null));
+                Set(service, "_liveSubtitleOperationOwner", Call(service, "CaptureSubtitleOperationOwner", manager.CurrentSession!));
+                Set(service, "_liveSubtitleFileLoadGeneration", Get(service, "_fileLoadGeneration"));
+                Set(service, "_preLiveSubtitleSid", Math.Max(0, (int)Math.Round(mpv.GetPropertyDouble("sid"))));
+                Set(service, "_resumeAfterLiveSubtitleBuffer", false);
+                Set(service, "_liveSubtitleResumeCts", new CancellationTokenSource());
+                Call(service, "SendTranslationBufferingState", true, "AI translation");
+                using (var liveCues = JsonDocument.Parse("""{"job_id":73,"cues":[{"start":0,"end":59,"text":"Live translation"}]}"""))
+                    Call(service, "ApplySubtitleTranslationCues", liveCues.RootElement);
+                var underlyingSid = priorSid;
+                priorSid = mpv.GetPropertyDouble("sid");
+                Require(priorSid > 0 && priorSid != underlyingSid && (int)Get(service, "_liveSubtitleSid")! == (int)priorSid &&
+                    service.ActiveSubtitleServerIndex == 1, "The app did not show its live translation over the accepted subtitle.");
             }
             var pending = translationCompleted ? service.RefreshSubtitlesAfterAiAsync(42, 73) :
                 noContext ? Task.Run(() =>

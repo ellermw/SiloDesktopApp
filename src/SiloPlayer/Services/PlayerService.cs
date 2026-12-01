@@ -7404,6 +7404,9 @@ public partial class PlayerService : IDisposable
                 // still owns the cleared SID and will reapply its retained choice.
                 var mpv = _mpv;
                 var sid = (int)Math.Round(mpv?.GetPropertyDouble("sid") ?? 0);
+                // Live AI captions cover the executed choice without replacing it; prove the SID they cover.
+                lock (_liveSubtitleLock)
+                    if (_liveSubtitleSid > 0 && sid == _liveSubtitleSid) sid = _preLiveSubtitleSid;
                 var appliedSidecar = sid > 0 && _loadedExternalSubtitleSids.TryGetValue(retained.Index, out var cached) &&
                     cached == sid && mpv!.GetSubtitleTrackIds(externalOnly: true).Contains(sid);
                 var appliedNative = sid > 0 && string.Equals(retained.Source, "embedded", StringComparison.OrdinalIgnoreCase) &&
