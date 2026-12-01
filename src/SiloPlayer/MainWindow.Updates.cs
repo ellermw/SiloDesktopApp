@@ -62,7 +62,7 @@ public sealed partial class MainWindow
     private void AppUpdateRootLoaded(object sender, RoutedEventArgs args)
     {
         RootGrid.Loaded -= AppUpdateRootLoaded;
-        ReadUpdateResult();
+        _ = ReadUpdateResultAsync();
         LoadDeferredAppUpdate();
         _=NotifySideBySideStartupAsync();
         RefreshUpdatePresentation();
@@ -201,6 +201,7 @@ public sealed partial class MainWindow
         var scroll = new ScrollViewer { Name = "AppUpdateBodyScroll", Content = panel, MinWidth = 0, MinHeight = 0,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        SiloPlayer.Helpers.ScrollbarGutter.Reserve(scroll); // release notes keep clear of the scrollbar while they scroll
         var content = new Grid { Name = "AppUpdateDialogLayout", MinWidth = 0, MaxWidth = 640 };
         content.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -508,33 +509,40 @@ public sealed partial class MainWindow
         _appUpdateDialog?.Hide();
     }
 
-    private void ReadUpdateResult()
+    private async Task ReadUpdateResultAsync()
     {
         if (_appUpdates is null) return;
         try
         {
             var path = Path.Combine(_appUpdates.CacheDirectory, "last-result.json");
-            AppUpdateDownloader.EnsureOrdinaryPath(path);
-            if (!File.Exists(path) || new FileInfo(path).Length > 65536) return;
-            using var json = JsonDocument.Parse(File.ReadAllText(path));
-            // Consume once before interpreting identity or presenting feedback.
-            File.Delete(path);
-            var state = json.RootElement.GetProperty("state").GetString();
-            var message = json.RootElement.GetProperty("message").GetString() ?? "Open update details to try again.";
-            if (state == "installed")
+            var result = await Task.Run(() => ReadUpdateResult(path));
+            if (result is not { } receipt || _appUpdateLifetime?.IsCancellationRequested == true) return;
+            if (receipt.State == "installed")
             {
                 ReleaseVersion? installed = null;
                 try { installed = ReleaseVersion.FromAssembly(typeof(App).Assembly); }
                 catch (InvalidDataException ex) { LocalLog.AppendException("updates.txt", ex, "update_result_identity"); }
-                if (installed is not null && json.RootElement.TryGetProperty("version", out var resultVersion)
-                    && resultVersion.ValueKind == JsonValueKind.String
-                    && Version.TryParse(resultVersion.GetString(), out var numeric) && numeric == installed.GetWindowsVersion())
+                if (installed is not null && Version.TryParse(receipt.Version, out var numeric) && numeric == installed.GetWindowsVersion())
                     App.Services.GetRequiredService<ToastService>().Success("Silo was updated successfully to " + installed.Text + (installed.IsPrerelease ? " (Beta)" : "") + ".");
-                else App.Services.GetRequiredService<ToastService>().Warning("Previous update: " + message);
+                else App.Services.GetRequiredService<ToastService>().Warning("Previous update: " + receipt.Message);
             }
-            else App.Services.GetRequiredService<ToastService>().Warning("Previous update: " + message);
+            else App.Services.GetRequiredService<ToastService>().Warning("Previous update: " + receipt.Message);
         }
         catch (Exception ex) { LocalLog.AppendException("updates.txt", ex, "read_update_result"); }
+    }
+
+    private static (string? State, string Message, string? Version)? ReadUpdateResult(string path)
+    {
+        AppUpdateDownloader.EnsureOrdinaryPath(path);
+        if (!File.Exists(path) || new FileInfo(path).Length > 65536) return null;
+        using var json = JsonDocument.Parse(File.ReadAllText(path));
+        // Consume once before interpreting identity or presenting feedback.
+        File.Delete(path);
+        var root = json.RootElement;
+        var state = root.GetProperty("state").GetString();
+        var message = root.GetProperty("message").GetString() ?? "Open update details to try again.";
+        var version = root.TryGetProperty("version", out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+        return (state, message, version);
     }
 
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]

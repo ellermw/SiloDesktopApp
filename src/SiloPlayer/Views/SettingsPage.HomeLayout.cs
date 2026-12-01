@@ -126,7 +126,7 @@ public sealed partial class SettingsPage
         var sections = HomeRowsGroup;
         ((StackPanel)HomeScreenPanel.Content).Children.Remove(sections);
         var content = new StackPanel { MaxWidth = 768, Spacing = 20, Margin = new Thickness(24), HorizontalAlignment = HorizontalAlignment.Center };
-        content.Children.Add(_customizeHomeHeading = new TextBlock { Text = heading, FontSize = 30, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        content.Children.Add(_customizeHomeHeading = new TextBlock { Text = heading, FontSize = 30, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
         content.Children.Add(_customizeHomeCopy = new TextBlock { Text = copy, TextWrapping = TextWrapping.Wrap });
         content.Children.Add(sections);
         var export = new Button { Content = L("web.settings.homeScreen.export", "Export layout"), HorizontalAlignment = HorizontalAlignment.Left };
@@ -260,7 +260,7 @@ public sealed partial class SettingsPage
                 XamlRoot = XamlRoot, DefaultButton = ContentDialogButton.Close, IsPrimaryButtonEnabled = summary.HasChanges };
             var applyError = new TextBlock { TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed,
                 Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["ErrorBrush"] };
-            preview.Content = new ScrollViewer { MaxHeight = 450, Content = new StackPanel { Spacing = 12, Children = { summary.Root, applyError } } };
+            preview.Content = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { MaxHeight = 450, Content = new StackPanel { Spacing = 12, Children = { summary.Root, applyError } } });
             var applying = false;
             summary.Changed += () => { if (!applying) preview.IsPrimaryButtonEnabled = summary.HasChanges; };
             preview.Closing += (_, args) => { if (applying && _layoutTransferActive && api.IsCurrentContext(context)) args.Cancel = true; };

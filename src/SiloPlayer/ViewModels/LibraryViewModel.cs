@@ -185,7 +185,6 @@ public partial class LibraryViewModel : ObservableObject
 
     public bool UseAdvancedRules { get; set; }
     public string AdvancedRulesMatch { get; set; } = "all";
-    public ObservableCollection<string> SortOptions { get; } = ["title", "added_at", "release_date", "year", "rating_imdb"];
 
     // Collections
     public ObservableCollection<LibraryCollection> Collections { get; } = [];

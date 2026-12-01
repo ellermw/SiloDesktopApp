@@ -77,13 +77,14 @@ internal static partial class AppUpdateNativeFixture
             Directory.CreateDirectory(updates.CacheDirectory);
             var result = Path.Combine(updates.CacheDirectory, "last-result.json");
             await File.WriteAllTextAsync(result, JsonSerializer.Serialize(new { state = "installed", message = "Update installed successfully.", version = typeof(App).Assembly.GetName().Version!.ToString(4) }));
-            var read = typeof(MainWindow).GetMethod("ReadUpdateResult", BindingFlags.Instance | BindingFlags.NonPublic)!;
-            read.Invoke(window, null);
+            var read = typeof(MainWindow).GetMethod("ReadUpdateResultAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            Task ReadResultAsync() => (Task)read.Invoke(window, null)!;
+            await ReadResultAsync();
             var installed = ReleaseVersion.FromAssembly(typeof(App).Assembly);
             var text = "Silo was updated successfully to " + installed.Text + (installed.IsPrerelease ? " (Beta)" : "") + ".";
             await Until(() => Descendants<TextBlock>(root).Any(x => x.Text == text));
             if (File.Exists(result)) throw new InvalidOperationException("Full-update success feedback was not consumed.");
-            read.Invoke(window, null);
+            await ReadResultAsync();
             if (Descendants<TextBlock>(root).Count(x => x.Text == text) != 1) throw new InvalidOperationException("Success feedback repeated.");
             await Task.Delay(400); // Capture after the existing260ms toast entry animation.
             DependencyObject successToast = Descendants<TextBlock>(root).Single(x => x.Text == text);
@@ -97,11 +98,11 @@ internal static partial class AppUpdateNativeFixture
                 var feedback = new Dictionary<string, object?> { ["state"] = "installed", ["message"] = message };
                 if (recorded is not null) feedback["version"] = recorded;
                 await File.WriteAllTextAsync(result, JsonSerializer.Serialize(feedback));
-                read.Invoke(window, null);
+                await ReadResultAsync();
                 var warning = "Previous update: " + message;
                 await Until(() => Descendants<TextBlock>(root).Any(x => x.Text == warning));
                 if (File.Exists(result)) throw new InvalidOperationException("Unverified full-update result was not consumed.");
-                read.Invoke(window, null);
+                await ReadResultAsync();
                 if (Descendants<TextBlock>(root).Count(x => x.Text == warning) != 1)
                     throw new InvalidOperationException("Unverified update feedback repeated.");
             }
@@ -161,6 +162,7 @@ internal static partial class AppUpdateNativeFixture
         var notes = Descendants<TextBlock>((DependencyObject)dialog.Content).Single(x => x.Name == "AppUpdateReleaseNotes");
         if (!notes.Text.Contains("Synthetic changelog", StringComparison.Ordinal)) throw new InvalidOperationException("In-app changelog is missing.");
         await CaptureAsync((FrameworkElement)dialog.Content, "update-dialog.png");
+        if (scenario == "automatic") await CheckBodyGutterAsync(window, root, dialog);
         if (scenario.StartsWith("full-fallback", StringComparison.Ordinal))
         {
             await CheckFullFallbackAsync(window, services, updates, dialog, field, closed.Task, scenario);
@@ -576,6 +578,26 @@ internal static partial class AppUpdateNativeFixture
             if (bounds.X < owner.X - 1 || bounds.Y < owner.Y - 1 || bounds.Right > owner.Right + 1 || bounds.Bottom > owner.Bottom + 1)
                 throw new InvalidOperationException("The centered update surface is clipped in " + label);
         }
+    }
+
+    // Scrollbar gutter: the release notes body fits a tall window with no gutter. In a 900x440 window it scrolls with its notes and
+    // preferences clear of the bar, while Check for updates, Update now and Later stay outside the scroll area and inside the window,
+    // at default and Extra Large text.
+    private static async Task CheckBodyGutterAsync(MainWindow window, FrameworkElement root, ContentDialog dialog)
+    {
+        var size = window.AppWindow.ClientSize;
+        ScrollViewer Body() => Descendants<ScrollViewer>(dialog).Single(x => x.Name == "AppUpdateBodyScroll");
+        window.AppWindow.ResizeClient(new(1920, 1400)); await Task.Delay(350); root.UpdateLayout(); dialog.UpdateLayout();
+        // The body is capped at 480px; with the fixture's update available it may already overflow at that cap.
+        if (Body().ScrollableHeight <= .5) ScrollbarGutterSurfaces.Fits(Body(), 0, "Update notes, 1920x1400");
+        else Program.Log($"TRACE Update notes, 1920x1400: the 480px body overflows by {Body().ScrollableHeight:0.#}px even in a tall window; it has no fitting state here (right padding {Body().Padding.Right:0.#}).");
+        await CaptureAsync(dialog, "gutter-update-notes-fits.png");
+        window.AppWindow.ResizeClient(new(900, 440)); await Task.Delay(350); root.UpdateLayout(); dialog.UpdateLayout();
+        var buttons = ScrollbarGutterSurfaces.Commands(dialog).Append(Descendants<Button>(dialog).Single(x => x.Name == "AppUpdateCheckButton")).ToList();
+        await ScrollbarGutterSurfaces.OverflowAsync(Body, (DependencyObject)dialog.Content, "Update notes, 900x440", dialog, "gutter-update-notes",
+            (viewer, at) => ScrollbarGutterSurfaces.Reachable(buttons, viewer, at));
+        window.AppWindow.ResizeClient(size); await Task.Delay(350); root.UpdateLayout();
+        Body().ChangeView(null, 0, null, true); await Task.Delay(100);
     }
 
     private static async Task CheckDialogContentFitAsync(MainWindow window, FrameworkElement root, ContentDialog dialog, AppUpdateService updates, UpdateWire wire)

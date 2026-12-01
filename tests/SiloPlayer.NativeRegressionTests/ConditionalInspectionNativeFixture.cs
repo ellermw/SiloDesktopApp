@@ -11,6 +11,7 @@ using Microsoft.UI.Xaml.Media.Imaging;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Playback;
+using SiloPlayer.Core.Services;
 using SiloPlayer.Services;
 using Windows.Graphics.Imaging;
 using Windows.Storage;
@@ -25,8 +26,11 @@ internal static class ConditionalInspectionNativeFixture
         var owner = (Grid)window.Content;
         using var handler = new Wire(); using var http = new HttpClient(handler);
         var client = new SiloApiClient(http); client.SetBaseUrl("https://inspection-fixture.invalid");
+        using var auth = new AuthService(client, new AuthApi(client));
+        auth.SetCurrentUser(new() { Id = "fixture-admin", Role = "admin" });
         var toast = new ToastService(); var container = new ToastContainer(); owner.Children.Add(container); toast.Register(container, owner.DispatcherQueue);
-        using var services = new ServiceCollection().AddSingleton(new CatalogApi(client)).AddSingleton(new MediaMaintenanceApi(client)).AddSingleton(toast).BuildServiceProvider();
+        using var services = new ServiceCollection().AddSingleton(client).AddSingleton(auth)
+            .AddSingleton(new CatalogApi(client)).AddSingleton(new MediaMaintenanceApi(client)).AddSingleton(toast).BuildServiceProvider();
         serviceField.SetValue(null, services);
         try
         {
@@ -95,9 +99,16 @@ internal static class ConditionalInspectionNativeFixture
         await Task.Delay(120);
         if (size == "wide")
         {
-            var quick = Field<Button>(dialog, "_quickButton"); var completeChoice = Field<Button>(dialog, "_completeButton");
-            if (Math.Abs(quick.ActualHeight - 98) > 1 || Math.Abs(completeChoice.ActualHeight - 98) > 1)
-                throw new InvalidOperationException("Refresh choice descriptions do not use the WebUI20px line boxes/98px rows.");
+            foreach (var button in new[] { Field<Button>(dialog, "_quickButton"), Field<Button>(dialog, "_completeButton") })
+            {
+                var copy = Descendants<StackPanel>((Grid)button.Content).Single();
+                var lines = copy.Children.OfType<TextBlock>().ToArray();
+                var naturalHeight = copy.ActualHeight + button.Padding.Top + button.Padding.Bottom
+                    + button.BorderThickness.Top + button.BorderThickness.Bottom;
+                if (lines.Length != 2 || lines.Any(line => line.LineHeight != 20 || line.ActualHeight < 20) ||
+                    lines[1].TextWrapping != TextWrapping.Wrap || Math.Abs(button.ActualHeight - naturalHeight) > 1)
+                    throw new InvalidOperationException("Refresh choice rows must fit their wrapped descriptions in 20px line boxes.");
+            }
             if (Math.Abs(((Grid)dialog.Title).ActualWidth - 462) > 1)
                 throw new InvalidOperationException("Refresh header shrinks around its title and leaves Close in the middle.");
         }

@@ -108,9 +108,6 @@ public partial class LoginViewModel : ObservableObject
     partial void OnShowPasswordFormChanged(bool value) => OnPropertyChanged(nameof(ShowNetworkDivider));
     partial void OnHasOAuthProvidersChanged(bool value) => OnPropertyChanged(nameof(ShowNetworkDivider));
 
-    // Kept as a compatibility alias for older source tests and XAML references.
-    public ObservableCollection<AuthProvider> AuthProviders => OAuthProviders;
-
     [ObservableProperty]
     private AuthProvider? _selectedCredentialProvider;
 

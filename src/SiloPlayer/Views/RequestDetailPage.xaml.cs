@@ -265,7 +265,7 @@ public sealed partial class RequestDetailPage : Page
         }
         else if (item.Availability == "available" && string.IsNullOrWhiteSpace(item.Request.Status))
         {
-            ActionsPanel.Children.Add(StatusPill("✓  Already in your library", "emerald"));
+            ActionsPanel.Children.Add(StatusPill("✓  Already in your library"));
             if (!string.IsNullOrWhiteSpace(_libraryLink))
             {
                 var open = SiloPlayer.Controls.MediaItemCardActions.Localize(new Button { Content = "Open in library", Tag = _libraryLink, CornerRadius = new CornerRadius(22), Padding = new Thickness(18, 10, 18, 10) }, content: "web.requests.hub.openInLibrary");
@@ -625,7 +625,7 @@ public sealed partial class RequestDetailPage : Page
     private void Back_Click(object sender, RoutedEventArgs e) => App.Services.GetRequiredService<NavigationService>().GoBack();
     private void Fail(string text) { DetailSkeleton.Visibility = Visibility.Collapsed; LoadingText.Text = text; LoadingText.Visibility = Visibility.Visible; }
 
-    private static Border StatusPill(string text, string tone)
+    private static Border StatusPill(string text)
         => ExternalTitleCard.StatusBadge(text, display: () => SiloPlayer.Core.Localization.AppStrings.Get("web.detail.request.inLibrary", fallback: text));
 
     private Button ExternalLinkButton(string label, string url)
@@ -652,8 +652,6 @@ public sealed partial class RequestDetailPage : Page
         return string.Join("  ·  ", parts);
     }
     private static string FormatDuration(int minutes) => MediaItemCardActions.Runtime(minutes);
-    private static string FormatVoteCount(int count) => count >= 1000 ? $"{count / 1000d:0.0}k" : count.ToString();
-    private static string Format(string value) => string.IsNullOrWhiteSpace(value) ? "Requested" : char.ToUpperInvariant(value[0]) + value[1..];
     private static string Reason(string value) => MediaItemCardActions.RequestReason(value);
     private static string? Tmdb(string? path, string size) => string.IsNullOrWhiteSpace(path) ? null : $"https://image.tmdb.org/t/p/{size}{path}";
     private static void SetImage(FrameworkElement image, string? url)

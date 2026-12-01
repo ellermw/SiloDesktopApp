@@ -37,6 +37,7 @@ public partial class ItemDetailViewModel : ObservableObject,
     private readonly SynchronizationContext? _stateContext = SynchronizationContext.Current;
     private readonly object _remoteStateGate = new();
     private readonly RealtimeMediaStateRefresh _localProgressRefresh;
+    private readonly TimeProvider _initialProgressTimeProvider;
     private Task? _remoteStateRefresh;
     private MediaStateInvalidated? _pendingRemoteState;
     private MediaStateInvalidated? _activeRemoteState;
@@ -49,6 +50,7 @@ public partial class ItemDetailViewModel : ObservableObject,
     private Task _pendingLocalProgressSave = Task.CompletedTask;
     private readonly List<(PlaybackProgressUpdated Message, Task Settled)> _initialProgressSaves = [];
     private CancellationTokenSource? _progressSettlementCts;
+    internal TimeProvider InitialProgressClock { get; init; } = TimeProvider.System;
     private CancellationTokenSource? _remoteStateReadCts;
     private ApiRequestContext? _remoteStateReadContext;
     public long WatchedStateRevision => Volatile.Read(ref _watchedStateGeneration);
@@ -206,11 +208,13 @@ public partial class ItemDetailViewModel : ObservableObject,
     internal ItemDetailViewModel(
         CatalogApi catalogApi,
         ItemDetailPrefetchCache detailPrefetchCache,
-        TimeProvider? localProgressTimeProvider)
+        TimeProvider? localProgressTimeProvider,
+        TimeProvider? initialProgressTimeProvider = null)
     {
         _catalogApi = catalogApi;
         _detailPrefetchCache = detailPrefetchCache;
         _localProgressRefresh = new(catalogApi, EnqueueStateRefresh, Receive, localProgressTimeProvider);
+        _initialProgressTimeProvider = initialProgressTimeProvider ?? TimeProvider.System;
         // F4: subscribe to media-surface changes so if the same item is
         // favorited / watchlisted / watched from another surface (context
         // menu on a poster card, etc.), this VM reflects it immediately.
@@ -753,7 +757,8 @@ public partial class ItemDetailViewModel : ObservableObject,
         {
             while (true)
             {
-                barrierToken.ThrowIfCancellationRequested();
+                // The initial GET can outlast the wait budget. Still accept saves
+                // that already settled; only waiting for pending work is bounded.
                 Task[] pending;
                 lock (_remoteStateGate)
                     pending = _initialProgressSaves.Where(save => ProgressAffectsDetail(save.Message, contentId, seriesId))
@@ -763,6 +768,7 @@ public partial class ItemDetailViewModel : ObservableObject,
                 lock (_remoteStateGate)
                     if (pending.Length == _initialProgressSaves.Count(save => ProgressAffectsDetail(save.Message, contentId, seriesId)))
                         return true;
+                barrierToken.ThrowIfCancellationRequested();
             }
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
@@ -977,8 +983,8 @@ public partial class ItemDetailViewModel : ObservableObject,
         var generation = Volatile.Read(ref _watchedWriteGeneration);
         var context = _catalogApi.CaptureContext();
         var libraryId = LibraryId;
-        var localRevision = Volatile.Read(ref _localStateGeneration);
-        var remoteRevision = Volatile.Read(ref _remotePlaybackStateGeneration);
+        long localRevision;
+        long remoteRevision;
         bool Current() => _stateRefreshActive && !cancellationToken.IsCancellationRequested
             && ReferenceEquals(Item, item) && LibraryId == libraryId && _catalogApi.IsCurrentContext(context)
             && generation == Volatile.Read(ref _watchedWriteGeneration)
@@ -1201,8 +1207,8 @@ public partial class ItemDetailViewModel : ObservableObject,
 
         try
         {
-            using var progressWait = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            progressWait.CancelAfter(TimeSpan.FromSeconds(5));
+            using var progressDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(5), _initialProgressTimeProvider);
+            using var progressWait = CancellationTokenSource.CreateLinkedTokenSource(ct, progressDeadline.Token);
             var progressSettled = await WaitForInitialProgressSettlementAsync(contentId, null, progressWait.Token, ct);
             if (!Current()) return;
             var settledProgressSaves = _detailPrefetchCache.CaptureSettledProgressSaves();

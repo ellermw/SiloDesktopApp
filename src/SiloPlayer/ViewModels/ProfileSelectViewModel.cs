@@ -440,8 +440,6 @@ public partial class ProfileSelectViewModel : ObservableObject
     private void PersistProfile(Profile profile)
     {
         var settings = _settingsService.Load(); settings.LastProfileId = profile.Id;
-        if (_authService.CurrentUser != null)
-        { settings.LastUserRole = _authService.CurrentUser.Role; settings.LastUsername = _authService.CurrentUser.Username; }
         _settingsService.Save(settings);
     }
 

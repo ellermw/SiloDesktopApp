@@ -103,7 +103,7 @@ public sealed partial class AdminPluginsPage
         return bar;
     }
 
-    private void Chip(string value, string label, int? count, bool active, string id, Action choose)
+    private void Chip(string label, int? count, bool active, string id, Action choose)
     {
         var button = AdminSettingsUi.Action(count is { } n ? label + " " + n : label, id, primary: active, pill: true);
         AutomationProperties.SetHelpText(button, active ? "Selected filter" : "Apply filter");
@@ -147,7 +147,7 @@ public sealed partial class AdminPluginsPage
         var filter = P.ParseFilter(_route.Get("installed_filter"));
         var searched = state.Installations.Where(plugin => P.Matches(query, plugin.PluginId, PresentationFor(state, plugin), plugin.Capabilities, P.Tier(plugin), plugin.RepositoryName)).ToList();
         var visible = P.SortInstalled(searched.Where(plugin => P.MatchesFilter(plugin, filter)), plugin => PresentationFor(state, plugin));
-        void Filter(AdminPluginFilter value, string label, int count) => Chip(P.FilterKey(value), label, count, filter == value, "PluginsChip_" + P.FilterKey(value),
+        void Filter(AdminPluginFilter value, string label, int count) => Chip(label, count, filter == value, "PluginsChip_" + P.FilterKey(value),
             () => { ReplaceQuery("installed_filter", value == AdminPluginFilter.All ? null : P.FilterKey(value)); _shown = TilePage; RenderList(); });
         Filter(AdminPluginFilter.All, T.T("web.admin.plugins.list.filterAll"), searched.Count);
         Filter(AdminPluginFilter.Attention, T.T("web.admin.plugins.installed.filterAttention"), searched.Count(p => P.MatchesFilter(p, AdminPluginFilter.Attention)));
@@ -349,8 +349,8 @@ public sealed partial class AdminPluginsPage
         var visible = activeJob.Length > 0 ? searched.Where(entry => P.HasJob(entry.Capabilities, activeJob)).ToList() : searched;
         if (jobs.Count > 1)
         {
-            Chip("", T.T("web.admin.plugins.list.filterAll"), null, activeJob.Length == 0, "PluginsJob_all", () => { ReplaceQuery("catalog_job", null); _shown = TilePage; RenderList(); });
-            foreach (var kind in jobs) Chip(kind.Job, kind.Label, null, activeJob == kind.Job, "PluginsJob_" + kind.Job, () => { ReplaceQuery("catalog_job", kind.Job); _shown = TilePage; RenderList(); });
+            Chip(T.T("web.admin.plugins.list.filterAll"), null, activeJob.Length == 0, "PluginsJob_all", () => { ReplaceQuery("catalog_job", null); _shown = TilePage; RenderList(); });
+            foreach (var kind in jobs) Chip(kind.Label, null, activeJob == kind.Job, "PluginsJob_" + kind.Job, () => { ReplaceQuery("catalog_job", kind.Job); _shown = TilePage; RenderList(); });
         }
         SetCount(visible.Count, state.Catalog.Count);
         var groups = Groups.Select(group => (group.Title, Entries: visible.Where(entry => entry.SourceKind == group.Kind)

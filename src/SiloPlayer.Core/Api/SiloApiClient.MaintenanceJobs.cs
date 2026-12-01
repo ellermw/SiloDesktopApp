@@ -17,10 +17,15 @@ public partial class SiloApiClient
         using var response = await SendWithRetryAsync(request, ct).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode) await ThrowApiException(response, request, ct).ConfigureAwait(false);
         var body = (await response.Content.ReadFromJsonAsync<T>(JsonOptions, ct).ConfigureAwait(false))!;
+        return (body, ReadRetryAfterSeconds(response));
+    }
+
+    private static double? ReadRetryAfterSeconds(HttpResponseMessage response)
+    {
         var retryAfter = response.Headers.RetryAfter;
         double? seconds = retryAfter?.Delta?.TotalSeconds;
         if (seconds == null && retryAfter?.Date is { } retryAt)
             seconds = (retryAt - DateTimeOffset.UtcNow).TotalSeconds;
-        return (body, seconds is { } value && double.IsFinite(value) ? Math.Max(0, value) : null);
+        return seconds is { } value && double.IsFinite(value) ? Math.Max(0, value) : null;
     }
 }

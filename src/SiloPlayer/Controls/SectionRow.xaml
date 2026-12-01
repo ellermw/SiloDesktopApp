@@ -18,6 +18,9 @@
         <DataTemplate x:Key="PosterCardTemplate" x:DataType="models:MediaItem">
             <controls:PosterCard MediaItem="{x:Bind}" />
         </DataTemplate>
+        <DataTemplate x:Key="SlicedPosterCardTemplate">
+            <controls:SlicedContent />
+        </DataTemplate>
         <DataTemplate x:Key="LandscapeCardTemplate" x:DataType="models:MediaItem">
             <controls:LandscapeCard MediaItem="{x:Bind}" />
         </DataTemplate>

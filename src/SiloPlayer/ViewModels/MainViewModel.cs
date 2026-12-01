@@ -10,7 +10,6 @@ namespace SiloPlayer.ViewModels;
 public partial class MainViewModel : ObservableObject
 {
     private readonly CatalogApi _catalogApi;
-    private readonly AuthService _authService;
     private CancellationTokenSource? _libraryLoadCts;
     private long _libraryLoadGeneration;
     public bool HasCurrentLibrarySnapshot { get; private set; }
@@ -20,7 +19,6 @@ public partial class MainViewModel : ObservableObject
     public MainViewModel(CatalogApi catalogApi, AuthService authService)
     {
         _catalogApi = catalogApi;
-        _authService = authService;
     }
 
     public ObservableCollection<Library> Libraries { get; } = [];
