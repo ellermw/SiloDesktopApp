@@ -71,13 +71,12 @@ internal static class AdminSettingsUi
         return text;
     }
 
-    internal static Button Action(string label, string id, bool primary = false, bool pill = false, bool secondary = false)
-    {
-        // Use a local template: app-wide Ghost/Accent styles intentionally use pill chrome elsewhere.
-        // The radius is bound in every state, including hover and pressed.
-        var secondaryColor = AdminMonitorUi.ColorOf("SecondaryBackgroundBrush", Color.FromArgb(255, 28, 28, 32));
-        var hover = primary ? "#B899FF" : secondary ? $"#CC{secondaryColor.R:X2}{secondaryColor.G:X2}{secondaryColor.B:X2}" : "{ThemeResource MutedBrush}";
-        var template = (ControlTemplate)XamlReader.Load($$"""
+    private static readonly Lazy<ControlTemplate> PrimaryActionTemplate = new(() => ActionTemplate("#B899FF"));
+    private static readonly Lazy<ControlTemplate> SecondaryActionTemplate = new(() => ActionTemplate("{ThemeResource WebUiSecondaryHoverBrush}"));
+    private static readonly Lazy<ControlTemplate> OutlineActionTemplate = new(() => ActionTemplate("{ThemeResource MutedBrush}"));
+
+    // Keep the settings button's own chrome and bind the radius in every state.
+    private static ControlTemplate ActionTemplate(string hover) => (ControlTemplate)XamlReader.Load($$"""
             <ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" TargetType="Button">
               <Border x:Name="SettingsButtonRoot" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
                 BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{TemplateBinding CornerRadius}" Padding="{TemplateBinding Padding}">
@@ -92,6 +91,10 @@ internal static class AdminSettingsUi
               </Border>
             </ControlTemplate>
             """);
+
+    internal static Button Action(string label, string id, bool primary = false, bool pill = false, bool secondary = false)
+    {
+        var template = primary ? PrimaryActionTemplate.Value : secondary ? SecondaryActionTemplate.Value : OutlineActionTemplate.Value;
         var button = new Button
         {
             Content = label, Template = template, MinWidth = 0, MinHeight = 32, Height = 32,
