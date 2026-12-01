@@ -645,12 +645,15 @@ internal static class AdminBackupsNativeFixture
             var headingText = Descendants(heading!).OfType<TextBlock>().First(text => text.Inlines.Count == 3);
             Check(headingRuns.Length == 3 && ReferenceEquals(headingText.Foreground, Application.Current.Resources["PrimaryTextBrush"]) && headingRuns[0].FontWeight.Weight == 500
                 && ReferenceEquals(headingRuns[2].Foreground, Application.Current.Resources["SecondaryTextBrush"]), "the heading's name is foreground medium and its count muted");
-            // The name's 4 px end margin plus a space (official me-1 and " "): the count starts about 7.5 px after the name.
+            // The name's 4 px end margin plus a space (official me-1 and " "): the count starts one space advance and 4 px after the name.
             var nameEnd = headingRuns[1].ContentStart.GetCharacterRect(Microsoft.UI.Xaml.Documents.LogicalDirection.Forward).X;
             var countStart = headingRuns[2].ContentStart.GetCharacterRect(Microsoft.UI.Xaml.Documents.LogicalDirection.Forward).X;
             var headingGap = countStart - nameEnd;
             Program.Log($"TRACE restore heading gap {headingGap:0.00} px (name ends {nameEnd:0.0}, count starts {countStart:0.0})");
-            Check(headingGap >= 6.5 && headingGap <= 8.5, $"the count starts a space and 4 px after the name ({headingGap:0.00} px)");
+            double Natural(string sample) { var probe = new TextBlock { Text = sample, FontFamily = headingText.FontFamily, FontSize = headingText.FontSize, UseLayoutRounding = false }; probe.Measure(new(double.PositiveInfinity, double.PositiveInfinity)); return probe.DesiredSize.Width; }
+            var space = Natural("x x") - Natural("xx");
+            Program.Log($"TRACE restore heading space advance {space:0.00} px");
+            Check(Math.Abs(headingGap - space - 4) < 0.75, $"the count starts a space and 4 px after the name ({headingGap:0.00} px, space {space:0.00} px)");
             heading!.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false }); await Task.Delay(200);
             // The count follows the heading's hover state, which the pointer sets; the state is set directly here so the check does not
             // depend on the lane's real pointer.
