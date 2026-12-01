@@ -12,7 +12,8 @@ public partial class PlaybackManager : IDisposable
     private readonly AuthService _authService;
     private readonly SiloApiClient _apiClient;
     private readonly AudioPassthroughCapabilities? _audioPassthrough;
-    private Timer? _progressTimer;
+    private ITimer? _progressTimer;
+    internal TimeProvider ProgressTimerClock { get; init; } = TimeProvider.System;
     private CancellationTokenSource? _progressStopCts;
     private string? _sessionId;
     private double _lastReportedPosition;
@@ -887,7 +888,11 @@ public partial class PlaybackManager : IDisposable
         PlaybackDecisionResponseV3 decision;
         try { decision = await _playbackApi.ReplanPlaybackV3Async(sessionId, request, ct).ConfigureAwait(false); }
         // A replan the server refuses with 410 must not fall through to a fresh start: the session is over.
-        catch (Exception ex) when (PlaybackSessionEndRules.Classify(ex) != null) { throw EndSession(sessionId, ex); }
+        catch (Exception ex) when (PlaybackSessionEndRules.Classify(ex) != null)
+        {
+            if (currentOwner?.Invoke() == false) throw new OperationCanceledException("Subtitle owner retired.", ex, ct);
+            throw EndSession(sessionId, ex);
+        }
         void CommitHistory()
         {
             if (recoveryAttempt != null) _recoveryAttemptHistory.CommitFailure(recoveryAttempt);
@@ -1415,7 +1420,7 @@ public partial class PlaybackManager : IDisposable
         _progressStopCts = new CancellationTokenSource();
         var stopToken = _progressStopCts.Token;
         _consecutiveProgressFailures = 0;
-        _progressTimer = new Timer(async _ =>
+        _progressTimer = ProgressTimerClock.CreateTimer(async _ =>
         {
             var sessionId = _sessionId; // Capture to avoid race with StopSessionAsync
             if (sessionId == null) return;

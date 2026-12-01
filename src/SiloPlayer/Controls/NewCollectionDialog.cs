@@ -38,7 +38,7 @@ public sealed class NewCollectionDialog : ContentDialog
         _choices.Children.Add(new Border()); _choices.Children.Add(new Border());
         Grid.SetColumn(_synced, 2); _choices.Children.Add(_synced); body.Children.Add(_choices);
         _footer.Foreground = Brush("SecondaryTextBrush");
-        Content = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        Content = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
         EditorDialogPresentation.Configure(this, 1000, new Thickness(28, 4, 28, 24));
         Resources["ContentDialogTitleMargin"] = new Thickness(0, 0, 0, 6);
         CornerRadius = new(20); Resources["OverlayCornerRadius"] = new CornerRadius(20);

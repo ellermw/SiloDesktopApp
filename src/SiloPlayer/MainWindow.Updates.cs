@@ -201,6 +201,7 @@ public sealed partial class MainWindow
         var scroll = new ScrollViewer { Name = "AppUpdateBodyScroll", Content = panel, MinWidth = 0, MinHeight = 0,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        SiloPlayer.Helpers.ScrollbarGutter.Reserve(scroll); // release notes keep clear of the scrollbar while they scroll
         var content = new Grid { Name = "AppUpdateDialogLayout", MinWidth = 0, MaxWidth = 640 };
         content.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
