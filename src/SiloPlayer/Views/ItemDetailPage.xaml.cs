@@ -1171,8 +1171,6 @@ public sealed partial class ItemDetailPage : Page
         RetireSiblingEpisodeScrollRequest();
         var music = App.Services.GetService<SiloPlayer.Services.ThemeMusicService>();
         if (e.SourcePageType == typeof(ItemDetailPage)) music?.Suspend(); else music?.Stop();
-        if (TrailerOverlay.Visibility == Visibility.Visible)
-            CloseTrailerModal();
         base.OnNavigatedFrom(e);
         _revealedEpisodeOverviewId = null;
 
@@ -1221,6 +1219,7 @@ public sealed partial class ItemDetailPage : Page
         _imageCts?.Cancel();
         _imageCts?.Dispose();
         _imageCts = null;
+        CloseTrailerModal();
     }
 
     private string? _currentContentId;
@@ -4406,7 +4405,7 @@ public sealed partial class ItemDetailPage : Page
         TrailersPanel.Children.Clear();
         var playable = videos
             .Where(video => video.Site.Equals("youtube", StringComparison.OrdinalIgnoreCase)
-                            && IsSafeYouTubeKey(video.SiteKey))
+                            && TrailerEmbedPolicy.IsSafeYouTubeKey(video.SiteKey))
             .ToList();
 
         TrailersSection.Visibility = playable.Count > 0
@@ -4421,9 +4420,6 @@ public sealed partial class ItemDetailPage : Page
             UpdateDetailCarouselButtons(TrailersScrollViewer, TrailersPrevButton, TrailersNextButton));
     }
 
-    private static bool IsSafeYouTubeKey(string value) =>
-        !string.IsNullOrWhiteSpace(value)
-        && value.All(ch => char.IsAsciiLetterOrDigit(ch) || ch is '-' or '_');
 
     private Button CreateTrailerCard(ItemVideo video)
     {
@@ -4520,22 +4516,36 @@ public sealed partial class ItemDetailPage : Page
         return card;
     }
 
-    private void TrailerCard_Click(object sender, RoutedEventArgs e)
+    private async void TrailerCard_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not FrameworkElement { Tag: ItemVideo video }
-            || !IsSafeYouTubeKey(video.SiteKey))
+            || !TrailerEmbedPolicy.IsSafeYouTubeKey(video.SiteKey))
             return;
 
         _trailerInvoker = sender as Control;
         App.Services.GetService<SiloPlayer.Services.ThemeMusicService>()?.Interrupt();
         SizeTrailerModal(ActualWidth, ActualHeight);
-        TrailerWebView.Source = new Uri(
-            $"https://www.youtube-nocookie.com/embed/{video.SiteKey}?autoplay=1");
         TrailerOverlay.Visibility = Visibility.Visible;
         TrailerCloseButton.Focus(FocusState.Programmatic);
+        var opened = ++_trailerOpened;
+        try
+        {
+            await (_trailerPlayer ??= new TrailerWebPlayer(TrailerWebViewHost)).PlayAsync(video.SiteKey);
+        }
+        catch (Exception)
+        {
+            // The web view could not start (no WebView2 runtime, for example). An empty black box
+            // helps nobody: play the trailer in the viewer's browser instead.
+            if (opened != _trailerOpened || TrailerOverlay.Visibility != Visibility.Visible) return;
+            CloseTrailerModal();
+            if (ExternalBrowserUrlPolicy.TryGetSafeUri(TrailerEmbedPolicy.WatchUrl(video.SiteKey), out var target))
+                _ = Windows.System.Launcher.LaunchUriAsync(target);
+        }
     }
 
     private Control? _trailerInvoker;
+    private TrailerWebPlayer? _trailerPlayer;
+    private int _trailerOpened;
 
     private void SizeTrailerModal(double width, double height)
     {
@@ -4546,11 +4556,11 @@ public sealed partial class ItemDetailPage : Page
             modalHeight = Math.Max(180, height - 64);
             modalWidth = modalHeight * 16 / 9;
         }
-        TrailerWebView.Width = modalWidth;
-        TrailerWebView.Height = modalHeight;
+        TrailerWebViewHost.Width = modalWidth;
+        TrailerWebViewHost.Height = modalHeight;
     }
 
-    private void TrailerBackdrop_Click(object sender, RoutedEventArgs e) => CloseTrailerModal();
+    private void TrailerBackdrop_Tapped(object sender, TappedRoutedEventArgs e) => CloseTrailerModal();
     private void TrailerClose_Click(object sender, RoutedEventArgs e) => CloseTrailerModal();
 
     private void TrailerEscape_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
@@ -4564,7 +4574,8 @@ public sealed partial class ItemDetailPage : Page
     {
         if (TrailerOverlay.Visibility != Visibility.Visible) return;
         TrailerOverlay.Visibility = Visibility.Collapsed;
-        TrailerWebView.Source = new Uri("about:blank");
+        _trailerOpened++;
+        _trailerPlayer?.Stop();
         _trailerInvoker?.Focus(FocusState.Programmatic);
         _trailerInvoker = null;
     }
