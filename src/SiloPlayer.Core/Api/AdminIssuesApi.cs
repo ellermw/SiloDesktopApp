@@ -15,6 +15,8 @@ public sealed class AdminIssuesApi(SiloApiClient client)
     private const string Settings = "/api/v2/admin/issue-settings";
     private const string Trackers = "/api/v2/admin/issue-trackers";
     public const int QueuePageSize = 25;
+    /// <summary>Invalidates viewer reporting status after the server accepts issue settings.</summary>
+    public event Action? ReportingSettingsChanged;
 
     public async Task<AdminCursorPage<AdminIssue>> ListQueueAsync(MonitorAuthorityLease owner, AdminIssueFilter filter,
         string? cursor = null, CancellationToken ct = default)
@@ -59,8 +61,16 @@ public sealed class AdminIssuesApi(SiloApiClient client)
     public Task<AdminIssueSettings> GetSettingsAsync(MonitorAuthorityLease owner, CancellationToken ct = default) =>
         SendAsync<AdminIssueSettings>(owner, HttpMethod.Get, Settings, ct);
 
-    public Task<AdminIssueSettings> UpdateSettingsAsync(MonitorAuthorityLease owner, string? etag, AdminIssueSettingsUpdate body, CancellationToken ct = default) =>
-        SendAsync<AdminIssueSettings>(owner, HttpMethod.Patch, Settings, ct, AdminIssueBody(body), RequireETag(etag));
+    public async Task<AdminIssueSettings> UpdateSettingsAsync(MonitorAuthorityLease owner, string? etag, AdminIssueSettingsUpdate body, CancellationToken ct = default)
+    {
+        var saved = await SendAsync<AdminIssueSettings>(owner, HttpMethod.Patch, Settings, ct, AdminIssueBody(body), RequireETag(etag)).ConfigureAwait(false);
+        foreach (var listener in ReportingSettingsChanged?.GetInvocationList() ?? [])
+        {
+            try { ((Action)listener)(); }
+            catch (Exception) { } // Invalidation cannot turn a confirmed save into a refusal.
+        }
+        return saved;
+    }
 
     public async Task<IReadOnlyList<AdminIssueTrackerKind>> ListAvailableTrackersAsync(MonitorAuthorityLease owner, CancellationToken ct = default) =>
         (await SendAsync<ApiCollectionPage<AdminIssueTrackerKind>>(owner, HttpMethod.Get, Trackers + "/available", ct).ConfigureAwait(false)).Items;

@@ -13,16 +13,17 @@ public sealed class AdminManageNavigationTests
     private static AdminNavSection Manage => AdminRouteCatalog.Sections.Single(section => section.Id == "manage");
 
     [Fact]
-    public void ManageIsExactlySixTopicsAndTwentyOneLeavesInWebUiOrder()
+    public void ManageListsTheTopicsAndLeavesInWebUiOrder()
     {
         var topics = Manage.Entries.Cast<AdminNavTopic>().ToArray();
-        Assert.Equal(["libraries", "autoscan", "requests", "users", "playback", "downloads"], topics.Select(topic => topic.Id));
+        Assert.Equal(["libraries", "autoscan", "requests", "issues", "users", "playback", "downloads"], topics.Select(topic => topic.Id));
         Assert.Equal(
         [
             "libraries:/admin/libraries", "libraries:/admin/collections", "libraries:/admin/sections", "libraries:/admin/subtitles",
             "libraries:/admin/settings/library",
             "autoscan:/admin/autoscan/activity", "autoscan:/admin/autoscan", "autoscan:/admin/settings/autoscan",
             "requests:/admin/requests", "requests:/admin/requests/discover", "requests:/admin/settings/requests",
+            "issues:/admin/issues", "issues:/admin/settings/issues",
             "users:/admin/users", "users:/admin/access-groups", "users:/admin/devices", "users:/admin/history-import",
             "playback:/admin/history", "playback:/admin/marker-history", "playback:/admin/nodes", "playback:/admin/settings/playback",
             "downloads:/admin/downloads", "downloads:/admin/settings/downloads",
@@ -38,7 +39,7 @@ public sealed class AdminManageNavigationTests
         Assert.Equal(Enum.GetValues<AdminRoute>().Where(route => route != AdminRoute.Activity).Order(), leaves.Select(leaf => leaf.Route).Order());
         Assert.Equal(leaves.Length, leaves.Select(leaf => leaf.Href).Distinct(StringComparer.Ordinal).Count());
         // Insights replaces Activity in the sidebar; the legacy Activity redirect is not a leaf.
-        Assert.Equal(45, leaves.Length);
+        Assert.Equal(47, leaves.Length);
 
     }
 

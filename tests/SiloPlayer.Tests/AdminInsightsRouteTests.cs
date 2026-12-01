@@ -6,14 +6,14 @@ namespace SiloPlayer.Tests;
 public sealed class AdminInsightsRouteTests
 {
     [Fact]
-    public void InsightsIsAppendedAtTheEndAndNoExistingValueMoved()
+    public void InsightsAndOtherExistingRouteValuesDidNotMove()
     {
-        Assert.Equal(AdminRoute.Insights, Enum.GetValues<AdminRoute>().Max());
         Assert.Equal(45, (int)AdminRoute.Insights);
         Assert.Equal(44, (int)AdminRoute.CompatibilitySettings);
         Assert.Equal(0, (int)AdminRoute.Dashboard);
         Assert.Equal(1, (int)AdminRoute.Activity);
-        Assert.Equal(AdminRoute.Insights, Enum.GetValues<AdminRoute>().Last());
+        Assert.Equal(46, (int)AdminRoute.IssueSettings);
+        Assert.Equal(47, (int)AdminRoute.IssueQueue);
     }
 
     [Fact]

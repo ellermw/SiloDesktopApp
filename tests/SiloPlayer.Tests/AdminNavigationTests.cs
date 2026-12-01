@@ -67,6 +67,30 @@ public sealed class AdminNavigationTests
     }
 
     [Theory]
+    [InlineData("problem reports")]
+    [InlineData("send issues to")]
+    [InlineData("allow issues")]
+    [InlineData("general")]
+    [InlineData("issue trackers")]
+    [InlineData("add tracker")]
+    [InlineData("jellyseerr")]
+    public void IssueSettingsSearchUsesOfficialLabelsAndChecksAvailability(string query)
+    {
+        Assert.True(AdminRouteCatalog.TryResolve("/admin/settings?tab=issues", out var resolution));
+        Assert.Equal(new AdminRouteRequest(AdminRoute.IssueSettings), resolution.Request);
+        bool? available = null;
+        var registry = new AdminPageRegistry([], [new(AdminRoute.IssueSettings, typeof(object), () => available)]);
+        Assert.Empty(AdminNavigation.SearchGroups(query, registry.IsVisible));
+        Assert.True(registry.CanOpen(resolution.Request));
+        available = false;
+        Assert.False(registry.CanOpen(resolution.Request));
+        Assert.Empty(AdminNavigation.SearchGroups(query, registry.IsVisible));
+        available = true;
+        Assert.Equal(AdminRoute.IssueSettings, Assert.Single(Assert.Single(AdminNavigation.SearchGroups(query, registry.IsVisible)).Pages).Route);
+        Assert.False(registry.CanOpen(new AdminRouteRequest(AdminRoute.IssueQueue)));
+    }
+
+    [Theory]
     [InlineData("back")]
     [InlineData("logo")]
     public void ReturnToAppConfirmsDirtyLoggingBeforeNavigationCanShowAnError(string button)
