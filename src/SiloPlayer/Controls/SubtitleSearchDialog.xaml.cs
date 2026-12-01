@@ -80,6 +80,9 @@ public sealed partial class SubtitleSearchDialog : ContentDialog
 
         if (!playerMode)
         {
+            // sm:max-w-3xl: the 720px body plus the frame's 24px padding and 1px border on each side. Without this the frame keeps WinUI's
+            // 548px limit and cuts the body, Download buttons included.
+            Resources["ContentDialogMaxWidth"] = 770d;
             DialogRoot.Width = 720;
             DialogRoot.MaxWidth = 720;
             DialogDescriptionText.Text = string.Join(" · ", new[] { title, versionLabel }
