@@ -162,11 +162,13 @@ internal static class BrowseQuickVisualNativeFixture
                 typeof(GlobalSearchDialog).GetMethod("RefreshSearchPlaceholder", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(dialog, null);
                 dialog.UpdateLayout(); await Task.Delay(80); dialog.UpdateLayout();
                 var shown = Descendants<TextBlock>(box).First(text => text.Name == "PlaceholderTextContentPresenter");
-                var natural = new TextBlock { Text = shown.Text, FontSize = shown.FontSize, FontFamily = shown.FontFamily, FontWeight = shown.FontWeight };
+                // Unrounded, as the text layout decides trimming: a rounded DesiredSize goes up to the next whole pixel, so text that is drawn
+                // whole (the English placeholder, 0.7 px under its rounded width) would read as cut.
+                var natural = new TextBlock { Text = shown.Text, FontSize = shown.FontSize, FontFamily = shown.FontFamily, FontWeight = shown.FontWeight, UseLayoutRounding = false };
                 natural.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
                 var room = shown.ActualWidth - shown.Padding.Left - shown.Padding.Right;
-                var cut = natural.DesiredSize.Width > room + 0.5;
-                Program.Log($"PLACEHOLDER PROBE {language}/{width}: '{shown.Text}' needs {natural.DesiredSize.Width:0.0} px, has {room:0.0} px; {(cut ? "CUT" : "fits")}; trimming={shown.TextTrimming}, trimmed={shown.IsTextTrimmed}");
+                var cut = natural.DesiredSize.Width > room + 0.05;
+                Program.Log($"PLACEHOLDER PROBE {language}/{width}: '{shown.Text}' needs {natural.DesiredSize.Width:0.00} px, has {room:0.00} px; {(cut ? "CUT" : "fits")}; trimming={shown.TextTrimming}, trimmed={shown.IsTextTrimmed}");
                 if (cut) await Capture((FrameworkElement)dialog.Content, $"quick-placeholder-{language}-{width}.png");
                 if (cut) check(shown.TextTrimming == TextTrimming.CharacterEllipsis && shown.IsTextTrimmed, $"Global search's {language} placeholder at {width} px ends in an ellipsis instead of stopping mid-word");
             }

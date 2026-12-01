@@ -1022,7 +1022,15 @@ internal static class AdminUsersNativeFixture
                         var origin = input.TransformToVisual(scroller).TransformPoint(new Windows.Foundation.Point(0, 0));
                         var right = origin.X + input.ActualWidth;
                         if (origin.X < -0.5 || right > scroller.ViewportWidth + 0.5)
-                            problems.Add($"[{width}] {(tab.Length > 0 ? tab + " " : "")}{AutomationProperties.GetAutomationId(input)} spans {origin.X:0.#}..{right:0.#} of {scroller.ViewportWidth:0.#}");
+                        {
+                            // Name the control and its owner, so a template part (no automation id) can be told apart.
+                            var owner = input as DependencyObject;
+                            var chain = new List<string>();
+                            for (var hops = 0; owner != null && hops < 8 && chain.Count < 3; hops++, owner = VisualTreeHelper.GetParent(owner))
+                                if (owner is FrameworkElement named && (named.Name.Length > 0 || AutomationProperties.GetAutomationId(named).Length > 0 || named is Control))
+                                    chain.Add($"{named.GetType().Name}:{(AutomationProperties.GetAutomationId(named) is { Length: > 0 } id ? id : named.Name)}");
+                            problems.Add($"[{width}] {(tab.Length > 0 ? tab + " " : "")}{AutomationProperties.GetAutomationId(input)} spans {origin.X:0.#}..{right:0.#} of {scroller.ViewportWidth:0.#} ({string.Join(" < ", chain)})");
+                        }
                     }
                     Check(inputs > 0, $"{label} [{width}] {tab} shows inputs to check");
                 }
