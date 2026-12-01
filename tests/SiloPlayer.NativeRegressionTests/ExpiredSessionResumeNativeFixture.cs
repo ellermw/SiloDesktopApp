@@ -272,7 +272,7 @@ internal static class ExpiredSessionResumeNativeFixture
             {
                 ContentId = "fixture-episode", Type = "episode",
                 Versions = [new() { FileId = 42, Duration = 1200, Bitrate = 1536, Container = "mkv", CodecVideo = "h264", CodecAudio = "aac",
-                    AudioTracks = [new() { Language = "eng", Default = true }, new() { Language = "fra" }] }],
+                    AudioTracks = [new() { Language = "eng", Default = true }] }],
             });
             manager.LeavesOnPausedTimeout = true;
             // PlayCoreAsync subscribes the same handlers; this fixture installs the manager directly.
@@ -281,7 +281,8 @@ internal static class ExpiredSessionResumeNativeFixture
             manager.ProgressReportingFailed += (Action<string>)Delegate.CreateDelegate(typeof(Action<string>), service,
                 typeof(PlayerService).GetMethod("OnProgressReportingFailed", Flags)!);
             var starts = wire.Starts;
-            var session = await manager.StartSessionAsync(42, 0, forceStartPosition: true, audioTrackIndex: 1);
+            // The WAV has one audio stream; the player verifies its selection on load. Non-default indices: unit tests.
+            var session = await manager.StartSessionAsync(42, 0, forceStartPosition: true, audioTrackIndex: 0);
             var sessionId = manager.SessionId!;
             if (cut) media.Cut(sessionId, CutSeconds);
             Call(service, "EnsureMpvInitialized");
@@ -329,7 +330,7 @@ internal static class ExpiredSessionResumeNativeFixture
             using var start = JsonDocument.Parse(wire.StartBodies.Last());
             var body = start.RootElement;
             Check(body.GetProperty("file_id").GetString() == "42", run.Name + ": the replacement started another file.");
-            Check(body.GetProperty("audio_track_index").GetInt32() == 1, run.Name + ": the replacement lost the audio track.");
+            Check(body.TryGetProperty("audio_track_index", out var audio) && audio.GetInt32() == 0, run.Name + ": the replacement did not restate the audio track.");
             var position = body.GetProperty("start_position").GetDouble();
             Check(Math.Abs(position - expected) <= tolerance, $"{run.Name}: the replacement started at {position:F2}s, expected {expected:F2}s ±{tolerance:F1}.");
             Check(run.Media.Violations(run.SessionId) == 0, run.Name + ": the old URL was reopened after the server said the session was gone.");
