@@ -6327,7 +6327,7 @@ public sealed partial class ItemDetailPage : Page
         }
         BuildVersionFlyout(active?.Versions ?? versions, isResuming, versions, variants);
     }
-    private static string BuildEditionLabel(PlaybackVariant variant, bool hasNamedEditions)
+    internal static string BuildEditionLabel(PlaybackVariant variant, bool hasNamedEditions)
     {
         if (!string.IsNullOrWhiteSpace(variant.EditionRaw)) return variant.EditionRaw.Trim();
         if (!string.IsNullOrWhiteSpace(variant.EditionKey))
@@ -6424,11 +6424,7 @@ public sealed partial class ItemDetailPage : Page
         // sortByResolution. Ties keep server order.
         if (versions.Count > 1)
         {
-            var sorted = versions
-                .OrderByDescending(v => ResolutionRank(v.Resolution))
-                .ToList();
-
-            foreach (var version in sorted)
+            foreach (var version in OrderVersionsForMenu(versions))
             {
                 // Webui buildQualitySummary: "2160p · HEVC · HDR · TrueHD"
                 // — resolution, video codec, HDR tag (if any), normalized
@@ -6438,16 +6434,8 @@ public sealed partial class ItemDetailPage : Page
                 // Webui subtitle line: "45.0 GB · Remux" — file size in
                 // human-friendly units plus an extracted release hint
                 // (Remux / WEB-DL / BluRay / etc.) derived from the filename.
-                var subtitleParts = new List<string>();
-                if (version.FileSize > 0)
-                    subtitleParts.Add(FormatFileSize(version.FileSize));
-                var hint = ExtractReleaseHint(version.FileName);
-                if (!string.IsNullOrEmpty(hint))
-                    subtitleParts.Add(hint!);
-
-                string label = quality;
-                if (subtitleParts.Count > 0)
-                    label += "  \u2014  " + string.Join(" \u00B7 ", subtitleParts);
+                var detail = BuildVersionDetailLine(version);
+                var label = detail.Length == 0 ? quality : quality + "  \u2014  " + detail;
 
                 var item = new MenuFlyoutItem { Text = label, Tag = version.FileId, Icon = IsSelectedVersionPinned && _selectedVersion?.FileId == version.FileId ? new SymbolIcon(Symbol.Accept) : null };
                 var fileVersion = version;
@@ -6488,7 +6476,7 @@ public sealed partial class ItemDetailPage : Page
     /// webui <c>buildQualitySummary</c> output format
     /// <c>"2160p · HEVC · HDR · TrueHD"</c>. Empty fields are skipped.
     /// </summary>
-    private static string BuildQualitySummary(FileVersion version)
+    internal static string BuildQualitySummary(FileVersion version)
     {
         var parts = new List<string>();
         if (!string.IsNullOrEmpty(version.Resolution))
@@ -6507,6 +6495,13 @@ public sealed partial class ItemDetailPage : Page
             parts.Add(version.Container.ToUpperInvariant());
         return string.Join(" \u00B7 ", parts);
     }
+
+    internal static IEnumerable<FileVersion> OrderVersionsForMenu(IEnumerable<FileVersion> versions)
+        => versions.OrderByDescending(version => ResolutionRank(version.Resolution?.Trim() ?? "", includeSd: false));
+
+    internal static string BuildVersionDetailLine(FileVersion version)
+        => string.Join(" · ", new[] { FormatFileSize(version.FileSize), ExtractReleaseHint(version.FileName) }
+            .Where(part => !string.IsNullOrEmpty(part)));
 
     /// <summary>
     /// Normalizes raw audio codec strings to human-friendly labels. Matches
@@ -6584,7 +6579,7 @@ public sealed partial class ItemDetailPage : Page
     /// Rank for resolution-descending sort. Larger numbers sort first.
     /// Unknown values land at 0 (bottom of the list).
     /// </summary>
-    private static int ResolutionRank(string resolution)
+    private static int ResolutionRank(string resolution, bool includeSd = true)
     {
         if (string.IsNullOrEmpty(resolution)) return 0;
         var r = resolution.ToLowerInvariant();
@@ -6596,7 +6591,7 @@ public sealed partial class ItemDetailPage : Page
             "1080p" => 1080,
             "720p" => 720,
             "480p" => 480,
-            "sd" => 300,
+            "sd" when includeSd => 300,
             _ => 0,
         };
     }

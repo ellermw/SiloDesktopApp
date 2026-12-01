@@ -27,6 +27,7 @@ internal static class MediaToolsDialogsNativeFixture
         {
             window.AppWindow.Move(new Windows.Graphics.PointInt32(-20000, -20000)); window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1100, 900)); window.AppWindow.Show(false); await Task.Delay(120);
             await MarkersAsync(owner, wire);
+            await MarkerVersionPickerNativeFixture.RunAsync(owner, slot, original);
             await SeekAsync(owner, wire);
             await DetectAsync(owner, wire);
             await SplitAsync(owner, wire);
