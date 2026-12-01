@@ -1172,8 +1172,6 @@ public sealed partial class ItemDetailPage : Page
         RetireSiblingEpisodeScrollRequest();
         var music = App.Services.GetService<SiloPlayer.Services.ThemeMusicService>();
         if (e.SourcePageType == typeof(ItemDetailPage)) music?.Suspend(); else music?.Stop();
-        if (TrailerOverlay.Visibility == Visibility.Visible)
-            CloseTrailerModal();
         base.OnNavigatedFrom(e);
         _revealedEpisodeOverviewId = null;
 
@@ -1222,6 +1220,7 @@ public sealed partial class ItemDetailPage : Page
         _imageCts?.Cancel();
         _imageCts?.Dispose();
         _imageCts = null;
+        CloseTrailerModal();
     }
 
     private string? _currentContentId;
@@ -4562,7 +4561,7 @@ public sealed partial class ItemDetailPage : Page
         var opened = ++_trailerOpened;
         try
         {
-            await (_trailerPlayer ??= new TrailerWebPlayer(TrailerWebView)).PlayAsync(video.SiteKey);
+            await (_trailerPlayer ??= new TrailerWebPlayer(TrailerWebViewHost)).PlayAsync(video.SiteKey);
         }
         catch (Exception)
         {
@@ -4587,8 +4586,8 @@ public sealed partial class ItemDetailPage : Page
             modalHeight = Math.Max(180, height - 64);
             modalWidth = modalHeight * 16 / 9;
         }
-        TrailerWebView.Width = modalWidth;
-        TrailerWebView.Height = modalHeight;
+        TrailerWebViewHost.Width = modalWidth;
+        TrailerWebViewHost.Height = modalHeight;
     }
 
     private void TrailerBackdrop_Tapped(object sender, TappedRoutedEventArgs e) => CloseTrailerModal();

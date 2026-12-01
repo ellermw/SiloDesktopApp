@@ -1,4 +1,5 @@
 using System.Text;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.Web.WebView2.Core;
 using SiloPlayer.Core.Services;
@@ -6,41 +7,89 @@ using SiloPlayer.Core.Services;
 namespace SiloPlayer.Services;
 
 /// <summary>
-/// Plays a YouTube trailer in one web view. The view is started here, with a named data folder,
+/// Plays a YouTube trailer in a replaceable web view. The view is started with a named data folder,
 /// and never through its Source property: that would start it on the default folder beside
 /// SiloPlayer.exe, which the installed app cannot create.
 /// </summary>
-public sealed class TrailerWebPlayer(WebView2 view)
+public sealed class TrailerWebPlayer(Border host)
 {
     private static Task<CoreWebView2Environment>? _environment;
+    private Task<CoreWebView2Environment>? _viewEnvironment;
     private Task? _ready;
     private int _request;
 
-    /// <summary>Throws when the web view cannot start; the caller decides what the viewer sees.</summary>
+    private bool EnvironmentInvalidated => _viewEnvironment != null && !ReferenceEquals(_environment, _viewEnvironment);
+    private CoreWebView2 Core => (host.Child as WebView2)?.CoreWebView2
+        ?? throw new InvalidOperationException("The trailer web view is unavailable.");
+
+    /// <summary>Throws when the web view cannot start or navigate; the caller decides what the viewer sees.</summary>
     public async Task PlayAsync(string key)
     {
         if (!TrailerEmbedPolicy.IsSafeYouTubeKey(key)) return;
         var request = ++_request;
-        try { await (_ready ??= InitializeAsync()); }
-        catch { _ready = null; throw; }
-        // Closed, or another trailer chosen, while the web view was starting.
-        if (request != _request) return;
-        view.CoreWebView2.Navigate(TrailerEmbedPolicy.PageUrl(key));
+        if (EnvironmentInvalidated) ResetView();
+        var ready = _ready ??= InitializeAsync();
+        try
+        {
+            await ready;
+            // Closed, or another trailer chosen, while the web view was starting.
+            if (request != _request) return;
+            if (EnvironmentInvalidated) throw new InvalidOperationException("The trailer browser environment was invalidated.");
+            Core.Navigate(TrailerEmbedPolicy.PageUrl(key));
+        }
+        catch
+        {
+            if (ReferenceEquals(_ready, ready)) ResetView();
+            throw;
+        }
     }
 
     public void Stop()
     {
         _request++;
-        if (_ready is { IsCompletedSuccessfully: true }) view.CoreWebView2.Navigate("about:blank");
+        if (EnvironmentInvalidated)
+        {
+            ResetView();
+            return;
+        }
+        if (_ready is not { IsCompletedSuccessfully: true }) return;
+        try { Core.Navigate("about:blank"); }
+        catch (Exception) { ResetView(); } // The process can die before its exit callbacks arrive.
+    }
+
+    private void ResetView()
+    {
+        _ready = null;
+        if (ReferenceEquals(_environment, _viewEnvironment)) _environment = null;
+        _viewEnvironment = null;
+
+        // A dead controller cannot be reused. Leave the host ready for a new one.
+        if (host.Child is not WebView2 view) return;
+        try { view.Close(); }
+        catch (Exception) { /* The controller may already be closed or disconnected. */ }
+        host.Child = null;
     }
 
     private async Task InitializeAsync()
     {
-        CoreWebView2Environment environment;
-        try { environment = await (_environment ??= CreateEnvironmentAsync()); }
-        catch { _environment = null; throw; }
+        var environmentTask = _viewEnvironment = _environment ??= CreateEnvironmentAsync();
+        var environment = await environmentTask;
+        if (!ReferenceEquals(_environment, environmentTask))
+            throw new InvalidOperationException("The trailer browser environment was invalidated.");
+        var view = new WebView2 { DefaultBackgroundColor = Microsoft.UI.Colors.Black };
+        AutomationProperties.SetName(view, "Trailer video player");
+        Localized.SetName(view, "web.detail.trailers.playerDescription");
+        host.Child = view;
         await view.EnsureCoreWebView2Async(environment);
-        var core = view.CoreWebView2;
+        if (!ReferenceEquals(_environment, environmentTask))
+            throw new InvalidOperationException("The trailer browser environment was invalidated.");
+        var core = Core;
+        core.ProcessFailed += (_, e) =>
+        {
+            // Invalidate every view sharing this environment; recreate them outside the callback.
+            if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited
+                && ReferenceEquals(_environment, environmentTask)) _environment = null;
+        };
         var settings = core.Settings;
         settings.AreHostObjectsAllowed = false;
         settings.IsWebMessageEnabled = false;
@@ -74,8 +123,16 @@ public sealed class TrailerWebPlayer(WebView2 view)
         };
     }
 
-    private static async Task<CoreWebView2Environment> CreateEnvironmentAsync() =>
-        await CoreWebView2Environment.CreateWithOptionsAsync(null, TrailerEmbedPolicy.DataDirectory,
+    private static async Task<CoreWebView2Environment> CreateEnvironmentAsync()
+    {
+        var environment = await CoreWebView2Environment.CreateWithOptionsAsync(null, TrailerEmbedPolicy.DataDirectory,
             // The viewer already pressed play on the trailer card.
             new CoreWebView2EnvironmentOptions { AdditionalBrowserArguments = "--autoplay-policy=no-user-gesture-required" });
+        environment.BrowserProcessExited += static (sender, _) =>
+        {
+            if (_environment is { IsCompletedSuccessfully: true } cached && ReferenceEquals(cached.Result, sender))
+                _environment = null;
+        };
+        return environment;
+    }
 }

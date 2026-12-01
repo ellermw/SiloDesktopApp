@@ -18,14 +18,15 @@ internal static class TrailerPlaybackNativeFixture
         var directory = Path.Combine(Program.ResultDirectory, "trailer-webview");
         var previous = Environment.GetEnvironmentVariable(TrailerEmbedPolicy.DataDirectoryVariable);
         Environment.SetEnvironmentVariable(TrailerEmbedPolicy.DataDirectoryVariable, directory);
-        var web = new WebView2 { Width = 896, Height = 504 };
-        parent.Children.Add(web);
+        var host = new Border { Width = 896, Height = 504 };
+        parent.Children.Add(host);
         try
         {
-            web.Measure(new Windows.Foundation.Size(896, 504));
-            web.Arrange(new Windows.Foundation.Rect(0, 0, 896, 504));
-            var player = new TrailerWebPlayer(web);
+            host.Measure(new Windows.Foundation.Size(896, 504));
+            host.Arrange(new Windows.Foundation.Rect(0, 0, 896, 504));
+            var player = new TrailerWebPlayer(host);
             await player.PlayAsync(Key).WaitAsync(TimeSpan.FromSeconds(30));
+            var web = (WebView2)host.Child;
             var core = web.CoreWebView2;
             Check(core != null, "The trailer web view did not start.");
             Check(string.Equals(Path.GetFullPath(core!.Environment.UserDataFolder).TrimEnd('\\'), Path.GetFullPath(directory).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase),
@@ -36,15 +37,19 @@ internal static class TrailerPlaybackNativeFixture
             string? embedRequest = null, referrer = null;
             CoreWebView2Frame? frame = null;
             core.FrameCreated += (_, e) => frame ??= e.Frame;
-            core.AddWebResourceRequestedFilter("https://www.youtube-nocookie.com/*", CoreWebView2WebResourceContext.All);
-            core.WebResourceRequested += (_, e) =>
+            void ObserveEmbedRequests(CoreWebView2 playerCore)
             {
-                if (!e.Request.Uri.StartsWith("https://www.youtube-nocookie.com/embed/", StringComparison.Ordinal)) return;
-                embedRequest ??= e.Request.Uri;
-                referrer ??= e.Request.Headers.Contains("Referer") ? e.Request.Headers.GetHeader("Referer") : "";
-                if (!live)
-                    e.Response = core.Environment.CreateWebResourceResponse(new Windows.Storage.Streams.InMemoryRandomAccessStream(), 200, "OK", "Content-Type: text/html");
-            };
+                playerCore.AddWebResourceRequestedFilter("https://www.youtube-nocookie.com/*", CoreWebView2WebResourceContext.All);
+                playerCore.WebResourceRequested += (_, e) =>
+                {
+                    if (!e.Request.Uri.StartsWith("https://www.youtube-nocookie.com/embed/", StringComparison.Ordinal)) return;
+                    embedRequest ??= e.Request.Uri;
+                    referrer ??= e.Request.Headers.Contains("Referer") ? e.Request.Headers.GetHeader("Referer") : "";
+                    if (!live)
+                        e.Response = playerCore.Environment.CreateWebResourceResponse(new Windows.Storage.Streams.InMemoryRandomAccessStream(), 200, "OK", "Content-Type: text/html");
+                };
+            }
+            ObserveEmbedRequests(core);
             await Until(() => embedRequest != null, 20, "The trailer page never asked for the YouTube player.");
             Check(core.Source == TrailerEmbedPolicy.PageUrl(Key), "The trailer page is not the document in the web view: " + core.Source);
             Check(embedRequest == TrailerEmbedPolicy.EmbedUrl(Key), "The trailer page asked for another player address: " + embedRequest);
@@ -76,11 +81,26 @@ internal static class TrailerPlaybackNativeFixture
             player.Stop();
             await Until(() => core.Source == "about:blank", 10, "Closing the trailer left its page loaded.");
             Program.Log("PASS: closing the trailer unloads the player.");
+
+            // Invalidate the cached controller without killing a process, then close again.
+            var browserExited = false;
+            core.Environment.BrowserProcessExited += (_, _) => browserExited = true;
+            web.Close();
+            player.Stop();
+            Check(host.Child == null, "Closing with a dead controller left it attached.");
+            await Until(() => browserExited, 20, "The original trailer browser process did not exit.");
+            embedRequest = null;
+            await player.PlayAsync(Key).WaitAsync(TimeSpan.FromSeconds(30));
+            var replacement = (WebView2)host.Child;
+            Check(!ReferenceEquals(web, replacement), "Reopening the trailer reused the closed web view.");
+            ObserveEmbedRequests(replacement.CoreWebView2);
+            await Until(() => embedRequest == TrailerEmbedPolicy.EmbedUrl(Key), 20, "The replacement web view did not request the trailer.");
+            Program.Log("PASS: closing with a dead controller is safe and reopening plays in a fresh web view.");
         }
         finally
         {
-            web.Close();
-            parent.Children.Remove(web);
+            if (host.Child is WebView2 web) web.Close();
+            parent.Children.Remove(host);
             Environment.SetEnvironmentVariable(TrailerEmbedPolicy.DataDirectoryVariable, previous);
         }
     }

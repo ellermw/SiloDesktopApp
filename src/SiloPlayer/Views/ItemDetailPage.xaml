@@ -1570,9 +1570,7 @@
                     HorizontalAlignment="Center" VerticalAlignment="Center"
                     CornerRadius="8">
                 <Grid>
-                    <WebView2 x:Name="TrailerWebView" Width="896" Height="504"
-                              DefaultBackgroundColor="Black"
-                              AutomationProperties.Name="Trailer video player"  loc:Localized.Name="web.detail.trailers.playerDescription"/>
+                    <Border x:Name="TrailerWebViewHost" Width="896" Height="504" />
                     <Button x:Name="TrailerCloseButton" Width="36" Height="36"
                             HorizontalAlignment="Right" VerticalAlignment="Top"
                             Margin="12" Padding="0" CornerRadius="18"
