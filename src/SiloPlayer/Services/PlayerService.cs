@@ -210,7 +210,10 @@ public partial class PlayerService : IDisposable
     private readonly ConcurrentDictionary<int, byte> _chapterThumbnailRequests = new();
     private readonly object _chapterThumbnailFileLock = new();
     private readonly HashSet<string> _chapterThumbnailRawFiles = [];
+    // When nested, take subtitle state, then live state, then the manager's inventory gate.
     private readonly object _liveSubtitleLock = new();
+    private sealed record LiveSubtitleSelection(int Sid, int PreviousSid, int MediaFileId, long FileLoadGeneration);
+    private LiveSubtitleSelection? _liveSubtitleSelection;
     private readonly List<LiveSubtitleCue> _liveSubtitleCues = [];
     private CancellationTokenSource? _liveSubtitleResumeCts;
     private long _liveSubtitleJobId;
@@ -1327,8 +1330,7 @@ public partial class PlayerService : IDisposable
             ShowSubtitleSelectionUnavailable();
             return false;
         }
-        // Retire the temporary helper pause before taking the subtitle state
-        // lock. No subtitle-state -> live-subtitle lock nesting is permitted.
+        // Retire the temporary helper pause before taking the selection locks.
         if (claimActivation) RetireLiveSubtitleBufferForManualSelection();
         var authority = _activeAuthority;
         var preference = new SubtitlePreferenceOwner(authority, authority.ApiClient.CaptureContext(), manager,
@@ -7402,11 +7404,15 @@ public partial class PlayerService : IDisposable
                 // Once the file is loaded, a route or an old executed row is
                 // not proof of execution. Before FILE_LOADED, another load
                 // still owns the cleared SID and will reapply its retained choice.
+                // A stored-list refresh may already hold the inventory gate.
+                // Use the published live selection without taking the live lock here.
+                var liveSelection = Volatile.Read(ref _liveSubtitleSelection);
                 var mpv = _mpv;
                 var sid = (int)Math.Round(mpv?.GetPropertyDouble("sid") ?? 0);
-                // Live AI captions cover the executed choice without replacing it; prove the SID they cover.
-                lock (_liveSubtitleLock)
-                    if (_liveSubtitleSid > 0 && sid == _liveSubtitleSid) sid = _preLiveSubtitleSid;
+                // Only live captions from this native load can cover the executed choice.
+                if (liveSelection != null && sid == liveSelection.Sid && liveSelection.MediaFileId == session?.MediaFileId &&
+                    liveSelection.FileLoadGeneration == Volatile.Read(ref _fileLoadGeneration))
+                    sid = liveSelection.PreviousSid;
                 var appliedSidecar = sid > 0 && _loadedExternalSubtitleSids.TryGetValue(retained.Index, out var cached) &&
                     cached == sid && mpv!.GetSubtitleTrackIds(externalOnly: true).Contains(sid);
                 var appliedNative = sid > 0 && string.Equals(retained.Source, "embedded", StringComparison.OrdinalIgnoreCase) &&
@@ -9715,6 +9721,7 @@ public partial class PlayerService : IDisposable
                 if (_liveSubtitleFileLoadGeneration != loadGeneration)
                 {
                     // Native IDs are file-local even when the AI job survives.
+                    Volatile.Write(ref _liveSubtitleSelection, null);
                     _liveSubtitleSid = 0;
                     _preLiveSubtitleSid = Math.Max(0, (int)Math.Round(_mpv.GetPropertyDouble("sid")));
                     _liveSubtitleFileLoadGeneration = loadGeneration;
@@ -9734,6 +9741,8 @@ public partial class PlayerService : IDisposable
                         if (added)
                         {
                             _liveSubtitleSid = newSid;
+                            Volatile.Write(ref _liveSubtitleSelection,
+                                new LiveSubtitleSelection(newSid, _preLiveSubtitleSid, _liveSubtitleFileId, loadGeneration));
                             mpv.SetSubtitleTrack(newSid);
                         }
                         else mpv.RemoveSubtitle(newSid);
@@ -10419,6 +10428,7 @@ public partial class PlayerService : IDisposable
         _liveSubtitleActivation = null;
         _liveSubtitleOperationOwner = null;
         _liveSubtitleFileId = 0;
+        Volatile.Write(ref _liveSubtitleSelection, null);
         _liveSubtitleSid = 0;
         _liveSubtitleFileLoadGeneration = 0;
         _preLiveSubtitleSid = 0;

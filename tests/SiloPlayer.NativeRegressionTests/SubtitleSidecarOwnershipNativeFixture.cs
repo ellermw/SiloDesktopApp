@@ -869,7 +869,7 @@ internal static class SubtitleSidecarOwnershipNativeFixture
 
     internal static async Task RunBusyAsync(StackPanel parent)
     {
-        foreach (var scenario in new[] { "exhausted", "recovered", "recovered-playing", "viewer-pauses", "viewer-resumes", "viewer-seeks", "newer-off", "newer-track", "superseded-exhausted", "aba", "load", "profile", "close", "translation-completed", "timeout", "oversized-declared", "oversized-chunked", "not-found", "not-found-automatic", "no-context-load", "no-context-sync-stop", "oversized-recovered", "fallback-newer-off", "fallback-profile", "fallback-load", "fallback-sync-stop" })
+        foreach (var scenario in new[] { "exhausted", "recovered", "recovered-playing", "viewer-pauses", "viewer-resumes", "viewer-seeks", "newer-off", "newer-track", "superseded-exhausted", "aba", "load", "profile", "close", "translation-completed", "translation-completed-reload", "timeout", "oversized-declared", "oversized-chunked", "not-found", "not-found-automatic", "no-context-load", "no-context-sync-stop", "oversized-recovered", "fallback-newer-off", "fallback-profile", "fallback-load", "fallback-sync-stop" })
         {
             await CheckBusyAsync(parent, scenario);
             Program.Log("PASS: busy sidecar " + scenario);
@@ -1502,7 +1502,8 @@ internal static class SubtitleSidecarOwnershipNativeFixture
         var urlFallback = scenario is "timeout" or "oversized-recovered" || scenario.StartsWith("fallback-", StringComparison.Ordinal);
         var fallbackRetired = scenario.StartsWith("fallback-", StringComparison.Ordinal);
         var readFailure = urlFallback || scenario is "oversized-declared" or "oversized-chunked" or "not-found" or "not-found-automatic";
-        var translationCompleted = scenario == "translation-completed";
+        var translationReload = scenario == "translation-completed-reload";
+        var translationCompleted = scenario == "translation-completed" || translationReload;
         var noContext = scenario.StartsWith("no-context-", StringComparison.Ordinal);
         using var subtitles = new HeldSubtitleServer(false) { BusyResponses = readFailure ? 0 : recovers ? 2 : 100,
             ReadFailure = readFailure ? scenario : null };
@@ -1575,7 +1576,7 @@ internal static class SubtitleSidecarOwnershipNativeFixture
             string? livePath = null;
             if (translationCompleted)
             {
-                livePath = Path.Combine(Program.ResultDirectory, "busy-live-translation.vtt");
+                livePath = Path.Combine(Program.ResultDirectory, "busy-live-" + scenario + ".vtt");
                 await File.WriteAllTextAsync(livePath, "WEBVTT\n\n");
                 // BeginLiveSubtitleTranslation's state, with this fixture's cue file instead of the installed
                 // app's live-subtitles folder; the app's own cue handler then attaches and shows the live SID.
@@ -1745,7 +1746,42 @@ internal static class SubtitleSidecarOwnershipNativeFixture
             if (scenario == "viewer-seeks") Require(mpv.GetPropertyDouble("time-pos") >= 14, "Busy completion undid the viewer's seek.");
             var expectedPaused = scenario is not ("recovered-playing" or "viewer-resumes");
             if (scenario != "close") Require(mpv.IsPaused == expectedPaused, "Busy recovery changed viewer pause intent.");
-            if (translationCompleted)
+            if (translationReload)
+            {
+                // Occupy the first SID at load time so the reapplied viewer sidecar gets the old live SID.
+                var paddingPath = Path.Combine(Program.ResultDirectory, "reload-sid-padding.vtt");
+                await File.WriteAllTextAsync(paddingPath, "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nSID padding\n");
+                mpv.SetProperty("options/sub-files", paddingPath);
+                subtitles.ReplacementMedia = await File.ReadAllBytesAsync(wave);
+                subtitles.MediaRelease.TrySetResult();
+                var mediaFile = manager.CurrentSession!;
+                var prepare = (Task)Call(service, "PreparePlaybackTransportAsync", mediaFile, Version(),
+                    subtitles.Origin + "/stream/direct/replacement.wav", 0d, CancellationToken.None)!;
+                await prepare;
+                var prepared = prepare.GetType().GetProperty("Result")!.GetValue(prepare)!;
+                var oldNativeGeneration = (long)Get(service, "_fileLoadGeneration")!;
+                var oldSidecarGeneration = (long)Get(service, "_subtitleSidecarGeneration")!;
+                Call(service, "ApplyPreparedTransport", prepared);
+                Call(service, "WireMpvEvents");
+                Call(service, "BeginMpvLoad", prepared, true);
+                await Until(() => !service.IsLoading && (long)Get(service, "_subtitleSidecarGeneration")! > oldSidecarGeneration &&
+                    Get(service, "_loadedMediaInitCts") == null);
+                var loadedSids = (Dictionary<int, int>)Get(service, "_loadedExternalSubtitleSids")!;
+                var reloadedSid = mpv.GetPropertyDouble("sid");
+                Require(ReferenceEquals(mediaFile, manager.CurrentSession) && (long)Get(service, "_fileLoadGeneration")! > oldNativeGeneration &&
+                    (long)Get(service, "_liveSubtitleFileLoadGeneration")! == oldNativeGeneration &&
+                    (int)Get(service, "_liveSubtitleSid")! == priorSid && reloadedSid == priorSid &&
+                    loadedSids.GetValueOrDefault(1) == reloadedSid && service.ActiveSubtitleServerIndex == 1,
+                    "Same-file reload did not reuse the old live SID for the viewer's actual sidecar.");
+
+                var readsBeforePick = subtitles.EngRequests;
+                var pick = (Task<bool>)Call(service, "SelectSubtitleByServerIndexAsync", 0, true)!;
+                Require(!await pick.WaitAsync(TimeSpan.FromSeconds(12)) && subtitles.EngRequests > readsBeforePick &&
+                    service.ActiveSubtitleServerIndex == 1 && mpv.GetPropertyDouble("sid") == reloadedSid &&
+                    manager.SubtitleSelectionForLoad == 1 && wire.RequestedPreferences.SequenceEqual(new[] { 1 }),
+                    "A failed pick after reload mistook the viewer's sidecar for stale live captions.");
+            }
+            else if (translationCompleted)
             {
                 subtitles.BusyResponses = 0;
                 await service.RefreshSubtitlesAfterAiAsync(42, 73).WaitAsync(TimeSpan.FromSeconds(4));
@@ -1760,6 +1796,8 @@ internal static class SubtitleSidecarOwnershipNativeFixture
             subtitles.MediaRelease.TrySetResult(); subtitles.FallbackRelease.TrySetResult();
             Call(service, "CancelPendingLoadedMediaInitialization"); Call(service, "CancelPendingFileLoadTimeout"); Call(service, "StopPlaybackStallWatchdog"); Call(service, "DisconnectWebSocket"); Call(service, "StopSubtitleSync");
             mpv.ScriptMessageReceived -= ObserveNotice;
+            if (translationReload) Call(service, "UnwireMpvEvents");
+            if (translationCompleted) Call(service, "ClearLiveSubtitleTranslation", false);
             Set(service, "_mpv", null); Set(service, "_playbackManager", null);
         }
     }
