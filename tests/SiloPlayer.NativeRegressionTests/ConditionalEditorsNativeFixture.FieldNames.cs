@@ -4,6 +4,7 @@ using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Views.Dialogs;
@@ -79,5 +80,36 @@ internal static partial class ConditionalEditorsNativeFixture
             await CaptureAsync(dialog, $"edit-metadata-locks-{size}.png");
         }
         finally { Close(dialog); await showing; }
+    }
+
+    /// <summary>
+    /// The Overview box has the same border as the other inputs, as the WebUI's Textarea has the same fill, border and focus ring as its
+    /// Input. Checked against Tagline (an unfocused single-line input) and captured at default and Extra Large text.
+    /// </summary>
+    private static async Task OverviewBoxAsync(FrameworkElement owner, Wire wire, string size)
+    {
+        wire.Reset();
+        var dialog = new EditMetadataDialog(Movie()) { XamlRoot = owner.XamlRoot }; var showing = dialog.ShowAsync(); await Task.Delay(200);
+        try
+        {
+            Section(dialog, "General"); await Task.Delay(100);
+            var texts = Field<Dictionary<string, TextBox>>(dialog, "_textInputs");
+            var overview = texts["overview"]; var tagline = texts["tagline"];
+            static Border BorderOf(TextBox box) => Descendants<Border>(box).First(border => border.Name == "BorderElement");
+            var overviewFrame = BorderOf(overview); var taglineFrame = BorderOf(tagline);
+            var overviewColor = (overviewFrame.BorderBrush as SolidColorBrush)?.Color; var taglineColor = (taglineFrame.BorderBrush as SolidColorBrush)?.Color;
+            Program.Log($"TRACE {size}: Overview border {overviewColor} {overviewFrame.BorderThickness.Top}px, Tagline border {taglineColor} {taglineFrame.BorderThickness.Top}px.");
+            Check(overviewColor is { A: > 0 } && overviewColor == taglineColor && overviewFrame.BorderThickness == taglineFrame.BorderThickness && overviewFrame.BorderThickness.Top >= 1,
+                $"{size}: the Overview box has the same visible border as Tagline ({overviewColor} {overviewFrame.BorderThickness.Top}px, Tagline {taglineColor} {taglineFrame.BorderThickness.Top}px).");
+            Check(overviewFrame.Background is SolidColorBrush { Color: var fill } && taglineFrame.Background is SolidColorBrush { Color: var taglineFill } && fill == taglineFill,
+                $"{size}: the Overview box has the same fill as Tagline.");
+            foreach (var text in ScrollbarGutterSurfaces.Sizes)
+            {
+                ScrollbarGutterProbe.TextSize(dialog, text); await Task.Delay(150);
+                await CaptureAsync(dialog, $"edit-metadata-overview-{size}-{text}.png");
+            }
+            Program.Log($"PASS: {size}: the Overview box has the inputs' border and fill.");
+        }
+        finally { ScrollbarGutterProbe.TextSize(dialog, "default"); Close(dialog); await showing; }
     }
 }
