@@ -89,22 +89,30 @@ internal static class ShellLocalizationNativeFixture
             Check(login.ErrorMessage == AppStrings.Get("web.auth.login.device.denied"), "phone sign-in denial did not refresh to Arabic");
             login.CancelDeviceLogin();
             Program.Log("TRACE: retained OAuth refusal and phone sign-in denial refresh through actual auth wire.");
-            // Text size: the sign-in page with a long server name at Large and Extra Large text: nothing is cut.
+            // Text size: the sign-in page with a long server name, credential fields, and sign-up link.
+            var loginPage = host.Children.OfType<LoginPage>().Single();
+            var loginState = (login.ServerName, login.ShowPasswordForm, login.HasCredentialProviderPicker, login.IsSignupEnabled);
             try
             {
-                var loginPage = host.Children.OfType<LoginPage>().Single();
-                Apply("en"); await Settle(loginPage);
-                var serverName = login.ServerName;
+                Apply("en");
                 login.ServerName = "Riverside Community Media Library and Archive";
+                login.ShowPasswordForm = login.HasCredentialProviderPicker = login.IsSignupEnabled = true;
+                await Settle(loginPage);
                 foreach (var size in new[] { "large", "x-large" })
                 {
                     TextClipProbe.TextSize(loginPage, size); await Settle(loginPage);
+                    foreach (var key in new[] { "web.auth.username", "web.auth.login.providerLabel", "web.auth.login.noAccount" })
+                        Check(All<TextBlock>(loginPage).Any(text => Localized.GetText(text) == key && text.ActualWidth > 0 && TextClipProbe.Shown(text)), $"Sign-in page, {size}: {key} is shown");
                     TextClipProbe.NotCut(loginPage, $"Sign-in page, {size}");
                     await MediaParityNativeFixture.CaptureAsync(loginPage, $"clip-sign-in-{size}.png");
                 }
-                TextClipProbe.TextSize(loginPage, "default"); login.ServerName = serverName;
             }
             catch (InvalidOperationException error) { Program.Log("FAIL: " + error.Message); Check(false, error.Message); }
+            finally
+            {
+                TextClipProbe.TextSize(loginPage, "default");
+                (login.ServerName, login.ShowPasswordForm, login.HasCredentialProviderPicker, login.IsSignupEnabled) = loginState;
+            }
             // Text size: a slide sheet with a long title beside its header actions and Close, and a line-tab strip, at Large and Extra Large.
             try
             {

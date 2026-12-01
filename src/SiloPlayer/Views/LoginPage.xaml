@@ -200,7 +200,7 @@
                         <StackPanel Spacing="8">
                             <TextBlock
                                 Text="Username" loc:Localized.Text="web.auth.username"
-                                FontSize="14" Height="14" LineHeight="14" LineStackingStrategy="BlockLineHeight"
+                                FontSize="14" LineHeight="14" LineStackingStrategy="BlockLineHeight"
                                 FontWeight="Medium"
                                 Foreground="{StaticResource PrimaryTextBrush}" />
                             <TextBox
@@ -227,7 +227,7 @@
                             Visibility="{x:Bind ViewModel.HasCredentialProviderPicker, Mode=OneWay, Converter={StaticResource BoolToVis}}">
                             <TextBlock
                                 Text="Sign in with" loc:Localized.Text="web.auth.login.providerLabel"
-                                FontSize="14" Height="14" LineHeight="14" LineStackingStrategy="BlockLineHeight"
+                                FontSize="14" LineHeight="14" LineStackingStrategy="BlockLineHeight"
                                 FontWeight="Medium"
                                 Foreground="{StaticResource PrimaryTextBrush}" />
                             <ComboBox
@@ -314,10 +314,10 @@
                     </StackPanel>
 
                     <!-- Create account link -->
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="4" Height="20"
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="4"
                         Visibility="{x:Bind ViewModel.IsSignupEnabled, Mode=OneWay, Converter={StaticResource BoolToVis}}">
                         <TextBlock Visibility="Collapsed" Text="Don't have an account?" FontSize="14" Foreground="{StaticResource SecondaryTextBrush}" VerticalAlignment="Center" />
-                        <HyperlinkButton Padding="0" MinHeight="0" MinWidth="0" Height="20" Click="CreateAccountButton_Click">
+                        <HyperlinkButton Padding="0" MinHeight="20" MinWidth="0" Click="CreateAccountButton_Click">
                             <TextBlock Text="Sign up" loc:Localized.Text="web.auth.login.noAccount" FontSize="14" TextDecorations="Underline" Foreground="{StaticResource PrimaryTextBrush}" />
                         </HyperlinkButton>
                     </StackPanel>

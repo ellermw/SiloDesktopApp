@@ -38,7 +38,7 @@ public sealed partial class PasswordRecoveryPage : Page
     private readonly StackPanel _requestForm = new() { Spacing = 16 };
     private readonly StackPanel _resetForm = new() { Spacing = 16 };
     private readonly StackPanel _content = new() { Spacing = 16 };
-    private readonly StackPanel _hint = new() { Orientation = Orientation.Horizontal, Spacing = 4, HorizontalAlignment = HorizontalAlignment.Center, Height = 20 };
+    private readonly StackPanel _hint = new() { Orientation = Orientation.Horizontal, Spacing = 4, HorizontalAlignment = HorizontalAlignment.Center };
     private readonly ProgressRing _loading = new() { Width = 32, Height = 32, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
     private bool _busy;
     private bool _requestAvailable;
@@ -52,7 +52,7 @@ public sealed partial class PasswordRecoveryPage : Page
         var form = new StackPanel { Spacing = 24 };
         var header = new StackPanel { Spacing = 8 };
         _eyebrow.FontFamily = new FontFamily("Cascadia Mono"); _eyebrow.FontSize = 11;
-        _eyebrow.FontWeight = FontWeights.SemiBold; _eyebrow.CharacterSpacing = 100; _eyebrow.Height = _eyebrow.LineHeight = 16.5;
+        _eyebrow.FontWeight = FontWeights.SemiBold; _eyebrow.CharacterSpacing = 100; _eyebrow.LineHeight = 16.5;
         _eyebrow.Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"];
         _eyebrow.Visibility = Visibility.Collapsed;
         _description.LineHeight = 24; _description.Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"];
@@ -72,7 +72,7 @@ public sealed partial class PasswordRecoveryPage : Page
         _resetForm.Children.Add(Field("Confirm new password", "web.auth.passwordRules.confirmNewPassword", PasswordReveal.Wrap(_confirmation))); _resetForm.Children.Add(_save);
         var hintLink = new HyperlinkButton { Content = new TextBlock { Text = "Sign in", FontSize = 14,
             TextDecorations = Windows.UI.Text.TextDecorations.Underline, Foreground = (Brush)Application.Current.Resources["PrimaryTextBrush"] },
-            Padding = new Thickness(0), MinHeight = 0, MinWidth = 0, Height = 20 };
+            Padding = new Thickness(0), MinHeight = 20, MinWidth = 0 };
         Localized.SetText((TextBlock)hintLink.Content, "web.auth.card.rememberedIt");
         hintLink.Click += (_, _) => App.Services.GetRequiredService<NavigationService>().Navigate<LoginPage>(); _hint.Children.Add(hintLink);
         _content.Children.Add(_status); _content.Children.Add(_lookup); _content.Children.Add(_requestForm); _content.Children.Add(_resetForm);
