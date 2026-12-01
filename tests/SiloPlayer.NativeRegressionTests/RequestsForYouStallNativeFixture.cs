@@ -13,6 +13,7 @@ using Microsoft.UI.Xaml.Controls;
 using SiloPlayer;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Models.Catalog;
 using SiloPlayer.Core.Models.Requests;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Helpers;
@@ -143,6 +144,9 @@ internal static class RequestsForYouStallNativeFixture
             Require(cachedRequests <= CachedRequestsGapLimitMs, $"Cached Requests interrupted the dispatcher for {cachedRequests:F1} ms (limit {CachedRequestsGapLimitMs:F0} ms).");
             Require(gap < GapLimitMs, $"Late Requests responses interrupted the For You dispatcher for {gap:F1} ms (limit {GapLimitMs:F0} ms).");
             await VerifyPartialRailsAsync(frame, navigation, requests, recommendations!, auth, client, wire);
+            await VerifyTabResumeAsync(requests);
+            await VerifyBuildFailureAsync(parent);
+            VerifyDuplicateRecommendationRows(services.GetRequiredService<RecommendationsViewModel>());
             Program.Log($"PASS: mounted, cached, and late Requests gap limits met and cached pages retain their content. Home to Requests {homeToRequests:F1} ms, cold For You {coldForYou:F1} ms (observations).");
         }
         finally
@@ -296,6 +300,64 @@ internal static class RequestsForYouStallNativeFixture
         }
         finally { navigation.NavigationRequestHandler = null; }
         Program.Log("PASS: virtualized accessibility names are ordered, stale work retired before refresh, replacement rows are unique, and both section routes remain reachable.");
+    }
+
+    private static async Task VerifyTabResumeAsync(RequestsPage requests)
+    {
+        var rows = (StackPanel)requests.FindName("DiscoveryList");
+        var section = (FrameworkElement)requests.FindName("DiscoverySection");
+        var scroll = DiscoveryScroller(rows.Children[0])!;
+        var pending = await JumpToPendingEndAsync(scroll);
+        var width = pending.Width;
+        var click = typeof(RequestsPage).GetMethod("RequestTab_Click", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+        click.Invoke(requests, [requests.FindName("YoursTabButton"), new RoutedEventArgs()]);
+        Require(section.Visibility == Visibility.Collapsed, "Yours must hide the discovery section.");
+        await Task.Delay(80); // Let queued slices encounter the inactive tab.
+        Require(BuiltCard(pending) == null, "A pending discovery card built while Yours was selected.");
+
+        click.Invoke(requests, [requests.FindName("DiscoverTabButton"), new RoutedEventArgs()]);
+        Require(section.Visibility == Visibility.Visible, "Discover must show the discovery section again.");
+        await UntilAsync(() => RailWindowReady(scroll, width, RailWindow(scroll, width).FirstOrDefault()),
+            "the discovery viewport to finish building after a tab switch without scrolling", RailWindowTimeout);
+    }
+
+    private static async Task VerifyBuildFailureAsync(StackPanel parent)
+    {
+        var failing = new SlicedContent { MinHeight = 10 };
+        var following = new SlicedContent { MinHeight = 10 };
+        var host = new StackPanel { Children = { failing, following } };
+        parent.Children.Add(host);
+        try
+        {
+            await UntilAsync(() => failing.IsLoaded && following.IsLoaded, "the queue test slots to load");
+            var prepare = typeof(SlicedContent).GetMethod("Prepare", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            Func<UIElement> build = () => new Border();
+            Func<bool> current = () => true;
+            var attempts = 0;
+            Action<UIElement> fail = _ => { attempts++; throw new InvalidOperationException("Fixture slice binding failure."); };
+            prepare.Invoke(failing, [build, current, fail]);
+            prepare.Invoke(following, [build, current, null]);
+            await UntilAsync(() => attempts > 0 && following.Children.Count == 1, "the following slice to build after a failed bind");
+            Require(attempts == 1 && failing.Children.Count == 0, "The failed slice must not retry or publish partial content.");
+        }
+        finally { parent.Children.Remove(host); }
+    }
+
+    private static void VerifyDuplicateRecommendationRows(RecommendationsViewModel viewModel)
+    {
+        var reconcile = typeof(RecommendationsViewModel).GetMethod("ReconcileRows", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        static RecommendationRowDisplay Row(string id) => new()
+        {
+            Type = "cluster", Label = "Shared label", Items = { new MediaItem { ContentId = id, Type = "movie", Title = id } },
+        };
+
+        RecommendationRowDisplay[] mounted = [Row("first"), Row("second")];
+        reconcile.Invoke(viewModel, [mounted]);
+        reconcile.Invoke(viewModel, [new[] { Row("first refresh"), Row("second refresh") }]);
+        Require(viewModel.Rows.SequenceEqual(mounted) && viewModel.Rows.Select(row => row.Items.Single().ContentId)
+            .SequenceEqual(new[] { "first refresh", "second refresh" }),
+            "Refreshing duplicate recommendation labels must preserve both row instances, order, and distinct contents.");
     }
 
     private static bool PressRailKey(object rail, VirtualKey key) =>

@@ -152,6 +152,7 @@ public sealed partial class RequestsPage : Page
         ViewModel.PropertyChanged += RequestsStateChanged;
         App.Services.GetRequiredService<AuthService>().ProfileChanged += ProfileAuthorityChanged;
         var owner = _downloadRefreshOwner = new CancellationTokenSource();
+        if (CanBuildDiscovery()) SlicedContent.ResumePendingBuilds();
         _downloadRefreshTimer.Start();
         timing.Dispose();
         // Give the shell a turn after its cold XAML mount before starting the reads.
@@ -361,6 +362,7 @@ public sealed partial class RequestsPage : Page
         YoursTabButton.Foreground = Brush(yours ? "PrimaryTextBrush" : "SecondaryTextBrush");
         DiscoverTabUnderline.Visibility = yours ? Visibility.Collapsed : Visibility.Visible;
         YoursTabUnderline.Visibility = yours ? Visibility.Visible : Visibility.Collapsed;
+        if (CanBuildDiscovery()) SlicedContent.ResumePendingBuilds();
     }
 
     private void Render()

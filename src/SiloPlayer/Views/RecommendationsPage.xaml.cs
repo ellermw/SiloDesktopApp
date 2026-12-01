@@ -33,7 +33,11 @@ public sealed partial class RecommendationsPage : Page
         base.OnNavigatedTo(e);
         _pageActive = true;
         ViewModel.BeginVisit();
-        if (IsLoaded) _ = ViewModel.LoadCommand.ExecuteAsync(null);
+        if (IsLoaded)
+        {
+            SlicedContent.ResumePendingBuilds();
+            _ = ViewModel.LoadCommand.ExecuteAsync(null);
+        }
     }
 
     protected override void OnNavigatedFrom(NavigationEventArgs e)
@@ -103,7 +107,9 @@ public sealed partial class RecommendationsPage : Page
 
     private void PublishRows()
     {
-        if (_pageActive && IsLoaded && !_rowsBuildQueued) UpdatePageState();
+        if (!_pageActive || !IsLoaded || _rowsBuildQueued) return;
+        UpdatePageState();
+        if (RowsPanel.Visibility == Visibility.Visible) SlicedContent.ResumePendingBuilds();
     }
 
     private void BuildTasteProfile()

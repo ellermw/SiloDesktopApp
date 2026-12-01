@@ -67,27 +67,35 @@ public sealed class SlicedContent : Grid
             return;
         }
         _whenBuilt = action;
-        if (CanBuild) (s_queue ??= new BuildQueue(DispatcherQueue)).Add(this, next: true);
+        Enqueue(next: true);
     }
 
     internal void Clear()
+    {
+        CancelBuild();
+        _placeholder = null;
+        BuiltContent = null;
+        Children.Clear();
+    }
+
+    private void CancelBuild()
     {
         s_queue?.Remove(this);
         _build = null;
         _bind = null;
         _isCurrent = null;
         _whenBuilt = null;
-        _placeholder = null;
-        BuiltContent = null;
-        Children.Clear();
     }
 
     private bool CanBuild => _build != null && IsLoaded && _isCurrent?.Invoke() == true;
 
-    private void Enqueue()
+    private void Enqueue(bool next = false)
     {
-        if (CanBuild) (s_queue ??= new BuildQueue(DispatcherQueue)).Add(this);
+        if (_build != null && IsLoaded) (s_queue ??= new BuildQueue(DispatcherQueue)).Add(this, next);
     }
+
+    // Page owners call this when previously paused slots can become current again.
+    internal static void ResumePendingBuilds() => s_queue?.Schedule();
 
     private void Build()
     {
@@ -105,8 +113,8 @@ public sealed class SlicedContent : Grid
         _isCurrent = null;
         if (_placeholder is { } placeholder) Children.Remove(placeholder);
         _placeholder = null;
-        BuiltContent = content;
         Children.Add(content);
+        BuiltContent = content;
         if (_whenBuilt is { } action)
             DispatcherQueue.TryEnqueue(() =>
             {
@@ -133,7 +141,10 @@ public sealed class SlicedContent : Grid
             _timer.Interval = TimeSpan.FromMilliseconds(8);
             _timer.Tick += (_, _) =>
             {
-                if (!_dispatcher.TryEnqueue(DispatcherQueuePriority.Low, BuildNext)) _queued = false;
+                if (_dispatcher.TryEnqueue(DispatcherQueuePriority.Low, BuildNext)) return;
+                // Dispatcher shutdown: no further slices can be posted.
+                _queued = false;
+                _pending.Clear();
             };
         }
 
@@ -150,25 +161,46 @@ public sealed class SlicedContent : Grid
 
         internal void Remove(SlicedContent content) => _pending.Remove(content);
 
-        private void Schedule()
+        internal void Schedule()
         {
             if (_queued || _pending.Count == 0) return;
             _queued = true;
             _timer.Start();
         }
 
+        private SlicedContent? FindNext()
+        {
+            SlicedContent? next = null;
+            foreach (var content in _pending)
+            {
+                if (!content.CanBuild) continue;
+                if (content._whenBuilt != null) return content;
+                if (next == null || (content._inViewport && !next._inViewport)) next = content;
+            }
+            return next;
+        }
+
         private void BuildNext()
         {
-            _pending.RemoveAll(content => !content.CanBuild);
-            if (_pending.Count != 0)
+            SlicedContent? next = null;
+            try
             {
-                var next = _pending.Find(content => content._whenBuilt != null) ??
-                    _pending.Find(content => content._inViewport) ?? _pending[0];
+                next = FindNext();
+                if (next == null) return;
                 _pending.Remove(next);
                 next.Build();
             }
-            _queued = false;
-            Schedule();
+            catch (Exception ex) when (next != null)
+            {
+                next.CancelBuild();
+                LocalLog.AppendException("ui_errors.txt", ex, "sliced-content-build");
+            }
+            finally
+            {
+                _queued = false;
+                // If everything is paused, wait for a resume signal instead of polling.
+                if (next != null) Schedule();
+            }
         }
     }
 }
