@@ -43,30 +43,8 @@
             <Setter Property="BorderThickness" Value="0" />
         </Style>
 
-        <SolidColorBrush x:Key="SettingsRaisedBrush" Color="{Binding Color, Source={StaticResource SurfaceRaisedBrush}}" Opacity="0.65" />
         <SolidColorBrush x:Key="SettingsPanelBrush" Color="{Binding Color, Source={StaticResource SurfaceBrush}}" Opacity="0.9" />
         <SolidColorBrush x:Key="SettingsBorderBrush" Color="{Binding Color, Source={StaticResource BorderBrush}}" Opacity="0.72" />
-
-        <SolidColorBrush x:Key="SettingsPresetBrush" Color="{Binding Color, Source={StaticResource SurfaceBrush}}" Opacity="0.82" />
-        <Style x:Key="SettingsPresetStyle" TargetType="Button">
-            <Setter Property="FontFamily" Value="{StaticResource ThemeFontFamily}" />
-            <Setter Property="UseSystemFocusVisuals" Value="True" />
-            <Setter Property="CornerRadius" Value="16" />
-            <Setter Property="Padding" Value="16" />
-            <Setter Property="HorizontalAlignment" Value="Stretch" />
-            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="Button">
-                        <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-                                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{TemplateBinding CornerRadius}"
-                                Padding="{TemplateBinding Padding}">
-                            <ContentPresenter Content="{TemplateBinding Content}" HorizontalAlignment="Stretch" />
-                        </Border>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
 
         <!-- Current SettingsGroup: sections sit on the page, divided by hairlines. -->
         <Style x:Key="SettingsGroupStyle" TargetType="Border">
