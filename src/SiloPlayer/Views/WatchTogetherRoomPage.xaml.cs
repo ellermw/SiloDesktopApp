@@ -977,7 +977,7 @@ public sealed partial class WatchTogetherRoomPage : Page
                 together && _nextUp.TryGetValue(item.ContentId, out var next) ? next.SeasonNumber : null);
             cards.Children.Add(button);
         }
-        shelf.Children.Add(new ScrollViewer { Content = cards, HorizontalScrollMode = ScrollMode.Enabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled });
+        shelf.Children.Add(SiloPlayer.Helpers.ScrollbarGutter.ReserveBottom(new ScrollViewer { Content = cards, HorizontalScrollMode = ScrollMode.Enabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled }));
         BrowseShelfRows.Children.Add(shelf);
     }
 

@@ -18,6 +18,8 @@ public sealed partial class ServerSelectPage : Page
     {
         ViewModel = App.Services.GetRequiredService<ServerSelectViewModel>();
         this.InitializeComponent();
+        // The list takes a 16px right gutter only while it scrolls, so a fitting list keeps its full width.
+        ScrollbarGutter.Reserve(ServerList);
         AppLocalization.Register(this, () => { AppLocalization.ApplyDirection(this); ViewModel.RefreshLocalizedText(); });
 
         // Update empty state visibility when servers change

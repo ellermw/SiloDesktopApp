@@ -95,28 +95,36 @@ public sealed class SearchProgressionTests
     {
         using var wire = new Wire();
         // Hold the debounce while typing so a delayed test continuation cannot settle a prefix.
-        var settled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var vm = wire.ViewModel((delay, ct) =>
+        var delays = new List<(TaskCompletionSource Gate, CancellationToken Token)>();
+        var vm = wire.ViewModel((duration, token) =>
         {
-            Assert.Equal(TimeSpan.FromMilliseconds(200), delay);
-            return settled.Task.WaitAsync(ct);
+            Assert.Equal(TimeSpan.FromMilliseconds(200), duration);
+            var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            delays.Add((gate, token));
+            return gate.Task.WaitAsync(token);
         });
-        for (var i = 1; i <= 9; i++)
+        try
         {
-            vm.Query = "stargazer"[..i];
-            await vm.SearchCommand.ExecuteAsync(true);
+            for (var i = 1; i <= 9; i++)
+            {
+                vm.Query = "stargazer"[..i];
+                await vm.SearchCommand.ExecuteAsync(true);
+                Assert.Equal(i, delays.Count);
+                Assert.Equal(i, wire.Paths.Count(p => p.StartsWith("/api/v2/catalog?")));
+                Assert.DoesNotContain(wire.Paths, p => p.StartsWith("/api/v2/catalog/people?") || p.Contains("/requests/search"));
+            }
+
+            Assert.All(delays.Take(8), delay => Assert.True(delay.Token.IsCancellationRequested));
+            Assert.False(delays[^1].Token.IsCancellationRequested);
+            delays[^1].Gate.SetResult();
+            await Until(() => !vm.IsPeopleSearching && vm.OutsideSettled);
+
+            var people = Assert.Single(wire.Paths.Where(p => p.StartsWith("/api/v2/catalog/people?")));
+            var discovery = Assert.Single(wire.Paths.Where(p => p.Contains("/requests/search")));
+            Assert.Contains("&q=stargazer&", people);
+            Assert.Contains("?q=stargazer&", discovery);
         }
-
-        Assert.Equal(9, wire.Paths.Count(p => p.StartsWith("/api/v2/catalog?")));
-        Assert.DoesNotContain(wire.Paths, p => p.StartsWith("/api/v2/catalog/people?") || p.Contains("/requests/search"));
-
-        settled.SetResult();
-        await Until(() => !vm.IsPeopleSearching && vm.OutsideSettled);
-
-        var people = Assert.Single(wire.Paths.Where(p => p.StartsWith("/api/v2/catalog/people?")));
-        var discovery = Assert.Single(wire.Paths.Where(p => p.Contains("/requests/search")));
-        Assert.Contains("q=stargazer&", people);
-        Assert.Contains("q=stargazer&", discovery);
+        finally { vm.CancelPendingSearch(); }
     }
 
     private static async Task Until(Func<bool> condition)

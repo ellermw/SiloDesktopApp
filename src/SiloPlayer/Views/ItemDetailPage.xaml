@@ -882,7 +882,8 @@
                                     <ScrollViewer MaxHeight="360"
                                                   Width="320"
                                                   HorizontalScrollBarVisibility="Disabled"
-                                                  VerticalScrollBarVisibility="Auto">
+                                                  VerticalScrollBarVisibility="Auto"
+                                                  helpers:ScrollbarGutter.Width="16">
                                         <StackPanel x:Name="AudioTracksFlyoutContent" Spacing="2" />
                                     </ScrollViewer>
                                 </Flyout>
@@ -916,7 +917,8 @@
                                         </Grid.RowDefinitions>
                                         <ScrollViewer MaxHeight="270"
                                                       HorizontalScrollBarVisibility="Disabled"
-                                                      VerticalScrollBarVisibility="Auto">
+                                                      VerticalScrollBarVisibility="Auto"
+                                                      helpers:ScrollbarGutter.Width="16">
                                             <StackPanel x:Name="SubtitlesPopoverContent" Spacing="8" />
                                         </ScrollViewer>
                                         <Border Grid.Row="1" BorderBrush="{StaticResource BorderBrush}"
@@ -1497,7 +1499,7 @@
 
                     <StackPanel x:Name="BoxSetSection" Visibility="Collapsed" Spacing="12">
                         <Grid><TextBlock x:Name="BoxSetTitle" FontSize="20" TextWrapping="Wrap" Margin="0,0,100,0"/><Button Content="View all" HorizontalAlignment="Right" Click="BoxSetViewAll_Click"/></Grid>
-                        <ScrollViewer x:Name="BoxSetScroller" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" HorizontalScrollMode="Enabled" VerticalScrollMode="Disabled">
+                        <ScrollViewer x:Name="BoxSetScroller" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" HorizontalScrollMode="Enabled" VerticalScrollMode="Disabled" helpers:ScrollbarGutter.Height="16">
                             <StackPanel x:Name="BoxSetMovies" Orientation="Horizontal" Spacing="16"/>
                         </ScrollViewer>
                     </StackPanel>

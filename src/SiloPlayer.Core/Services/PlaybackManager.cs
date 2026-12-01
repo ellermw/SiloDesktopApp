@@ -12,7 +12,8 @@ public partial class PlaybackManager : IDisposable
     private readonly AuthService _authService;
     private readonly SiloApiClient _apiClient;
     private readonly AudioPassthroughCapabilities? _audioPassthrough;
-    private Timer? _progressTimer;
+    private ITimer? _progressTimer;
+    internal TimeProvider ProgressTimerClock { get; init; } = TimeProvider.System;
     private CancellationTokenSource? _progressStopCts;
     private string? _sessionId;
     private double _lastReportedPosition;
@@ -1419,7 +1420,7 @@ public partial class PlaybackManager : IDisposable
         _progressStopCts = new CancellationTokenSource();
         var stopToken = _progressStopCts.Token;
         _consecutiveProgressFailures = 0;
-        _progressTimer = new Timer(async _ =>
+        _progressTimer = ProgressTimerClock.CreateTimer(async _ =>
         {
             var sessionId = _sessionId; // Capture to avoid race with StopSessionAsync
             if (sessionId == null) return;
