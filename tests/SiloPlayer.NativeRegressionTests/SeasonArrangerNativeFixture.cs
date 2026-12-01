@@ -310,6 +310,17 @@ internal static partial class EpisodeOrderDialogNativeFixture
         await Wait(() => PopupDialog(root) == null, "Discard closes the edited arrangement");
         Check(wire.CustomWrites == sentCount, "Discarding an arrangement sent it to the server. " + Observe());
 
+        foreach (var (provider, order) in new[] { ("tvdb", "dvd"), ("", "") })
+        {
+            wire.StoreSingleSeason(provider, order, "tvdb");
+            dialog = await open(false);
+            var source = provider.Length == 0 ? "Library default" : "TVDB DVD order";
+            await Wait(() => EditorVisible(saveLabel, "custom", enabled: false) && LiveSeason("Season 1 · Only season") != null,
+                $"{source}: an explicit structure file order preserves the stored season and disables Save until edited");
+            await PressFooterAsync("CloseButton");
+            await Wait(() => PopupDialog(root) == null, $"{source}: the untouched stored arrangement closes");
+        }
+
         wire.StoreSingleSeason();
         dialog = await open(false);
         await Wait(() => EditorVisible(saveLabel, "custom", enabled: false) && LiveSeason("Season 1 · Only season") != null
@@ -697,8 +708,11 @@ internal static partial class EpisodeOrderDialogNativeFixture
             return reply;
         }
 
-        internal void StoreSingleSeason() =>
-            _stored = new("tvdb", "dvd", "tmdb", [new(1, "Only season", "", ["pilot", "second", "other"]), new(0, "", "", ["behind"])]);
+        internal void StoreSingleSeason(string provider = "tvdb", string order = "dvd", string fileOrder = "tmdb")
+        {
+            _choice = new(provider, order, fileOrder, "custom");
+            _stored = new(provider, order, fileOrder, [new(1, "Only season", "", ["pilot", "second", "other"]), new(0, "", "", ["behind"])]);
+        }
 
         private static AdminCustomSeasons ArrangerData(EpisodeOrderChoice choice, CustomSeasonsSave? stored = null)
         {

@@ -73,6 +73,9 @@ public sealed class EpisodeOrderEditorState(ApiResponse<AdminEpisodeOrder> initi
         Update(EpisodeOrderDraft.DraftOf(choice, LibraryProvider) with { Layout = "custom" });
     }
 
+    public bool MatchesFitBasis(EpisodeOrderChoice choice) => EpisodeOrderDraft.SameBase(
+        EpisodeOrderDraft.DraftOf(choice, LibraryProvider).ChoiceOf(LibraryProvider), FitBasis);
+
     private void Update(EpisodeOrderDraft next)
     {
         _edited = next.Normalized(LibraryProvider);

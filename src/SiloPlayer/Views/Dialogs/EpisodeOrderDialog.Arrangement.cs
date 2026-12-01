@@ -35,7 +35,7 @@ internal sealed partial class EpisodeOrderDialog
         var basis = _state.FitBasis;
         if (_arrangementBasis == basis) return;
         var stored = _storedArrangement;
-        var fresh = _startFresh || !SameBasis(stored.Body.Choice, basis);
+        var fresh = _startFresh || !_state.MatchesFitBasis(stored.Body.Choice);
         var source = fresh ? _fitCache.GetValueOrDefault(basis) : stored;
         if (source == null) return;
         _arrangementBasis = basis;
@@ -43,9 +43,6 @@ internal sealed partial class EpisodeOrderDialog
         _arrangeView = new(this, _arrangement);
         _arrangerToolbar.Content = _arrangeView.Toolbar;
     }
-
-    private static bool SameBasis(EpisodeOrderChoice first, EpisodeOrderChoice second)
-        => first.Provider == second.Provider && first.OrderId == second.OrderId && first.FileOrder == second.FileOrder;
 
     private async Task ReadStoredArrangementAsync()
     {

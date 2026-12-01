@@ -150,6 +150,19 @@ public sealed class EpisodeOrderEditorTests
         Assert.False(proposed.CanApply);
     }
 
+    [Theory]
+    [InlineData("tvdb", "dvd")]
+    [InlineData("", "")]
+    public void StoredArrangementMatchesFitBasisWithExplicitStructureFileOrder(string provider, string order)
+    {
+        var choice = new EpisodeOrderChoice(provider, order, "tvdb", "custom");
+        var editor = new EpisodeOrderEditorState(new(Initial with { Choice = choice }, "\"1\""));
+
+        Assert.Equal("", editor.FitBasis.FileOrder);
+        Assert.True(editor.MatchesFitBasis(choice));
+        Assert.False(editor.MatchesFitBasis(choice with { FileOrder = "tmdb" }));
+    }
+
     [Fact]
     public void ConflictRetainsTheDraftAndAdoptsTheLatestOrderAndValidator()
     {
