@@ -21,17 +21,24 @@ internal static class BidiPathOrder
     /// <summary>Whether <paramref name="first"/> is drawn left of <paramref name="second"/>; the positions go to the log.</summary>
     internal static async Task<bool> LeftToRightAsync(TextBlock block, string first, string second, string label)
     {
-        // Text set through TextBlock.Text gives no character positions; the same text in one explicit run, drawn once, lays out the same way.
-        var text = block.Text;
-        var converted = !block.Inlines.OfType<Run>().Any();
-        if (converted) { block.Inlines.Clear(); block.Inlines.Add(new Run { Text = text }); block.UpdateLayout(); await Task.Delay(200); block.UpdateLayout(); }
+        // A block set through TextBlock.Text gives no character positions, even redrawn with a run. The same text in the same font and
+        // direction, in one run of a fresh block shown on the same window, lays out the same way and does.
+        var measured = block;
+        Microsoft.UI.Xaml.Controls.Primitives.Popup? shown = null;
+        if (!block.Inlines.OfType<Run>().Any())
+        {
+            measured = new TextBlock { FontFamily = block.FontFamily, FontSize = block.FontSize, FontWeight = block.FontWeight, FlowDirection = block.FlowDirection };
+            measured.Inlines.Add(new Run { Text = block.Text });
+            shown = new Microsoft.UI.Xaml.Controls.Primitives.Popup { XamlRoot = block.XamlRoot, Child = measured, IsOpen = true };
+            await Task.Delay(200); measured.UpdateLayout();
+        }
         try
         {
-            var (a, b) = (X(block, first), X(block, second));
-            Program.Log($"TRACE bidi path {label}: '{first}' at x={a:0.0}, '{second}' at x={b:0.0}");
+            var (a, b) = (X(measured, first), X(measured, second));
+            Program.Log($"TRACE bidi path {label}: '{first}' at x={a:0.0}, '{second}' at x={b:0.0}{(shown != null ? " (same text drawn in a fresh block)" : "")}");
             return a < b;
         }
-        finally { if (converted) { block.Inlines.Clear(); block.Text = text; } }
+        finally { if (shown != null) shown.IsOpen = false; }
     }
 
     private static double Left(TextPointer start, int offset) =>
