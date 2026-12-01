@@ -4236,26 +4236,29 @@ public sealed partial class ItemDetailPage : Page
             Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["PrimaryTextBrush"],
         });
 
-        // Folder/ filename in mono.
+        // Folder/ filename in mono. The path reads left to right; the folder and file names are isolated, so each reads in its own
+        // direction and two Arabic names can't trade places, with the 4px gap after the folder's slash (official #5639).
         var pathRow = new TextBlock
         {
             FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Consolas"),
             FontSize = 12,
             TextWrapping = Microsoft.UI.Xaml.TextWrapping.Wrap,
+            FlowDirection = FlowDirection.LeftToRight,
         };
         if (!string.IsNullOrEmpty(folderName))
         {
             var folderRun = new Microsoft.UI.Xaml.Documents.Run
             {
-                Text = folderName + "/",
+                Text = SiloPlayer.Core.Services.Admin.AdminPathText.Name(folderName) + "/",
                 Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SecondaryTextBrush"],
             };
             pathRow.Inlines.Add(folderRun);
+            pathRow.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = " " }); // a third of the 12px em: the official 4px me-1 gap
             ToolTipService.SetToolTip(pathRow, folderPath);
         }
         pathRow.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run
         {
-            Text = fileName,
+            Text = SiloPlayer.Core.Services.Admin.AdminPathText.Name(fileName),
             Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["PrimaryTextBrush"],
         });
         textStack.Children.Add(pathRow);

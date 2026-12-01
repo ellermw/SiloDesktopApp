@@ -120,7 +120,7 @@ internal sealed partial class AdminPlaybackSettingsPanel
                 var toggle = new ToggleSwitch { Header = header, OffContent = "", OnContent = "", IsOn = selected.Contains(path), MinWidth = 0, Tag = path };
                 AutomationProperties.SetName(toggle, description + " · " + path); AutomationProperties.SetAutomationId(toggle, "PlaybackDevice_" + path);
                 toggle.Toggled += (_, _) => StageDevice(toggle, path);
-                _devices.Children.Add(toggle); _devices.Children.Add(U.Text(path, 12, true));
+                _devices.Children.Add(toggle); _devices.Children.Add(U.Text(AdminPathText.Whole(path), 12, true)); // left to right, folder by folder (official #5639)
                 var missing = (hardware?.Nodes ?? []).Where(node => string.IsNullOrEmpty(node.Error) && !(node.RenderDevices ?? []).Contains(path)).Select(node => node.NodeName.Length > 0 ? node.NodeName : "Transcode node").ToArray();
                 if (missing.Length > 0) _devices.Children.Add(U.Text(T("web.admin.settings.playback.devices.missingOnNodes", new { nodes = string.Join(", ", missing) }), 12, true));
             }

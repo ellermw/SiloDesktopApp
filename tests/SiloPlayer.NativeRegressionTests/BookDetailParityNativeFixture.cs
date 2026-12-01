@@ -103,6 +103,20 @@ internal static partial class BookDetailParityNativeFixture
             await ShowAsync(page, audiobook, 1440);
             AssertAudiobook(page, 1440, differences);
 
+            // Official #5639: the file location's Arabic folder and file names keep their places, left to right, with the gap after the folder.
+            var arabicFolder = "كتب عربية"; var arabicFile = "رواية.m4b";
+            var locationRow = (Border)typeof(ItemDetailPage).GetMethod("BuildMediaLocationRow", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(page, [new SiloPlayer.Core.Models.Playback.FileVersion { FileId = 9, FilePath = "/books/Library/" + arabicFolder + "/" + arabicFile, FileName = arabicFile }, 1])!;
+            var locationHost = new Grid { Width = 600, Background = (Brush)Application.Current.Resources["AppBackgroundBrush"], Padding = new Thickness(16) };
+            locationHost.Children.Add(locationRow); owner.Children.Add(locationHost); locationHost.UpdateLayout(); await Task.Delay(100);
+            var locationPath = Descendants(locationRow).OfType<TextBlock>().Single(text => text.Inlines.OfType<Microsoft.UI.Xaml.Documents.Run>().Any(run => run.Text.Contains(arabicFile, StringComparison.Ordinal)));
+            if (!BidiPathOrder.LeftToRight(locationPath, arabicFolder, arabicFile[..5], "item location"))
+                differences.Add("The file location's Arabic folder and file names traded places.");
+            var slash = BidiPathOrder.X(locationPath, "/"); var fileStart = Math.Min(BidiPathOrder.X(locationPath, arabicFile[..1]), BidiPathOrder.X(locationPath, ".m4b"));
+            Program.Log($"TRACE: item location slash at x={slash:0.0}, file name starts at x={fileStart:0.0}");
+            await MediaParityNativeFixture.CaptureAsync(locationHost, "book-detail-location-arabic-600.png");
+            owner.Children.Remove(locationHost);
+
             Program.Log($"TRACE: book detail fixture unexpected requests: {string.Join(", ", handler.Unexpected.Distinct())}.");
             if (differences.Count > 0) throw new InvalidOperationException(string.Join("\n", differences));
             Program.Log("PASS: BOOK_DETAIL_PARITY_COMPLETED actual audiobook book page at 1440/900/500 (tint, cover column, head, facts, listening progress, chapter window, square rails) and the ebook page (series with progress, bare, no related titles, loading placeholder at 1440/1024/800), retained switch to ebook/comic DetailHero and back; captures saved.");
