@@ -228,15 +228,18 @@ internal static class ReportIssueDialogNativeFixture
         Require(!AuthorizationPolicy.CanCurateMetadata(auth), "Media Info starts with an unprivileged viewer");
         Build();
         Require(MediaInfoEntries().Length == 0, "a viewer sees no Media Info when the catalog offers no versions");
+        const string mediaPath = "/fixture/private/feature.mkv";
+        const string subtitleFileName = "feature.private.eng.srt";
         movie.Versions =
         [
             new FileVersion { FileId = 11, Resolution = "1080p", CodecVideo = "h264" },
             new FileVersion
             {
                 FileId = 12, Resolution = "2160p", CodecVideo = "hevc", Container = "mkv", FileSize = 9000000000, Duration = 7140,
+                FilePath = mediaPath,
                 VideoTracks = [new VersionVideoTrack { Codec = "hevc", Width = 3840, Height = 2160, ColorRange = "tv" }],
                 AudioTracks = [new AudioTrackInfo { Codec = "aac", Language = "eng", Channels = 2 }],
-                SubtitleTracks = [new VersionSubtitleTrack { Codec = "srt", Language = "eng", External = true }],
+                SubtitleTracks = [new VersionSubtitleTrack { Codec = "srt", Language = "eng", External = true, FileName = subtitleFileName }],
             },
         ];
         await store.GetFreshAsync();
@@ -272,7 +275,9 @@ internal static class ReportIssueDialogNativeFixture
             Require(rows.Any(text => text.Text == expected), "the viewer's Media Info sheet shows " + expected);
         var omittedRows = new HashSet<string>(["File", "File Path", "Color Range"], StringComparer.OrdinalIgnoreCase);
         Require(rows.All(text => !omittedRows.Contains(text.Text)) && string.IsNullOrEmpty(sheet.PrimaryButtonText) && string.IsNullOrEmpty(sheet.SecondaryButtonText),
-            "the viewer sees a read-only technical sheet with file identity fields omitted by the server");
+            "the viewer sees a read-only technical sheet without file location rows or Color Range");
+        Require(rows.All(text => !text.Text.Contains(mediaPath, StringComparison.Ordinal) && !text.Text.Contains(subtitleFileName, StringComparison.Ordinal)),
+            "the viewer cannot see the media path or external subtitle filename even when present in the version data");
         Require(Math.Abs(rows.First(text => text.Text == "MKV").FontSize - (extraLarge ? 15 : 12)) < 0.1, "Media Info follows the dialog text scale");
         await MediaParityNativeFixture.CaptureAsync(surface, $"media-info-viewer-dialog-{suffix}.png");
         sheet.Hide(); await Until(() => !PopupElements<ContentDialog>(frame).Any(candidate => ReferenceEquals(candidate, sheet)));

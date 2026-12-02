@@ -3690,6 +3690,7 @@ public sealed partial class ItemDetailPage : Page
         var sheet = new StackPanel { Spacing = 16, Padding = new Thickness(0, 8, 0, 8) };
         void Refresh()
         {
+            var canCurate = AuthorizationPolicy.CanCurateMetadata(App.Services.GetRequiredService<AuthService>());
             sheet.Children.Clear();
             AddMediaInfoSection(sheet, textScale, SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.section.general"),
             [
@@ -3699,7 +3700,7 @@ public sealed partial class ItemDetailPage : Page
                 (SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.row.overallBitrate"), FormatMediaBitrate(version.Bitrate)),
                 (SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.row.edition"), version.EditionRaw),
                 (SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.row.added"), FormatMediaAdded(version.AddedAt)),
-                (SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.row.filePath"), version.FilePath),
+                (SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.row.filePath"), canCurate ? version.FilePath : null),
             ]);
 
             var videos = version.VideoTracks ?? [];
@@ -3756,7 +3757,7 @@ public sealed partial class ItemDetailPage : Page
                     (SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.row.language"), string.IsNullOrWhiteSpace(track.Language) ? null : MediaLanguageCatalog.Label(track.Language)),
                     (SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.row.format"), track.Codec?.ToUpperInvariant()),
                     (SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.row.source"), track.External == true ? SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.external") : SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.embedded")),
-                    (SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.row.file"), track.External == true ? track.FileName : null),
+                    (SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.row.file"), canCurate && track.External == true ? track.FileName : null),
                     (SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.row.resolution"), track.Resolution),
                     (SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.row.forcedLabel"), track.Forced == true ? SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.yes") : null),
                     (SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.row.defaultLabel"), track.Default == true ? SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.yes") : null),
