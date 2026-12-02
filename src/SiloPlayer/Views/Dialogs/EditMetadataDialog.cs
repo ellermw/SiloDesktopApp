@@ -383,7 +383,8 @@ public sealed partial class EditMetadataDialog : ContentDialog
     {
         var width = EditorXamlRoot?.Size.Width ?? 1100;
         var narrow = width < 640;
-        var dialogWidth = Math.Max(260, Math.Min(UsesWorkspace ? 1150 : 1022, width - (narrow ? 18 : 42)));
+        var horizontalMargin = UsesWorkspace ? (narrow ? 18 : 42) : (narrow ? 2 : 34);
+        var dialogWidth = Math.Max(260, Math.Min(UsesWorkspace ? 1150 : 1022, width - horizontalMargin));
         var editorWidth = _embedded && _root.ActualWidth > 0 ? _root.ActualWidth : dialogWidth;
         if (!_embedded)
         {
@@ -850,7 +851,7 @@ public sealed partial class EditMetadataDialog : ContentDialog
         };
         void SelectSlot(string slot)
         {
-            if (type == slot || WritePending || !ItemArtworkUpload.SlotsFor(_item.Type).Contains(slot)) return;
+            if (type == slot || (UsesWorkspace && WritePending) || !ItemArtworkUpload.SlotsFor(_item.Type).Contains(slot)) return;
             void Change()
             {
                 type = slot;
