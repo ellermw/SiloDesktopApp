@@ -377,8 +377,9 @@ public partial class SettingsApi(SiloApiClient client)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(5));
-        var connections = await client.SendRequestAsync<ServerConnections>(context, HttpMethod.Get,
-            "/api/v2/system/connections", null, deadline.Token).ConfigureAwait(false);
+        var response = await client.GetWithETagAsync<ServerConnections>(context,
+            "/api/v2/system/connections", deadline.Token).ConfigureAwait(false);
+        var connections = response.Body;
         var address = connections.Endpoints?.FirstOrDefault(endpoint => endpoint?.Kind == "public")?.Url?.Trim();
         if (address == null || address.Any(char.IsControl) ||
             !Uri.TryCreate(address, UriKind.Absolute, out var uri) ||

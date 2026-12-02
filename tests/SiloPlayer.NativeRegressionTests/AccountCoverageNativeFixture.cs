@@ -492,10 +492,18 @@ internal static class AccountCoverageNativeFixture
         Program.Log("PASS: coming back reads connections again and a failed read uses the current address");
 
         Invoke(page, "ShowSettingsOverview");
+        wire.ConnectionsGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        wire.ConnectionsGate.SetResult(new HttpResponseMessage(HttpStatusCode.OK)
+            { Content = new StringContent("null", System.Text.Encoding.UTF8, "application/json") });
+        await OpenSiloAsync();
+        await UntilAsync(() => wire.ConnectionsReads == 3 && HasCopy() && Texts().Contains(local));
+        Program.Log("PASS: an empty connections document also uses the current address");
+
+        Invoke(page, "ShowSettingsOverview");
         wire.ConnectMode = "network";
         wire.ConnectionsGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
         await OpenSiloAsync();
-        await UntilAsync(() => wire.ConnectionsReads == 3 && HasCopy() && Texts().Contains(local));
+        await UntilAsync(() => wire.ConnectionsReads == 4 && HasCopy() && Texts().Contains(local));
         wire.ConnectionsGate.SetResult(Reply(new { endpoints = new[] { new { kind = "public", url = published } } }));
         await Task.Delay(100);
         if (!Texts().Contains(local) || Texts().Contains(published))
