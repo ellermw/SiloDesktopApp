@@ -714,7 +714,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
             _stored = new(provider, order, fileOrder, [new(1, "Only season", "", ["pilot", "second", "other"]), new(0, "", "", ["behind"])]);
         }
 
-        private static AdminCustomSeasons ArrangerData(EpisodeOrderChoice choice, CustomSeasonsSave? stored = null)
+        private AdminCustomSeasons ArrangerData(EpisodeOrderChoice choice, CustomSeasonsSave? stored = null)
         {
             CustomSeasonEpisode[] episodes =
             [
@@ -723,12 +723,14 @@ internal static partial class EpisodeOrderDialogNativeFixture
                 new("other", "The Chasm", 2, 1, null, "Chasm.mkv", false, null),
                 new("behind", "Behind the Gate", 0, 1, null, null, false, null),
             ];
+            var byKey = episodes.Concat(_dragEpisodes).ToDictionary(episode => episode.Key, StringComparer.Ordinal);
             var source = new CustomSeasonsSave(choice.Provider, choice.OrderId, choice.FileOrder,
                 [new(1, "", "", ["pilot", "second"]), new(2, "", "", ["other"]), new(0, "", "", ["behind"])]);
             return new(stored != null, choice, "tvdb", (stored ?? source).Seasons.Select(season => new CustomSeason(season.Number,
                 season.Title, season.Overview, season.Number switch { 1 => "Arrival", 2 => "The Chasm", _ => "" },
-                "", season.Poster, season.Poster == null ? null : "/preview-art/stored", season.Number == 1 ? "/preview-art/poster" : null,
-                season.Episodes.Select(key => episodes.Single(episode => episode.Key == key)).ToArray())).ToArray(),
+                season.Number switch { 1 => "Provider season overview.", 2 => MultilineProviderOverview, _ => "" }, season.Poster,
+                season.Poster == null ? null : "/preview-art/stored", season.Number == 1 ? "/preview-art/poster" : null,
+                season.Episodes.Select(key => byKey[key]).ToArray())).ToArray(),
                 2, 2, [], [new("", 2, 2, 2), new("tmdb", 2, 2, 2), new("order", 2, 2, 2)]);
         }
     }
