@@ -58,7 +58,7 @@ internal static class UpstreamOct18UiNativeFixture
             var menu = (MenuFlyout)page.FindName("MoreFlyout");
             var manage = menu.Items.OfType<MenuFlyoutSubItem>().SingleOrDefault(item => item.Text == "Manage");
             Check(manage is not null, "Multiple administrator actions must be nested under Manage.");
-            Check(Visible(manage!.Items).SequenceEqual(new[] { "Edit Metadata", "Match Item", "Refresh Metadata", "|", "Edit Markers", "Re-detect Credits", "Seek Previews", "Split Versions", "|", "Media Info", "View Play History" }),
+            Check(Visible(manage!.Items).SequenceEqual(new[] { "Edit Metadata", "Match Item", "Refresh Metadata", "|", "Edit Markers", "Re-detect Credits", "Seek Previews", "Split Versions", "|", "View Play History" }),
                 "Manage must preserve upstream metadata/tool/inspection group order: " + string.Join(",", Visible(manage.Items)));
             Check(!AllActions(menu.Items).Any(item => item.Text.Contains("Subtitles")), "Subtitle search must leave More.");
             foreach (var width in new[] { 460d, 1280d })
@@ -66,8 +66,8 @@ internal static class UpstreamOct18UiNativeFixture
                 page.Width = width; page.UpdateLayout();
                 menu.ShowAt(page); await Task.Delay(80);
                 // Localized menu labels replace their fallbacks when the popup loads.
-                Check(Visible(menu.Items).SequenceEqual(new[] { "Play from Beginning", "Reset Progress", "|", "Add to Watchlist", "Add to Collection", "Download", "Not Interested", "|", "Start a Watch Party", "|", "Manage" }),
-                    "Overflow must separate Playback, Library, Party and Manage: " + string.Join(",", Visible(menu.Items)));
+                Check(Visible(menu.Items).SequenceEqual(new[] { "Play from Beginning", "Reset Progress", "|", "Add to Watchlist", "Add to Collection", "Download", "Not Interested", "|", "Start a Watch Party", "|", "Media Info", "|", "Manage" }),
+                    "Overflow must separate Playback, Library, Party, Info and Manage: " + string.Join(",", Visible(menu.Items)));
                 var peer = FrameworkElementAutomationPeer.FromElement(manage) ?? FrameworkElementAutomationPeer.CreatePeerForElement(manage);
                 Check(peer?.GetPattern(PatternInterface.ExpandCollapse) is IExpandCollapseProvider, "Native Manage must expose keyboard-accessible submenu expansion.");
                 ((IExpandCollapseProvider)peer!.GetPattern(PatternInterface.ExpandCollapse)!).Expand();
@@ -85,7 +85,8 @@ internal static class UpstreamOct18UiNativeFixture
                 "Grouping must retain reset capability gating.");
             auth.SetCurrentUser(new UserInfo { Id = "fixture", Role = "user" }); Call(page, "BuildMoreFlyout"); await Task.Delay(80);
             Check(!menu.Items.OfType<MenuFlyoutSubItem>().Any(item => item.Text == "Manage") &&
-                !AllActions(menu.Items).Any(item => item.Text is "Edit Metadata" or "Edit Markers" or "View Play History" or "Media Info"),
+                !AllActions(menu.Items).Any(item => item.Text is "Edit Metadata" or "Edit Markers" or "View Play History") &&
+                Visible(menu.Items).Last() == "Media Info",
                 "A regular viewer must see neither privileged management items nor an empty Manage submenu.");
             auth.SetCurrentUser(new UserInfo { Id = "fixture", Role = "user", Permissions = ["marker_edit"] });
             Call(page, "BuildMoreFlyout"); await Task.Delay(80);
@@ -180,7 +181,14 @@ internal static class UpstreamOct18UiNativeFixture
     }
 
     private static Rect Bounds(FrameworkElement element, FrameworkElement relative) => element.TransformToVisual(relative).TransformBounds(new Rect(0, 0, element.ActualWidth, element.ActualHeight));
-    private static string[] Visible(IEnumerable<MenuFlyoutItemBase> items) => items.Where(item => item.Visibility == Visibility.Visible).Select(item => item is MenuFlyoutSeparator ? "|" : item is MenuFlyoutItem action ? action.Text : ((MenuFlyoutSubItem)item).Text).ToArray();
+    private static string[] Visible(IEnumerable<MenuFlyoutItemBase> items) => items.Where(item => item.Visibility == Visibility.Visible)
+        .Select(item => Localized.GetText(item) is { } key ? SiloPlayer.Core.Localization.AppStrings.Get(key) : item switch
+        {
+            MenuFlyoutSeparator => "|",
+            MenuFlyoutItem action => action.Text,
+            MenuFlyoutSubItem submenu => submenu.Text,
+            _ => throw new InvalidOperationException("Unexpected menu item."),
+        }).ToArray();
     private static IEnumerable<MenuFlyoutItem> AllActions(IEnumerable<MenuFlyoutItemBase> items) => items.OfType<MenuFlyoutItem>().Concat(items.OfType<MenuFlyoutSubItem>().SelectMany(item => AllActions(item.Items)));
     private static IEnumerable<T> Descendants<T>(DependencyObject node) where T : DependencyObject
     { if (node is T own) yield return own; for (var i = 0; i < VisualTreeHelper.GetChildrenCount(node); ++i) foreach (var child in Descendants<T>(VisualTreeHelper.GetChild(node, i))) yield return child; }

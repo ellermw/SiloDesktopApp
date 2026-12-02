@@ -72,6 +72,7 @@ internal static partial class ReportIssueDialogNativeFixture
                 window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(width, height)); window.AppWindow.Show(false);
                 frame.Width = width; frame.Height = height; await Task.Delay(250);
                 await MenuAsync(frame, store, auth, wire, requested, width);
+                if (width == 1100) await MediaInfoAsync(frame, store, auth, wire, extraLarge: false);
                 await MovieAsync(frame, api, store, accessibility, wire, width, "");
                 await KindsAsync(frame, api, store, accessibility, wire, width);
                 await RefusalsAsync(frame, api, store, accessibility, wire, width);
@@ -83,6 +84,7 @@ internal static partial class ReportIssueDialogNativeFixture
             foreach (var (width, height) in new[] { (1100, 900), (460, 740) })
             {
                 window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(width, height)); frame.Width = width; frame.Height = height; await Task.Delay(250);
+                if (width == 1100) await MediaInfoAsync(frame, store, auth, wire, extraLarge: true);
                 await MovieAsync(frame, api, store, accessibility, wire, width, "-xl");
                 await PlayerAsync(frame, api, store, accessibility, wire, width, "-xl");
             }
@@ -120,11 +122,12 @@ internal static partial class ReportIssueDialogNativeFixture
             Versions = [new FileVersion { FileId = 11, Resolution = "1080p", CodecVideo = "h264", EditionRaw = "Theatrical" }],
         };
 
-        // Reporting off: no entry. On: the entry, in its own group after the others and outside Manage.
+        // Reporting off: no entry. On: the entry directly follows Media Info in the same top-level group.
         wire.Status = "disabled"; store.Reset();
         Show(movie);
         await store.GetAsync();
         Require(Entry() == null, "reporting off offers no Report an issue");
+        Require(flyout.Items.OfType<MenuFlyoutItem>().Any(item => item.Text == "Media Info"), "reporting off still offers Media Info");
         wire.Status = "available";
         await store.GetFreshAsync();
         await Until(() => Entry() != null);
@@ -132,9 +135,8 @@ internal static partial class ReportIssueDialogNativeFixture
         Require(entry.Text == "Report an issue" && entry.Icon is ImageIcon, "the entry reads Report an issue with the flag");
         var top = flyout.Items.ToList();
         var at = top.IndexOf(entry);
-        Require(at >= 0, "the entry is in the menu itself, not inside Manage");
-        Require(at == 0 || top[at - 1] is MenuFlyoutSeparator, "the entry starts its own group");
-
+        Require(at >= 2 && top[at - 1] is MenuFlyoutItem mediaInfo && mediaInfo.Text == "Media Info" && top[at - 2] is MenuFlyoutSeparator,
+            "the top-level info group starts with Media Info, followed by Report an issue");
         wire.Status = "fail-menu"; store.Reset();
         Show(movie);
         try { await store.GetAsync(); throw new InvalidOperationException("Expected the initial status probe to fail."); }
@@ -207,8 +209,95 @@ internal static partial class ReportIssueDialogNativeFixture
         Require(wire.Created.Count == 1 && requested.Count == 1, "leaving the visit or switching profiles retires the unsent draft");
         frame.Content = null; await Task.Delay(200);
         if (width < 640) auth.SelectProfile("viewer", profile: new() { Id = "viewer", Name = "Viewer", IsPrimary = true });
-        Program.Log($"PASS: report issue at {width}px: the More menu offers it on a movie, series, season and episode only while reporting is on, in its own group; it opens the dialog on the picked version, and View issue opens the report.");
+        Program.Log($"PASS: report issue at {width}px: the More menu offers it on a movie, series, season and episode only while reporting is on; it opens the dialog on the picked version, and View issue opens the report.");
     }
+
+    private static async Task MediaInfoAsync(Frame frame, IssueStatusStore store, AuthService auth, Wire wire, bool extraLarge)
+    {
+        wire.Reset();
+        var page = new ItemDetailPage { Width = frame.Width, Height = frame.Height };
+        frame.Content = page; await Task.Delay(200);
+        using var lifetime = new CancellationTokenSource();
+        typeof(ItemDetailPage).GetField("_navigationCts", Private)!.SetValue(page, lifetime);
+        var flyout = (MenuFlyout)page.FindName("MoreFlyout");
+        MenuFlyoutItem[] MediaInfoEntries() => Flatten(flyout.Items).OfType<MenuFlyoutItem>()
+            .Where(item => item.Text == "Media Info").ToArray();
+        var movie = new MediaItemDetail { ContentId = "info-fixture", Type = "movie", Title = "1917" };
+        page.ViewModel.Item = movie;
+        typeof(ItemDetailPage).GetField("_currentContentId", Private)!.SetValue(page, movie.ContentId);
+        void Build() => typeof(ItemDetailPage).GetMethod("BuildMoreFlyout", Private)!.Invoke(page, null);
+
+        Require(!AuthorizationPolicy.CanCurateMetadata(auth), "Media Info starts with an unprivileged viewer");
+        Build();
+        Require(MediaInfoEntries().Length == 0, "a viewer sees no Media Info when the catalog offers no versions");
+        const string mediaPath = "/fixture/private/feature.mkv";
+        const string subtitleFileName = "feature.private.eng.srt";
+        movie.Versions =
+        [
+            new FileVersion { FileId = 11, Resolution = "1080p", CodecVideo = "h264" },
+            new FileVersion
+            {
+                FileId = 12, Resolution = "2160p", CodecVideo = "hevc", Container = "mkv", FileSize = 9000000000, Duration = 7140,
+                FilePath = mediaPath,
+                VideoTracks = [new VersionVideoTrack { Codec = "hevc", Width = 3840, Height = 2160, ColorRange = "tv" }],
+                AudioTracks = [new AudioTrackInfo { Codec = "aac", Language = "eng", Channels = 2 }],
+                SubtitleTracks = [new VersionSubtitleTrack { Codec = "srt", Language = "eng", External = true, FileName = subtitleFileName }],
+            },
+        ];
+        await store.GetFreshAsync();
+        Build();
+        var mediaInfo = MediaInfoEntries().Single();
+        Require(mediaInfo.Icon is ImageIcon { Source: Microsoft.UI.Xaml.Media.Imaging.SvgImageSource icon } &&
+            icon.UriSource.AbsolutePath == "/Assets/Icons/info.svg", "Media Info uses the WebUI info icon");
+        var menu = flyout.Items.Where(item => item.Visibility == Visibility.Visible).ToList();
+        var index = menu.IndexOf(mediaInfo);
+        Require(index >= 2 && index + 2 == menu.Count && menu[index - 1] is MenuFlyoutSeparator &&
+            Localized.GetText(menu[index - 2]) == "web.detail.actions.startWatchParty" && menu[index + 1] is MenuFlyoutItem { Text: "Report an issue" },
+            "the viewer's info group follows the party group and ends with Report an issue");
+
+        var suffix = extraLarge ? "extra-large" : "default";
+        flyout.ShowAt((Button)page.FindName("MoreButton"));
+        MenuFlyoutPresenter? presenter = null;
+        await Until(() => (presenter = PopupElements<MenuFlyoutPresenter>(frame).FirstOrDefault()) is { ActualWidth: > 0 });
+        var menuLabel = Descendants(presenter!).OfType<TextBlock>().Single(text => text.Text == "Media Info" && Shown(text));
+        Require(Math.Abs(menuLabel.FontSize - (extraLarge ? 17.5 : 14)) < 0.1, $"Media Info follows the rendered menu text scale (measured {menuLabel.FontSize})");
+        await MediaParityNativeFixture.CaptureAsync(presenter!, $"media-info-viewer-menu-{suffix}.png");
+        flyout.Hide(); await Task.Delay(200);
+
+        ((IInvokeProvider)new MenuFlyoutItemAutomationPeer(mediaInfo).GetPattern(PatternInterface.Invoke)).Invoke();
+        ContentDialog? dialog = null;
+        await Until(() => (dialog = PopupElements<ContentDialog>(frame).FirstOrDefault(candidate => Equals(candidate.Title, "Media Info"))) is { ActualWidth: > 0 });
+        var sheet = dialog!;
+        var headers = Descendants(sheet).OfType<Expander>().ToArray();
+        Require(headers.Length == 2 && headers[0].IsExpanded && !headers[1].IsExpanded, "the highest-resolution version opens by default");
+        var surface = Surface(sheet);
+        Require(headers[0].ActualWidth >= surface.ActualWidth - 64, "the version sheet fills the dialog content area");
+        var rows = Descendants(sheet).OfType<TextBlock>().Where(Shown).ToArray();
+        foreach (var expected in new[] { "1917", "GENERAL", "MKV", "VIDEO", "HEVC", "3840x2160", "AUDIO", "SUBTITLE", "External", "SRT" })
+            Require(rows.Any(text => text.Text == expected), "the viewer's Media Info sheet shows " + expected);
+        var omittedRows = new HashSet<string>(["File", "File Path", "Color Range"], StringComparer.OrdinalIgnoreCase);
+        Require(rows.All(text => !omittedRows.Contains(text.Text)) && string.IsNullOrEmpty(sheet.PrimaryButtonText) && string.IsNullOrEmpty(sheet.SecondaryButtonText),
+            "the viewer sees a read-only technical sheet without file location rows or Color Range");
+        Require(rows.All(text => !text.Text.Contains(mediaPath, StringComparison.Ordinal) && !text.Text.Contains(subtitleFileName, StringComparison.Ordinal)),
+            "the viewer cannot see the media path or external subtitle filename even when present in the version data");
+        Require(Math.Abs(rows.First(text => text.Text == "MKV").FontSize - (extraLarge ? 15 : 12)) < 0.1, "Media Info follows the dialog text scale");
+        await MediaParityNativeFixture.CaptureAsync(surface, $"media-info-viewer-dialog-{suffix}.png");
+        sheet.Hide(); await Until(() => !PopupElements<ContentDialog>(frame).Any(candidate => ReferenceEquals(candidate, sheet)));
+
+        movie.Type = "series"; Build(); Require(MediaInfoEntries().Length == 0, "a series does not offer Media Info");
+        movie.Type = "season"; Build(); Require(MediaInfoEntries().Length == 0, "a season does not offer Media Info");
+        movie.Type = "episode"; Build(); Require(MediaInfoEntries().Length == 1, "an episode with versions offers Media Info");
+        auth.SetCurrentUser(new() { Id = "fixture", Role = "user", Permissions = [AuthorizationPolicy.MetadataCuration] });
+        Build();
+        Require(AuthorizationPolicy.CanCurateMetadata(auth) && flyout.Items.Contains(MediaInfoEntries().Single()) &&
+            flyout.Items.OfType<MenuFlyoutSubItem>().Any(item => item.Text == "Manage"), "a curator gets one Media Info entry, outside Manage");
+        frame.Content = null;
+        auth.SetCurrentUser(new() { Id = "fixture", Role = "user" });
+        Program.Log($"PASS: Media Info at {suffix} text: viewer version gating, info-group position, read-only technical sheet and one curator entry outside Manage.");
+    }
+
+    private static IEnumerable<T> PopupElements<T>(Frame frame) => VisualTreeHelper.GetOpenPopupsForXamlRoot(frame.XamlRoot)
+        .Select(popup => popup.Child).OfType<FrameworkElement>().SelectMany(child => Descendants(child).Prepend(child)).OfType<T>();
 
     // --- one movie through every form state ---------------------------------------------------------------------------
 
@@ -461,7 +550,7 @@ internal static partial class ReportIssueDialogNativeFixture
     private static void Press(ReportIssueDialog dialog, string label) => Invoke(Pills(dialog).Single(pill => Label(pill) == label));
 
     private static Button Command(ReportIssueDialog dialog, string name) => Descendants(dialog).OfType<Button>().Single(button => button.Name == name);
-    private static Border Surface(ReportIssueDialog dialog) => Descendants(dialog).OfType<Border>().First(border => border.Name == "BackgroundElement");
+    private static Border Surface(ContentDialog dialog) => Descendants(dialog).OfType<Border>().First(border => border.Name == "BackgroundElement");
     private static string Text(Button button) => button.Content switch
     {
         string text => text,
