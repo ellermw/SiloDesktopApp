@@ -6,7 +6,8 @@ using SiloPlayer.Core.Models.Issues;
 namespace SiloPlayer.Core.Services.Admin;
 
 /// <summary>The selected issue query and its pages, owned by the current admin view.</summary>
-public sealed class AdminIssueQueue(AdminIssuesApi api, MonitorAuthorityLease owner, AdminRouteRequest request) : IDisposable
+public sealed class AdminIssueQueue(AdminIssuesApi api, MonitorAuthorityLease owner, AdminRouteRequest request,
+    AdminIssueCountStore? counts = null) : IDisposable
 {
     private CancellationTokenSource? _read;
     private readonly HashSet<string> _visited = new(StringComparer.Ordinal);
@@ -50,13 +51,13 @@ public sealed class AdminIssueQueue(AdminIssuesApi api, MonitorAuthorityLease ow
             Rows = (cursor == null ? page.Items : Rows.Concat(page.Items)).DistinctBy(row => row.Id).ToArray();
             NextCursor = page.NextCursor is { } next && !_visited.Contains(next) ? next : null;
         }
-        catch (Exception error) when (!Current(read) || error is OperationCanceledException) { }
         catch (Exception error)
         {
             if (Current(read))
             {
                 Error = error is ApiException problem ? ApiProblemText.Display(problem)
                     : cursor == null && Rows.Count == 0 ? "" : AdminIssuesText.T("web.admin.issues.queue.moreFailed");
+                if (cursor == null && error is ApiException { StatusCode: 404 or 501 }) counts?.MarkQueueUnsupported(owner);
             }
         }
         finally

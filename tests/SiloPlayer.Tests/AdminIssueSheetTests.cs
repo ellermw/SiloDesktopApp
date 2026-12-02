@@ -9,6 +9,28 @@ namespace SiloPlayer.Tests;
 public sealed class AdminIssueSheetTests
 {
     [Fact]
+    public async Task ATimeoutOnTheCurrentReadReportsFailureInsteadOfLeavingTheSheetLoading()
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        using var owner = authority.Capture();
+        using var sheet = new AdminIssueSheet(new(kit.Client), owner, "one");
+        bool? requestWasCancelled = null;
+        kit.Http.Respond = (_, ct) =>
+        {
+            requestWasCancelled = ct.IsCancellationRequested;
+            throw new TaskCanceledException("Synthetic timeout");
+        };
+
+        await sheet.RefreshAsync();
+        Assert.Equal(false, requestWasCancelled);
+        Assert.True(owner.IsCurrent);
+        Assert.False(sheet.Loading);
+        Assert.Null(sheet.Detail);
+        Assert.Equal(AdminIssuesText.T("web.admin.issues.sheet.loadFailed"), sheet.Error);
+    }
+
+    [Fact]
     public async Task ReadsDetailAndTreatsDeletedAndOtherRefusalsDifferently()
     {
         using var kit = AdminMonitorKit.Create();

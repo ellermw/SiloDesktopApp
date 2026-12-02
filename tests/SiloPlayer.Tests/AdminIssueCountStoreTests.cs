@@ -111,7 +111,8 @@ public sealed class AdminIssueCountStoreTests
     [Theory]
     [InlineData(HttpStatusCode.Forbidden)]
     [InlineData(HttpStatusCode.NotFound)]
-    public async Task StopsPollingAndClearsTheBadgeOnForbiddenOrMissing(HttpStatusCode status)
+    [InlineData(HttpStatusCode.NotImplemented)]
+    public async Task StopsPollingAndClearsTheBadgeOnForbiddenOrUnsupported(HttpStatusCode status)
     {
         using var kit = AdminMonitorKit.Create();
         using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
@@ -126,9 +127,29 @@ public sealed class AdminIssueCountStoreTests
         Assert.NotNull(store.Current);
         time.Advance(TimeSpan.FromSeconds(60));
         await cleared.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(status == HttpStatusCode.Forbidden, store.QueueAvailable);
         Assert.False(await time.SchedulesAnotherPollAsync());
         time.Advance(TimeSpan.FromMinutes(5));
         Assert.Equal(2, reads);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.NotFound, false)]
+    [InlineData(HttpStatusCode.NotImplemented, false)]
+    [InlineData(HttpStatusCode.ServiceUnavailable, true)]
+    public async Task FirstProbeNotifiesRouteVisibilityEvenWithoutACount(HttpStatusCode status, bool available)
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        using var store = new AdminIssueCountStore(new(kit.Client), authority);
+        kit.Http.Respond = (_, _) => Task.FromResult(AdminMonitorKit.Json("{}", status));
+        Assert.Null(store.QueueAvailable);
+        var checkedAvailability = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        store.Changed += () => { if (store.QueueAvailable != null) checkedAvailability.TrySetResult(); };
+
+        await checkedAvailability.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(available, store.QueueAvailable);
+        Assert.Null(store.Snapshot);
     }
 
     [Fact]
@@ -149,6 +170,7 @@ public sealed class AdminIssueCountStoreTests
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         kit.SetRole("user");
         Assert.Null(store.Current);
+        Assert.Null(store.QueueAvailable);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
         held.SetResult(Counts(99));
 
@@ -157,6 +179,7 @@ public sealed class AdminIssueCountStoreTests
         kit.Http.Respond = (_, _) => Task.FromResult(Counts(4));
         Assert.Equal(4, (await store.GetAsync(replacement)).Open);
         Assert.Equal(4, store.Current?.Count);
+        Assert.Equal(true, store.QueueAvailable);
     }
 
     private static HttpResponseMessage Counts(int open) =>

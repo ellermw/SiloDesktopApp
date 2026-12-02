@@ -23,6 +23,7 @@ public sealed partial class AdminIssuesPage : Page, IAdminPageSuspension, IAdmin
     private static readonly string[] Statuses = ["open", "resolved", "dismissed"];
     private readonly AdminIssuesApi _api = App.Services.GetRequiredService<AdminIssuesApi>();
     private readonly AdminIssueCountStore _counts = App.Services.GetRequiredService<AdminIssueCountStore>();
+    private readonly AdminIssueSettingsAvailability _settingsAvailability = App.Services.GetRequiredService<AdminIssueSettingsAvailability>();
     private readonly AdminMonitorAuthority _authority = App.Services.GetRequiredService<AdminMonitorAuthority>();
     private readonly AccessibilityService? _accessibility = App.Services.GetService<AccessibilityService>();
     private readonly StackPanel _body = Stack(16);
@@ -70,7 +71,7 @@ public sealed partial class AdminIssuesPage : Page, IAdminPageSuspension, IAdmin
         _category.Width = double.NaN;
         _category.MinWidth = 166;
         _category.SelectedIndex = 0;
-        _disabled = WithId(Panel(DisabledText(), 8, 12, border: true), "AdminIssuesDisabled");
+        _disabled = WithId(Panel(new TextBlock(), 8, 12, border: true), "AdminIssuesDisabled");
         var clear = Button("", "AdminIssuesClearTitle", "GhostButtonStyle", "x");
         AutomationProperties.SetName(clear, T("queue.clearTitleFilter"));
         clear.Click += async (_, _) =>
@@ -108,6 +109,7 @@ public sealed partial class AdminIssuesPage : Page, IAdminPageSuspension, IAdmin
         Content = root;
         Loaded += async (_, _) => await ActivateAsync();
         Unloaded += (_, _) => SuspendAdminPage();
+        RenderSettingsLinks();
         RenderCounts();
         RenderQueue();
     }
@@ -126,9 +128,10 @@ public sealed partial class AdminIssuesPage : Page, IAdminPageSuspension, IAdmin
         try
         {
             var owner = lifetime.Open();
-            var queue = _queue = new(_api, owner, _request);
+            var queue = _queue = new(_api, owner, _request, _counts);
             queue.Changed += RenderQueue;
             _counts.Changed += CountsChanged;
+            _settingsAvailability.Changed += SettingsAvailabilityChanged;
             _syncing = true;
             _search.Text = "";
             _category.SelectedIndex = 0;
@@ -138,6 +141,7 @@ public sealed partial class AdminIssuesPage : Page, IAdminPageSuspension, IAdmin
             _debounce.IsRepeating = false;
             _debounce.Tick += SearchElapsed;
             _search.TextChanged += SearchEdited;
+            RenderSettingsLinks();
             RenderCounts();
             await Task.WhenAll(queue.RefreshAsync(), ReadCountsAsync(owner, force: false), ReadCatalogTitleAsync(queue, owner));
         }
@@ -153,6 +157,11 @@ public sealed partial class AdminIssuesPage : Page, IAdminPageSuspension, IAdmin
     private void CountsChanged() => DispatcherQueue.TryEnqueue(() =>
     {
         if (_queue != null) RenderCounts();
+    });
+
+    private void SettingsAvailabilityChanged() => DispatcherQueue.TryEnqueue(() =>
+    {
+        if (_queue != null) RenderSettingsLinks();
     });
 
     private void SearchEdited(object sender, TextChangedEventArgs args)
@@ -220,7 +229,6 @@ public sealed partial class AdminIssuesPage : Page, IAdminPageSuspension, IAdmin
     {
         var counts = _counts.Snapshot;
         _disabled.Visibility = Visible(counts?.Enabled == false);
-        _settings.IsEnabled = AdminShellPage.CanOpen(new(AdminRoute.IssueSettings));
         _tabs.Children.Clear();
         var status = _queue?.Filter.Status ?? AdminIssueQueue.StatusOf(_request.Get("status"));
         foreach (var key in Statuses)
@@ -253,13 +261,26 @@ public sealed partial class AdminIssuesPage : Page, IAdminPageSuspension, IAdmin
         _accessibility?.ApplySaved(_tabs);
     }
 
-    private TextBlock DisabledText()
+    private void RenderSettingsLinks()
+    {
+        _settings.IsEnabled = AdminShellPage.CanOpen(new(AdminRoute.IssueSettings));
+        var notice = DisabledText(_settings.IsEnabled);
+        _disabled.Child = notice;
+        _accessibility?.ApplySaved(notice);
+    }
+
+    private static TextBlock DisabledText(bool canOpenSettings)
     {
         var text = Text("", 13);
         var message = T("queue.disabled");
         var start = message.IndexOf("<link>", StringComparison.Ordinal);
         var end = message.IndexOf("</link>", StringComparison.Ordinal);
         if (start < 0 || end < start) { text.Text = message; return text; }
+        if (!canOpenSettings)
+        {
+            text.Text = message.Remove(end, 7).Remove(start, 6);
+            return text;
+        }
         text.Inlines.Add(new Run { Text = message[..start] });
         var link = new Hyperlink { Inlines = { new Run { Text = message[(start + 6)..end] } } };
         link.Click += (_, _) => AdminShellPage.Open(new(AdminRoute.IssueSettings));
@@ -401,6 +422,7 @@ public sealed partial class AdminIssuesPage : Page, IAdminPageSuspension, IAdmin
         if (_queue != null)
         {
             _counts.Changed -= CountsChanged;
+            _settingsAvailability.Changed -= SettingsAvailabilityChanged;
             _queue.Changed -= RenderQueue;
             _queue.Dispose();
             _queue = null;

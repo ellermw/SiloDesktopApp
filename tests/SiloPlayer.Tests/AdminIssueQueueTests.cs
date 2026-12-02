@@ -8,6 +8,33 @@ namespace SiloPlayer.Tests;
 public sealed class AdminIssueQueueTests
 {
     [Fact]
+    public async Task ATimeoutOnTheCurrentReadReportsFailureAndCanBeRetried()
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        using var owner = authority.Capture();
+        using var queue = new AdminIssueQueue(new(kit.Client), owner, new(AdminRoute.IssueQueue));
+        bool? requestWasCancelled = null;
+        kit.Http.Respond = (_, ct) =>
+        {
+            requestWasCancelled = ct.IsCancellationRequested;
+            throw new TaskCanceledException("Synthetic timeout");
+        };
+
+        await queue.RefreshAsync();
+        Assert.Equal(false, requestWasCancelled);
+        Assert.True(owner.IsCurrent);
+        Assert.False(queue.Loading);
+        Assert.Empty(queue.Rows);
+        Assert.NotNull(queue.Error);
+
+        kit.Http.Respond = (_, _) => Task.FromResult(Page("one", null));
+        await queue.RefreshAsync();
+        Assert.Null(queue.Error);
+        Assert.Equal("one", Assert.Single(queue.Rows).Id);
+    }
+
+    [Fact]
     public async Task FollowsOnlyUnvisitedCursorsDeduplicatesRowsAndKeepsRowsOnMoreError()
     {
         using var kit = AdminMonitorKit.Create();
@@ -64,6 +91,7 @@ public sealed class AdminIssueQueueTests
         await search;
         Assert.Equal("resolved", Assert.Single(queue.Rows).Id);
         Assert.False(queue.Loading);
+        Assert.Null(queue.Error);
         Assert.Equal("show", queue.Filter.ContentId);
     }
 

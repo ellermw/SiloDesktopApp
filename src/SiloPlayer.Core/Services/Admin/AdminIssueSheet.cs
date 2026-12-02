@@ -36,15 +36,15 @@ public sealed partial class AdminIssueSheet : IDisposable
         try
         {
             var issue = await _api.GetIssueAsync(_owner, _id, read.Token);
-            if (IsCurrent && ReferenceEquals(_read, read))
+            if (Current(read))
             {
                 Detail = issue.Id == _id ? issue : null;
                 if (Detail == null) Error = T("sheet.loadFailed");
             }
         }
-        catch (Exception error) when (!IsCurrent || !ReferenceEquals(_read, read) || error is OperationCanceledException) { }
         catch (Exception error)
         {
+            if (!Current(read)) return;
             if (error is ApiException { StatusCode: 404 }) Detail = null;
             Error = error switch
             {
@@ -63,6 +63,8 @@ public sealed partial class AdminIssueSheet : IDisposable
             }
         }
     }
+
+    private bool Current(CancellationTokenSource read) => IsCurrent && ReferenceEquals(_read, read) && !read.IsCancellationRequested;
 
     public static Uri? TrackerLink(string? value) =>
         Uri.TryCreate(value, UriKind.Absolute, out var link) && link.Scheme is "http" or "https" && link.Host.Length > 0 ? link : null;

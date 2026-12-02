@@ -37,7 +37,7 @@ internal static partial class AdminIssuesNativeFixture
     {
         public readonly ConcurrentQueue<string> Gets = new();
         public bool Enabled, FirstError, MoreError;
-        public int SheetStatus;
+        public int SheetStatus, SettingsStatus, QueueStatus;
         public TaskCompletionSource? QueueGate, SearchGate, SheetGate;
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -56,6 +56,7 @@ internal static partial class AdminIssuesNativeFixture
             }));
             if (path == Settings)
             {
+                if (request.Method == HttpMethod.Get && SettingsStatus != 0) return Problem(SettingsStatus, "Settings unavailable.");
                 if (request.Method == HttpMethod.Patch)
                 {
                     using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
@@ -71,6 +72,7 @@ internal static partial class AdminIssuesNativeFixture
                 return Json("""{"items":[]}""");
             if (path == Issues)
             {
+                if (QueueStatus != 0) return Problem(QueueStatus, "Issue queue unavailable.");
                 if (QueueGate is { } gate) await gate.Task.WaitAsync(ct);
                 if (query.Contains("q=deferred") && SearchGate is { } search) await search.Task.WaitAsync(ct);
                 if (FirstError) return Problem(503, "Queue temporarily unavailable.");
@@ -279,7 +281,36 @@ internal static partial class AdminIssuesNativeFixture
             await Until(() => inner.Content is AdminIssuesPage { Queue: { Loading: false, Filter.ContentId: null } } queuePage &&
                 Find<Button>(queuePage, "AdminIssueRow_primary") is { IsLoaded: true }, "Settings link opens the queue");
             Check(true, "Settings opens the default Issues queue through its Open queue button");
-            await ExerciseActionsAsync(window, host, (AdminIssuesPage)inner.Content, accessibility, server);
+            var activeQueue = (AdminIssuesPage)inner.Content;
+            await ExerciseActionsAsync(window, host, activeQueue, accessibility, server);
+
+            bool HasSettingsLink() => Find<Border>(activeQueue, "AdminIssuesDisabled")?.Child is TextBlock notice &&
+                notice.Inlines.OfType<Hyperlink>().Any();
+            Check(HasSettingsLink(), "the disabled reporting notice links to supported settings");
+            using var settingsCheck = services.GetRequiredService<AdminIssueSettingsController>();
+            server.SettingsStatus = 404;
+            await settingsCheck.OpenAsync();
+            await Until(() => Find<Button>(activeQueue, "AdminIssuesSettings") is { IsEnabled: false } && !HasSettingsLink(),
+                "the mounted queue removes its Settings links when settings become unsupported");
+            Check(ReferenceEquals(inner.Content, activeQueue) && AdminShellPage.CanOpenHref("/admin/issues"),
+                "a missing Settings endpoint does not hide a supported queue");
+            server.SettingsStatus = 0;
+            await settingsCheck.ReloadAsync();
+            await Until(() => Find<Button>(activeQueue, "AdminIssuesSettings") is { IsEnabled: true } && HasSettingsLink(),
+                "Settings links return when settings are supported again");
+
+            server.QueueStatus = 501;
+            Click(activeQueue, "AdminIssuesRefresh");
+            await Until(() => inner.Content is AdminDashboardPage && !AdminShellPage.CanOpenHref("/admin/issues"),
+                "an unsupported list endpoint closes the queue and blocks its deep link even when counts work");
+            await Resize(window, host, 1440);
+            var registry = AdminShellPage.CreateRegistry();
+            Check(registry.IsVisible(AdminRoute.IssueSettings) && !registry.IsVisible(AdminRoute.IssueQueue) &&
+                !AdminNavigation.SearchGroups("playback problems", registry.IsVisible).SelectMany(group => group.Pages)
+                    .Any(hit => hit.Route == AdminRoute.IssueQueue) &&
+                !Visuals(shell).OfType<Button>().Any(button => button.IsLoaded &&
+                    AutomationProperties.GetName(button) == AdminNavigation.SidebarLabel(AdminRoute.IssueQueue)),
+                "the unsupported queue is absent from search and the sidebar without hiding supported settings");
         }
         finally
         {

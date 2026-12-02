@@ -20,7 +20,11 @@ public static class AdminIssuesRegistration
         services.TryAddSingleton<AdminPluginsApi>();
         services.AddSingleton<AdminIssueCountStore>();
         services.AddSingleton<IAdminNavBadgeSource>(provider => provider.GetRequiredService<AdminIssueCountStore>());
-        services.AddSingleton(new AdminPageRegistration(AdminRoute.IssueQueue, typeof(AdminIssuesPage)));
+        services.AddSingleton(provider =>
+        {
+            var counts = provider.GetRequiredService<AdminIssueCountStore>();
+            return new AdminPageRegistration(AdminRoute.IssueQueue, typeof(AdminIssuesPage), () => counts.QueueAvailable);
+        });
         services.AddSingleton<AdminIssueSettingsAvailability>();
         services.AddTransient<AdminIssueSettingsController>();
         services.AddSingleton(provider =>

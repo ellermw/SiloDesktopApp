@@ -3,6 +3,7 @@ using SiloPlayer.Controls;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Catalog;
 using SiloPlayer.Core.Services;
+using SiloPlayer.Core.Services.Admin;
 using SiloPlayer.Services;
 using SiloPlayer.Views.Dialogs;
 using System.Text.Json;
@@ -44,7 +45,9 @@ public sealed partial class ItemDetailPage
     {
         _ = LoadTitleAllowanceActionsAsync(item, ct);
         var auth = App.Services.GetRequiredService<AuthService>();
-        if (item.Type is not ("movie" or "series" or "episode") || !AuthorizationPolicy.IsActingAdmin(auth)) return;
+        if (!AuthorizationPolicy.IsActingAdmin(auth)) return;
+        if (item.Type is "movie" or "series" or "season" or "episode") _ = LoadIssueQueueActionAsync(item, ct);
+        if (item.Type is not ("movie" or "series" or "episode")) return;
         var client = App.Services.GetRequiredService<SiloApiClient>(); var context = client.CaptureContext();
         async Task<JsonElement> Read(string path)
         {
@@ -63,6 +66,19 @@ public sealed partial class ItemDetailPage
         _offerMarkerDetection = Enabled(markers, "redetect_markers") && (item.Type == "episode" || Enabled(markers, "movie_credits"));
         _honorMarkerSettings = Enabled(markers, "detection_kind_settings");
         BuildMoreFlyout();
+    }
+
+    private async Task LoadIssueQueueActionAsync(MediaItemDetail item, CancellationToken ct)
+    {
+        if (App.Services.GetService<AdminIssueCountStore>() is not { QueueAvailable: null } counts ||
+            App.Services.GetService<AdminMonitorAuthority>() is not { } authority) return;
+        try
+        {
+            using var owner = authority.Capture(ct);
+            await counts.ProbeAsync(owner);
+            if (owner.IsCurrent && IsCurrentDetail(item.ContentId)) BuildMoreFlyout();
+        }
+        catch (OperationCanceledException) { }
     }
 
     private void CompleteCurrentMediaMenu(MediaItemDetail item)
@@ -106,7 +122,8 @@ public sealed partial class ItemDetailPage
         // Report an issue (ActionBar.tsx infoItems): any viewer the reporting status lets report, in its own group after the watch-party entries.
         if (ReportIssueOffered(item)) Add(() => SiloPlayer.Core.Localization.AppStrings.Get("web.issues.actions.reportProblem"), "report-problem", "flag", () => ShowReportIssueAsync(item), _ => ReportIssueOffered(item));
         if (admin) Add(() => SiloPlayer.Core.Localization.AppStrings.Get("web.detail.actions.viewPlayHistory"), "history", "history", async () => await new PlayHistoryDialog(item.ContentId) { XamlRoot = XamlRoot }.ShowAsync(), AuthorizationPolicy.IsActingAdmin);
-        if (admin && item.ContentId.Length > 0 && Admin.AdminShellPage.CanOpenHref("/admin/issues"))
+        if (admin && item.ContentId.Length > 0 && App.Services.GetService<AdminIssueCountStore>()?.QueueAvailable == true &&
+            Admin.AdminShellPage.CanOpenHref("/admin/issues"))
             Add(() => SiloPlayer.Core.Localization.AppStrings.Get("web.issues.actions.viewProblemReports"), "view-issues", "flag",
                 () => { Admin.AdminShellPage.TryOpenHref("/admin/issues?content_id=" + Uri.EscapeDataString(item.ContentId)); return Task.CompletedTask; },
                 AuthorizationPolicy.IsActingAdmin);
