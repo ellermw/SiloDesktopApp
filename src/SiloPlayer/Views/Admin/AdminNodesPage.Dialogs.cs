@@ -161,7 +161,8 @@ public sealed partial class AdminNodesPage
                 {
                     var line = new Grid { ColumnSpacing = 12 }; line.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); line.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
                     var text = new StackPanel(); var description = U.Text(row.Description, 14, !row.Reported); description.TextTrimming = TextTrimming.CharacterEllipsis; description.TextWrapping = TextWrapping.NoWrap; text.Children.Add(description);
-                    text.Children.Add(Mono(P(row.Path, 1024))); ToolTipService.SetToolTip(text, row.Title); line.Children.Add(text);
+                    // Folder names keep their places (official #5639).
+                    text.Children.Add(Mono(AdminPathText.Isolate(P(row.Path, 1024)))); ToolTipService.SetToolTip(text, row.Title); line.Children.Add(text);
                     var toggle = new ToggleSwitch { OffContent = "", OnContent = "", MinWidth = 0, IsOn = row.Selected, IsEnabled = !disabled }; Grid.SetColumn(toggle, 1);
                     AutomationProperties.SetName(toggle, T("web.admin.nodes.devicePicker.toggle", new { path = P(row.Path) }));
                     // The toggle reports its starting state once it is realized: only a change the admin made may stage a draft.

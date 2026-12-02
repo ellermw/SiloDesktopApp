@@ -111,7 +111,8 @@ public sealed partial class AdminLibrariesPage
             var current = new StackPanel();
             current.Children.Add(Strong(T("web.admin.common.folderBrowser.currentFolder"), 14));
             var currentPath = Mono("/", 12); currentPath.TextWrapping = TextWrapping.NoWrap; AutomationProperties.SetAutomationId(currentPath, "FolderBrowserCurrent");
-            current.Children.Add(new ScrollViewer { Content = currentPath, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, HorizontalScrollMode = ScrollMode.Enabled });
+            // The path scrolls in its own left-to-right box, so a long one opens at its start in a right-to-left interface (official #5639).
+            current.Children.Add(new ScrollViewer { Content = currentPath, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, HorizontalScrollMode = ScrollMode.Enabled, FlowDirection = FlowDirection.LeftToRight });
             head.Children.Add(current);
             var tools = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
             var up = Action(T("web.admin.common.folderBrowser.up"), "FolderBrowserUp", "arrow-up", "GhostButtonStyle", gap: 10);
@@ -143,7 +144,9 @@ public sealed partial class AdminLibrariesPage
             void Render()
             {
                 var state = session.State;
-                currentPath.Text = state.ResolvedPath;
+                currentPath.Text = AdminPathText.Isolate(state.ResolvedPath); // each folder name keeps its own direction and place
+                // A short path stays on the page's start side, as the official align-with-page.
+                currentPath.HorizontalAlignment = current.FlowDirection == FlowDirection.RightToLeft ? HorizontalAlignment.Right : HorizontalAlignment.Left;
                 validation.Text = state.ValidationError ?? (state.Error ?? "");
                 validation.Visibility = validation.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
                 already.Visibility = state.AlreadyAdded ? Visibility.Visible : Visibility.Collapsed;

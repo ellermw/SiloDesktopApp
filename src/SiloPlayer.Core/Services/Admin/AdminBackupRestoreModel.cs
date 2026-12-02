@@ -628,7 +628,8 @@ public static class AdminBackupRestoreModel
             case "library":
                 var local = item.Library?.LocalId is { } localId && names.Local.TryGetValue(localId, out var named) ? named : null;
                 if (State(item) == AdminRestoreItemState.Same) return T("web.admin.backups.restore.row.sameFolders", new { name = local ?? PlainName(item.Label) });
-                return item.Library?.Paths is { } paths ? string.Join(", ", paths.Select(path => AdminBackupText.Plain(path, 400))) : null;
+                // Each folder path reads left to right as a unit, folder by folder (official FolderPaths with PathText, #5639).
+                return item.Library?.Paths is { } paths ? string.Join(", ", paths.Select(path => AdminPathText.Whole(AdminBackupText.Plain(path, 400)))) : null;
             case "plugin":
                 return item.Plugin?.InstalledVersion is { Length: > 0 } version ? T("web.admin.backups.restore.row.pluginInstalled", new { version })
                     : T("web.admin.backups.restore.row.pluginNotInstalled");

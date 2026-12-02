@@ -22,8 +22,5 @@ public static class ItemTypeLabels
     };
 
     /// <summary>The kind in the interface language, or the kind itself when the catalog has no label for it.</summary>
-    public static string Label(string type) => KeyFor(type) is { } key ? AppStrings.Get(key, fallback: EnglishFallback(type)) : type;
-
-    // Official 5b953b3c6 (#5142) added web.search.typePodcast; the shipped catalog predates it, so English stands in until it is regenerated.
-    private static string? EnglishFallback(string type) => type == "podcast" ? "Podcast" : null;
+    public static string Label(string type) => KeyFor(type) is { } key ? AppStrings.Get(key) : type;
 }

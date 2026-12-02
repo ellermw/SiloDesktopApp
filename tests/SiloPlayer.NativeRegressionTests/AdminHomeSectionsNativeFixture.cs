@@ -50,6 +50,7 @@ internal static class AdminHomeSectionsNativeFixture
         internal TaskCompletionSource? GateOrder;
         internal bool FailLibraries, FailList, FailNextDelete412, LoseNextPatch, ConflictNextPatch, LoseNextCreate, RefuseNextCreate, RefuseNextSetting, RefuseDefaultsFor2, RefuseNextPatchCount, TruncateCollections;
         internal string? RefusePatchDetail;
+        internal int PreviewStatus;
         internal string NextUpMode = "\"combined\"", NewFirst = "false";
 
         internal Server()
@@ -81,7 +82,12 @@ internal static class AdminHomeSectionsNativeFixture
                 return Json("""
                 {"categories":[{"category":"library_staples","recipes":[ {"type":"recently_added","category":"library_staples","presets":[{"key":"recent","display_name":"Recently added","description_short":"The latest titles.","default_params":{}}]}, {"type":"trending_on_server","category":"popular","presets":[{"key":"tr_24h","display_name":"Trending on this server","description_short":"x","default_params":{"window":"24h"}},{"key":"tr_7d","display_name":"Trending this week","description_short":"x","default_params":{"window":"7d"}}]}, {"type":"collection","category":"custom","presets":[{"key":"collection","display_name":"A collection","description_short":"A collection","default_params":{}}]}, {"type":"collection_posters","category":"custom","presets":[{"key":"collection_posters","display_name":"A row of collections","description_short":"x","default_params":{}}]}, {"type":"custom_filter","category":"custom","presets":[{"key":"rules","display_name":"Rules","description_short":"x","default_params":{"filter_type":"movie","sort":"title","order":"asc"}}]}, {"type":"next_up","category":"x","presets":[{"key":"n","display_name":"Next up","description_short":"x","default_params":{}}]}]}]}
                 """);
-            if (path == "/api/v2/admin/sections/preview") return Json("""{"items":[{"content_id":"movie:synthetic","title":"Synthetic preview title"}],"total_count":1}""");
+            if (path == "/api/v2/admin/sections/preview")
+            {
+                if (PreviewStatus == 422) return Problem(422, "sort is not supported.", type: "validation_failed");
+                if (PreviewStatus == 500) return Problem(500, "Synthetic internal detail.", type: "internal_error");
+                return Json("""{"items":[{"content_id":"movie:synthetic","title":"Synthetic preview title"}],"total_count":1}""");
+            }
             if (path == "/api/v2/admin/collections") return Json((TruncateCollections ? """{"page":{"has_more":true,"next_cursor":"more"},"items":[""" : """{"items":[""") + """{"id":"c1","title":"Synthetic collection","collection_type":"manual","visibility":"visible","library_id":"1","library_ids":["1"],"item_count":3},{"id":"c2","title":"Synthetic smart picks","collection_type":"smart","visibility":"visible","library_id":"2","library_ids":["2"],"item_count":5},{"id":"c3","title":"Synthetic shared list","collection_type":"tmdb_list","visibility":"visible","library_id":"1","library_ids":["1","2"],"item_count":1},{"id":"c4","title":"Synthetic hidden","collection_type":"manual","visibility":"hidden","library_id":"1","library_ids":["1"]}]}""");
             if (path == "/api/v2/admin/collections/c1") return Json("""{"id":"c1","title":"Synthetic collection","visibility":"visible"}""");
             if (path.StartsWith("/api/v2/admin/collections/", StringComparison.Ordinal)) return Problem(404, "Not found.");
@@ -277,6 +283,21 @@ internal static class AdminHomeSectionsNativeFixture
             Check(Texts(page).Any(text => text.StartsWith("The outcome is unknown.", StringComparison.Ordinal)), "the unknown outcome is explained");
             await Click(page, "HomeSectionsReload"); await Until(() => page.Controller!.CanWrite);
 
+            // ── Row-menu preview: validation reason, generic failure, and retry ──
+            server.PreviewStatus = 422;
+            await Menu(page, "Changed on server", "Preview");
+            await DialogTexts(window, "The preview can't show this row: sort is not supported.");
+            await Press(window, "Close");
+            server.PreviewStatus = 500;
+            await Menu(page, "Changed on server", "Preview");
+            var failedPreview = await DialogTexts(window, "The preview didn't load. The row still saves.");
+            Check(!failedPreview.Any(text => text.Contains("Synthetic internal detail.")), "row-menu preview hides non-validation error details");
+            await Press(window, "Close");
+            server.PreviewStatus = 0;
+            await Menu(page, "Changed on server", "Preview");
+            await DialogTexts(window, "Synthetic preview title");
+            await Press(window, "Close");
+
             // ── Row menu: hero and ordering ──
             await Menu(page, "Synthetic collection row", "Move to top"); await Until(() => server.Requests.Any(item => item.Method == "PUT" && item.Path.StartsWith("/api/v2/admin/sections/order")) && page.Controller!.CanWrite);
             var reorder = server.Requests.Last(item => item.Method == "PUT" && item.Path.StartsWith("/api/v2/admin/sections/order"));
@@ -404,10 +425,25 @@ internal static class AdminHomeSectionsNativeFixture
             Find<CheckBox>(page, "HomeSectionLibrary_1")!.Focus(FocusState.Programmatic); await Until(() => IsFocused(page, "HomeSectionLibrary_1"), "focus on the rule editor's library box");
             Toggle(Find<CheckBox>(page, "HomeSectionLibrary_1")!); await Until(() => Find<CheckBox>(page, "HomeSectionLibraryAll") is { IsChecked: false } && Find<CheckBox>(page, "HomeSectionLibrary_1") is { IsChecked: true, IsLoaded: true } && IsFocused(page, "HomeSectionLibrary_1"), "rule editor library picked and focused");
             Check(IsFocused(page, "HomeSectionLibrary_1") && Find<CheckBox>(page, "HomeSectionLibrary_1") is { IsChecked: true }, "choosing a library in the rule editor keeps keyboard focus through the rebuild of the rules");
+            var canSaveBeforePreview = Find<Button>(page, "HomeSectionSave")!.IsEnabled;
+            server.PreviewStatus = 422;
+            await Click(page, "HomeSectionPreview");
+            await Until(() => Texts(page).Contains("The preview can't show this row: sort is not supported."), "server validation reason in Add row");
+            Check(Find<Button>(page, "HomeSectionSave")!.IsEnabled == canSaveBeforePreview, "preview rejection is separate from saving the draft");
+            server.PreviewStatus = 500;
+            await Click(page, "HomeSectionPreview");
+            await Until(() => Texts(page).Contains("The preview didn't load. The row still saves."), "generic preview failure");
+            Check(!Texts(page).Any(text => text.Contains("Synthetic internal detail.")), "preview hides non-validation error details");
+            server.PreviewStatus = 0;
+            await Click(page, "HomeSectionPreview");
+            await Until(() => Texts(page).Contains("Synthetic preview title"), "successful retry replaces preview error");
             await Click(page, "HomeSectionCancel"); await Dialog(window, "Discard"); await Until(() => Find<FrameworkElement>(page, "HomeSectionEditor") == null && page.Controller!.CanWrite);
 
             // ── Edit row: an untouched editor, a stale save, then merge ──
+            server.PreviewStatus = 422;
             await Menu(page, "Changed on server", "Edit row…"); await Until(() => Find<TextBox>(page, "HomeSectionTitle") is { IsLoaded: true } && Find<Expander>(page, "HomeSectionMoreOptions") is { IsLoaded: true }, "the form is realized"); await Settled(window);
+            await Until(() => Texts(page).Contains("The preview can't show this row: sort is not supported."), "server validation reason in Edit row");
+            server.PreviewStatus = 0;
             var writesAtOpen = Writes();
             await Click(page, "HomeSectionCancel"); await Until(() => Find<FrameworkElement>(page, "HomeSectionEditor") == null, "untouched editor closed without a prompt");
             Check(Writes() == writesAtOpen, "an untouched editor closes without asking and sends nothing");

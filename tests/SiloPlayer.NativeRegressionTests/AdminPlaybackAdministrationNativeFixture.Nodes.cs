@@ -185,6 +185,13 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
             Check(Find<TextBox>(dialog, "Node_url").IsEnabled && Find<ComboBox>(dialog, "Node_source_access").IsEnabled, "[nodes refresh] fields the node does not declare stay editable");
             Check(All(dialog).OfType<TextBlock>().Count(t => t.Text == "Set by this node\u2019s environment. Change it there and restart the node.") == 4, "[nodes refresh] each declared field carries the official note");
             Check(All(dialog).OfType<ToggleSwitch>().All(toggle => !toggle.IsEnabled) && !All(dialog).OfType<Button>().Any(b => AutomationProperties.GetAutomationId(b) == "NodeDevicesInherit"), "[nodes refresh] the device switches are disabled and Use cluster default is hidden");
+            const string devicePath = "/dev/dri/renderD128";
+            Check(All(dialog).OfType<Grid>().Where(row => row.Children.OfType<ToggleSwitch>().Any())
+                .SelectMany(row => row.Children.OfType<StackPanel>()).Any(text =>
+                    text.Children.OfType<TextBlock>().Any(block => block.Text == "Synthetic GPU") &&
+                    text.Children.OfType<TextBlock>().Any(block => block.Text == AdminPathText.Isolate(devicePath)) &&
+                    ToolTipService.GetToolTip(text) as string == devicePath + " — Synthetic GPU"),
+                "[nodes refresh] the device row shows its description, path and tooltip beside the switch");
             Check(Find<TextBox>(dialog, "Node_url").FlowDirection == FlowDirection.LeftToRight, "[nodes refresh] the URL field reads left to right");
             await Capture(dialog, "nodes-refresh-editor-env.png");
             Find<TextBox>(dialog, "Node_url").Text = "https://moved.invalid"; await Task.Delay(200); var before = server.Count("PUT", "/n-env");

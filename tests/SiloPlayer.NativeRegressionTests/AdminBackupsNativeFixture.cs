@@ -184,6 +184,8 @@ internal static class AdminBackupsNativeFixture
         /// <summary>Synthetic names and paths far longer than a restore row, so that the row has to cut them.</summary>
         internal const string LongName = "Quarterly archive of the family holiday recordings and every other long synthetic title that keeps going on and on";
         internal const string LongPath = "/mnt/synthetic/storage/volume-one/archive/media/movies/very/long/folder/name/that/does/not/end/anywhere/near/the/edge/of/the/row/at/all";
+        /// <summary>Two Arabic folder names after a Latin one: drawn as one run they would trade places (official #5639).</summary>
+        internal const string ArabicPath = "/mnt/أفلام/عربي";
         internal const string LongEmail = "a.very.long.synthetic.address.for.a.long.named.account.that.keeps.going@mail.example.invalid";
 
         /// <summary>A name that tries to fake a line and reorder the text after it.</summary>
@@ -230,7 +232,7 @@ internal static class AdminBackupsNativeFixture
                 ["sections"] = new object[]
                 {
                     Part("libraries", Row("lib-1", "library", Hostile, "differs", ("missing_blobs", new[] { "m1" }), ("library", new Dictionary<string, object?> { ["type"] = "movies", ["paths"] = new[] { "/media/movies" } })),
-                        Library("lib-long", LongName, LongPath), Library("lib-mixed", LongName, "/m"), Library("lib-short", "Short", "/m")),
+                        Library("lib-long", LongName, LongPath), Library("lib-mixed", LongName, "/m"), Library("lib-short", "Short", ArabicPath)),
                     Part("collections", Template("t1", ["title", "libraries", "future_code"]), Template("t2", ["sort order", "3 collection items"])),
                     Part("home_sections", Row("section:9", "home_section", "Row nine", "differs", ("home_section", new Dictionary<string, object?>
                         { ["scope"] = "home", ["section_type"] = "recently_released", ["local_id"] = "7", ["changes"] = new[] { "item_limit", "collection_items" }, ["missing_collection_items"] = 3 }))),
@@ -610,7 +612,7 @@ internal static class AdminBackupsNativeFixture
             Check(string.IsNullOrEmpty(AutomationProperties.GetHelpText(Find<CheckBox>(restorePage, "RestoreAccount-u1")!)), "an account labeled by its email does not repeat the email under its name");
             Check(Descendants(restorePage).OfType<TextBlock>().Any(text => text.Text == AdminText.T("web.admin.backups.restore.users.mergeInto", new { name = "a@example.test" })), "a merge target with no username is named by its email");
             Check(AutomationProperties.GetName(Find<CheckBox>(restorePage, "RestoreProfile-u1-p1")!) == "Kids room", "a profile name with a direction isolate and a line break shows as plain text");
-            Check(!Descendants(restorePage).OfType<TextBlock>().Any(text => text.Text.Any(IsHostile)), "no restore text carries a control or direction character from a name");
+            Check(!Descendants(restorePage).OfType<TextBlock>().Any(text => WithoutPathIsolates(text.Text).Any(IsHostile)), "no restore text carries a control or direction character from a name");
             // A wide row shares its line 3:2 (an account 9:11) between the name and the detail, each no wider than its text (official #4978), so whatever is
             // too long ends in an ellipsis inside its own share, and a short one is neither cut nor stretched.
             (TextBlock Name, TextBlock Detail, SiloPlayer.Controls.ShareRowPanel Panel) Pair(string nameId, string detailId) =>
@@ -631,6 +633,8 @@ internal static class AdminBackupsNativeFixture
             Check(mixed.Name.IsTextTrimmed && !mixed.Detail.IsTextTrimmed && mixed.Name.ActualWidth > mixedRoom * .6 + 2 && mixed.Name.ActualWidth + mixed.Panel.Spacing + mixed.Detail.ActualWidth <= mixed.Panel.ActualWidth + 1.5,
                 "a long name takes the room a short detail leaves, past its 60% share (" + Describe(mixed) + ")");
             var shortRow = Pair("RestoreItemName-libraries-lib-short", "RestoreItemDetail-libraries-lib-short");
+            Check(await BidiPathOrder.LeftToRightAsync(shortRow.Detail, "أفلام", "عربي", "restore row"),
+                "a library path's Arabic folder names keep their places, left to right (official #5639)");
             Check(!shortRow.Name.IsTextTrimmed && !shortRow.Detail.IsTextTrimmed && Math.Abs(shortRow.Name.ActualWidth + shortRow.Panel.Spacing + shortRow.Detail.ActualWidth - shortRow.Panel.ActualWidth) < 1.5 && shortRow.Panel.ActualWidth < both.Panel.ActualWidth * .3,
                 "a short name and detail are neither cut nor stretched across the line (" + Describe(shortRow) + ")");
             var account = Pair("RestoreAccountName-u2", "RestoreAccountContact-u2");
@@ -697,7 +701,7 @@ internal static class AdminBackupsNativeFixture
                 Program.Log("INFO: focus holder state=" + holderState?.FocusState + ", loaded=" + holderState?.IsLoaded + ", tabStop=" + holderState?.IsTabStop + ", shownStep=" + Field(restorePage, "_shownStep")
                     + ", focused=" + focusedNow?.GetType().Name + "/" + (focusedNow as FrameworkElement)?.Name + ", reviewFocus=" + Find<Button>(restorePage, "RestoreBack")?.FocusState);
             }
-            Check(!Descendants(restorePage).OfType<TextBlock>().Any(text => text.Text.Any(IsHostile)), "the review's sentences and left-out list carry no control or direction character from a name");
+            Check(!Descendants(restorePage).OfType<TextBlock>().Any(text => WithoutPathIsolates(text.Text).Any(IsHostile)), "the review's sentences and left-out list carry no control or direction character from a name");
             Check(Field(restorePage, "_currentStepHolder") is ContentControl { FocusState: not FocusState.Unfocused }, "a step change moves keyboard focus to the current step in the step list");
             Check(Descendants(restorePage).OfType<TextBlock>().Any(text => text.Text.Contains("Movies evil tail", StringComparison.Ordinal)), "the review names the library by its plain text");
             await CaptureWidths(outer, "restore-review");
@@ -991,6 +995,14 @@ internal static class AdminBackupsNativeFixture
         visited.Add(FocusedId(root));
         for (var i = 0; i < limit && visited[^1] != stopId && await TabAsync(root); i++) visited.Add(FocusedId(root));
         return visited;
+    }
+
+    // The app's own path isolates (AdminPathText, official PathText) are layout, not text from a name.
+    private static string WithoutPathIsolates(string text)
+    {
+        foreach (var path in new[] { "/media/movies", Server.LongPath, "/m", Server.ArabicPath })
+            text = text.Replace(SiloPlayer.Core.Services.Admin.AdminPathText.Whole(path), path, StringComparison.Ordinal);
+        return text;
     }
 
     private static bool IsHostile(char value) => char.IsControl(value) || value is >= (char)0x202A and <= (char)0x202E or >= (char)0x2066 and <= (char)0x2069 or (char)0x2028 or (char)0x2029;

@@ -101,6 +101,11 @@ internal static class AccountCoverageNativeFixture
                 await AccountAdvancedNativeFixture.RunAsync(frame, page, vm, wire.Advanced);
                 return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_ACCOUNT_COVERAGE_CASE") == "connect-address")
+            {
+                await ConnectAddressAsync(frame, page, wire);
+                return;
+            }
             var seeks = Descendants<ComboBox>((DependencyObject)page.FindName("PlaybackPanel"))
                 .Where(combo => combo.Header?.ToString()?.EndsWith("(seconds)") == true).ToArray();
             if (seeks.Length != 4 || seeks.Any(combo => !combo.IsEnabled || combo.SelectedItem is not int))
@@ -452,6 +457,60 @@ internal static class AccountCoverageNativeFixture
     private static object? Read(object value, string name) => value.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(value);
     private static void Set(object value, string name, object field) => value.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(value, field);
     private static void Invoke(object value, string name, params object[] args) => value.GetType().GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(value, args);
+    private static async Task ConnectAddressAsync(Frame frame, SettingsPage page, Wire wire)
+    {
+        const string local = "https://account-coverage-fixture.invalid";
+        const string published = "https://share.fixture.invalid:8443";
+        var host = (FrameworkElement)page.FindName("ConnectAppsContentHost");
+        IEnumerable<string> Texts() => Descendants<TextBlock>(host).Select(text => text.Text);
+        bool HasCopy() => Descendants<Button>(host).Any(button => Equals(button.Content, "Copy"));
+        async Task OpenSiloAsync()
+        {
+            Invoke(page, "ShowSettingsDetail", page.FindName("ConnectAppsTab"));
+            await UntilAsync(() => Descendants<Button>(host).Any(button => Equals(button.Content, "Silo app or website")));
+            InvokeButton(Descendants<Button>(host).Single(button => Equals(button.Content, "Silo app or website")));
+        }
+
+        wire.ConnectMode = "oauth";
+        wire.ConnectionsGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        await OpenSiloAsync();
+        await UntilAsync(() => Texts().Contains("Signing in on a TV") && wire.ConnectionsReads == 1);
+        if (HasCopy() || Texts().Any(text => text.Contains(local) || text.Contains("/activate")))
+            throw new InvalidOperationException("The address or TV activation appeared while discovery was pending.");
+        wire.ConnectionsGate.SetResult(Reply(new { endpoints = new[] { new { kind = "public", url = published } } }));
+        await UntilAsync(() => HasCopy() && Texts().Contains(published) && Texts().Any(text => text.Contains(published + "/activate")));
+        if (Descendants<TextBlock>(host).Single(text => text.Text == published).FlowDirection != FlowDirection.LeftToRight)
+            throw new InvalidOperationException("The public server address must read left to right.");
+        await CaptureAsync(frame, "connect-apps-public-address.png");
+        Program.Log("PASS: public address and TV activation wait for discovery, then show the published address");
+
+        Invoke(page, "ShowSettingsOverview");
+        wire.ConnectionsGate = null;
+        wire.ConnectMode = "password";
+        await OpenSiloAsync();
+        await UntilAsync(() => wire.ConnectionsReads == 2 && HasCopy() && Texts().Contains(local));
+        Program.Log("PASS: coming back reads connections again and a failed read uses the current address");
+
+        Invoke(page, "ShowSettingsOverview");
+        wire.ConnectionsGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        wire.ConnectionsGate.SetResult(new HttpResponseMessage(HttpStatusCode.OK)
+            { Content = new StringContent("null", System.Text.Encoding.UTF8, "application/json") });
+        await OpenSiloAsync();
+        await UntilAsync(() => wire.ConnectionsReads == 3 && HasCopy() && Texts().Contains(local));
+        Program.Log("PASS: an empty connections document also uses the current address");
+
+        Invoke(page, "ShowSettingsOverview");
+        wire.ConnectMode = "network";
+        wire.ConnectionsGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        await OpenSiloAsync();
+        await UntilAsync(() => wire.ConnectionsReads == 4 && HasCopy() && Texts().Contains(local));
+        wire.ConnectionsGate.SetResult(Reply(new { endpoints = new[] { new { kind = "public", url = published } } }));
+        await Task.Delay(100);
+        if (!Texts().Contains(local) || Texts().Contains(published))
+            throw new InvalidOperationException("A network sign-in must continue to use the current address.");
+        Program.Log("PASS: network sign-in uses the current address throughout discovery");
+    }
+
     private static void InvokeButton(Button button) => ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)!).Invoke();
     private static async Task UntilAsync(Func<bool> ready) { for (var i = 0; i < 160; i++) { if (ready()) return; await Task.Delay(25); } throw new TimeoutException("Account coverage native state timed out."); }
     private static async Task LayoutAsync(FrameworkElement value)
@@ -511,6 +570,9 @@ internal static class AccountCoverageNativeFixture
         internal int RecoveryRequests, RecoverySaves, RecoveryLookups, RecoveryLogouts;
         internal int PolicyMinimum = 8;
         internal bool RecoveryAvailable = true;
+        internal string ConnectMode = "password";
+        internal int ConnectionsReads;
+        internal TaskCompletionSource<HttpResponseMessage>? ConnectionsGate;
         internal HttpStatusCode RecoveryAvailabilityStatus = HttpStatusCode.OK, RecoveryLookupStatus = HttpStatusCode.OK, RecoveryCompleteStatus = HttpStatusCode.OK;
         internal TaskCompletionSource<HttpResponseMessage>? RecoveryRequestGate, RecoverySaveGate;
         private static readonly JsonElement Schema = JsonSerializer.Deserialize<JsonElement>("""
@@ -526,6 +588,11 @@ internal static class AccountCoverageNativeFixture
         {
             if (AdvancedActive && Advanced.Handle(request, ct) is { } advanced) return advanced;
             var path = request.RequestUri!.AbsolutePath; var method = request.Method.Method;
+            if (path == "/api/v2/system/connections")
+            {
+                ConnectionsReads++;
+                return ConnectionsGate?.Task.WaitAsync(ct) ?? Task.FromResult(Reply(new { }, HttpStatusCode.NotFound));
+            }
             if (path == "/api/v2/recommendations/taste-seed" && method == "POST") { TasteWrites++; return TasteGate?.Task.WaitAsync(ct) ?? Task.FromResult(Reply(new { added = 3 })); }
             if (path == "/api/v2/watch-providers/fixture/auth/api-key" && method == "POST") return ProviderWriteAsync(request, ct);
             if (path == "/api/v2/auth/password-policy") return Task.FromResult(Reply(new { minimum_length = PolicyMinimum, maximum_bytes = 72 }));
@@ -550,6 +617,8 @@ internal static class AccountCoverageNativeFixture
             else if (path == "/api/v2/theme/admin-css") body = new { vars = JsonSerializer.Serialize(new Dictionary<string, string> { ["background"] = "#101722", ["foreground"] = "#F4F8FF", ["card"] = "#151E2B", ["card-foreground"] = "#F4F8FF", ["popover"] = "#121A25", ["popover-foreground"] = "#F4F8FF", ["primary"] = "#78AEFC", ["primary-foreground"] = "#0F1722", ["secondary"] = "#1B2634", ["secondary-foreground"] = "#D7E2F1", ["muted"] = "#151E2B", ["muted-foreground"] = "#90A0B5", ["surface"] = "#151E2B", ["surface-raised"] = "#223245", ["surface-hover"] = "#1D2A3B", ["accent"] = "#203043", ["accent-foreground"] = "#F4F8FF", ["border"] = "#28384D", ["input"] = "#182231", ["ring"] = "#78AEFC", ["destructive"] = "#EF6B73", ["destructive-foreground"] = "#FFFFFF", ["ambient"] = "#78AEFC" }), raw_css = "" };
             else if (path == "/api/v2/recommendations/taste-seed/items") body = new { items = Enumerable.Range(1, 15).Select(index => new { id = "taste-" + index, content_id = "taste-" + index, type = "movie", title = "Fixture title " + index, year = 2000 + index, user_state = new { is_favorite = false } }).ToArray(), page = new { has_more = false } };
             else if (path == "/api/v2/compat/connect-info") body = new { jellyfin = new { enabled = false, pending_restart = false, public_url = "", server_name = "Fixture Silo" }, account = new { password_login_available = true } };
+            else if (path == "/api/v2/auth/providers") body = new { password_login = ConnectMode == "password", items = new[] { new { id = "fixture-provider", mode = ConnectMode, display_name = "Fixture provider", native_start_path = "/api/v2/auth/fixture-provider/start" } } };
+            else if (path == "/api/v2/account/identities") body = new { items = new[] { new { provider_id = "fixture-provider", provider_name = "Fixture provider" } } };
             else if (path == "/api/v2/card-overlays/config") body = new { enabled = true, preset = "standard", items = new { }, quick_actions_enabled = true, quick_actions = "both" };
             else if (path == "/api/v2/recommendations/taste-profile") body = new { genre_preferences = Array.Empty<object>(), total_ratings = 0, total_favorites = 0 };
             else if (path == "/api/v2/watch-providers") body = new { items = new[] { new { key = "fixture", display_name = "Fixture provider", capabilities = new { import_watched = true, import_progress = true, export_watched = true, export_unwatched = true, scrobble_playback = true }, connection_config_schema = Schema } } };

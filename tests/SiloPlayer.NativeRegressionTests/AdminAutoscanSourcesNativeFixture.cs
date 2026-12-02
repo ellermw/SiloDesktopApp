@@ -75,8 +75,20 @@ internal static partial class AdminAutoscanSourcesNativeFixture
             Need<TextBox>(shell, "AutoscanConnectionName").Text = "Fixture Radarr";
             Need<TextBox>(shell, "AutoscanConnectionUrl").Text = "https://radarr.fixture.invalid";
             Need<PasswordBox>(shell, "AutoscanConnectionKey").Password = "synthetic-write-only-key";
+            // A failed test reads as the WebUI's red notice (official #5640), at default and Extra Large text; a passing one is plain text again.
+            const string refused = "Unauthorized: the API key was refused";
+            server.TestFailure = refused; await Invoke(Need<Button>(shell, "AutoscanConnectionTest"));
+            await Until(() => Texts(shell).Contains(refused));
+            var testEditor = Need<Grid>(shell, "AutoscanEditor"); var refusal = Descendants(shell).OfType<TextBlock>().First(t => t.Text == refused);
+            foreach (var size in ScrollbarGutterSurfaces.Sizes)
+            { ScrollbarGutterProbe.TextSize(testEditor, size); refusal.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = .5 }); await Task.Delay(300); await Capture(testEditor, $"autoscan-connection-test-failed-{size}.png"); }
+            ScrollbarGutterProbe.TextSize(testEditor, "default");
+            Check(Notice(refusal) is { Visibility: Visibility.Visible } && AutomationProperties.GetAutomationId(refusal) == "AutoscanConnectionTestFailure" && Need<TextBlock>(shell, "AutoscanConnectionTestResult").Text.Length == 0,
+                "a failed connection test shows its reason in the red notice");
+            server.TestFailure = null;
             await Invoke(Need<Button>(shell, "AutoscanConnectionTest"));
             await Until(() => Need<TextBlock>(shell, "AutoscanConnectionTestResult").Text == "Connected (vsynthetic)");
+            Check(Notice(refusal) is { Visibility: Visibility.Collapsed }, "a passing test after a failure shows plain text, without the notice");
             await Invoke(Need<Button>(shell, "AutoscanConnectionCreate")); await Settled(page);
             Check(server.ConnectionWrites == 1 && server.LastConnectionBody?.Contains("api_key_ref") == true, "inline server creation uses the write-only credential contract once");
             Need<ToggleSwitch>(shell, "ProviderField_flag").IsOn = true;
@@ -133,9 +145,16 @@ internal static partial class AdminAutoscanSourcesNativeFixture
             Need<TextBox>(shell, "AutoscanMappingFrom_0").Text = "/arr/movies"; Need<TextBox>(shell, "AutoscanLabel").Text = "Webhook retry";
             await Invoke(Need<Button>(shell, "AutoscanEditorSave")); await Settled(page);
             await Until(() => Find<Button>(shell, "AutoscanWebhookGenerate") is { Visibility: Visibility.Visible, IsEnabled: true });
+            // The created source without an endpoint leads with the WebUI's red notice and its title (official #5640), at default and Extra Large text.
+            var hookEditor = Need<Grid>(shell, "AutoscanEditor");
+            foreach (var size in ScrollbarGutterSurfaces.Sizes) { ScrollbarGutterProbe.TextSize(hookEditor, size); await Task.Delay(200); await Capture(hookEditor, $"autoscan-webhook-failed-{size}.png"); }
+            ScrollbarGutterProbe.TextSize(hookEditor, "default");
+            var hookTitle = Descendants(shell).OfType<TextBlock>().FirstOrDefault(t => t.Text == "Couldn't generate the webhook URL");
+            Check(hookTitle != null && Notice(hookTitle) is { Visibility: Visibility.Visible }, "a webhook source created without an endpoint leads with the red notice and its title");
             Check(Texts(shell).Contains("Almost done — connect your service") && Need<TextBlock>(shell, "AutoscanEditorError").Text.Length > 0 && Need<Button>(shell, "AutoscanWebhookCopy").IsEnabled == false, "failed endpoint generation is reported and offers a retry");
             await Invoke(Need<Button>(shell, "AutoscanWebhookGenerate")); await Settled(page);
             await Until(() => Find<Button>(shell, "AutoscanWebhookCopy") is { IsEnabled: true });
+            Check(Notice(hookTitle!) is { Visibility: Visibility.Collapsed }, "the webhook notice goes once the endpoint exists");
             Check(server.Requests.Count(r => r == "POST /api/v2/admin/autoscan/sources") == createsBefore + 1, "retrying endpoint generation never repeats the source creation");
             await Invoke(Need<Button>(shell, "AutoscanEditorSave")); await Until(() => Find<Grid>(shell, "AutoscanEditor") == null);
             server.Sources.Clear();
@@ -195,6 +214,15 @@ internal static partial class AdminAutoscanSourcesNativeFixture
             window.Content = previousContent;
             servicesField.SetValue(null, previousServices);
         }
+    }
+    /// <summary>The red notice holding <paramref name="label"/>: the tint, a 1px border and the label red (official #5640); null when it is not in one.</summary>
+    private static Border? Notice(TextBlock label)
+    {
+        var resources = Application.Current.Resources;
+        for (DependencyObject? node = VisualTreeHelper.GetParent(label); node != null; node = VisualTreeHelper.GetParent(node))
+            if (node is Border border)
+                return ReferenceEquals(border.Background, resources["ErrorTintBrush"]) && border.BorderThickness.Top == 1 && ReferenceEquals(label.Foreground, resources["ErrorLabelBrush"]) ? border : null;
+        return null;
     }
     private static void Check(bool condition, string label)
     { Program.Log((condition ? "PASS: " : "FAIL: ") + label); if (!condition) throw new InvalidOperationException(label); }

@@ -75,6 +75,7 @@ internal static class AutoscanUi
             "x" => "M18 6 6 18 M6 6l12 12",
             "triangle-alert" => "m10.3 3.86-8.48 14.14A2 2 0 0 0 3.53 21h16.94a2 2 0 0 0 1.71-3L13.7 3.86a2 2 0 0 0-3.4 0 M12 9v4 M12 17h.01",
             "circle-check" => "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0 M8 12l3 3 5-6",
+            "circle-x" => "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0 M15 9l-6 6 M9 9l6 6",
             _ => "M12 5v14 M5 12h14"
         };
         var path = SiloPlayer.Controls.WebUiIcon.CreatePath(data);
