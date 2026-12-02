@@ -86,6 +86,9 @@ internal static partial class ConditionalEditorsNativeFixture
             Check(wire.Movie.Title == "The Draft" && wire.Movie.LockedFields.SequenceEqual([0, 14, 15, 99]), "text save replaced the artwork or unknown locks");
             Check(showing.Status == Windows.Foundation.AsyncStatus.Started, "modern Save closed the workspace");
             await CaptureAsync(dialog, "metadata-workspace-details-wide.png");
+            var bounds = BoundsIn(Descendants<Border>(dialog).First(border => border.Name == "BackgroundElement"), dialog);
+            var field = BoundsIn(Box(dialog, "Title"), dialog);
+            Check(field.Width > 0 && field.Right <= bounds.Right, $"the wide workspace clips its title field: {field.Right} > {bounds.Right}");
             Close(dialog);
             await showing;
         }

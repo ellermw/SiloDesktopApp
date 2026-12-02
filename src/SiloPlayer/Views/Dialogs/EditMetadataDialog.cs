@@ -386,7 +386,6 @@ public sealed partial class EditMetadataDialog : ContentDialog
         var narrow = width < 640;
         var horizontalMargin = UsesWorkspace ? (narrow ? 18 : 42) : (narrow ? 2 : 34);
         var dialogWidth = Math.Max(260, Math.Min(UsesWorkspace ? 1150 : 1022, width - horizontalMargin));
-        var editorWidth = _embedded && _root.ActualWidth > 0 ? _root.ActualWidth : dialogWidth;
         if (!_embedded)
         {
             _root.Width = dialogWidth;
@@ -413,27 +412,31 @@ public sealed partial class EditMetadataDialog : ContentDialog
                 }
             }
         }
-        // Match the reference flex body's natural active-form height, with its viewport cap.
-        // Reflow the fields first so measurement uses the current column layout.
         _resizeImages?.Invoke();
-        _body.Measure(new Windows.Foundation.Size(Math.Max(1, editorWidth - (narrow ? 0 : 160) - _scroll.Padding.Left - _scroll.Padding.Right), double.PositiveInfinity));
-        var naturalBody = _body.DesiredSize.Height + _scroll.Padding.Top + _scroll.Padding.Bottom;
         if (!_embedded)
         {
+            // The shell owns the viewport and the command bar. Embedded editors
+            // are arranged by their host grid and have no dialog title to measure.
             var reset = ActiveResetFooter;
             if (_commandResetFooter != reset && _commandResetFooter?.Parent is Panel commandsPanel)
                 commandsPanel.Children.Remove(_commandResetFooter);
             _commandResetFooter = reset;
             EditorDialogPresentation.ReflowCommands(this, narrow, narrow ? new Thickness(16, 12, 16, 12) : new Thickness(20, 14, 20, 14), reset);
+            _header.Measure(new Windows.Foundation.Size(dialogWidth, double.PositiveInfinity));
+            var commands = EditorDialogPresentation.Descendants<Grid>(this).FirstOrDefault(grid => grid.Name == "CommandSpace");
+            commands?.Measure(new Windows.Foundation.Size(dialogWidth, double.PositiveInfinity));
+            var viewport = EditorXamlRoot?.Size.Height ?? 900;
+            var commandsHeight = commands?.DesiredSize.Height ?? (narrow ? 96 : 60);
+            var bodyLimit = Math.Max(80, viewport - 64 - (UsesWorkspace ? 40 : 0) - _header.DesiredSize.Height - commandsHeight - 2);
+            if (UsesWorkspace) _root.Height = bodyLimit;
+            else
+            {
+                var contentWidth = dialogWidth - (narrow ? 0 : 160) - _scroll.Padding.Left - _scroll.Padding.Right;
+                _body.Measure(new Windows.Foundation.Size(Math.Max(1, contentWidth), double.PositiveInfinity));
+                var naturalHeight = _body.DesiredSize.Height + _scroll.Padding.Top + _scroll.Padding.Bottom + (narrow ? 44 : 0);
+                _root.Height = Math.Min(bodyLimit, naturalHeight);
+            }
         }
-        _header.Measure(new Windows.Foundation.Size(_root.Width, double.PositiveInfinity));
-        var commands = EditorDialogPresentation.Descendants<Grid>(this).FirstOrDefault(grid => grid.Name == "CommandSpace");
-        commands?.Measure(new Windows.Foundation.Size(_root.Width, double.PositiveInfinity));
-        // The WebUI flex body uses its natural form height. Reserve the actual header,
-        // footer and32px viewport margins rather than imposing an extra580px scroll cap.
-        var bodyLimit = Math.Max(80, (EditorXamlRoot?.Size.Height ?? 900) - 64 - (UsesWorkspace ? 40 : 0) - _header.DesiredSize.Height - (commands?.DesiredSize.Height ?? (narrow ? 96 : 60)) - 2);
-        if (!_embedded) _root.Height = UsesWorkspace ? bodyLimit : Math.Min(bodyLimit, naturalBody + (narrow ? 44 : 0));
-        ReflowArtwork();
         foreach (var input in _numberInputs.Values)
             foreach (var text in EditorDialogPresentation.Descendants<TextBox>(input)) text.Style = (Style)Application.Current.Resources["DarkTextBoxStyle"];
         _navigation.Orientation = narrow ? Orientation.Horizontal : Orientation.Vertical;
@@ -444,6 +447,7 @@ public sealed partial class EditMetadataDialog : ContentDialog
         Grid.SetColumn(_scroll, narrow ? 0 : 1); Grid.SetColumnSpan(_scroll, narrow ? 2 : 1);
         // Horizontal navigation scrolls on small windows instead of clipping.
         _navigation.Spacing = 0;
+        ReflowArtwork();
         RefreshNavigation();
     }
     private Grid Label(string key, string text)
