@@ -13,7 +13,9 @@ public sealed class MetadataTagsInput : UserControl
         Padding = new Thickness(0), FontSize = 14, BorderThickness = new Thickness(0), Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
     private readonly List<string> _values;
     public event EventHandler? Changed;
+    public event EventHandler? DraftChanged;
     public string[] Values => _values.ToArray();
+    public bool HasPending => !string.IsNullOrWhiteSpace(_input.Text);
     public MetadataTagsInput(IEnumerable<string> values)
     {
         _values = values.ToList(); MinHeight = 36;
@@ -35,9 +37,14 @@ public sealed class MetadataTagsInput : UserControl
             { _values.RemoveAt(_values.Count - 1); Render(); Changed?.Invoke(this, EventArgs.Empty); e.Handled = true; }
         };
         _input.LostFocus += (_, _) => Commit();
-        _input.TextChanged += (_, _) => { if (!composition.IsComposing && _input.Text.Contains(',')) Commit(); };
+        _input.TextChanged += (_, _) =>
+        {
+            if (!composition.IsComposing && _input.Text.Contains(',')) Commit();
+            DraftChanged?.Invoke(this, EventArgs.Empty);
+        };
     }
     public void CommitPending() => Commit();
+    public void DiscardPending() => _input.Text = "";
     /// <summary>The visible label that names the text field where tags are typed for assistive technology (official #5118).</summary>
     public void LabelBy(FrameworkElement label) => Microsoft.UI.Xaml.Automation.AutomationProperties.SetLabeledBy(_input, label);
     public void SetValues(IEnumerable<string> values)

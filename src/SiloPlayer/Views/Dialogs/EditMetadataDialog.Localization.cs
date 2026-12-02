@@ -92,7 +92,9 @@ public sealed partial class EditMetadataDialog
         RefreshReorderedResetNote();
         foreach (var refresh in _translationLocaleRefreshers) refresh();
         RefreshLocks();
-        if (_seriesResetRefused && XamlRoot is not null) Reflow();
+        RefreshWorkspaceHero();
+        foreach (var editor in _seasonEditors.Values) editor.RefreshLocale();
+        if (_seriesResetRefused && EditorXamlRoot is not null) Reflow();
     }
 
     private void RefreshReorderedResetNote()

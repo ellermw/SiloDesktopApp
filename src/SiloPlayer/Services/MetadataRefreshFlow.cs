@@ -1,8 +1,10 @@
+using CommunityToolkit.Mvvm.Messaging;
 using Microsoft.Extensions.DependencyInjection;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Models.MediaMaintenance;
 using SiloPlayer.Core.Services;
+using SiloPlayer.Messaging;
 
 namespace SiloPlayer.Services;
 
@@ -13,8 +15,8 @@ public readonly record struct MetadataRefreshStart(ApiIdentityContext Identity, 
 /// The refresh flow the item detail page and the card menu share (official
 /// <c>useRefreshItemMetadata</c>, #4355): post, running toast, bounded job
 /// follow, cache invalidation, finish toast. What a finished refresh does to
-/// a page is the caller's: the detail page reloads itself, a card notifies the
-/// detail pages that are open.
+/// a page is the caller's: the detail page reloads itself, while the card menu
+/// and metadata workspace notify the detail pages that are open.
 /// </summary>
 public static class MetadataRefreshFlow
 {
@@ -37,10 +39,10 @@ public static class MetadataRefreshFlow
     /// while the request was out: nothing failed, so nothing is said.
     /// </summary>
     public static async Task<MetadataRefreshStart?> StartAsync(
-        MediaMaintenanceApi api, ToastService toast, string contentId, string mode)
+        MediaMaintenanceApi api, ToastService toast, string contentId, string mode, CancellationToken ct = default)
     {
         var identity = api.CaptureIdentityContext();
-        var receipt = await api.RefreshMetadataAsync(contentId, mode);
+        var receipt = await api.RefreshMetadataAsync(contentId, mode, ct);
         if (!api.IsCurrentIdentityContext(identity)) return null;
         Show(toast, MetadataRefreshFollow.RunningToast(mode));
         return new MetadataRefreshStart(identity, receipt);
@@ -83,7 +85,7 @@ public static class MetadataRefreshFlow
         foreach (var id in MetadataRefreshFollow.InvalidatedIds(result, contentId, type, seriesId))
         {
             cache?.Invalidate(id);
-            // Both callers must retire warm /watch reads before reloading or following a replacement.
+            // Retire warm /watch reads before reloading or following a replacement.
             player?.InvalidateWatchDetail(id);
         }
         if (!MetadataRefreshFollow.IsDefiniteFailure(result))
@@ -100,6 +102,21 @@ public static class MetadataRefreshFlow
             LocalLog.AppendLine("state_trace.txt", "metadata_refresh_job wait ended before the job finished");
         Show(toast, MetadataRefreshFollow.FinishToast(result, mode));
         return result;
+    }
+
+    // Card and workspace refreshes have no owning detail visit. Signal any affected visits.
+    internal static void NotifyChangedItems(MediaMaintenanceApi api, MetadataRefreshStart start,
+        MaintenanceJobWaitResult result, string contentId, string? type, string? seriesId, string mode)
+    {
+        var context = api.CaptureContext();
+        if (!api.IsCurrentIdentityContext(start.Identity)) return;
+        var hub = App.Services.GetService<DetailMetadataChangeHub>();
+        foreach (var change in MetadataRefreshFollow.ChangedItems(result, contentId, mode, type, seriesId))
+        {
+            WeakReferenceMessenger.Default.Send(new MediaSurfaceChanged(
+                MediaSurfaceChangeKind.ItemMetadataRefreshed, change.ContentId, seriesId, context: context));
+            hub?.NotifyItemChanged(change.ContentId, change.Structural);
+        }
     }
 
     private static void Show(ToastService toast, MetadataRefreshToast plan)

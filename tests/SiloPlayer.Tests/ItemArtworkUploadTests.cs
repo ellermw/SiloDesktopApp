@@ -35,6 +35,7 @@ public sealed class ItemArtworkUploadTests
         Assert.Equal("Upload poster", ItemArtworkUpload.UploadName("poster"));
         Assert.Equal("Upload backdrop", ItemArtworkUpload.UploadName("backdrop"));
         Assert.Equal("Upload logo", ItemArtworkUpload.UploadName("logo"));
+        Assert.Equal("Upload still", ItemArtworkUpload.UploadName("still"));
         Assert.Equal("Image uploaded", ItemArtworkUpload.SuccessMessage());
         Assert.Equal("Failed to upload image", ItemArtworkUpload.GenericFailureMessage());
         Assert.Equal(10L * 1024 * 1024, ItemArtworkUpload.MaxBytes);
@@ -42,11 +43,14 @@ public sealed class ItemArtworkUploadTests
     }
 
     [Fact]
-    public void MoviesAndSeriesTakeThreeSlotsAndSeasonsTakePosterAndBackdrop()
+    public void ItemTypesExposeOnlyTheirSupportedArtworkSlots()
     {
         Assert.Equal(["poster", "backdrop", "logo"], ItemArtworkUpload.SlotsFor("movie"));
         Assert.Equal(["poster", "backdrop", "logo"], ItemArtworkUpload.SlotsFor("series"));
         Assert.Equal(["poster", "backdrop"], ItemArtworkUpload.SlotsFor("season"));
+        Assert.Equal(["still"], ItemArtworkUpload.SlotsFor("episode"));
+        Assert.Empty(ItemArtworkUpload.SlotsFor("audiobook"));
+        Assert.True(ItemArtworkUpload.IsSlot("still"));
         Assert.False(ItemArtworkUpload.IsSlot("banner"));
     }
 

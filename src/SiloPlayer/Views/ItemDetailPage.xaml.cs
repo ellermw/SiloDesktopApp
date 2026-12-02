@@ -3245,15 +3245,17 @@ public sealed partial class ItemDetailPage : Page
         {
             var detail = await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(item.ContentId, loading.Token);
             if (!Current()) return;
-            DetachRead();
-            var dialog = new SiloPlayer.Views.Dialogs.EditMetadataDialog(detail, writeRevision) { XamlRoot = XamlRoot };
-            // The timeout bounds the opening read, not time spent editing.
+            // Workspace preparation has a separate, non-fatal timeout. Keep visit cancellation.
             loading.CancelAfter(Timeout.InfiniteTimeSpan);
+            var dialog = new SiloPlayer.Views.Dialogs.EditMetadataDialog(detail, writeRevision) { XamlRoot = XamlRoot };
+            dialog = await dialog.PrepareWorkspaceAsync(writeRevision, loading.Token);
+            if (!Current()) return;
+            DetachRead();
             await dialog.ShowAsync();
             if (dialog.HasSaved && IdentityCurrent())
             { await ViewModel.ReloadAsync(item.ContentId); if (IdentityCurrent()) UpdateUI(); }
         }
-        catch (OperationCanceledException) when (!IdentityCurrent()) { }
+        catch (OperationCanceledException) when (!OwnerCurrent()) { }
         catch (Exception ex)
         {
             if (IdentityCurrent()) App.Services.GetRequiredService<Services.ToastService>().Error(ex, SiloPlayer.Controls.MediaItemCardActions.Problem(ex));

@@ -1,11 +1,11 @@
+using System.Globalization;
 using SiloPlayer.Core.Models.MediaMaintenance;
 using System.Text.Json;
 
 namespace SiloPlayer.Core.Api;
 
 /// <summary>
-/// Permission-gated media maintenance available from an item's detail page.
-/// This intentionally exposes no server-administration surface.
+/// Permission-gated metadata curation and artwork operations.
 /// </summary>
 public sealed class MediaMaintenanceApi(SiloApiClient client)
 {
@@ -42,20 +42,41 @@ public sealed class MediaMaintenanceApi(SiloApiClient client)
     {
         EnsureSecureBaseUrl();
         RequireCurrent(owner, ct);
-        bool supported;
+        MetadataResetCapability result;
         try
         {
             var capability = await client.SendRequestAsync<JsonElement>(owner, HttpMethod.Get,
                 "/api/v2/admin/catalog/capabilities", null, ct).ConfigureAwait(false);
-            supported = capability.TryGetProperty("item_metadata_reset", out var value) && value.ValueKind == JsonValueKind.True;
+            bool Enabled(string name) => capability.ValueKind == JsonValueKind.Object
+                && capability.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.True;
+            result = new(owner, Enabled("item_metadata_reset"), Enabled("image_slot_locks"),
+                Enabled("episode_stills"), Enabled("metadata_listing"));
         }
-        catch (ApiException ex) when (ex.StatusCode is 404 or 405) { supported = false; }
+        catch (ApiException ex) when (ex.StatusCode is 404 or 405) { result = new(owner, false); }
         // The capability document is admin-only, while reset itself permits
         // delegated curators. Offer only the atomic command in that case:
         // an older server rejects its enum with 422 before changing anything.
-        catch (ApiException ex) when (ex.StatusCode == 403) { supported = true; }
+        catch (ApiException ex) when (ex.StatusCode == 403) { result = new(owner, true, ImageSlotLocks: null); }
         RequireCurrent(owner, ct);
-        return new(owner, supported);
+        return result;
+    }
+
+    public async Task<MetadataItemPage> ListMetadataItemsAsync(ApiRequestContext owner, MetadataItemQuery query,
+        CancellationToken ct = default)
+    {
+        EnsureSecureBaseUrl();
+        RequireCurrent(owner, ct);
+        var parts = new List<string> { "limit=" + query.Limit.ToString(CultureInfo.InvariantCulture) };
+        if (query.LibraryId is int libraryId) parts.Add("library_id=" + libraryId.ToString(CultureInfo.InvariantCulture));
+        if (!string.IsNullOrWhiteSpace(query.Search)) parts.Add("q=" + Uri.EscapeDataString(query.Search.Trim()));
+        if (!string.IsNullOrEmpty(query.Type)) parts.Add("type=" + Uri.EscapeDataString(query.Type));
+        if (query.Locked) parts.Add("filter=locked");
+        if (query.MissingArtwork) parts.Add("filter=missing_artwork");
+        if (!string.IsNullOrEmpty(query.Cursor)) parts.Add("cursor=" + Uri.EscapeDataString(query.Cursor));
+        var page = await client.SendRequestAsync<MetadataItemPage>(owner, HttpMethod.Get,
+            "/api/v2/admin/metadata/items?" + string.Join("&", parts), null, ct).ConfigureAwait(false);
+        RequireCurrent(owner, ct);
+        return page;
     }
 
     public async Task<MetadataRefreshReceipt> ResetToProviderAsync(MetadataResetCapability capability, string itemId,
@@ -153,7 +174,8 @@ public sealed class MediaMaintenanceApi(SiloApiClient client)
         IReadOnlyDictionary<string, object?> changes, CancellationToken ct = default)
     {
         EnsureSecureBaseUrl();
-        return client.PatchAsync<SiloPlayer.Core.Models.Catalog.MediaItemDetail>(
+        return client.SendRequestWithoutRefreshAsync<SiloPlayer.Core.Models.Catalog.MediaItemDetail>(
+            client.CaptureContext(), HttpMethod.Patch,
             $"/api/v2/admin/items/{Uri.EscapeDataString(itemId)}/metadata", changes, ct);
     }
 
@@ -165,8 +187,13 @@ public sealed class MediaMaintenanceApi(SiloApiClient client)
     public Task<JsonElement> GetTranslationJobsAsync(string id, CancellationToken ct = default)
         => client.GetAsync<JsonElement>($"/api/v2/admin/items/{Uri.EscapeDataString(id)}/metadata-translation/jobs", ct);
     public Task<JsonElement> ApplyImageAsync(string id, string url, string type, string provider, CancellationToken ct = default)
-        => client.PostAsync<JsonElement>($"/api/v2/admin/items/{Uri.EscapeDataString(id)}/images/apply",
+    {
+        EnsureSecureBaseUrl();
+        if (!Services.ItemArtworkUpload.IsSlot(type)) throw new ArgumentException("Invalid artwork slot.", nameof(type));
+        return client.SendRequestWithoutRefreshAsync<JsonElement>(client.CaptureContext(), HttpMethod.Post,
+            $"/api/v2/admin/items/{Uri.EscapeDataString(id)}/images/apply",
             new { original_url = url, type, provider_id = provider }, ct);
+    }
     /// <summary>
     /// <c>POST /api/v2/admin/items/{id}/images/upload</c>: one multipart request with the slot and the image,
     /// sent once for the account and profile that started it. A rejection, a lost connection or an expired
@@ -196,14 +223,16 @@ public sealed class MediaMaintenanceApi(SiloApiClient client)
 
     public async Task<(List<JsonElement> Items, JsonElement Current, Dictionary<string, string> Errors)> GetImagesAsync(string id, CancellationToken ct = default)
     {
+        EnsureSecureBaseUrl();
         var context = client.CaptureContext(); var images = new List<JsonElement>();
         var errors = new Dictionary<string, string>(); JsonElement current = default;
         string? cursor = null; var seen = new HashSet<string>();
         do
         {
             if (!client.IsCurrentContext(context)) throw new OperationCanceledException("Image request context changed.", ct);
-            var page = await client.GetAsync<JsonElement>($"/api/v2/admin/items/{Uri.EscapeDataString(id)}/images?limit=200" +
-                (cursor == null ? "" : "&cursor=" + Uri.EscapeDataString(cursor)), ct);
+            var page = await client.SendRequestAsync<JsonElement>(context, HttpMethod.Get,
+                $"/api/v2/admin/items/{Uri.EscapeDataString(id)}/images?limit=200" +
+                (cursor == null ? "" : "&cursor=" + Uri.EscapeDataString(cursor)), null, ct);
             if (!client.IsCurrentContext(context)) throw new OperationCanceledException("Image request context changed.", ct);
             images.AddRange(page.GetProperty("items").EnumerateArray().Select(value => value.Clone()));
             current = page.GetProperty("current").Clone();
@@ -270,7 +299,7 @@ public sealed class MediaMaintenanceApi(SiloApiClient client)
     private void RequireCurrent(ApiRequestContext context, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        if (!client.IsCurrentContext(context)) throw new OperationCanceledException("Match owner changed.", ct);
+        if (!client.IsCurrentContext(context)) throw new OperationCanceledException("Media maintenance request context changed.", ct);
     }
 
     public Task<MetadataRefreshReceipt> RefreshMetadataAsync(
@@ -283,7 +312,7 @@ public sealed class MediaMaintenanceApi(SiloApiClient client)
             throw new ArgumentOutOfRangeException(nameof(mode));
 
         EnsureSecureBaseUrl();
-        return client.PostAsync<MetadataRefreshReceipt>(
+        return client.SendRequestWithoutRefreshAsync<MetadataRefreshReceipt>(client.CaptureContext(), HttpMethod.Post,
             $"/api/v2/admin/items/{Uri.EscapeDataString(itemId)}/refresh-metadata",
             new Dictionary<string, object?> { ["mode"] = mode },
             ct);

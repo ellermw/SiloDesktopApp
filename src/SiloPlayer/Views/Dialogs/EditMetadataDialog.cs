@@ -48,6 +48,7 @@ public sealed partial class EditMetadataDialog : ContentDialog
     private readonly MediaMaintenanceApi _api;
     private ApiRequestContext _owner;
     private readonly ApiIdentityContext _identityOwner;
+    private readonly long _openingAccess;
     private readonly SiloApiClient _client;
     private MetadataResetCapability? _resetCapability;
     private readonly TextBlock _resetExplanation = new() { TextWrapping = TextWrapping.Wrap };
@@ -55,6 +56,9 @@ public sealed partial class EditMetadataDialog : ContentDialog
     private bool _pending, _imagePending, _uploadPending;
     private Func<Task<ArtworkUploadFile?>> _artworkPicker = PickArtworkFileAsync;
     private Action? _resizeImages;
+    private Action? _visitImages;
+    private Action? _stopEditor;
+    private Func<Task>? _startEditor;
     public bool HasSaved { get; private set; }
     private Brush Brush(string key) => (Brush)Application.Current.Resources[key];
     private Brush TranslucentBrush(string key, double opacity)
@@ -63,11 +67,18 @@ public sealed partial class EditMetadataDialog : ContentDialog
         return new SolidColorBrush(brush.Color) { Opacity = opacity };
     }
     public EditMetadataDialog(MediaItemDetail item, long? openingWriteRevision = null)
+        : this(item, openingWriteRevision, embedded: false)
     {
+    }
+
+    private EditMetadataDialog(MediaItemDetail item, long? openingWriteRevision, bool embedded)
+    {
+        _embedded = embedded;
         _item = item; _state = new(item); _api = App.Services.GetRequiredService<MediaMaintenanceApi>();
         _client = App.Services.GetRequiredService<SiloApiClient>();
         _identityOwner = _client.CaptureIdentityContext();
         _owner = _api.CaptureContext();
+        _openingAccess = _owner.AccessGeneration;
         _header.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
         _header.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         _header.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
@@ -83,7 +94,8 @@ public sealed partial class EditMetadataDialog : ContentDialog
         this.KeyedDialog(close: "common.cancel");
         AppLocalization.Register(this, RefreshLocale);
         DefaultButton = ContentDialogButton.Primary; Background = Brush("AppBackgroundBrush");
-        EditorDialogPresentation.Configure(this, 1024, new Thickness(0));
+        var maximumDialogWidth = ItemArtworkUpload.SlotsFor(item.Type).Count > 0 ? 1152 : 1024;
+        EditorDialogPresentation.Configure(this, maximumDialogWidth, new Thickness(0));
         Resources["ContentDialogTitleMargin"] = new Thickness(0);
         _root.RowDefinitions.Add(new() { Height = GridLength.Auto });
         _root.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });
@@ -109,6 +121,7 @@ public sealed partial class EditMetadataDialog : ContentDialog
                 var input = new MetadataTagsInput((string[])_state.Fields[key]!);
                 _tagInputs[key] = input;
                 input.Changed += (_, _) => { if (_updatingForm) return; _state.Set(key, input.Values); RefreshLocks(); };
+                input.DraftChanged += (_, _) => UpdateWorkspaceFooter();
                 var group = new StackPanel { Spacing = 6 };
                 group.Children.Add(Label(key, char.ToUpper(key[0]) + key[1..])); group.Children.Add(input); tags.Children.Add(group);
                 input.LabelBy(_labelBlocks[key]);
@@ -120,8 +133,14 @@ public sealed partial class EditMetadataDialog : ContentDialog
             BuildFields(ids, "ids");
             BuildFieldLayout(ids, [["imdb_id"], ["tmdb_id"], ["tvdb_id"]]);
         }
-        if (MetadataEditorFormPolicy.CanEditImages(item.Type, AuthorizationPolicy.IsActingAdmin(App.Services.GetRequiredService<AuthService>())))
-            BuildImages(Section("images", "Images"));
+        if (ItemArtworkUpload.SlotsFor(item.Type).Count > 0 && AuthorizationPolicy.CanCurateMetadata(App.Services.GetRequiredService<AuthService>()))
+        {
+            var canPickImages = MetadataEditorFormPolicy.CanEditImages(item.Type, AuthorizationPolicy.IsActingAdmin(App.Services.GetRequiredService<AuthService>()));
+            var artwork = Section("images", "Images");
+            _imageNavigation = (Button)_navigation.Children.Last();
+            _imageNavigation.Visibility = canPickImages && item.Type != "episode" ? Visibility.Visible : Visibility.Collapsed;
+            BuildImages(artwork, canPickImages);
+        }
         var generalRows = new List<string[]> { new[] { "title" }, new[] { "sort_title", "original_title" }, new[] { "overview" }, new[] { "tagline" },
             item.Type switch
             {
@@ -162,12 +181,18 @@ public sealed partial class EditMetadataDialog : ContentDialog
                     ? _state.EffectiveLocks(_item.LockedFields).Except(_state.FieldLockMap.Values).Order().ToArray()
                     : Array.Empty<int>();
                 var completed = false;
-                await RunOwnedWriteAsync(async ct => { completed = await _api.ResetToProviderAndWaitAsync(capability, _item.ContentId, locksToKeep, ct); });
+                var refreshed = await RunOwnedWriteAsync(async ct => { completed = await _api.ResetToProviderAndWaitAsync(capability, _item.ContentId, locksToKeep, ct); });
                 if (!CurrentOwner) return;
                 HasSaved = true;
                 Toast().Success(completed ? AppStrings.Get("web.item.toast.refreshed")
                     : "Metadata reset queued. Provider changes will appear when the job completes.");
-                flyout.Hide(); Hide();
+                flyout.Hide();
+                if (!UsesWorkspace) Hide();
+                else
+                {
+                    _state.DiscardChanges();
+                    RebaseItem(refreshed ?? _item);
+                }
             }
             catch (OperationCanceledException) when (!CurrentOwner) { }
             catch (ApiException ex) when (ex.StatusCode == 422 && ex.FieldErrors.Any(error => error.Code == "reordered_series"))
@@ -178,8 +203,9 @@ public sealed partial class EditMetadataDialog : ContentDialog
             // Only _reset opens this flyout and the click re-checks CanSubmitReset, so the confirmation
             // must not stay disabled while a reconnect is still reloading the capability.
             finally { _pending = false; confirm.IsEnabled = true; RefreshWriteControls(); } };
-        Content = _root;
+        if (!embedded) Content = _root;
         ShowSection("general"); PrimaryButtonClick += Save;
+        CloseButtonClick += DiscardActiveDraft;
         var auth = App.Services.GetRequiredService<AuthService>();
         var client = _client;
         void Retire()
@@ -197,8 +223,9 @@ public sealed partial class EditMetadataDialog : ContentDialog
                 return;
             }
             _lifetime.Cancel(); _reset.IsEnabled = IsPrimaryButtonEnabled = false; flyout.Hide();
+            RefreshWriteControls();
         }
-        Opened += async (_, _) =>
+        _startEditor = async () =>
         {
             auth.ProfileChanged += Retire; auth.UserChanged += Retire; auth.LoggedOut += Retire; client.ContextInvalidated += Retire;
             _api.PendingWrites.WriteStarted += MetadataWriteStarted;
@@ -210,15 +237,26 @@ public sealed partial class EditMetadataDialog : ContentDialog
             await LoadResetCapabilityAsync();
             if (CurrentOwner) await BuildTranslation();
         };
-        SizeChanged += (_, _) => Reflow();
-        Closed += (_, _) =>
+        _stopEditor = () =>
         {
             _lifetime.Cancel(); _reset.IsEnabled = false;
             _api.PendingWrites.WriteStarted -= MetadataWriteStarted;
             auth.ProfileChanged -= Retire; auth.UserChanged -= Retire; auth.LoggedOut -= Retire; client.ContextInvalidated -= Retire;
         };
+        if (!embedded)
+        {
+            Opened += async (_, _) => await _startEditor();
+            SizeChanged += (_, _) => Reflow();
+            Closing += GuardWorkspaceClose;
+            Closed += (_, _) =>
+            {
+                CloseSeasonEditors();
+                _stopEditor();
+            };
+        }
     }
     private bool CurrentOwner => !_lifetime.IsCancellationRequested && _client.IsCurrentIdentityContext(_identityOwner)
+        && _client.CaptureContext().AccessGeneration == _openingAccess
         && AuthorizationPolicy.CanCurateMetadata(App.Services.GetRequiredService<AuthService>());
     private bool CanSubmitReset => MetadataEditorFormPolicy.CanResetToProvider(_item.Type) && !_seriesResetRefused
         && CurrentOwner && !WritePending && _resetCapability is { } capability
@@ -264,13 +302,16 @@ public sealed partial class EditMetadataDialog : ContentDialog
         var owner = _owner;
         try
         {
-            var capability = await _api.GetResetCapabilityAsync(owner, _lifetime.Token);
+            var capability = _openingCapability is { } prepared && prepared.Owner == owner
+                ? prepared : await GetEditorCapabilityAsync(owner, _lifetime.Token);
             if (!CurrentOwner || owner != _owner) return;
             _resetCapability = capability;
+            if (capability.ImageSlotLocks == true && ItemArtworkUpload.SlotsFor(_item.Type).Count > 0) EnableWorkspace();
+            _workspaceArtworkRefresh?.Invoke();
             _resetExplanation.Text = capability.AtomicReset
                 ? (_item.Type switch
                   {
-                      "season" => "This clears all locks on this season's title, overview and air date and resets those fields to its providers. Artwork you picked stays locked on the series; reset the series to replace it. ",
+                      "season" => "This clears all locks on this season's title, overview and air date and resets those fields to its providers. Artwork locks are preserved. ",
                       "episode" => "This clears all locks on this episode's title, overview, runtime and air date and resets those fields to its providers. ",
                       _ => $"This resets the {_item.Type} to its providers, clearing all locks on this item, including artwork locks. "
                   }) + "Fields for which providers have no value are cleared. Manual edits may be overwritten. " +
@@ -312,11 +353,12 @@ public sealed partial class EditMetadataDialog : ContentDialog
     private void ShowSection(string key)
     {
         foreach (var section in _sections) section.Value.Visibility = section.Key == key ? Visibility.Visible : Visibility.Collapsed;
-        RefreshNavigation(); _scroll.ChangeView(null, 0, null); if (XamlRoot is not null) Reflow();
+        if (key == "images" && CanBrowseArtwork) _visitImages?.Invoke();
+        RefreshNavigation(); _scroll.ChangeView(null, 0, null); if (EditorXamlRoot is not null) Reflow();
     }
     private void RefreshNavigation()
     {
-        var narrow = (XamlRoot?.Size.Width ?? 1100) < 640;
+        var narrow = (EditorXamlRoot?.Size.Width ?? 1100) < 640;
         foreach (var button in _navigation.Children.OfType<Button>())
         {
             var selected = _sections[(string)button.Tag].Visibility == Visibility.Visible;
@@ -340,9 +382,15 @@ public sealed partial class EditMetadataDialog : ContentDialog
 
     private void Reflow()
     {
-        var width = XamlRoot?.Size.Width ?? 1100; var narrow = width < 640;
-        _root.Width = Math.Max(260, Math.Min(1022, width - (narrow ? 2 : 34)));
-        _header.Width = _root.Width;
+        var width = EditorXamlRoot?.Size.Width ?? 1100;
+        var narrow = width < 640;
+        var horizontalMargin = UsesWorkspace ? (narrow ? 18 : 42) : (narrow ? 2 : 34);
+        var dialogWidth = Math.Max(260, Math.Min(UsesWorkspace ? 1150 : 1022, width - horizontalMargin));
+        if (!_embedded)
+        {
+            _root.Width = dialogWidth;
+            _header.Width = dialogWidth;
+        }
         _scroll.Padding = narrow ? new Thickness(16) : new Thickness(24, 20, 24, 20);
         foreach (var (grid, rows) in _fieldLayouts)
         {
@@ -364,19 +412,31 @@ public sealed partial class EditMetadataDialog : ContentDialog
                 }
             }
         }
-        // Match the reference flex body's natural active-form height, with its viewport cap.
-        // Reflow the fields first so measurement uses the current column layout.
         _resizeImages?.Invoke();
-        _body.Measure(new Windows.Foundation.Size(Math.Max(1, _root.Width - (narrow ? 0 : 160) - _scroll.Padding.Left - _scroll.Padding.Right), double.PositiveInfinity));
-        var naturalBody = _body.DesiredSize.Height + _scroll.Padding.Top + _scroll.Padding.Bottom;
-        EditorDialogPresentation.ReflowCommands(this, narrow, narrow ? new Thickness(16, 12, 16, 12) : new Thickness(20, 14, 20, 14), _resetFooter);
-        _header.Measure(new Windows.Foundation.Size(_root.Width, double.PositiveInfinity));
-        var commands = EditorDialogPresentation.Descendants<Grid>(this).FirstOrDefault(grid => grid.Name == "CommandSpace");
-        commands?.Measure(new Windows.Foundation.Size(_root.Width, double.PositiveInfinity));
-        // The WebUI flex body uses its natural form height. Reserve the actual header,
-        // footer and32px viewport margins rather than imposing an extra580px scroll cap.
-        var bodyLimit = Math.Max(80, (XamlRoot?.Size.Height ?? 900) - 64 - _header.DesiredSize.Height - (commands?.DesiredSize.Height ?? (narrow ? 96 : 60)) - 2);
-        _root.Height = Math.Min(bodyLimit, naturalBody + (narrow ? 44 : 0));
+        if (!_embedded)
+        {
+            // The shell owns the viewport and the command bar. Embedded editors
+            // are arranged by their host grid and have no dialog title to measure.
+            var reset = ActiveResetFooter;
+            if (_commandResetFooter != reset && _commandResetFooter?.Parent is Panel commandsPanel)
+                commandsPanel.Children.Remove(_commandResetFooter);
+            _commandResetFooter = reset;
+            EditorDialogPresentation.ReflowCommands(this, narrow, narrow ? new Thickness(16, 12, 16, 12) : new Thickness(20, 14, 20, 14), reset);
+            _header.Measure(new Windows.Foundation.Size(dialogWidth, double.PositiveInfinity));
+            var commands = EditorDialogPresentation.Descendants<Grid>(this).FirstOrDefault(grid => grid.Name == "CommandSpace");
+            commands?.Measure(new Windows.Foundation.Size(dialogWidth, double.PositiveInfinity));
+            var viewport = EditorXamlRoot?.Size.Height ?? 900;
+            var commandsHeight = commands?.DesiredSize.Height ?? (narrow ? 96 : 60);
+            var bodyLimit = Math.Max(80, viewport - 64 - (UsesWorkspace ? 40 : 0) - _header.DesiredSize.Height - commandsHeight - 2);
+            if (UsesWorkspace) _root.Height = bodyLimit;
+            else
+            {
+                var contentWidth = dialogWidth - (narrow ? 0 : 160) - _scroll.Padding.Left - _scroll.Padding.Right;
+                _body.Measure(new Windows.Foundation.Size(Math.Max(1, contentWidth), double.PositiveInfinity));
+                var naturalHeight = _body.DesiredSize.Height + _scroll.Padding.Top + _scroll.Padding.Bottom + (narrow ? 44 : 0);
+                _root.Height = Math.Min(bodyLimit, naturalHeight);
+            }
+        }
         foreach (var input in _numberInputs.Values)
             foreach (var text in EditorDialogPresentation.Descendants<TextBox>(input)) text.Style = (Style)Application.Current.Resources["DarkTextBoxStyle"];
         _navigation.Orientation = narrow ? Orientation.Horizontal : Orientation.Vertical;
@@ -387,6 +447,7 @@ public sealed partial class EditMetadataDialog : ContentDialog
         Grid.SetColumn(_scroll, narrow ? 0 : 1); Grid.SetColumnSpan(_scroll, narrow ? 2 : 1);
         // Horizontal navigation scrolls on small windows instead of clipping.
         _navigation.Spacing = 0;
+        ReflowArtwork();
         RefreshNavigation();
     }
     private Grid Label(string key, string text)
@@ -429,6 +490,7 @@ public sealed partial class EditMetadataDialog : ContentDialog
             var fieldLabel = FieldKey(field) is { } labelKey ? AppStrings.Get(labelKey) : _labelBlocks.TryGetValue(field, out var block) ? block.Text : field;
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, AppStrings.Get("web.item.editMetadata.lockField", new Dictionary<string, object?> { ["field"] = fieldLabel }, "Lock " + fieldLabel));
         }
+        UpdateWorkspaceFooter();
     }
     private void Text(StackPanel panel, string key, string label)
     {
@@ -452,7 +514,19 @@ public sealed partial class EditMetadataDialog : ContentDialog
     }
     private async void Save(ContentDialog sender, ContentDialogButtonClickEventArgs args)
     {
-        args.Cancel = true; if (WritePending || !CurrentOwner) return;
+        args.Cancel = true;
+        var editor = ActiveEditor;
+        if (editor == null) return;
+        if (editor.UsesWorkspace && editor._workspaceTab == "artwork")
+        {
+            if (editor._applyArtworkDraft != null) await editor._applyArtworkDraft();
+        }
+        else await editor.SaveFieldsAsync();
+    }
+
+    private async Task SaveFieldsAsync()
+    {
+        if (WritePending || !CurrentOwner) return;
         // WinUI change notifications can still be queued when Save is invoked.
         // Snapshot the visible form so the submitted draft is the user's latest input.
         foreach (var (key, input) in _textInputs) CaptureVisibleValue(key, input.Text);
@@ -463,9 +537,31 @@ public sealed partial class EditMetadataDialog : ContentDialog
         var changes = _state.Changes(_item.LockedFields);
         foreach (var (key, value) in changes)
             if (key.EndsWith("_date") && value is string date && date.Length > 0 && !DateOnly.TryParseExact(date, "yyyy-MM-dd", out _)) { Toast().Error("Use YYYY-MM-DD for dates."); return; }
-        if (changes.Count == 0) { Hide(); return; }
-        _pending = true; IsPrimaryButtonEnabled = false; _reset.IsEnabled = false; PrimaryButtonText = AppStrings.Get("web.item.dialog.saving");
-        try { await RunOwnedWriteAsync(async ct => { await _api.UpdateMetadataAsync(_item.ContentId, changes, ct); }); if (!CurrentOwner) return; HasSaved = true; Toast().Success(AppStrings.Get("web.item.toast.metadataSaved")); Hide(); }
+        if (changes.Count == 0) { if (!UsesWorkspace) Hide(); return; }
+        _pending = true; RefreshWriteControls();
+        try
+        {
+            var refreshed = await RunOwnedWriteAsync(async ct =>
+            {
+                if (UsesWorkspace && changes.ContainsKey("locked_fields"))
+                {
+                    var current = await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(_identityOwner, _item.ContentId, ct);
+                    if (current.ContentId != _item.ContentId || current.Type != _item.Type)
+                        throw new InvalidOperationException(AppStrings.Get("web.admin.metadata.loadFailed", fallback: "Could not load metadata"));
+                    changes["locked_fields"] = _state.EffectiveLocks(current.LockedFields).Order().ToArray();
+                }
+                await _api.UpdateMetadataAsync(_item.ContentId, changes, ct);
+            });
+            if (!CurrentOwner) return;
+            if (UsesWorkspace)
+            {
+                if (changes.TryGetValue("locked_fields", out var locks)) _item.LockedFields = [.. (int[])locks!];
+                _state.AcceptChanges();
+                if (refreshed != null) RebaseItem(refreshed);
+            }
+            Toast().Success(AppStrings.Get("web.item.toast.metadataSaved"));
+            if (!UsesWorkspace) Hide();
+        }
         catch (Exception ex) { if (CurrentOwner) Toast().Error(ex); }
         finally { _pending = false; RefreshWriteControls(); }
     }
@@ -513,10 +609,11 @@ public sealed partial class EditMetadataDialog : ContentDialog
             panel.Children.Add(controls); panel.Children.Add(status);
             var general = _sections["general"];
             // Opened can finish its capability read before WinUI assigns visual parents.
-            // The stored layout already owns this field, including at narrow widths.
-            var ratingRow = _fieldLayouts.Select(layout => layout.Grid)
-                .Single(grid => grid.Children.Contains(_fieldGroups["content_rating"]));
-            general.Children.Insert(general.Children.IndexOf(ratingRow), new Border { Child = panel, Padding = new Thickness(12), BorderThickness = new Thickness(1), BorderBrush = Brush("BorderBrush"), CornerRadius = new CornerRadius(10), Background = TranslucentBrush("MutedBrush", .3) });
+            // Use the layout's child collection; seasons and episodes have no rating row.
+            var ratingRow = _fieldGroups.TryGetValue("content_rating", out var rating)
+                ? general.Children.OfType<Grid>().FirstOrDefault(grid => grid.Children.Contains(rating)) : null;
+            general.Children.Insert(ratingRow == null ? general.Children.Count : general.Children.IndexOf(ratingRow),
+                new Border { Child = panel, Padding = new Thickness(12), BorderThickness = new Thickness(1), BorderBrush = Brush("BorderBrush"), CornerRadius = new CornerRadius(10), Background = TranslucentBrush("MutedBrush", .3) });
             Reflow();
             button.Click += async (_, _) =>
             {
@@ -555,12 +652,16 @@ public sealed partial class EditMetadataDialog : ContentDialog
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
         catch (Exception ex) { Toast().Error(ex); }
     }
-    private void BuildImages(StackPanel panel)
+    private void BuildImages(StackPanel section, bool canPickImages)
     {
+        var panel = BuildArtworkLayout(section, canPickImages);
+        if (!canPickImages) return;
         panel.Spacing = 12;
         var notice = new TextBlock { Text = AppStrings.Get("web.item.images.immediateNotice"), FontSize = 11, TextWrapping = TextWrapping.Wrap }.Keyed("web.item.images.immediateNotice");
         notice.Foreground = Brush("SecondaryTextBrush");
-        panel.Children.Add(new Border { Child = notice, Padding = new Thickness(12, 8, 12, 8), Background = TranslucentBrush("MutedBrush", .5), CornerRadius = new CornerRadius(12) });
+        var immediateNotice = new Border { Child = notice, Padding = new Thickness(12, 8, 12, 8), Background = TranslucentBrush("MutedBrush", .5), CornerRadius = new CornerRadius(12) };
+        panel.Children.Add(immediateNotice);
+        Border? legacySeasonNote = null;
         if (_item.Type == "season")
         {
             var hint = new Grid { ColumnSpacing = 8 };
@@ -570,8 +671,9 @@ public sealed partial class EditMetadataDialog : ContentDialog
             var copy = new TextBlock { Text = AppStrings.Get("web.item.images.seasonNotice"),
                 FontSize = 11, TextWrapping = TextWrapping.Wrap, Foreground = Brush("WarningBrush") }.Keyed("web.item.images.seasonNotice");
             Grid.SetColumn(copy, 1); hint.Children.Add(copy);
-            panel.Children.Add(new Border { Child = hint, Padding = new Thickness(12, 6, 12, 6), CornerRadius = new CornerRadius(8),
-                BorderThickness = new Thickness(1), BorderBrush = TranslucentBrush("WarningBrush", .2), Background = TranslucentBrush("WarningBrush", .05) });
+            legacySeasonNote = new Border { Child = hint, Padding = new Thickness(12, 6, 12, 6), CornerRadius = new CornerRadius(8),
+                BorderThickness = new Thickness(1), BorderBrush = TranslucentBrush("WarningBrush", .2), Background = TranslucentBrush("WarningBrush", .05) };
+            panel.Children.Add(legacySeasonNote);
         }
         var tabs = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
         var textless = new ToggleButton { Content = AppStrings.Get("web.item.images.textless"), FontSize = 11, FontWeight = FontWeights.Medium, Height = 30, MinHeight = 0,
@@ -591,6 +693,12 @@ public sealed partial class EditMetadataDialog : ContentDialog
         tabRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); tabRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         tabRow.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); tabRow.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         tabRow.Children.Add(tabs); Grid.SetColumn(actions, 1); tabRow.Children.Add(actions); panel.Children.Add(tabRow);
+        var providers = new WrapPanel { HorizontalSpacing = 4, VerticalSpacing = 4, Visibility = Visibility.Collapsed };
+        providers.KeyedName("web.item.images.filterByProvider");
+        tabRow.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        Grid.SetColumnSpan(providers, 2);
+        Grid.SetRow(providers, 2);
+        tabRow.Children.Add(providers);
         // The filter and upload controls wrap below the tabs when the row is too narrow for both.
         void LayoutTabRow()
         {
@@ -604,16 +712,23 @@ public sealed partial class EditMetadataDialog : ContentDialog
         var grid = new WrapPanel { HorizontalSpacing = 8, VerticalSpacing = 8, Margin = new Thickness(0, 0, 12, 4) }; panel.Children.Add(grid);
         var apply = new Button { Content = "Apply Poster", IsEnabled = false, Visibility = Visibility.Collapsed, Height = 32, MinHeight = 32,
             Style = (Style)Application.Current.Resources["AccentButtonStyle"], HorizontalAlignment = HorizontalAlignment.Stretch }; panel.Children.Add(apply);
-        List<JsonElement>? images = null; JsonElement current = default, selection = default; var type = "poster"; var applied = new Dictionary<string, string>();
+        List<JsonElement>? images = null;
+        JsonElement current = default, selection = default;
+        var type = ItemArtworkUpload.SlotsFor(_item.Type)[0];
+        string? providerFilter = null;
+        var applied = new Dictionary<string, string>();
+        var loadingImages = false;
         var cards = new List<(Button Button, Image Picture, Border Selection)>();
         void ResizeImages()
         {
-            var narrow = (XamlRoot?.Size.Width ?? 1100) < 640;
+            var narrow = (EditorXamlRoot?.Size.Width ?? 1100) < 640;
             var columns = type == "poster" ? narrow ? 3 : 4 : narrow ? 2 : 3;
-            var available = _root.Width - (narrow ? 0 : 160) - _scroll.Padding.Left - _scroll.Padding.Right - 12;
+            var actualWidth = UsesWorkspace ? _artworkPickerPanel!.ActualWidth : panel.ActualWidth;
+            var available = actualWidth > 0 ? actualWidth - 12
+                : (_embedded ? _workspaceHost?._root.Width ?? 600 : _root.Width) - (narrow ? 0 : 160) - _scroll.Padding.Left - _scroll.Padding.Right - 12;
             // WrapPanel receives rounded DesiredSize values. Round the card budget
             // down in physical pixels so the fourth card cannot exceed that row.
-            var scale = XamlRoot?.RasterizationScale ?? 1;
+            var scale = EditorXamlRoot?.RasterizationScale ?? 1;
             var cardWidth = Math.Max(24, Math.Floor((available - (columns - 1) * 8) / columns * scale) / scale);
             foreach (var (card, picture, _) in cards)
             {
@@ -622,6 +737,8 @@ public sealed partial class EditMetadataDialog : ContentDialog
             }
         }
         _resizeImages = ResizeImages;
+        panel.SizeChanged += (_, _) => ResizeImages();
+        _artworkPickerPanel!.SizeChanged += (_, _) => ResizeImages();
         bool IsCurrentImage(string original) => applied.TryGetValue(type, out var latest)
             ? original == latest
             : original.StartsWith("upload://", StringComparison.Ordinal) || original == String(current, type + "_url");
@@ -630,20 +747,26 @@ public sealed partial class EditMetadataDialog : ContentDialog
             foreach (var (card, _, badge) in cards)
             {
                 var original = (string)card.Tag;
-                var selected = selection.ValueKind == JsonValueKind.Object && String(selection, "original_url") == original;
+                var selected = selection.ValueKind == JsonValueKind.Object && String(selection, "original_url") == original
+                    && String(selection, "provider_id") == String((JsonElement)card.DataContext, "provider_id");
                 var isCurrent = IsCurrentImage(original);
                 card.BorderBrush = selected ? Brush("AccentBrush") : isCurrent ? TranslucentBrush("AccentBrush", .5) : Brush("BorderBrush");
                 badge.Visibility = selected && !isCurrent ? Visibility.Visible : Visibility.Collapsed;
             }
-            apply.Visibility = selection.ValueKind == JsonValueKind.Object ? Visibility.Visible : Visibility.Collapsed;
+            _hasArtworkDraft = selection.ValueKind == JsonValueKind.Object && !IsCurrentImage(String(selection, "original_url"));
+            apply.Visibility = !UsesWorkspace && selection.ValueKind == JsonValueKind.Object ? Visibility.Visible : Visibility.Collapsed;
             apply.IsEnabled = !WritePending && CurrentOwner && selection.ValueKind == JsonValueKind.Object;
-            apply.Content = _imagePending ? AppStrings.Get("web.item.dialog.applying") : type switch
+            _artworkApplyText = type switch
             {
                 "poster" => AppStrings.Get("web.item.images.applyPoster"),
                 "backdrop" => AppStrings.Get("web.item.images.applyBackdrop"),
                 "logo" => AppStrings.Get("web.item.images.applyLogo"),
-                _ => "Apply " + char.ToUpperInvariant(type[0]) + type[1..],
+                _ => AppStrings.Get("web.item.images.applyStill", fallback: "Apply Still"),
             };
+            apply.Content = _imagePending ? AppStrings.Get("web.item.dialog.applying") : _artworkApplyText;
+            tabs.Visibility = UsesWorkspace ? Visibility.Collapsed : Visibility.Visible;
+            immediateNotice.Visibility = UsesWorkspace ? Visibility.Collapsed : Visibility.Visible;
+            textless.Visibility = type is "logo" or "still" ? Visibility.Collapsed : Visibility.Visible;
             // Upload is busy only for its own request; an apply in flight merely disables it.
             upload.IsEnabled = !WritePending && CurrentOwner;
             uploadText.Text = ItemArtworkUpload.ButtonText(_uploadPending);
@@ -655,6 +778,7 @@ public sealed partial class EditMetadataDialog : ContentDialog
                 uploadIcon.Children.Add(wantsRing ? new ProgressRing { IsActive = true, Width = 16, Height = 16, Foreground = Brush("SecondaryTextBrush") } : WebUiIcon.Create("upload", 14, Brush("SecondaryTextBrush")));
             }
             LayoutTabRow();
+            UpdateWorkspaceFooter();
         }
         _refreshImageSelection = SelectionPresentation;
         MediaItemCardActions.BindText(this, "ImageSelection", _ => SelectionPresentation());
@@ -666,17 +790,39 @@ public sealed partial class EditMetadataDialog : ContentDialog
             warnings.Visibility = providerErrors.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
         MediaItemCardActions.BindText(this, "ImageProviderErrors", _ => RefreshProviderErrors());
-        void Render()
+        void Render(bool preserveDraft = false)
         {
-            grid.Children.Clear(); cards.Clear(); selection = default; apply.IsEnabled = false;
-            var choices = images?.Where(image => String(image, "type") == type &&
-                (!String(image, "original_url").StartsWith("upload://", StringComparison.Ordinal) || IsCurrentImage(String(image, "original_url"))) &&
-                (textless.IsChecked != true || type == "logo" || String(image, "language").Length == 0)).ToArray() ?? [];
+            grid.Children.Clear(); cards.Clear(); if (!preserveDraft) selection = default;
+            var ofType = images?.Where(image => String(image, "type") == type &&
+                (!String(image, "original_url").StartsWith("upload://", StringComparison.Ordinal) || IsCurrentImage(String(image, "original_url")))).ToArray() ?? [];
+            var visible = ofType.Where(image => textless.IsChecked != true || type is "logo" or "still" || String(image, "language").Length == 0).ToArray();
+            var providerIds = ofType.Select(image => String(image, "provider_id")).Distinct().ToArray();
+            if (providerFilter != null && !providerIds.Contains(providerFilter)) providerFilter = null;
+            var choices = providerFilter == null ? visible : visible.Where(image => String(image, "provider_id") == providerFilter).ToArray();
+            providers.Visibility = UsesWorkspace && providerIds.Length > 1 ? Visibility.Visible : Visibility.Collapsed;
+            providers.Children.Clear();
+            if (providers.Visibility == Visibility.Visible)
+            {
+                AddProvider(null, AppStrings.Get("web.item.images.allProviders", fallback: "All"), visible.Length);
+                foreach (var provider in providerIds)
+                    AddProvider(provider, provider.ToUpperInvariant(), visible.Count(image => String(image, "provider_id") == provider));
+            }
+            void AddProvider(string? provider, string label, int count)
+            {
+                var button = new Button
+                {
+                    Content = label + " · " + count.ToString("N0", AppStrings.FormatCulture), FontSize = 11,
+                    Padding = new Thickness(8, 4, 8, 4),
+                    Style = (Style)Application.Current.Resources[provider == providerFilter ? "AccentButtonStyle" : "GhostButtonStyle"],
+                };
+                button.Click += (_, _) => { if (WritePending) return; providerFilter = provider; Render(); };
+                providers.Children.Add(button);
+            }
             foreach (var tab in tabs.Children.OfType<Button>()) tab.Style = (Style)Application.Current.Resources[Equals(tab.Tag, type) ? "AccentButtonStyle" : "GhostButtonStyle"];
             if (choices.Length == 0) grid.Children.Add(new TextBlock { Text = textless.IsChecked == true ? AppStrings.Get("web.item.images.noTextless") : AppStrings.Get("web.item.images.noImages"), FontSize = 14 }.Keyed(textless.IsChecked == true ? "web.item.images.noTextless" : "web.item.images.noImages"));
             foreach (var image in choices)
             {
-                var picture = new Image { Stretch = Stretch.UniformToFill };
+                var picture = new Image { Stretch = type == "logo" ? Stretch.Uniform : Stretch.UniformToFill };
                 if (String(image, "url") is { Length: > 0 } url) picture.Source = (ImageSource)new UrlToImageSourceConverter().Convert(url, typeof(ImageSource), null!, "");
                 var body = new Grid(); body.Children.Add(picture);
                 var original = String(image, "original_url"); var isCurrent = IsCurrentImage(original);
@@ -690,38 +836,87 @@ public sealed partial class EditMetadataDialog : ContentDialog
                 body.Children.Add(new Border { Padding = new Thickness(4, 0, 4, 0), Margin = new Thickness(4), CornerRadius = new CornerRadius(4),
                     Background = new SolidColorBrush(Microsoft.UI.Colors.Black) { Opacity = .6 }, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom,
                     Child = new TextBlock { Text = String(image, "provider_id").ToUpperInvariant(), FontSize = 9, Foreground = new SolidColorBrush(Microsoft.UI.Colors.White) } });
-                var button = new Button { Content = body, Tag = original, Padding = new Thickness(0), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(12), Style = (Style)Application.Current.Resources["GhostButtonStyle"] };
+                var button = new Button { Content = body, Tag = original, DataContext = image, Padding = new Thickness(0), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(12), Style = (Style)Application.Current.Resources["GhostButtonStyle"] };
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button,
+                    String(image, "provider_id").ToUpperInvariant() + " · " + ArtworkSlotName(type) + " " + (cards.Count + 1).ToString(AppStrings.FormatCulture));
                 cards.Add((button, picture, selectionBadge));
-                button.Click += (_, _) => { if (WritePending) return; selection = selection.ValueKind == JsonValueKind.Object && String(selection, "original_url") == original ? default : image;
+                button.Click += (_, _) => { if (WritePending || UsesWorkspace && isCurrent) return;
+                    selection = selection.ValueKind == JsonValueKind.Object && String(selection, "original_url") == original
+                        && String(selection, "provider_id") == String(image, "provider_id") ? default : image;
                     SelectionPresentation(); Reflow(); };
                 grid.Children.Add(button);
             }
-            ResizeImages(); SelectionPresentation(); if (XamlRoot is not null) Reflow();
+            ResizeImages(); SelectionPresentation(); if (EditorXamlRoot is not null) Reflow();
         }
-        foreach (var imageType in _item.Type == "season" ? new[] { "poster" } : new[] { "poster", "backdrop", "logo" })
+        string TabKey(string slot) => slot switch
         {
-            var button = new Button { Content = imageType switch { "poster" => AppStrings.Get("web.item.images.posters"), "backdrop" => AppStrings.Get("web.item.images.backdrops"), _ => AppStrings.Get("web.item.images.logos") }, Tag = imageType, FontSize = 12, FontWeight = FontWeights.Medium,
-                Height = 30, MinHeight = 0, Padding = new Thickness(12, 6, 12, 6), Style = (Style)Application.Current.Resources[imageType == "poster" ? "AccentButtonStyle" : "GhostButtonStyle"] };
-            CollectionText.KeyedContent(button, imageType switch { "poster" => "web.item.images.posters", "backdrop" => "web.item.images.backdrops", _ => "web.item.images.logos" });
-            button.Click += (_, _) => { type = imageType; textless.IsChecked = false; textless.Visibility = type == "logo" ? Visibility.Collapsed : Visibility.Visible; Render(); }; tabs.Children.Add(button);
+            "poster" => "web.item.images.posters",
+            "backdrop" => "web.item.images.backdrops",
+            "logo" => "web.item.images.logos",
+            _ => "web.item.images.stills",
+        };
+        void SelectSlot(string slot)
+        {
+            if (type == slot || (UsesWorkspace && WritePending) || !ItemArtworkUpload.SlotsFor(_item.Type).Contains(slot)) return;
+            void Change()
+            {
+                type = slot;
+                _activeArtworkSlot = slot;
+                textless.IsChecked = false;
+                providerFilter = null;
+                if (images != null) Render();
+                else SelectionPresentation();
+                _workspaceArtworkRefresh?.Invoke();
+            }
+            if (UsesWorkspace && _hasArtworkDraft) ConfirmDiscard(_artworkRail!, Change);
+            else Change();
         }
-        textless.Click += (_, _) => Render();
-        apply.Click += async (_, _) =>
+        _selectArtworkSlot = SelectSlot;
+        foreach (var imageType in _item.Type == "season" ? new[] { "poster" } : ItemArtworkUpload.SlotsFor(_item.Type))
+        {
+            var button = new Button { Content = AppStrings.Get(TabKey(imageType), fallback: imageType), Tag = imageType, FontSize = 12, FontWeight = FontWeights.Medium,
+                Height = 30, MinHeight = 0, Padding = new Thickness(12, 6, 12, 6), Style = (Style)Application.Current.Resources[imageType == "poster" ? "AccentButtonStyle" : "GhostButtonStyle"] };
+            CollectionText.KeyedContent(button, TabKey(imageType));
+            button.Click += (_, _) => SelectSlot(imageType); tabs.Children.Add(button);
+        }
+        textless.Click += (_, _) =>
+        {
+            if (images != null) Render(preserveDraft: UsesWorkspace);
+        };
+        _discardArtworkDraft = () => { selection = default; SelectionPresentation(); };
+        _applyArtworkDraft = async () =>
         {
             if (WritePending || !CurrentOwner || selection.ValueKind != JsonValueKind.Object || !AuthorizationPolicy.IsActingAdmin(App.Services.GetRequiredService<AuthService>())) return;
-            var selected = selection; var selectedType = String(selected, "type"); _imagePending = true; apply.IsEnabled = false; IsPrimaryButtonEnabled = false; _reset.IsEnabled = false; apply.Content = AppStrings.Get("web.item.dialog.applying");
+            var selected = selection;
+            var selectedType = String(selected, "type");
+            _imagePending = true; RefreshWriteControls();
             try { var refreshed = await RunOwnedWriteAsync(async ct => { await _api.ApplyImageAsync(_item.ContentId, String(selected, "original_url"), selectedType, String(selected, "provider_id"), ct); }); if (!CurrentOwner) return;
-                applied[selectedType] = String(selected, "original_url"); _state.SetLock(10, true); HasSaved = true;
+                applied[selectedType] = String(selected, "original_url");
+                if (_resetCapability?.ImageSlotLocks == false && !UsesWorkspace) _state.SetLock(ItemArtworkUpload.AllImagesLock, true);
                 if (refreshed != null) RebaseItem(refreshed);
                 Render(); Toast().Success(AppStrings.Get("web.item.toast.imageApplied")); }
             catch (Exception ex) { if (CurrentOwner) Toast().Error(ex); }
             finally { _imagePending = false; RefreshWriteControls(); }
         };
+        apply.Click += async (_, _) => await _applyArtworkDraft();
         async Task LoadImagesAsync()
         {
+            if (loadingImages || !CurrentOwner) return;
+            loadingImages = true;
+            grid.Children.Clear();
+            grid.Children.Add(new ProgressRing { IsActive = true, Width = 24, Height = 24 });
             try { var result = await _api.GetImagesAsync(_item.ContentId, _lifetime.Token); if (!CurrentOwner) return; images = result.Items; current = result.Current; providerErrors = result.Errors; RefreshProviderErrors(); Render(); }
             catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
-            catch { if (!CurrentOwner) return; grid.Children.Clear(); grid.Children.Add(new TextBlock { Text = AppStrings.Get("web.item.images.loadFailed"), FontSize = 14 }.Keyed("web.item.images.loadFailed")); }
+            catch
+            {
+                if (!CurrentOwner) return;
+                grid.Children.Clear();
+                grid.Children.Add(new TextBlock { Text = AppStrings.Get("web.item.images.loadFailed"), FontSize = 14 }.Keyed("web.item.images.loadFailed"));
+                var retry = WorkspaceButton("common.retry", "Retry", "retry-images");
+                retry.Click += async (_, _) => await LoadImagesAsync();
+                grid.Children.Add(retry);
+            }
+            finally { loadingImages = false; }
         }
         upload.Click += async (_, _) =>
         {
@@ -750,7 +945,8 @@ public sealed partial class EditMetadataDialog : ContentDialog
                 var refreshed = await RunOwnedWriteAsync(async ct => { await _api.UploadImageAsync(owner, itemId, slot, bytes, file.Name, file.ContentType, ct); });
                 if (!CurrentOwner) return;
                 // The list marks the upload as current once it reloads, so no earlier choice stays marked.
-                applied.Remove(slot); _state.SetLock(10, true); HasSaved = true;
+                applied.Remove(slot);
+                if (_resetCapability?.ImageSlotLocks == false && !UsesWorkspace) _state.SetLock(ItemArtworkUpload.AllImagesLock, true);
                 if (refreshed != null) RebaseItem(refreshed);
                 Toast().Success(ItemArtworkUpload.SuccessMessage());
                 await LoadImagesAsync();
@@ -759,11 +955,7 @@ public sealed partial class EditMetadataDialog : ContentDialog
             catch (Exception ex) { if (CurrentOwner) Toast().Error(ex, ItemArtworkUpload.FailureMessage(ex)); }
             finally { _uploadPending = false; RefreshWriteControls(); }
         };
-        Opened += async (_, _) =>
-        {
-            grid.Children.Add(new ProgressRing { IsActive = true, Width = 24, Height = 24 });
-            await LoadImagesAsync();
-        };
+        _visitImages = () => { SelectionPresentation(); if (images == null) _ = LoadImagesAsync(); };
     }
     // Files are offered by extension; the system names their type. A file it cannot name goes to the server unnamed.
     private static async Task<ArtworkUploadFile?> PickArtworkFileAsync()

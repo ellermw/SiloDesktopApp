@@ -836,14 +836,18 @@ public sealed class DetailMetadataRefreshTests
         var library = Read("src", "SiloPlayer", "Views", "LibraryPage.xaml.cs");
         var catalog = Read("src", "SiloPlayer", "Views", "CatalogPage.xaml.cs");
         var catchUp = Read("src", "SiloPlayer", "Views", "LibraryPage.CatchUp.cs");
-        var menu = Read("src", "SiloPlayer", "Controls", "MediaItemMenu.cs");
+        var flow = Read("src", "SiloPlayer", "Services", "MetadataRefreshFlow.cs");
+        var notify = flow[flow.IndexOf("internal static void NotifyChangedItems(", StringComparison.Ordinal)..];
         var libraryReceiver = library[library.IndexOf("public void Receive(MediaSurfaceChanged message)", StringComparison.Ordinal)..];
         libraryReceiver = libraryReceiver[..libraryReceiver.IndexOf("public void Receive(PlaybackProgressUpdated", StringComparison.Ordinal)];
         Assert.Contains("var context = message.Context ?? _stateSettings.CaptureContext();", libraryReceiver);
         Assert.Contains("visit != _libraryVisit || context != _stateSettings.CaptureContext()", libraryReceiver);
         Assert.Contains("if (message.Kind == MediaSurfaceChangeKind.ItemMetadataRefreshed)\n                QueueCatalogContentRefresh(context, libraryId: null);", libraryReceiver);
         Assert.Contains("LibraryViewModel.CatalogRefreshKind.ContentChanged", catchUp);
-        Assert.Contains("context: maintenanceApi.CaptureContext()", menu);
+        var capture = notify.IndexOf("var context = api.CaptureContext();", StringComparison.Ordinal);
+        var ownerGate = notify.IndexOf("if (!api.IsCurrentIdentityContext(start.Identity)) return;", StringComparison.Ordinal);
+        var publication = notify.IndexOf("MediaSurfaceChangeKind.ItemMetadataRefreshed, change.ContentId, seriesId, context: context", StringComparison.Ordinal);
+        Assert.True(capture >= 0 && capture < ownerGate && ownerGate < publication);
         var catalogReceiver = catalog[catalog.IndexOf("public void Receive(MediaSurfaceChanged message)", StringComparison.Ordinal)..];
         catalogReceiver = catalogReceiver[..catalogReceiver.IndexOf("public void Receive(HomeDismissalApplied", StringComparison.Ordinal)];
         Assert.Contains("if (message.Kind == MediaSurfaceChangeKind.ItemMetadataRefreshed)", catalogReceiver);
@@ -926,14 +930,19 @@ public sealed class DetailMetadataRefreshTests
         Assert.DoesNotContain("queued", menu, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("toast.Success(mode", menu, StringComparison.Ordinal);
         Assert.Contains("MetadataRefreshFlow.StartAsync(maintenanceApi, toast, item.ContentId, mode)", menu, StringComparison.Ordinal);
-        Assert.Contains("MetadataRefreshFlow.FollowAsync(", menu, StringComparison.Ordinal);
-        Assert.Contains("MetadataRefreshFollow.ChangedItems(result, item.ContentId, mode, item.Type, item.SeriesId)", menu, StringComparison.Ordinal);
-        Assert.Contains("hub?.NotifyItemChanged(change.ContentId, change.Structural)", menu, StringComparison.Ordinal);
         // A definite failure stops; the surfaces refresh after the job, not when it was queued.
-        var finished = menu.IndexOf("MetadataRefreshFollow.IsDefiniteFailure(result)", StringComparison.Ordinal);
-        var publication = menu.IndexOf("MediaSurfaceChangeKind.ItemMetadataRefreshed, change.ContentId", StringComparison.Ordinal);
-        Assert.InRange(finished, 1, publication);
-        Assert.InRange(publication, 1, menu.IndexOf("hub?.NotifyItemChanged(change.ContentId, change.Structural)", StringComparison.Ordinal));
+        var follow = menu[menu.IndexOf("private static async Task FollowMetadataRefreshAsync(", StringComparison.Ordinal)..];
+        var waited = follow.IndexOf("var result = await MetadataRefreshFlow.FollowAsync(", StringComparison.Ordinal);
+        var finished = follow.IndexOf("if (result == null || MetadataRefreshFollow.IsDefiniteFailure(result)) return;", StringComparison.Ordinal);
+        var notifyCall = follow.IndexOf("MetadataRefreshFlow.NotifyChangedItems(maintenanceApi, start, result, item.ContentId, item.Type, item.SeriesId, mode);", StringComparison.Ordinal);
+        Assert.True(waited >= 0 && waited < finished && finished < notifyCall);
+
+        // Card and workspace share publication. Publish each affected item before signaling its detail watch.
+        var notify = flow[flow.IndexOf("internal static void NotifyChangedItems(", StringComparison.Ordinal)..];
+        var plan = notify.IndexOf("foreach (var change in MetadataRefreshFollow.ChangedItems(result, contentId, mode, type, seriesId))", StringComparison.Ordinal);
+        var publication = notify.IndexOf("MediaSurfaceChangeKind.ItemMetadataRefreshed, change.ContentId", StringComparison.Ordinal);
+        var detailSignal = notify.IndexOf("hub?.NotifyItemChanged(change.ContentId, change.Structural)", StringComparison.Ordinal);
+        Assert.True(plan >= 0 && plan < publication && publication < detailSignal);
 
         // The flow owns the bounded, identity-bound follow, the cache drop and every toast.
         Assert.Contains("new MaintenanceJobFollower(", flow, StringComparison.Ordinal);
