@@ -4237,26 +4237,35 @@ public sealed partial class ItemDetailPage : Page
             Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["PrimaryTextBrush"],
         });
 
-        // Folder/ filename in mono.
+        // Folder/ filename in mono. The path reads left to right; the folder and file names are isolated, so each reads in its own
+        // direction and two Arabic names can't trade places (official #5639): left-to-right marks hold the slash between them.
         var pathRow = new TextBlock
         {
             FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Consolas"),
             FontSize = 12,
             TextWrapping = Microsoft.UI.Xaml.TextWrapping.Wrap,
+            FlowDirection = FlowDirection.LeftToRight,
         };
         if (!string.IsNullOrEmpty(folderName))
         {
             var folderRun = new Microsoft.UI.Xaml.Documents.Run
             {
-                Text = folderName + "/",
+                Text = SiloPlayer.Core.Services.Admin.AdminPathText.Folder(folderName) + SiloPlayer.Core.Services.Admin.AdminPathText.LeftToRightMark,
                 Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SecondaryTextBrush"],
             };
             pathRow.Inlines.Add(folderRun);
+            // The official 4px me-1 gap after the folder's slash: the slash's own tracking (333/1000 em is 4px at 12px), not a space
+            // character, which measures 7px in this monospace row.
+            pathRow.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run
+            {
+                Text = "/", CharacterSpacing = 333,
+                Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SecondaryTextBrush"],
+            });
             ToolTipService.SetToolTip(pathRow, folderPath);
         }
         pathRow.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run
         {
-            Text = fileName,
+            Text = SiloPlayer.Core.Services.Admin.AdminPathText.LeftToRightMark + SiloPlayer.Core.Services.Admin.AdminPathText.Folder(fileName),
             Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["PrimaryTextBrush"],
         });
         textStack.Children.Add(pathRow);

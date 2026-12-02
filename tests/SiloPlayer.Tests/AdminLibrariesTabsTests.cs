@@ -162,38 +162,40 @@ public sealed class AdminLibrariesTabsTests
     }
 
     [Fact]
-    public void PathsReadLeftToRightWithEachFolderIsolated()
+    public void PathsReadLeftToRightWithEachSeparatorHeld()
     {
-        const string fsi = "\u2068", pdi = "\u2069";
-        Assert.Equal($"/{fsi}media{pdi}/{fsi}film{pdi}", AdminPathText.Isolate("/media/film"));
-        Assert.Equal($"{fsi}C:{pdi}\\{fsi}Media{pdi}\\{fsi}Shows{pdi}", AdminPathText.Isolate("C:\\Media\\Shows"));
+        const string lrm = "\u200E";
+        static string Sep(char separator) => lrm + separator + lrm;
+        static string Strip(string text) => text.Replace("\u200E", "").Replace("\u202A", "").Replace("\u202B", "").Replace("\u202C", "");
+        Assert.Equal($"{Sep('/')}media{Sep('/')}film", AdminPathText.Isolate("/media/film"));
+        Assert.Equal($"C:{Sep('\\')}Media{Sep('\\')}Shows", AdminPathText.Isolate("C:\\Media\\Shows"));
         // A backslash is part of a folder name in a POSIX path.
-        Assert.Equal($"/{fsi}a\\b{pdi}", AdminPathText.Isolate("/a\\b"));
+        Assert.Equal($"{Sep('/')}a\\b", AdminPathText.Isolate("/a\\b"));
         Assert.Equal("", AdminPathText.Isolate(""));
-        // The isolates change nothing about the characters: removing them gives the path back.
+        // An Arabic folder name reads in its own right-to-left embedding; the marks change nothing about the characters.
         var arabic = "/media/\u0641\u064a\u0644\u0645/2024";
-        Assert.Equal(arabic, AdminPathText.Isolate(arabic).Replace(fsi, "").Replace(pdi, ""));
-        // A path with thousands of separators is isolated only up to the limit; the rest stays one run.
+        Assert.Equal($"{Sep('/')}media{Sep('/')}\u202B\u0641\u064a\u0644\u0645\u202C{Sep('/')}2024", AdminPathText.Isolate(arabic));
+        Assert.Equal(arabic, Strip(AdminPathText.Isolate(arabic)));
+        // A path with thousands of separators is marked only up to the limit; the rest stays one run.
         var deep = string.Concat(Enumerable.Repeat("/d", 100));
         var isolated = AdminPathText.Isolate(deep);
-        // The leading "/" is the first separator, so a path that starts with one isolates the 31 folders after it.
-        Assert.Equal(AdminPathText.MaxSeparators - 1, isolated.Count(character => character == '\u2068'));
-        Assert.Equal(deep, isolated.Replace(fsi, "").Replace(pdi, ""));
+        Assert.Equal(AdminPathText.MaxSeparators * 2, isolated.Count(character => character == '\u200E'));
+        Assert.Equal(deep, Strip(isolated));
     }
 
     [Fact]
     public void AWholePathIsOneLeftToRightUnitAndANameKeepsItsOwnDirection()
     {
-        const string fsi = "⁨", lri = "⁦", pdi = "⁩";
+        const string fsi = "\u2068", pdi = "\u2069", lre = "\u202A", pdf = "\u202C", lrm = "\u200E";
         // Official: the path span is dir="ltr", the name span dir="auto". Inside a sentence built around them (the summary strip) they cannot reorder it.
-        Assert.Equal($"{lri}/{fsi}media{pdi}/{fsi}film{pdi}{pdi}", AdminPathText.Whole("/media/film"));
+        Assert.Equal($"{lre}{lrm}/{lrm}media{lrm}/{lrm}film{pdf}", AdminPathText.Whole("/media/film"));
         Assert.Equal($"{fsi}Movies{pdi}", AdminPathText.Name("Movies"));
         Assert.Equal("", AdminPathText.Whole(""));
         Assert.Equal("", AdminPathText.Name(""));
-        // Only isolates are added: removing them gives the text back.
-        var arabic = "مكتبة (أفلام)";
+        // Only marks are added: removing them gives the text back.
+        var arabic = "\u0645\u0643\u062A\u0628\u0629 (\u0623\u0641\u0644\u0627\u0645)";
         Assert.Equal(arabic, AdminPathText.Name(arabic).Replace(fsi, "").Replace(pdi, ""));
-        Assert.Equal("/media/film", AdminPathText.Whole("/media/film").Replace(fsi, "").Replace(lri, "").Replace(pdi, ""));
+        Assert.Equal("/media/film", AdminPathText.Whole("/media/film").Replace(lre, "").Replace(lrm, "").Replace(pdf, ""));
     }
 
     [Fact]
