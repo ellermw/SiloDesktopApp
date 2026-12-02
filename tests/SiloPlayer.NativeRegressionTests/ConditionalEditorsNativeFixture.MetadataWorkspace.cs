@@ -113,6 +113,7 @@ internal static partial class ConditionalEditorsNativeFixture
             await UntilAsync(() => Descendants<Button>(frame).Any(button => Equals(button.Tag, "file:///alternate-still.png")));
             var upload = Descendants<Button>(frame).Single(button => Equals(button.Tag, "upload"));
             Check(Name(upload) == "Upload still", "episode picker showed an upload for the wrong slot");
+            Check(!Descendants<Button>(dialog).Contains(Field<Button>(editor, "_reset")), "the Details reset action remained visible in the still picker");
             Invoke(WorkspaceButton(dialog, "file:///alternate-still.png"));
             await UntilAsync(() => dialog.IsPrimaryButtonEnabled && dialog.PrimaryButtonText == "Apply Still");
             await CaptureAsync(dialog, "metadata-workspace-still-draft-narrow.png");

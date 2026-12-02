@@ -279,6 +279,7 @@ public sealed partial class EditMetadataDialog
         }
         UpdateWorkspaceFooter();
         Reflow();
+        _workspaceHost?.Reflow();
     }
 
     private void UpdateWorkspaceFooter()
