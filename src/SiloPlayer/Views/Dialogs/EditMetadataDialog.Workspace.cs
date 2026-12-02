@@ -26,12 +26,13 @@ public sealed partial class EditMetadataDialog
     private TextBlock? _heroTitle, _heroFacts;
     private Image? _heroPoster, _heroBackdrop;
     private string _workspaceTab = "details", _detailSection = "general";
-    private bool _allowClose;
+    private bool _allowClose, _followingWorkspaceRefresh;
     private bool _hasArtworkDraft;
     private Func<Task>? _applyArtworkDraft;
     private Action? _discardArtworkDraft;
     private Action? _workspaceArtworkRefresh;
     private string? _artworkApplyText;
+    private long? _initialSeasonWriteRevision;
 
     private bool UsesWorkspace => _workspaceTabs != null;
     private XamlRoot? EditorXamlRoot => _embedded ? _root.XamlRoot ?? _workspaceHost?.XamlRoot : XamlRoot;
@@ -55,14 +56,18 @@ public sealed partial class EditMetadataDialog
     {
         if (ResetSeriesId is not { Length: > 0 } seriesId || _item.SeasonNumber is null) return this;
         var capability = await GetEditorCapabilityAsync(_owner, ct);
+        _openingCapability = capability;
         if (capability.ImageSlotLocks != true) return this;
-        var series = await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(_identityOwner, seriesId, ct);
+        MediaItemDetail series;
+        try { series = await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(_identityOwner, seriesId, ct); }
+        catch (ApiException ex) when (ex.StatusCode is 403 or 404) { return this; }
         ct.ThrowIfCancellationRequested();
         if (series.Type != "series" || series.ContentId != seriesId) return this;
         return new EditMetadataDialog(series, writeRevision)
         {
             XamlRoot = XamlRoot,
             _initialSeasonItem = _item,
+            _initialSeasonWriteRevision = writeRevision,
             _openingCapability = capability,
         };
     }
@@ -217,19 +222,42 @@ public sealed partial class EditMetadataDialog
 
     private async Task RefreshWorkspaceMetadataAsync()
     {
-        if (WritePending || !CurrentOwner) return;
+        if (WritePending || _followingWorkspaceRefresh || !CurrentOwner) return;
+        var item = _item;
+        MetadataRefreshStart? receipt = null;
         _pending = true;
         RefreshWriteControls();
         try
         {
-            var detail = await RunOwnedWriteAsync(async ct => { await _api.RefreshMetadataAsync(_item.ContentId, "quick", ct); });
+            var detail = await RunOwnedWriteAsync(async ct =>
+            {
+                receipt = await MetadataRefreshFlow.StartAsync(_api, Toast(), item.ContentId, "quick", ct);
+            });
             if (!CurrentOwner) return;
             if (detail != null) RebaseItem(detail);
-            Toast().Success(AppStrings.Get("web.item.toast.refreshQueued", fallback: "Metadata refresh queued"));
         }
         catch (OperationCanceledException) when (!CurrentOwner) { }
         catch (Exception ex) { if (CurrentOwner) Toast().Error(ex); }
-        finally { _pending = false; RefreshWriteControls(); }
+        finally
+        {
+            _pending = false;
+            _followingWorkspaceRefresh = receipt != null && CurrentOwner;
+            RefreshWriteControls();
+        }
+        if (!_followingWorkspaceRefresh || receipt is not { } started) return;
+        try
+        {
+            var result = await MetadataRefreshFlow.FollowAsync(_api, Toast(), App.Services.GetService<ItemDetailPrefetchCache>(),
+                started, item.ContentId, item.Type, item.SeriesId, "quick", _lifetime.Token);
+            if (result != null && CurrentOwner && !MetadataRefreshFollow.IsDefiniteFailure(result))
+            {
+                Changed();
+                await FollowPendingWritesAsync(retry: true);
+            }
+        }
+        catch (OperationCanceledException) when (!CurrentOwner) { }
+        catch (Exception ex) { if (CurrentOwner) Toast().Error(ex); }
+        finally { _followingWorkspaceRefresh = false; RefreshWriteControls(); }
     }
 
     private void ShowWorkspaceTab(string tab)
@@ -275,7 +303,7 @@ public sealed partial class EditMetadataDialog
             : "";
         CloseButtonText = hasDraft ? AppStrings.Get("web.shell.unsavedChanges.discard", fallback: "Discard changes") : AppStrings.Get("common.done", fallback: "Done");
         IsPrimaryButtonEnabled = hasDraft && !pending && editor?.CurrentOwner == true;
-        if (_workspaceRefresh != null) _workspaceRefresh.IsEnabled = CurrentOwner && !WritePending;
+        if (_workspaceRefresh != null) _workspaceRefresh.IsEnabled = CurrentOwner && !WritePending && !_followingWorkspaceRefresh;
     }
 
     private void DiscardActiveDraft(ContentDialog sender, ContentDialogButtonClickEventArgs args)

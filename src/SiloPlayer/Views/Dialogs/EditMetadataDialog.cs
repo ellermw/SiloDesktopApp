@@ -352,7 +352,7 @@ public sealed partial class EditMetadataDialog : ContentDialog
     private void ShowSection(string key)
     {
         foreach (var section in _sections) section.Value.Visibility = section.Key == key ? Visibility.Visible : Visibility.Collapsed;
-        if (key == "images") _visitImages?.Invoke();
+        if (key == "images" && CanBrowseArtwork) _visitImages?.Invoke();
         RefreshNavigation(); _scroll.ChangeView(null, 0, null); if (EditorXamlRoot is not null) Reflow();
     }
     private void RefreshNavigation()

@@ -299,7 +299,7 @@ public sealed class MediaMaintenanceApi(SiloApiClient client)
     private void RequireCurrent(ApiRequestContext context, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        if (!client.IsCurrentContext(context)) throw new OperationCanceledException("Match owner changed.", ct);
+        if (!client.IsCurrentContext(context)) throw new OperationCanceledException("Media maintenance request context changed.", ct);
     }
 
     public Task<MetadataRefreshReceipt> RefreshMetadataAsync(
@@ -312,7 +312,7 @@ public sealed class MediaMaintenanceApi(SiloApiClient client)
             throw new ArgumentOutOfRangeException(nameof(mode));
 
         EnsureSecureBaseUrl();
-        return client.PostAsync<MetadataRefreshReceipt>(
+        return client.SendRequestWithoutRefreshAsync<MetadataRefreshReceipt>(client.CaptureContext(), HttpMethod.Post,
             $"/api/v2/admin/items/{Uri.EscapeDataString(itemId)}/refresh-metadata",
             new Dictionary<string, object?> { ["mode"] = mode },
             ct);

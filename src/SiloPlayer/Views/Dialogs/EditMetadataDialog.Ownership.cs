@@ -105,6 +105,7 @@ public sealed partial class EditMetadataDialog
             _ = LoadSeriesOrderAsync();
         }
         RefreshWorkspaceHero();
+        _workspaceHost?.RefreshSeasonEditorTitle(this);
         _workspaceArtworkRefresh?.Invoke();
         _activeSeasonEditor?._workspaceArtworkRefresh?.Invoke();
     }

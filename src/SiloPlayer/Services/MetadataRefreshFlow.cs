@@ -37,10 +37,10 @@ public static class MetadataRefreshFlow
     /// while the request was out: nothing failed, so nothing is said.
     /// </summary>
     public static async Task<MetadataRefreshStart?> StartAsync(
-        MediaMaintenanceApi api, ToastService toast, string contentId, string mode)
+        MediaMaintenanceApi api, ToastService toast, string contentId, string mode, CancellationToken ct = default)
     {
         var identity = api.CaptureIdentityContext();
-        var receipt = await api.RefreshMetadataAsync(contentId, mode);
+        var receipt = await api.RefreshMetadataAsync(contentId, mode, ct);
         if (!api.IsCurrentIdentityContext(identity)) return null;
         Show(toast, MetadataRefreshFollow.RunningToast(mode));
         return new MetadataRefreshStart(identity, receipt);

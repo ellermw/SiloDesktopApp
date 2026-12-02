@@ -22,6 +22,7 @@ public sealed partial class EditMetadataDialog
     private Action<string>? _selectArtworkSlot;
     private Action? _attachArtworkLayout;
     private FrameworkElement? _commandResetFooter;
+    private bool CanBrowseArtwork => _artworkHasPicker && (_item.Type != "episode" || _resetCapability?.EpisodeStills == true);
 
     private StackPanel BuildArtworkLayout(StackPanel section, bool canPickImages)
     {
@@ -137,9 +138,9 @@ public sealed partial class EditMetadataDialog
                     ToolTipService.SetToolTip(toggle, AppStrings.Get(allLocked ? "web.admin.metadata.lock.inheritedHint" :
                         locked ? "web.admin.metadata.lock.lockedHint" : "web.admin.metadata.lock.unlockedHint",
                         fallback: locked ? "Artwork is locked" : "Artwork can be refreshed"));
-                    preview.IsEnabled = _artworkHasPicker && !WritePending;
+                    preview.IsEnabled = CanBrowseArtwork && !WritePending;
                     preview.BorderBrush = Brush("AccentBrush");
-                    preview.BorderThickness = _artworkHasPicker && slot == _activeArtworkSlot ? new Thickness(1) : new Thickness(0);
+                    preview.BorderThickness = CanBrowseArtwork && slot == _activeArtworkSlot ? new Thickness(1) : new Thickness(0);
                     SetArtworkSource(image, slot switch
                     {
                         "poster" => _item.PosterUrl,
@@ -222,26 +223,22 @@ public sealed partial class EditMetadataDialog
         _root.ColumnDefinitions[0].Width = new GridLength(0);
         Grid.SetColumn(_scroll, 0);
         Grid.SetColumnSpan(_scroll, 2);
-        var sideBySide = _artworkHasPicker && (EditorXamlRoot?.Size.Width ?? 1100) >= 860;
+        _artworkPickerPanel!.Visibility = CanBrowseArtwork ? Visibility.Visible : Visibility.Collapsed;
+        var sideBySide = CanBrowseArtwork && (EditorXamlRoot?.Size.Width ?? 1100) >= 860;
         _artworkGrid.ColumnDefinitions[0].Width = sideBySide ? new GridLength(200) : new GridLength(1, GridUnitType.Star);
         _artworkGrid.ColumnDefinitions[1].Width = sideBySide ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
-        Grid.SetColumn(_artworkPickerPanel!, sideBySide ? 1 : 0);
-        Grid.SetRow(_artworkPickerPanel!, sideBySide ? 0 : 1);
+        Grid.SetColumn(_artworkPickerPanel, sideBySide ? 1 : 0);
+        Grid.SetRow(_artworkPickerPanel, sideBySide ? 0 : 1);
     }
 
     private async Task LoadArtworkSeasonsAsync()
     {
         if (_artworkSeasonRail == null || _artworkSeasonsLoading || _artworkSeasonRail.Children.Count > 0 || !CurrentOwner) return;
         _artworkSeasonsLoading = true;
-        var context = _api.CaptureContext();
-        using var read = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
-        read.CancelAfter(TimeSpan.FromSeconds(30));
         try
         {
-            var seasons = _workspaceSeasons
-                ?? (await App.Services.GetRequiredService<CatalogApi>().GetSeasonsAsync(_item.ContentId, libraryId: null, ct: read.Token)).Seasons;
+            var seasons = await GetWorkspaceSeasonsAsync();
             if (!CurrentOwner) return;
-            if (!_api.IsCurrentContext(context)) throw new OperationCanceledException();
             foreach (var season in seasons)
             {
                 var title = new TextBlock { Text = season.Title, FontSize = 12, TextWrapping = TextWrapping.Wrap };

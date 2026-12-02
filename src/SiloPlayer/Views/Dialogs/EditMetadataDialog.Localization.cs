@@ -93,6 +93,7 @@ public sealed partial class EditMetadataDialog
         foreach (var refresh in _translationLocaleRefreshers) refresh();
         RefreshLocks();
         RefreshWorkspaceHero();
+        foreach (var editor in _seasonEditors.Values) editor.RefreshLocale();
         if (_seriesResetRefused && EditorXamlRoot is not null) Reflow();
     }
 

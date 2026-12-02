@@ -20,6 +20,7 @@ public sealed partial class EditMetadataDialog
     private TextBlock? _seasonEditorTitle;
     private readonly Dictionary<string, EditMetadataDialog> _seasonEditors = new(StringComparer.Ordinal);
     private IReadOnlyList<Season>? _workspaceSeasons;
+    private Task<IReadOnlyList<Season>>? _seasonChoicesLoad;
     private EditMetadataDialog? _activeSeasonEditor;
     private Season? _selectedSeason;
     private CancellationTokenSource? _seasonRead;
@@ -70,16 +71,11 @@ public sealed partial class EditMetadataDialog
         if (_workspaceSeasons != null || _loadingSeasons || !CurrentOwner) return;
         _loadingSeasons = true;
         ShowSeasonLoading();
-        var context = _api.CaptureContext();
-        using var read = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
-        read.CancelAfter(TimeSpan.FromSeconds(30));
         try
         {
-            var catalog = App.Services.GetRequiredService<CatalogApi>();
-            var response = await catalog.GetSeasonsAsync(_item.ContentId, libraryId: null, ct: read.Token);
+            var seasons = await GetWorkspaceSeasonsAsync();
             if (!CurrentOwner) return;
-            if (!_api.IsCurrentContext(context)) throw new OperationCanceledException();
-            _workspaceSeasons = response.Seasons;
+            _workspaceSeasons = seasons;
             var initial = _initialSeasonItem;
             _initialSeasonItem = null;
             var selection = initial == null ? null : _workspaceSeasons.FirstOrDefault(season => season.SeasonNumber == initial.SeasonNumber);
@@ -90,7 +86,8 @@ public sealed partial class EditMetadataDialog
             {
                 var selected = SelectSeasonAsync(selection);
                 if (initial != null && initial.SeasonNumber == selection.SeasonNumber)
-                    OpenSeasonEditor(initial);
+                    OpenSeasonEditor(initial, _initialSeasonWriteRevision);
+                _initialSeasonWriteRevision = null;
                 await selected;
             }
         }
@@ -100,6 +97,23 @@ public sealed partial class EditMetadataDialog
             if (CurrentOwner) ShowSeasonMessage("web.admin.metadata.loadFailed", "Could not load metadata", EnsureSeasonsAsync);
         }
         finally { _loadingSeasons = false; }
+    }
+
+    private Task<IReadOnlyList<Season>> GetWorkspaceSeasonsAsync()
+    {
+        if (_seasonChoicesLoad is not { IsFaulted: false, IsCanceled: false })
+            _seasonChoicesLoad = ReadAsync();
+        return _seasonChoicesLoad;
+
+        async Task<IReadOnlyList<Season>> ReadAsync()
+        {
+            var context = _api.CaptureContext();
+            using var read = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+            read.CancelAfter(TimeSpan.FromSeconds(30));
+            var result = await App.Services.GetRequiredService<CatalogApi>().GetSeasonsAsync(_item.ContentId, libraryId: null, ct: read.Token);
+            if (!CurrentOwner || !_api.IsCurrentContext(context)) throw new OperationCanceledException();
+            return result.Seasons;
+        }
     }
 
     private async Task SelectSeasonAsync(Season season)
@@ -179,7 +193,7 @@ public sealed partial class EditMetadataDialog
 
     private void AddRow(string id, string title, string? airDate, string? imageUrl, string type, int seasonNumber)
     {
-        var row = new Grid { ColumnSpacing = 10, Padding = new Thickness(8), Background = Brush("SurfaceRaisedBrush"), CornerRadius = new CornerRadius(8) };
+        var row = new Grid { Tag = id, ColumnSpacing = 10, Padding = new Thickness(8), Background = Brush("SurfaceRaisedBrush"), CornerRadius = new CornerRadius(8) };
         row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         row.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
         row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
@@ -190,7 +204,7 @@ public sealed partial class EditMetadataDialog
             row.Children.Add(new Border { Child = still, Background = Brush("MutedBrush"), CornerRadius = new CornerRadius(4), VerticalAlignment = VerticalAlignment.Center });
         }
         var text = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
-        text.Children.Add(new TextBlock { Text = title, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
+        text.Children.Add(new TextBlock { Tag = "title", Text = title, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
         if (!string.IsNullOrEmpty(airDate)) text.Children.Add(new TextBlock { Text = airDate, FontSize = 11, Foreground = Brush("SecondaryTextBrush") });
         Grid.SetColumn(text, 1);
         row.Children.Add(text);
@@ -293,6 +307,23 @@ public sealed partial class EditMetadataDialog
         }
         UpdateWorkspaceFooter();
         Reflow();
+    }
+
+    private void RefreshSeasonEditorTitle(EditMetadataDialog editor)
+    {
+        if (editor == _activeSeasonEditor) _seasonEditorTitle!.Text = editor._item.Title;
+        var item = editor._item;
+        var row = _seasonRows?.Children.OfType<Grid>().FirstOrDefault(candidate => Equals(candidate.Tag, item.ContentId));
+        var title = row?.Children.OfType<StackPanel>().SelectMany(panel => panel.Children.OfType<TextBlock>())
+            .FirstOrDefault(text => Equals(text.Tag, "title"));
+        if (title != null)
+        {
+            var prefix = item.Type == "episode" && item.EpisodeNumber is int number
+                ? AppStrings.Get("web.admin.metadata.episodeNumber",
+                    new Dictionary<string, object?> { ["number"] = number.ToString(AppStrings.FormatCulture) }, $"E{number}") + " · "
+                : "";
+            title.Text = prefix + item.Title;
+        }
     }
 
     private void CloseSeasonEditors()
