@@ -18,6 +18,7 @@ public sealed class ItemTypeLabelsTests
     [InlineData("ebook", "web.search.typeEbook", "Ebook")]
     [InlineData("audiobook", "web.search.typeAudiobook", "Audiobook")]
     [InlineData("manga", "web.search.typeManga", "Manga")]
+    [InlineData("podcast", "web.search.typePodcast", "Podcast")]
     public void EveryNamedKindIsShownInTheInterfaceLanguage(string type, string key, string english)
     {
         Assert.Equal(key, ItemTypeLabels.KeyFor(type));
@@ -41,18 +42,6 @@ public sealed class ItemTypeLabelsTests
         Assert.Null(ItemTypeLabels.KeyFor(type));
         using (AppStrings.UseForCurrentFlow(Locale("de")))
             Assert.Equal(type, ItemTypeLabels.Label(type));
-    }
-
-    // Official 5b953b3c6 (#5142): podcast results are labelled. The shipped catalog predates the key, so English stands in until it has it.
-    [Fact]
-    public void APodcastIsLabelledEvenBeforeTheCatalogHasItsKey()
-    {
-        Assert.Equal("web.search.typePodcast", ItemTypeLabels.KeyFor("podcast"));
-        foreach (var language in new[] { "en", "de", "fr" })
-            using (AppStrings.UseForCurrentFlow(Locale(language)))
-                Assert.Equal(Locale(language).Get("web.search.typePodcast", null, "Podcast"), ItemTypeLabels.Label("podcast"));
-        using (AppStrings.UseForCurrentFlow(Locale("en")))
-            Assert.Equal("Podcast", ItemTypeLabels.Label("podcast"));
     }
 
     [Fact]
