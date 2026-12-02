@@ -614,8 +614,8 @@ public sealed partial class AdminBackupsPage
         var details = new StackPanel { Spacing = 6, Margin = new(28, 0, 0, 0) };
         var why = item.Message is { Length: > 0 } message ? AdminBackupText.Plain(message, 500) : item.Reason is { Length: > 0 } reason ? Model.KnownReasonSentence(reason) : null;
         if (why != null) details.Children.Add(Status(why, item.Selectable == true ? "muted" : "warn"));
-        if (item.Library?.Paths is { Length: > 1 } paths) foreach (var path in paths) details.Children.Add(Text(AdminBackupText.Plain(path, 400), 12, true));
-        if (item.Library?.MissingPaths is { Length: > 0 } missingPaths) details.Children.Add(Text(T("web.admin.backups.restore.rows.cantOpen", new { paths = string.Join(", ", missingPaths.Select(path => AdminBackupText.Plain(path, 400))) }), 12));
+        if (item.Library?.Paths is { Length: > 1 } paths) foreach (var path in paths) details.Children.Add(Text(AdminPathText.Whole(AdminBackupText.Plain(path, 400)), 12, true));
+        if (item.Library?.MissingPaths is { Length: > 0 } missingPaths) details.Children.Add(Text(T("web.admin.backups.restore.rows.cantOpen", new { paths = string.Join(", ", missingPaths.Select(path => AdminPathText.Whole(AdminBackupText.Plain(path, 400)))) }), 12));
         if (item.MissingBlobs!.Length > 0) details.Children.Add(Status(T("web.admin.backups.restore.rows.filesMissing", AdminBackupText.Counted(item.MissingBlobs.Length)), "warn"));
         if (item.RestartRequired == true) details.Children.Add(Text("↻ " + T("web.admin.backups.restore.rows.restart"), 12, true));
         var changes = Model.Changes(item);

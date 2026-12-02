@@ -242,6 +242,9 @@ internal static partial class AdminLibrariesNativeFixture
                         "/" => new[] { "mnt", "srv" },
                         "/mnt" => new[] { "media" },
                         "/mnt/media" => new[] { "movies", "shows", "music" },
+                        // Two Arabic folder names under a Latin one (official #5639): drawn as one run they would trade places.
+                        "/srv" => new[] { "أفلام" },
+                        "/srv/أفلام" => new[] { "عربي" },
                         _ => Array.Empty<string>(),
                     };
                     if (query.TryGetValue("name_prefix", out var prefix)) children = children.Where(name => name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).ToArray();
@@ -540,6 +543,22 @@ internal static partial class AdminLibrariesNativeFixture
             await InvokeAsync(Find<Button>(shell, "LibraryEditorBrowse"));
             await Until(() => DialogControl<Button>(window, "FolderBrowserEntry_mnt") != null);
             Check(DialogControl<Button>(window, "FolderBrowserEntry_srv") != null, "the folder browser lists the server's root folders");
+            await InvokeAsync(DialogControl<Button>(window, "FolderBrowserEntry_srv"));
+            await Until(() => DialogControl<Button>(window, "FolderBrowserEntry_أفلام") != null);
+            await InvokeAsync(DialogControl<Button>(window, "FolderBrowserEntry_أفلام"));
+            await Until(() => DialogControl<Button>(window, "FolderBrowserEntry_عربي") != null);
+            await InvokeAsync(DialogControl<Button>(window, "FolderBrowserEntry_عربي"));
+            await Until(() => DialogControl<TextBlock>(window, "FolderBrowserCurrent") is { ActualWidth: > 0 } current && current.Text.Contains("عربي", StringComparison.Ordinal));
+            var arabicPath = DialogControl<TextBlock>(window, "FolderBrowserCurrent")!;
+            arabicPath.UpdateLayout();
+            Check(await BidiPathOrder.LeftToRightAsync(arabicPath, "أفلام", "عربي", "folder browser"), "the current folder's Arabic names keep their places, left to right (official #5639)");
+            await CapturePopupAsync(window, "libraries-folder-browser-arabic-1440x900-popup.png");
+            foreach (var back in new[] { "عربي", "أفلام", "mnt" })
+            {
+                await Until(() => DialogControl<Button>(window, "FolderBrowserUp") is { IsEnabled: true });
+                await InvokeAsync(DialogControl<Button>(window, "FolderBrowserUp"));
+                await Until(() => DialogControl<Button>(window, "FolderBrowserEntry_" + back) != null);
+            }
             await InvokeAsync(DialogControl<Button>(window, "FolderBrowserEntry_mnt"));
             await Until(() => DialogControl<Button>(window, "FolderBrowserEntry_media") != null);
             await InvokeAsync(DialogControl<Button>(window, "FolderBrowserEntry_media"));

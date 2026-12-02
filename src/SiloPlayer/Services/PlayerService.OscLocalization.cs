@@ -177,7 +177,7 @@ public partial class PlayerService
                 // Placeholders stay literal for the OSC to fill with live values.
                 var template = placeholders.Length == 0 ? null
                     : placeholders.ToDictionary(name => name, name => (object?)("{" + name + "}"), StringComparer.Ordinal);
-                var value = locale.Get(key, template, fallback: key == GenerateSubtitlesKey ? GenerateSubtitlesFallback : "");
+                var value = locale.Get(key, template, fallback: "");
                 if (placeholders.All(name => value.Contains("{" + name + "}", StringComparison.Ordinal))) Add(key, value);
             }
             foreach (var (key, max) in Counts)

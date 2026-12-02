@@ -29,7 +29,11 @@ public sealed partial class LoginPage : Page
         AppLocalization.Register(this, () => { AppLocalization.ApplyDirection(this); ViewModel.RefreshLocalizedText(); RefreshDeviceAddress(); });
         ViewModel.PropertyChanged += (_, args) => { if (args.PropertyName == nameof(ViewModel.DeviceSession)) RefreshDeviceAddress(); };
         PasswordReveal.WrapInParent(PasswordBox, LoginPasswordGroup);
-        SizeChanged += (_, e) => LoginLayout.Width = Math.Min(448, Math.Max(1, e.NewSize.Width - 48));
+        SizeChanged += (_, e) =>
+        {
+            LoginLayout.Width = Math.Min(448, Math.Max(1, e.NewSize.Width - 48));
+            LoginShell.MinHeight = e.NewSize.Height;
+        };
 
         ViewModel.LoginSucceeded += OnLoginSucceeded;
     }

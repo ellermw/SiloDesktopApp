@@ -347,10 +347,10 @@ internal static partial class AdminLibrariesNativeFixture
 
     private static async Task RunBidiChecksAsync(AdminShellPage shell, AdminLibrariesPage page)
     {
-        const string fsi = "⁨", lri = "⁦", pdi = "⁩";
+        const string fsi = "\u2068", lre = "\u202A", pdf = "\u202C";
         await GoToTabAsync(shell, page, AdminLibrariesTab.Libraries, "LibrariesTable");
         var detail = Find<TextBlock>(shell, "LibrariesSummaryDetail");
-        Check(detail != null && detail.Text.StartsWith(fsi, StringComparison.Ordinal) && detail.Text.Contains(lri, StringComparison.Ordinal) && detail.Text.Contains(pdi + ")", StringComparison.Ordinal),
+        Check(detail != null && detail.Text.StartsWith(fsi, StringComparison.Ordinal) && detail.Text.Contains(lre, StringComparison.Ordinal) && detail.Text.Contains(pdf + ")", StringComparison.Ordinal),
             $"the summary strip isolates the library name and wraps each path as one left-to-right unit (text: {detail?.Text})");
         page.FlowDirection = FlowDirection.RightToLeft;
         try

@@ -32,8 +32,9 @@ public partial class PlaybackManager
         {
             if (BufferingQualityMode == "never" || IgnoreConnectionMeasurements) request.LearnedLimit = "ignore";
         }
-        // Only Auto source selection may search another same-edition version. Explicit source choices and receiver starts stay pinned.
-        request.AllowAlternateVersions = !SourceVersionPinned && request.QualityPreference == "auto" && SupportsBufferingQuality;
+        // The server may find a playable sibling whenever the source is automatic.
+        // Quality and connection measurements are independent of choosing a file.
+        request.AllowAlternateVersions = !SourceVersionPinned;
         KeptBufferingEstimateKbps = null;
         if (!_apiClient.IsCurrentIdentityContext(owner)) throw new OperationCanceledException("Playback owner changed.", ct);
     }

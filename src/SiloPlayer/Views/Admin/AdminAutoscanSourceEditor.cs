@@ -90,7 +90,7 @@ internal sealed partial class AdminAutoscanSourceEditor : Grid
     }
     private static string T(string key, params (string Name, object? Value)[] values) => AdminAutoscanText.T(key, values);
     private bool Current => !_closed && _controller.IsCurrent(_owner);
-    private void Changed() { Dirty = true; _generation++; _testOutcome.Text = ""; }
+    private void Changed() { Dirty = true; _generation++; TestOutcome(""); }
     private void Fit()
     {
         _panel.Width = Math.Max(1, Math.Min(672, ActualWidth - (ActualWidth < 640 ? 16 : 48)));

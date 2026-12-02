@@ -475,16 +475,26 @@ public sealed partial class SettingsPage
 
     private CancellationTokenSource? _connectAppsCancellation;
     private bool _connectAppsLifetimeAttached;
+
+    private void DeactivateConnectApps()
+    {
+        _connectAppsCancellation?.Cancel();
+        _connectAppsCancellation?.Dispose();
+        _connectAppsCancellation = null;
+        ConnectAppsLoadingRing.IsActive = false;
+        ConnectAppsContentHost.Children.Clear();
+    }
+
     private async Task LoadConnectAppsAsync()
     {
         if (!_connectAppsLifetimeAttached)
         {
             _connectAppsLifetimeAttached = true;
-            Unloaded += (_, _) => { _connectAppsCancellation?.Cancel(); _connectAppsCancellation?.Dispose(); _connectAppsCancellation = null; ConnectAppsContentHost.Children.Clear(); };
+            Unloaded += (_, _) => DeactivateConnectApps();
         }
-        _connectAppsCancellation?.Cancel();
-        _connectAppsCancellation?.Dispose();
+        DeactivateConnectApps();
         var owner = new CancellationTokenSource(); _connectAppsCancellation = owner;
+        var token = owner.Token;
         var client = App.Services.GetRequiredService<SiloApiClient>();
         var context = client.CaptureContext();
         var currentAuth = App.Services.GetRequiredService<AuthService>();
@@ -520,6 +530,10 @@ public sealed partial class SettingsPage
             Profile? selectedProfile = profiles.FirstOrDefault(profile => profile.Id == auth.SelectedProfileId)
                 ?? profiles.FirstOrDefault();
             var accountName = auth.CurrentUser?.Username ?? "";
+            var currentAddress = auth.ConfiguredServerUrl.TrimEnd('/');
+            string? publicAddress = null;
+            var addressPending = true;
+            var showingPendingAddress = false;
 
             var picker = new Grid { ColumnSpacing = 8, MaxWidth = 760, HorizontalAlignment = HorizontalAlignment.Stretch };
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(picker, L("web.settings.connectApps.appTypeLabel", "App type"));
@@ -537,6 +551,7 @@ public sealed partial class SettingsPage
             void ShowSilo()
             {
                 if (!Current()) return;
+                showingPendingAddress = false;
                 details.Children.Clear();
                 details.Children.Add(InfoCallout(L("web.settings.connectApps.scope.siloTitle", "For Silo's own apps"),
                     "Silo for iPhone, Apple TV, Android, Android TV, and this Windows app. Don't add a # to either field here."));
@@ -545,8 +560,23 @@ public sealed partial class SettingsPage
                     details.Children.Add(InfoCallout(L("web.settings.connectApps.loadFailed.title", "Couldn't load your sign-in details"), "Reload this page to load the server's sign-in options.")); return;
                 }
                 var choice = ConnectAppsSignIn.Resolve(compat.Account.PasswordLoginAvailable != false, discovery.PasswordLogin, discovery.Providers, identities?.Items ?? []);
+                if (choice.Kind == "none")
+                {
+                    details.Children.Add(InfoCallout("This account has no available Silo app sign-in", compat.Account.PasswordLoginAvailable == true
+                        ? L("web.settings.connectApps.noSiloSignIn.recoveryBody",
+                            $"Password sign-in is off. This recovery account can still use {currentAddress}/login?local=1 in a browser, then approve a TV code at {currentAddress}/activate.",
+                            Args(("login_url", $"\u2066{currentAddress}/login?local=1\u2069"), ("activate_url", $"\u2066{currentAddress}/activate\u2069")))
+                        : "Ask an administrator to connect an enabled sign-in provider or allow password sign-in for this account."));
+                    return;
+                }
+
+                var waitingForAddress = choice.Kind != "network" && addressPending;
+                showingPendingAddress = waitingForAddress;
+                var address = choice.Kind == "network" ? currentAddress : publicAddress ?? currentAddress;
+                var loading = L("common.loading", "Loading…");
                 var card = CreateSettingsGroup("Sign-in details", "Use these values only on a Silo sign-in screen.");
-                AddCredentialRow(card, L("web.settings.connectApps.field.server", "Server"), auth.ConfiguredServerUrl, "The address of this Silo server.");
+                AddCredentialRow(card, L("web.settings.connectApps.field.server", "Server"), waitingForAddress ? loading : address,
+                    "The address of this Silo server.", canCopy: !waitingForAddress, leftToRight: !waitingForAddress);
                 if (choice.Kind is "password" or "directory")
                 {
                     AddCredentialRow(card, L("web.settings.connectApps.field.username", "Username"), choice.Kind == "directory" && !string.IsNullOrWhiteSpace(choice.Username) ? choice.Username : accountName,
@@ -560,14 +590,13 @@ public sealed partial class SettingsPage
                     AddCredentialRow(card, L("web.settings.connectApps.field.signInWith", "Sign in with"), choice.Provider!.DisplayName, string.IsNullOrEmpty(choice.Provider.NativeStartPath)
                         ? "Sign-in cannot start until an administrator sets this server's public address."
                         : $"Choose {choice.Provider.DisplayName} on the sign-in screen and sign in there.", canCopy: false);
-                    details.Children.Add(InfoCallout("Signing in on a TV", $"Scan the code shown by your TV with your phone, or enter it at {auth.ConfiguredServerUrl.TrimEnd('/')}/activate and approve the TV there."));
+                    var activationUrl = $"{address}/activate";
+                    details.Children.Add(InfoCallout("Signing in on a TV", waitingForAddress ? loading
+                        : L("web.settings.connectApps.provider.tvCode", $"Scan the code shown by your TV with your phone, or enter it at {activationUrl} and approve the TV there.",
+                            Args(("activate_url", $"\u2066{activationUrl}\u2069")))));
                 }
                 else if (choice.Kind == "network")
                     AddCredentialRow(card, L("web.settings.connectApps.field.signInWith", "Sign in with"), choice.ProviderName, $"On a device connected to {choice.ProviderName}, open this server through that network and choose Continue as on the sign-in screen.", canCopy: false);
-                else
-                    details.Children.Add(InfoCallout("This account has no available Silo app sign-in", compat.Account.PasswordLoginAvailable == true
-                        ? $"Password sign-in is off. This recovery account can still use {auth.ConfiguredServerUrl.TrimEnd('/')}/login?local=1 in a browser, then approve a TV code at /activate."
-                        : "Ask an administrator to connect an enabled sign-in provider or allow password sign-in for this account."));
                 details.Children.Add(card);
                 details.Children.Add(InfoCallout("Profiles come next",
                     L("web.settings.connectApps.profilePickerNote", "After signing in you'll choose a profile from the profile picker, and PIN-protected profiles prompt for their PIN there.")));
@@ -576,6 +605,7 @@ public sealed partial class SettingsPage
             void ShowJellyfin()
             {
                 if (!Current()) return;
+                showingPendingAddress = false;
                 details.Children.Clear();
                 details.Children.Add(InfoCallout(L("web.settings.connectApps.scope.jellyfinTitle", "For Jellyfin-compatible apps only"),
                     L("web.settings.connectApps.scope.jellyfinBody", "Infuse, Swiftfin, JellyCon, Findroid, Jellyfin Media Player. These credentials will not work on a Silo sign-in screen.")));
@@ -698,6 +728,16 @@ public sealed partial class SettingsPage
             siloButton.Click += (_, _) => ShowSilo();
             jellyfinButton.Click += (_, _) => ShowJellyfin();
             ShowJellyfin();
+            ConnectAppsLoadingRing.IsActive = false;
+
+            try { publicAddress = await api.GetPublicServerAddressAsync(context, token); }
+            catch (Exception ex) when (ex is ApiException or HttpRequestException or OperationCanceledException or JsonException or InvalidDataException)
+            {
+                // Older servers and an unavailable connections document fall back to the current address.
+            }
+            if (!Current()) return;
+            addressPending = false;
+            if (showingPendingAddress) ShowSilo();
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
@@ -735,7 +775,7 @@ public sealed partial class SettingsPage
         return callout;
     }
 
-    private void AddCredentialRow(Border group, string label, string value, string hint, bool canCopy = true)
+    private void AddCredentialRow(Border group, string label, string value, string hint, bool canCopy = true, bool leftToRight = false)
     {
         var row = SettingsRow(label, hint, out var controls);
         var text = new TextBlock
@@ -746,6 +786,7 @@ public sealed partial class SettingsPage
             TextWrapping = TextWrapping.Wrap,
             MaxWidth = 420,
         };
+        if (leftToRight) text.FlowDirection = FlowDirection.LeftToRight;
         controls.Children.Add(text);
         if (canCopy && !string.IsNullOrWhiteSpace(value))
         {

@@ -26,7 +26,7 @@ public sealed partial class AdminPreparedFilesPage
 
         var info = Stack(12);
         info.Children.Add(Text(T(LocKey + ".serverDescription"), 14, true));
-        info.Children.Add(Metric(T(LocKey + ".directory"), location.Dir, mono: true));
+        info.Children.Add(Metric(T(LocKey + ".directory"), AdminPathText.Whole(location.Dir ?? ""), mono: true)); // left to right, folder by folder (official #5639)
         info.Children.Add(Metric(T(LocKey + ".defaultBudget"), storage.DefaultBudgetBytes > 0 ? Presentation.FormatBytes(storage.DefaultBudgetBytes) : T(LocKey + ".noBudget")));
         info.Children.Add(Metric(T(LocKey + ".keepCached"), T(LocKey + ".keepCachedValue", Presentation.Count(storage.CacheHours))));
         info.Children.Add(Metric(T(LocKey + ".diskCeiling"), T(LocKey + ".percent", new { percent = storage.DiskCeilingPercent })));

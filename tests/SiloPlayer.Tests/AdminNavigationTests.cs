@@ -39,6 +39,7 @@ public sealed class AdminNavigationTests
     [InlineData(AdminRoute.ServerLog, "Logs", "Admin Logs", "logs")]
     [InlineData(AdminRoute.ClientDiagnostics, "Client Diagnostics", "Admin Client Diagnostics", "logs")]
     [InlineData(AdminRoute.LoggingSettings, "Settings", "Admin Settings", "logs")]
+    [InlineData(AdminRoute.IssueQueue, "Issues", "Admin Issues", "issues")]
     public void RouteTitlesAndTopics(AdminRoute route, string header, string tab, string? topic)
     {
         Assert.Equal(header, AdminNavigation.HeaderTitle(route));
@@ -64,6 +65,19 @@ public sealed class AdminNavigationTests
         Assert.Equal(AdminRoute.LoggingSettings, Assert.Single(AdminNavigation.Search("log retention")).Route);
         Assert.Equal(AdminRoute.Insights, Assert.Single(AdminNavigation.Search("transcode")).Route);
         Assert.Empty(AdminNavigation.Search("users"));
+    }
+
+    [Fact]
+    public void IssueQueueResolvesTheTitleAndTabAndCanReplaceEitherInPlace()
+    {
+        Assert.True(AdminRouteCatalog.TryResolve("/admin/issues?content_id=series%2F12&status=resolved", out var location));
+        var request = Assert.IsType<AdminRouteRequest>(location.Request);
+        Assert.Equal(AdminRoute.IssueQueue, request.Route);
+        Assert.Equal("series/12", request.Get("content_id"));
+        Assert.Equal("resolved", request.Get("status"));
+        Assert.Equal("/admin/issues?status=resolved", AdminRouteCatalog.ToHref(request.WithQuery("content_id", null)));
+        var matches = AdminNavigation.SearchGroups("playback problems", route => route == AdminRoute.IssueQueue);
+        Assert.Contains(matches.SelectMany(group => group.Pages), hit => hit.Route == AdminRoute.IssueQueue);
     }
 
     [Theory]

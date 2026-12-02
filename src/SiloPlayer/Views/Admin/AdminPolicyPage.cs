@@ -19,7 +19,8 @@ public sealed partial class AdminPolicyPage : Page, IAdminGutterScrollPage, IAdm
     private readonly Dictionary<string, Button> _tabs = [], _commands = [];
     private Microsoft.UI.Xaml.Media.Brush? _tabBackground;
     private readonly StackPanel _view = new() { Spacing = 16 }, _versions = new() { Spacing = 8 }, _review = new() { Spacing = 8 };
-    private readonly TextBlock _validation = U.Text("", 12), _simulation = U.Text("", 12), _health = U.Text("", 12);
+    private readonly TextBlock _validation = U.Text("", 12), _simulation = U.Text("", 12), _health = U.Text("", 12), _compileIssues = U.Text("", 12), _compileIssuesHeading = U.Text("", 14);
+    private Border? _compileIssuesBox;
     private TextBox? _source, _comment, _input;
     private TextBlock? _name, _overrideCan, _rail;
     private string? _viewKey;
@@ -156,6 +157,13 @@ public sealed partial class AdminPolicyPage : Page, IAdminGutterScrollPage, IAdm
             if (await _ui.ConfirmAsync(T("editor.save"), "Save this draft as a new immutable version? It will not be activated.", T("editor.save")) && ReferenceEquals(owner, Controller.Owner)) await Controller.SaveAsync(true);
         }));
         actions.Children.Add(Command("Discard", "PolicyDiscard", () => { Controller.Discard(); return Task.CompletedTask; })); _view.Children.Add(actions); _view.Children.Add(_validation);
+        // Compile issues sit in the WebUI's red notice (border at 40%, label red on the tint, official #5640): a heading, then one line per issue.
+        if (_compileIssuesBox == null)
+        {
+            _compileIssuesHeading.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold; AutomationProperties.SetAutomationId(_compileIssues, "PolicyCompileIssues");
+            _compileIssuesBox = SiloPlayer.Controls.ErrorNotice.Wrap(_compileIssuesHeading, new Thickness(12, 8, 12, 8), .4, detail: _compileIssues);
+        }
+        _view.Children.Add(_compileIssuesBox);
         _view.Children.Add(_review);
         _view.Children.Add(Command(T("review.button"), "PolicyReview", Controller.ReviewAsync));
         _view.Children.Add(Command(T("editor.loadSaved"), "PolicyLoadSaved", async () => { if (await _ui.ConfirmAsync(T("editor.loadSaved"), T("editor.newerRevision"), T("editor.loadSaved"))) await Controller.LoadSavedSourceAsync(true); }));
@@ -193,7 +201,11 @@ public sealed partial class AdminPolicyPage : Page, IAdminGutterScrollPage, IAdm
         }
         if (_commands.TryGetValue("PolicyEnabled", out var enable)) enable.IsEnabled = editable && !Controller.WritesBlocked;
         if (_commands.TryGetValue("PolicyDelete", out var delete)) delete.IsEnabled = editable && !Controller.WritesBlocked && Controller.Snapshot?.Value is { ActiveVersionId: null };
-        _validation.Text = Controller.Validation == null ? "" : (Controller.Validated ? T("editor.validationPassed") : T("editor.validationStale")) + "\n" + string.Join("\n", Controller.Validation.Errors.Select(e => $"{e.Row}:{e.Col} " + LocalLog.RedactDiagnosticText(e.Message)));
+        _validation.Text = Controller.Validation == null ? "" : Controller.Validated ? T("editor.validationPassed") : T("editor.validationStale");
+        var issues = Controller.Validation?.Errors ?? [];
+        _compileIssuesHeading.Text = T("editor.compileIssues");
+        _compileIssues.Text = string.Join("\n", issues.Select(e => $"{e.Row}:{e.Col} " + LocalLog.RedactDiagnosticText(e.Message)));
+        if (_compileIssuesBox != null) _compileIssuesBox.Visibility = issues.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         _simulation.Text = Controller.Simulation is { } simulation ? Pretty(simulation.Decision) + $"\nGeneration {simulation.Generation} · {simulation.EvalTimeNs / 1000.0:0.0} µs" : "";
         _review.Children.Clear();
         if (Controller.ReviewRequired) _review.Children.Add(U.Text(T("review.keepNote"), 12, true));

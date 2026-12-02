@@ -159,27 +159,35 @@ public static class AdminLibraryTabs
 /// <summary>
 /// Official <c>PathText</c>: a path that reads left to right, folder by folder, in any language,
 /// while each folder name keeps its own direction (a name in Arabic reads right to left without
-/// reversing the folders around it). Native text has no <c>&lt;bdi&gt;</c>, so each name is
-/// wrapped in a first-strong isolate (U+2068 … U+2069), which is what <c>&lt;bdi&gt;</c> is.
-/// For display only: never send, compare or copy this form.
+/// reversing the folders around it). WinUI's text layout does not honour the Unicode 6.3 isolates
+/// that <c>&lt;bdi&gt;</c> stands for (a first-strong isolate around each name still let two Arabic
+/// names trade places, official #5639), so each separator is held between left-to-right marks
+/// (U+200E), which no name can reorder, and a name whose first strong letter is right-to-left reads
+/// in its own right-to-left embedding (U+202B ... U+202C). For display only: never send, compare or copy this form.
 /// </summary>
 public static class AdminPathText
 {
-    /// <summary>Only the folders before the first this-many separators are isolated; the rest stays one run, so a request path with thousands of separators stays cheap.</summary>
+    /// <summary>Only the folders before the first this-many separators are marked; the rest stays one run, so a request path with thousands of separators stays cheap.</summary>
     public const int MaxSeparators = 32;
 
-    public const char FirstStrongIsolate = '⁨';
-    public const char PopDirectionalIsolate = '⁩';
-    public const char LeftToRightIsolate = '⁦';
+    public const char FirstStrongIsolate = '\u2068';
+    public const char PopDirectionalIsolate = '\u2069';
+    public const char LeftToRightMark = '\u200E';
+    public const char LeftToRightEmbedding = '\u202A';
+    public const char RightToLeftEmbedding = '\u202B';
+    public const char PopDirectionalFormatting = '\u202C';
 
     /// <summary>
     /// A whole path as one left-to-right unit (official <c>&lt;span dir="ltr"&gt;</c> around <c>PathText</c>): inside a sentence in a right-to-left interface it
     /// keeps its folder order and its slashes, and the text around it cannot reorder it. For display only.
     /// </summary>
-    public static string Whole(string path) => string.IsNullOrEmpty(path) ? path ?? "" : LeftToRightIsolate + Isolate(path) + PopDirectionalIsolate;
+    public static string Whole(string path) => string.IsNullOrEmpty(path) ? path ?? "" : LeftToRightEmbedding + Isolate(path) + PopDirectionalFormatting;
 
     /// <summary>A library's name inside a longer line (official <c>dir="auto"</c> on its own span): it keeps its own direction and does not reorder the words around it. For display only.</summary>
     public static string Name(string name) => string.IsNullOrEmpty(name) ? name ?? "" : FirstStrongIsolate + name + PopDirectionalIsolate;
+
+    /// <summary>One folder or file name in a left-to-right path: in a right-to-left embedding when its first strong letter is right-to-left, else as written.</summary>
+    public static string Folder(string name) => StartsRightToLeft(name) ? RightToLeftEmbedding + name + PopDirectionalFormatting : name ?? "";
 
     /// <summary>Splits on "/", or on "\" in a Windows path with no "/", and keeps every character as written.</summary>
     public static string Isolate(string path)
@@ -192,20 +200,25 @@ public static class AdminPathText
         {
             var end = path.IndexOf(separator, start);
             if (end < 0) break;
-            if (end > start) Append(text, path.AsSpan(start, end - start));
-            text.Append(separator);
+            if (end > start) text.Append(Folder(path[start..end]));
+            text.Append(LeftToRightMark).Append(separator).Append(LeftToRightMark);
             start = end + 1;
         }
-        var rest = path.AsSpan(start);
-        if (rest.Length > 0)
-        {
-            if (rest.Contains(separator)) text.Append(rest); else Append(text, rest);
-        }
+        var rest = path[start..];
+        if (rest.Length > 0) text.Append(rest.Contains(separator) ? rest : Folder(rest));
         return text.ToString();
     }
 
-    private static void Append(System.Text.StringBuilder text, ReadOnlySpan<char> name) =>
-        text.Append(FirstStrongIsolate).Append(name).Append(PopDirectionalIsolate);
+    private static bool StartsRightToLeft(string? name)
+    {
+        foreach (var rune in (name ?? "").EnumerateRunes())
+        {
+            var value = rune.Value;
+            if (value is >= 0x0590 and <= 0x08FF or >= 0xFB1D and <= 0xFDFF or >= 0xFE70 and <= 0xFEFF or >= 0x10800 and <= 0x10FFF or >= 0x1E800 and <= 0x1EFFF) return true;
+            if (System.Text.Rune.IsLetter(rune)) return false;
+        }
+        return false;
+    }
 }
 
 /// <summary>
