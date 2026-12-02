@@ -43,6 +43,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
                 // Windows can deny a foreground request from a background
                 // process. Clicking our title activates only this fixture.
                 MovePointer(VisiblePart<Grid>(dialog, "episode-order-header"));
+                Check(CursorOwned(), "The cursor left the fixture before activation.");
                 mouseDown = true;
                 DragMouseEvent(2, 0, 0, 0, 0);
                 Release();
@@ -394,7 +395,8 @@ internal static partial class EpisodeOrderDialogNativeFixture
             try
             {
                 MovePointer(grip);
-                Check(DragOwnsWindow(DragGetForegroundWindow()), "Fixture lost foreground before a pointer press.");
+                Check(DragOwnsWindow(DragGetForegroundWindow()) && CursorOwned(),
+                    "The foreground or cursor left the fixture before a pointer press.");
                 mouseDown = true;
                 DragMouseEvent(2, 0, 0, 0, 0);
                 await Until(() => downSeen, "real pointer press reaches " + AutomationProperties.GetAutomationId(grip),
@@ -411,6 +413,8 @@ internal static partial class EpisodeOrderDialogNativeFixture
             var x = (uint)Math.Clamp(Math.Round((point.X - DragGetSystemMetrics(76)) * 65535d / (DragGetSystemMetrics(78) - 1)), 0, 65535);
             var y = (uint)Math.Clamp(Math.Round((point.Y - DragGetSystemMetrics(77)) * 65535d / (DragGetSystemMetrics(79) - 1)), 0, 65535);
             DragMouseEvent(0xE001, x, y, 0, 0); // move, absolute, virtual desktop, no coalescing
+            if (!DragGetCursorPos(out var actual) || actual.X != point.X || actual.Y != point.Y)
+                Check(DragSetCursorPos(point.X, point.Y), "Windows could not position the cursor on the fixture target.");
         }
 
         DragScreenPoint ScreenPoint(FrameworkElement? target)
