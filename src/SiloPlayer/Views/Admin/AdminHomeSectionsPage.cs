@@ -473,7 +473,11 @@ public sealed partial class AdminHomeSectionsPage : Page, IAdminGutterScrollPage
             if (!_active || !owner.IsCurrent || revision != _dialogRevision) return;
             await ShowAsync(RowTitle(row), PreviewPanel(preview), T("web.ui.close"), owner, confirmation: false);
         }
-        catch (Exception) { if (_active && owner.IsCurrent) _status.Text = T("web.home.addRow.preview.failed"); }
+        catch (Exception error)
+        {
+            if (_active && owner.IsCurrent && revision == _dialogRevision)
+                _status.Text = AdminHomeSectionsText.PreviewFailure(error);
+        }
     }
 
     private async Task<bool> ShowAsync(string title, object body, string primary, MonitorAuthorityLease owner, bool confirmation = true)

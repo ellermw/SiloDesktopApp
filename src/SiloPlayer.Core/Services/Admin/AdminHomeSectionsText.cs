@@ -1,4 +1,5 @@
 using SiloPlayer.Core.Localization;
+using SiloPlayer.Core.Api;
 
 namespace SiloPlayer.Core.Services.Admin;
 
@@ -56,6 +57,7 @@ public static class AdminHomeSectionsText
         ["web.admin.homeRows.select.turnedOnPartial"] = "{count, plural, one {Turned on {done_text} of # row.} other {Turned on {done_text} of # rows.}}",
         ["web.home.addRow.collection.library"] = "Library",
         ["web.home.addRow.collection.noneInLibrary"] = "No collections of this type in this library.",
+        ["web.home.addRow.preview.rejected"] = "The preview can't show this row: {reason}",
         ["web.home.addRow.collections.add"] = "Add",
         ["web.home.addRow.collections.addLabel"] = "Add collections",
         ["web.home.addRow.collections.added"] = "Added",
@@ -186,6 +188,16 @@ public static class AdminHomeSectionsText
 
     /// <summary>The longest name a confirmation shows; longer names end in an ellipsis.</summary>
     public const int NameLimit = 120;
+
+    public static string PreviewFailure(Exception error)
+    {
+        if (error is ApiException { StatusCode: 422, ProblemType: "validation_failed" } problem &&
+            OneLine(problem.ProblemDetail, 300) is { Length: > 0 } reason)
+        {
+            return T("web.home.addRow.preview.rejected", new { reason });
+        }
+        return T("web.home.addRow.preview.failed");
+    }
 
     /// <summary>
     /// A name from the server as one plain line, for a title or a confirmation: control characters (line breaks and tabs among them), the line and paragraph

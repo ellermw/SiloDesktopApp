@@ -718,7 +718,15 @@ public sealed partial class AdminHomeSectionsPage
             // Native adaptation: the WebUI refreshes the preview as the draft changes; here it refreshes on request.
             if (version != _draftVersion) panel.Children.Add(U.Text(T("native.homeSections.theDraftChangedAfterThisPreview"), 12, true));
         }
-        catch (Exception) { if (EditorCurrent(revision) && previewRevision == _previewRevision) { panel.Children.Clear(); panel.Children.Add(U.Text(T("web.home.addRow.preview.failed"), 13, true)); } }
+        catch (Exception error)
+        {
+            if (!EditorCurrent(revision) || previewRevision != _previewRevision) return;
+            panel.Children.Clear();
+            var message = version == _draftVersion
+                ? AdminHomeSectionsText.PreviewFailure(error)
+                : T("native.homeSections.theDraftChangedAfterThisPreview");
+            panel.Children.Add(U.Text(message, 13, true));
+        }
     }
     private readonly SemaphoreSlim _posterSlots = new(2, 2);
     private StackPanel PreviewPanel(AdminHomeSectionPreview result)
