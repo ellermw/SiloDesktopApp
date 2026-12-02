@@ -627,7 +627,11 @@ internal static partial class ConditionalEditorsNativeFixture
         try
         {
             Section(dialog, "Images"); await Task.Delay(100); var images = Field<Dictionary<string, StackPanel>>(dialog, "_sections")["images"];
-            Invoke(images.Children.OfType<WrapPanel>().Single().Children.OfType<Button>().Last()); auth.SetCurrentUser(new() { Id = "fixture", Role = "user" }); Invoke(images.Children.OfType<Button>().Single()); await Task.Delay(100);
+            var apply = images.Children.OfType<Button>().Single();
+            Invoke(images.Children.OfType<WrapPanel>().Single().Children.OfType<Button>().Last());
+            await UntilAsync(() => apply.IsEnabled);
+            auth.SetCurrentUser(new() { Id = "fixture", Role = "user" });
+            await UntilAsync(() => !apply.IsEnabled, () => "image Apply remained available after permission revocation");
             Check(wire.Writes.Count == 0, "image apply ignored revoked admin permission");
         }
         finally { dialog.Hide(); await showing; Admin(auth); }
