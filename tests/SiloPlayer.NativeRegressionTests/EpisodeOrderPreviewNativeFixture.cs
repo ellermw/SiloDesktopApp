@@ -200,7 +200,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
         internal bool PreviewFixture;
         internal string PreviewMode = "";
         internal int BrokenArtworkReads;
-        private static readonly byte[] ArtworkBytes = Convert.FromBase64String(
+        internal static readonly byte[] ArtworkBytes = Convert.FromBase64String(
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1sAAAAASUVORK5CYII=");
 
         internal AdminCustomSeasons PreviewResponse(string query)

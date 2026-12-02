@@ -20,7 +20,10 @@ public sealed class SeasonArrangementEditor
         _seasons = seasons.ToList();
         _specials = specials;
         _episodes = data.Seasons.SelectMany(season => season.Episodes).ToDictionary(episode => episode.Key, StringComparer.Ordinal);
-        _providerSeasons = data.Seasons.ToDictionary(season => season.Number);
+        _providerSeasons = data.Seasons
+            .Where(season => season.ProviderTitle.Length > 0 || season.ProviderOverview.Length > 0 ||
+                season.ProviderPosterUrl is { Length: > 0 })
+            .ToDictionary(season => season.Number);
         _fresh = fresh || !data.Saved;
         Basis = data.Choice with { Layout = "custom" };
         Provider = data.StructureProvider;
@@ -44,6 +47,7 @@ public sealed class SeasonArrangementEditor
     public int Number(string id) => id == ArrangeSeasons.Specials ? 0 : Index(id) + 1;
     public CustomSeasonEpisode Episode(string key) => _episodes[key];
     public CustomSeason? ProviderSeason(long number) => _providerSeasons.GetValueOrDefault(number);
+    public ArrangedSeason? Season(string id) => _seasons.Find(season => season.Id == id);
 
     public string Label(string id) => id == ArrangeSeasons.Specials ? ArrangeSeasons.SeasonLabel(0)
         : ArrangeSeasons.SeasonLabel(Number(id), DisplayTitle(id));
@@ -67,11 +71,28 @@ public sealed class SeasonArrangementEditor
     public string Add() => Insert(_seasons.Count, []);
 
     public void Rename(string id, string name)
+        => EditDetails(id, season => season with { Title = name.Trim() });
+
+    public bool SetOverview(string id, string description)
+    {
+        var text = description.Trim();
+        var inherited = ProviderSeason(Number(id))?.ProviderOverview.Trim().ReplaceLineEndings("\n");
+        return EditDetails(id, season => season with { Overview = text.ReplaceLineEndings("\n") == inherited ? "" : text });
+    }
+
+    public bool SetPoster(string id, CustomSeasonPosterUploaded? poster)
+        => EditDetails(id, season => season with { Poster = poster });
+
+    private bool EditDetails(string id, Func<ArrangedSeason, ArrangedSeason> edit)
     {
         var index = Index(id);
-        if (index < 0) return;
-        _seasons[index] = _seasons[index] with { Title = name.Trim() };
+        if (index < 0) return false;
+        var current = _seasons[index];
+        var next = edit(current);
+        if (next == current) return false;
+        _seasons[index] = next;
         Edited = true;
+        return true;
     }
 
     public string? Heir(string id)
@@ -128,7 +149,42 @@ public sealed class SeasonArrangementEditor
         if (target == Active || target != NewSeason && target != ArrangeSeasons.Specials && Index(target) < 0) return null;
         var keys = ActiveEpisodes.Where(_selected.Contains).ToArray();
         if (keys.Length == 0) return null;
-        SetKeys(Active, ArrangeSeasons.WithoutKeys(ActiveEpisodes, _selected));
+        return MoveEpisodes(keys, target);
+    }
+
+    public bool ReorderSeason(string id, string target)
+    {
+        var from = Index(id);
+        var to = Index(target);
+        if (from < 0 || to < 0 || from == to) return false;
+        Reorder(_seasons, from, to);
+        Edited = true;
+        return true;
+    }
+
+    public bool ReorderEpisode(string key, string target)
+    {
+        var keys = ActiveEpisodes.ToList();
+        var from = keys.IndexOf(key);
+        var to = keys.IndexOf(target);
+        if (from < 0 || to < 0 || from == to) return false;
+        Reorder(keys, from, to);
+        SetKeys(Active, keys);
+        Edited = true;
+        return true;
+    }
+
+    public (int Count, string Target)? DropEpisodeOnSeason(string key, string target)
+    {
+        if (target == Active || target != ArrangeSeasons.Specials && Index(target) < 0 ||
+            !ActiveEpisodes.Contains(key)) return null;
+        var keys = _selected.Contains(key) ? ActiveEpisodes.Where(_selected.Contains).ToArray() : [key];
+        return MoveEpisodes(keys, target);
+    }
+
+    private (int Count, string Target) MoveEpisodes(string[] keys, string target)
+    {
+        SetKeys(Active, ArrangeSeasons.WithoutKeys(ActiveEpisodes, keys.ToHashSet(StringComparer.Ordinal)));
         _selected.Clear();
         if (target == NewSeason)
             target = Insert(Active == ArrangeSeasons.Specials ? _seasons.Count : Index(Active) + 1, keys);
@@ -139,6 +195,13 @@ public sealed class SeasonArrangementEditor
         }
         Edited = true;
         return (keys.Length, target);
+    }
+
+    private static void Reorder<T>(List<T> items, int from, int to)
+    {
+        var item = items[from];
+        items.RemoveAt(from);
+        items.Insert(to, item);
     }
 
     public CustomSeasonsSave BuildSave() => new(Basis.Provider, Basis.OrderId, Basis.FileOrder,

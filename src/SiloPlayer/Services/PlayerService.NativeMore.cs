@@ -75,7 +75,8 @@ public partial class PlayerService
         }
         // PlayerControlsParts.tsx MoreMenuItems, in the official order: the compact
         // rail's audio and chapters, then Fill screen and Playback info as switches
-        // and Picture in picture as an action, each led by its icon. Compact
+        // and Picture in picture as an action, each led by its icon, then "Report an issue"
+        // (Flag) last while it is offered (official #5579). Compact
         // mouse layouts use the slider and mute button in the list header.
         PlaybackMenuChoice[] AllChoices() =>
         [
@@ -86,11 +87,13 @@ public partial class PlayerService
             new("fill", HudText("web.player.controls.fillScreen", "Fill screen"), "", [], IsCurrent: fill) { Icon = "scaling", Switch = fill },
             new("stats", HudText("web.player.controls.playbackInfo", "Playback info"), "", [], IsCurrent: statsShown) { Icon = "info", Switch = statsShown },
             new("pip", HudText("web.player.controls.pictureInPictureItem", "Picture in picture"), "", []) { Icon = "picture-in-picture-2" },
+            new("report", HudText("web.issues.actions.reportProblem", "Report an issue"), "", []) { Icon = "flag" },
         ];
         PlaybackMenuChoice[] Choices() => AllChoices().Where(choice => choice.Id switch
         {
             "audio" => compact && audioTrackCount > 0,
             "chapters" => compact && chaptersAvailable,
+            "report" => IssueReportOffered,
             _ => true,
         }).ToArray();
         var choices = Choices();

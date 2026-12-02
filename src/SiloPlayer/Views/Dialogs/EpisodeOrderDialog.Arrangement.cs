@@ -22,6 +22,8 @@ internal sealed partial class EpisodeOrderDialog
     private bool CustomLayout => _state?.Draft.Layout == "custom";
     private bool ArrangementEdited => _arrangementBasis != null && _arrangement?.Edited == true;
     private bool ArrangementBusy => _arrangement == null || _arrangementBasis != _state?.FitBasis || _arrangeFailed;
+    private bool CanSaveArrangement => !ArrangementBusy && _arrangeView?.HasPendingPosterUploads != true
+        && _arrangement?.CanSave == true;
 
     private void QueueArrangement()
     {
@@ -126,7 +128,7 @@ internal sealed partial class EpisodeOrderDialog
     private void RenderArrangementCommands()
     {
         if (!CustomLayout || _confirming) return;
-        IsPrimaryButtonEnabled = !_saving && !ArrangementBusy && _arrangement?.CanSave == true;
+        IsPrimaryButtonEnabled = !_saving && CanSaveArrangement;
         _arrangerToolbar.Visibility = _arrangeView?.Toolbar.Visibility == Visibility.Visible
             ? Visibility.Visible : Visibility.Collapsed;
     }

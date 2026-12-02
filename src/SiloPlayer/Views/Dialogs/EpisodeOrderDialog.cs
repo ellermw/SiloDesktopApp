@@ -88,6 +88,7 @@ internal sealed partial class EpisodeOrderDialog : ContentDialog
 
         _root.Children.Add(_editor);
         _root.Children.Add(_confirmation);
+        _root.Children.Add(_dragLayer);
         AutomationProperties.SetAutomationId(_confirmation, "episode-order-confirmation");
         _editor.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });
         _editor.RowDefinitions.Add(new() { Height = GridLength.Auto });
@@ -114,6 +115,12 @@ internal sealed partial class EpisodeOrderDialog : ContentDialog
         _editor.Children.Add(_footer);
         Content = _root;
         InitializePickers();
+        RegisterArrangerPointerMode();
+        PreviewKeyDown += (_, args) =>
+        {
+            if (args.Key == Windows.System.VirtualKey.Escape && _arrangeView?.CancelDrag() == true)
+                args.Handled = true;
+        };
 
         AppLocalization.Register(this, Render);
         _root.Loaded += (_, _) => PrepareTemplate();
@@ -140,6 +147,7 @@ internal sealed partial class EpisodeOrderDialog : ContentDialog
         Closing += (_, args) =>
         {
             if (_allowClose) return;
+            if (_arrangeView?.CancelDrag() == true) { args.Cancel = true; return; }
             if (_saving) { args.Cancel = true; return; }
             if (_confirming)
             {
@@ -166,6 +174,7 @@ internal sealed partial class EpisodeOrderDialog : ContentDialog
         };
         Closed += (_, _) =>
         {
+            _arrangeView?.CancelDrag();
             _lifetime.Cancel();
             _navigation.Dispose();
             _client.ContextInvalidated -= OnContextInvalidated;
@@ -294,7 +303,7 @@ internal sealed partial class EpisodeOrderDialog : ContentDialog
     {
         if (!Open || !Current || _saving || _readingConflict || _state is not { } state) return;
         var arrangement = CustomLayout ? _arrangement : null;
-        if (CustomLayout ? ArrangementBusy || arrangement?.CanSave != true : !state.CanApply) return;
+        if (CustomLayout ? !CanSaveArrangement : !state.CanApply) return;
         if (!_activity.TryStart(_identity, _seriesId)) return;
         var owner = _client.CaptureContext();
         _saving = true;

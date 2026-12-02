@@ -8493,6 +8493,9 @@ public partial class PlayerService : IDisposable
             case "silo-subtitle-ai":
                 dispatch.TryEnqueue(() => _ = ShowSubtitleAiDialogAsync());
                 break;
+            case "silo-report-problem":
+                dispatch.TryEnqueue(() => _ = ShowReportIssueDialogAsync());
+                break;
             case "silo-subtitle-sync":
             case "silo-subtitle-reset-timing":
                 if (args.Length > 1)

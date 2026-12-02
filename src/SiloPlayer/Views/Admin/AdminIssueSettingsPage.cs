@@ -38,6 +38,7 @@ public sealed partial class AdminIssueSettingsPage : Page, IAdminGutterScrollPag
     private readonly AdminSettingsRow _destinationRow;
     private readonly Button _queue = U.Action(T("settings.queueLink"), "IssuesOpenQueue");
     private readonly AdminMonitorAuthority _authority = App.Services.GetRequiredService<AdminMonitorAuthority>();
+    private readonly AdminIssueCountStore _counts = App.Services.GetRequiredService<AdminIssueCountStore>();
     private readonly ToastService? _toast = App.Services.GetService<ToastService>();
     private IReadOnlyList<AdminIssueTrackerConnection>? _options;
     private AdminIssueSettingsController? _controller;
@@ -137,6 +138,8 @@ public sealed partial class AdminIssueSettingsPage : Page, IAdminGutterScrollPag
         controller.Changed += QueueRender;
         controller.Notice += ShowNotice;
         _authority.AvailabilityChanged += OnAuthorityChanged;
+        _counts.Changed += QueueAvailabilityChanged;
+        RenderQueueLink();
         _ = controller.OpenAsync();
     }
 
@@ -167,10 +170,17 @@ public sealed partial class AdminIssueSettingsPage : Page, IAdminGutterScrollPag
         });
     }
 
+    private void QueueAvailabilityChanged() => DispatcherQueue.TryEnqueue(() =>
+    {
+        if (IsLoaded && _controller != null) RenderQueueLink();
+    });
+
+    private void RenderQueueLink() => _queue.IsEnabled = AdminShellPage.CanOpen(new(AdminRoute.IssueQueue));
+
     private void Render(AdminIssueSettingsState state)
     {
         _body.Visibility = Visible(!state.Unsupported);
-        _queue.IsEnabled = AdminShellPage.CanOpen(new AdminRouteRequest(AdminRoute.IssueQueue));
+        RenderQueueLink();
         var draft = state.Owner?.IsCurrent == true ? state.Draft : null;
         _settingsLoading.Visibility = Visible(state.SettingsLoading && draft == null);
         _settingsError.Visibility = Visible(!state.SettingsLoading && state.SettingsFailed && !state.Conflict);
@@ -395,6 +405,7 @@ public sealed partial class AdminIssueSettingsPage : Page, IAdminGutterScrollPag
         _dialog = null;
         if (_controller is not { } controller) return;
         _authority.AvailabilityChanged -= OnAuthorityChanged;
+        _counts.Changed -= QueueAvailabilityChanged;
         _controller = null;
         _leave = null;
         controller.Changed -= QueueRender;

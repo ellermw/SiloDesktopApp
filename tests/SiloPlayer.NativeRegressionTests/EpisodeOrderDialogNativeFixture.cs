@@ -85,6 +85,8 @@ internal static partial class EpisodeOrderDialogNativeFixture
                     wire.PreviewFixture = false;
                     wire.ArrangerFixture = true;
                     await RunArrangerAsync(root, window, settings, wire, target, toasts, OpenFixtureAsync);
+                    await RunSeasonDetailsAsync(root, window, settings, wire, toasts, OpenFixtureAsync);
+                    await RunSeasonDragAsync(root, window, settings, wire, OpenFixtureAsync);
                 }
                 return;
             }
@@ -489,11 +491,15 @@ internal static partial class EpisodeOrderDialogNativeFixture
     {
         for (var parent = VisualTreeHelper.GetParent(item); parent != null && parent != surface; parent = VisualTreeHelper.GetParent(parent))
         {
+            // The ScrollBar's arrow glyphs are native chrome inside the gutter.
+            if (parent is Microsoft.UI.Xaml.Controls.Primitives.ScrollBar) return false;
             if (parent is not ScrollViewer scroll) continue;
             var at = item.TransformToVisual(scroll).TransformPoint(new Windows.Foundation.Point());
             if (at.Y < 0 || at.Y + item.ActualHeight > scroll.ActualHeight) return false;
             Check(at.X >= -1 && at.X + item.ActualWidth <= scroll.ActualWidth - scroll.Padding.Right + 1,
-                "Dialog text overlaps the scrollbar gutter.");
+                $"Dialog text '{(item as TextBlock)?.Text}' overlaps the scrollbar gutter in " +
+                $"{AutomationProperties.GetAutomationId(scroll)}: x={at.X:0.##}, width={item.ActualWidth:0.##}, " +
+                $"scroll width={scroll.ActualWidth:0.##}, gutter={scroll.Padding.Right:0.##}.");
         }
         return true;
     }
@@ -662,6 +668,8 @@ internal static partial class EpisodeOrderDialogNativeFixture
                 return Tagged(Json(new AdminEpisodeOrder(choice, choice.Provider == "" && choice.Layout == "seasons", "tvdb",
                     choice.OrderId == "dvd" ? "DVD Order" : "", providers)));
             }
+            if (ArrangerFixture && path.EndsWith("/custom-seasons/posters"))
+                return await SeasonPosterRouteAsync(request, ct);
             if (path.EndsWith("/custom-seasons"))
             {
                 FitQueries.Enqueue(request.RequestUri.Query);

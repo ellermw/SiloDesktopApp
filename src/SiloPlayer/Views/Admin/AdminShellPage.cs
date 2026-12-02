@@ -67,7 +67,9 @@ public sealed partial class AdminShellPage : Page
     private readonly AdminPageRegistry _registry;
     private readonly IReadOnlyList<IAdminNavBadgeSource> _badgeSources;
     private readonly AdminIssueSettingsAvailability? _issueSettingsAvailability;
+    private readonly AdminIssueCountStore? _issueCounts;
     private bool? _issueSettingsSupported;
+    private bool? _issueQueueSupported;
     private MonitorAuthorityLease? _lease;
     private IDisposable? _reads;
     private AdminRoute _route = AdminRoute.Dashboard;
@@ -104,6 +106,7 @@ public sealed partial class AdminShellPage : Page
             _settings = App.Services.GetService<SettingsService>();
             _theme = App.Services.GetService<ThemeService>();
             _issueSettingsAvailability = App.Services.GetService<AdminIssueSettingsAvailability>();
+            _issueCounts = App.Services.GetService<AdminIssueCountStore>();
         }
         catch (InvalidOperationException) { }
         _sidebarPalette.Refresh();
@@ -465,19 +468,20 @@ public sealed partial class AdminShellPage : Page
         _ = LoadBrandingAsync(_lease);
         _ = LoadServerStatusAsync(_lease, force: true);
         _ = LoadPluginAppsAsync(_lease);
-        if (_issueSettingsAvailability != null)
-        {
-            RefreshIssueAvailability();
-            _ = _issueSettingsAvailability.ProbeAsync(_lease);
-        }
+        RefreshIssueAvailability();
+        if (_issueSettingsAvailability != null) _ = _issueSettingsAvailability.ProbeAsync(_lease);
     }
 
     private void OnIssueAvailabilityChanged() => DispatcherQueue.TryEnqueue(RefreshIssueAvailability);
 
     private void RefreshIssueAvailability()
     {
-        if (!_active || _issueSettingsAvailability?.Current == _issueSettingsSupported) return;
-        _issueSettingsSupported = _issueSettingsAvailability?.Current;
+        if (!_active) return;
+        var settingsSupported = _issueSettingsAvailability?.Current;
+        var queueSupported = _issueCounts?.QueueAvailable;
+        if (settingsSupported == _issueSettingsSupported && queueSupported == _issueQueueSupported) return;
+        _issueSettingsSupported = settingsSupported;
+        _issueQueueSupported = queueSupported;
         if (_desktopSidebar is { } desktop)
         {
             _desktopSidebarHost.Children.Remove(desktop.Root);
@@ -491,8 +495,24 @@ public sealed partial class AdminShellPage : Page
         }
         RefreshSidebars();
         _refreshPluginSearch?.Invoke();
-        if (_issueSettingsSupported == false && _route == AdminRoute.IssueSettings)
+        if (IsUnavailableIssueRoute(_route))
             Navigate(new AdminRouteRequest(AdminRoute.Dashboard));
+        PruneUnavailableIssueHistory();
+    }
+
+    private bool IsUnavailableIssueRoute(AdminRoute route) => route switch
+    {
+        AdminRoute.IssueSettings => _issueSettingsSupported == false,
+        AdminRoute.IssueQueue => _issueQueueSupported == false,
+        _ => false,
+    };
+
+    private void PruneUnavailableIssueHistory()
+    {
+        if (_issueSettingsSupported != false && _issueQueueSupported != false) return;
+        foreach (var stack in new[] { _frame.BackStack, _frame.ForwardStack })
+            for (var i = stack.Count - 1; i >= 0; i--)
+                if (stack[i].Parameter is AdminRouteRequest request && IsUnavailableIssueRoute(request.Route)) stack.RemoveAt(i);
     }
 
     /// <summary>WebUI RequireAdmin sends a non-admin principal back to the app.</summary>
@@ -554,6 +574,7 @@ public sealed partial class AdminShellPage : Page
         var request = e.Parameter as AdminRouteRequest ?? new AdminRouteRequest(AdminRoute.Dashboard);
         _stallNavigation.Committed(e.NavigationMode, request.Route.ToString());
         PersistDepartedLocation();
+        PruneUnavailableIssueHistory();
         _shownParameter = e.Parameter as AdminRouteRequest;
         _request = request;
         var route = request.Route;
@@ -605,7 +626,11 @@ public sealed partial class AdminShellPage : Page
 
     private void OnBadgeChanged() => DispatcherQueue?.TryEnqueue(() =>
     {
-        if (_active && _lease?.IsCurrent == true) RefreshSidebars();
+        if (_active && _lease?.IsCurrent == true)
+        {
+            RefreshIssueAvailability();
+            RefreshSidebars();
+        }
     });
 
     private void AttachLoggingHealth()

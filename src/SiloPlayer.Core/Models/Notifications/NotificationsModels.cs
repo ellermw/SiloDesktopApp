@@ -12,6 +12,17 @@ public sealed class NotificationReasonFlags
     public bool NextUp { get; set; }
     public string? MediaType { get; set; }
     public int? TmdbId { get; set; }
+    // Issue notices (issue.resolved, issue.dismissed, issue.reply; official #5579): the report they are about and, while the
+    // recipient can still open the title, its title, season and episode and the admin's note.
+    public string? ActivityId { get; set; }
+    public string? IssueId { get; set; }
+    public string? ReportId { get; set; }
+    public string? Category { get; set; }
+    public string? TargetKind { get; set; }
+    public string? EpisodeTitle { get; set; }
+    public string? Note { get; set; }
+    public int? SeasonNumber { get; set; }
+    public int? EpisodeNumber { get; set; }
 }
 
 public sealed class AppNotification
@@ -49,6 +60,7 @@ public sealed class AppNotification
                 "request.approved" or "request.declined" => ReasonFlags.Title ?? "Media request",
                 "webhook.auto_disabled" => "A webhook stopped working",
                 "plugin_destination.auto_disabled" => "A notification destination stopped working",
+                "issue.resolved" or "issue.dismissed" or "issue.reply" => SiloPlayer.Core.Services.IssueText.NoticeTitle(this),
                 _ => "Notification",
             };
         }
@@ -82,6 +94,7 @@ public sealed class AppNotification
                     _ => "A title on your watchlist is now available"
                 };
             if (Type is "webhook.auto_disabled" or "plugin_destination.auto_disabled") return "Open notification settings to fix it.";
+            if (SiloPlayer.Core.Services.IssueText.IsNotification(Type)) return SiloPlayer.Core.Services.IssueText.NoticeBody(Type, ReasonFlags.Note);
             if (Type == "request.approved") return "Your request was approved";
             if (Type == "request.declined")
                 return string.IsNullOrWhiteSpace(ReasonFlags.Reason)

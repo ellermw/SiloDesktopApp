@@ -1,9 +1,6 @@
 using System.ComponentModel;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.UI.Text;
 using Microsoft.UI.Xaml.Automation;
-using Microsoft.UI.Xaml.Documents;
-using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Navigation;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Api;
@@ -23,7 +20,6 @@ namespace SiloPlayer.Views;
 /// </summary>
 public sealed partial class IssueDetailPage : Page
 {
-    private const char AuthorMark = '';
     private readonly IssueStatusStore _status;
     private readonly IssuesPageGate _gate;
     private readonly AccessibilityService? _accessibility;
@@ -43,7 +39,7 @@ public sealed partial class IssueDetailPage : Page
         InitializeComponent();
         BackIcon.Content = WebUiIcon.Create("arrow-left", 16, IssueUi.Resource("SecondaryTextBrush"));
         AutomationProperties.SetLabeledBy(CommentBox, CommentLabel);
-        AdminNoteCard.Background = MutedHalf();
+        AdminNoteCard.Background = IssueUi.MutedHalf();
         AppLocalization.Register(this, () => { AppLocalization.ApplyDirection(this); Render(); });
         TitleLink.PointerEntered += (_, _) => TitleLinkText.TextDecorations = Windows.UI.Text.TextDecorations.Underline;
         TitleLink.PointerExited += (_, _) => TitleLinkText.TextDecorations = Windows.UI.Text.TextDecorations.None;
@@ -262,16 +258,7 @@ public sealed partial class IssueDetailPage : Page
                 DateTimeDisplay.FormatDate(resolved, medium: true)));
         FactsGrid.Children.Clear();
         foreach (var (label, value) in facts)
-        {
-            // IssueFact: muted text-xs label over a text-sm value (mt-0.5, break-words).
-            var labelText = IssueUi.Text(label, 12, muted: true);
-            var valueText = IssueUi.Text(value, 14);
-            valueText.Margin = new Thickness(0, 2, 0, 0);
-            valueText.TextReadingOrder = TextReadingOrder.DetectFromContent;
-            var fact = new StackPanel { Children = { labelText, valueText } };
-            AutomationProperties.SetName(fact, $"{label}: {value}");
-            FactsGrid.Children.Add(fact);
-        }
+            FactsGrid.Children.Add(IssueUi.Fact(label, value));
         LayoutFacts();
     }
 
@@ -281,50 +268,13 @@ public sealed partial class IssueDetailPage : Page
         TimelineSection.Visibility = entries.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         TimelineHost.Children.Clear();
         foreach (var entry in entries)
-        {
-            var item = new StackPanel { Spacing = 4 };
-            // "{author} · {date}": the author in the foreground's medium weight, the rest muted (text-xs).
-            var date = $"{DateTimeDisplay.FormatDate(entry.CreatedAt, medium: true)}, {DateTimeDisplay.FormatTime(entry.CreatedAt)}";
-            var author = IssueText.AuthorLabel(entry);
-            var line = AppStrings.Get("web.issues.activity.byline", new Dictionary<string, object?> { ["author"] = AuthorMark.ToString(), ["date"] = date });
-            var byline = IssueUi.Text("", 12, muted: true);
-            var at = line.IndexOf(AuthorMark);
-            if (at < 0) byline.Text = line;
-            else
-            {
-                byline.Inlines.Add(new Run { Text = line[..at] });
-                byline.Inlines.Add(new Run { Text = author, FontWeight = FontWeights.Medium, Foreground = IssueUi.Resource("PrimaryTextBrush") });
-                byline.Inlines.Add(new Run { Text = line[(at + 1)..] });
-            }
-            item.Children.Add(byline);
-            if (entry.Kind == "status")
-                item.Children.Add(IssueUi.Text(IssueText.StatusChangeText(entry.StatusTo), 14, weight: FontWeights.Medium));
-            if (!string.IsNullOrEmpty(entry.Body))
-            {
-                var body = IssueUi.Text(entry.Body, 14);
-                body.TextReadingOrder = TextReadingOrder.DetectFromContent;
-                body.IsTextSelectionEnabled = true;
-                item.Children.Add(body);
-            }
-            TimelineHost.Children.Add(item);
-        }
+            TimelineHost.Children.Add(IssueUi.ActivityItem(IssueText.AuthorLabel(entry), entry.CreatedAt, entry.Kind, entry.StatusTo, entry.Body));
     }
 
     private bool Small => WebUiViewport.Width(this, ActualWidth > 0 ? ActualWidth : 1024) < 640;
 
     /// <summary>grid-cols-2 sm:grid-cols-3.</summary>
-    private void LayoutFacts()
-    {
-        var columns = Small ? 2 : 3;
-        FactsGrid.ColumnDefinitions.Clear(); FactsGrid.RowDefinitions.Clear();
-        for (var i = 0; i < columns; i++) FactsGrid.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
-        for (var index = 0; index < FactsGrid.Children.Count; index++)
-        {
-            if (index % columns == 0) FactsGrid.RowDefinitions.Add(new() { Height = GridLength.Auto });
-            Grid.SetRow((FrameworkElement)FactsGrid.Children[index], index / columns);
-            Grid.SetColumn((FrameworkElement)FactsGrid.Children[index], index % columns);
-        }
-    }
+    private void LayoutFacts() => IssueUi.LayoutFacts(FactsGrid, Small ? 2 : 3);
 
     /// <summary>grid gap-4 sm:grid-cols-2; Withdraw takes the first cell when "It's fixed for me" is not offered.</summary>
     private void LayoutExits()
@@ -358,10 +308,4 @@ public sealed partial class IssueDetailPage : Page
         LayoutExits();
     }
 
-    /// <summary><c>bg-muted/50</c>.</summary>
-    private static Brush MutedHalf()
-    {
-        var color = (Windows.UI.Color)Application.Current.Resources["MutedColor"];
-        return new SolidColorBrush(Windows.UI.Color.FromArgb((byte)(color.A / 2), color.R, color.G, color.B));
-    }
 }

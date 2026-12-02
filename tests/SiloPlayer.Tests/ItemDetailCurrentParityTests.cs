@@ -246,9 +246,7 @@ public sealed class ItemDetailCurrentParityTests
         Assert.Contains("new Expander", page);
         Assert.Contains("web.detail.mediaInfo.row.profile", page);
         Assert.Contains("web.detail.mediaInfo.row.chromaSubsampling", page);
-        Assert.Contains("web.player.info.colorRange", page);
-        Assert.Contains("\"tv\" => \"Limited (tv)\"", page);
-        Assert.Contains("\"pc\" => \"Full (pc)\"", page);
+        Assert.DoesNotContain("web.player.info.colorRange", page);
         Assert.Contains("public string? ColorRange { get; set; }", models);
         Assert.Contains("web.detail.mediaInfo.row.hearingImpaired", page);
         Assert.Contains("Dolby Vision (HDR10 compatible)", page);

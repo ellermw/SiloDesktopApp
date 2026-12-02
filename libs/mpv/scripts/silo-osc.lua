@@ -98,6 +98,7 @@ i18n.text_default = {
     ["web.player.controls.fillScreen"] = "Fill screen",
     ["web.player.controls.playbackInfo"] = "Playback info",
     ["web.player.controls.pictureInPictureItem"] = "Picture in picture",
+    ["web.issues.actions.reportProblem"] = "Report an issue",
     ["web.player.controls.nextEpisode"] = "Next episode",
     ["web.common.format.channels.stereo"] = "stereo",
     ["web.common.format.bitrate.mbps"] = "{rate} Mbps",
@@ -435,6 +436,8 @@ local state = {
     subtitle_menu_items = {},
     subtitle_menu_offset = 1,
     subtitle_ai_mode = nil,
+    -- The host offers "Report an issue" (osc-set-report-available).
+    report_available = false,
     restore_subtitle_focus_after_dialog = false,
 
     -- Audio track menu
@@ -2174,6 +2177,7 @@ local function hud_control_enabled(name)
     name = tostring(name or ""):gsub("^overflow_", "")
     if name == "btn_audio" then return #state.audio_tracks > 1 end
     if name == "btn_chapters" then return #state.chapters > 0 end
+    if name == "btn_report" then return state.report_available == true end
     return true
 end
 
@@ -3008,6 +3012,8 @@ local function render_osc()
             table.insert(entries, {name="btn_volume_up", label="Volume +"})
             if L.compact then table.insert(entries, {name="btn_volume", label="Mute / unmute"}) end
         end
+        -- PlayerControlsParts.tsx MoreMenuItems: "Report an issue" is last, only while the host offers it.
+        if state.report_available then table.insert(entries, {name="btn_report", label=T("web.issues.actions.reportProblem")}) end
         local row_h = math.floor(40 * sc)
         local width = math.min(W - 24 * sc, math.floor(280 * sc))
         -- Compact touch surfaces use a generous sheet above the transport row.
@@ -6070,6 +6076,9 @@ local function activate_utility_control(name, keyboard)
         toggle_stats()
     elseif name == "btn_pip" then
         mp.commandv("script-message", "silo-pip-toggle")
+    elseif name == "btn_report" then
+        if not state.report_available then return false end
+        mp.commandv("script-message", "silo-report-problem")
     else
         return false
     end
@@ -6828,6 +6837,10 @@ local function observe_properties()
     mp.register_script_message("osc-set-subtitle-ai-mode", function(mode)
         state.subtitle_ai_mode = (mode == "translate" or mode == "generate") and mode or nil
         if state.subtitle_menu_visible then render_subtitle_menu() end
+    end)
+    mp.register_script_message("osc-set-report-available", function(val)
+        state.report_available = (val == "true" or val == "1")
+        request_tick()
     end)
 
     mp.register_script_message("osc-native-subtitle-dialog-opening", function(token, sequence)
@@ -7945,6 +7958,7 @@ local function setup_script_messages()
         local controls = {
             audio = "btn_audio", chapters = "btn_chapters", stats = "btn_stats", pip = "btn_pip",
             fill = "btn_fill", ["volume-down"] = "btn_volume_down", ["volume-up"] = "btn_volume_up", mute = "btn_volume",
+            report = "btn_report",
         }
         local control = controls[id]
         if not control then return end

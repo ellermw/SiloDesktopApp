@@ -43,6 +43,7 @@ public partial class PlayerService
             ("web.player.controls.fillScreen", []),
             ("web.player.controls.playbackInfo", []),
             ("web.player.controls.pictureInPictureItem", []),
+            ("web.issues.actions.reportProblem", []),
             ("web.player.controls.nextEpisode", []),
             ("web.common.format.channels.stereo", []),
             ("web.common.format.bitrate.mbps", ["rate"]),
