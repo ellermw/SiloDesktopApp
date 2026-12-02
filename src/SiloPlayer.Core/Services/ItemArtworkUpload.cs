@@ -11,7 +11,7 @@ public sealed record ArtworkUploadFile(string Name, string ContentType, long Len
 public enum ArtworkUploadRefusal { None, WrongType, TooLarge }
 
 /// <summary>
-/// Official Silo WebUI rules for uploading a poster, backdrop or logo from Edit metadata > Images
+/// Official Silo WebUI rules for uploading artwork from Edit Metadata
 /// (silo-server #3088, web/src/components/ImageSelectorTab.tsx): JPEG, PNG or WebP of at most 10 MiB,
 /// refused before anything is sent when the type or size is wrong.
 /// </summary>
@@ -22,16 +22,36 @@ public static class ItemArtworkUpload
     public static readonly IReadOnlyList<string> PickerExtensions = [".jpg", ".jpeg", ".png", ".webp"];
     public const string UnnamedType = "application/octet-stream";
 
-    /// <summary>Movies and series take a poster, backdrop and logo; a season takes a poster and a backdrop.</summary>
-    public static IReadOnlyList<string> SlotsFor(string itemType)
-        => itemType == "season" ? ["poster", "backdrop"] : ["poster", "backdrop", "logo"];
+    public const int AllImagesLock = 10;
 
-    public static bool IsSlot(string slot) => slot is "poster" or "backdrop" or "logo";
+    public static IReadOnlyList<string> SlotsFor(string itemType) => itemType switch
+    {
+        "movie" or "series" => ["poster", "backdrop", "logo"],
+        "season" => ["poster", "backdrop"],
+        "episode" => ["still"],
+        _ => [],
+    };
+
+    public static int SlotLock(string slot) => slot switch
+    {
+        "poster" => 14,
+        "backdrop" => 15,
+        "logo" => 16,
+        "still" => 17,
+        _ => throw new ArgumentOutOfRangeException(nameof(slot)),
+    };
+
+    public static int[] UpdateLocks(IEnumerable<int> current, int field, bool locked)
+        => (locked ? current.Append(field) : current.Where(value => value != field))
+            .Distinct().Order().ToArray();
+
+    public static bool IsSlot(string slot) => slot is "poster" or "backdrop" or "logo" or "still";
 
     public static string UploadKey(string slot) => slot switch
     {
         "backdrop" => "web.item.images.uploadBackdrop",
         "logo" => "web.item.images.uploadLogo",
+        "still" => "web.item.images.uploadStill",
         _ => "web.item.images.uploadPoster",
     };
 
@@ -39,6 +59,7 @@ public static class ItemArtworkUpload
     {
         "backdrop" => "Upload backdrop",
         "logo" => "Upload logo",
+        "still" => "Upload still",
         _ => "Upload poster",
     });
 

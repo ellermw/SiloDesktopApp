@@ -20,14 +20,19 @@ public sealed partial class EditMetadataDialog
 
     private void RefreshWriteControls()
     {
-        IsPrimaryButtonEnabled = CurrentOwner && !WritePending;
         _reset.IsEnabled = CanSubmitReset;
-        PrimaryButtonText = AppStrings.Get(WritePending ? "web.item.dialog.saving" : "web.item.editMetadata.saveChanges");
         _writeStatus.Text = AppStrings.Get(_writeRefreshFailed ? "web.common.ui.loadError.generic" : "web.item.dialog.saving");
         _retryWriteRefresh.Content = AppStrings.Get("common.retry");
         _retryWriteRefresh.Visibility = _writeRefreshFailed ? Visibility.Visible : Visibility.Collapsed;
         if (_writeNotice != null) _writeNotice.Visibility = WritePending ? Visibility.Visible : Visibility.Collapsed;
+        foreach (var input in _textInputs.Values) input.IsReadOnly = WritePending;
+        foreach (var input in _numberInputs.Values) input.IsEnabled = !WritePending;
+        foreach (var input in _choiceInputs.Values) input.IsEnabled = !WritePending;
+        foreach (var input in _tagInputs.Values) input.IsEnabled = !WritePending;
+        foreach (var (_, button) in _lockButtons) button.IsEnabled = !WritePending;
         _refreshImageSelection?.Invoke();
+        _workspaceArtworkRefresh?.Invoke();
+        UpdateWorkspaceFooter();
     }
 
     private void MetadataWriteStarted(ApiIdentityContext owner, string itemId)
@@ -99,6 +104,9 @@ public sealed partial class EditMetadataDialog
             SetSeriesResetRefused(false);
             _ = LoadSeriesOrderAsync();
         }
+        RefreshWorkspaceHero();
+        _workspaceArtworkRefresh?.Invoke();
+        _activeSeasonEditor?._workspaceArtworkRefresh?.Invoke();
     }
 
     private async Task<MediaItemDetail?> RunOwnedWriteAsync(Func<CancellationToken, Task> write)
@@ -120,7 +128,11 @@ public sealed partial class EditMetadataDialog
             return await _api.PendingWrites.RunAsync(owner, itemId, async ct =>
             {
                 await write(ct);
-                if (CurrentOwner) HasSaved = true;
+                if (CurrentOwner)
+                {
+                    HasSaved = true;
+                    if (_workspaceHost != null) _workspaceHost.HasSaved = true;
+                }
                 // Publish the committed write even if its reconciliation fails
                 // or the initiating dialog has already closed.
                 if (CurrentIdentity()) DispatcherQueue.TryEnqueue(() => { if (CurrentIdentity()) Changed(); });

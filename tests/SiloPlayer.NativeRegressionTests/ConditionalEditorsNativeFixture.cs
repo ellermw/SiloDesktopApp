@@ -206,23 +206,24 @@ internal static partial class ConditionalEditorsNativeFixture
             try
             {
                 var groups = Field<Dictionary<string, FrameworkElement>>(dialog, "_fieldGroups");
-                var content = groups["content_rating"].TransformToVisual(dialog).TransformPoint(new Windows.Foundation.Point());
                 if (type == "series")
-                    Check(!groups.ContainsKey("status"), "series exposes the retired status editor");
-                else
                 {
-                    var companion = groups["season_number"].TransformToVisual(dialog).TransformPoint(new Windows.Foundation.Point());
-                    Check(Math.Abs(content.Y - companion.Y) < 2 && companion.X > content.X, type + " content-rating row companion differs from current editor");
+                    Check(groups.ContainsKey("content_rating"), "series lost its content rating editor");
+                    Check(!groups.ContainsKey("status"), "series exposes the retired status editor");
                 }
+                else
+                    Check(!groups.ContainsKey("content_rating") && groups.ContainsKey("season_number"), type + " must expose its own number and omit the inherited rating");
+                if (type == "season") Check(!groups.ContainsKey("sort_title"), "season exposes a sort title even though seasons order by number");
                 if (type == "episode")
                 {
+                    var season = groups["season_number"].TransformToVisual(dialog).TransformPoint(new Windows.Foundation.Point());
                     var number = groups["episode_number"].TransformToVisual(dialog).TransformPoint(new Windows.Foundation.Point());
                     var runtime = groups["runtime"].TransformToVisual(dialog).TransformPoint(new Windows.Foundation.Point());
-                    Check(number.Y > content.Y && Math.Abs(number.Y - runtime.Y) < 2 && runtime.X > number.X,
+                    Check(number.Y > season.Y && Math.Abs(number.Y - runtime.Y) < 2 && runtime.X > number.X,
                         "episode number/runtime does not use the subsequent paired row");
                 }
                 var sections = Field<Dictionary<string, StackPanel>>(dialog, "_sections");
-                if (sections.ContainsKey("images")) { Section(dialog, "Images"); await Task.Delay(60); }
+                if (type != "episode" && sections.ContainsKey("images")) { Section(dialog, "Images"); await Task.Delay(60); }
                 var hints = sections.TryGetValue("images", out var images)
                     ? Descendants<TextBlock>(images).Where(text => text.Text.StartsWith("Only seeing one poster?", StringComparison.Ordinal)).ToArray() : [];
                 Check(hints.Length == (type == "season" ? 1 : 0), "season artwork plugin-update notice must appear only for seasons");

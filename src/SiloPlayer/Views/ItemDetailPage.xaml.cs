@@ -3238,8 +3238,10 @@ public sealed partial class ItemDetailPage : Page
         {
             var detail = await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(item.ContentId, loading.Token);
             if (!Current()) return;
-            DetachRead();
             var dialog = new SiloPlayer.Views.Dialogs.EditMetadataDialog(detail, writeRevision) { XamlRoot = XamlRoot };
+            dialog = await dialog.PrepareWorkspaceAsync(writeRevision, loading.Token);
+            if (!Current()) return;
+            DetachRead();
             // The timeout bounds the opening read, not time spent editing.
             loading.CancelAfter(Timeout.InfiniteTimeSpan);
             await dialog.ShowAsync();

@@ -1717,6 +1717,12 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 Program.Log("PASS: native regression run completed.");
                 return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "metadata-workspace")
+            {
+                await ConditionalEditorsNativeFixture.RunMetadataWorkspaceAsync();
+                Program.Log("PASS: native regression run completed.");
+                return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "theme-music-cache")
             {
                 await MediaParityNativeFixture.VerifyThemeReadCacheAsync();

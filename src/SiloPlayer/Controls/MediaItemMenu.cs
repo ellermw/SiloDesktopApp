@@ -264,6 +264,9 @@ public static class MediaItemMenu
                     var detail = await catalog.GetItemDetailAsync(item.ContentId);
                     if (!client.IsCurrentContext(context) || (owner != null && !owner.IsLoaded)) return;
                     var dialog = new EditMetadataDialog(detail, writeRevision) { XamlRoot = root };
+                    using var loading = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                    dialog = await dialog.PrepareWorkspaceAsync(writeRevision, loading.Token);
+                    if (!client.IsCurrentContext(context) || (owner != null && !owner.IsLoaded)) return;
                     await dialog.ShowAsync();
                     if (!dialog.HasSaved || !client.IsCurrentContext(context)) return;
                     stateChanged?.Invoke();

@@ -46,7 +46,7 @@ public sealed class MetadataEditState
         var fresh = new MetadataEditState(item);
         foreach (var (key, value) in fresh.Fields)
         {
-            if (JsonSerializer.Serialize(Fields[key]) == JsonSerializer.Serialize(_original[key])) Fields[key] = value;
+            if (ValuesEqual(Fields[key], _original[key])) Fields[key] = value;
             _original[key] = value;
         }
     }
@@ -54,6 +54,25 @@ public sealed class MetadataEditState
     {
         if (FieldLockMap.Values.Contains(field) || field == 10 && FieldLockMap.Count > 0) _overrides[field] = locked;
     }
+
+    public void AcceptChanges()
+    {
+        foreach (var (key, value) in Fields) _original[key] = value;
+        _overrides.Clear();
+    }
+
+    public void DiscardChanges()
+    {
+        foreach (var (key, value) in _original) Fields[key] = value;
+        _overrides.Clear();
+    }
+
+    public bool HasChanges(IReadOnlyCollection<int> currentLocks)
+        => Fields.Any(field => !ValuesEqual(field.Value, _original[field.Key]))
+            || _overrides.Any(field => currentLocks.Contains(field.Key) != field.Value);
+
+    private static bool ValuesEqual(object? first, object? second)
+        => first is string[] left && second is string[] right ? left.SequenceEqual(right) : Equals(first, second);
     public HashSet<int> EffectiveLocks(IReadOnlyCollection<int> currentLocks)
     {
         // locked_fields replaces the full server set, including locks this editor cannot change.
@@ -66,7 +85,7 @@ public sealed class MetadataEditState
         var result = new Dictionary<string, object?>();
         foreach (var (key, value) in Fields)
         {
-            if (JsonSerializer.Serialize(value) == JsonSerializer.Serialize(_original[key])) continue;
+            if (ValuesEqual(value, _original[key])) continue;
             result[key] = key is "release_date" or "first_air_date" or "last_air_date" or "air_time" or "air_date" && value is "" ? null : value;
         }
         var locks = EffectiveLocks(currentLocks).Order().ToArray();
