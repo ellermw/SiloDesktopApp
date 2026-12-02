@@ -11,6 +11,8 @@ using Windows.System;
 
 internal static partial class EpisodeOrderDialogNativeFixture
 {
+    private const string MultilineProviderOverview = "Provider season overview.\nMore details.";
+
     private static async Task RunSeasonDetailsAsync(Grid root, Window window, SettingsService settings, Wire wire,
         ToastContainer toasts, Func<bool, Task<ContentDialog>> open)
     {
@@ -134,6 +136,14 @@ internal static partial class EpisodeOrderDialogNativeFixture
             "Specials has episodes and no details panel");
         await CaptureDialogAsync(dialog, "arranger-details-specials");
 
+        await SelectSeasonAsync("Season 2");
+        await Wait(() => Caption("overview") == A("custom") && Name(overviewResetId) == useProvider,
+            "stored description offers Use provider for the multiline provider overview");
+        await Press(overviewResetId);
+        await Wait(() => Field(overviewId)?.Text.ReplaceLineEndings("\n") == MultilineProviderOverview
+            && Caption("overview") == "From TVDB season 2" && Name(overviewResetId) == null,
+            "Use provider restores the multiline description as inherited");
+
         await SelectSeasonAsync("Season 1 · " + customTitle);
         await Wait(() => Field(titleId)?.Text == customTitle && Field(overviewId)?.Text == customOverview,
             "custom title and description survive switching seasons");
@@ -153,6 +163,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
         Check(wire.LastArrangement?.Seasons[0] is { Title: customTitle, Overview: customOverview, Poster.Source: "poster-5" }
             && wire.LastArrangement.Seasons[2] is { Title: "", Overview: "", Poster: null },
             "Save did not send the replacement reference and authored fields without inherited or removed details.");
+        Check(wire.LastArrangement?.Seasons[1].Overview == "", "Use provider saved a custom copy of the multiline description.");
         Program.Log("PASS: live details, Escape discard, inherited values, poster limits and failure, upload Save guard, replace, reset, Remove and Save payload.");
 
         foreach (var (width, height, size, suffix) in new[]
@@ -266,7 +277,8 @@ internal static partial class EpisodeOrderDialogNativeFixture
         {
             _choice = new("tvdb", "dvd", "tmdb", "custom");
             _stored = new("tvdb", "dvd", "tmdb",
-                [new(1, "", "", ["pilot", "second"]), new(2, "", "", []), new(3, "", "", ["other"]), new(0, "", "", ["behind"])]);
+                [new(1, "", "", ["pilot", "second"]), new(2, "", "Stored description.", []),
+                 new(3, "", "", ["other"]), new(0, "", "", ["behind"])]);
         }
 
         private async Task<HttpResponseMessage> SeasonPosterRouteAsync(HttpRequestMessage request, CancellationToken ct)

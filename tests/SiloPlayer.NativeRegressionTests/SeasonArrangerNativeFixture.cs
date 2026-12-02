@@ -728,7 +728,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
                 [new(1, "", "", ["pilot", "second"]), new(2, "", "", ["other"]), new(0, "", "", ["behind"])]);
             return new(stored != null, choice, "tvdb", (stored ?? source).Seasons.Select(season => new CustomSeason(season.Number,
                 season.Title, season.Overview, season.Number switch { 1 => "Arrival", 2 => "The Chasm", _ => "" },
-                season.Number == 1 ? "Provider season overview." : "", season.Poster,
+                season.Number switch { 1 => "Provider season overview.", 2 => MultilineProviderOverview, _ => "" }, season.Poster,
                 season.Poster == null ? null : "/preview-art/stored", season.Number == 1 ? "/preview-art/poster" : null,
                 season.Episodes.Select(key => byKey[key]).ToArray())).ToArray(),
                 2, 2, [], [new("", 2, 2, 2), new("tmdb", 2, 2, 2), new("order", 2, 2, 2)]);

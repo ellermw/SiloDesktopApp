@@ -227,6 +227,7 @@ internal sealed partial class EpisodeOrderDialog
                     if (!CanEdit()) return;
                     FocusOverviewAfterInput();
                     _overview.Text = _inherited?.ProviderOverview ?? "";
+                    _arranger._model.SetOverview(Id, "");
                 };
                 _overview.TextChanging += (input, _) =>
                 {
@@ -299,8 +300,8 @@ internal sealed partial class EpisodeOrderDialog
 
             private void DescribeOverview()
             {
-                var text = _overview.Text.Trim();
-                var inherited = _inherited?.ProviderOverview.Trim() ?? "";
+                var text = _overview.Text.Trim().ReplaceLineEndings("\n");
+                var inherited = _inherited?.ProviderOverview.Trim().ReplaceLineEndings("\n") ?? "";
                 var own = text.Length > 0 && text != inherited;
                 _overviewCaption.Text = own ? A("custom") : text.Length > 0 ? _from : A("none");
                 _resetOverview.Visibility = own ? Visibility.Visible : Visibility.Collapsed;

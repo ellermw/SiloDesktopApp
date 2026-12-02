@@ -76,8 +76,8 @@ public sealed class SeasonArrangementEditor
     public bool SetOverview(string id, string description)
     {
         var text = description.Trim();
-        var inherited = ProviderSeason(Number(id))?.ProviderOverview.Trim();
-        return EditDetails(id, season => season with { Overview = text == inherited ? "" : text });
+        var inherited = ProviderSeason(Number(id))?.ProviderOverview.Trim().ReplaceLineEndings("\n");
+        return EditDetails(id, season => season with { Overview = text.ReplaceLineEndings("\n") == inherited ? "" : text });
     }
 
     public bool SetPoster(string id, CustomSeasonPosterUploaded? poster)
