@@ -22,7 +22,7 @@ public static class WebUiIcon
             Source = new Microsoft.UI.Xaml.Media.Imaging.SvgImageSource(new Uri($"ms-appx:///Assets/Icons/{name}.svg")) };
     public static Viewbox Create(string name, double size = 16, Brush? foreground = null, double strokeThickness = 2)
     {
-        if (name is "lock-keyhole" or "lock-keyhole-open" or "x" or "settings" or "circle-user" or "log-out" or "chevron-right" or "chevron-down" or "bell" or "bell-off" or "folder" or "copy" or "hourglass" or "clock" or "external-link" or "flag" or "arrow-left")
+        if (name is "lock-keyhole" or "lock-keyhole-open" or "x" or "settings" or "circle-user" or "log-out" or "chevron-right" or "chevron-down" or "bell" or "bell-off" or "folder" or "copy" or "hourglass" or "clock" or "external-link" or "arrow-left")
             return new Viewbox { Width = size, Height = size, Child = Navigation(name, 24, foreground), IsHitTestVisible = false };
         var data = name switch
         {
@@ -74,6 +74,7 @@ public static class WebUiIcon
             "sliders-horizontal" => "M21 4h-7 M10 4H3 M21 12h-9 M8 12H3 M21 20h-5 M12 20H3 M14 2v4 M8 10v4 M16 18v4",
             "scaling" => "M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7 M14 15H9v-5 M16 3h5v5 M21 3 9 15",
             "picture-in-picture-2" => "M21 9V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10c0 1.1.9 2 2 2h4 M14 13h6a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2h-6a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2z",
+            "flag" => "M4 22V4a1 1 0 0 1 .4-.8A6 6 0 0 1 8 2c3 0 5 2 7.333 2q2 0 3.067-.8A1 1 0 0 1 20 4v10a1 1 0 0 1-.4.8A6 6 0 0 1 16 16c-3 0-5-2-8-2a6 6 0 0 0-4 1.528",
             _ => "M12 5v14 M5 12h14"
         };
         var canvas = new Canvas { Width = 24, Height = 24 };

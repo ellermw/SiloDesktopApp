@@ -28,7 +28,7 @@ using SiloPlayer.Views.Dialogs;
 /// the failed status read with Try again, the tracker notice, Sending…, and the thanks with View issue. Captured wide and
 /// narrow and at Extra Large text, with bounds checks for clipped text, the commands and the scrollbar.
 /// </summary>
-internal static class ReportIssueDialogNativeFixture
+internal static partial class ReportIssueDialogNativeFixture
 {
     private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
     private const string Host = "https://report-issue.invalid";
@@ -76,6 +76,7 @@ internal static class ReportIssueDialogNativeFixture
                 await KindsAsync(frame, api, store, accessibility, wire, width);
                 await RefusalsAsync(frame, api, store, accessibility, wire, width);
                 await StatusAsync(frame, api, store, accessibility, wire, width);
+                await PlayerAsync(frame, api, store, accessibility, wire, width);
             }
             await LiveDisclosureAndLocaleAsync(frame, api, store, accessibility, wire);
             prefs = settings.Load(); prefs.UiTextScale = "x-large"; settings.Save(prefs);
@@ -83,6 +84,7 @@ internal static class ReportIssueDialogNativeFixture
             {
                 window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(width, height)); frame.Width = width; frame.Height = height; await Task.Delay(250);
                 await MovieAsync(frame, api, store, accessibility, wire, width, "-xl");
+                await PlayerAsync(frame, api, store, accessibility, wire, width, "-xl");
             }
             prefs = settings.Load(); prefs.UiTextScale = "default"; settings.Save(prefs);
         }
@@ -523,7 +525,40 @@ internal static class ReportIssueDialogNativeFixture
                 Require(barLeft >= formRight - 1, $"{where}: the scrollbar ({barLeft:0}) sits past the form ({formRight:0})");
             }
         }
+        RequireBody(dialog, $"{where} at {width}");
         Program.Log($"TRACE {where} at {width}: dialog {surface.ActualWidth:0}x{surface.ActualHeight:0}, form ends at {formRight:0}, scrollable {scroll.ScrollableHeight:0}.");
+    }
+
+    /// <summary>
+    /// The body takes all the height between the header and the commands: it ends 16px (gap-4) above them. Every text in it is
+    /// either wholly inside the visible area or beyond an edge the body can scroll toward; a scrolling body opens its 16px lane
+    /// and fades its foot while there is more below, and a body that fits has neither.
+    /// </summary>
+    internal static void RequireBody(ReportIssueDialog dialog, string where)
+    {
+        var surface = Surface(dialog);
+        var scroll = Descendants(surface).OfType<ScrollViewer>().First(viewer => viewer.Content is StackPanel);
+        var body = (FrameworkElement)scroll.Content;
+        var bottom = scroll.TransformToVisual(surface).TransformPoint(new(0, scroll.ActualHeight)).Y;
+        var commandsTop = new[] { "PrimaryButton", "CloseButton" }.Min(name => Command(dialog, name).TransformToVisual(surface).TransformPoint(new()).Y);
+        Require(Math.Abs(commandsTop - bottom - 16) <= 1.5, $"{where}: the body ends {commandsTop - bottom:0.#}px above the commands, not 16");
+        var root = dialog.XamlRoot!.Size;
+        Require(surface.ActualHeight <= Math.Max(160, root.Height - 64) + 1, $"{where}: the dialog ({surface.ActualHeight:0}) is taller than the {root.Height:0} window allows");
+        var scrolls = scroll.ScrollableHeight > 0.5;
+        foreach (var text in Descendants(body).OfType<TextBlock>().Where(text => text.Text.Length > 0 && Shown(text)))
+        {
+            var bounds = text.TransformToVisual(scroll).TransformBounds(new Windows.Foundation.Rect(0, 0, text.ActualWidth, text.ActualHeight));
+            if (bounds.Top >= -1 && bounds.Bottom <= scroll.ActualHeight + 1) continue;
+            var below = bounds.Bottom > scroll.ActualHeight + 1 && scroll.VerticalOffset < scroll.ScrollableHeight - 0.5;
+            var above = bounds.Top < -1 && scroll.VerticalOffset > 0.5;
+            Require(scrolls && (below || above), $"{where}: \"{text.Text}\" ({bounds.Top:0}-{bounds.Bottom:0}) is cut by the body's edge ({scroll.ActualHeight:0}) with nothing to scroll to");
+        }
+        var more = (FrameworkElement)typeof(ReportIssueDialog).GetField("_more", Private)!.GetValue(dialog)!;
+        var expectMore = scrolls && scroll.VerticalOffset < scroll.ScrollableHeight - 0.5;
+        Require(Math.Abs(body.Margin.Right - (scrolls ? 16 : 0)) < 0.5, $"{where}: the scroll lane is {body.Margin.Right} while scrollable {scrolls}");
+        Require((more.Visibility == Visibility.Visible) == expectMore, $"{where}: the fade is {more.Visibility} with {scroll.ScrollableHeight - scroll.VerticalOffset:0}px below");
+        var less = (FrameworkElement)typeof(ReportIssueDialog).GetField("_less", Private)!.GetValue(dialog)!;
+        Require((less.Visibility == Visibility.Visible) == (scrolls && scroll.VerticalOffset > 0.5), $"{where}: the top fade is {less.Visibility} at offset {scroll.VerticalOffset:0}");
     }
 
     private static TextBox? OwnerTextBox(DependencyObject element)

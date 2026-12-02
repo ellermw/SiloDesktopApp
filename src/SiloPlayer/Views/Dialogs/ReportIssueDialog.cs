@@ -37,6 +37,13 @@ public sealed class ReportIssueDialog : ContentDialog
     private readonly ContentPresenter _titleIcon = new() { Visibility = Visibility.Collapsed, VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock _title = Text("", 18, weight: FontWeights.SemiBold);
     private readonly ScrollViewer _scroll;
+    // Shown over the body's last 24px while there is more below: the cut line fades, so it reads as scrollable rather than clipped.
+    private readonly Border _more = new() { Height = 24, VerticalAlignment = VerticalAlignment.Bottom, IsHitTestVisible = false, Visibility = Visibility.Collapsed };
+    // The same at the top while the body is scrolled down, so a line cut by the top edge reads as scrolled past too.
+    private readonly Border _less = new() { Height = 24, VerticalAlignment = VerticalAlignment.Top, IsHitTestVisible = false, Visibility = Visibility.Collapsed };
+    private const double ScrollGutter = 16;
+    // DialogContent's gap-4: the body ends 16px above the commands.
+    private const double CommandsGap = 16;
     private readonly StackPanel _form = new() { Spacing = 16 };
     private readonly StackPanel _sent = new() { Spacing = 8 };
     private readonly TextBlock _subject = Text("", 14, weight: FontWeights.Medium);
@@ -122,9 +129,25 @@ public sealed class ReportIssueDialog : ContentDialog
             Content = _form, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollMode = ScrollMode.Disabled,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, HorizontalContentAlignment = HorizontalAlignment.Stretch,
         };
-        // A 16px lane on the right keeps an expanded scrollbar off the fields when a long form scrolls.
-        _form.Margin = _sent.Margin = new Thickness(0, 0, 16, 0);
-        Content = _scroll;
+        // The body is the scroller with the fade over its foot. A 16px lane on the right opens only while the body scrolls, so an
+        // expanded scrollbar never sits on the fields and a body that fits keeps its full width.
+        var background = Application.Current.Resources["AppBackgroundBrush"] is SolidColorBrush surface ? surface.Color : Microsoft.UI.Colors.Black;
+        var transparent = background; transparent.A = 0;
+        _more.Background = new LinearGradientBrush
+        {
+            StartPoint = new Windows.Foundation.Point(0, 0), EndPoint = new Windows.Foundation.Point(0, 1),
+            GradientStops = { new GradientStop { Color = transparent, Offset = 0 }, new GradientStop { Color = background, Offset = 1 } },
+        };
+        _less.Background = new LinearGradientBrush
+        {
+            StartPoint = new Windows.Foundation.Point(0, 0), EndPoint = new Windows.Foundation.Point(0, 1),
+            GradientStops = { new GradientStop { Color = background, Offset = 0 }, new GradientStop { Color = transparent, Offset = 1 } },
+        };
+        Content = new Grid { Children = { _scroll, _more, _less } };
+        _scroll.SizeChanged += (_, _) => UpdateScrollState();
+        _scroll.ViewChanged += (_, _) => UpdateScrollState();
+        _form.SizeChanged += (_, _) => UpdateScrollState();
+        _sent.SizeChanged += (_, _) => UpdateScrollState();
         DefaultButton = ContentDialogButton.Primary;
 
         BuildCategories();
@@ -220,10 +243,21 @@ public sealed class ReportIssueDialog : ContentDialog
     private void Reflow()
     {
         var narrow = Narrow;
-        Resources["ContentDialogMaxWidth"] = Math.Min(MaxDialogWidth, Math.Max(0, (XamlRoot?.Size.Width ?? 1024) - 32));
+        var maxWidth = Math.Min(MaxDialogWidth, Math.Max(0, (XamlRoot?.Size.Width ?? 1024) - 32));
+        Resources["ContentDialogMaxWidth"] = maxWidth;
+        // The template reads that resource once, when it applies; set the surface itself so the 16px window margin holds
+        // however the template and this pass are ordered (w06-e: 440px wide in a 460px window).
+        if (Descendants(this).OfType<Border>().FirstOrDefault(border => border.Name == "BackgroundElement") is { } surface) surface.MaxWidth = maxWidth;
         EditorDialogPresentation.ReflowCommands(this, narrow, DialogPadding, buttonHeight: 36, stackNarrow: true);
         var commands = FindCommands();
         if (commands is { } available) available.Close.IsEnabled = !_model.IsSending;
+        // The template pads the body 24px below and the commands 24px above: 48px where the WebUI has gap-4. The body runs down to
+        // the commands' 16px top padding instead, so all the dialog's height between the header and the commands is the body's
+        // and the scroll area ends on that padding boundary.
+        if (Descendants(this).OfType<ContentPresenter>().FirstOrDefault(presenter => presenter.Name == "Content") is { } presenter &&
+            VisualTreeHelper.GetParent(presenter) is Grid area)
+            area.Padding = new Thickness(DialogPadding.Left, DialogPadding.Top, DialogPadding.Right, 0);
+        if (commands is { } spaced) spaced.Grid.Padding = new Thickness(DialogPadding.Left, CommandsGap, DialogPadding.Right, DialogPadding.Bottom);
         if (commands is { } found && _model.Created != null)
         {
             // Sent: View issue (outline) then Done (primary), as the WebUI footer; stacked with Done first.
@@ -241,6 +275,24 @@ public sealed class ReportIssueDialog : ContentDialog
             _ = grid;
         }
         if (commands is { } scaled) _accessibility?.ApplySaved(scaled.Grid);
+    }
+
+    /// <summary>
+    /// The scroll lane and the fade follow whether the body scrolls. Stable: a lane only narrows the text (it can only grow
+    /// taller and keep scrolling), and dropping it only widens the text (it can only get shorter and keep fitting).
+    /// </summary>
+    private void UpdateScrollState()
+    {
+        if (_scroll.Content is not FrameworkElement content) return;
+        var scrolls = _scroll.ScrollableHeight > 0.5;
+        var lane = scrolls ? ScrollGutter : 0;
+        if (content.Margin.Right != lane) content.Margin = new Thickness(0, 0, lane, 0);
+        if (_more.Margin.Right != lane) _more.Margin = new Thickness(0, 0, lane, 0);
+        if (_less.Margin.Right != lane) _less.Margin = new Thickness(0, 0, lane, 0);
+        var more = scrolls && _scroll.VerticalOffset < _scroll.ScrollableHeight - 0.5 ? Visibility.Visible : Visibility.Collapsed;
+        if (_more.Visibility != more) _more.Visibility = more;
+        var less = scrolls && _scroll.VerticalOffset > 0.5 ? Visibility.Visible : Visibility.Collapsed;
+        if (_less.Visibility != less) _less.Visibility = less;
     }
 
     private (Grid Grid, Button Primary, Button Close)? FindCommands()

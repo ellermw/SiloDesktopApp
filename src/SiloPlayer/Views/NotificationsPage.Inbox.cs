@@ -236,6 +236,13 @@ public sealed partial class NotificationsPage
         if (notification.IsUnread) _ = ViewModel.MarkReadCommand.ExecuteAsync(notification);
         var navigation = App.Services.GetRequiredService<NavigationService>();
         if (NotificationNavigation.IsDestinationDisabledNotice(notification)) { navigation.Navigate<SettingsPage>("NotificationsSettings"); return; }
+        // An issue notice opens its issue (or the Issues list), before the episode or series it also names.
+        if (NotificationNavigation.IsIssueNotice(notification))
+        {
+            if (NotificationNavigation.IssueReportId(notification) is { } reportId) navigation.Navigate<IssueDetailPage>(reportId);
+            else navigation.Navigate<IssuesPage>();
+            return;
+        }
         var destination = NotificationNavigation.Resolve(notification);
         if (destination?.ContentId is string contentId) navigation.Navigate<ItemDetailPage>(contentId);
         else if (destination is { MediaType: string mediaType, TmdbId: int tmdbId }) navigation.Navigate<RequestDetailPage>(new RequestDetailNavigation(mediaType, tmdbId));

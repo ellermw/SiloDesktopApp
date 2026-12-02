@@ -24,7 +24,7 @@ using Windows.Storage;
 using Windows.Storage.Streams;
 
 /// <summary>Actual Lua opener, owned native chapter rows, cache decode, seek and retirement against synthetic media only.</summary>
-internal static class PlaybackChapterMenuNativeFixture
+internal static partial class PlaybackChapterMenuNativeFixture
 {
     private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
     internal static Task RunAsync(Window owner) => RunAsync(owner, false);
@@ -100,6 +100,7 @@ internal static class PlaybackChapterMenuNativeFixture
                         compact_items=state.compact_menu_items or {},
                         audio_count=#state.audio_tracks,chapter_count=#state.chapters,
                         audio_legacy=state.audio_menu_visible or false,
+                        report_available=state.report_available or false,
                         legacy=state.chapter_menu_visible or false}))
                 end)
                 mp.commandv('script-message','silo-chapters-fixture-ready')
@@ -232,7 +233,13 @@ internal static class PlaybackChapterMenuNativeFixture
                             ((SemaphoreSlim)Get(service, "_playbackDialogGate")!).CurrentCount == 1 && mpv.IsPaused,
                             "Sessionless compact " + kind + " did not open its existing local menu with pause and gate intact.");
                         mpv.SendKeypress("ESC");
-                        Require(!(await Query()).GetProperty(visibility).GetBoolean(), "Legacy menu did not close.");
+                        // The key and the query reach Lua by separate routes: wait for the close rather than racing it (w06-e).
+                        var closeWait = Stopwatch.StartNew();
+                        while ((await Query()).GetProperty(visibility).GetBoolean())
+                        {
+                            Require(closeWait.Elapsed < TimeSpan.FromSeconds(3), "Legacy menu did not close.");
+                            await Task.Delay(40);
+                        }
                     }
                 }
                 finally
@@ -241,6 +248,8 @@ internal static class PlaybackChapterMenuNativeFixture
                     version.AudioTracks = originalAudio;
                     Call(service, "SendAudioTrackListToOsc");
                 }
+                await ReportAsync(owner, service, manager, mpv, video, api, wire, appServices, services,
+                    compact => Open(requireCompact: compact), Query);
                 mpv.SetVolume(50);
                 menu = await Open(); list = (ListView)Get(menu, "_list")!;
                 var volumeSlider = Descendants<Slider>((DependencyObject)list.Header).Single();
@@ -272,6 +281,7 @@ internal static class PlaybackChapterMenuNativeFixture
                 await Until(() => service.State == PlayerState.PictureInPicture, "More PiP bypassed existing native mode transition.");
                 Require(mpv.IsPaused, "More utility actions changed genuine pause.");
                 Program.Log("PASS: actual native More order, availability, child handoff, volume/save, fill/contain, mute and PiP.");
+                await ReportViewIssueAsync(owner, service, manager, mpv, video, api, wire, appServices, services);
                 return;
             }
             Require(list.Items.Count == 72, "Native Chapters omitted sparse server indices.");
@@ -580,6 +590,8 @@ internal static class PlaybackChapterMenuNativeFixture
     private sealed class ChapterWire : HttpMessageHandler
     {
         internal byte[] PreviewBytes = [];
+        internal string IssueStatus = "available";
+        internal readonly List<JsonElement> IssueCreated = [];
         internal readonly TaskCompletionSource MissingRequested = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal readonly TaskCompletionSource PreviewStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal readonly TaskCompletionSource PreviewReleased = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -598,6 +610,20 @@ internal static class PlaybackChapterMenuNativeFixture
             {
                 if (path.EndsWith("delayed.png")) { PreviewStarted.TrySetResult(); await PreviewReleased.Task; }
                 return new(HttpStatusCode.OK) { Content = new ByteArrayContent(PreviewBytes) };
+            }
+            // "Report an issue" from the player (ReportAsync): the reporting status and the sent report.
+            if (path == "/api/v2/issues/status")
+                return Json(IssueStatus == "disabled"
+                    ? """{"allowed":false,"categories":[],"comments_supported":false,"revision":"r-off","shared_with_tracker":false,"state":"disabled"}"""
+                    : """{"allowed":true,"categories":["video","audio","subtitles","metadata","version","other"],"comments_supported":true,"revision":"r-on","shared_with_tracker":false,"state":"available"}""");
+            if (path == "/api/v2/issues" && request.Method == HttpMethod.Post)
+            {
+                IssueCreated.Add(JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct)).RootElement.Clone());
+                return new(HttpStatusCode.Created) { Content = new StringContent("""
+                    {"id":"rep-new","issue_id":"iss-new","status":"open","category":"video","receipt":false,
+                     "target":{"kind":"episode","content_id":"synthetic-chapters","title":"1883","season_number":1,"episode_number":2,"episode_title":"Behind Us, a Cliff"},
+                     "version":null,"description":"","playback_attached":true,"created_at":"2026-11-30T12:00:00Z","updated_at":"2026-11-30T12:00:00Z","resolved_at":null}
+                    """, Encoding.UTF8, "application/json") };
             }
             if (path.Contains("/settings/")) return new(HttpStatusCode.NotFound) { Content = new StringContent("{}") };
             if (path.EndsWith("/capabilities")) return Json("""{"allowed":true,"state":"available","protocol_versions":[3],"features":["fixed_media_file_v1"],"installation_id":"11111111-1111-4111-8111-111111111111"}""");

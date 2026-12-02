@@ -63,7 +63,7 @@ public partial class PlayerService
         // Busy state gates each menu action, not menu ownership.
         if (mpv == null || video == null || (!legacyAudio && session == null) ||
             _closing || _postRollActive || _playbackTerminalState != null)
-        { RetireNativeMenus(); return; }
+        { RetireNativeMenus(); if (mpv != null && !_closing) mpv.SendScriptMessage("osc-set-report-available", "false"); return; }
         var owner = new NativeMenuOwner(Guid.NewGuid().ToString("N"), mpv, video, Current);
         var dispatcher = App.MainWindowInstance?.DispatcherQueue ?? _nativeMenuDispatcher;
         void Publish()
@@ -85,6 +85,7 @@ public partial class PlayerService
                 App.Services.GetService<WatchTogetherCoordinator>()?.ActiveRoom != null ? owner.Token : "",
                 version?.Chapters?.Count > 0 ? owner.Token : "",
                 legacyAudio ? "" : owner.Token);
+            PublishIssueReportAvailability(mpv);
         }
         if (dispatcher?.HasThreadAccess == true) Publish(); else dispatcher?.TryEnqueue(Publish);
     }
