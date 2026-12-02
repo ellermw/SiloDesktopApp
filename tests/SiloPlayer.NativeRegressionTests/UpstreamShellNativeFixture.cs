@@ -121,6 +121,20 @@ internal static class UpstreamShellNativeFixture
                 Check(group.Background == null && header.Background is Microsoft.UI.Xaml.Media.SolidColorBrush { Color.A: 0 },
                     "A fully read episode group still paints a highlighted row or expander header.");
                 Program.Log("PASS: cutoff retains the later arrival, local Mark all read hides the sidebar badge without an echo, and the read group has a transparent header.");
+
+                // Close the inbox so its separate count request cannot consume the injected failure.
+                navigation.Navigate(typeof(Page));
+                wire.UnreadCount = 3;
+                typeof(MainWindow).GetMethod("OnShellEventSnapshot", instance)!.Invoke(window, ["notifications", snapshot]);
+                await Settled(() => badge.Value == 3 && badge.Visibility == Visibility.Visible,
+                    "The sidebar should show the unread count before testing the retry.");
+                var notifications = provider.GetRequiredService<NotificationsApi>();
+                await notifications.GetNotificationsAsync();
+                wire.FailNextUnreadCount = true;
+                await notifications.MarkAllReadAsync();
+                await Settled(() => !wire.FailNextUnreadCount && badge.Visibility == Visibility.Collapsed,
+                    "The sidebar should recover when its first unread-count request fails after Mark all read.");
+                Program.Log("PASS: the sidebar retries a failed unread-count request after Mark all read.");
                 return;
             }
             navigation.Navigate(typeof(Page));
@@ -287,6 +301,7 @@ internal static class UpstreamShellNativeFixture
     private sealed class Wire : HttpMessageHandler
     {
         internal int UnreadCount = 3;
+        internal bool FailNextUnreadCount;
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var path = request.RequestUri!.AbsolutePath;
@@ -294,6 +309,11 @@ internal static class UpstreamShellNativeFixture
             {
                 UnreadCount = 0;
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent));
+            }
+            if (path == "/api/v2/notifications/unread-count" && FailNextUnreadCount)
+            {
+                FailNextUnreadCount = false;
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
             }
             if (path == "/art/next.png")
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Convert.FromBase64String(

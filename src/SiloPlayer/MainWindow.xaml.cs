@@ -2261,20 +2261,35 @@ public sealed partial class MainWindow : Window
         DispatcherQueue.TryEnqueue(() =>
         {
             if (_notificationsApi.IsCurrentContext(context) && _notificationSubscriptionShellKey is { } shellKey)
-                _ = RefreshExactNotificationCountAsync(shellKey);
+                _ = RefreshExactNotificationCountAsync(shellKey, _shellHydrationCts?.Token ?? default, retryOnFailure: true);
         });
     }
 
-    private async Task RefreshExactNotificationCountAsync(string shellKey, CancellationToken ct = default)
+    private async Task RefreshExactNotificationCountAsync(
+        string shellKey, CancellationToken ct = default, bool retryOnFailure = false)
     {
         var request = ++_notificationCountRequest;
+        var context = _notificationsApi.RequestContext;
+        bool IsCurrent() => !_windowClosed && request == _notificationCountRequest &&
+            IsCurrentShellHydration(shellKey, ct) && _notificationsApi.IsCurrentContext(context);
         try
         {
-            while (IsCurrentShellHydration(shellKey, ct))
+            while (IsCurrent())
             {
                 var revision = _notificationEventRevision;
-                var count = await _notificationsApi.GetUnreadCountAsync(ct);
-                if (request != _notificationCountRequest || !IsCurrentShellHydration(shellKey, ct)) return;
+                int count;
+                try
+                {
+                    count = await _notificationsApi.GetUnreadCountAsync(ct);
+                }
+                catch when (retryOnFailure && IsCurrent())
+                {
+                    // The POST already succeeded. Retry only the authoritative count.
+                    retryOnFailure = false;
+                    await Task.Delay(250, ct);
+                    continue;
+                }
+                if (!IsCurrent()) return;
                 // A delivery or individual read raced this request. Its delta may already be in the response.
                 if (revision != _notificationEventRevision) continue;
                 _notificationUnreadCount = count;
