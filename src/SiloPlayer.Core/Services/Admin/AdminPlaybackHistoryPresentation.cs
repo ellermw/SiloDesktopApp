@@ -99,9 +99,7 @@ public static class AdminPlaybackHistoryPresentation
     {
         const string prefix = "web.admin.history.detail.subtitles";
         if (row.Subtitle is not { } subtitle) return (T(prefix + "None"), T(prefix + "None"));
-        var source = string.Join(" · ", new[] { subtitle.Language?.ToUpperInvariant(),
-            AdminActivityPresentation.FormatCodec(subtitle.Codec), subtitle.Format?.ToUpperInvariant() }
-            .Where(part => !string.IsNullOrEmpty(part)));
+        var source = FormatSessionSubtitle(subtitle.Language, subtitle.Codec, subtitle.Format);
         var delivered = subtitle.Delivery switch
         {
             "burn_in" => T(prefix + "BurnIn"),
@@ -112,6 +110,12 @@ public static class AdminPlaybackHistoryPresentation
         };
         return (source, delivered);
     }
+
+    public static string FormatSessionSubtitle(string? language, string? codec, string? format) =>
+        string.Join(" · ", new[] { language?.ToUpperInvariant(),
+            string.Equals(codec?.Trim(), "subrip", StringComparison.OrdinalIgnoreCase) ? "SubRip" : AdminActivityPresentation.FormatCodec(codec),
+            format?.ToUpperInvariant() }
+            .Where(part => !string.IsNullOrEmpty(part)));
 
     public static string EndReason(string? reason) => reason switch
     {

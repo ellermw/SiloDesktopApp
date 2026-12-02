@@ -97,7 +97,7 @@ internal static class LogsNativeUi
             "circle-check" => "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0 M8 12l3 3 5-6",
             _ => null
         };
-        if (data == null) return name == "download" ? WebUiIcon.Navigation(name, size) : WebUiIcon.Create(name, size);
+        if (data == null) return name is "download" or "send" ? WebUiIcon.Navigation(name, size, foreground) : WebUiIcon.Create(name, size);
         var path = SiloPlayer.Controls.WebUiIcon.CreatePath(data);
         path.Stroke = foreground ?? Brush("PrimaryTextBrush"); var canvas = new Canvas { Width = 24, Height = 24 }; canvas.Children.Add(path); return new Viewbox { Width = size, Height = size, Child = canvas, IsHitTestVisible = false };
     }
@@ -182,6 +182,7 @@ internal sealed class LogsWrapPanel : Panel
     internal double Spacing { get; set; } = 8;
     internal double RowSpacing { get; set; } = double.NaN;
     internal bool GrowFields { get; set; }
+    internal bool CenterItemsVertically { get; set; }
     internal UIElement? TrailingActions { get; set; }
     /// <summary>How far a row may exceed the offered width before the next child wraps (layout rounding on scaled displays).</summary>
     internal const double WrapTolerance = 1;
@@ -225,7 +226,8 @@ internal sealed class LogsWrapPanel : Panel
             foreach (var item in sizes)
             {
                 if (item.Child == TrailingActions && growing == 0) left += remainder;
-                _placements.Add((item.Child, new(left, top + height - item.Height, item.Width, item.Height)));
+                var offset = height - item.Height;
+                _placements.Add((item.Child, new(left, top + (CenterItemsVertically ? offset / 2 : offset), item.Width, item.Height)));
                 left += item.Width + Spacing;
             }
             occupied = Math.Max(occupied, left - Spacing); top += height + (double.IsNaN(RowSpacing) ? Spacing : RowSpacing); row.Clear(); used = 0;
@@ -639,12 +641,13 @@ internal sealed class LogsDetailSheet : Grid
         SetContent(title, description, content, footer, headingLead, headingSupplement);
         Visibility = Visibility.Visible; _pageBody.IsEnabled = false; _close.Focus(FocusState.Programmatic);
     }
-    internal void Update(string title, string description, UIElement content, FrameworkElement? footer = null, FrameworkElement? headingLead = null, FrameworkElement? headingSupplement = null)
+    internal void Update(string title, string description, UIElement content, FrameworkElement? footer = null,
+        FrameworkElement? headingLead = null, FrameworkElement? headingSupplement = null, Action? titleAction = null)
     {
         var focus = FocusManager.GetFocusedElement(XamlRoot) as Control;
         var focusId = focus == null ? "" : AutomationProperties.GetAutomationId(focus) ?? "";
         var offset = _scroll.VerticalOffset;
-        SetContent(title, description, content, footer, headingLead, headingSupplement);
+        SetContent(title, description, content, footer, headingLead, headingSupplement, titleAction);
         DispatcherQueue.TryEnqueue(() =>
         {
             if (Visibility != Visibility.Visible || !ReferenceEquals(_scroll.Content, content)) return;
@@ -661,9 +664,18 @@ internal sealed class LogsDetailSheet : Grid
             }
         });
     }
-    private void SetContent(string title, string description, UIElement? body, FrameworkElement? footer, FrameworkElement? lead, FrameworkElement? supplement)
+    private void SetContent(string title, string description, UIElement? body, FrameworkElement? footer,
+        FrameworkElement? lead, FrameworkElement? supplement, Action? titleAction = null)
     {
-        _title.Text = title;
+        if (titleAction == null) _title.Text = title;
+        else
+        {
+            _title.Inlines.Clear();
+            var titleLink = new Microsoft.UI.Xaml.Documents.Hyperlink { Foreground = _title.Foreground };
+            titleLink.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = title });
+            titleLink.Click += (_, _) => titleAction();
+            _title.Inlines.Add(titleLink);
+        }
         _description.Text = description;
         _scroll.Content = body;
         if (!ReferenceEquals(_footer.Content, footer)) _footer.Content = footer;

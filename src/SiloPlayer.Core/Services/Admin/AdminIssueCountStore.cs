@@ -4,7 +4,7 @@ using SiloPlayer.Core.Models.Admin;
 namespace SiloPlayer.Core.Services.Admin;
 
 /// <summary>Shares issue counts under the current admin authority and polls while the sidebar listens.</summary>
-public sealed class AdminIssueCountStore : IDisposable
+public sealed class AdminIssueCountStore : IAdminNavBadgeSource, IDisposable
 {
     private static readonly TimeSpan StaleAfter = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(60);
@@ -19,7 +19,9 @@ public sealed class AdminIssueCountStore : IDisposable
     private AdminIssueCounts? _counts;
     private DateTimeOffset _readAt;
     private long _epoch;
-    private long _announcedCount;
+    private AdminIssueCounts? _announcedCounts;
+    private bool? _queueAvailable;
+    private bool? _announcedQueueAvailable;
     private bool _pollBlocked;
     private bool _disposed;
 
@@ -46,6 +48,37 @@ public sealed class AdminIssueCountStore : IDisposable
         }
     }
 
+    public AdminRoute Route => AdminRoute.IssueQueue;
+    public AdminIssueCounts? Snapshot
+    {
+        get { lock (_gate) return CurrentCountsLocked(); }
+    }
+
+    /// <summary>Queue endpoint support for the current admin authority, independent of reporting settings.</summary>
+    public bool? QueueAvailable
+    {
+        get { lock (_gate) return QueueAvailableLocked(); }
+    }
+
+    public async Task ProbeAsync(MonitorAuthorityLease owner)
+    {
+        if (QueueAvailable != null) return;
+        try { await GetAsync(owner).ConfigureAwait(false); }
+        catch (Exception) { } // A capability check has no error surface of its own.
+    }
+
+    internal void MarkQueueUnsupported(MonitorAuthorityLease owner)
+    {
+        lock (_gate)
+        {
+            if (_disposed || !ReferenceEquals(owner.Owner, _authority) || owner.Epoch != _epoch || !owner.IsCurrent) return;
+            _queueAvailable = false;
+            _counts = null;
+            _pollBlocked = true;
+        }
+        RaiseIfCountsChanged();
+    }
+
     public event Action? Changed
     {
         add
@@ -56,7 +89,7 @@ public sealed class AdminIssueCountStore : IDisposable
                 if (value == null) return;
                 if (_changed == null)
                 {
-                    _pollBlocked = false;
+                    _pollBlocked = _queueAvailable == false;
                     StartPollLocked();
                 }
                 _changed += value;
@@ -95,8 +128,8 @@ public sealed class AdminIssueCountStore : IDisposable
         return result;
     }
 
-    /// <summary>Reads after an accepted settings write, including when an earlier count read was in flight.</summary>
-    internal async Task RefreshAfterWriteAsync(MonitorAuthorityLease caller)
+    /// <summary>Reads after a write, including when an earlier count read was in flight.</summary>
+    public async Task RefreshAfterWriteAsync(MonitorAuthorityLease caller)
     {
         Task<AdminIssueCounts>? previous;
         lock (_gate) previous = _read;
@@ -120,18 +153,27 @@ public sealed class AdminIssueCountStore : IDisposable
             {
                 lease.ThrowIfRetired();
                 if (_disposed || _epoch != epoch) throw new MonitorAuthorityRetiredException();
-                _counts = counts;
-                _readAt = _time.GetUtcNow();
+                _queueAvailable ??= true; // Counts must not override a refusal from the list endpoint.
+                if (_queueAvailable == true)
+                {
+                    _counts = counts;
+                    _readAt = _time.GetUtcNow();
+                }
             }
             return counts;
         }
-        catch (ApiException error) when (error.StatusCode is 403 or 404)
+        catch (Exception error)
         {
             lock (_gate)
-                if (_epoch == epoch)
+                if (!_disposed && _epoch == epoch && _authority.Epoch == epoch && _authority.IsAvailable)
                 {
-                    _counts = null;
-                    _pollBlocked = true;
+                    if (error is ApiException { StatusCode: 404 or 501 }) _queueAvailable = false;
+                    else _queueAvailable ??= true; // Transient errors must not hide the queue.
+                    if (error is ApiException { StatusCode: 403 or 404 or 501 })
+                    {
+                        _counts = null;
+                        _pollBlocked = true;
+                    }
                 }
             throw;
         }
@@ -139,7 +181,7 @@ public sealed class AdminIssueCountStore : IDisposable
         {
             lock (_gate)
                 if (_epoch == epoch) _read = null;
-            RaiseIfBadgeChanged();
+            RaiseIfCountsChanged();
         }
     }
 
@@ -164,7 +206,7 @@ public sealed class AdminIssueCountStore : IDisposable
                     await GetAsync(lease).ConfigureAwait(false);
                 }
             }
-            catch (ApiException error) when (error.StatusCode is 403 or 404) { return; }
+            catch (ApiException error) when (error.StatusCode is 403 or 404 or 501) { return; }
             catch (Exception) { if (ct.IsCancellationRequested) return; }
             try { await Task.Delay(PollInterval, _time, ct).ConfigureAwait(false); }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
@@ -181,6 +223,7 @@ public sealed class AdminIssueCountStore : IDisposable
             if (_epoch == epoch) return;
             _epoch = epoch;
             _counts = null;
+            _queueAvailable = null;
             _read = null;
             _pollBlocked = false;
             stop = _poll;
@@ -188,19 +231,23 @@ public sealed class AdminIssueCountStore : IDisposable
             if (_changed != null) StartPollLocked();
         }
         StopPoll(stop);
-        RaiseIfBadgeChanged();
+        RaiseIfCountsChanged();
     }
 
-    private long OpenCountLocked() => !_authority.IsAvailable || _authority.Epoch != _epoch ? 0 : _counts?.Open ?? 0;
+    private AdminIssueCounts? CurrentCountsLocked() => !_authority.IsAvailable || _authority.Epoch != _epoch ? null : _counts;
+    private bool? QueueAvailableLocked() => !_authority.IsAvailable || _authority.Epoch != _epoch ? null : _queueAvailable;
+    private long OpenCountLocked() => CurrentCountsLocked()?.Open ?? 0;
 
-    private void RaiseIfBadgeChanged()
+    private void RaiseIfCountsChanged()
     {
         Action? handler;
         lock (_gate)
         {
-            var open = OpenCountLocked();
-            if (_announcedCount == open) return;
-            _announcedCount = open;
+            var counts = CurrentCountsLocked();
+            var available = QueueAvailableLocked();
+            if (_announcedCounts == counts && _announcedQueueAvailable == available) return;
+            _announcedCounts = counts;
+            _announcedQueueAvailable = available;
             handler = _changed;
         }
         handler?.Invoke();
@@ -223,6 +270,7 @@ public sealed class AdminIssueCountStore : IDisposable
             _poll = null;
             _changed = null;
             _counts = null;
+            _queueAvailable = null;
         }
         _authority.AvailabilityChanged -= OnAuthorityChanged;
         StopPoll(stop);
