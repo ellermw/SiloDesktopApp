@@ -10,6 +10,7 @@ public sealed partial class NotificationsApi(SiloApiClient client)
     private readonly ConcurrentDictionary<string, (ApiRequestContext Context, string ETag)> _webhookRevisions = new();
     private readonly ConcurrentDictionary<(ApiRequestContext Context, string Email), string> _emailIntents = new();
     private (ApiRequestContext Context, string Cutoff)? _readCutoff;
+    public event Action<ApiRequestContext>? MarkedAllRead;
     public bool CanMarkAllRead => _readCutoff is { } snapshot && client.IsCurrentContext(snapshot.Context);
 
     public async Task<NotificationListResponse> GetNotificationsAsync(
@@ -81,12 +82,15 @@ public sealed partial class NotificationsApi(SiloApiClient client)
         RequireSeriesContext(context, ct);
     }
 
-    public Task MarkAllReadAsync(CancellationToken ct = default)
+    public async Task MarkAllReadAsync(CancellationToken ct = default)
     {
         var snapshot = _readCutoff;
         if (snapshot == null || !client.IsCurrentContext(snapshot.Value.Context))
             throw new InvalidOperationException("Reload notifications before marking them all read.");
-        return client.PostNoContentAsync("/api/v2/notifications/read-all", new Dictionary<string, object?> { ["through"] = snapshot.Value.Cutoff }, ct);
+        var (context, cutoff) = snapshot.Value;
+        await client.SendNoContentRequestAsync(context, HttpMethod.Post, "/api/v2/notifications/read-all",
+            new Dictionary<string, object?> { ["through"] = cutoff }, ct);
+        if (client.IsCurrentContext(context)) MarkedAllRead?.Invoke(context);
     }
 
     public Task<NotificationCapability> GetCapabilityAsync(CancellationToken ct = default)

@@ -1182,7 +1182,7 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 Program.Log("PASS: native regression run completed.");
                 return;
             }
-            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "upstream-shell")
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") is "upstream-shell" or "notification-read-all")
             {
                 await UpstreamShellNativeFixture.RunAsync();
                 Program.Log("PASS: native regression run completed.");

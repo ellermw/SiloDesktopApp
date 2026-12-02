@@ -8,6 +8,13 @@
 
     <Grid x:Name="PageContent">
         <ListView x:Name="NotificationsList" SelectionMode="None" VerticalAlignment="Top" Padding="16,64,16,100">
+            <ListView.Resources>
+                <!-- The row owns the unread/selected fill for grouped and single notifications alike. -->
+                <SolidColorBrush x:Key="ExpanderHeaderBackground" Color="Transparent" />
+                <SolidColorBrush x:Key="ExpanderHeaderBorderBrush" Color="Transparent" />
+                <SolidColorBrush x:Key="ExpanderContentBackground" Color="Transparent" />
+                <SolidColorBrush x:Key="ExpanderContentBorderBrush" Color="Transparent" />
+            </ListView.Resources>
             <ListView.Header>
                 <StackPanel x:Name="InboxHeader" Spacing="16" Margin="0,0,0,16">
         <Grid x:Name="HeaderGrid" ColumnSpacing="8" RowSpacing="12" Margin="0,0,0,8">
