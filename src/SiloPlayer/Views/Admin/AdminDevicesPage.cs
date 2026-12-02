@@ -49,7 +49,8 @@ public sealed partial class AdminDevicesPage : Page, IAdminPageSuspension
     private void BuildPanes()
     {
         _rail = Stack(14); _list = Stack(0); _detail = Stack(0);
-        _listScroll = new ScrollViewer { Content = _list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        // The device list keeps its rows clear of its bar while it scrolls (a large fleet in the 640px wide-layout pane).
+        _listScroll = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = _list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
         _railPanel = LogsNativeUi.Panel(_rail, 12, 12); _listPanel = LogsNativeUi.Panel(_listScroll, 12, 4); _detailPanel = LogsNativeUi.Panel(_detail, 12, 0);
         _railPanel.VerticalAlignment = _listPanel.VerticalAlignment = _detailPanel.VerticalAlignment = VerticalAlignment.Top; _listScroll.VerticalAlignment = VerticalAlignment.Top; _list.VerticalAlignment = _detail.VerticalAlignment = VerticalAlignment.Top;
     }

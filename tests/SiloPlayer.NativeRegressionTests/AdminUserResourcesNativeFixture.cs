@@ -170,6 +170,7 @@ internal static partial class AdminUserResourcesNativeFixture
             Check(new[] { AdminRoute.AccessGroups, AdminRoute.Devices, AdminRoute.HistoryImport }.All(route => services.GetServices<AdminPageRegistration>().Any(x => x.Route == route)), "all three routes are registered");
             await AccessGroupsAsync(context);
             await DevicesAsync(context);
+            await GuttersAsync(context);
             await RefreshAsync(context);
             await ScaledDisplayAsync(context);
             await ReviewFixAsync(context);
