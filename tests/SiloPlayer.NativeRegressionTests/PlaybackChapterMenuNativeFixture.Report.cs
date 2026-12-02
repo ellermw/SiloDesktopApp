@@ -43,6 +43,21 @@ internal static partial class PlaybackChapterMenuNativeFixture
             await Until(() => store.CanReport, "The player did not re-read the reporting status after access invalidation without another menu publication.");
             await UntilAsync(async () => (await query()).GetProperty("report_available").GetBoolean(), "The Lua controls did not restore the report after access invalidation.");
 
+            // Make the second invalidation cancel the replacement read, not just drop another completed answer.
+            var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Volatile.Write(ref wire.HoldNextIssueStatus, held);
+            api.InvalidateAccessContext();
+            await held.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await UntilAsync(async () => !(await query()).GetProperty("report_available").GetBoolean(), "The Lua controls still offer the report while status is unknown.");
+            api.InvalidateAccessContext();
+            await Until(() => store.CanReport, "The player did not recover after a second invalidation cancelled its status read.");
+            await UntilAsync(async () => (await query()).GetProperty("report_available").GetBoolean(), "The Lua controls did not restore the report after two invalidations.");
+
+            Volatile.Write(ref wire.FailNextIssueStatus, 1);
+            api.InvalidateAccessContext();
+            await Until(() => store.CanReport, "The player did not retry a failed status read after access invalidation.");
+            await UntilAsync(async () => (await query()).GetProperty("report_available").GetBoolean(), "The Lua controls did not restore the report after a failed status read.");
+
             foreach (var (width, height, compact) in new[] { (1280, 720, false), (460, 700, true) })
             {
                 owner.AppWindow.MoveAndResize(new RectInt32(-20000, -20000, width, height)); video.SynchronizePosition();

@@ -591,6 +591,8 @@ internal static partial class PlaybackChapterMenuNativeFixture
     {
         internal byte[] PreviewBytes = [];
         internal string IssueStatus = "available";
+        internal TaskCompletionSource? HoldNextIssueStatus;
+        internal int FailNextIssueStatus;
         internal readonly List<JsonElement> IssueCreated = [];
         internal readonly TaskCompletionSource MissingRequested = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal readonly TaskCompletionSource PreviewStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -613,9 +615,18 @@ internal static partial class PlaybackChapterMenuNativeFixture
             }
             // "Report an issue" from the player (ReportAsync): the reporting status and the sent report.
             if (path == "/api/v2/issues/status")
+            {
+                if (Interlocked.Exchange(ref HoldNextIssueStatus, null) is { } held)
+                {
+                    held.TrySetResult();
+                    await Task.Delay(Timeout.Infinite, ct);
+                }
+                if (Interlocked.Exchange(ref FailNextIssueStatus, 0) != 0)
+                    return new(HttpStatusCode.ServiceUnavailable);
                 return Json(IssueStatus == "disabled"
                     ? """{"allowed":false,"categories":[],"comments_supported":false,"revision":"r-off","shared_with_tracker":false,"state":"disabled"}"""
                     : """{"allowed":true,"categories":["video","audio","subtitles","metadata","version","other"],"comments_supported":true,"revision":"r-on","shared_with_tracker":false,"state":"available"}""");
+            }
             if (path == "/api/v2/issues" && request.Method == HttpMethod.Post)
             {
                 IssueCreated.Add(JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct)).RootElement.Clone());

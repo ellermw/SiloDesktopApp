@@ -22,6 +22,8 @@ namespace SiloPlayer.Services;
 public partial class PlayerService
 {
     private IssueStatusStore? _issueReportStatus;
+    private sealed record IssueReportRead(MpvPlayer Mpv, IssueStatusStore Status, long PlayGeneration);
+    private IssueReportRead? _issueReportRead;
 
     /// <summary>The app's reporting status, subscribed so a change updates both More menus; null outside the app.</summary>
     private IssueStatusStore? IssueReportStatus()
@@ -58,8 +60,38 @@ public partial class PlayerService
         var status = IssueReportEligible ? IssueReportStatus() : null;
         var current = status?.Current;
         mpv.SendScriptMessage("osc-set-report-available", current?.CanReport == true ? "true" : "false");
-        if (status != null && (!onlyIfUnknown || current == null))
-            _ = status.GetAsync().ContinueWith(task => { _ = task.Exception; }, TaskScheduler.Default);
+        if (status == null || (onlyIfUnknown && current != null)) return;
+        var dispatcher = App.MainWindowInstance?.DispatcherQueue ?? _nativeMenuDispatcher;
+        if (dispatcher == null) return;
+        var read = new IssueReportRead(mpv, status, Volatile.Read(ref _playRequestGeneration));
+        // Repeated menu publications share one retry budget for this playback's probe.
+        if (_issueReportRead == read) return;
+        _issueReportRead = read;
+        const int retries = 2;
+        _ = ReadAsync(retries);
+
+        async Task ReadAsync(int remaining)
+        {
+            var next = retries;
+            try { await status.GetAsync().ConfigureAwait(false); }
+            catch (Exception)
+            {
+                next = remaining - 1;
+                if (next >= 0) await Task.Delay(500 * (retries - next)).ConfigureAwait(false);
+            }
+
+            dispatcher.TryEnqueue(() =>
+            {
+                if (!ReferenceEquals(_issueReportRead, read)) return;
+                // A successful answer can also be invalidated before this callback; that starts a fresh budget.
+                if (next >= 0 && IssueReportEligible && ReferenceEquals(_mpv, mpv) &&
+                    read.PlayGeneration == Volatile.Read(ref _playRequestGeneration) &&
+                    ReferenceEquals(_issueReportStatus, status) && status.Current == null)
+                    _ = ReadAsync(next);
+                else
+                    _issueReportRead = null;
+            });
+        }
     }
 
     private void IssueReportStatusChanged()
