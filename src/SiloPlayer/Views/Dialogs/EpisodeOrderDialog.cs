@@ -303,7 +303,7 @@ internal sealed partial class EpisodeOrderDialog : ContentDialog
     {
         if (!Open || !Current || _saving || _readingConflict || _state is not { } state) return;
         var arrangement = CustomLayout ? _arrangement : null;
-        if (CustomLayout ? ArrangementBusy || arrangement?.CanSave != true : !state.CanApply) return;
+        if (CustomLayout ? !CanSaveArrangement : !state.CanApply) return;
         if (!_activity.TryStart(_identity, _seriesId)) return;
         var owner = _client.CaptureContext();
         _saving = true;

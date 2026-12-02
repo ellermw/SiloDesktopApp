@@ -34,6 +34,7 @@ internal sealed partial class EpisodeOrderDialog
         private readonly HashSet<string> _posterUploads = new(StringComparer.Ordinal);
         private SeasonDetails? _details;
         private TextBlock? _episodeHeading;
+        internal bool HasPendingPosterUploads => _posterUploads.Count > 0;
 
         private void UpdateSeasonDetails(string id, bool artworkChanged = false)
         {
@@ -100,11 +101,13 @@ internal sealed partial class EpisodeOrderDialog
                     uploadView!.RestoreUploadFocus();
             }
 
-            bool IsCurrent() => _owner.Open && _owner.Current && ReferenceEquals(_owner._arrangeView, this)
-                && _model.Season(id) != null;
+            bool IsCurrentView() => _owner.Open && _owner.Current && ReferenceEquals(_owner._arrangeView, this);
+            bool IsCurrent() => IsCurrentView() && _model.Season(id) != null;
             void Refresh()
             {
-                if (IsCurrent() && _details?.Id == id) _details.RefreshPoster();
+                if (!IsCurrentView()) return;
+                if (_details?.Id == id) _details.RefreshPoster();
+                _owner.RenderArrangementCommands();
             }
         }
 
@@ -184,15 +187,21 @@ internal sealed partial class EpisodeOrderDialog
                 _title.PlaceholderText = _inherited?.ProviderTitle is { Length: > 0 } title ? title : ArrangeSeasons.SeasonLabel(number);
                 _title.Text = season.Title;
                 _titleCaption.Text = TitleCaption(season.Title);
-                _title.LostFocus += (_, _) =>
+                // Update the draft synchronously; a close can precede TextChanged.
+                _title.TextChanging += (input, _) =>
                 {
-                    if (!CanEdit()) return;
-                    var value = _title.Text.Trim();
-                    _arranger._model.Rename(Id, value);
-                    _title.Text = value;
-                    _titleCaption.Text = TitleCaption(value);
+                    if (CanEdit()) _arranger._model.Rename(Id, input.Text);
+                };
+                _title.TextChanged += (_, _) =>
+                {
+                    if (!IsCurrent()) return;
+                    _titleCaption.Text = TitleCaption(_title.Text.Trim());
                     if (_shownPoster == null) RefreshPoster();
                     _arranger.UpdateSeasonDetails(Id);
+                };
+                _title.LostFocus += (_, _) =>
+                {
+                    if (CanEdit()) _title.Text = _title.Text.Trim();
                 };
                 _title.KeyDown += (_, args) =>
                 {
@@ -217,15 +226,17 @@ internal sealed partial class EpisodeOrderDialog
                 {
                     if (!CanEdit()) return;
                     FocusOverviewAfterInput();
-                    _arranger._model.SetOverview(Id, "");
                     _overview.Text = _inherited?.ProviderOverview ?? "";
+                };
+                _overview.TextChanging += (input, _) =>
+                {
+                    if (CanEdit()) _arranger._model.SetOverview(Id, input.Text);
+                };
+                _overview.TextChanged += (_, _) =>
+                {
+                    if (!IsCurrent()) return;
                     DescribeOverview();
                     _dialog.RenderArrangementCommands();
-                };
-                _overview.TextChanged += (_, _) => DescribeOverview();
-                _overview.LostFocus += (_, _) =>
-                {
-                    if (CanEdit() && _arranger._model.SetOverview(Id, _overview.Text)) _dialog.RenderArrangementCommands();
                 };
                 DescribeOverview();
                 _fields.Children.Add(Field(A("descriptionLabel"), _overviewCaption, _overview, _resetOverview));
@@ -241,7 +252,10 @@ internal sealed partial class EpisodeOrderDialog
                 RefreshPoster();
             }
 
-            private bool CanEdit() => _dialog.Open && _dialog.Current && !_arranger._busy;
+            private bool IsCurrent() => _dialog.Open && _dialog.Current && ReferenceEquals(_dialog._arrangeView, _arranger)
+                && ReferenceEquals(_arranger._details, this);
+
+            private bool CanEdit() => !_arranger._busy && IsCurrent();
 
             internal bool HoldUploadFocus()
             {
@@ -268,7 +282,7 @@ internal sealed partial class EpisodeOrderDialog
             private void FocusOverviewAfterInput()
             {
                 // Keep the activating key's character out of the text field
-                // while the reset button disappears or the title commits.
+                // while the reset button disappears or Enter moves focus from the title.
                 var focusAnchor = _arranger._panes;
                 focusAnchor.IsTabStop = true;
                 focusAnchor.Focus(FocusState.Keyboard);

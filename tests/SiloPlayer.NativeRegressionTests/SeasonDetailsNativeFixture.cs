@@ -54,9 +54,17 @@ internal static partial class EpisodeOrderDialogNativeFixture
 
         var overview = Field(overviewId)!;
         await ArrangerTextAsync(overview, customOverview);
-        await Wait(() => Caption("overview") == A("custom") && !Primary(dialog).IsEnabled, "description is labelled Custom before blur commits it");
+        await Wait(() => Caption("overview") == A("custom") && Primary(dialog).IsEnabled
+            && ReferenceEquals(FocusManager.GetFocusedElement(dialog.XamlRoot), overview), "description enables Save without moving focus");
+        await ArrangerKeyAsync(overview, VirtualKey.Escape, handled: () => dialog.PrimaryButtonText == A("discard"));
+        await Wait(() => dialog.PrimaryButtonText == A("discard") && VisibleText(dialog, A("discardBody")),
+            "Escape from the edited description asks before discarding");
+        await ArrangerKeyAsync(Command(dialog, "CloseButton"), VirtualKey.Space);
+        await Wait(() => Field(overviewId)?.Text == customOverview && Primary(dialog).IsEnabled,
+            "Keep editing preserves the draft description");
+        overview = Field(overviewId)!;
         await ArrangerKeyAsync(overview, VirtualKey.Tab, handled: () => !ReferenceEquals(FocusManager.GetFocusedElement(dialog.XamlRoot), overview));
-        await Wait(() => Primary(dialog).IsEnabled && Caption("overview") == A("custom"), "description commits on keyboard blur");
+        await Wait(() => Primary(dialog).IsEnabled && Caption("overview") == A("custom"), "description stays committed after keyboard blur");
         await CaptureDialogAsync(dialog, "arranger-details-description-custom");
         Check(Name(overviewResetId) == useProvider, "An inherited description is missing its Use provider action.");
         await Press(overviewResetId);
@@ -68,15 +76,15 @@ internal static partial class EpisodeOrderDialogNativeFixture
         await ArrangerTextAsync(title, customTitle);
         await ArrangerKeyAsync(title, VirtualKey.Enter, handled: () => !ReferenceEquals(FocusManager.GetFocusedElement(dialog.XamlRoot), title));
         await Wait(() => Caption("title") == A("custom") && VisibleText(dialog, "Season 1 · " + customTitle),
-            "Enter commits the title and updates the mounted navigation and heading");
+            "Enter advances focus after the title updates the mounted navigation and heading");
         await CaptureDialogAsync(dialog, "arranger-details-title-custom");
         await ArrangerTextAsync(Field(overviewId)!, customOverview);
         await ArrangerFocusAsync(Find<Button>(dialog, uploadId)!);
 
         var writes = wire.CustomWrites;
         await Press(uploadId);
-        await Wait(() => picks == 1 && Name(uploadId) == A("posterUpload") && VisiblePart<Button>(dialog, uploadId)?.IsEnabled == true,
-            "canceling the poster file picker leaves the button ready");
+        await Wait(() => picks == 1 && Name(uploadId) == A("posterUpload") && VisiblePart<Button>(dialog, uploadId)?.IsEnabled == true
+            && Primary(dialog).IsEnabled, "canceling the poster file picker restores Upload and Save");
         Check(wire.PosterRequests == 0 && wire.CustomWrites == writes, "Canceling the picker submitted a poster or arrangement.");
         await RefusedAsync(File("wrong.gif", "image/gif", 100), "type", 0, 0);
         await RefusedAsync(File("too-large.png", "image/png", ItemArtworkUpload.MaxBytes + 1), "size", 0, 0);
@@ -88,13 +96,15 @@ internal static partial class EpisodeOrderDialogNativeFixture
         wire.PosterGate = Gate();
         await Press(uploadId);
         await Wait(() => wire.PosterRequests == 2 && VisiblePart<ProgressRing>(dialog, "arranger-details-poster-progress") is { IsActive: true }
-            && VisiblePart<Button>(dialog, uploadId)?.IsEnabled == false, "poster upload waits with spinner and disabled Upload");
+            && VisiblePart<Button>(dialog, uploadId)?.IsEnabled == false && !Primary(dialog).IsEnabled,
+            "poster upload waits with spinner and disabled Upload and Save");
         Check(wire.CustomWrites == writes && Field(titleId)?.Text == customTitle && Field(overviewId)?.Text == customOverview,
             "Starting a poster upload changed the fields or published the arrangement.");
         await CaptureDialogAsync(dialog, "arranger-details-poster-uploading");
         wire.PosterGate.SetResult();
         await Wait(() => Caption("poster") == A("custom") && Name(uploadId) == A("posterReplace")
-            && Name(posterResetId) == useProvider && PosterReady(), "stored upload appears in the draft with Replace and Use provider");
+            && Name(posterResetId) == useProvider && PosterReady() && Primary(dialog).IsEnabled,
+            "stored upload appears in the draft with Replace and Use provider and re-enables Save");
         await CaptureDialogAsync(dialog, "arranger-details-poster-custom");
         await Press(posterResetId);
         await Wait(() => Caption("poster") == inherited && Name(uploadId) == A("posterUpload") && Name(posterResetId) == null,
@@ -143,7 +153,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
         Check(wire.LastArrangement?.Seasons[0] is { Title: customTitle, Overview: customOverview, Poster.Source: "poster-5" }
             && wire.LastArrangement.Seasons[2] is { Title: "", Overview: "", Poster: null },
             "Save did not send the replacement reference and authored fields without inherited or removed details.");
-        Program.Log("PASS: details blur, inherited values, poster limits and failure, immediate multipart upload, replace, reset, Remove and Save payload.");
+        Program.Log("PASS: live details, Escape discard, inherited values, poster limits and failure, upload Save guard, replace, reset, Remove and Save payload.");
 
         foreach (var (width, height, size, suffix) in new[]
         {
@@ -172,6 +182,20 @@ internal static partial class EpisodeOrderDialogNativeFixture
         }
         Program.Log("PASS: details fit wide and narrow at default and Extra Large text with pinned commands.");
 
+        window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1240, 830));
+        await Until(() => root.XamlRoot.Size.Width >= 1100, "wide title-only save viewport");
+        dialog = await open(false);
+        await Wait(() => Field(titleId)?.Text == customTitle && !Primary(dialog).IsEnabled, "stored title starts with Save disabled");
+        const string revisedTitle = "A revised season title";
+        title = Field(titleId)!;
+        await ArrangerTextAsync(title, revisedTitle);
+        await Wait(() => Primary(dialog).IsEnabled && ReferenceEquals(FocusManager.GetFocusedElement(dialog.XamlRoot), title),
+            "title-only edit enables Save while title still has focus");
+        Click(Primary(dialog));
+        await Wait(() => wire.CustomWrites == writes + 2 && PopupDialog(root) == null, "first Save click publishes the title-only edit");
+        Check(wire.LastArrangement?.Seasons[0] is { Title: revisedTitle, Overview: customOverview, Poster.Source: "poster-5" },
+            "The title-only save omitted the new title or changed the description or poster.");
+
         TextBox? Field(string id) => VisiblePart<TextBox>(dialog, id);
         bool PosterReady() => VisiblePart<Image>(dialog, "arranger-details-poster-image")?.Source != null;
         string? Caption(string part) => VisiblePart<TextBlock>(dialog, "arranger-details-" + part + "-caption")?.Text;
@@ -199,7 +223,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
             var previous = Toast(toasts, failure);
             await Press(uploadId);
             await Wait(() => Toast(toasts, failure) is { IsLoaded: true, ActualHeight: > 0 } fresh && !ReferenceEquals(fresh, previous)
-                && Caption("poster") == inherited, "poster " + suffix + " refusal");
+                && Caption("poster") == inherited && Primary(dialog).IsEnabled, "poster " + suffix + " refusal restores Save");
             await MediaParityNativeFixture.CaptureAsync(Toast(toasts, failure)!, "arranger-details-poster-refused-" + suffix + ".png");
             Check(wire.PosterRequests == requests && fileReads == reads && wire.CustomWrites == writes,
                 "A refused upload read or sent unexpected data.");
