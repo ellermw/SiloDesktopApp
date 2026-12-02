@@ -476,7 +476,7 @@ public sealed partial class AdminHomeSectionsPage : Page, IAdminGutterScrollPage
         catch (Exception error)
         {
             if (_active && owner.IsCurrent && revision == _dialogRevision)
-                _status.Text = AdminHomeSectionsText.PreviewFailure(error);
+                await ShowAsync(RowTitle(row), AdminHomeSectionsText.PreviewFailure(error), T("web.ui.close"), owner, confirmation: false);
         }
     }
 

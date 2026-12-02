@@ -283,6 +283,21 @@ internal static class AdminHomeSectionsNativeFixture
             Check(Texts(page).Any(text => text.StartsWith("The outcome is unknown.", StringComparison.Ordinal)), "the unknown outcome is explained");
             await Click(page, "HomeSectionsReload"); await Until(() => page.Controller!.CanWrite);
 
+            // ── Row-menu preview: validation reason, generic failure, and retry ──
+            server.PreviewStatus = 422;
+            await Menu(page, "Changed on server", "Preview");
+            await DialogTexts(window, "The preview can't show this row: sort is not supported.");
+            await Press(window, "Close");
+            server.PreviewStatus = 500;
+            await Menu(page, "Changed on server", "Preview");
+            var failedPreview = await DialogTexts(window, "The preview didn't load. The row still saves.");
+            Check(!failedPreview.Any(text => text.Contains("Synthetic internal detail.")), "row-menu preview hides non-validation error details");
+            await Press(window, "Close");
+            server.PreviewStatus = 0;
+            await Menu(page, "Changed on server", "Preview");
+            await DialogTexts(window, "Synthetic preview title");
+            await Press(window, "Close");
+
             // ── Row menu: hero and ordering ──
             await Menu(page, "Synthetic collection row", "Move to top"); await Until(() => server.Requests.Any(item => item.Method == "PUT" && item.Path.StartsWith("/api/v2/admin/sections/order")) && page.Controller!.CanWrite);
             var reorder = server.Requests.Last(item => item.Method == "PUT" && item.Path.StartsWith("/api/v2/admin/sections/order"));
