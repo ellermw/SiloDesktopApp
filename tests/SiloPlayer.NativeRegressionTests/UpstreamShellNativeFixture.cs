@@ -32,7 +32,8 @@ internal static class UpstreamShellNativeFixture
         var mainProperty = typeof(App).GetProperty(nameof(App.MainWindowInstance))!;
         var previous = servicesField.GetValue(null);
         var previousMain = mainProperty.GetValue(null);
-        using var http = new HttpClient(new Wire());
+        var wire = new Wire();
+        using var http = new HttpClient(wire);
         var api = new SiloApiClient(http); api.SetBaseUrl("https://shell-fixture.invalid");
         using var auth = new AuthService(api, new AuthApi(api));
         auth.SetTokens("fixture-access", "fixture-refresh", 3600);
@@ -47,6 +48,7 @@ internal static class UpstreamShellNativeFixture
             .AddSingleton<WatchProvidersApi>().AddSingleton<RecommendationsApi>().AddSingleton<CollectionsApi>()
             .AddSingleton<EventChannelClient>().AddSingleton<ThemeService>().AddSingleton<AccessibilityService>()
             .AddSingleton<NavigationService>().AddSingleton<MainViewModel>().AddSingleton<SettingsViewModel>()
+            .AddTransient<NotificationsViewModel>()
             .AddSingleton<CardOverlayService>().AddSingleton<UICustomizationService>().AddSingleton<ToastService>()
             .AddSingleton<EpisodeSpoilerPreferences>().AddSingleton<PlayerService>()
             .AddSingleton<SiloPlayer.Services.SiloCast.SiloCastReceiverService>()
@@ -81,6 +83,46 @@ internal static class UpstreamShellNativeFixture
             window.AppWindow.ResizeClient(new(1920, 1080)); window.AppWindow.Show(false);
             await Task.Delay(180);
             var navigation = provider.GetRequiredService<NavigationService>();
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "notification-read-all")
+            {
+                // Attach the authenticated shell subscription without starting the installed-account startup path.
+                var key = (string)typeof(MainWindow).GetMethod("GetAuthenticatedShellKey", instance)!.Invoke(window, null)!;
+                typeof(MainWindow).GetField("_hydratedShellKey", instance)!.SetValue(window, key);
+                typeof(MainWindow).GetMethod("EnsureNotificationSubscription", instance)!.Invoke(window, [key]);
+                navigation.Navigate<NotificationsPage>();
+                var inbox = (NotificationsPage)navigation.Frame!.Content;
+                var badge = Named<InfoBadge>("NotificationUnreadBadge");
+                var markAll = (Button)inbox.FindName("MarkAllButton");
+                var snapshot = JsonSerializer.SerializeToElement(new[] { new { }, new { }, new { } });
+                typeof(MainWindow).GetMethod("OnShellEventSnapshot", instance)!.Invoke(window, ["notifications", snapshot]);
+                await Settled(() => badge.Value == 3 && markAll.IsEnabled && inbox.ViewModel.Notifications.Count == 3,
+                    "Three unread notifications should enable Mark all read and show a sidebar count of three.");
+
+                // The first two deliveries were marked on another device. The third is past its cutoff.
+                wire.UnreadCount = 1;
+                var cutoff = JsonSerializer.SerializeToElement(new { profile_id = "fixture", through_created_at = "2026-12-01T12:00:00Z", through_id = "episode-1" });
+                var events = provider.GetRequiredService<EventChannelClient>();
+                var received = (Action<string, string, JsonElement>)typeof(EventChannelClient)
+                    .GetField("EventReceived", instance)!.GetValue(events)!;
+                received("notifications", "notification.read", cutoff);
+                await Settled(() => badge.Value == 1 && inbox.ViewModel.UnreadCount == 1,
+                    "The sidebar and inbox should both show the one notification beyond the cutoff.");
+                Check(NotificationFixtureUi.Row(inbox, "episode-2").Background != null,
+                    "The group with the surviving unread episode should still be highlighted.");
+
+                var peer = new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(markAll);
+                ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)peer.GetPattern(Microsoft.UI.Xaml.Automation.Peers.PatternInterface.Invoke)).Invoke();
+                await Settled(() => wire.UnreadCount == 0 && badge.Visibility == Visibility.Collapsed &&
+                    inbox.ViewModel.Notifications.All(item => !item.IsUnread) && markAll.Visibility == Visibility.Collapsed,
+                    "Local Mark all read should clear both surfaces without a realtime echo.");
+                inbox.UpdateLayout();
+                var group = NotificationFixtureUi.Row(inbox, "episode-2");
+                var header = NotificationFixtureUi.Named<Microsoft.UI.Xaml.Controls.Primitives.ToggleButton>(group, "ExpanderHeader");
+                Check(group.Background == null && header.Background is Microsoft.UI.Xaml.Media.SolidColorBrush { Color.A: 0 },
+                    "A fully read episode group still paints a highlighted row or expander header.");
+                Program.Log("PASS: cutoff retains the later arrival, local Mark all read hides the sidebar badge without an echo, and the read group has a transparent header.");
+                return;
+            }
             navigation.Navigate(typeof(Page));
             var originalRows = nav.MenuItems.ToArray();
             navigation.Navigate<SettingsPage>(); await Task.Delay(300);
@@ -244,14 +286,26 @@ internal static class UpstreamShellNativeFixture
     private static void Check(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }
     private sealed class Wire : HttpMessageHandler
     {
+        internal int UnreadCount = 3;
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var path = request.RequestUri!.AbsolutePath;
+            if (request.Method == HttpMethod.Post && path == "/api/v2/notifications/read-all")
+            {
+                UnreadCount = 0;
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent));
+            }
             if (path == "/art/next.png")
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Convert.FromBase64String(
                     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")) });
             object body = path switch
             {
+                "/api/v2/notifications/unread-count" => new { count = UnreadCount },
+                "/api/v2/notifications" => new { read_cutoff = "fixture-cutoff", items = Enumerable.Range(0, 3).Select(i => new {
+                    id = $"episode-{i}", type = "episode.available", series_id = i > 0 ? "group" : "other",
+                    series_title = i > 0 ? "Grouped series" : "Other series", created_at = $"2026-12-01T12:0{i}:00Z",
+                    read_at = i < 3 - UnreadCount ? "2026-12-01T13:00:00Z" : null
+                }) },
                 "/api/v2/settings/contract/capabilities" => new { api_version = 1, manifest_revision = 17, supports_idempotent_writes = true, client_families = new[] { "desktop", "web" }, supports_batched_effective = true, supports_device_rename = true },
                 "/api/v2/settings/values/effective" => new { items = new[] {
                     new { key = "catalog.hide_unwatched_episode_images", value = true, source = "profile" },

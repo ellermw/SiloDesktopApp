@@ -368,7 +368,8 @@ public sealed class MainWindowSourceTests
         Assert.Contains("ReleaseNotificationSubscription();", code);
         Assert.Contains("CancelShellHydration();", code);
         Assert.Contains("IsCurrentShellHydration", code);
-        Assert.Contains("_notificationSubscription == null", code);
+        Assert.Contains("if (subscription == null ||", code);
+        Assert.Contains("if (subscription != _notificationSubscription) return", code);
         Assert.Contains("ReloadLibrariesAsync(cancellationToken)", code);
         Assert.Contains("_libraryLoadGeneration", mainViewModel);
         Assert.Contains("loadCts.IsCancellationRequested", mainViewModel);

@@ -52,6 +52,8 @@ public sealed partial class MainWindow : Window
     private readonly AsyncLoadVersionGate _brandingLoadGate = new();
     private bool _notificationsAvailable = true;
     private int _notificationUnreadCount;
+    private int _notificationCountRequest;
+    private int _notificationEventRevision;
     private bool _isNarrowShell;
     private readonly SidebarPresentationState _sidebarPresentation = new();
     private bool DesktopSidebarIsOpen => ContentFrame.Content is SettingsPage || _sidebarPresentation.IsOpen;
@@ -189,6 +191,7 @@ public sealed partial class MainWindow : Window
         _authService.ProfileVerificationRequired += OnProfileVerificationRequired;
         _authService.CredentialStoreFailed += OnCredentialStoreFailed;
         _eventChannel.SnapshotReceived += OnShellEventSnapshot;
+        _notificationsApi.MarkedAllRead += OnMarkedAllRead;
         _eventChannel.EventReceived += OnShellEvent;
         _eventChannel.AccessChanged += OnAccessChanged;
         _eventChannel.ReadCatchUpRequested += OnReadCatchUpRequested;
@@ -608,6 +611,7 @@ public sealed partial class MainWindow : Window
         ReleaseNotificationSubscription();
         _brandingLoadGate.Cancel();
         _eventChannel.SnapshotReceived -= OnShellEventSnapshot;
+        _notificationsApi.MarkedAllRead -= OnMarkedAllRead;
         _eventChannel.EventReceived -= OnShellEvent;
         _eventChannel.AccessChanged -= OnAccessChanged;
         _eventChannel.ReadCatchUpRequested -= OnReadCatchUpRequested;
@@ -2131,7 +2135,8 @@ public sealed partial class MainWindow : Window
 
     private void OnShellEventSnapshot(string channel, System.Text.Json.JsonElement data)
     {
-        if (_notificationSubscription == null ||
+        var subscription = _notificationSubscription;
+        if (subscription == null ||
             !string.Equals(channel, "notifications", StringComparison.OrdinalIgnoreCase) ||
             data.ValueKind != System.Text.Json.JsonValueKind.Array)
         {
@@ -2155,6 +2160,7 @@ public sealed partial class MainWindow : Window
 
         DispatcherQueue.TryEnqueue(() =>
         {
+            if (subscription != _notificationSubscription) return;
             // The realtime snapshot contains at most 25 recent unread rows.
             // Preserve a larger exact count already loaded from REST instead
             // of briefly regressing the badge to the snapshot lower bound.
@@ -2163,7 +2169,7 @@ public sealed partial class MainWindow : Window
             // The realtime snapshot is capped at 25 unread rows. At the cap,
             // refresh the exact count just as the current WebUI does.
             if (unread >= 25)
-                _ = RefreshExactNotificationCountAsync();
+                _ = RefreshExactNotificationCountAsync(_notificationSubscriptionShellKey!);
         });
     }
 
@@ -2172,7 +2178,8 @@ public sealed partial class MainWindow : Window
         string eventName,
         System.Text.Json.JsonElement data)
     {
-        if (_notificationSubscription != null && CanExposeAuthenticatedNavigation)
+        var subscription = _notificationSubscription;
+        if (subscription != null && CanExposeAuthenticatedNavigation)
         {
             _realtimeMediaStateRefresh.ReceiveRealtime(channel, eventName, data);
             App.Services.GetService<DetailMetadataChangeHub>()?.Receive(channel, eventName, data);
@@ -2186,7 +2193,7 @@ public sealed partial class MainWindow : Window
             if (channel == "user_settings")
                 App.Services.GetService<ThemeMusicService>()?.ReceiveSettingChange(channel, eventName, data);
         }
-        if (_notificationSubscription == null ||
+        if (subscription == null ||
             !string.Equals(channel, "notifications", StringComparison.OrdinalIgnoreCase) ||
             !NotificationBelongsToSelectedProfile(data, _authService.SelectedProfileId))
         {
@@ -2195,6 +2202,7 @@ public sealed partial class MainWindow : Window
 
         DispatcherQueue.TryEnqueue(() =>
         {
+            if (subscription != _notificationSubscription) return;
             if (string.Equals(eventName, "notification.created", StringComparison.OrdinalIgnoreCase))
             {
                 var isUnread = !data.TryGetProperty("read_at", out var readAt) ||
@@ -2202,7 +2210,10 @@ public sealed partial class MainWindow : Window
                     (readAt.ValueKind == System.Text.Json.JsonValueKind.String &&
                      string.IsNullOrWhiteSpace(readAt.GetString()));
                 if (isUnread)
+                {
+                    ++_notificationEventRevision;
                     _notificationUnreadCount++;
+                }
                 // The WebUI toasts every arrival of a toasting type, read or not, wherever the viewer is.
                 NotificationToastPresenter.Show(App.Services.GetRequiredService<ToastService>(), data);
             }
@@ -2210,9 +2221,15 @@ public sealed partial class MainWindow : Window
             {
                 var all = data.TryGetProperty("all", out var allValue) &&
                     allValue.ValueKind == System.Text.Json.JsonValueKind.True;
-                _notificationUnreadCount = all
-                    ? 0
-                    : Math.Max(0, _notificationUnreadCount - 1);
+                if (all || data.TryGetProperty("through_created_at", out _))
+                {
+                    // The server marked through a cutoff. Later deliveries may still be unread.
+                    _ = RefreshExactNotificationCountAsync(_notificationSubscriptionShellKey!);
+                    return;
+                }
+                if (!data.TryGetProperty("id", out var id) || id.ValueKind != System.Text.Json.JsonValueKind.String) return;
+                ++_notificationEventRevision;
+                _notificationUnreadCount = Math.Max(0, _notificationUnreadCount - 1);
             }
             else
             {
@@ -2239,31 +2256,35 @@ public sealed partial class MainWindow : Window
             string.Equals(eventProfileId, selectedProfileId, StringComparison.Ordinal);
     }
 
-    private async Task RefreshExactNotificationCountAsync()
+    private void OnMarkedAllRead(ApiRequestContext context)
     {
-        var shellKey = _notificationSubscriptionShellKey;
-        if (shellKey == null)
-            return;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_notificationsApi.IsCurrentContext(context) && _notificationSubscriptionShellKey is { } shellKey)
+                _ = RefreshExactNotificationCountAsync(shellKey);
+        });
+    }
 
+    private async Task RefreshExactNotificationCountAsync(string shellKey, CancellationToken ct = default)
+    {
+        var request = ++_notificationCountRequest;
         try
         {
-            var count = await _notificationsApi.GetUnreadCountAsync();
-            DispatcherQueue.TryEnqueue(() =>
+            while (IsCurrentShellHydration(shellKey, ct))
             {
-                if (!string.Equals(
-                        _notificationSubscriptionShellKey,
-                        shellKey,
-                        StringComparison.Ordinal))
-                {
-                    return;
-                }
+                var revision = _notificationEventRevision;
+                var count = await _notificationsApi.GetUnreadCountAsync(ct);
+                if (request != _notificationCountRequest || !IsCurrentShellHydration(shellKey, ct)) return;
+                // A delivery or individual read raced this request. Its delta may already be in the response.
+                if (revision != _notificationEventRevision) continue;
                 _notificationUnreadCount = count;
                 UpdateSidebarPanePresentation(NavView.IsPaneOpen);
-            });
+                return;
+            }
         }
         catch
         {
-            // Keep the snapshot lower bound during a transient count failure.
+            // Keep the displayed count until the next successful refresh.
         }
     }
 
@@ -2400,9 +2421,10 @@ public sealed partial class MainWindow : Window
             NotificationsNavItem.Visibility = _notificationsAvailable
                 ? Visibility.Visible
                 : Visibility.Collapsed;
-            _notificationUnreadCount = _notificationsAvailable
-                ? await _notificationsApi.GetUnreadCountAsync(cancellationToken)
-                : 0;
+            if (_notificationsAvailable)
+                await RefreshExactNotificationCountAsync(shellKey, cancellationToken);
+            else
+                _notificationUnreadCount = 0;
             if (!IsCurrentShellHydration(shellKey, cancellationToken))
                 return;
         }
