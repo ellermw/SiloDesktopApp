@@ -106,11 +106,12 @@ internal static partial class ConditionalEditorsNativeFixture
             await UntilAsync(() => Field<EditMetadataDialog?>(dialog, "_activeSeasonEditor") != null,
                 () => "The episode editor did not open: " + string.Join(" | ", Descendants<TextBlock>(dialog).Select(text => text.Text).Where(text => text.Length > 0)));
             var editor = Field<EditMetadataDialog>(dialog, "_activeSeasonEditor");
+            var frame = Field<Grid>(editor, "_embeddedFrame");
             Check(Box(editor, "Title").Text == wire.Episode.Title && Field<string>(dialog, "_workspaceTab") == "seasons", "episode route did not select the episode in its series");
             await CaptureAsync(dialog, "metadata-workspace-episode-narrow.png");
-            Invoke(Descendants<Button>(Field<Grid>(editor, "_embeddedFrame")).Single(button => Equals(button.Tag, "artwork")));
-            await UntilAsync(() => Descendants<Button>(dialog).Any(button => Equals(button.Tag, "file:///alternate-still.png")));
-            var upload = Descendants<Button>(dialog).Single(button => Equals(button.Tag, "upload"));
+            Invoke(Descendants<Button>(frame).Single(button => Equals(button.Tag, "artwork")));
+            await UntilAsync(() => Descendants<Button>(frame).Any(button => Equals(button.Tag, "file:///alternate-still.png")));
+            var upload = Descendants<Button>(frame).Single(button => Equals(button.Tag, "upload"));
             Check(Name(upload) == "Upload still", "episode picker showed an upload for the wrong slot");
             Invoke(WorkspaceButton(dialog, "file:///alternate-still.png"));
             await UntilAsync(() => dialog.IsPrimaryButtonEnabled && dialog.PrimaryButtonText == "Apply Still");
