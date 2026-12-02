@@ -373,6 +373,25 @@ public partial class SettingsApi(SiloApiClient client)
     public Task<CompatConnectInfo> GetCompatConnectInfoAsync(CancellationToken ct = default)
         => client.GetAsync<CompatConnectInfo>("/api/v2/compat/connect-info", ct);
 
+    public async Task<string?> GetPublicServerAddressAsync(ApiRequestContext context, CancellationToken ct = default)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(5));
+        var connections = await client.SendRequestAsync<ServerConnections>(context, HttpMethod.Get,
+            "/api/v2/system/connections", null, deadline.Token).ConfigureAwait(false);
+        var address = connections.Endpoints?.FirstOrDefault(endpoint => endpoint?.Kind == "public")?.Url?.Trim();
+        if (address == null || address.Any(char.IsControl) ||
+            !Uri.TryCreate(address, UriKind.Absolute, out var uri) ||
+            uri.AbsolutePath != "/" || uri.Query.Length != 0 || uri.Fragment.Length != 0 ||
+            !ServerUrlIdentity.TryNormalizeHttpOrigin(address, out var origin))
+            return null;
+
+        return origin;
+    }
+
+    private sealed record ServerConnections(List<ServerEndpoint?>? Endpoints);
+    private sealed record ServerEndpoint(string? Kind, string? Url);
+
     private static string BuildContractSettingPath(string key, string scope, string? deviceId, string? profileId)
     {
         var query = new List<string> { $"scope={Uri.EscapeDataString(scope)}" };
