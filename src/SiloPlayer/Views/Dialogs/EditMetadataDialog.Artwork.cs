@@ -49,14 +49,16 @@ public sealed partial class EditMetadataDialog
         };
 
         var all = WorkspaceButton("web.admin.metadata.artwork.lockAll", "Lock all artwork", "lock-all");
-        var hint = new TextBlock { FontSize = 11, Foreground = Brush("SecondaryTextBrush"), TextWrapping = TextWrapping.Wrap };
-        if (_item.Type is "movie" or "series")
+        var canLockAll = _item.Type is "movie" or "series";
+        all.Visibility = Visibility.Collapsed;
+        var hint = new TextBlock { FontSize = 11, Foreground = Brush("SecondaryTextBrush"), TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
+        all.Click += async (_, _) =>
         {
-            all.Click += async (_, _) =>
-                await SetArtworkLockAsync(ItemArtworkUpload.AllImagesLock, !_item.LockedFields.Contains(ItemArtworkUpload.AllImagesLock));
-            _artworkRail.Children.Add(all);
-            _artworkRail.Children.Add(hint);
-        }
+            var ownsAllLock = _item.LockedFields.Contains(ItemArtworkUpload.AllImagesLock);
+            if (canLockAll || ownsAllLock) await SetArtworkLockAsync(ItemArtworkUpload.AllImagesLock, !ownsAllLock);
+        };
+        _artworkRail.Children.Add(all);
+        _artworkRail.Children.Add(hint);
 
         var rows = new List<(string Slot, Button Preview, Image Image, ToggleButton Lock)>();
         foreach (var slot in ItemArtworkUpload.SlotsFor(_item.Type))
@@ -116,11 +118,13 @@ public sealed partial class EditMetadataDialog
         _workspaceArtworkRefresh = () =>
         {
             if (!UsesWorkspace) return;
+            var ownsAllLock = _item.LockedFields.Contains(ItemArtworkUpload.AllImagesLock);
             var allLocked = AllArtworkLocked;
             var canWriteLocks = CurrentOwner && !WritePending && _resetCapability?.ImageSlotLocks == true;
-            var allKey = allLocked ? "web.admin.metadata.artwork.unlockAll" : "web.admin.metadata.artwork.lockAll";
+            var allKey = ownsAllLock ? "web.admin.metadata.artwork.unlockAll" : "web.admin.metadata.artwork.lockAll";
             Localized.SetContent(all, allKey);
-            all.Content = AppStrings.Get(allKey, fallback: allLocked ? "Unlock all artwork" : "Lock all artwork");
+            all.Content = AppStrings.Get(allKey, fallback: ownsAllLock ? "Unlock all artwork" : "Lock all artwork");
+            all.Visibility = canLockAll || ownsAllLock ? Visibility.Visible : Visibility.Collapsed;
             all.IsEnabled = canWriteLocks;
             hint.Text = allLocked
                 ? AppStrings.Get(_item.Type == "series" ? "web.admin.metadata.artwork.allLockedShow" : "web.admin.metadata.artwork.allLocked",

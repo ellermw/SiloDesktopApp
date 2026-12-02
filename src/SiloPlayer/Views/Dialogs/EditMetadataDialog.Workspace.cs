@@ -51,17 +51,32 @@ public sealed partial class EditMetadataDialog
         }
     }
 
-    /// <summary>Season and episode detail routes open the series workspace with their row selected.</summary>
-    internal async Task<EditMetadataDialog> PrepareWorkspaceAsync(long writeRevision, CancellationToken ct)
+    /// <summary>Try to open the series workspace with the requested season or episode selected.</summary>
+    internal async Task<EditMetadataDialog> PrepareWorkspaceAsync(long writeRevision, CancellationToken ct = default)
     {
         if (ResetSeriesId is not { Length: > 0 } seriesId || _item.SeasonNumber is null) return this;
-        var capability = await GetEditorCapabilityAsync(_owner, ct);
-        _openingCapability = capability;
-        if (capability.ImageSlotLocks != true) return this;
+        var owner = _owner;
+        using var read = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        read.CancelAfter(TimeSpan.FromSeconds(30));
+        MetadataResetCapability capability;
         MediaItemDetail series;
-        try { series = await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(_identityOwner, seriesId, ct); }
-        catch (ApiException ex) when (ex.StatusCode is 403 or 404) { return this; }
-        ct.ThrowIfCancellationRequested();
+        try
+        {
+            capability = await GetEditorCapabilityAsync(owner, read.Token);
+            read.Token.ThrowIfCancellationRequested();
+            _openingCapability = capability;
+            if (capability.ImageSlotLocks != true) return this;
+            series = await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(_identityOwner, seriesId, read.Token);
+            read.Token.ThrowIfCancellationRequested();
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested && CurrentOwner && _api.IsCurrentContext(owner))
+        {
+            // Parent metadata is optional; the requested item is already available for editing.
+            if (ex is not ApiException { StatusCode: 403 or 404 })
+                LocalLog.AppendException("state_trace.txt", ex, "metadata_workspace_prepare");
+            return this;
+        }
+        if (!CurrentOwner || !_api.IsCurrentContext(owner)) throw new OperationCanceledException(ct);
         if (series.Type != "series" || series.ContentId != seriesId) return this;
         return new EditMetadataDialog(series, writeRevision)
         {
@@ -85,8 +100,10 @@ public sealed partial class EditMetadataDialog
             await _api.ListMetadataItemsAsync(context, new(Limit: 1), ct);
             return capability with { ImageSlotLocks = true, MetadataListing = true };
         }
-        catch (ApiException ex) when (ex.StatusCode is 403 or 404 or 405 or 503)
+        catch (Exception ex) when (!ct.IsCancellationRequested && _api.IsCurrentContext(context))
         {
+            if (ex is not ApiException { StatusCode: 403 or 404 or 405 or 503 })
+                LocalLog.AppendException("state_trace.txt", ex, "metadata_workspace_listing_probe");
             return capability with { ImageSlotLocks = false };
         }
     }
@@ -233,31 +250,30 @@ public sealed partial class EditMetadataDialog
             {
                 receipt = await MetadataRefreshFlow.StartAsync(_api, Toast(), item.ContentId, "quick", ct);
             });
-            if (!CurrentOwner) return;
-            if (detail != null) RebaseItem(detail);
+            if (CurrentOwner && detail != null) RebaseItem(detail);
         }
         catch (OperationCanceledException) when (!CurrentOwner) { }
         catch (Exception ex) { if (CurrentOwner) Toast().Error(ex); }
         finally
         {
             _pending = false;
-            _followingWorkspaceRefresh = receipt != null && CurrentOwner;
-            RefreshWriteControls();
+            _followingWorkspaceRefresh = receipt != null;
+            if (CurrentOwner) RefreshWriteControls();
         }
-        if (!_followingWorkspaceRefresh || receipt is not { } started) return;
+        if (receipt is not { } started) return;
         try
         {
+            // The accepted job belongs to the starting identity, not to this dialog.
             var result = await MetadataRefreshFlow.FollowAsync(_api, Toast(), App.Services.GetService<ItemDetailPrefetchCache>(),
-                started, item.ContentId, item.Type, item.SeriesId, "quick", _lifetime.Token);
-            if (result != null && CurrentOwner && !MetadataRefreshFollow.IsDefiniteFailure(result))
-            {
-                Changed();
+                started, item.ContentId, item.Type, item.SeriesId, "quick");
+            if (result == null || MetadataRefreshFollow.IsDefiniteFailure(result)) return;
+            MetadataRefreshFlow.NotifyChangedItems(_api, started, result, item.ContentId, item.Type, item.SeriesId, "quick");
+            if (CurrentOwner)
                 await FollowPendingWritesAsync(retry: true);
-            }
         }
         catch (OperationCanceledException) when (!CurrentOwner) { }
         catch (Exception ex) { if (CurrentOwner) Toast().Error(ex); }
-        finally { _followingWorkspaceRefresh = false; RefreshWriteControls(); }
+        finally { _followingWorkspaceRefresh = false; if (CurrentOwner) RefreshWriteControls(); }
     }
 
     private void ShowWorkspaceTab(string tab)

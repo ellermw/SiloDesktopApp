@@ -609,10 +609,11 @@ public sealed partial class EditMetadataDialog : ContentDialog
             panel.Children.Add(controls); panel.Children.Add(status);
             var general = _sections["general"];
             // Opened can finish its capability read before WinUI assigns visual parents.
-            // The stored layout already owns this field, including at narrow widths.
-            var ratingRow = _fieldLayouts.Select(layout => layout.Grid)
-                .Single(grid => grid.Children.Contains(_fieldGroups["content_rating"]));
-            general.Children.Insert(general.Children.IndexOf(ratingRow), new Border { Child = panel, Padding = new Thickness(12), BorderThickness = new Thickness(1), BorderBrush = Brush("BorderBrush"), CornerRadius = new CornerRadius(10), Background = TranslucentBrush("MutedBrush", .3) });
+            // Use the layout's child collection; seasons and episodes have no rating row.
+            var ratingRow = _fieldGroups.TryGetValue("content_rating", out var rating)
+                ? general.Children.OfType<Grid>().FirstOrDefault(grid => grid.Children.Contains(rating)) : null;
+            general.Children.Insert(ratingRow == null ? general.Children.Count : general.Children.IndexOf(ratingRow),
+                new Border { Child = panel, Padding = new Thickness(12), BorderThickness = new Thickness(1), BorderBrush = Brush("BorderBrush"), CornerRadius = new CornerRadius(10), Background = TranslucentBrush("MutedBrush", .3) });
             Reflow();
             button.Click += async (_, _) =>
             {

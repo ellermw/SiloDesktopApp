@@ -258,20 +258,22 @@ public static class MediaItemMenu
                 var root = DialogRoot();
                 if (root == null || !AuthorizationPolicy.CanCurateMetadata(authService)) return;
                 var context = client.CaptureContext();
+                bool Current() => client.IsCurrentContext(context) && (owner == null || owner.IsLoaded)
+                    && AuthorizationPolicy.CanCurateMetadata(authService);
                 var writeRevision = maintenanceApi.PendingWrites.Revision;
                 try
                 {
                     var detail = await catalog.GetItemDetailAsync(item.ContentId);
-                    if (!client.IsCurrentContext(context) || (owner != null && !owner.IsLoaded)) return;
+                    if (!Current()) return;
                     var dialog = new EditMetadataDialog(detail, writeRevision) { XamlRoot = root };
-                    using var loading = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-                    dialog = await dialog.PrepareWorkspaceAsync(writeRevision, loading.Token);
-                    if (!client.IsCurrentContext(context) || (owner != null && !owner.IsLoaded)) return;
+                    dialog = await dialog.PrepareWorkspaceAsync(writeRevision);
+                    if (!Current()) return;
                     await dialog.ShowAsync();
                     if (!dialog.HasSaved || !client.IsCurrentContext(context)) return;
                     stateChanged?.Invoke();
                     // The editor publishes each successful mutation itself.
                 }
+                catch (OperationCanceledException) when (!Current()) { }
                 catch (Exception ex) { toast.Error(ex, SiloPlayer.Controls.MediaItemCardActions.Problem(ex)); }
             }));
         if (AuthorizationPolicy.IsActingAdmin(authService))
@@ -409,16 +411,7 @@ public static class MediaItemMenu
         // completion (a wait that ran out, an unreadable job) reread, as the detail page's Decide does.
         if (result == null || MetadataRefreshFollow.IsDefiniteFailure(result)) return;
 
-        var hub = App.Services.GetService<DetailMetadataChangeHub>();
-        foreach (var change in MetadataRefreshFollow.ChangedItems(result, item.ContentId, mode, item.Type, item.SeriesId))
-        {
-            // Retire /watch snapshots for replacement destinations too, before
-            // their detail watches can start a structural reread.
-            WeakReferenceMessenger.Default.Send(new MediaSurfaceChanged(
-                MediaSurfaceChangeKind.ItemMetadataRefreshed, change.ContentId, item.SeriesId,
-                context: maintenanceApi.CaptureContext()));
-            hub?.NotifyItemChanged(change.ContentId, change.Structural);
-        }
+        MetadataRefreshFlow.NotifyChangedItems(maintenanceApi, start, result, item.ContentId, item.Type, item.SeriesId, mode);
     }
 
     private static async Task ShowMatchItemDialogAsync(
