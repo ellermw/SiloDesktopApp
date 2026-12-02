@@ -23,11 +23,12 @@ internal static class BrowseQuickVisualNativeFixture
         var client = new SiloApiClient(http); client.SetBaseUrl("https://quick-visual.invalid");
         using var auth = new AuthService(client, new AuthApi(client)); auth.SetCurrentUser(new() { Id = "fixture", Role = "user" });
         auth.SelectProfile("fixture", profile: new() { Id = "fixture", Name = "Fixture" });
+        var requests = new RequestsApi(client);
         servicesField.SetValue(null, new Services(previous, new()
         {
             [typeof(SiloApiClient)] = client, [typeof(AuthService)] = auth, [typeof(HttpClient)] = http,
             [typeof(CatalogApi)] = new CatalogApi(client), [typeof(SettingsApi)] = new SettingsApi(client),
-            [typeof(RequestsApi)] = new RequestsApi(client), [typeof(PeopleApi)] = new PeopleApi(client),
+            [typeof(RequestsApi)] = requests, [typeof(PeopleApi)] = new PeopleApi(client),
         }));
         var owner = new Grid(); var window = new Window { Content = owner }; GlobalSearchDialog? active = null;
         var failures = new List<string>();
@@ -58,6 +59,8 @@ internal static class BrowseQuickVisualNativeFixture
                 foreach (var state in failuresOnly ? new[] { "people-error", "requests-error", "catalog-error-people", "catalog-slow" } : requestOnly ? new[] { "requests-library", "requests-only" } : new[] { "initial", "results", "loading", "empty", "error", "requests-library", "requests-only" })
                 {
                     wire.State = state;
+                    // Each state supplies its own server capabilities, including after the request placeholder probe.
+                    requests.InvalidateStatus();
                     active = new GlobalSearchDialog { XamlRoot = owner.XamlRoot };
                     var closing = active.ShowAsync().AsTask();
                     await Task.Delay(100);
@@ -130,7 +133,8 @@ internal static class BrowseQuickVisualNativeFixture
                             var status = state == "loading" ? Descendants<TextBlock>((DependencyObject)active.FindName("LoadingPanel")).Single(t => t.Text == "Searching...") : (TextBlock)active.FindName("EmptyText");
                             Check(status.FontSize == 14 && status.LineHeight == 20, $"Quick status typography {width}/{state}");
                             Check(!Descendants<ProgressRing>(active).Any(), $"Quick text-only loading {width}/{state}");
-                            var expected = state == "error" ? (width >= 640 ? 155.333 : 119) : (width >= 640 ? 171.333 : 135);
+                            // The full failure message wraps to two 20px lines at the 460px viewport.
+                            var expected = state == "error" ? (width >= 640 ? 155.333 : 139) : (width >= 640 ? 171.333 : 135);
                             Check(Math.Abs(frame.ActualHeight - expected) <= 2, $"Quick status frame height {width}/{state}, expected{expected:R}");
                         }
                     }
