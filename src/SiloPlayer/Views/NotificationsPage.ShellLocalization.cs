@@ -16,6 +16,7 @@ public sealed partial class NotificationsPage
         "request.approved" or "request.declined" => item.ReasonFlags.Title ?? AppStrings.Get("web.notifications.inbox.mediaRequest"),
         "webhook.auto_disabled" => AppStrings.Get("web.notifications.inbox.webhookStopped", fallback: "A webhook stopped working"),
         "plugin_destination.auto_disabled" => AppStrings.Get("web.notifications.inbox.destinationStopped", fallback: "A notification destination stopped working"),
+        "issue.resolved" or "issue.dismissed" or "issue.reply" => SiloPlayer.Core.Services.IssueText.NoticeTitle(item),
         _ => AppStrings.Get("web.notifications.inbox.genericTitle"),
     };
 
@@ -45,6 +46,7 @@ public sealed partial class NotificationsPage
                 _ => AppStrings.Get("web.notifications.inbox.watchlistTitleAvailable", fallback: "A title on your watchlist is now available"),
             },
             "webhook.auto_disabled" or "plugin_destination.auto_disabled" => AppStrings.Get("web.notifications.inbox.fixInSettings", fallback: "Open notification settings to fix it."),
+            "issue.resolved" or "issue.dismissed" or "issue.reply" => SiloPlayer.Core.Services.IssueText.NoticeBody(item.Type, item.ReasonFlags.Note),
             "request.approved" => AppStrings.Get("web.notifications.inbox.requestApproved"),
             "request.declined" => string.IsNullOrWhiteSpace(item.ReasonFlags.Reason)
                 ? AppStrings.Get("web.notifications.inbox.requestDeclined")

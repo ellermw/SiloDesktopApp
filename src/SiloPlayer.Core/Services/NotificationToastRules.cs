@@ -62,6 +62,7 @@ public static class NotificationToastRules
     public const string DestinationStoppedKey = "web.notifications.inbox.destinationStopped";
     public const string FixInSettingsKey = "web.notifications.inbox.fixInSettings";
     public const string EpisodeCodeKey = "web.notifications.queries.episodeCode";
+    public const string IssueUntitledKey = "web.issues.notice.untitled";
 
     /// <summary>The toast for a <c>notification.created</c> payload, or null when its type has none.</summary>
     public static NotificationToastContent? For(JsonElement notification)
@@ -119,6 +120,18 @@ public static class NotificationToastRules
                 var reason = !approved && flags.ValueKind == JsonValueKind.Object ? Text(flags, "reason") : null;
                 return new(part, reason == null ? [] : [NotificationToastPart.Literal(reason)]);
             }
+            case "issue.resolved" or "issue.dismissed" or "issue.reply":
+            {
+                // The notice subject ("Severance · S01E03") or "An issue you reported", then what happened with the admin's words.
+                var title = flags.ValueKind == JsonValueKind.Object ? Text(flags, "title") : null;
+                var season = flags.ValueKind == JsonValueKind.Object ? Integer(flags, "season_number") : null;
+                var episode = flags.ValueKind == JsonValueKind.Object ? Integer(flags, "episode_number") : null;
+                var note = flags.ValueKind == JsonValueKind.Object ? Text(flags, "note") : null;
+                var subject = IssueText.NoticeSubject(title, season, episode);
+                return new(
+                    subject != null ? NotificationToastPart.Literal(subject) : NotificationToastPart.Message(IssueUntitledKey, "An issue you reported"),
+                    [NotificationToastPart.Literal(IssueText.NoticeBody(type, note))]);
+            }
             case "webhook.auto_disabled":
                 return new(
                     NotificationToastPart.Message(WebhookStoppedKey, "A webhook stopped working"),
@@ -150,6 +163,11 @@ public static class NotificationToastRules
     private static string? Text(JsonElement element, string name)
         => element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String && value.GetString() is { Length: > 0 } text
             ? text
+            : null;
+
+    private static long? Integer(JsonElement element, string name)
+        => element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out var number)
+            ? number
             : null;
 
     private static object? Number(JsonElement element, string name)

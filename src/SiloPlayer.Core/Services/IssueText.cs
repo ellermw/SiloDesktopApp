@@ -170,6 +170,14 @@ public static class IssueText
         return title;
     }
 
+    /// <summary>
+    /// An issue notice's title in the inbox and its toast (NotificationInbox.tsx <c>notificationTitle</c>): the subject from
+    /// its reason flags, or "An issue you reported" when the recipient can no longer open the title.
+    /// </summary>
+    public static string NoticeTitle(Models.Notifications.AppNotification notification) =>
+        NoticeSubject(notification.ReasonFlags.Title, notification.ReasonFlags.SeasonNumber, notification.ReasonFlags.EpisodeNumber)
+        ?? T("web.issues.notice.untitled");
+
     /// <summary>The notice's second line: what happened, with the admin's words when the server sent them.</summary>
     public static string NoticeBody(string? type, string? note)
     {
