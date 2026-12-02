@@ -49,7 +49,7 @@ internal static class AdminSignInSecurityNativeFixture
         internal static readonly string ManagedName = "SILO_FIXTURE_VALUE_" + string.Concat(Enumerable.Repeat("LONG_NAME_", 10)) + "END";
         internal int PageSize = 25;
         // Policy
-        internal bool PolicyOn = true;
+        internal bool PolicyOn = true, PolicyCompileFails;
         internal readonly List<(string Id, string Name, bool Enabled, string? Active)> Docs = [("9", "Fixture override", false, null)];
         internal string? RenamedNine;
         internal int Generation = 1;
@@ -134,7 +134,7 @@ internal static class AdminSignInSecurityNativeFixture
                 "/api/v2/admin/policy/documents/9/versions" => new { items = new[] { Version(null) }, page = new { has_more = false } },
                 "/api/v2/admin/policy/documents/10/versions" => new { items = Array.Empty<object>(), page = new { has_more = false } },
                 "/api/v2/admin/policy/documents/9/versions/11" => Version("package silo_custom.permission\n"),
-                "/api/v2/admin/policy/validate" => new { compiled_ok = true, errors = Array.Empty<object>() },
+                "/api/v2/admin/policy/validate" => PolicyCompileFails ? new { compiled_ok = false, errors = new object[] { new { row = 3, col = 5, message = "rego_parse_error: unexpected token" } } } : new { compiled_ok = true, errors = Array.Empty<object>() },
                 "/api/v2/admin/policy/simulate" => new { decision = new { allowed = false, reason = "synthetic" }, eval_time_ns = 12, generation = Generation },
                 "/api/v2/admin/policy/vendor" => new { items = new[] { new { path = "permission.rego", source = "package silo.permission\nimport rego.v1\ndefault allowed := false" } } },
                 "/api/v2/admin/policy/decisions" => new { items = new[] { new { id = "12", timestamp = "2026-11-17T00:00:00Z", decision_name = "silo.permission.decision", policy_generation = 1, allowed = false, eval_time_ns = 12, input_digest = "synthetic" } }, page = new { has_more = false } },
@@ -493,7 +493,20 @@ internal static class AdminSignInSecurityNativeFixture
             Click(policy, "PolicyEnabled"); var enableDialog = await Dialog(policy);
             Check(enableDialog.Title?.ToString() == "Disable override", "toggle confirmation describes the adopted snapshot target");
             enableDialog.Hide(); await Until(() => !enableDialog.IsLoaded);
+            // Compile issues read as the WebUI's red notice: its heading, then each issue (official #5640), at default and Extra Large text.
+            server.PolicyCompileFails = true;
+            static bool Issue(TextBlock text) => text.Text.Contains("rego_parse_error", StringComparison.Ordinal);
+            Click(policy, "PolicyValidate"); await Until(() => Descendants(policy).OfType<TextBlock>().Any(Issue));
+            var issues = Descendants(policy).OfType<TextBlock>().First(Issue);
+            foreach (var size in ScrollbarGutterSurfaces.Sizes)
+            { ScrollbarGutterProbe.TextSize(policy, size); issues.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = .5 }); await Task.Delay(300); await Capture(outer, $"access-policy-compile-issues-{size}.png"); }
+            ScrollbarGutterProbe.TextSize(policy, "default");
+            var issuesBox = VisualTreeHelper.GetParent(issues) is StackPanel stack ? VisualTreeHelper.GetParent(stack) as Border : VisualTreeHelper.GetParent(issues) as Border;
+            Check(issuesBox is { BorderThickness.Top: 1 } && ReferenceEquals(issuesBox.Background, Application.Current.Resources["ErrorTintBrush"]) && ReferenceEquals(issues.Foreground, Application.Current.Resources["ErrorLabelBrush"])
+                && Descendants(issuesBox).OfType<TextBlock>().First().Text == "Compile issues", "compile issues sit in the red notice under their heading");
+            server.PolicyCompileFails = false;
             Click(policy, "PolicyValidate"); await Until(() => HasTextContaining(policy, "Validation passed for the submitted source."));
+            Check(issuesBox!.Visibility == Visibility.Collapsed, "a passing validation clears the compile issues");
             Check(HasTextContaining(policy, "✓ Validated"), "lifecycle rail reaches Validated");
             Click(policy, "PolicySimulate"); await Until(() => HasTextContaining(policy, "synthetic"));
             await Capture(outer, "access-policy-editor.png");

@@ -28,6 +28,8 @@ internal static partial class AdminAutoscanSourcesNativeFixture
         // Counts of upcoming source writes to refuse with 422 or to lose in transport, and webhook creations to fail.
         internal int DefaultInterval = 600, Debounce = 60, Rotations, ConnectionWrites, RefuseSourceWrites, DropSourceResponses, FailWebhookCreates;
         internal string? LastConnectionBody;
+        // The reason the next connection tests fail with; none passes them.
+        internal string? TestFailure;
         private int _sequence;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -50,7 +52,7 @@ internal static partial class AdminAutoscanSourcesNativeFixture
                 }, page = new { has_more = false } });
                 if (path == "/api/v2/libraries") return Json(new { items = new[] { new { id = "1", name = "Movies", type = "movies", paths = new[] { "/media/movies" }, enabled = true } }, page = new { has_more = false } });
                 if (path == "/api/v2/admin/request-integrations") return Json(new { items = Array.Empty<object>(), page = new { has_more = false } });
-                if (path == root + "/connections/test") return Json(new { ok = true, version = "synthetic" });
+                if (path == root + "/connections/test") return TestFailure != null ? Json(new { ok = false, error = TestFailure }) : Json(new { ok = true, version = "synthetic" });
                 if (path == root + "/connections")
                 {
                     if (request.Method == HttpMethod.Get) return Json(new { items = _connections, page = new { has_more = false } });
