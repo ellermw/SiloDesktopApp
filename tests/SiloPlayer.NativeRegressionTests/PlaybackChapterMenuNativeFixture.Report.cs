@@ -39,6 +39,10 @@ internal static partial class PlaybackChapterMenuNativeFixture
             await Until(() => store.CanReport, "The player did not read the reporting status.");
             await UntilAsync(async () => (await query()).GetProperty("report_available").GetBoolean(), "The Lua controls were not told the report is offered.");
 
+            api.InvalidateAccessContext();
+            await Until(() => store.CanReport, "The player did not re-read the reporting status after access invalidation without another menu publication.");
+            await UntilAsync(async () => (await query()).GetProperty("report_available").GetBoolean(), "The Lua controls did not restore the report after access invalidation.");
+
             foreach (var (width, height, compact) in new[] { (1280, 720, false), (460, 700, true) })
             {
                 owner.AppWindow.MoveAndResize(new RectInt32(-20000, -20000, width, height)); video.SynchronizePosition();

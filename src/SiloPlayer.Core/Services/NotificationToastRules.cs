@@ -124,11 +124,10 @@ public static class NotificationToastRules
             {
                 // The notice subject ("Severance · S01E03") or "An issue you reported", then what happened with the admin's words.
                 var title = flags.ValueKind == JsonValueKind.Object ? Text(flags, "title") : null;
-                var season = flags.ValueKind == JsonValueKind.Object ? Number(flags, "season_number") : null;
-                var episode = flags.ValueKind == JsonValueKind.Object ? Number(flags, "episode_number") : null;
+                var season = flags.ValueKind == JsonValueKind.Object ? Integer(flags, "season_number") : null;
+                var episode = flags.ValueKind == JsonValueKind.Object ? Integer(flags, "episode_number") : null;
                 var note = flags.ValueKind == JsonValueKind.Object ? Text(flags, "note") : null;
-                var subject = IssueText.NoticeSubject(title, season is null ? null : Convert.ToInt64(season, System.Globalization.CultureInfo.InvariantCulture),
-                    episode is null ? null : Convert.ToInt64(episode, System.Globalization.CultureInfo.InvariantCulture));
+                var subject = IssueText.NoticeSubject(title, season, episode);
                 return new(
                     subject != null ? NotificationToastPart.Literal(subject) : NotificationToastPart.Message(IssueUntitledKey, "An issue you reported"),
                     [NotificationToastPart.Literal(IssueText.NoticeBody(type, note))]);
@@ -164,6 +163,11 @@ public static class NotificationToastRules
     private static string? Text(JsonElement element, string name)
         => element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String && value.GetString() is { Length: > 0 } text
             ? text
+            : null;
+
+    private static long? Integer(JsonElement element, string name)
+        => element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out var number)
+            ? number
             : null;
 
     private static object? Number(JsonElement element, string name)

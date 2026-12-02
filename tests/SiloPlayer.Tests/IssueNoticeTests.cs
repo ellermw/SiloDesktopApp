@@ -109,4 +109,21 @@ public sealed class IssueNoticeTests
         Assert.NotNull(toast);
         Assert.Equal(text, toast!.Render(part => part.Key == null ? part.Text : AppStrings.Get(part.Key, part.Arguments, part.Text)));
     }
+
+    [Theory]
+    [InlineData("1e30", "3", "Severance")]
+    [InlineData("1.5", "3", "Severance")]
+    [InlineData("1", "1e30", "Severance · Season 1")]
+    [InlineData("1", "1.5", "Severance · Season 1")]
+    public void TheToastTreatsInvalidSeasonAndEpisodeNumbersAsMissing(string season, string episode, string expectedTitle)
+    {
+        using var _ = AppStrings.UseForCurrentFlow(IssueLocales.English);
+        using var payload = JsonDocument.Parse($$"""
+            {
+                "type": "issue.reply",
+                "reason_flags": { "title": "Severance", "season_number": {{season}}, "episode_number": {{episode}} }
+            }
+            """);
+        Assert.Equal(expectedTitle, NotificationToastRules.For(payload.RootElement)?.Title.Text);
+    }
 }

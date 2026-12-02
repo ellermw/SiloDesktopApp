@@ -38,31 +38,35 @@ public partial class PlayerService
         return status;
     }
 
-    /// <summary>Whether the More menu offers "Report an issue" for what is playing now.</summary>
-    private bool IssueReportOffered
+    private bool IssueReportEligible
     {
         get
         {
             var manager = _playbackManager;
-            var status = IssueReportStatus();
             var content = string.IsNullOrEmpty(manager?.WatchDetail?.ContentId) ? ContentId : manager!.WatchDetail!.ContentId;
-            return !IsAudiobook && !string.IsNullOrEmpty(content) &&
-                PlayerIssueReport.Offered(manager?.WatchDetail?.Type, manager?.CurrentSession?.SessionId, HasRemoteAuthority, status?.CanReport == true);
+            return !_closing && !_postRollActive && _playbackTerminalState == null && !IsAudiobook && !string.IsNullOrEmpty(content) &&
+                PlayerIssueReport.Offered(manager?.WatchDetail?.Type, manager?.CurrentSession?.SessionId, HasRemoteAuthority, canReport: true);
         }
     }
 
+    /// <summary>Whether the More menu offers "Report an issue" for what is playing now.</summary>
+    private bool IssueReportOffered => IssueReportEligible && IssueReportStatus()?.CanReport == true;
+
     /// <summary>Tells the Lua controls whether to offer the entry, and reads a stale status again (as the WebUI's useIssueStatus).</summary>
-    private void PublishIssueReportAvailability(MpvPlayer mpv)
+    private void PublishIssueReportAvailability(MpvPlayer mpv, bool onlyIfUnknown = false)
     {
-        mpv.SendScriptMessage("osc-set-report-available", IssueReportOffered ? "true" : "false");
-        if (IssueReportStatus() is { } status && _playbackManager?.CurrentSession != null && !HasRemoteAuthority)
-            _ = status.GetAsync().ContinueWith(_ => { }, TaskScheduler.Default);
+        var status = IssueReportEligible ? IssueReportStatus() : null;
+        var current = status?.Current;
+        mpv.SendScriptMessage("osc-set-report-available", current?.CanReport == true ? "true" : "false");
+        if (status != null && (!onlyIfUnknown || current == null))
+            _ = status.GetAsync().ContinueWith(task => { _ = task.Exception; }, TaskScheduler.Default);
     }
 
     private void IssueReportStatusChanged()
     {
         var dispatcher = App.MainWindowInstance?.DispatcherQueue ?? _nativeMenuDispatcher;
-        void Publish() { if (!_closing && _mpv is { } mpv) mpv.SendScriptMessage("osc-set-report-available", IssueReportOffered ? "true" : "false"); }
+        // A dropped answer needs a new read; publishing a completed answer must not start another read.
+        void Publish() { if (!_closing && _mpv is { } mpv) PublishIssueReportAvailability(mpv, onlyIfUnknown: true); }
         if (dispatcher?.HasThreadAccess == true) Publish(); else dispatcher?.TryEnqueue(Publish);
     }
 
