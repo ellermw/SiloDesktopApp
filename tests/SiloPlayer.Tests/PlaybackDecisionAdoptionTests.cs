@@ -12,6 +12,23 @@ namespace SiloPlayer.Tests;
 public sealed class PlaybackDecisionAdoptionTests
 {
     [Theory]
+    [InlineData("auto", false)]
+    [InlineData("720p", false)]
+    [InlineData("720p", true)]
+    public async Task OnlyAnAutomaticSourceCanAdoptTheServersAlternateVersion(string quality, bool pinned)
+    {
+        await using var fixture = new Fixture();
+        fixture.Manager.SourceVersionPinned = pinned;
+        fixture.Wire.AlternateFileId = 42;
+
+        var started = await fixture.Manager.StartSessionAsync(41, preferences: fixture.Preferences(quality));
+
+        Assert.Equal(!pinned, fixture.Wire.StartAllowsAlternateVersions);
+        Assert.Equal(pinned ? 41 : 42, started.MediaFileId);
+        Assert.False(fixture.Manager.SupportsBufferingQuality);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task LateCanceledStartWaitsForIndependentCleanupBeforePropagating(bool hasCurrentSession)
@@ -169,6 +186,8 @@ public sealed class PlaybackDecisionAdoptionTests
     {
         internal string NextSession { get; set; } = "active";
         internal string? NextUrl { get; set; }
+        internal int? AlternateFileId { get; set; }
+        internal bool? StartAllowsAlternateVersions { get; private set; }
         internal bool HoldUnusedStop { get; set; }
         internal ConcurrentQueue<Stop> Stops { get; } = new();
         internal TaskCompletionSource UnusedStopStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -190,8 +209,11 @@ public sealed class PlaybackDecisionAdoptionTests
                     LastReplanPath = path;
                     LastReplanFailedPlanId = body.RootElement.GetProperty("failed_plan_id").GetString();
                 }
+                else
+                    StartAllowsAlternateVersions = body.RootElement.GetProperty("allow_alternate_versions").GetBoolean();
                 var quality = body.RootElement.GetProperty("quality_preference").GetString() ?? "1080p";
-                return Json(Decision(NextSession, NextUrl ?? "/stream/" + NextSession, quality));
+                var effectiveFile = !replan && StartAllowsAlternateVersions == true ? AlternateFileId ?? 41 : 41;
+                return Json(Decision(NextSession, NextUrl ?? "/stream/" + NextSession, quality, effectiveFile));
             }
             if (request.Method == HttpMethod.Delete && path.StartsWith("/api/v2/playback/", StringComparison.Ordinal))
             {
@@ -212,14 +234,14 @@ public sealed class PlaybackDecisionAdoptionTests
         private static HttpResponseMessage Json(string value) => new(HttpStatusCode.OK)
         { Content = new StringContent(value, Encoding.UTF8, "application/json") };
 
-        private static string Decision(string id, string url, string quality) => $$"""
+        private static string Decision(string id, string url, string quality, int effectiveFile) => $$"""
             {"protocol_version":3,"server_features":["plan_active_quality_v1"],"outcome":"playable","session_id":"{{id}}",
              "playback_plan":{"protocol_version":3,"plan_id":"plan-{{id}}-{{quality}}","plan_attempt_key":"attempt-{{id}}-{{quality}}",
               "session_id":"{{id}}","delivery":"original_http","stream":{"url":{{JsonSerializer.Serialize(url)}},"protocol":"http_progressive"},
               "timeline":{"source_start_seconds":0,"stream_origin_seconds":0,"player_start_seconds":0,"timeline_offset_seconds":0,"can_seek_anywhere":true},
               "selected_tracks":{},"effective_recipe":{},"subtitle":{"mode":"off","inventory":[]},
               "active_quality":"{{quality}}","available_qualities":[{"label":"1080p","height":1080,"bitrate_kbps":6000},{"label":"720p","height":720,"bitrate_kbps":3000}],
-              "requested_media_file_id":41,"effective_media_file_id":41,"source":{"media_file_id":41,"duration_seconds":60}
+              "requested_media_file_id":41,"effective_media_file_id":{{effectiveFile}},"source":{"media_file_id":{{effectiveFile}},"duration_seconds":60}
              }
             }
             """;
