@@ -91,7 +91,9 @@ public sealed class ImeCompositionParitySourceTests
     public void TagCommaCommitWaitsForTheCompositionToEnd()
     {
         var source = Read("src/SiloPlayer/Controls/MetadataTagsInput.cs");
-        Assert.Contains("_input.TextChanged += (_, _) => { if (!composition.IsComposing && _input.Text.Contains(',')) Commit(); };", source);
+        Assert.Matches(@"_input\.TextChanged \+= \(_, _\) =>\s*\{\s*"
+            + @"if \(!composition\.IsComposing && _input\.Text\.Contains\(','\)\) Commit\(\);\s*"
+            + @"DraftChanged\?\.Invoke\(this, EventArgs\.Empty\);\s*\};", source);
     }
 
     [Fact]
