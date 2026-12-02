@@ -131,7 +131,7 @@ public sealed partial class ItemDetailPage
             }, AuthorizationPolicy.IsActingAdmin);
         // Keep the existing action instances and handlers, including capability-hidden
         // actions that can become visible after the menu has been built.
-        if (curate && item.Type == "series" && HasEpisodeOrder(item))
+        if (item.Type == "series" && AuthorizationPolicy.CanCurateMetadata(auth) && HasEpisodeOrder(item))
         {
             Add(() => SiloPlayer.Core.Localization.AppStrings.Get("web.detail.actions.episodeOrder"), "episode-order",
                 "list-ordered", () => ShowEpisodeOrderAsync(item), AuthorizationPolicy.CanCurateMetadata);
