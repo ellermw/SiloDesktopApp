@@ -621,8 +621,11 @@ internal static partial class PlaybackChapterMenuNativeFixture
                     held.TrySetResult();
                     await Task.Delay(Timeout.Infinite, ct);
                 }
-                if (Interlocked.Exchange(ref FailNextIssueStatus, 0) != 0)
-                    return new(HttpStatusCode.ServiceUnavailable);
+                for (var remaining = Volatile.Read(ref FailNextIssueStatus); remaining > 0; remaining = Volatile.Read(ref FailNextIssueStatus))
+                {
+                    if (Interlocked.CompareExchange(ref FailNextIssueStatus, remaining - 1, remaining) == remaining)
+                        return new(HttpStatusCode.ServiceUnavailable);
+                }
                 return Json(IssueStatus == "disabled"
                     ? """{"allowed":false,"categories":[],"comments_supported":false,"revision":"r-off","shared_with_tracker":false,"state":"disabled"}"""
                     : """{"allowed":true,"categories":["video","audio","subtitles","metadata","version","other"],"comments_supported":true,"revision":"r-on","shared_with_tracker":false,"state":"available"}""");

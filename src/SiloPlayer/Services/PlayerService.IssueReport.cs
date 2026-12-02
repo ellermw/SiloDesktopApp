@@ -64,30 +64,32 @@ public partial class PlayerService
         var dispatcher = App.MainWindowInstance?.DispatcherQueue ?? _nativeMenuDispatcher;
         if (dispatcher == null) return;
         var read = new IssueReportRead(mpv, status, Volatile.Read(ref _playRequestGeneration));
-        // Repeated menu publications share one retry budget for this playback's probe.
+        // Repeated menu publications share one probe and its backoff for this playback.
         if (_issueReportRead == read) return;
         _issueReportRead = read;
-        const int retries = 2;
-        _ = ReadAsync(retries);
+        const int firstRetryDelay = 500;
+        const int maxRetryDelay = 30_000;
+        _ = ReadAsync(firstRetryDelay);
 
-        async Task ReadAsync(int remaining)
+        async Task ReadAsync(int retryDelay)
         {
-            var next = retries;
+            var nextRetryDelay = firstRetryDelay;
             try { await status.GetAsync().ConfigureAwait(false); }
             catch (Exception)
             {
-                next = remaining - 1;
-                if (next >= 0) await Task.Delay(500 * (retries - next)).ConfigureAwait(false);
+                // Neither a failed read nor a viewer invalidation should exhaust the probe.
+                await Task.Delay(retryDelay).ConfigureAwait(false);
+                nextRetryDelay = Math.Min(retryDelay * 2, maxRetryDelay);
             }
 
             dispatcher.TryEnqueue(() =>
             {
                 if (!ReferenceEquals(_issueReportRead, read)) return;
-                // A successful answer can also be invalidated before this callback; that starts a fresh budget.
-                if (next >= 0 && IssueReportEligible && ReferenceEquals(_mpv, mpv) &&
+                // A successful answer can also be invalidated before this callback; that resets the backoff.
+                if (IssueReportEligible && ReferenceEquals(_mpv, mpv) &&
                     read.PlayGeneration == Volatile.Read(ref _playRequestGeneration) &&
                     ReferenceEquals(_issueReportStatus, status) && status.Current == null)
-                    _ = ReadAsync(next);
+                    _ = ReadAsync(nextRetryDelay);
                 else
                     _issueReportRead = null;
             });

@@ -53,10 +53,11 @@ internal static partial class PlaybackChapterMenuNativeFixture
             await Until(() => store.CanReport, "The player did not recover after a second invalidation cancelled its status read.");
             await UntilAsync(async () => (await query()).GetProperty("report_available").GetBoolean(), "The Lua controls did not restore the report after two invalidations.");
 
-            Volatile.Write(ref wire.FailNextIssueStatus, 1);
+            // The old probe stopped after three tries. Recover on the fourth without reopening More.
+            Volatile.Write(ref wire.FailNextIssueStatus, 3);
             api.InvalidateAccessContext();
-            await Until(() => store.CanReport, "The player did not retry a failed status read after access invalidation.");
-            await UntilAsync(async () => (await query()).GetProperty("report_available").GetBoolean(), "The Lua controls did not restore the report after a failed status read.");
+            await Until(() => store.CanReport, "The player did not recover after three failed status reads.");
+            await UntilAsync(async () => (await query()).GetProperty("report_available").GetBoolean(), "The Lua controls did not restore the report after three failed status reads.");
 
             foreach (var (width, height, compact) in new[] { (1280, 720, false), (460, 700, true) })
             {
