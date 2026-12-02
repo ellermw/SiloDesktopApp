@@ -18,7 +18,7 @@ public sealed class BidiFolderPathsSourceTests
     [InlineData("SiloPlayer/Views/ItemDetailPage.xaml.cs", "Text = SiloPlayer.Core.Services.Admin.AdminPathText.LeftToRightMark + SiloPlayer.Core.Services.Admin.AdminPathText.Folder(fileName),")]
     [InlineData("SiloPlayer/Views/Admin/AdminBackupsPage.Restore.cs", "details.Children.Add(Text(AdminPathText.Whole(AdminBackupText.Plain(path, 400)), 12, true));")]
     [InlineData("SiloPlayer/Views/Admin/AdminBackupsPage.Restore.cs", "missingPaths.Select(path => AdminPathText.Whole(AdminBackupText.Plain(path, 400)))")]
-    [InlineData("SiloPlayer/Views/Admin/AdminNodesPage.Dialogs.cs", "text.Children.Add(Mono(AdminPathText.Isolate(P(row.Path, 1024))));")]
+    [InlineData("SiloPlayer/Views/Admin/AdminNodesPage.Dialogs.cs", "text.Children.Add(Mono(AdminPathText.Isolate(P(row.Path, 1024)))); ToolTipService.SetToolTip(text, row.Title); line.Children.Add(text);")]
     [InlineData("SiloPlayer/Views/Admin/AdminPlaybackSettingsPanel.Conditions.cs", "_devices.Children.Add(U.Text(AdminPathText.Whole(path), 12, true));")]
     [InlineData("SiloPlayer/Views/Admin/AdminPreparedFilesPage.Dialogs.cs", "Metric(T(LocKey + \".directory\"), AdminPathText.Whole(location.Dir ?? \"\"), mono: true)")]
     public void EachPathIsDrawnThroughTheSharedHelper(string file, string expected) =>
