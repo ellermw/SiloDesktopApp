@@ -48,7 +48,7 @@ public sealed partial class EditMetadataDialog
             section.Children.Add(_artworkGrid);
         };
 
-        var all = WorkspaceButton("web.admin.metadata.artwork.lockAll", "Lock all", "lock-all");
+        var all = WorkspaceButton("web.admin.metadata.artwork.lockAll", "Lock all artwork", "lock-all");
         var hint = new TextBlock { FontSize = 11, Foreground = Brush("SecondaryTextBrush"), TextWrapping = TextWrapping.Wrap };
         if (_item.Type is "movie" or "series")
         {
@@ -120,10 +120,11 @@ public sealed partial class EditMetadataDialog
             var canWriteLocks = CurrentOwner && !WritePending && _resetCapability?.ImageSlotLocks == true;
             var allKey = allLocked ? "web.admin.metadata.artwork.unlockAll" : "web.admin.metadata.artwork.lockAll";
             Localized.SetContent(all, allKey);
-            all.Content = AppStrings.Get(allKey, fallback: allLocked ? "Unlock all" : "Lock all");
+            all.Content = AppStrings.Get(allKey, fallback: allLocked ? "Unlock all artwork" : "Lock all artwork");
             all.IsEnabled = canWriteLocks;
             hint.Text = allLocked
-                ? AppStrings.Get(_item.Type == "series" ? "web.admin.metadata.artwork.allLockedShow" : "web.admin.metadata.artwork.allLocked", fallback: "Artwork is locked")
+                ? AppStrings.Get(_item.Type == "series" ? "web.admin.metadata.artwork.allLockedShow" : "web.admin.metadata.artwork.allLocked",
+                    fallback: _item.Type == "series" ? "All artwork is locked, including seasons and episodes." : "All artwork is locked.")
                 : "";
             hint.Visibility = allLocked ? Visibility.Visible : Visibility.Collapsed;
             _renderingArtworkLocks = true;
@@ -137,7 +138,9 @@ public sealed partial class EditMetadataDialog
                     toggle.Content = WebUiIcon.Create(locked ? "lock-keyhole" : "lock-keyhole-open", 14, Brush(locked ? "WarningBrush" : "SecondaryTextBrush"));
                     ToolTipService.SetToolTip(toggle, AppStrings.Get(allLocked ? "web.admin.metadata.lock.inheritedHint" :
                         locked ? "web.admin.metadata.lock.lockedHint" : "web.admin.metadata.lock.unlockedHint",
-                        fallback: locked ? "Artwork is locked" : "Artwork can be refreshed"));
+                        fallback: allLocked ? "Locked by “Lock all artwork”" : locked
+                            ? "Locked: refreshes keep this image. Click to unlock."
+                            : "Unlocked: a refresh may replace this image. Click to lock."));
                     preview.IsEnabled = CanBrowseArtwork && !WritePending;
                     preview.BorderBrush = Brush("AccentBrush");
                     preview.BorderThickness = CanBrowseArtwork && slot == _activeArtworkSlot ? new Thickness(1) : new Thickness(0);

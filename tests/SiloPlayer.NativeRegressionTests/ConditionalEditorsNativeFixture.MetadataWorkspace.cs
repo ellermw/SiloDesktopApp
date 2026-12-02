@@ -100,7 +100,8 @@ internal static partial class ConditionalEditorsNativeFixture
         var showing = dialog.ShowAsync();
         try
         {
-            await UntilAsync(() => Field<EditMetadataDialog?>(dialog, "_activeSeasonEditor") != null);
+            await UntilAsync(() => Field<EditMetadataDialog?>(dialog, "_activeSeasonEditor") != null,
+                () => "The episode editor did not open: " + string.Join(" | ", Descendants<TextBlock>(dialog).Select(text => text.Text).Where(text => text.Length > 0)));
             var editor = Field<EditMetadataDialog>(dialog, "_activeSeasonEditor");
             Check(Box(editor, "Title").Text == wire.Episode.Title && Field<string>(dialog, "_workspaceTab") == "seasons", "episode route did not select the episode in its series");
             await CaptureAsync(dialog, "metadata-workspace-episode-narrow.png");

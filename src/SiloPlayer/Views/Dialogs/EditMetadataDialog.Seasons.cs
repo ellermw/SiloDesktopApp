@@ -77,24 +77,26 @@ public sealed partial class EditMetadataDialog
             if (!CurrentOwner) return;
             _workspaceSeasons = seasons;
             var initial = _initialSeasonItem;
-            _initialSeasonItem = null;
             var selection = initial == null ? null : _workspaceSeasons.FirstOrDefault(season => season.SeasonNumber == initial.SeasonNumber);
             selection ??= _workspaceSeasons.FirstOrDefault(season => season.SeasonNumber > 0) ?? _workspaceSeasons.FirstOrDefault();
             if (selection == null)
-                ShowSeasonMessage("web.admin.metadata.noSeasons", "No seasons");
+                ShowSeasonMessage("web.admin.metadata.noSeasons", "This show has no seasons yet.");
             else
             {
                 var selected = SelectSeasonAsync(selection);
                 if (initial != null && initial.SeasonNumber == selection.SeasonNumber)
                     OpenSeasonEditor(initial, _initialSeasonWriteRevision);
+                _initialSeasonItem = null;
                 _initialSeasonWriteRevision = null;
                 await selected;
             }
         }
         catch (OperationCanceledException) when (!CurrentOwner) { }
-        catch (Exception)
+        catch (Exception ex)
         {
-            if (CurrentOwner) ShowSeasonMessage("web.admin.metadata.loadFailed", "Could not load metadata", EnsureSeasonsAsync);
+            _workspaceSeasons = null;
+            LocalLog.AppendException("state_trace.txt", ex, "metadata_workspace_seasons");
+            if (CurrentOwner) ShowSeasonMessage("web.admin.metadata.loadFailed", "This title could not be loaded.", EnsureSeasonsAsync);
         }
         finally { _loadingSeasons = false; }
     }
@@ -267,7 +269,6 @@ public sealed partial class EditMetadataDialog
                 _workspaceHost = this,
                 _openingCapability = _resetCapability,
             };
-            editor.Content = null;
             editor.EnableWorkspace();
             _seasonEditors.Add(detail.ContentId, editor);
             _ = editor._startEditor!();

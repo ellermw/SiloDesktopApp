@@ -132,7 +132,6 @@ public sealed partial class EditMetadataDialog
         else
         {
             Localized.SetCloseButton(this, null);
-            Resources["ContentDialogMaxWidth"] = 1152d;
             BuildWorkspaceHero(tabs);
             DefaultButton = ContentDialogButton.None;
         }
@@ -178,8 +177,9 @@ public sealed partial class EditMetadataDialog
             Content = WebUiIcon.Create("refresh-cw", 16, Brush("SecondaryTextBrush")), Tag = "refresh",
             Style = (Style)Application.Current.Resources["GhostButtonStyle"],
         };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_workspaceRefresh, "Refresh metadata");
         _workspaceRefresh.KeyedName("web.admin.metadata.refresh");
-        ToolTipService.SetToolTip(_workspaceRefresh, AppStrings.Get("web.admin.metadata.refresh", fallback: "Refresh"));
+        ToolTipService.SetToolTip(_workspaceRefresh, AppStrings.Get("web.admin.metadata.refresh", fallback: "Refresh metadata"));
         _workspaceRefresh.Click += async (_, _) => await RefreshWorkspaceMetadataAsync();
         var actions = new StackPanel
         {
@@ -200,7 +200,7 @@ public sealed partial class EditMetadataDialog
         _heroTitle.Text = _item.Title;
         var type = TypeBadge(_item.Type).Text;
         var lockCount = _item.LockedFields.Count;
-        var lockText = lockCount == 0 ? AppStrings.Get("web.admin.metadata.noLocks", fallback: "No locks")
+        var lockText = lockCount == 0 ? AppStrings.Get("web.admin.metadata.noLocks", fallback: "No locked fields")
             : AppStrings.Get("web.item.editMetadata.lockedCount",
                 new Dictionary<string, object?> { ["count"] = lockCount.ToString("N0", AppStrings.FormatCulture) }, $"{lockCount} locked");
         _heroFacts!.Text = string.Join(" · ", new[]

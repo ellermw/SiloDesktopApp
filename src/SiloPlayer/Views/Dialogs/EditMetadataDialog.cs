@@ -94,7 +94,8 @@ public sealed partial class EditMetadataDialog : ContentDialog
         this.KeyedDialog(close: "common.cancel");
         AppLocalization.Register(this, RefreshLocale);
         DefaultButton = ContentDialogButton.Primary; Background = Brush("AppBackgroundBrush");
-        EditorDialogPresentation.Configure(this, 1024, new Thickness(0));
+        var maximumDialogWidth = ItemArtworkUpload.SlotsFor(item.Type).Count > 0 ? 1152 : 1024;
+        EditorDialogPresentation.Configure(this, maximumDialogWidth, new Thickness(0));
         Resources["ContentDialogTitleMargin"] = new Thickness(0);
         _root.RowDefinitions.Add(new() { Height = GridLength.Auto });
         _root.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });
@@ -202,7 +203,7 @@ public sealed partial class EditMetadataDialog : ContentDialog
             // Only _reset opens this flyout and the click re-checks CanSubmitReset, so the confirmation
             // must not stay disabled while a reconnect is still reloading the capability.
             finally { _pending = false; confirm.IsEnabled = true; RefreshWriteControls(); } };
-        Content = _root;
+        if (!embedded) Content = _root;
         ShowSection("general"); PrimaryButtonClick += Save;
         CloseButtonClick += DiscardActiveDraft;
         var auth = App.Services.GetRequiredService<AuthService>();
@@ -755,7 +756,7 @@ public sealed partial class EditMetadataDialog : ContentDialog
                 "poster" => AppStrings.Get("web.item.images.applyPoster"),
                 "backdrop" => AppStrings.Get("web.item.images.applyBackdrop"),
                 "logo" => AppStrings.Get("web.item.images.applyLogo"),
-                _ => AppStrings.Get("web.item.images.applyStill", fallback: "Apply still"),
+                _ => AppStrings.Get("web.item.images.applyStill", fallback: "Apply Still"),
             };
             apply.Content = _imagePending ? AppStrings.Get("web.item.dialog.applying") : _artworkApplyText;
             tabs.Visibility = UsesWorkspace ? Visibility.Collapsed : Visibility.Visible;
