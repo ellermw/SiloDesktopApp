@@ -480,7 +480,26 @@ internal sealed class AdminUserResourceHost : IDisposable
         var content = AdminUserResourceUi.Stack(); var message = AdminUserResourceUi.Text(""); message.Foreground = AdminUserResourceUi.Brush("ErrorBrush");
         var reload = AdminUserResourceUi.Button("Reload", "DialogReload", () => { });
         content.Children.Add(fields); content.Children.Add(message); content.Children.Add(reload);
-        var dialog = new ContentDialog { XamlRoot = _page.XamlRoot, Title = title, Content = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = content, MaxHeight = 620 }),
+        var body = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer
+        {
+            Content = content,
+            MaxHeight = 620,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+        });
+        void FitViewport()
+        {
+            // WinUI can keep the old viewport width when a live form gains a gutter during measure.
+            // Apply the new margin and remeasure the viewport after that layout pass.
+            if (VisualTreeHelper.GetParent(content) is ScrollContentPresenter presenter)
+            {
+                presenter.Margin = body.Padding;
+                presenter.InvalidateMeasure();
+            }
+        }
+        body.Loaded += (_, _) => FitViewport();
+        body.RegisterPropertyChangedCallback(Control.PaddingProperty, (_, _) => body.DispatcherQueue.TryEnqueue(FitViewport));
+        var dialog = new ContentDialog { XamlRoot = _page.XamlRoot, Title = title, Content = body,
             PrimaryButtonText = confirm, CloseButtonText = AdminUserResourceUi.T("common.cancel"), DefaultButton = ContentDialogButton.Close };
         reload.Click += (_, _) => { dialog.Hide(); _ = ReloadAsync(); };
         void State()

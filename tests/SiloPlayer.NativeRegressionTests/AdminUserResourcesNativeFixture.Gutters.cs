@@ -106,9 +106,17 @@ internal static partial class AdminUserResourcesNativeFixture
             try
             {
                 await OpenDialogAsync(c, () => Find<Button>(c.History, "ImportAddSource"), "add dialog opened");
-                var dialog = Dialog(c.Frame)!; SelectTag(Find<ComboBox>(dialog, "ImportSourceType"), "plex");
+                var dialog = Dialog(c.Frame)!;
+                var sourceType = Find<ComboBox>(dialog, "ImportSourceType");
+                var body = (ScrollViewer)dialog.Content;
+                ScrollbarGutterSurfaces.Fits(body, 0, "History Import Add source, Jellyfin, 1440x480");
+                SelectTag(sourceType, "plex");
                 await Until(() => Has(dialog, "ImportPlexUser"), "the Plex sign-in fields are shown");
                 await DialogOverflowAsync(dialog, "History Import Add source, 1440x480", "gutter-admin-save-dialog");
+                SelectTag(sourceType, "jellyfin");
+                await Until(() => body.ScrollableHeight <= .5 && body.Padding.Right == 0
+                    && Math.Abs(body.ViewportWidth - body.ActualWidth) < .5, "the gutter clears when the form fits again");
+                ScrollbarGutterSurfaces.Fits(body, 0, "History Import Add source, back to Jellyfin, 1440x480");
                 await CloseDialogAsync(c.Frame, "add dialog closed");
             }
             finally { c.Window.AppWindow.ResizeClient(new(1440, 900)); await Task.Delay(300); }

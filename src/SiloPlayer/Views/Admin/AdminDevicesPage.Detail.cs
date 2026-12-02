@@ -299,7 +299,7 @@ public sealed partial class AdminDevicesPage
         if (keepView) RememberRowsView();
         var tabs = Tabs(); var active = tabs.FirstOrDefault(x => x.Id == _profile) ?? tabs[0]; _profile = active.Id;
         _tabsHost.Children.Clear(); _rowsHost.Children.Clear(); _subtitleButtons.Clear();
-        var strip = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, Margin = new(8, 8, 8, 0) };
+        var strip = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, Margin = new(8, 8, 8, 0), VerticalAlignment = VerticalAlignment.Top };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(strip, T("web.admin.common.deviceOverrides.tabs.label"));
         foreach (var tab in tabs)
         {
@@ -318,8 +318,20 @@ public sealed partial class AdminDevicesPage
             button.Unchecked += (_, _) => { if (_profile == tab.Id) button.IsChecked = true; };
             strip.Children.Add(button);
         }
-        // Many profiles scroll sideways, with the bar under the tabs instead of over them.
-        _tabsHost.Children.Add(SiloPlayer.Helpers.ScrollbarGutter.ReserveBottom(new ScrollViewer { Content = strip, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, HorizontalScrollMode = ScrollMode.Auto }));
+        var tabScroll = SiloPlayer.Helpers.ScrollbarGutter.ReserveBottom(new ScrollViewer
+        {
+            Content = strip,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollMode = ScrollMode.Auto,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalScrollMode = ScrollMode.Disabled,
+        });
+        // The auto-height scroller can keep its original height when its template gains bottom padding.
+        // Size it for the natural tab strip plus the gutter, which is zero while the tabs fit.
+        void UpdateTabScrollHeight() => tabScroll.MinHeight = strip.ActualHeight + strip.Margin.Top + strip.Margin.Bottom + tabScroll.Padding.Bottom;
+        strip.SizeChanged += (_, _) => UpdateTabScrollHeight();
+        tabScroll.RegisterPropertyChangedCallback(Control.PaddingProperty, (_, _) => UpdateTabScrollHeight());
+        _tabsHost.Children.Add(tabScroll);
 
         var overrides = active.Overrides.GroupBy(x => x.Text("key")).ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
         var forceAll = DeviceOverrides.Count == 0; var showAll = forceAll || _showAll;
