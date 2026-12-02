@@ -124,6 +124,22 @@ public static class IssueText
         return NullIfEmpty(version.Label) ?? NullIfEmpty(version.Resolution) ?? T("web.issues.version.unnamed");
     }
 
+    /// <summary>
+    /// A version a report can name (WebUI <c>reportProblemVersions</c>): "{edition} · {quality}", or the edition, or the quality,
+    /// or "Version {id}"; a part of a multi-part presentation adds " · Part {n}".
+    /// </summary>
+    public static string VersionChoiceLabel(string? edition, string? quality, long fileId, int? partIndex, int? partTotal)
+    {
+        edition = NullIfEmpty(edition?.Trim());
+        quality = NullIfEmpty(quality);
+        var label = edition != null && quality != null
+            ? T("web.issues.version.editionQuality", new() { ["edition"] = edition, ["quality"] = quality })
+            : edition ?? quality ?? T("web.detail.versions.fileIdFallback", new() { ["id"] = fileId });
+        if ((partTotal ?? 0) > 1 && partIndex is { } part)
+            label = T("web.issues.version.part", new() { ["label"] = label, ["part"] = part });
+        return label;
+    }
+
     /// <summary>"12:34" or "1:02:03" for a playback position, as the player clock shows it.</summary>
     public static string Position(long positionMs)
     {

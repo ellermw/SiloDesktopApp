@@ -103,6 +103,8 @@ public sealed partial class ItemDetailPage
                 }, _ => allowanceOwner.IsCurrent && ReferenceEquals(_titleAllowanceOwner, allowanceOwner));
             }
         }
+        // Report an issue (ActionBar.tsx infoItems): any viewer the reporting status lets report, in its own group after the watch-party entries.
+        if (ReportIssueOffered(item)) Add(() => SiloPlayer.Core.Localization.AppStrings.Get("web.issues.actions.reportProblem"), "report-problem", "flag", () => ShowReportIssueAsync(item), _ => ReportIssueOffered(item));
         if (admin) Add(() => SiloPlayer.Core.Localization.AppStrings.Get("web.detail.actions.viewPlayHistory"), "history", "history", async () => await new PlayHistoryDialog(item.ContentId) { XamlRoot = XamlRoot }.ShowAsync(), AuthorizationPolicy.IsActingAdmin);
         if (item.Type is "movie" or "episode" && AuthorizationPolicy.CanEditMarkers(auth))
             Add(() => SiloPlayer.Core.Localization.AppStrings.Get("web.detail.actions.editMarkers"), "edit-markers", "tags", () =>
@@ -140,7 +142,7 @@ public sealed partial class ItemDetailPage
             var identity = Microsoft.UI.Xaml.Automation.AutomationProperties.GetAutomationId(entry);
             if (identity.Length > 0) return identity switch
             { "watchlist" => 20, "not-interested" => 24, "allowance" => 25, "edit-markers" => 110,
-                "redetect" => 111, "previews" => 112, "split" => 113, "episode-order" => 114, "history" => 121, _ => 0 };
+                "redetect" => 111, "previews" => 112, "split" => 113, "episode-order" => 114, "history" => 121, "report-problem" => 40, _ => 0 };
             return SiloPlayer.Services.Localized.GetText(entry) switch
             {
                 "web.detail.actions.shuffle" => 10, "web.detail.actions.playFromBeginning" => 11,
