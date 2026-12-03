@@ -196,9 +196,42 @@ internal static partial class AdminDashboardNativeFixture
                         && colors[2] == Windows.UI.Color.FromArgb(178, chart.R, chart.G, chart.B) && colors[3] == chart && colors[4] == peak,
                         $"{label} uses the chart palette at all five levels");
                     Check(((ScrollViewer)heatmap.Children[0]).ScrollableWidth < 1, $"{label} fits the grid without horizontal scrolling");
+                    // Official #5753: keyboard focus shows the inset ring and the floating readout card; no scale-up, so no scrollbar appears at the edges.
+                    {
+                        var gridContent = (Grid)((ScrollViewer)heatmap.Children[0]).Content;
+                        var cellsByPosition = gridContent.Children.OfType<ContentControl>().ToArray();
+                        var edgeCell = cellsByPosition.Single(c => Grid.GetRow(c) == 1 && Grid.GetColumn(c) == 24);
+                        var swatch = (Border)edgeCell.Content;
+                        Check(edgeCell.RenderTransform == null || edgeCell.RenderTransform is not ScaleTransform, $"{label} cells do not scale up on hover or focus");
+                        edgeCell.IsTabStop = true; // as the grid's own arrow-key move does before it focuses a cell
+                        Check(edgeCell.Focus(FocusState.Keyboard), $"{label} an edge cell takes keyboard focus");
+                        await Task.Delay(250);
+                        Check(swatch.BorderThickness.Left == 2 && swatch.BorderBrush != null, $"{label} the focused cell shows an inset 2px ring");
+                        Check(((ScrollViewer)heatmap.Children[0]).ScrollableWidth < 1 && ((ScrollViewer)heatmap.Children[0]).ComputedHorizontalScrollBarVisibility == Visibility.Collapsed,
+                            $"{label} focusing an edge cell adds no scrollbar");
+                        var popups = VisualTreeHelper.GetOpenPopupsForXamlRoot(root.XamlRoot).Where(p => p.Child is Border { Child: StackPanel }).ToArray();
+                        Check(popups.Length == 1, $"{label} the focused cell opens one readout card ({popups.Length})");
+                        if (popups.Length == 1)
+                        {
+                            var card = (Border)popups[0].Child;
+                            var texts = card.Child is StackPanel stack ? stack.Children.SelectMany(child => child is TextBlock text ? new[] { text.Text } : ((Panel)child).Children.OfType<TextBlock>().Select(t => t.Text)).ToArray() : [];
+                            Check(texts.Length == 5 && texts[0].Contains(" \u00B7 ") && texts[1] == "Plays" && texts[3] == "Watch time", $"{label} the card shows the day and hour, plays and watch time ({string.Join(" | ", texts)})");
+                            card.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+                            Check(popups[0].HorizontalOffset >= 8 - .5 && popups[0].HorizontalOffset + card.ActualWidth <= root.XamlRoot.Size.Width - 8 + .5 && !popups[0].IsHitTestVisible,
+                                $"{label} the card keeps 8px from the window edge and lets the pointer through ({popups[0].HorizontalOffset:0}, {card.ActualWidth:0} wide in {root.XamlRoot.Size.Width:0})");
+                            await CaptureAsync(card, label + "-readout.png");
+                        }
+                        await CaptureAsync(panel, label + "-focused.png");
+                        var otherCell = cellsByPosition.Single(c => Grid.GetRow(c) == 4 && Grid.GetColumn(c) == 9);
+                        otherCell.IsTabStop = true; otherCell.Focus(FocusState.Keyboard);
+                        await Task.Delay(250);
+                        Check(VisualTreeHelper.GetOpenPopupsForXamlRoot(root.XamlRoot).Count(p => p.Child is Border { Child: StackPanel }) == 1 && swatch.BorderThickness.Left == 0,
+                            $"{label} moving focus hands the one readout and the ring to the next cell");
+                    }
                     await CaptureAsync(panel, label + ".png");
                 }
             }
+            await VerifyHeatmapReadoutScrollAsync(window, (StackPanel)factory.Invoke(null, [cells, false])!);
         }
         finally
         {
@@ -206,6 +239,52 @@ internal static partial class AdminDashboardNativeFixture
             window.Content = previousContent;
             window.AppWindow.Resize(previousSize);
         }
+    }
+
+    private static async Task VerifyHeatmapReadoutScrollAsync(Window window, StackPanel heatmap)
+    {
+        var column = new StackPanel { Children = { new Border { Height = 120 }, heatmap, new Border { Height = 500 } } };
+        var pageScroll = new ScrollViewer
+        {
+            Width = 350, Height = 300, Content = column, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            HorizontalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden,
+        };
+        var root = new Grid { Children = { pageScroll } };
+        window.Content = root;
+        var gridScroll = (ScrollViewer)heatmap.Children[0];
+        var cells = ((Grid)gridScroll.Content).Children.OfType<ContentControl>().ToArray();
+        await Until(() => gridScroll.ScrollableWidth > 50 && pageScroll.ScrollableHeight > 100);
+        Check(gridScroll.ScrollableWidth > 50 && pageScroll.ScrollableHeight > 100, "narrow heatmap fixture has both scroll ranges");
+
+        bool ReadoutIsAnchored(ContentControl cell)
+        {
+            if (root.XamlRoot is not { } xamlRoot || cell.FocusState != FocusState.Keyboard) return false;
+            var popup = VisualTreeHelper.GetOpenPopupsForXamlRoot(xamlRoot).FirstOrDefault(p => p.Child is Border { Child: StackPanel });
+            if (popup?.Child is not Border { ActualWidth: > 0, ActualHeight: > 0 } card) return false;
+            var bounds = cell.TransformToVisual(null).TransformBounds(new(0, 0, cell.ActualWidth, cell.ActualHeight));
+            var x = Math.Clamp(bounds.Left + (bounds.Width - card.ActualWidth) / 2, 8, Math.Max(8, xamlRoot.Size.Width - 8 - card.ActualWidth));
+            var above = bounds.Top - 4 - card.ActualHeight;
+            var y = above >= 8 ? above : bounds.Bottom + 4;
+            return Math.Abs(popup.HorizontalOffset - x) <= 1 && Math.Abs(popup.VerticalOffset - y) <= 1;
+        }
+
+        var visible = cells.Single(c => Grid.GetRow(c) == 1 && Grid.GetColumn(c) == 7);
+        visible.IsTabStop = true;
+        Check(visible.Focus(FocusState.Keyboard), "the visible heatmap cell takes keyboard focus before page scrolling");
+        await Until(() => ReadoutIsAnchored(visible));
+        Check(ReadoutIsAnchored(visible), "the focused heatmap readout starts anchored to its cell");
+        pageScroll.ChangeView(null, 40, null, disableAnimation: true);
+        await Until(() => Math.Abs(pageScroll.VerticalOffset - 40) < 1 && ReadoutIsAnchored(visible));
+        Check(Math.Abs(pageScroll.VerticalOffset - 40) < 1 && ReadoutIsAnchored(visible), "the readout follows its focused cell when the page scrolls");
+
+        var clipped = cells.Single(c => Grid.GetRow(c) == 1 && Grid.GetColumn(c) == 24);
+        Check(clipped.TransformToVisual(gridScroll).TransformPoint(new(0, 0)).X >= gridScroll.ViewportWidth,
+            "the last heatmap cell starts offscreen in the horizontal scroller");
+        clipped.IsTabStop = true; // keyboard-equivalent cell navigation
+        Check(clipped.Focus(FocusState.Keyboard), "the clipped heatmap cell takes keyboard focus");
+        clipped.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+        await Until(() => gridScroll.HorizontalOffset > 50 && ReadoutIsAnchored(clipped));
+        Check(gridScroll.HorizontalOffset > 50 && ReadoutIsAnchored(clipped), "bringing the newly focused cell into view keeps its readout anchored");
     }
 
     private const string InsightsLayout = """

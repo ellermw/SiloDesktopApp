@@ -665,8 +665,7 @@ public sealed partial class AdminDashboardPage : Page, IAdminGutterScrollPage
                 _grid.Children.Add(frame);
             }
             frame.Order = i;
-            frame.Span = entry.Span;
-            frame.Rows = entry.Rows;
+            frame.SetSize(entry.Span, entry.Rows);
             frame.TabIndex = i;
             frame.View.SetRange(DashboardLayoutDocument.EffectiveRange(entry));
             // Every layout change (pick, adoption, Reload, Reset) reaches a reused widget here.

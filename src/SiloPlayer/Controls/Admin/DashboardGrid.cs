@@ -125,6 +125,8 @@ internal sealed class DashboardGridPanel : Panel
 /// </summary>
 internal sealed class DashboardWidgetFrame : Grid
 {
+    /// <summary>The resize handle's hit target (official 24px): the visible square stays 14px.</summary>
+    public const double ResizeTarget = 24;
     public const string AddDragFormat = "application/x-silo-widget-add";
     public const string MoveDragFormat = "application/x-silo-widget-move";
 
@@ -135,6 +137,8 @@ internal sealed class DashboardWidgetFrame : Grid
     private readonly Border _sizeBadge;
     private readonly TextBlock _sizeText;
     private readonly Button _resize;
+    private readonly Border _handle;
+    private bool _handleHot, _handleFocused;
     private (int Span, int Rows)? _preview;
     private Point _resizeStart;
     private (int Span, int Rows) _resizeOrigin;
@@ -173,20 +177,27 @@ internal sealed class DashboardWidgetFrame : Grid
         Stadium(toolbar);
         Canvas.SetZIndex(toolbar, 20);
         _chrome.Children.Add(toolbar);
+        // The visible square stays 14px; the button around it is the 24px target (official ::before, -inset-1.5), centred on the square.
+        _handle = new Border { Width = 14, Height = 14, CornerRadius = new CornerRadius(4), BorderThickness = new Thickness(1), IsHitTestVisible = false };
         _resize = new DashboardResizeHandle
         {
-            Width = 14, Height = 14, Padding = new Thickness(0), MinWidth = 0, MinHeight = 0, CornerRadius = new CornerRadius(4),
-            BorderThickness = new Thickness(1), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom,
-            Margin = new Thickness(0, 0, -6, -6), Visibility = widget.CanResize ? Visibility.Visible : Visibility.Collapsed,
+            Width = ResizeTarget, Height = ResizeTarget, Padding = new Thickness(0), MinWidth = 0, MinHeight = 0, CornerRadius = new CornerRadius(4),
+            BorderThickness = new Thickness(0), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom,
+            HorizontalContentAlignment = HorizontalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center, Content = _handle,
+            Margin = new Thickness(0, 0, -(6 + (ResizeTarget - 14) / 2), -(6 + (ResizeTarget - 14) / 2)), Visibility = widget.CanResize ? Visibility.Visible : Visibility.Collapsed,
         };
-        _resize.Resources["ButtonBackground"] = B(BackgroundColor, 0.95);
-        _resize.Resources["ButtonBackgroundPointerOver"] = B(Primary, 0.3);
-        _resize.Resources["ButtonBackgroundPressed"] = B(Primary, 0.3);
-        _resize.Resources["ButtonBorderBrush"] = B(BorderColor);
-        _resize.Resources["ButtonBorderBrushPointerOver"] = B(Primary);
-        _resize.Resources["ButtonBorderBrushPressed"] = B(Primary);
-        _resize.Background = B(BackgroundColor, 0.95);
-        _resize.BorderBrush = B(BorderColor);
+        // The target has no paint of its own (Transparent still takes the pointer); the square inside it carries the states.
+        foreach (var state in new[] { "", "PointerOver", "Pressed", "Disabled" })
+        {
+            _resize.Resources["ButtonBackground" + state] = new SolidColorBrush(Colors.Transparent);
+            _resize.Resources["ButtonBorderBrush" + state] = new SolidColorBrush(Colors.Transparent);
+        }
+        _resize.Background = new SolidColorBrush(Colors.Transparent);
+        _resize.PointerEntered += (_, _) => { _handleHot = true; PaintHandle(); };
+        _resize.PointerExited += (_, _) => { _handleHot = false; PaintHandle(); };
+        _resize.GotFocus += (_, _) => { _handleFocused = _resize.FocusState == FocusState.Keyboard; UpdateResizeChrome(); };
+        _resize.LostFocus += (_, _) => { _handleFocused = false; UpdateResizeChrome(); };
+        PaintHandle();
         AutomationProperties.SetName(_resize, DashboardText.T("web.admin.dashboard.grid.resizeLabel", ("title", widget.Title)));
         ToolTipService.SetToolTip(_resize, DashboardText.T("web.admin.dashboard.grid.resizeHint"));
         _resize.PointerPressed += OnResizePressed;
@@ -200,8 +211,8 @@ internal sealed class DashboardWidgetFrame : Grid
         _sizeText = new TextBlock { FontSize = 10, FontWeight = Bold, Foreground = B(PrimaryForeground) };
         _sizeBadge = new Border
         {
-            Background = B(Primary), CornerRadius = new CornerRadius(999), Padding = new Thickness(8, 2, 8, 2), HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, -12, 0, 0), Visibility = Visibility.Collapsed, Child = _sizeText, IsHitTestVisible = false,
+            Background = B(Primary), CornerRadius = new CornerRadius(999), Padding = new Thickness(8, 2, 8, 2), HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(12, 0, 0, -12), Visibility = Visibility.Collapsed, Child = _sizeText, IsHitTestVisible = false,
         };
         Stadium(_sizeBadge);
         Canvas.SetZIndex(_sizeBadge, 30);
@@ -224,8 +235,15 @@ internal sealed class DashboardWidgetFrame : Grid
     public DashboardGridHost Host { get; }
     public Button MoveButton { get; }
     public int Order { get; set; }
-    public int Span { get; set; }
-    public int Rows { get; set; }
+    public int Span { get; private set; }
+    public int Rows { get; private set; }
+
+    public void SetSize(int span, int rows)
+    {
+        if (Span == span && Rows == rows) return;
+        (Span, Rows) = (span, rows);
+        if (_handleFocused && _preview == null) UpdateResizeChrome();
+    }
 
     /// <summary>Customize mode always renders full size so drag and resize targets hold still.</summary>
     public int EffectiveSpan => _preview?.Span ?? Span;
@@ -326,18 +344,34 @@ internal sealed class DashboardWidgetFrame : Grid
         int row = e.Key switch { Windows.System.VirtualKey.Up => -1, Windows.System.VirtualKey.Down => 1, _ => 0 };
         if (column == 0 && row == 0) return;
         e.Handled = true;
+        if (!_handleFocused) { _handleFocused = true; UpdateResizeChrome(); }
         var (span, rows) = DashboardGridPlacement.ResizeFromKey(_widget, Span, Rows, column, row);
         if (span == Span && rows == Rows) return;
         Host.Resize(this, span, rows);
     }
 
+    /// <summary>The resize handle's visible square: the form-control edge at rest, the accent edge under the pointer or while resizing.</summary>
+    private void PaintHandle()
+    {
+        var active = _handleHot || _preview != null;
+        _handle.Background = active ? B(Primary, 0.3) : B(BackgroundColor, 0.95);
+        _handle.BorderBrush = active ? B(Primary) : B(InputBorder);
+    }
+
+    /// <summary>
+    /// A drag, or keyboard focus on the handle, shows the solid outline and the size badge (official <c>group-has-[[data-resize-handle]:focus-visible]</c>);
+    /// the badge reads the widget's current size, so it also shows at rest.
+    /// </summary>
     private void UpdateResizeChrome()
     {
         var resizing = _preview != null;
-        _outline.StrokeDashArray = resizing ? null : [3, 3];
-        _outline.Stroke = B(Primary, resizing ? 0.8 : 0.4);
-        _sizeBadge.Visibility = resizing ? Visibility.Visible : Visibility.Collapsed;
-        if (_preview is { } p) _sizeText.Text = DashboardText.T("web.admin.dashboard.grid.sizeBadge", ("span", (long)p.Span), ("rows", (long)p.Rows));
+        var shown = resizing || _handleFocused;
+        _outline.StrokeDashArray = shown ? null : [3, 3];
+        _outline.Stroke = B(Primary, shown ? 0.8 : 0.4);
+        var size = _preview ?? (Span, Rows);
+        _sizeText.Text = DashboardText.T("web.admin.dashboard.grid.sizeBadge", ("span", (long)size.Item1), ("rows", (long)size.Item2));
+        _sizeBadge.Visibility = shown ? Visibility.Visible : Visibility.Collapsed;
+        PaintHandle();
     }
 }
 

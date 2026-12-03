@@ -46,6 +46,8 @@ internal static class DashboardUi
     public static Color Card => Res("CardBackgroundColor", "#1C1C20");
     public static Color BackgroundColor => Res("AppBackgroundColor", "#141417");
     public static Color BorderColor => Res("BorderColor", "#28282E");
+    /// <summary>The form-control boundary token (official <c>--input</c>, 3:1 on the page): the edge of a control that has to be seen, such as the resize handle.</summary>
+    public static Color InputBorder => Res("InputBorderColor", "#6A6A74");
     public static Color Surface => Res("SurfaceColor", "#1C1C20");
     public static Color SurfaceHover => Res("SurfaceHoverColor", "#232328");
     public static Color Primary => Res("AccentColor", "#E8E8EC");
