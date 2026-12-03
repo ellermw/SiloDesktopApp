@@ -36,7 +36,12 @@ public sealed partial class EditMetadataDialog
 
     private bool UsesWorkspace => _workspaceTabs != null;
     private XamlRoot? EditorXamlRoot => _embedded ? _root.XamlRoot ?? _workspaceHost?.XamlRoot : XamlRoot;
-    private EditMetadataDialog? ActiveEditor => _workspaceTab == "seasons" ? _activeSeasonEditor : this;
+    private EditMetadataDialog? ActiveEditor => _workspaceTab switch
+    {
+        "seasons" => _activeSeasonEditor,
+        "artwork" => _inlineSeasonPicker ?? this,
+        _ => this,
+    };
     private bool HasFieldDraft => _state.HasChanges(_item.LockedFields) || _tagInputs.Values.Any(input => input.HasPending);
     private bool HasDraft => HasFieldDraft || _hasArtworkDraft;
     private bool ActiveDraft => ActiveEditor is { } editor && (editor._workspaceTab == "artwork" ? editor._hasArtworkDraft : editor.HasFieldDraft);
@@ -215,11 +220,10 @@ public sealed partial class EditMetadataDialog
     {
         if (_heroTitle == null) return;
         _heroTitle.Text = _item.Title;
-        var type = TypeBadge(_item.Type).Text;
+        var type = _item.Type == "series" ? AppStrings.Get("web.admin.metadata.type.show", fallback: "Show") : TypeBadge(_item.Type).Text;
         var lockCount = _item.LockedFields.Count;
         var lockText = lockCount == 0 ? AppStrings.Get("web.admin.metadata.noLocks", fallback: "No locked fields")
-            : AppStrings.Get("web.item.editMetadata.lockedCount",
-                new Dictionary<string, object?> { ["count"] = lockCount.ToString("N0", AppStrings.FormatCulture) }, $"{lockCount} locked");
+            : CountText("web.admin.metadata.lockedFields", lockCount, "Locked fields: ");
         _heroFacts!.Text = string.Join(" · ", new[]
         {
             type, _item.Year > 0 ? _item.Year.ToString(AppStrings.FormatCulture) : "",
@@ -318,7 +322,7 @@ public sealed partial class EditMetadataDialog
         PrimaryButtonText = hasDraft
             ? pending ? AppStrings.Get("web.item.dialog.saving") : artwork ? editor!._artworkApplyText ?? "" : AppStrings.Get("web.item.editMetadata.saveChanges")
             : "";
-        CloseButtonText = hasDraft ? AppStrings.Get("web.shell.unsavedChanges.discard", fallback: "Discard changes") : AppStrings.Get("common.done", fallback: "Done");
+        CloseButtonText = hasDraft ? AppStrings.Get("web.shell.unsavedChanges.discard", fallback: "Discard") : AppStrings.Get("common.done", fallback: "Done");
         IsPrimaryButtonEnabled = hasDraft && !pending && editor?.CurrentOwner == true;
         if (_workspaceRefresh != null) _workspaceRefresh.IsEnabled = CurrentOwner && !WritePending && !_followingWorkspaceRefresh;
     }
@@ -341,7 +345,7 @@ public sealed partial class EditMetadataDialog
     private void GuardWorkspaceClose(ContentDialog sender, ContentDialogClosingEventArgs args)
     {
         if (!UsesWorkspace || !CurrentOwner || _allowClose
-            || (!HasDraft && !_seasonEditors.Values.Any(editor => editor.HasDraft))) return;
+            || (!HasDraft && _inlineSeasonPicker?.HasDraft != true && !_seasonEditors.Values.Any(editor => editor.HasDraft))) return;
         args.Cancel = true;
         var anchor = _header.Children.OfType<Grid>().FirstOrDefault() ?? _header;
         DispatcherQueue.TryEnqueue(() => ConfirmDiscard(anchor, () => { _allowClose = true; Hide(); }));
@@ -357,11 +361,11 @@ public sealed partial class EditMetadataDialog
         });
         content.Children.Add(new TextBlock
         {
-            Text = AppStrings.Get("web.shell.unsavedChanges.description", fallback: "Your unsaved changes will be lost."),
+            Text = AppStrings.Get("web.shell.unsavedChanges.description", fallback: "This page has edits that were never saved. Leaving now throws them away."),
             TextWrapping = TextWrapping.Wrap,
         });
         var cancel = WorkspaceButton("common.cancel", "Cancel", "cancel");
-        var confirm = WorkspaceButton("web.shell.unsavedChanges.discard", "Discard changes", "discard");
+        var confirm = WorkspaceButton("web.shell.unsavedChanges.discard", "Discard", "discard");
         confirm.Style = (Style)Application.Current.Resources["DestructiveButtonStyle"];
         content.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { cancel, confirm } });
         var flyout = new Flyout { Content = content };

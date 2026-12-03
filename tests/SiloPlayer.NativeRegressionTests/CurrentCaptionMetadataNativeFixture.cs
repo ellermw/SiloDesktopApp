@@ -125,7 +125,7 @@ internal static class CurrentCaptionMetadataNativeFixture
             Click(reset);
             var flyout = (Flyout)reset.Flyout;
             await Until(() => ((FrameworkElement)flyout.Content).IsLoaded, "Reset confirmation did not open.");
-            var confirm = Descendants((DependencyObject)flyout.Content).OfType<Button>().Single(button => Equals(button.Content, "Reset"));
+            var confirm = Descendants((DependencyObject)flyout.Content).OfType<Button>().Single(button => Equals(button.Content, "Reset & Refresh"));
             Click(confirm);
             await Until(() => wire.Mutations.Count > 0, "Reset confirmation did not issue its mutation.");
             Program.Log($"TRACE Reset failUnlock={failUnlock}: closed={closed}, resetEnabled={reset.IsEnabled}, saved={dialog.HasSaved}, mutations={string.Join(",", wire.Mutations.Select(mutation => mutation.Method + " " + mutation.Path))}");
@@ -186,7 +186,7 @@ internal static class CurrentCaptionMetadataNativeFixture
             Click(reset);
             var resetFlyout = (Flyout)reset.Flyout;
             await Until(() => ((FrameworkElement)resetFlyout.Content).IsLoaded, "Queued Reset confirmation did not realize.");
-            var confirm = Descendants((DependencyObject)resetFlyout.Content).OfType<Button>().Single(button => Equals(button.Content, "Reset"));
+            var confirm = Descendants((DependencyObject)resetFlyout.Content).OfType<Button>().Single(button => Equals(button.Content, "Reset & Refresh"));
             Click(confirm); resetFlyout.Hide();
             var primary = Descendants(dialog).OfType<Button>().FirstOrDefault(button => button.Name == "PrimaryButton")
                 ?? throw new InvalidOperationException("Actual dialog primary button was not realized.");

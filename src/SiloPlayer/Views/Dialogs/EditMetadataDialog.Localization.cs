@@ -89,6 +89,9 @@ public sealed partial class EditMetadataDialog
             _reset.Content = AppStrings.Get("web.item.editMetadata.resetToProvider");
         }
         if (_ratingsHeading != null) _ratingsHeading.Text = AppStrings.Uppercase(AppStrings.Get("web.item.editMetadata.ratings"));
+        if (_textInputs.TryGetValue("tagline", out var tagline))
+            tagline.PlaceholderText = AppStrings.Get("web.item.editMetadata.noTagline");
+        foreach (var tags in _tagInputs.Values) tags.RefreshPlaceholder();
         RefreshReorderedResetNote();
         foreach (var refresh in _translationLocaleRefreshers) refresh();
         RefreshLocks();

@@ -9,15 +9,17 @@ namespace SiloPlayer.Controls;
 public sealed class MetadataTagsInput : UserControl
 {
     private readonly WrapPanel _chips = new() { HorizontalSpacing = 6, VerticalSpacing = 6 };
-    private readonly TextBox _input = new() { PlaceholderText = AppStrings.Get("web.common.ui.tagInput.placeholder", fallback: "Add..."), MinWidth = 80, Width = 80, Height = 22, MinHeight = 0,
+    private readonly TextBox _input = new() { MinWidth = 80, Width = 140, MinHeight = 22,
         Padding = new Thickness(0), FontSize = 14, BorderThickness = new Thickness(0), Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
     private readonly List<string> _values;
+    private readonly string _placeholderKey;
     public event EventHandler? Changed;
     public event EventHandler? DraftChanged;
     public string[] Values => _values.ToArray();
     public bool HasPending => !string.IsNullOrWhiteSpace(_input.Text);
-    public MetadataTagsInput(IEnumerable<string> values)
+    public MetadataTagsInput(IEnumerable<string> values, string placeholderKey)
     {
+        _placeholderKey = placeholderKey;
         _values = values.ToList(); MinHeight = 36;
         Content = new Border { Child = _chips, Padding = new Thickness(12, 6, 12, 6), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10), MinHeight = 36,
             BorderBrush = (Brush)Application.Current.Resources["BorderBrush"], Background = (Brush)Application.Current.Resources["AppBackgroundBrush"] };
@@ -75,7 +77,9 @@ public sealed class MetadataTagsInput : UserControl
                 Background = new SolidColorBrush(accent.Color) { Opacity = .15 } };
             _chips.Children.Add(chip);
         }
-        _input.PlaceholderText = _values.Count == 0 ? AppStrings.Get("web.common.ui.tagInput.placeholder", fallback: "Add...") : "";
+        RefreshPlaceholder();
         _chips.Children.Add(_input);
     }
+
+    internal void RefreshPlaceholder() => _input.PlaceholderText = _values.Count == 0 ? AppStrings.Get(_placeholderKey) : "";
 }

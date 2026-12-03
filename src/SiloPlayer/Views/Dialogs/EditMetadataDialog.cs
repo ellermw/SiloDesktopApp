@@ -118,7 +118,14 @@ public sealed partial class EditMetadataDialog : ContentDialog
             var tags = Section("tags", "Tags & Genres");
             foreach (var key in tagFields)
             {
-                var input = new MetadataTagsInput((string[])_state.Fields[key]!);
+                var placeholderKey = key switch
+                {
+                    "genres" => "web.item.editMetadata.addGenre",
+                    "studios" => "web.item.editMetadata.addStudio",
+                    "networks" => "web.item.editMetadata.addNetwork",
+                    _ => "web.item.editMetadata.addCountry",
+                };
+                var input = new MetadataTagsInput((string[])_state.Fields[key]!, placeholderKey);
                 _tagInputs[key] = input;
                 input.Changed += (_, _) => { if (_updatingForm) return; _state.Set(key, input.Values); RefreshLocks(); };
                 input.DraftChanged += (_, _) => UpdateWorkspaceFooter();
@@ -170,9 +177,11 @@ public sealed partial class EditMetadataDialog : ContentDialog
         _reset.IsEnabled = false;
         var reset = _reset;
         var confirmation = new StackPanel { Spacing = 12, MaxWidth = 340 };
-        confirmation.Children.Add(new TextBlock { Text = "Reset to Provider Metadata?", FontWeight = FontWeights.SemiBold });
+        confirmation.Children.Add(new TextBlock { Text = AppStrings.Get("web.item.editMetadata.resetToProvider"), FontWeight = FontWeights.SemiBold }
+            .Keyed("web.item.editMetadata.resetToProvider"));
         confirmation.Children.Add(_resetExplanation);
-        var confirm = new Button { Content = "Reset", Style = (Style)Application.Current.Resources["DestructiveButtonStyle"] }.Keyed("web.settings.resetButton.label");
+        var confirm = new Button { Content = AppStrings.Get("web.item.editMetadata.resetConfirm"),
+            Style = (Style)Application.Current.Resources["DestructiveButtonStyle"] }.Keyed("web.item.editMetadata.resetConfirm");
         var flyout = new Flyout { Content = confirmation }; reset.Flyout = flyout; confirmation.Children.Add(confirm);
         confirm.Click += async (_, _) => { if (!CanSubmitReset || _resetCapability is not { } capability) return; _pending = true; confirm.IsEnabled = false; reset.IsEnabled = false; IsPrimaryButtonEnabled = false;
             try
@@ -235,7 +244,7 @@ public sealed partial class EditMetadataDialog : ContentDialog
             Reflow();
             _ = LoadSeriesOrderAsync();
             await LoadResetCapabilityAsync();
-            if (CurrentOwner) await BuildTranslation();
+                if (CurrentOwner) await BuildTranslation();
         };
         _stopEditor = () =>
         {
@@ -309,14 +318,13 @@ public sealed partial class EditMetadataDialog : ContentDialog
             if (capability.ImageSlotLocks == true && ItemArtworkUpload.SlotsFor(_item.Type).Count > 0) EnableWorkspace();
             _workspaceArtworkRefresh?.Invoke();
             _resetExplanation.Text = capability.AtomicReset
-                ? (_item.Type switch
-                  {
-                      "season" => "This clears all locks on this season's title, overview and air date and resets those fields to its providers. Artwork locks are preserved. ",
-                      "episode" => "This clears all locks on this episode's title, overview, runtime and air date and resets those fields to its providers. ",
-                      _ => $"This resets the {_item.Type} to its providers, clearing all locks on this item, including artwork locks. "
-                  }) + "Fields for which providers have no value are cleared. Manual edits may be overwritten. " +
-                  (_item.Type == "series" ? "Locked seasons and episodes keep their edits. " : "") +
-                  "A provider outage leaves existing values and locks unchanged. The server may preserve own-language text. Changes appear after the server job completes."
+                ? AppStrings.Get(_item.Type switch
+                {
+                    "season" => "web.item.editMetadata.resetDescriptionSeason",
+                    "episode" => "web.item.editMetadata.resetDescriptionEpisode",
+                    "series" => "web.item.editMetadata.resetDescriptionSeries",
+                    _ => "web.item.editMetadata.resetDescription",
+                })
                 : "This server supports only legacy unlock and quick refresh. " +
                   (_item.Type is "season" or "episode" ? "Editable metadata locks are removed before refreshing; other locks are preserved. " : "All locks on this item are removed before refreshing. ") +
                   "Provider-empty fields may retain old values, and locks stay removed if refresh fails. This is not an atomic reset. " +
@@ -327,7 +335,8 @@ public sealed partial class EditMetadataDialog : ContentDialog
         catch (Exception ex) { if (CurrentOwner && owner == _owner) ToolTipService.SetToolTip(_reset, "Reset availability could not be checked. Reopen the editor to retry. " + ex.DisplayMessage()); }
     }
     private ToastService Toast() => App.Services.GetRequiredService<ToastService>();
-    private void Changed() => WeakReferenceMessenger.Default.Send(new MediaSurfaceChanged(MediaSurfaceChangeKind.ItemMetadataRefreshed, _item.ContentId, _item.SeriesId));
+    private void Changed(string? childId = null) => WeakReferenceMessenger.Default.Send(new MediaSurfaceChanged(
+        MediaSurfaceChangeKind.ItemMetadataRefreshed, childId ?? _item.ContentId, childId == null ? _item.SeriesId : _item.ContentId));
     private void BuildFields(StackPanel panel, string section)
     {
         foreach (var key in MetadataEditorFormPolicy.FieldsFor(_item.Type, section))
@@ -353,8 +362,12 @@ public sealed partial class EditMetadataDialog : ContentDialog
     private void ShowSection(string key)
     {
         foreach (var section in _sections) section.Value.Visibility = section.Key == key ? Visibility.Visible : Visibility.Collapsed;
-        if (key == "images" && CanBrowseArtwork) _visitImages?.Invoke();
-        RefreshNavigation(); _scroll.ChangeView(null, 0, null); if (EditorXamlRoot is not null) Reflow();
+        if (key == "images" && CanBrowseArtwork && _artworkSeasonTarget == null) _visitImages?.Invoke();
+        RefreshNavigation();
+        if (EditorXamlRoot is not null) Reflow();
+        // The new section starts at the top. Animating from the old section's
+        // scroll offset can put a short artwork picker entirely offscreen.
+        _scroll.ChangeView(null, 0, null, disableAnimation: true);
     }
     private void RefreshNavigation()
     {
@@ -499,6 +512,7 @@ public sealed partial class EditMetadataDialog : ContentDialog
         _textInputs[key] = input;
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetLabeledBy(input, _labelBlocks[key]);
         if (key == "overview") { input.AcceptsReturn = true; input.TextWrapping = TextWrapping.Wrap; input.Height = input.MinHeight = 100; input.Padding = new Thickness(12, 10, 12, 10); }
+        if (key == "tagline") input.PlaceholderText = AppStrings.Get("web.item.editMetadata.noTagline");
         if (key.EndsWith("_date")) input.PlaceholderText = "YYYY-MM-DD";
         input.TextChanged += (_, _) => { if (_updatingForm) return; CaptureVisibleValue(key, input.Text); RefreshLocks(); };
         group.Children.Add(input); panel.Children.Add(group);
@@ -547,7 +561,7 @@ public sealed partial class EditMetadataDialog : ContentDialog
                 {
                     var current = await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(_identityOwner, _item.ContentId, ct);
                     if (current.ContentId != _item.ContentId || current.Type != _item.Type)
-                        throw new InvalidOperationException(AppStrings.Get("web.admin.metadata.loadFailed", fallback: "Could not load metadata"));
+                        throw new InvalidOperationException(ArtworkLoadFailed());
                     changes["locked_fields"] = _state.EffectiveLocks(current.LockedFields).Order().ToArray();
                 }
                 await _api.UpdateMetadataAsync(_item.ContentId, changes, ct);
@@ -582,7 +596,14 @@ public sealed partial class EditMetadataDialog : ContentDialog
             heading.Children.Add(WebUiIcon.Create("languages", 16, Brush("SecondaryTextBrush")));
             heading.Children.Add(new TextBlock { Text = "Translate with AI", FontSize = 14, FontWeight = FontWeights.Medium }.Keyed("web.item.translate.heading"));
             panel.Children.Add(heading);
-            panel.Children.Add(new TextBlock { Text = (_item.Type == "series" ? "Translates the overview and tagline plus all season and episode overviews" : _item.Type == "movie" ? "Translates the overview and tagline" : "Translates the overview") + " into the chosen language. Translations are served to libraries using that metadata language; provider data replaces them when it becomes available.", FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = Brush("SecondaryTextBrush") });
+            var descriptionKey = _item.Type switch
+            {
+                "series" => "web.item.translate.bodySeries",
+                "movie" => "web.item.translate.bodyMovie",
+                _ => "web.item.translate.bodyOther",
+            };
+            panel.Children.Add(new TextBlock { Text = AppStrings.Get(descriptionKey), FontSize = 12,
+                TextWrapping = TextWrapping.Wrap, Foreground = Brush("SecondaryTextBrush") }.Keyed(descriptionKey));
             var languages = new ComboBox { Header = AppStrings.Get("web.item.translate.language"), PlaceholderText = AppStrings.Get("web.item.translate.selectLanguage"), MinWidth = 150,
                 FontSize = 14, Padding = new Thickness(8, 4, 8, 4), VerticalAlignment = VerticalAlignment.Bottom };
             foreach (var language in MediaLanguageCatalog.All) languages.Items.Add(new ComboBoxItem { Content = language.Label, Tag = language.Code });
@@ -628,8 +649,21 @@ public sealed partial class EditMetadataDialog : ContentDialog
                         var response = await _api.GetTranslationJobsAsync(_item.ContentId, _lifetime.Token);
                         var jobs = response.GetProperty("jobs").EnumerateArray().ToArray();
                         var job = jobId.Length > 0 ? jobs.FirstOrDefault(value => String(value, "id") == jobId) : jobs.FirstOrDefault();
-                        var state = String(job, "status"); status.Text = String(job, "progress_message"); status.Visibility = Visibility.Visible;
-                        if (job.ValueKind == JsonValueKind.Object && job.TryGetProperty("fields_total", out var total) && total.GetInt32() > 0) status.Text += $"… {job.GetProperty("fields_done")}/{total} fields";
+                        var state = String(job, "status");
+                        var progress = String(job, "progress_message");
+                        var statusArgs = new Dictionary<string, object?>
+                        {
+                            ["status"] = progress.Length > 0 ? progress : AppStrings.Get("web.item.translate.working"),
+                        };
+                        var statusKey = "web.item.translate.status";
+                        if (job.ValueKind == JsonValueKind.Object && job.TryGetProperty("fields_total", out var total) && total.GetInt32() > 0)
+                        {
+                            statusKey = "web.item.translate.statusWithFields";
+                            statusArgs["done"] = job.GetProperty("fields_done").GetInt32();
+                            statusArgs["total"] = total.GetInt32();
+                        }
+                        status.Text = AppStrings.Get(statusKey, statusArgs);
+                        status.Visibility = Visibility.Visible;
                         if (state == "completed")
                         {
                             var fieldsTotal = job.TryGetProperty("fields_total", out var completedTotal) ? completedTotal.GetInt32() : 0;
@@ -640,7 +674,8 @@ public sealed partial class EditMetadataDialog : ContentDialog
                                     $"Translated {fieldsDone} description{(fieldsDone == 1 ? "" : "s")}."));
                             break;
                         }
-                        if (state == "failed") throw new InvalidOperationException(String(job, "error_message"));
+                        if (state == "failed") throw new InvalidOperationException(String(job, "error_message") is { Length: > 0 } message
+                            ? message : AppStrings.Get("web.item.translate.failed"));
                         await Task.Delay(1500, _lifetime.Token);
                     }
                 }
@@ -874,7 +909,7 @@ public sealed partial class EditMetadataDialog : ContentDialog
         _selectArtworkSlot = SelectSlot;
         foreach (var imageType in _item.Type == "season" ? new[] { "poster" } : ItemArtworkUpload.SlotsFor(_item.Type))
         {
-            var button = new Button { Content = AppStrings.Get(TabKey(imageType), fallback: imageType), Tag = imageType, FontSize = 12, FontWeight = FontWeights.Medium,
+            var button = new Button { Content = AppStrings.Get(TabKey(imageType), fallback: imageType == "still" ? "Stills" : imageType), Tag = imageType, FontSize = 12, FontWeight = FontWeights.Medium,
                 Height = 30, MinHeight = 0, Padding = new Thickness(12, 6, 12, 6), Style = (Style)Application.Current.Resources[imageType == "poster" ? "AccentButtonStyle" : "GhostButtonStyle"] };
             CollectionText.KeyedContent(button, TabKey(imageType));
             button.Click += (_, _) => SelectSlot(imageType); tabs.Children.Add(button);
@@ -905,14 +940,27 @@ public sealed partial class EditMetadataDialog : ContentDialog
             loadingImages = true;
             grid.Children.Clear();
             grid.Children.Add(new ProgressRing { IsActive = true, Width = 24, Height = 24 });
-            try { var result = await _api.GetImagesAsync(_item.ContentId, _lifetime.Token); if (!CurrentOwner) return; images = result.Items; current = result.Current; providerErrors = result.Errors; RefreshProviderErrors(); Render(); }
+            var context = _api.CaptureContext();
+            try
+            {
+                var result = await _api.GetImagesAsync(_item.ContentId, _lifetime.Token);
+                if (!CurrentOwner) return;
+                if (!_api.IsCurrentContext(context)) throw new OperationCanceledException();
+                images = result.Items;
+                current = result.Current;
+                providerErrors = result.Errors;
+                _artworkSlotCounts = images.GroupBy(image => String(image, "type")).ToDictionary(group => group.Key, group => group.Count());
+                RefreshProviderErrors();
+                Render();
+                _workspaceArtworkRefresh?.Invoke();
+            }
             catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
             catch
             {
                 if (!CurrentOwner) return;
                 grid.Children.Clear();
                 grid.Children.Add(new TextBlock { Text = AppStrings.Get("web.item.images.loadFailed"), FontSize = 14 }.Keyed("web.item.images.loadFailed"));
-                var retry = WorkspaceButton("common.retry", "Retry", "retry-images");
+                var retry = WorkspaceButton("common.tryAgain", "Try again", "retry-images");
                 retry.Click += async (_, _) => await LoadImagesAsync();
                 grid.Children.Add(retry);
             }

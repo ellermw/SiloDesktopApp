@@ -2,12 +2,14 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Models.Catalog;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Helpers;
+using SiloPlayer.Controls;
 
 namespace SiloPlayer.Views.Dialogs;
 
@@ -25,6 +27,8 @@ public sealed partial class EditMetadataDialog
     private Season? _selectedSeason;
     private CancellationTokenSource? _seasonRead;
     private bool _loadingSeasons;
+    private Action? _refreshSeasonSummary;
+    private readonly Dictionary<string, Action> _refreshEpisodeRows = new(StringComparer.Ordinal);
 
     private void BuildSeasonsPane()
     {
@@ -84,7 +88,7 @@ public sealed partial class EditMetadataDialog
             else
             {
                 var selected = SelectSeasonAsync(selection);
-                if (initial != null && initial.SeasonNumber == selection.SeasonNumber)
+                if (initial is { Type: "episode" } && initial.SeasonNumber == selection.SeasonNumber)
                     OpenSeasonEditor(initial, _initialSeasonWriteRevision);
                 _initialSeasonItem = null;
                 _initialSeasonWriteRevision = null;
@@ -132,15 +136,19 @@ public sealed partial class EditMetadataDialog
         {
             var catalog = App.Services.GetRequiredService<CatalogApi>();
             var context = _api.CaptureContext();
-            var response = await catalog.GetEpisodesAsync(_item.ContentId, season.SeasonNumber, libraryId: null, ct: read.Token);
+            var seasonRead = ReadWorkspaceChildAsync(season.ContentId, "season", read.Token);
+            var episodesRead = catalog.GetEpisodesAsync(_item.ContentId, season.SeasonNumber, libraryId: null, ct: read.Token);
+            await Task.WhenAll(seasonRead, episodesRead);
             if (!CurrentSeasonRead(read)) return;
             if (!_api.IsCurrentContext(context)) throw new OperationCanceledException();
-            RenderSeasonRows(season, response.Episodes);
+            _artworkChildren.TryAdd(season.ContentId, new());
+            UpdateArtworkChild(await seasonRead);
+            RenderSeasonRows(season, (await episodesRead).Episodes);
         }
         catch (OperationCanceledException) when (!CurrentSeasonRead(read)) { }
         catch (Exception)
         {
-            if (CurrentSeasonRead(read)) ShowSeasonMessage("web.admin.metadata.loadFailed", "Could not load metadata", () => SelectSeasonAsync(season));
+            if (CurrentSeasonRead(read)) ShowSeasonMessage("web.admin.metadata.loadFailed", "This title could not be loaded.", () => SelectSeasonAsync(season));
         }
         finally { if (ReferenceEquals(_seasonRead, read)) _seasonRead = null; }
     }
@@ -157,16 +165,15 @@ public sealed partial class EditMetadataDialog
             var title = new TextBlock { Text = season.Title, TextTrimming = TextTrimming.CharacterEllipsis, FontSize = 12 };
             var count = new TextBlock
             {
-                Text = AppStrings.Get("web.admin.metadata.episodeCount",
-                    new Dictionary<string, object?> { ["count"] = season.EpisodeCount.ToString("N0", AppStrings.FormatCulture) }, $"{season.EpisodeCount} episodes"),
-                FontSize = 11, Foreground = Brush("SecondaryTextBrush"),
+                Text = CountText("web.admin.metadata.episodeCount", season.EpisodeCount, "Episodes: "),
+                FontSize = 11, Foreground = Brush("SecondaryTextBrush"), TextWrapping = TextWrapping.Wrap,
             };
             var card = new Button
             {
-                Tag = season.ContentId, Padding = new Thickness(4), Width = 84, VerticalAlignment = VerticalAlignment.Top,
+                Tag = season.ContentId, Padding = new Thickness(4), Width = 112, VerticalAlignment = VerticalAlignment.Top,
                 Style = (Style)Application.Current.Resources["GhostButtonStyle"],
                 BorderBrush = Brush("AccentBrush"), BorderThickness = season == _selectedSeason ? new Thickness(1) : new Thickness(0),
-                Content = new StackPanel { Width = 72, Spacing = 4, Children = { new Border { Child = poster, Background = Brush("MutedBrush"), CornerRadius = new CornerRadius(5) }, title, count } },
+                Content = new StackPanel { Width = 100, Spacing = 4, Children = { new Border { Child = poster, Background = Brush("MutedBrush"), CornerRadius = new CornerRadius(5) }, title, count } },
             };
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(card, season.Title);
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetItemStatus(card, season == _selectedSeason ? AppStrings.Get("web.item.images.selected", fallback: "Selected") : "");
@@ -178,54 +185,167 @@ public sealed partial class EditMetadataDialog
     private void RenderSeasonRows(Season season, IReadOnlyList<Episode> episodes)
     {
         _seasonRows!.Children.Clear();
-        AddRow(season.ContentId, season.Title, season.AirDate, null, "season", season.SeasonNumber);
+        _refreshEpisodeRows.Clear();
+        var summary = SeasonCard(season.ContentId);
+        var title = new TextBlock { FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap };
+        var facts = new WrapPanel { HorizontalSpacing = 8, VerticalSpacing = 4 };
+        var airDate = new TextBlock { FontSize = 12, Foreground = Brush("SecondaryTextBrush") };
+        var episodeCount = new TextBlock { FontSize = 12, Foreground = Brush("SecondaryTextBrush"),
+            Text = CountText("web.admin.metadata.episodeCount", episodes.Count, "Episodes: ") };
+        var locks = new TextBlock { FontSize = 12, Foreground = Brush("WarningBrush") };
+        var lockFact = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4,
+            Children = { WebUiIcon.Create("lock-keyhole", 12, Brush("WarningBrush")), locks } };
+        facts.Children.Add(airDate);
+        facts.Children.Add(episodeCount);
+        facts.Children.Add(lockFact);
+        var overview = OverviewBlock();
+        summary.Children.Add(new StackPanel { Spacing = 5, Children = { title, facts, overview } });
+        var actions = new WrapPanel { HorizontalSpacing = 8, VerticalSpacing = 5, VerticalAlignment = VerticalAlignment.Center };
+        var edit = WorkspaceButton("web.admin.metadata.editSeason", "Edit season", season.ContentId);
+        edit.Click += async (_, _) => await OpenSeasonEditorAsync(season.ContentId, "season", season.SeasonNumber, edit);
+        actions.Children.Add(edit);
+        if (AuthorizationPolicy.IsActingAdmin(App.Services.GetRequiredService<AuthService>()))
+        {
+            var artwork = WorkspaceButton("web.admin.metadata.changeArtwork", "Change artwork", season.ContentId + "-artwork");
+            artwork.Click += async (_, _) => await OpenSeasonEditorAsync(season.ContentId, "season", season.SeasonNumber, artwork, "poster");
+            actions.Children.Add(artwork);
+        }
+        summary.Children.Add(actions);
+        LayoutSeasonCard(summary, actions, trailing: true);
+        _refreshSeasonSummary = () =>
+        {
+            var detail = _artworkChildren[season.ContentId].Detail!;
+            title.Text = detail.Title;
+            airDate.Text = DateTime.TryParseExact(detail.AirDate, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out var date)
+                ? DisplayDateFormatting.MonthNameDate(date, preference: null, AppStrings.FormatCulture, AppStrings.Current.LocalizedFormats)
+                : detail.AirDate ?? "";
+            airDate.Visibility = airDate.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            locks.Text = CountText("web.admin.metadata.lockedFields", detail.LockedFields.Count, "Locked fields: ");
+            lockFact.Visibility = detail.LockedFields.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            overview.Text = detail.Overview ?? "";
+            overview.Visibility = overview.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        };
+        _refreshSeasonSummary();
+        _seasonRows.Children.Add(summary);
         _seasonRows.Children.Add(new TextBlock
         {
-            Text = AppStrings.Get("web.admin.metadata.episodes", fallback: "Episodes"),
+            Text = AppStrings.Uppercase(AppStrings.Get("web.admin.metadata.episodes", fallback: "Episodes")),
             FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Brush("SecondaryTextBrush"),
         }.Keyed("web.admin.metadata.episodes"));
+        // The episode list has still URLs but only item detail has locked_fields.
         foreach (var episode in episodes)
         {
-            var prefix = AppStrings.Get("web.admin.metadata.episodeNumber",
-                new Dictionary<string, object?> { ["number"] = episode.EpisodeNumber.ToString(AppStrings.FormatCulture) }, $"E{episode.EpisodeNumber}");
-            AddRow(episode.ContentId, prefix + " · " + episode.Title, episode.AirDate, episode.StillUrl, "episode", season.SeasonNumber);
+            var id = episode.ContentId;
+            _artworkChildren.TryAdd(id, new());
+            _seasonRows.Children.Add(BuildEpisodeRow(episode, season.SeasonNumber));
+            _ = LoadArtworkChildAsync(id, "episode");
         }
-        if (episodes.Count == 0) _seasonRows.Children.Add(new TextBlock { Text = AppStrings.Get("web.admin.metadata.noEpisodes", fallback: "No episodes") }.Keyed("web.admin.metadata.noEpisodes"));
     }
 
-    private void AddRow(string id, string title, string? airDate, string? imageUrl, string type, int seasonNumber)
+    private Grid SeasonCard(string id)
     {
-        var row = new Grid { Tag = id, ColumnSpacing = 10, Padding = new Thickness(8), Background = Brush("SurfaceRaisedBrush"), CornerRadius = new CornerRadius(8) };
-        row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        row.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
-        row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        if (type == "episode")
+        var card = new Grid { Tag = id, Padding = new Thickness(12), ColumnSpacing = 12, RowSpacing = 12, CornerRadius = new CornerRadius(10),
+            Background = Brush("SurfaceRaisedBrush"), BorderThickness = new Thickness(1), BorderBrush = Brush("BorderBrush") };
+        card.ColumnDefinitions.Add(new());
+        card.ColumnDefinitions.Add(new());
+        card.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        card.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        return card;
+    }
+
+    private static void LayoutSeasonCard(Grid card, FrameworkElement second, bool trailing)
+    {
+        void Arrange()
         {
-            var still = new Image { Width = 64, Height = 36, Stretch = Stretch.UniformToFill };
-            SetArtworkSource(still, imageUrl);
-            row.Children.Add(new Border { Child = still, Background = Brush("MutedBrush"), CornerRadius = new CornerRadius(4), VerticalAlignment = VerticalAlignment.Center });
+            var narrow = card.ActualWidth < 640;
+            card.ColumnDefinitions[0].Width = narrow || trailing ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
+            card.ColumnDefinitions[1].Width = narrow ? new GridLength(0) : trailing ? GridLength.Auto : new GridLength(1, GridUnitType.Star);
+            card.ColumnSpacing = narrow ? 0 : 12;
+            card.RowSpacing = narrow ? 12 : 0;
+            Grid.SetColumn(second, narrow ? 0 : 1);
+            Grid.SetRow(second, narrow ? 1 : 0);
         }
-        var text = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
-        text.Children.Add(new TextBlock { Tag = "title", Text = title, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
-        if (!string.IsNullOrEmpty(airDate)) text.Children.Add(new TextBlock { Text = airDate, FontSize = 11, Foreground = Brush("SecondaryTextBrush") });
-        Grid.SetColumn(text, 1);
-        row.Children.Add(text);
-        var editKey = type == "season" ? "web.admin.metadata.editSeason" : "web.admin.metadata.editEpisode";
-        var edit = WorkspaceButton(editKey, type == "season" ? "Edit season" : "Edit episode", id);
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(edit,
-            AppStrings.Get(editKey, fallback: "Edit") + " · " + title);
-        edit.Click += async (_, _) => await OpenSeasonEditorAsync(id, type, seasonNumber, edit);
-        var actions = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
+        card.SizeChanged += (_, _) => Arrange();
+        Arrange();
+    }
+
+    private TextBlock OverviewBlock() => new()
+    {
+        FontSize = 13, TextWrapping = TextWrapping.Wrap, MaxLines = 3,
+        TextTrimming = TextTrimming.CharacterEllipsis, Foreground = Brush("SecondaryTextBrush"),
+    };
+
+    private static string CountText(string key, int count, string prefix)
+    {
+        var localized = count.ToString("N0", AppStrings.FormatCulture);
+        return AppStrings.Get(key, new Dictionary<string, object?> { ["count"] = localized }, prefix + localized);
+    }
+
+    private Grid BuildEpisodeRow(Episode episode, int seasonNumber)
+    {
+        var id = episode.ContentId;
+        var card = SeasonCard(id);
+        var still = new Image { Stretch = Stretch.UniformToFill };
+        var backdrop = new Grid { Children = { still }, CornerRadius = new CornerRadius(4), Background = Brush("MutedBrush"),
+            VerticalAlignment = VerticalAlignment.Top };
+        card.Children.Add(backdrop);
+        var stillField = ItemArtworkUpload.SlotLock("still");
+        var toggle = NestedArtworkLock("lock-" + id + "-still", "", locked => SetChildArtworkLockAsync(id, "episode", stillField, locked), still: true);
+        var stillLock = new Border
+        {
+            Child = toggle, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(6), Background = new SolidColorBrush(Microsoft.UI.Colors.Black) { Opacity = .75 }, CornerRadius = new CornerRadius(4),
+        };
+        backdrop.Children.Add(stillLock);
+        var retry = WorkspaceButton("web.admin.metadata.retry", "Try again", "retry-" + id + "-still");
+        retry.HorizontalAlignment = HorizontalAlignment.Left;
+        retry.VerticalAlignment = VerticalAlignment.Top;
+        retry.Margin = new Thickness(6);
+        retry.Click += async (_, _) => await LoadArtworkChildAsync(id, "episode");
+        backdrop.Children.Add(retry);
+        var title = new TextBlock { FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap };
+        var overview = OverviewBlock();
+        var actions = new WrapPanel { HorizontalSpacing = 8, VerticalSpacing = 5 };
+        var edit = WorkspaceButton("web.admin.metadata.editEpisode", "Edit episode", id);
+        edit.Click += async (_, _) => await OpenSeasonEditorAsync(id, "episode", seasonNumber, edit);
         actions.Children.Add(edit);
-        if (type == "episode" && _resetCapability?.EpisodeStills == true && AuthorizationPolicy.IsActingAdmin(App.Services.GetRequiredService<AuthService>()))
+        if (_resetCapability?.EpisodeStills == true && AuthorizationPolicy.IsActingAdmin(App.Services.GetRequiredService<AuthService>()))
         {
             var stillButton = WorkspaceButton("web.admin.metadata.changeStill", "Change still", id + "-still");
-            stillButton.Click += async (_, _) => await OpenSeasonEditorAsync(id, type, seasonNumber, stillButton, "still");
+            stillButton.Click += async (_, _) => await OpenSeasonEditorAsync(id, "episode", seasonNumber, stillButton, "still");
             actions.Children.Add(stillButton);
         }
-        Grid.SetColumn(actions, 2);
-        row.Children.Add(actions);
-        _seasonRows!.Children.Add(row);
+        var details = new StackPanel { Spacing = 6, Children = { title, overview, actions } };
+        card.Children.Add(details);
+        LayoutSeasonCard(card, details, trailing: false);
+        card.SizeChanged += (_, _) =>
+        {
+            backdrop.Width = card.ActualWidth >= 640 ? 192 : Math.Max(1, card.ActualWidth - card.Padding.Left - card.Padding.Right - 2);
+            backdrop.Height = Math.Floor(backdrop.Width * 9 / 16);
+        };
+        void RefreshEpisode()
+        {
+            var child = _artworkChildren.GetValueOrDefault(id);
+            var detail = child?.Detail;
+            stillLock.Visibility = detail == null ? Visibility.Collapsed : Visibility.Visible;
+            retry.Visibility = child?.Failed == true ? Visibility.Visible : Visibility.Collapsed;
+            retry.IsEnabled = child?.Loading != true;
+            if (detail != null) RefreshNestedArtworkLock(toggle, child!, id, stillField, still: true);
+            var number = episode.EpisodeNumber.ToString("N0", AppStrings.FormatCulture);
+            var args = new Dictionary<string, object?> { ["number"] = number };
+            var name = detail?.Title ?? episode.Title;
+            if (string.IsNullOrWhiteSpace(name)) name = AppStrings.Get("web.admin.metadata.episodeFallback", args, "Episode " + number);
+            title.Text = AppStrings.Get("web.admin.metadata.episodeNumber", args, "E" + number) + " · " + name;
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(edit, edit.Content + " · " + title.Text);
+            var copy = detail?.Overview ?? episode.Overview;
+            overview.Text = string.IsNullOrWhiteSpace(copy) ? AppStrings.Get("web.admin.metadata.noOverview", fallback: "No overview.") : copy;
+            var source = detail?.PosterIsEpisodeStill == true ? detail.PosterUrl : detail?.BackdropIsEpisodeStill == true ? detail.BackdropUrl : episode.StillUrl;
+            SetArtworkSource(still, source);
+        }
+        _refreshEpisodeRows[id] = RefreshEpisode;
+        RefreshEpisode();
+        return card;
     }
 
     private async Task OpenSeasonEditorAsync(string id, string type, int seasonNumber, Button? trigger, string? slot = null)
@@ -238,30 +358,37 @@ public sealed partial class EditMetadataDialog
             return;
         }
         if (trigger != null) trigger.IsEnabled = false;
+        if (type == "episode") _artworkChildren.TryAdd(id, new());
         var context = _api.CaptureContext();
         using var read = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         read.CancelAfter(TimeSpan.FromSeconds(30));
         try
         {
             var expectedTab = _workspaceTab;
-            var detail = await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(_identityOwner, id, read.Token);
+            var detail = await ReadWorkspaceChildAsync(id, type, read.Token);
             if (!CurrentOwner || expectedTab != _workspaceTab
                 || (expectedTab == "seasons" && _selectedSeason?.SeasonNumber != seasonNumber)) return;
             if (!_api.IsCurrentContext(context)) throw new OperationCanceledException();
-            if (detail.ContentId != id || detail.Type != type || detail.SeriesId != _item.ContentId)
-            {
-                Toast().Error(AppStrings.Get("web.admin.metadata.loadFailed", fallback: "Could not load metadata"));
-                return;
-            }
             OpenSeasonEditor(detail, revision, slot);
         }
         catch (OperationCanceledException) when (!CurrentOwner) { }
-        catch (Exception ex) { if (CurrentOwner) Toast().Error(ex); }
+        catch (Exception ex)
+        {
+            if (!CurrentOwner || !_api.IsCurrentContext(context)) return;
+            if (type == "episode")
+            {
+                _artworkChildren[id].Failed = true;
+                RefreshSeasonBrowse();
+            }
+            Toast().Error(ex);
+        }
         finally { if (trigger != null) trigger.IsEnabled = true; }
     }
 
     private void OpenSeasonEditor(MediaItemDetail detail, long? revision = null, string? slot = null)
     {
+        if (detail.Type == "episode") _artworkChildren.TryAdd(detail.ContentId, new());
+        UpdateArtworkChild(detail);
         if (!_seasonEditors.TryGetValue(detail.ContentId, out var editor))
         {
             editor = new EditMetadataDialog(detail, revision, embedded: true)
@@ -313,28 +440,25 @@ public sealed partial class EditMetadataDialog
     private void RefreshSeasonEditorTitle(EditMetadataDialog editor)
     {
         if (editor == _activeSeasonEditor) _seasonEditorTitle!.Text = editor._item.Title;
-        var item = editor._item;
-        var row = _seasonRows?.Children.OfType<Grid>().FirstOrDefault(candidate => Equals(candidate.Tag, item.ContentId));
-        var title = row?.Children.OfType<StackPanel>().SelectMany(panel => panel.Children.OfType<TextBlock>())
-            .FirstOrDefault(text => Equals(text.Tag, "title"));
-        if (title != null)
-        {
-            var prefix = item.Type == "episode" && item.EpisodeNumber is int number
-                ? AppStrings.Get("web.admin.metadata.episodeNumber",
-                    new Dictionary<string, object?> { ["number"] = number.ToString(AppStrings.FormatCulture) }, $"E{number}") + " · "
-                : "";
-            title.Text = prefix + item.Title;
-        }
+    }
+
+    private void RefreshSeasonBrowse()
+    {
+        _refreshSeasonSummary?.Invoke();
+        foreach (var refresh in _refreshEpisodeRows.Values) refresh();
     }
 
     private void CloseSeasonEditors()
     {
+        CloseInlineSeasonPicker();
         foreach (var editor in _seasonEditors.Values) editor._stopEditor!();
         _seasonEditors.Clear();
     }
 
     private void ShowSeasonLoading()
     {
+        _refreshSeasonSummary = null;
+        _refreshEpisodeRows.Clear();
         _seasonRows!.Children.Clear();
         _seasonRows.Children.Add(new ProgressRing { IsActive = true, Width = 24, Height = 24, HorizontalAlignment = HorizontalAlignment.Center });
     }
@@ -344,7 +468,7 @@ public sealed partial class EditMetadataDialog
         _seasonRows!.Children.Clear();
         _seasonRows.Children.Add(new TextBlock { Text = AppStrings.Get(key, fallback: fallback), TextWrapping = TextWrapping.Wrap }.Keyed(key));
         if (retry == null) return;
-        var button = WorkspaceButton("web.admin.metadata.retry", "Retry", "retry");
+        var button = WorkspaceButton("web.admin.metadata.retry", "Try again", "retry");
         button.Click += async (_, _) => await retry();
         _seasonRows.Children.Add(button);
     }
