@@ -72,9 +72,18 @@ internal static class LogsNativeUi
     internal static string Selected(ComboBox select) => (select.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
     internal static FrameworkElement Header(string title, string subtitle, FrameworkElement? actions = null)
         => new LogsPageHeader(title, subtitle, actions);
-    internal static StackPanel Metric(string label, string value, bool mono = false)
+    /// <summary>
+    /// A network address reads left to right in any language (official <c>dir="ltr"</c> on the address), so an IPv6 address keeps its group order in a
+    /// right-to-left page. WinUI draws no bidi isolate, so the element's own direction carries it.
+    /// </summary>
+    internal static T LeftToRight<T>(T element) where T : FrameworkElement { element.FlowDirection = FlowDirection.LeftToRight; return element; }
+    /// <summary>An address in a column of text: left to right, and on the page's start side (Left is the start in a right-to-left page; the block hugs its text).</summary>
+    internal static TextBlock Address(TextBlock text) { LeftToRight(text).HorizontalAlignment = HorizontalAlignment.Left; return text; }
+    internal static StackPanel Metric(string label, string value, bool mono = false, bool ltr = false)
     {
-        var metric = Stack(4); metric.Children.Add(Text(label, 12, true)); metric.Children.Add(Text(string.IsNullOrEmpty(value) ? "—" : value, mono ? 12 : 14, mono: mono)); return metric;
+        var metric = Stack(4); metric.Children.Add(Text(label, 12, true));
+        var text = Text(string.IsNullOrEmpty(value) ? "—" : value, mono ? 12 : 14, mono: mono);
+        metric.Children.Add(ltr ? Address(text) : text); return metric;
     }
     internal static TextBlock Cell(string text, bool muted = false, bool mono = false, double max = double.PositiveInfinity)
     {

@@ -720,7 +720,8 @@ public sealed partial class AdminUsersPage
         {
             var grid = new Grid { ColumnSpacing = 12, RowSpacing = 4 };
             grid.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-            var address = Mono(ip.Text("client_ip"), 13); address.TextWrapping = TextWrapping.Wrap; address.VerticalAlignment = VerticalAlignment.Center; grid.Children.Add(address);
+            // Official: dir="ltr", w-fit, so an address keeps its order and a cut one its start, on the page's start side.
+            var address = LogsNativeUi.Address(Mono(ip.Text("client_ip"), 13)); address.TextWrapping = TextWrapping.Wrap; address.VerticalAlignment = VerticalAlignment.Center; grid.Children.Add(address);
             var note = ip.Text("location") switch { "local" => T("web.admin.users.detail.activity.ips.local"), "remote" => T("web.admin.users.detail.activity.ips.remote"), _ => "" };
             var requests = Text(T("web.admin.users.detail.activity.ips.requests", ("count", ip.Count("request_count")), ("count_text", ip.Count("request_count").ToString("N0", CultureInfo.CurrentCulture)),
                 ("last_seen", LastSeen(ip.Text("last_seen")))), 12, true);

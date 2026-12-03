@@ -295,7 +295,7 @@ public sealed partial class AdminPlaybackHistoryPage
             ("account", account), ("profile", U.Strong(P.ProfileLabel(row), 12)),
             ("library", U.Strong(row.LibraryName ?? Dash, 12)), ("client", U.Strong(client.Length > 0 ? client : Dash, 12)),
             ("platform", U.Strong(row.DevicePlatform ?? Dash, 12)), ("network", U.Strong(network, 12)),
-            ("clientIp", Text(row.ClientIp ?? Dash, 11, mono: true)), ("route", RouteBadges(P.RouteNodes(row, session), session)),
+            ("clientIp", Address(Text(row.ClientIp ?? Dash, 11, mono: true))), ("route", RouteBadges(P.RouteNodes(row, session), session)),
             ("sessionId", Text(row.SessionId, 11, mono: true)));
     }
 

@@ -1283,6 +1283,34 @@ internal static class AdminUsersNativeFixture
             server.LongSessionLabel = false;
             await Show("2", "overview"); await Shot("users-detail-overview", 800, 700);
             Check(Descendants(body).OfType<TextBlock>().Any(text => text.Text.StartsWith("Family group", StringComparison.Ordinal)), "Overview names the account's access group as the source of its limits");
+
+            // Right-to-left page (official #5704): an address reads left to right and sits on the start (right) side.
+            body.FlowDirection = FlowDirection.RightToLeft;
+            try
+            {
+                foreach (var width in new[] { 1440, 560 })
+                {
+                    Resize(window, width, 900);
+                    await SettledAsync(() => Math.Abs((window.Content.XamlRoot?.Size.Width ?? 0) - width) < 2);
+                    await Show("2", "activity");
+                    window.Content.UpdateLayout();
+                    var ips = Descendants(body).OfType<TextBlock>().Where(text => text.Text is "192.168.1.20" or "203.0.113.77").ToArray();
+                    Check(ips.Length == 2 && ips.All(text => text.FlowDirection == FlowDirection.LeftToRight), $"rtl-{width}: each client address in the IP addresses card reads left to right");
+                    foreach (var ip in ips)
+                    {
+                        DependencyObject? parent = VisualTreeHelper.GetParent(ip);
+                        while (parent != null && !(parent is Border { ActualWidth: > 300 })) parent = VisualTreeHelper.GetParent(parent);
+                        var card = (FrameworkElement)parent!;
+                        // Physical right edges: a right-to-left element maps its own x from the right, so take the larger of the two mapped sides.
+                        double RightEdge(FrameworkElement element) { var map = element.TransformToVisual(null); return Math.Max(map.TransformPoint(new(0, 0)).X, map.TransformPoint(new(element.ActualWidth, 0)).X); }
+                        var right = RightEdge(ip);
+                        var edge = RightEdge(card);
+                        Check(edge - right < 40, $"rtl-{width}: the address {ip.Text} sits on the start (right) side of its row ({edge - right:0} from the edge)");
+                    }
+                    await CaptureAsync(body, $"users-rtl-activity-{width}.png");
+                }
+            }
+            finally { body.FlowDirection = FlowDirection.LeftToRight; }
         }
         finally
         {
