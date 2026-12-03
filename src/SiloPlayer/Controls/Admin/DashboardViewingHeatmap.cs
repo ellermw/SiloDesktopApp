@@ -2,6 +2,7 @@ using System.Globalization;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Core.Models.Admin;
@@ -14,8 +15,8 @@ namespace SiloPlayer.Controls.Admin;
 /// <summary>
 /// The weekday × hour grid of play starts (official <c>ViewingHeatmap</c>, c59798116): the compact form of a dashboard card has 16px cells,
 /// the Playback tab's full form 20px cells with wider gaps. Five intensity levels
-/// by share of the busiest cell's plays, one tab stop that the arrow keys, Home and End move (Ctrl for the corners), a tooltip and an
-/// accessible name per cell, and a Less/More legend. The grid keeps at least 440px and scrolls sideways below that.
+/// by share of the busiest cell's plays, one tab stop that the arrow keys, Home and End move (Ctrl for the corners), a zero-delay floating readout and an
+/// accessible name per cell (official #5753: an inset ring on hover and focus, not a scale-up that outgrows the scrolling grid), and a Less/More legend. The grid keeps at least 440px and scrolls sideways below that.
 /// </summary>
 internal static class DashboardViewingHeatmap
 {
@@ -62,6 +63,7 @@ internal static class DashboardViewingHeatmap
         }
         content.RowDefinitions[0].Height = new GridLength(15 + 4);
 
+        var readout = new HeatmapReadout();
         var cellControls = new ContentControl[7, 24];
         var active = (Day: 0, Hour: 0);
         void MoveFocus(int day, int hour)
@@ -88,26 +90,40 @@ internal static class DashboardViewingHeatmap
                     ("day", weekdays[day]), ("hour", hours[hour]),
                     ("plays", AdminInsightsRules.PlayCount(plays)), ("watch_time", DashboardFormat.WatchTime(grid.WatchSeconds(day, hour))));
                 var swatch = new Border { CornerRadius = new CornerRadius(4), Background = LevelBrush(grid.Level(day, hour)) };
+                var title = weekdays[day] + " · " + hours[hour];
+                var rows = new (Windows.UI.Color? Swatch, string Label, string Value)[]
+                {
+                    (null, AdminInsightsText.T("web.admin.insights.activity.kpi.plays"), plays.ToString("N0", culture)),
+                    (null, AdminInsightsText.T("web.admin.insights.activity.kpi.watchTime"), DashboardFormat.WatchTime(grid.WatchSeconds(day, hour))),
+                };
+                var hovered = false; var focused = false;
+                // Inset rings, not a scale-up: a cell that grows past its box is cut by (or widens) the scrolling grid.
+                void Ring()
+                {
+                    swatch.BorderThickness = new Thickness(hovered || focused ? 2 : 0);
+                    swatch.BorderBrush = focused ? B(Res("RingColor", "#E8E8EC")) : hovered ? B(Foreground, 0.7) : null;
+                }
                 var cell = new ContentControl
                 {
                     Content = swatch,
                     IsTabStop = day == 0 && hour == 0,
-                    UseSystemFocusVisuals = true,
+                    UseSystemFocusVisuals = false,
                     HorizontalContentAlignment = HorizontalAlignment.Stretch,
                     VerticalContentAlignment = VerticalAlignment.Stretch,
                     Padding = new Thickness(0),
                     MinWidth = 0,
                     MinHeight = 0,
-                    RenderTransformOrigin = new Windows.Foundation.Point(0.5, 0.5),
-                    RenderTransform = new ScaleTransform { ScaleX = 1, ScaleY = 1 },
                 };
                 AutomationProperties.SetName(cell, tooltip);
-                ToolTipService.SetToolTip(cell, tooltip);
-                // hover:scale-110, lifted so the neighbours do not paint over it.
-                cell.PointerEntered += (_, _) => Scale(cell, 1.1);
-                cell.PointerExited += (_, _) => Scale(cell, 1);
+                // The readout opens at once on hover or keyboard focus and closes the moment the pointer or focus leaves.
+                cell.PointerEntered += (_, _) => { hovered = true; Ring(); readout.Show(cell, title, rows); };
+                cell.PointerExited += (_, _) => { hovered = false; Ring(); readout.Hide(cell); };
+                cell.LostFocus += (_, _) => { focused = false; Ring(); readout.Hide(cell); };
+                cell.Unloaded += (_, _) => readout.Hide(cell);
                 cell.GotFocus += (_, _) =>
                 {
+                    focused = cell.FocusState == FocusState.Keyboard; Ring();
+                    if (focused) readout.Show(cell, title, rows);
                     if (active == (dayIndex, hourIndex)) return;
                     cellControls[active.Day, active.Hour].IsTabStop = false;
                     active = (dayIndex, hourIndex);
@@ -146,6 +162,7 @@ internal static class DashboardViewingHeatmap
             VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
             VerticalScrollMode = ScrollMode.Disabled,
         };
+        scroller.ViewChanging += (_, _) => readout.Close();
 
         var legend = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, HorizontalAlignment = HorizontalAlignment.Right };
         legend.Children.Add(Text(AdminInsightsText.T("web.admin.insights.activity.heatmap.less"), 11, color: MutedForeground));
@@ -159,9 +176,49 @@ internal static class DashboardViewingHeatmap
         return stack;
     }
 
-    private static void Scale(ContentControl cell, double scale)
+    /// <summary>
+    /// The floating readout of the hovered or focused cell (official <c>TooltipContent</c> holding the chart readout card): shown in a popup over the
+    /// page so the scrolling grid never clips it, 4px off the cell, above it unless that leaves the window, and kept 8px in from the window edge.
+    /// It takes no pointer input, so it never covers the cell under the pointer, and one readout is open at a time.
+    /// </summary>
+    private sealed class HeatmapReadout
     {
-        if (cell.RenderTransform is ScaleTransform transform) { transform.ScaleX = scale; transform.ScaleY = scale; }
-        Microsoft.UI.Xaml.Controls.Canvas.SetZIndex(cell, scale > 1 ? 1 : 0);
+        private const double Gap = 4, Edge = 8;
+        private readonly Popup _popup = new() { IsHitTestVisible = false, IsLightDismissEnabled = false };
+        private FrameworkElement? _owner;
+
+        public void Show(FrameworkElement cell, string title, IEnumerable<(Windows.UI.Color? Swatch, string Label, string Value)> rows)
+        {
+            if (cell.XamlRoot is not { } root) return;
+            var card = DashboardChartChrome.Tooltip(title, rows);
+            card.FlowDirection = cell.FlowDirection;
+            card.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+            _owner = cell;
+            _popup.XamlRoot = root;
+            _popup.Child = card;
+            Place(cell, card, root);
+            // The laid-out card can be a pixel or two wider than its first measure; keep it inside the edge margin at its real size.
+            card.SizeChanged += (_, _) => { if (ReferenceEquals(_owner, cell)) Place(cell, card, root); };
+            _popup.IsOpen = true;
+        }
+
+        private void Place(FrameworkElement cell, FrameworkElement card, XamlRoot root)
+        {
+            var width = card.ActualWidth > 0 ? card.ActualWidth : card.DesiredSize.Width;
+            var height = card.ActualHeight > 0 ? card.ActualHeight : card.DesiredSize.Height;
+            // The cell's physical box: a right-to-left page maps an element's own x from the right.
+            var map = cell.TransformToVisual(null);
+            var left = Math.Min(map.TransformPoint(new Windows.Foundation.Point(0, 0)).X, map.TransformPoint(new Windows.Foundation.Point(cell.ActualWidth, 0)).X);
+            var top = map.TransformPoint(new Windows.Foundation.Point(0, 0)).Y;
+            var x = Math.Clamp(left + (cell.ActualWidth - width) / 2, Edge, Math.Max(Edge, root.Size.Width - Edge - width));
+            var above = top - Gap - height;
+            _popup.HorizontalOffset = x;
+            _popup.VerticalOffset = above >= Edge ? above : top + cell.ActualHeight + Gap;
+        }
+
+        /// <summary>Closes the readout when it belongs to <paramref name="cell"/> (a later cell may already have taken it over).</summary>
+        public void Hide(FrameworkElement cell) { if (ReferenceEquals(_owner, cell)) Close(); }
+
+        public void Close() { _popup.IsOpen = false; _popup.Child = null; _owner = null; }
     }
 }

@@ -425,8 +425,8 @@ internal static partial class AdminMonitorShellNativeFixture
 
         var cells = Descendants(Card("Viewing hours")!).OfType<ContentControl>().Where(cell => AutomationProperties.GetName(cell).Contains(" at ", StringComparison.Ordinal)).ToArray();
         Check(cells.Length == 168 && cells.Count(cell => cell.IsTabStop) == 1, "the full heatmap has 7x24 cells and one tab stop");
-        Check(cells.All(cell => ToolTipService.GetToolTip(cell) is string tip && tip == AutomationProperties.GetName(cell)) && AutomationProperties.GetName(cells[20]).StartsWith("Mon at ", StringComparison.Ordinal),
-            "every heatmap cell has its tooltip as its accessible name");
+        Check(cells.All(cell => ToolTipService.GetToolTip(cell) == null && AutomationProperties.GetName(cell).Length > 0) && AutomationProperties.GetName(cells[20]).StartsWith("Mon at ", StringComparison.Ordinal),
+            "every heatmap cell has the sentence as its accessible name and no delayed native tooltip (its readout is the floating card, official #5753)");
 
         var refresh = Find<Button>(insights, "AdminInsightsRefresh")!;
         Invoke(refresh);

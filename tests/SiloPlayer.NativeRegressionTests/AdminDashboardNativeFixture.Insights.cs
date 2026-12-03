@@ -196,6 +196,38 @@ internal static partial class AdminDashboardNativeFixture
                         && colors[2] == Windows.UI.Color.FromArgb(178, chart.R, chart.G, chart.B) && colors[3] == chart && colors[4] == peak,
                         $"{label} uses the chart palette at all five levels");
                     Check(((ScrollViewer)heatmap.Children[0]).ScrollableWidth < 1, $"{label} fits the grid without horizontal scrolling");
+                    // Official #5753: keyboard focus shows the inset ring and the floating readout card; no scale-up, so no scrollbar appears at the edges.
+                    {
+                        var gridContent = (Grid)((ScrollViewer)heatmap.Children[0]).Content;
+                        var cellsByPosition = gridContent.Children.OfType<ContentControl>().ToArray();
+                        var edgeCell = cellsByPosition.Single(c => Grid.GetRow(c) == 1 && Grid.GetColumn(c) == 24);
+                        var swatch = (Border)edgeCell.Content;
+                        Check(edgeCell.RenderTransform == null || edgeCell.RenderTransform is not ScaleTransform, $"{label} cells do not scale up on hover or focus");
+                        edgeCell.IsTabStop = true; // as the grid's own arrow-key move does before it focuses a cell
+                        Check(edgeCell.Focus(FocusState.Keyboard), $"{label} an edge cell takes keyboard focus");
+                        await Task.Delay(250);
+                        Check(swatch.BorderThickness.Left == 2 && swatch.BorderBrush != null, $"{label} the focused cell shows an inset 2px ring");
+                        Check(((ScrollViewer)heatmap.Children[0]).ScrollableWidth < 1 && ((ScrollViewer)heatmap.Children[0]).ComputedHorizontalScrollBarVisibility == Visibility.Collapsed,
+                            $"{label} focusing an edge cell adds no scrollbar");
+                        var popups = VisualTreeHelper.GetOpenPopupsForXamlRoot(root.XamlRoot).Where(p => p.Child is Border { Child: StackPanel }).ToArray();
+                        Check(popups.Length == 1, $"{label} the focused cell opens one readout card ({popups.Length})");
+                        if (popups.Length == 1)
+                        {
+                            var card = (Border)popups[0].Child;
+                            var texts = card.Child is StackPanel stack ? stack.Children.SelectMany(child => child is TextBlock text ? new[] { text.Text } : ((Panel)child).Children.OfType<TextBlock>().Select(t => t.Text)).ToArray() : [];
+                            Check(texts.Length == 5 && texts[0].Contains(" \u00B7 ") && texts[1] == "Plays" && texts[3] == "Watch time", $"{label} the card shows the day and hour, plays and watch time ({string.Join(" | ", texts)})");
+                            card.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+                            Check(popups[0].HorizontalOffset >= 8 - .5 && popups[0].HorizontalOffset + card.ActualWidth <= root.XamlRoot.Size.Width - 8 + .5 && !popups[0].IsHitTestVisible,
+                                $"{label} the card keeps 8px from the window edge and lets the pointer through ({popups[0].HorizontalOffset:0}, {card.ActualWidth:0} wide in {root.XamlRoot.Size.Width:0})");
+                            await CaptureAsync(card, label + "-readout.png");
+                        }
+                        await CaptureAsync(panel, label + "-focused.png");
+                        var otherCell = cellsByPosition.Single(c => Grid.GetRow(c) == 4 && Grid.GetColumn(c) == 9);
+                        otherCell.IsTabStop = true; otherCell.Focus(FocusState.Keyboard);
+                        await Task.Delay(250);
+                        Check(VisualTreeHelper.GetOpenPopupsForXamlRoot(root.XamlRoot).Count(p => p.Child is Border { Child: StackPanel }) == 1 && swatch.BorderThickness.Left == 0,
+                            $"{label} moving focus hands the one readout and the ring to the next cell");
+                    }
                     await CaptureAsync(panel, label + ".png");
                 }
             }
