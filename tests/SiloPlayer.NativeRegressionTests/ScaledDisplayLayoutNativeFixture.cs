@@ -85,6 +85,7 @@ internal static class ScaledDisplayLayoutNativeFixture
         await Scenario("logs summary layout", () => LogsSummary(parent, window));
         await Scenario("logs table", () => LogsTable(parent));
         await Scenario("settings label", () => SettingsLabel(parent));
+        await Scenario("restart badge", () => RestartBadge(parent));
         await Scenario("settings action", () => SettingsAction(parent));
         await Scenario("settings rate flow", () => SettingsRateFlow(parent));
         await Scenario("network flex row", () => NetworkFlexRow(parent));
@@ -345,6 +346,31 @@ internal static class ScaledDisplayLayoutNativeFixture
             Check((Slot(restart).Y < 1) == !wraps, wraps
                 ? "a settings label that really is too narrow still puts the restart badge under it"
                 : "a settings label keeps the restart badge beside it when it fits within a pixel");
+            Hide(parent, host);
+        }
+    }
+
+    private static async Task RestartBadge(StackPanel parent)
+    {
+        var restart = AppType("SiloPlayer.Controls.AdminSettingsUi").GetMethod("Restart", AnyStatic)!;
+        Border Badge(string label) { var badge = (Border)restart.Invoke(null, [label])!; badge.Visibility = Visibility.Visible; return badge; }
+        {
+            var badge = Badge("Restart");
+            var host = await Show(parent, badge, 400);
+            var grid = (Grid)badge.Child; var icon = (FrameworkElement)grid.Children[0]; var text = (TextBlock)grid.Children[1];
+            Check(badge.ActualHeight < 26 && Math.Abs((icon.TransformToVisual(badge).TransformPoint(new(0, 0)).Y + icon.ActualHeight / 2) - (text.TransformToVisual(badge).TransformPoint(new(0, 0)).Y + text.ActualHeight / 2)) < 1.5,
+                $"a one-line restart badge keeps its icon centred on its label ({badge.ActualHeight:0.#} tall)");
+            Hide(parent, host);
+        }
+        {
+            var badge = Badge("Uudelleenkaynnistysuudelleenkaynnistys");
+            var panel = (Panel)Make("SiloPlayer.Controls.AdminSettingsLabel", new TextBlock { Text = "Setting", TextWrapping = TextWrapping.Wrap }, new Border { Width = 6, Height = 6, Visibility = Visibility.Collapsed }, badge);
+            var host = await Show(parent, panel, 110);
+            var grid = (Grid)badge.Child; var icon = (FrameworkElement)grid.Children[0]; var text = (TextBlock)grid.Children[1];
+            Program.Log($"TRACE restart badge: badge {badge.ActualWidth:0.#}x{badge.ActualHeight:0.#}, text {text.ActualWidth:0.#}x{text.ActualHeight:0.#}, panel {panel.ActualWidth:0.#}");
+            Check(badge.ActualWidth <= 110 + .5 && Slot(badge).Right <= 110 + .5, $"a restart badge is never wider than its row ({badge.ActualWidth:0.#} in 110)");
+            Check(text.ActualHeight > 24, $"a restart label longer than the row wraps inside the chip ({text.ActualHeight:0.#} tall)");
+            Check(icon.TransformToVisual(badge).TransformPoint(new(0, 0)).Y < 6, "a wrapped restart label keeps the icon beside its first line");
             Hide(parent, host);
         }
     }

@@ -390,34 +390,53 @@ internal static class AdminScheduledTasksNativeFixture
             var originalNote = noteHost.Child;
             var linkedNote = (TextBlock)buildNote.Invoke(null, [true])!;
             var noteLink = linkedNote.Inlines.OfType<Hyperlink>().Single();
-            var noteRun = noteLink.Inlines.OfType<Run>().Single();
-            var noteHover = (Action<bool>?)typeof(AdminScheduledTasksPage).GetMethod("HoverSetter", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)!.Invoke(null, [linkedNote]);
-            Check(noteHover != null && noteLink.UnderlineStyle == UnderlineStyle.None, "the Libraries link of the note is attached to pointer handlers on its text and is not underlined at rest");
-            noteHover?.Invoke(true);
-            Check(noteLink.UnderlineStyle == UnderlineStyle.Single, "the Libraries link underlines while the pointer is over it");
-            noteHover?.Invoke(false);
-            Check(noteLink.UnderlineStyle == UnderlineStyle.None, "the Libraries link stops underlining when the pointer leaves");
+            // Official underline underline-offset-2 (#5727): the link is underlined at rest, so it never reads as emphasized text on a touch screen.
+            Check(noteLink.UnderlineStyle == UnderlineStyle.Single && noteLink.FontWeight.Weight == Microsoft.UI.Text.FontWeights.Medium.Weight, "the Libraries link of the note is underlined at rest, as the other inline links in admin prose are");
             var plainNote = (TextBlock)buildNote.Invoke(null, [false])!;
-            Check(!plainNote.Inlines.OfType<Hyperlink>().Any() && (Action<bool>?)typeof(AdminScheduledTasksPage).GetMethod("HoverSetter", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)!.Invoke(null, [plainNote]) == null,
-                "without a registered Libraries page the note has no link and no pointer handlers");
+            Check(!plainNote.Inlines.OfType<Hyperlink>().Any(), "without a registered Libraries page the note has no link");
             noteHost.Child = linkedNote;
             try
             {
                 detail.UpdateLayout();
                 await Task.Delay(150);
-                var isOverRun = typeof(AdminScheduledTasksPage).GetMethod("IsOverRun", BindingFlags.Static | BindingFlags.NonPublic)!;
-                var runStart = noteRun.ContentStart.GetCharacterRect(LogicalDirection.Forward);
-                var runEnd = noteRun.ContentEnd.GetCharacterRect(LogicalDirection.Backward);
-                Windows.Foundation.Point Inside() => new(runStart.Left + 3, runStart.Top + runStart.Height / 2);
-                Check(runStart.Width >= 0 && (bool)isOverRun.Invoke(null, [noteRun, Inside()])!, "a point on the Libraries link text hits it");
-                Check(!(bool)isOverRun.Invoke(null, [noteRun, new Windows.Foundation.Point(runStart.Left + 3, runStart.Top - 6)])!, "a point above the line does not");
-                Check(!(bool)isOverRun.Invoke(null, [noteRun, new Windows.Foundation.Point(runEnd.Right + 40, runEnd.Top + runEnd.Height / 2)])!, "a point beyond the end of the link text does not");
+                await CaptureAsync(detail, "scan-note-link-underlined.png");
             }
             finally { noteHost.Child = originalNote; detail.UpdateLayout(); }
 
             await InvokeAsync(Button(detail, "TaskEditSchedule"));
             await Until(() => detail.DetailController!.State.Editing, "editing");
             await Task.Delay(100);
+            // Official #5725: at Extra Large text on a narrow window the Max runtime label can shrink below its longest word, and a word wider than
+            // its column breaks inside the row instead of widening it.
+            {
+                var triggerRow = Descendants(detail).OfType<Border>().First(border => AutomationProperties.GetAutomationId(border) == "TriggerRow_0");
+                var runtimeLabel = Descendants(triggerRow).OfType<TextBlock>().First(text => text.Text == AdminTasksText.Message("web.admin.tasks.detail.maxRuntimeLabel"));
+                var labelText = runtimeLabel.Text;
+                var scale = new AccessibilityService(new SettingsService(Path.Combine(Program.ResultDirectory, "tasks-runtime-scale")), themeService);
+                try
+                {
+                    scale.Apply("x-large", "default", false, detail);
+                    window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(360, 900));
+                    await Task.Delay(1500);
+                    triggerRow = Descendants(detail).OfType<Border>().First(border => AutomationProperties.GetAutomationId(border) == "TriggerRow_0");
+                    runtimeLabel = Descendants(triggerRow).OfType<TextBlock>().First(text => text.Text == labelText);
+                    runtimeLabel.Text = new string('W', 60); // one word far wider than the column
+                    detail.UpdateLayout(); await Task.Delay(200); detail.UpdateLayout();
+                    var rowBox = triggerRow.TransformToVisual(detail).TransformBounds(new Windows.Foundation.Rect(0, 0, triggerRow.ActualWidth, triggerRow.ActualHeight));
+                    var labelBox = runtimeLabel.TransformToVisual(detail).TransformBounds(new Windows.Foundation.Rect(0, 0, runtimeLabel.ActualWidth, runtimeLabel.ActualHeight));
+                    Program.Log($"TRACE max runtime label x-large 360: row {rowBox.Left:0}..{rowBox.Right:0}, label {labelBox.Left:0}..{labelBox.Right:0} x {labelBox.Height:0} high, page {detail.ActualWidth:0}");
+                    Check(labelBox.Right <= rowBox.Right + 1 && rowBox.Right <= detail.ActualWidth + 1, "a Max runtime word wider than its column stays inside the trigger row at Extra Large text");
+                    Check(labelBox.Height > runtimeLabel.FontSize * 1.5, "that word breaks across lines instead of widening the row");
+                    await CaptureAsync(detail, "trigger-runtime-label-x-large-360.png");
+                }
+                finally
+                {
+                    runtimeLabel.Text = labelText;
+                    scale.Apply("default", "default", false, detail);
+                    window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1440, 900));
+                    await Task.Delay(500);
+                }
+            }
             var interval = Box(detail, "TriggerInterval_0");
             Check(interval.Text == "1" && Combo(detail, "TriggerUnit_0").SelectedIndex == 0, "the captured interval shows in seconds");
             await TypeWithQueuedRenderAsync(detail, interval, "3", () => detail.DetailController!.State.Draft!.Rows[0].IntervalText, "interval");
