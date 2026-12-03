@@ -84,7 +84,7 @@ public sealed partial class EditMetadataDialog
             else
             {
                 var selected = SelectSeasonAsync(selection);
-                if (initial != null && initial.SeasonNumber == selection.SeasonNumber)
+                if (initial is { Type: "episode" } && initial.SeasonNumber == selection.SeasonNumber)
                     OpenSeasonEditor(initial, _initialSeasonWriteRevision);
                 _initialSeasonItem = null;
                 _initialSeasonWriteRevision = null;

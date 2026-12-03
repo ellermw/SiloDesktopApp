@@ -159,6 +159,13 @@ internal static partial class ConditionalEditorsNativeFixture
         var showing = dialog.ShowAsync();
         try
         {
+            await UntilAsync(() => Descendants<Button>(dialog).Any(button => Equals(button.Tag, "season") && Equals(button.Content, "Edit season")));
+            Check(Field<string>(dialog, "_workspaceTab") == "seasons"
+                && Field<Season>(dialog, "_selectedSeason").ContentId == wire.Season.ContentId
+                && Field<EditMetadataDialog?>(dialog, "_activeSeasonEditor") == null,
+                "season route did not stop at the selected season");
+            await CaptureAsync(dialog, "metadata-workspace-season-entry-narrow.png");
+            Invoke(Descendants<Button>(dialog).Single(button => Equals(button.Tag, "season") && Equals(button.Content, "Edit season")));
             await UntilAsync(() => Field<EditMetadataDialog?>(dialog, "_activeSeasonEditor") is { } active && HasTranslation(active),
                 () => "season translation panel is missing");
             var editor = Field<EditMetadataDialog>(dialog, "_activeSeasonEditor");
