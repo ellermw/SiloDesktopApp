@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Core.Models.Catalog;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Services;
+using SiloPlayer.Services;
 using Windows.System;
 
 namespace SiloPlayer.Views;
@@ -22,6 +23,7 @@ public sealed partial class LibraryPage
     private bool _libraryScrollIsIntermediate;
     private Action? _pendingLibraryLetterCommit;
     private EventHandler<object>? _libraryLetterFrameHandler;
+    private AccessibilityService? _letterAccessibility;
 
     private void ClearLibraryLetterFrame()
     {
@@ -47,6 +49,21 @@ public sealed partial class LibraryPage
 
     private void InitializeLibraryLetters()
     {
+        _letterAccessibility = App.Services.GetService<AccessibilityService>();
+        Loaded += (_, _) =>
+        {
+            if (_letterAccessibility != null)
+            {
+                _letterAccessibility.TextScaleChanged -= OnLibraryLetterTextScaleChanged;
+                _letterAccessibility.TextScaleChanged += OnLibraryLetterTextScaleChanged;
+            }
+            UpdateLibraryLetterLayout();
+        };
+        Unloaded += (_, _) =>
+        {
+            if (!IsLoaded && _letterAccessibility != null)
+                _letterAccessibility.TextScaleChanged -= OnLibraryLetterTextScaleChanged;
+        };
         foreach (var character in LibraryLetters)
         {
             var letter = character.ToString();
@@ -134,20 +151,31 @@ public sealed partial class LibraryPage
 
     private void LibraryContentArea_SizeChanged(object sender, SizeChangedEventArgs e) => UpdateLibraryLetterLayout();
 
+    private void OnLibraryLetterTextScaleChanged() => DispatcherQueue?.TryEnqueue(UpdateLibraryLetterLayout);
+
     private void UpdateLibraryLetterLayout()
     {
         // Keep the same width from pending to loaded or failed indexes. Release
         // the gutter only for unsupported/empty indexes or an initial catalog
         // failure with no loaded window.
+        var scale = _letterAccessibility?.TextScaleFactor ?? 1;
+        var buttonWidth = Math.Round(24 * scale);
         var available = Math.Max(14, LibraryContentArea.ActualHeight - 88);
-        var columns = available < 540 ? 2 : 1;
+        var columns = available < 540 * scale ? 2 : 1;
         var reserveRail = ShowLibraryLetterRail;
-        LibraryLetterColumn.Width = new GridLength(reserveRail ? columns * 24 + 18 : 0);
+        LibraryLetterColumn.Width = new GridLength(reserveRail ? columns * buttonWidth + 18 : 0);
         if (LibraryLetterRail.Visibility != Visibility.Visible) return;
         // Keep all 27 targets inside the space below the toolbar, including on
-        // short windows. Fill down each column, matching the WebUI's order.
+        // short windows and at large text sizes (silo-server #5644). Fill down
+        // each column, matching the WebUI's order.
         var rows = columns == 2 ? 14 : 27;
-        LibraryLetterRail.Height = Math.Min(672, available + 14);
+        LibraryLetterRail.Height = Math.Min(672 * scale, available + 14);
+        foreach (var button in _libraryLetterButtons.Values)
+        {
+            if (button.Width == buttonWidth) continue;
+            button.Width = buttonWidth;
+            button.CornerRadius = new CornerRadius(buttonWidth / 2);
+        }
         if (LibraryLetterButtons.RowDefinitions.Count == rows) return;
         LibraryLetterButtons.ColumnDefinitions.Clear();
         LibraryLetterButtons.RowDefinitions.Clear();
