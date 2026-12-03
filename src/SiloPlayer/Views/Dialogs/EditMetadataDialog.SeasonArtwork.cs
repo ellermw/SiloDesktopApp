@@ -225,7 +225,16 @@ public sealed partial class EditMetadataDialog
         finally { _renderingArtworkLocks = false; }
         toggle.IsEnabled = CanWriteArtworkLocks && !inherited && child.Detail != null && !child.Loading && !child.Failed
             && !_api.PendingWrites.IsPending(_identityOwner, id);
-        toggle.Content = WebUiIcon.Create(locked ? "lock-keyhole" : "lock-keyhole-open", 14, Brush(locked ? "WarningBrush" : "SecondaryTextBrush"));
+        var foreground = Brush(locked ? "WarningBrush" : "SecondaryTextBrush");
+        var icon = WebUiIcon.Create(locked ? "lock-keyhole" : "lock-keyhole-open", 14, foreground);
+        var showLabel = locked && (still || !CanBrowseArtwork);
+        toggle.Width = showLabel ? double.NaN : 32;
+        toggle.Content = showLabel
+            ? new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Children =
+            {
+                icon, new TextBlock { Text = AppStrings.Get("web.admin.metadata.lock.locked", fallback: "Locked"), FontSize = 10, Foreground = foreground },
+            }}
+            : icon;
         ToolTipService.SetToolTip(toggle, inherited
             ? AppStrings.Get("web.admin.metadata.lock.inheritedHint", fallback: "Locked by “Lock all artwork”")
             : still
@@ -285,11 +294,13 @@ public sealed partial class EditMetadataDialog
         child.Detail = detail;
         child.Failed = false;
         _workspaceArtworkRefresh?.Invoke();
+        RefreshSeasonBrowse();
     }
 
     private void RefreshArtworkChild()
     {
         _workspaceArtworkRefresh?.Invoke();
+        RefreshSeasonBrowse();
         if (_artworkSeasonTarget != null && _inlineSeasonPicker == null) ShowSeasonArtworkPicker();
     }
 

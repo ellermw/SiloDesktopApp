@@ -52,8 +52,8 @@ internal static partial class ConditionalEditorsNativeFixture
             window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(520, 760));
             await Task.Delay(120);
             wire.TranslationAvailable = true;
-            await CaseAsync("metadata workspace nested episode and still picker", () => EpisodeWorkspaceAsync(owner, wire));
-            await CaseAsync("season translation and legacy all-artwork unlock", () => SeasonWorkspaceAsync(owner, wire));
+            await CaseAsync("metadata workspace nested episode and still picker", () => EpisodeWorkspaceAsync(owner, window, wire));
+            await CaseAsync("season summary and legacy all-artwork unlock", () => SeasonWorkspaceAsync(owner, window, wire));
             wire.CapabilityFailure = HttpStatusCode.InternalServerError;
             await CaseAsync("season editor survives capability failure", () => StandaloneEditorAsync(owner, wire.Season, resetEnabled: false));
             wire.CapabilityFailure = null;
@@ -110,7 +110,7 @@ internal static partial class ConditionalEditorsNativeFixture
         finally { ForceClose(dialog); await showing; }
     }
 
-    private static async Task EpisodeWorkspaceAsync(FrameworkElement owner, WorkspaceWire wire)
+    private static async Task EpisodeWorkspaceAsync(FrameworkElement owner, Window window, WorkspaceWire wire)
     {
         var opening = new EditMetadataDialog(wire.Episode) { XamlRoot = owner.XamlRoot };
         var dialog = await PrepareWorkspaceAsync(opening);
@@ -137,10 +137,41 @@ internal static partial class ConditionalEditorsNativeFixture
             var apply = wire.Writes.Last();
             Check(apply.Path.EndsWith("/episode/images/apply") && apply.Body.GetProperty("type").GetString() == "still", "episode still apply targeted the wrong item or slot");
             Check(wire.Series.LockedFields.Count == 0 && wire.Season.LockedFields.Count == 0, "episode still locked its parent");
+            Invoke(WorkspaceButton(dialog, "season-back"));
+            await UntilAsync(() => Descendants<ToggleButton>(dialog).Any(button => Equals(button.Tag, "lock-episode-still") && button.IsEnabled));
+            var stillLock = Descendants<ToggleButton>(dialog).Single(button => Equals(button.Tag, "lock-episode-still"));
+            Check(stillLock.IsChecked == true, "opened episode still lock did not adopt apply readback");
+            wire.EpisodeLockGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var before = wire.Writes.Count;
+            Toggle(stillLock);
+            await UntilAsync(() => wire.Writes.Count > before && !stillLock.IsEnabled);
+            await CaptureWorkspaceSizesAsync(dialog, window, "episode-still-lock-pending");
+            wire.EpisodeLockGate.SetResult(HttpStatusCode.Conflict);
+            await UntilAsync(() => stillLock.IsEnabled && stillLock.IsChecked == true);
+            wire.EpisodeLockGate = null;
+            Check(wire.Episode.LockedFields.SequenceEqual([17, 99]), "rejected still unlock changed a stored lock");
+            await CaptureWorkspaceSizesAsync(dialog, window, "episode-still-lock-rejected");
+            Toggle(stillLock);
+            await UntilAsync(() => stillLock.IsEnabled && stillLock.IsChecked == false && wire.Episode.LockedFields.SequenceEqual([99]));
+            Check(wire.Writes.Last().Path.EndsWith("/items/episode")
+                && wire.Writes.Last().Body.EnumerateObject().Select(member => member.Name).SequenceEqual(["locked_fields"]),
+                "still unlock sent another field or targeted a different item");
+
+            Invoke(WorkspaceButton(dialog, "artwork"));
+            await UntilAsync(() => Descendants<Button>(dialog).Any(button => Equals(button.Tag, "lock-all") && button.IsEnabled));
+            var all = WorkspaceButton(dialog, "lock-all");
+            Invoke(all);
+            await UntilAsync(() => wire.Series.LockedFields.Contains(ItemArtworkUpload.AllImagesLock) && all.IsEnabled);
+            Invoke(WorkspaceButton(dialog, "seasons"));
+            Check(!stillLock.IsEnabled && stillLock.IsChecked == true, "series lock did not cover episode still");
+            await CaptureWorkspaceSizesAsync(dialog, window, "episode-still-lock-inherited");
+            Invoke(WorkspaceButton(dialog, "artwork"));
+            Invoke(all);
+            await UntilAsync(() => wire.Series.LockedFields.Count == 0 && all.IsEnabled);
             Close(dialog);
             await showing;
         }
-        finally { ForceClose(dialog); await showing; }
+        finally { wire.EpisodeLockGate?.TrySetResult(HttpStatusCode.Conflict); wire.EpisodeLockGate = null; ForceClose(dialog); await showing; }
     }
 
     private static async Task CaptureWorkspaceSizesAsync(EditMetadataDialog dialog, Window window, string state)
@@ -224,7 +255,7 @@ internal static partial class ConditionalEditorsNativeFixture
         => Descendants<TextBlock>(Field<Dictionary<string, StackPanel>>(editor, "_sections")["general"])
             .Any(text => Localized.GetText(text) == "web.item.translate.heading");
 
-    private static async Task SeasonWorkspaceAsync(FrameworkElement owner, WorkspaceWire wire)
+    private static async Task SeasonWorkspaceAsync(FrameworkElement owner, Window window, WorkspaceWire wire)
     {
         wire.Season.LockedFields = [10, 15, 99];
         var opening = new EditMetadataDialog(wire.Season) { XamlRoot = owner.XamlRoot };
@@ -238,12 +269,15 @@ internal static partial class ConditionalEditorsNativeFixture
                 && Field<EditMetadataDialog?>(dialog, "_activeSeasonEditor") == null,
                 "season route did not stop at the selected season");
             await CaptureAsync(dialog, "metadata-workspace-season-entry-narrow.png");
-            Invoke(Descendants<Button>(dialog).Single(button => Equals(button.Tag, "season") && Equals(button.Content, "Edit season")));
+            Check(Descendants<TextBlock>(dialog).Any(text => text.Text == wire.Season.Overview)
+                && Descendants<TextBlock>(dialog).Any(text => text.Text == "Locked fields: 3"),
+                "season summary does not show the overview and current locked field count");
+            await CaptureWorkspaceSizesAsync(dialog, window, "season-summary");
+            Invoke(WorkspaceButton(dialog, "season-artwork"));
             await UntilAsync(() => Field<EditMetadataDialog?>(dialog, "_activeSeasonEditor") is { } active && HasTranslation(active),
                 () => "season translation panel is missing");
             var editor = Field<EditMetadataDialog>(dialog, "_activeSeasonEditor");
-            var frame = Field<Grid>(editor, "_embeddedFrame");
-            Invoke(Descendants<Button>(frame).Single(button => Equals(button.Tag, "artwork")));
+            Check(Field<string>(editor, "_workspaceTab") == "artwork", "Change artwork did not select the Artwork tab in the season editor");
             var rail = Field<StackPanel>(editor, "_artworkRail");
             var unlock = rail.Children.OfType<Button>().Single(button => Equals(button.Tag, "lock-all"));
             var poster = Descendants<ToggleButton>(rail).Single(button => Equals(button.Tag, "lock-poster"));
@@ -343,13 +377,15 @@ internal static partial class ConditionalEditorsNativeFixture
     {
         internal MediaItemDetail Movie { get; } = new() { Type = "movie", ContentId = "movie", Title = "Fixture movie", LockedFields = [15, 99] };
         internal MediaItemDetail Series { get; } = new() { Type = "series", ContentId = "show", Title = "Fixture show" };
-        internal MediaItemDetail Season { get; } = new() { Type = "season", ContentId = "season", SeriesId = "show", SeasonNumber = 0, Title = "Specials" };
+        internal MediaItemDetail Season { get; } = new() { Type = "season", ContentId = "season", SeriesId = "show", SeasonNumber = 0, Title = "Specials",
+            AirDate = "2026-01-02", Overview = "The season follows the crew on an unexpected detour while they look for a new home." };
         internal MediaItemDetail Episode { get; } = new() { Type = "episode", ContentId = "episode", SeriesId = "show", SeasonNumber = 0, EpisodeNumber = 1, Title = "An episode", LockedFields = [99] };
         internal List<Write> Writes { get; } = [];
         internal int ImageReads, ListingReads, JobReads;
         internal bool Curator, TranslationAvailable;
         internal HttpStatusCode? CapabilityFailure, ListingFailure, SeriesFailure;
         internal TaskCompletionSource? RefreshGate;
+        internal TaskCompletionSource<HttpStatusCode>? EpisodeLockGate;
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -396,6 +432,8 @@ internal static partial class ConditionalEditorsNativeFixture
             {
                 using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
                 Writes.Add(new(path, body.RootElement.Clone()));
+                if (item == Episode && body.RootElement.TryGetProperty("locked_fields", out _) && EpisodeLockGate is { } lockGate)
+                    return Response(await lockGate.Task.WaitAsync(ct), "{}");
                 if (path.EndsWith("/images/apply"))
                 {
                     var slot = body.RootElement.GetProperty("type").GetString()!;

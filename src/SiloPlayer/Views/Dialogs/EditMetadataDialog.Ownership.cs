@@ -35,6 +35,7 @@ public sealed partial class EditMetadataDialog
         _inlineSeasonPicker?._refreshImageSelection?.Invoke();
         _workspaceArtworkRefresh?.Invoke();
         _workspaceHost?._workspaceArtworkRefresh?.Invoke();
+        RefreshSeasonBrowse();
         UpdateWorkspaceFooter();
     }
 
@@ -112,6 +113,7 @@ public sealed partial class EditMetadataDialog
         _workspaceHost?.UpdateArtworkChild(refreshed);
         _workspaceArtworkRefresh?.Invoke();
         _activeSeasonEditor?._workspaceArtworkRefresh?.Invoke();
+        RefreshSeasonBrowse();
     }
 
     private async Task<MediaItemDetail?> RunOwnedWriteAsync(Func<CancellationToken, Task> write, string? targetId = null)
@@ -140,7 +142,7 @@ public sealed partial class EditMetadataDialog
                 }
                 // Publish the committed write even if its reconciliation fails
                 // or the initiating dialog has already closed.
-                if (CurrentIdentity()) DispatcherQueue.TryEnqueue(() => { if (CurrentIdentity()) Changed(); });
+                if (CurrentIdentity()) DispatcherQueue.TryEnqueue(() => { if (CurrentIdentity()) Changed(targetId); });
             }, async ct =>
             {
                 if (!CurrentIdentity()) throw new OperationCanceledException(ct);

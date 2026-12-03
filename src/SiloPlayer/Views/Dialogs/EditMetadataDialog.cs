@@ -327,7 +327,8 @@ public sealed partial class EditMetadataDialog : ContentDialog
         catch (Exception ex) { if (CurrentOwner && owner == _owner) ToolTipService.SetToolTip(_reset, "Reset availability could not be checked. Reopen the editor to retry. " + ex.DisplayMessage()); }
     }
     private ToastService Toast() => App.Services.GetRequiredService<ToastService>();
-    private void Changed() => WeakReferenceMessenger.Default.Send(new MediaSurfaceChanged(MediaSurfaceChangeKind.ItemMetadataRefreshed, _item.ContentId, _item.SeriesId));
+    private void Changed(string? childId = null) => WeakReferenceMessenger.Default.Send(new MediaSurfaceChanged(
+        MediaSurfaceChangeKind.ItemMetadataRefreshed, childId ?? _item.ContentId, childId == null ? _item.SeriesId : _item.ContentId));
     private void BuildFields(StackPanel panel, string section)
     {
         foreach (var key in MetadataEditorFormPolicy.FieldsFor(_item.Type, section))
