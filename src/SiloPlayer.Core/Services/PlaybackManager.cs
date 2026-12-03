@@ -25,6 +25,7 @@ public partial class PlaybackManager : IDisposable
     private PlaybackPlanV3? _currentPlanV3;
     private PlaybackClientCapabilitiesV3? _clientCapabilitiesV3;
     private PlaybackClientContextV3? _clientContextV3;
+    private string? _progressPersistenceV3;
     private string? _playbackAttemptIdV3;
     private string? _planAttemptIdV3;
     private string _qualityPreferenceV3 = "auto";
@@ -236,8 +237,22 @@ public partial class PlaybackManager : IDisposable
         LogToStateTrace($"StartSession v3: fileId={fileId}, pos={startPosition}, force={forceStartPosition}, attempt={request.PlaybackAttemptId}, codecs_video=[{string.Join(",", capabilities.CodecsVideo)}], codecs_audio=[{string.Join(",", capabilities.CodecsAudio)}], max_res={capabilities.MaxResolution}, hdr={capabilities.Hdr}");
 
         await ConfigureConnectionStartAsync(request, preferences, ct, owner).ConfigureAwait(false);
-        var decision = await _playbackApi.StartPlaybackV3Async(request, ct, owner).ConfigureAwait(false);
+        var decision = await StartWithReplayReplacementAsync(request, ct, owner).ConfigureAwait(false);
         return await AcceptStartedDecisionAsync(request, decision, subtitleRevision, audioRevision, ct).ConfigureAwait(false);
+    }
+
+    private static bool RequiresReplayReplacement(PlaybackDecisionResponseV3 decision) =>
+        decision is { Outcome: "adaptation_unavailable", Terminal: { Reason: "replacement_required", Retryable: true } };
+
+    private async Task<PlaybackDecisionResponseV3> StartWithReplayReplacementAsync(PlaybackStartRequestV3 request,
+        CancellationToken ct, ApiIdentityContext owner)
+    {
+        var decision = await _playbackApi.StartPlaybackV3Async(request, ct, owner).ConfigureAwait(false);
+        if (!RequiresReplayReplacement(decision)) return decision;
+
+        ct.ThrowIfCancellationRequested();
+        request.PlaybackAttemptId = Guid.NewGuid().ToString();
+        return await _playbackApi.StartPlaybackV3Async(request, ct, owner).ConfigureAwait(false);
     }
 
     private async Task<PlaybackStartResponse> AcceptStartedDecisionAsync(
@@ -269,6 +284,7 @@ public partial class PlaybackManager : IDisposable
         _currentPlanV3 = decision.PlaybackPlan;
         _clientCapabilitiesV3 = request.ClientCapabilities;
         _clientContextV3 = request.ClientPlaybackContext;
+        _progressPersistenceV3 = request.ProgressPersistence;
         _playbackAttemptIdV3 = request.PlaybackAttemptId;
         _planAttemptIdV3 = Guid.NewGuid().ToString();
         _qualityPreferenceV3 = request.QualityPreference;
@@ -372,7 +388,7 @@ public partial class PlaybackManager : IDisposable
             decision.PlaybackPlan == null)
         {
             var terminal = decision.Terminal;
-            var detail = terminal?.Message;
+            var detail = terminal?.Reason == "replacement_required" ? null : terminal?.Message;
             if (string.IsNullOrWhiteSpace(detail) &&
                 !PlaybackFailureDescription.IsAccountLimitReason(terminal?.Reason))
                 detail = "The server could not find a compatible playback route.";
@@ -831,6 +847,8 @@ public partial class PlaybackManager : IDisposable
         Func<PlaybackStartResponse, bool>? tryAdopt, bool inventoryRefresh = false, bool retryRecovery = false)
     {
         if (currentOwner?.Invoke() == false) throw new OperationCanceledException("Playback replan owner changed.", ct);
+        var previousSession = CurrentSession;
+        var identity = _apiClient.CaptureIdentityContext();
         var plan = _currentPlanV3
             ?? throw new InvalidOperationException("The active playback session does not have a protocol-v3 plan.");
         var sessionId = _sessionId
@@ -942,7 +960,8 @@ public partial class PlaybackManager : IDisposable
                 RecordMissingSession(sessionId);
                 throw new PlaybackSessionMissingException(sessionId, ex);
             }
-            catch (ApiException ex) when (retryRecovery && ex.StatusCode >= 500)
+            catch (ApiException ex) when (retryRecovery && ex.StatusCode >= 500 &&
+                ex is not { StatusCode: 503, ErrorCode: "dependency_unavailable", RetryAfterSeconds: not null })
             {
                 ct.ThrowIfCancellationRequested();
                 if (currentOwner?.Invoke() == false)
@@ -952,9 +971,61 @@ public partial class PlaybackManager : IDisposable
                 await Task.Delay(RecoveryReplanRetryDelay * attempt, ct).ConfigureAwait(false);
             }
         }
+        PlaybackStartRequestV3? replacement = null;
+        bool OwnsReplacement() => !ct.IsCancellationRequested && _apiClient.IsCurrentIdentityContext(identity) &&
+            ReferenceEquals(CurrentSession, previousSession) && _sessionId == sessionId && currentOwner?.Invoke() != false;
+        if (RequiresReplayReplacement(decision))
+        {
+            if (!OwnsReplacement()) throw new OperationCanceledException("Playback replan owner changed.", ct);
+            replacement = new PlaybackStartRequestV3
+            {
+                ClientFeatures = _connectionFeatures.ToList(),
+                FileId = plan.EffectiveMediaFileId,
+                AllowAlternateVersions = false,
+                ProfileId = identity.ProfileId ?? "",
+                StartPosition = request.PositionSeconds,
+                QualityPreference = request.QualityPreference,
+                BandwidthCapKbps = request.BandwidthCapKbps,
+                BandwidthEstimateKbps = request.BandwidthEstimateKbps,
+                BandwidthEstimateSource = request.BandwidthEstimateSource,
+                ObservedThroughputKbps = request.ObservedThroughputKbps,
+                LearnedLimit = request.LearnedLimit,
+                AudioTrackId = selectedTracks.Audio?.Id,
+                AudioTrackIndex = selectedTracks.Audio?.Index,
+                SubtitleTrackId = selectedTracks.Subtitle?.Id,
+                SubtitleTrackIndex = selectedTracks.Subtitle?.Index,
+                ProgressPersistence = _progressPersistenceV3,
+                ClientCapabilities = capabilities,
+                ClientPlaybackContext = context,
+            };
+
+            // The replay leaves the old session allocated. Retire that exact
+            // session before opening another one, even at a one-stream limit.
+            lock (_trackIntentGate)
+            {
+                if (!OwnsReplacement()) throw new OperationCanceledException("Playback replan owner changed.", ct);
+                SessionRetirementPending = true;
+                StopProgressReporting();
+            }
+            await _progressGuard.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                if (!OwnsReplacement()) throw new OperationCanceledException("Playback replan owner changed.", ct);
+                try { await _playbackApi.StopPlaybackAsync(sessionId, ct).ConfigureAwait(false); }
+                catch (Exception ex) when (PlaybackSessionEndRules.IsSessionMissing(ex))
+                {
+                    // The outgoing session expired while the replay was in flight.
+                }
+            }
+            finally { _progressGuard.Release(); }
+            if (!OwnsReplacement()) throw new OperationCanceledException("Playback replan owner changed.", ct);
+            decision = await StartWithReplayReplacementAsync(replacement, ct, identity).ConfigureAwait(false);
+            playbackAttemptId = replacement.PlaybackAttemptId;
+        }
+
         void CommitHistory()
         {
-            if (recoveryAttempt != null) _recoveryAttemptHistory.CommitFailure(recoveryAttempt);
+            if (replacement == null && recoveryAttempt != null) _recoveryAttemptHistory.CommitFailure(recoveryAttempt);
             else _recoveryAttemptHistory.Reset();
         }
         void Publish(PlaybackStartResponse accepted, string streamUrl)
@@ -968,33 +1039,42 @@ public partial class PlaybackManager : IDisposable
             AcknowledgeAudioIntent(audioRevision);
             _lastReportedPosition = Math.Max(0, accepted.Position);
             StreamUrl = streamUrl;
+            if (replacement != null)
+            {
+                _playbackAttemptIdV3 = replacement.PlaybackAttemptId;
+                _connectionFeatures = replacement.ClientFeatures.ToArray();
+                SessionRetirementPending = false;
+                StartProgressReporting();
+            }
         }
         PlaybackStartResponse response;
-        if (currentOwner == null)
+        try
         {
-            // Validate delivery before publishing any accepted plan/session fields
-            // or history. A failed decision leaves the original owner intact.
-            response = AdoptProtocolV3Decision(decision, playbackAttemptId, request.QualityPreference, request.BandwidthCapKbps);
-            var streamUrl = PlaybackDeliveryUrl.Resolve(_apiClient.BaseUrl, response.StreamUrl);
-            CommitHistory();
-            Publish(response, streamUrl);
-        }
-        else lock (_trackIntentGate)
-        {
-            if (!currentOwner()) throw new OperationCanceledException("Playback replan owner changed.", ct);
-            response = AdoptProtocolV3Decision(decision, playbackAttemptId, request.QualityPreference, request.BandwidthCapKbps);
-            var streamUrl = PlaybackDeliveryUrl.Resolve(_apiClient.BaseUrl, response.StreamUrl);
-            var previousSession = CurrentSession;
-            CurrentSession = response;
-            if (tryAdopt?.Invoke(response) == false)
+            lock (_trackIntentGate)
             {
-                // CurrentSession readers share this gate. Roll back the private
-                // handoff before publishing any other plan/URL/intent metadata.
-                CurrentSession = previousSession;
-                throw new OperationCanceledException("Subtitle owner retired before publication.", ct);
+                if (replacement != null ? !OwnsReplacement() : currentOwner?.Invoke() == false)
+                    throw new OperationCanceledException("Playback replan owner changed.", ct);
+                response = AdoptProtocolV3Decision(decision, playbackAttemptId, request.QualityPreference, request.BandwidthCapKbps);
+                var streamUrl = PlaybackDeliveryUrl.Resolve(_apiClient.BaseUrl, response.StreamUrl);
+                if (tryAdopt != null)
+                {
+                    var outgoing = CurrentSession;
+                    CurrentSession = response;
+                    if (!tryAdopt(response))
+                    {
+                        // Restore the private handoff before releasing the gate.
+                        CurrentSession = outgoing;
+                        throw new OperationCanceledException("Subtitle owner retired before publication.", ct);
+                    }
+                }
+                CommitHistory();
+                Publish(response, streamUrl);
             }
-            CommitHistory();
-            Publish(response, streamUrl);
+        }
+        catch
+        {
+            if (replacement != null) await RetireUnadoptedStartAsync(decision).ConfigureAwait(false);
+            throw;
         }
         _ = RecordRouteEventAsync(response, "plan_selected");
         LogToStateTrace(
