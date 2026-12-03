@@ -288,6 +288,20 @@ internal static partial class ConditionalEditorsNativeFixture
             await UntilAsync(() => dialog.PrimaryButtonText == "Apply Backdrop" && dialog.IsPrimaryButtonEnabled);
             var backdropCard = Descendants<Border>(dialog).Single(border => Equals(border.Tag, "artwork-card-season-backdrop"));
             await CaptureWorkspaceSizesAsync(dialog, window, "season-artwork-draft", backdropCard);
+            {
+                // Side by side, the slot list fills its column: when it has to scroll, Lock all ends at the body's bottom padding, and the body itself does not scroll.
+                window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(WorkspaceSizes[0].Width, WorkspaceSizes[0].Height));
+                var body = Field<ScrollViewer>(dialog, "_scroll");
+                var slotList = Field<ScrollViewer>(dialog, "_artworkSlotScroll");
+                var lockAll = WorkspaceButton(dialog, "lock-all");
+                double RailGap() => body.ActualHeight - body.Padding.Bottom - lockAll.TransformToVisual(body).TransformPoint(new Windows.Foundation.Point(0, lockAll.ActualHeight)).Y;
+                await Task.Delay(300);
+                await UntilAsync(() => RailGap() >= -.5 && (slotList.ScrollableHeight < 1 || RailGap() < 12) && body.ScrollableHeight < 1,
+                    () => $"the season slot list does not fill its column (gap {RailGap():0.#}, list scrolls {slotList.ScrollableHeight:0.#}, body scrolls {body.ScrollableHeight:0.#})");
+                Program.Log($"TRACE: season slot list gap {RailGap():0.#}, list scrolls {slotList.ScrollableHeight:0.#}, max {slotList.MaxHeight:0.#}.");
+                window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(WorkspaceSizes[^1].Width, WorkspaceSizes[^1].Height));
+                await Task.Delay(140);
+            }
             Save(dialog);
             await UntilAsync(() => dialog.CloseButtonText == "Done" && wire.Season.LockedFields.SequenceEqual([14, 15]));
             Check(wire.Writes.Last().Path.EndsWith("/season/images/apply"), "season backdrop apply targeted the wrong item");

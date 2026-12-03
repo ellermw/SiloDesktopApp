@@ -40,7 +40,10 @@ public sealed partial class EditMetadataDialog
         var horizontal = CanBrowseArtwork && !sideBySide;
         _artworkSlotScroll!.HorizontalScrollBarVisibility = horizontal ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled;
         _artworkSlotScroll.VerticalScrollBarVisibility = sideBySide ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled;
+        _artworkSideBySide = sideBySide;
+        // A first bound that always fits; FitArtworkRail then gives the list the room the laid-out rail really has.
         _artworkSlotScroll.MaxHeight = sideBySide && _root.Height > 150 ? _root.Height - 145 : double.PositiveInfinity;
+        FitArtworkRail();
         _artworkSlotScroll.Padding = sideBySide ? new Thickness(0, 0, 10, 0)
             : horizontal ? new Thickness(0, 0, 0, 10) : new Thickness(0);
         var direction = horizontal ? Orientation.Horizontal : Orientation.Vertical;
@@ -64,6 +67,22 @@ public sealed partial class EditMetadataDialog
             foreach (var card in group.Children.OfType<FrameworkElement>())
                 card.Width = horizontal ? 222 : double.NaN;
         }
+    }
+
+    private bool _artworkSideBySide;
+
+    /// <summary>
+    /// Side by side, the slot list fills its column (official aside: the list is <c>flex-1 overflow-y-auto</c> and Lock all stays under it): it takes
+    /// the body's height less what is above it and the rows under it, so it scrolls only when the column is full and leaves no unused room.
+    /// </summary>
+    private void FitArtworkRail()
+    {
+        if (!_artworkSideBySide || _artworkSlotScroll is not { IsLoaded: true, ActualHeight: > 0 } list || _artworkRail == null || _scroll.ActualHeight <= 150) return;
+        var top = list.TransformToVisual(_scroll).TransformPoint(new Windows.Foundation.Point(0, 0)).Y + _scroll.VerticalOffset;
+        var after = _artworkRail.Children.OfType<FrameworkElement>().SkipWhile(child => !ReferenceEquals(child, list)).Skip(1)
+            .Where(child => child.Visibility == Visibility.Visible).Sum(child => child.ActualHeight + _artworkRail.Spacing);
+        var room = Math.Floor(_scroll.ActualHeight - _scroll.Padding.Bottom - top - after - 2);
+        if (room >= 120 && Math.Abs(list.MaxHeight - room) > .5) list.MaxHeight = room;
     }
 
     private TextBlock ArtworkSectionHeading(string key, string fallback) => new()

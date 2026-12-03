@@ -87,8 +87,11 @@ public sealed partial class EditMetadataDialog
         _artworkSlotGroups = new StackPanel { Spacing = 12, Children = { primary } };
         _artworkSlotScroll = new ScrollViewer { Content = _artworkSlotGroups, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
         _artworkRail.Children.Add(_artworkSlotScroll);
+        // The list is refitted once the rail or the body has a new size (a resize, a text size, the hint or a notice appearing).
+        _artworkRail.SizeChanged += (_, _) => FitArtworkRail();
+        _scroll.SizeChanged += (_, _) => FitArtworkRail();
 
-        var rows = new List<(string Slot, Button Preview, Image Image, ToggleButton Lock, TextBlock Status)>();
+        var rows =new List<(string Slot, Button Preview, Image Image, ToggleButton Lock, TextBlock Status)>();
         foreach (var slot in ItemArtworkUpload.SlotsFor(_item.Type))
         {
             var name = ArtworkSlotName(slot);
