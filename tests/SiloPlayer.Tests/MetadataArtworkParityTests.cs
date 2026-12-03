@@ -105,6 +105,27 @@ public sealed class MetadataArtworkParityTests
         Assert.Equal("still", wire.Requests[3].Body);
     }
 
+    [Theory]
+    [InlineData("season", "poster", 14)]
+    [InlineData("season", "backdrop", 15)]
+    [InlineData("episode", "still", 17)]
+    public async Task NestedArtworkLockUpdateSendsOnlyTheLockList(string type, string slot, int field)
+    {
+        using var wire = new Wire(_ => "{}");
+        var (_, api) = Create(wire);
+        var locks = ItemArtworkUpload.UpdateLocks([0, 99], ItemArtworkUpload.SlotLock(slot), true);
+
+        await api.UpdateMetadataAsync(type + "/1", new Dictionary<string, object?> { ["locked_fields"] = locks });
+
+        var patch = Assert.Single(wire.Requests);
+        Assert.Equal(HttpMethod.Patch, patch.Method);
+        Assert.Equal($"/api/v2/admin/items/{type}%2F1/metadata", patch.Path);
+        using var body = JsonDocument.Parse(patch.Body!);
+        var member = Assert.Single(body.RootElement.EnumerateObject());
+        Assert.Equal("locked_fields", member.Name);
+        Assert.Equal([0, field, 99], member.Value.EnumerateArray().Select(value => value.GetInt32()).ToArray());
+    }
+
     private static (SiloApiClient Client, MediaMaintenanceApi Api) Create(Wire wire)
     {
         var client = new SiloApiClient(new HttpClient(wire));

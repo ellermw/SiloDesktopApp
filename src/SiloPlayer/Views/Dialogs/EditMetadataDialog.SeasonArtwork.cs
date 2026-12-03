@@ -37,32 +37,54 @@ public sealed partial class EditMetadataDialog
 
     private void ReflowSeasonArtwork(bool sideBySide)
     {
-        if (_seasonSlotScroll == null) return;
         var horizontal = CanBrowseArtwork && !sideBySide;
-        _seasonSlotScroll.HorizontalScrollBarVisibility = horizontal ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled;
-        _seasonSlotScroll.VerticalScrollBarVisibility = sideBySide ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled;
-        _seasonSlotScroll.MaxHeight = sideBySide && _root.Height > 280 ? _root.Height - 280 : double.PositiveInfinity;
-        _artworkSeasonRail!.Orientation = horizontal ? Orientation.Horizontal : Orientation.Vertical;
-        foreach (var section in _artworkSeasonRail.Children.OfType<StackPanel>())
+        _artworkSlotScroll!.HorizontalScrollBarVisibility = horizontal ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled;
+        _artworkSlotScroll.VerticalScrollBarVisibility = sideBySide ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled;
+        _artworkSlotScroll.MaxHeight = sideBySide && _root.Height > 150 ? _root.Height - 145 : double.PositiveInfinity;
+        _artworkSlotScroll.Padding = sideBySide ? new Thickness(0, 0, 10, 0)
+            : horizontal ? new Thickness(0, 0, 0, 10) : new Thickness(0);
+        var direction = horizontal ? Orientation.Horizontal : Orientation.Vertical;
+        _artworkSlotGroups!.Orientation = direction;
+        SetSlotOrientation(_primaryArtworkSlots!);
+        var button = _artworkLockAllButton!;
+        var index = sideBySide ? _artworkRail!.Children.Count - 1 : 0;
+        if (_artworkRail!.Children.IndexOf(button) != index)
         {
-            if (section.Children.OfType<StackPanel>().FirstOrDefault() is not { } group) continue;
-            group.Orientation = _artworkSeasonRail.Orientation;
-            foreach (var card in group.Children.OfType<Border>())
+            _artworkRail.Children.Remove(button);
+            _artworkRail.Children.Insert(index, button);
+        }
+        if (_artworkSeasonRail == null) return;
+        _artworkSeasonRail.Orientation = direction;
+        foreach (var section in _artworkSeasonRail.Children.OfType<StackPanel>())
+            if (section.Children.OfType<StackPanel>().FirstOrDefault() is { } group) SetSlotOrientation(group);
+
+        void SetSlotOrientation(StackPanel group)
+        {
+            group.Orientation = direction;
+            foreach (var card in group.Children.OfType<FrameworkElement>())
                 card.Width = horizontal ? 222 : double.NaN;
         }
     }
 
+    private TextBlock ArtworkSectionHeading(string key, string fallback) => new()
+    {
+        Text = AppStrings.Uppercase(AppStrings.Get(key, fallback: fallback)), FontSize = 11,
+        FontWeight = FontWeights.SemiBold, Foreground = Brush("SecondaryTextBrush"), TextWrapping = TextWrapping.Wrap,
+    };
+
     private async Task LoadArtworkSeasonsAsync()
     {
-        if (_artworkSeasonRail == null || _artworkSeasonsLoading || _artworkSeasonsLoaded || !CurrentOwner) return;
+        if (_artworkSeasonRail == null || _artworkSeasonNotice == null || _artworkSeasonsLoading || _artworkSeasonsLoaded || !CurrentOwner) return;
         _artworkSeasonsLoading = true;
-        _artworkSeasonRail.Children.Clear();
-        _artworkSeasonRail.Children.Add(new ProgressRing { IsActive = true, Width = 24, Height = 24 });
+        _artworkSeasonNotice.Child = new ProgressRing { IsActive = true, Width = 24, Height = 24, HorizontalAlignment = HorizontalAlignment.Left };
+        _artworkSeasonNotice.Visibility = Visibility.Visible;
         try
         {
             var seasons = await GetWorkspaceSeasonsAsync();
             if (!CurrentOwner) return;
             _artworkSeasonRail.Children.Clear();
+            _artworkSeasonNotice.Visibility = Visibility.Collapsed;
+            _artworkSeasonNotice.Child = null;
             _artworkSeasonsLoaded = true;
             if (seasons.Count == 0) return;
             foreach (var season in seasons) _artworkChildren.TryAdd(season.ContentId, new());
@@ -70,12 +92,8 @@ public sealed partial class EditMetadataDialog
             {
                 var poster = slot == "poster";
                 var section = new StackPanel { Spacing = 6 };
-                section.Children.Add(new TextBlock
-                {
-                    Text = AppStrings.Uppercase(AppStrings.Get(poster ? "web.admin.metadata.artwork.seasonPosters" : "web.admin.metadata.artwork.seasonBackdrops",
-                        fallback: poster ? "Season posters" : "Season backdrops")),
-                    FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = Brush("SecondaryTextBrush"),
-                });
+                section.Children.Add(ArtworkSectionHeading(poster ? "web.admin.metadata.artwork.seasonPosters" : "web.admin.metadata.artwork.seasonBackdrops",
+                    poster ? "Season posters" : "Season backdrops"));
                 Panel group;
                 if (CanBrowseArtwork) group = new StackPanel { Spacing = 6 };
                 else
@@ -105,7 +123,8 @@ public sealed partial class EditMetadataDialog
             _artworkSeasonsLoaded = false;
             _seasonSlotRefreshers.Clear();
             _artworkSeasonRail.Children.Clear();
-            _artworkSeasonRail.Children.Add(ArtworkRetry(LoadArtworkSeasonsAsync));
+            _artworkSeasonNotice.Child = ArtworkRetry(LoadArtworkSeasonsAsync);
+            _artworkSeasonNotice.Visibility = Visibility.Visible;
         }
         finally { _artworkSeasonsLoading = false; }
     }
@@ -136,7 +155,7 @@ public sealed partial class EditMetadataDialog
         Grid.SetColumn(toggle, 1);
         row.Children.Add(toggle);
         var content = new StackPanel { Spacing = 6, Children = { row } };
-        var card = new Border { Child = content, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8),
+        var card = new Border { Tag = "artwork-card-" + tag, Child = content, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8),
             VerticalAlignment = VerticalAlignment.Top, Padding = new Thickness(CanBrowseArtwork ? 3 : 8), Background = Brush("SurfaceRaisedBrush") };
         Button? preview = null;
         if (CanBrowseArtwork)
@@ -156,7 +175,11 @@ public sealed partial class EditMetadataDialog
                 HorizontalContentAlignment = HorizontalAlignment.Stretch, Style = (Style)Application.Current.Resources["GhostButtonStyle"],
             };
             AutomationProperties.SetName(preview, season.Title + " " + slotName);
-            preview.Click += (_, _) => SelectArtworkTarget(season.ContentId, slot, preview);
+            preview.Click += (_, _) =>
+            {
+                card.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+                SelectArtworkTarget(season.ContentId, slot, preview);
+            };
             row.Children.Add(preview);
         }
         else

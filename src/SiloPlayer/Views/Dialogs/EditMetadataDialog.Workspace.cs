@@ -220,11 +220,10 @@ public sealed partial class EditMetadataDialog
     {
         if (_heroTitle == null) return;
         _heroTitle.Text = _item.Title;
-        var type = TypeBadge(_item.Type).Text;
+        var type = _item.Type == "series" ? AppStrings.Get("web.admin.metadata.type.show", fallback: "Show") : TypeBadge(_item.Type).Text;
         var lockCount = _item.LockedFields.Count;
         var lockText = lockCount == 0 ? AppStrings.Get("web.admin.metadata.noLocks", fallback: "No locked fields")
-            : AppStrings.Get("web.item.editMetadata.lockedCount",
-                new Dictionary<string, object?> { ["count"] = lockCount.ToString("N0", AppStrings.FormatCulture) }, $"{lockCount} locked");
+            : CountText("web.admin.metadata.lockedFields", lockCount, "Locked fields: ");
         _heroFacts!.Text = string.Join(" · ", new[]
         {
             type, _item.Year > 0 ? _item.Year.ToString(AppStrings.FormatCulture) : "",
@@ -323,7 +322,7 @@ public sealed partial class EditMetadataDialog
         PrimaryButtonText = hasDraft
             ? pending ? AppStrings.Get("web.item.dialog.saving") : artwork ? editor!._artworkApplyText ?? "" : AppStrings.Get("web.item.editMetadata.saveChanges")
             : "";
-        CloseButtonText = hasDraft ? AppStrings.Get("web.shell.unsavedChanges.discard", fallback: "Discard changes") : AppStrings.Get("common.done", fallback: "Done");
+        CloseButtonText = hasDraft ? AppStrings.Get("web.shell.unsavedChanges.discard", fallback: "Discard") : AppStrings.Get("common.done", fallback: "Done");
         IsPrimaryButtonEnabled = hasDraft && !pending && editor?.CurrentOwner == true;
         if (_workspaceRefresh != null) _workspaceRefresh.IsEnabled = CurrentOwner && !WritePending && !_followingWorkspaceRefresh;
     }
@@ -362,11 +361,11 @@ public sealed partial class EditMetadataDialog
         });
         content.Children.Add(new TextBlock
         {
-            Text = AppStrings.Get("web.shell.unsavedChanges.description", fallback: "Your unsaved changes will be lost."),
+            Text = AppStrings.Get("web.shell.unsavedChanges.description", fallback: "This page has edits that were never saved. Leaving now throws them away."),
             TextWrapping = TextWrapping.Wrap,
         });
         var cancel = WorkspaceButton("common.cancel", "Cancel", "cancel");
-        var confirm = WorkspaceButton("web.shell.unsavedChanges.discard", "Discard changes", "discard");
+        var confirm = WorkspaceButton("web.shell.unsavedChanges.discard", "Discard", "discard");
         confirm.Style = (Style)Application.Current.Resources["DestructiveButtonStyle"];
         content.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { cancel, confirm } });
         var flyout = new Flyout { Content = content };

@@ -148,7 +148,7 @@ public sealed partial class EditMetadataDialog
         catch (OperationCanceledException) when (!CurrentSeasonRead(read)) { }
         catch (Exception)
         {
-            if (CurrentSeasonRead(read)) ShowSeasonMessage("web.admin.metadata.loadFailed", "Could not load metadata", () => SelectSeasonAsync(season));
+            if (CurrentSeasonRead(read)) ShowSeasonMessage("web.admin.metadata.loadFailed", "This title could not be loaded.", () => SelectSeasonAsync(season));
         }
         finally { if (ReferenceEquals(_seasonRead, read)) _seasonRead = null; }
     }
@@ -165,8 +165,7 @@ public sealed partial class EditMetadataDialog
             var title = new TextBlock { Text = season.Title, TextTrimming = TextTrimming.CharacterEllipsis, FontSize = 12 };
             var count = new TextBlock
             {
-                Text = AppStrings.Get("web.admin.metadata.episodeCount",
-                    new Dictionary<string, object?> { ["count"] = season.EpisodeCount.ToString("N0", AppStrings.FormatCulture) }, $"{season.EpisodeCount} episodes"),
+                Text = CountText("web.admin.metadata.episodeCount", season.EpisodeCount, "Episodes: "),
                 FontSize = 11, Foreground = Brush("SecondaryTextBrush"), TextWrapping = TextWrapping.Wrap,
             };
             var card = new Button
@@ -217,8 +216,10 @@ public sealed partial class EditMetadataDialog
         {
             var detail = _artworkChildren[season.ContentId].Detail!;
             title.Text = detail.Title;
-            airDate.Text = DateOnly.TryParseExact(detail.AirDate, "yyyy-MM-dd", AppStrings.FormatCulture,
-                System.Globalization.DateTimeStyles.None, out var date) ? date.ToString("d", AppStrings.FormatCulture) : detail.AirDate ?? "";
+            airDate.Text = DateTime.TryParseExact(detail.AirDate, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out var date)
+                ? DisplayDateFormatting.MonthNameDate(date, preference: null, AppStrings.FormatCulture, AppStrings.Current.LocalizedFormats)
+                : detail.AirDate ?? "";
             airDate.Visibility = airDate.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
             locks.Text = CountText("web.admin.metadata.lockedFields", detail.LockedFields.Count, "Locked fields: ");
             lockFact.Visibility = detail.LockedFields.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -285,12 +286,12 @@ public sealed partial class EditMetadataDialog
         card.Children.Add(backdrop);
         var stillField = ItemArtworkUpload.SlotLock("still");
         var toggle = NestedArtworkLock("lock-" + id + "-still", "", locked => SetChildArtworkLockAsync(id, "episode", stillField, locked), still: true);
-        toggle.HorizontalAlignment = HorizontalAlignment.Right;
-        toggle.VerticalAlignment = VerticalAlignment.Top;
-        toggle.Margin = new Thickness(6);
-        toggle.Background = new SolidColorBrush(Microsoft.UI.Colors.Black) { Opacity = .75 };
-        toggle.CornerRadius = new CornerRadius(4);
-        backdrop.Children.Add(toggle);
+        var stillLock = new Border
+        {
+            Child = toggle, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(6), Background = new SolidColorBrush(Microsoft.UI.Colors.Black) { Opacity = .75 }, CornerRadius = new CornerRadius(4),
+        };
+        backdrop.Children.Add(stillLock);
         var retry = WorkspaceButton("web.admin.metadata.retry", "Try again", "retry-" + id + "-still");
         retry.HorizontalAlignment = HorizontalAlignment.Left;
         retry.VerticalAlignment = VerticalAlignment.Top;
@@ -321,7 +322,7 @@ public sealed partial class EditMetadataDialog
         {
             var child = _artworkChildren.GetValueOrDefault(id);
             var detail = child?.Detail;
-            toggle.Visibility = detail == null ? Visibility.Collapsed : Visibility.Visible;
+            stillLock.Visibility = detail == null ? Visibility.Collapsed : Visibility.Visible;
             retry.Visibility = child?.Failed == true ? Visibility.Visible : Visibility.Collapsed;
             retry.IsEnabled = child?.Loading != true;
             if (detail != null) RefreshNestedArtworkLock(toggle, child!, id, stillField, still: true);
@@ -461,7 +462,7 @@ public sealed partial class EditMetadataDialog
         _seasonRows!.Children.Clear();
         _seasonRows.Children.Add(new TextBlock { Text = AppStrings.Get(key, fallback: fallback), TextWrapping = TextWrapping.Wrap }.Keyed(key));
         if (retry == null) return;
-        var button = WorkspaceButton("web.admin.metadata.retry", "Retry", "retry");
+        var button = WorkspaceButton("web.admin.metadata.retry", "Try again", "retry");
         button.Click += async (_, _) => await retry();
         _seasonRows.Children.Add(button);
     }

@@ -19,8 +19,10 @@ public sealed partial class EditMetadataDialog
 {
     private Grid? _artworkGrid;
     private StackPanel? _artworkRail, _artworkPickerPanel, _artworkSeasonRail;
-    private Border? _artworkPickerHost;
-    private ScrollViewer? _seasonSlotScroll;
+    private Border? _artworkPickerHost, _artworkSeasonNotice;
+    private ScrollViewer? _artworkSlotScroll;
+    private StackPanel? _artworkSlotGroups, _primaryArtworkSlots;
+    private Button? _artworkLockAllButton;
     private Dictionary<string, int> _artworkSlotCounts = [];
     private readonly List<Action> _seasonSlotRefreshers = [];
     private readonly Dictionary<string, ArtworkChild> _artworkChildren = [];
@@ -61,6 +63,7 @@ public sealed partial class EditMetadataDialog
         };
 
         var all = WorkspaceButton("web.admin.metadata.artwork.lockAll", "Lock all artwork", "lock-all");
+        _artworkLockAllButton = all;
         var canLockAll = _item.Type is "movie" or "series";
         all.Visibility = Visibility.Collapsed;
         var hint = new TextBlock { FontSize = 11, Foreground = Brush("SecondaryTextBrush"), TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
@@ -71,6 +74,19 @@ public sealed partial class EditMetadataDialog
         };
         _artworkRail.Children.Add(all);
         _artworkRail.Children.Add(hint);
+        _primaryArtworkSlots = new StackPanel { Spacing = 6 };
+        var primary = new StackPanel { Spacing = 6 };
+        if (canLockAll)
+        {
+            var series = _item.Type == "series";
+            primary.Children.Add(ArtworkSectionHeading(
+                series ? "web.admin.metadata.artwork.show" : "web.admin.metadata.artwork.movie",
+                series ? "Show artwork" : "Movie artwork"));
+        }
+        primary.Children.Add(_primaryArtworkSlots);
+        _artworkSlotGroups = new StackPanel { Spacing = 12, Children = { primary } };
+        _artworkSlotScroll = new ScrollViewer { Content = _artworkSlotGroups, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        _artworkRail.Children.Add(_artworkSlotScroll);
 
         var rows = new List<(string Slot, Button Preview, Image Image, ToggleButton Lock, TextBlock Status)>();
         foreach (var slot in ItemArtworkUpload.SlotsFor(_item.Type))
@@ -120,14 +136,15 @@ public sealed partial class EditMetadataDialog
             row.Children.Add(preview);
             Grid.SetColumn(toggle, 1);
             row.Children.Add(toggle);
-            _artworkRail.Children.Add(row);
+            _primaryArtworkSlots.Children.Add(row);
             rows.Add((slot, preview, image, toggle, status));
         }
         if (_item.Type == "series")
         {
+            _artworkSeasonNotice = new Border { Visibility = Visibility.Collapsed };
+            _artworkRail.Children.Insert(_artworkRail.Children.Count - 1, _artworkSeasonNotice);
             _artworkSeasonRail = new StackPanel { Spacing = 12 };
-            _seasonSlotScroll = new ScrollViewer { Content = _artworkSeasonRail, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
-            _artworkRail.Children.Add(_seasonSlotScroll);
+            _artworkSlotGroups.Children.Add(_artworkSeasonRail);
         }
         _activeArtworkSlot = rows[0].Slot;
         _workspaceArtworkRefresh = () =>
@@ -144,8 +161,9 @@ public sealed partial class EditMetadataDialog
             hint.Text = allLocked
                 ? AppStrings.Get(_item.Type == "series" ? "web.admin.metadata.artwork.allLockedShow" : "web.admin.metadata.artwork.allLocked",
                     fallback: _item.Type == "series" ? "All artwork is locked, including seasons and episodes." : "All artwork is locked.")
-                : "";
-            hint.Visibility = allLocked ? Visibility.Visible : Visibility.Collapsed;
+                : AppStrings.Get("web.admin.metadata.artwork.intro",
+                    fallback: "Lock an image to keep it through metadata refreshes. Choosing or uploading an image locks it.");
+            hint.Visibility = allLocked || !canPickImages && canLockAll ? Visibility.Visible : Visibility.Collapsed;
             _renderingArtworkLocks = true;
             try
             {
@@ -189,7 +207,7 @@ public sealed partial class EditMetadataDialog
         "poster" => AppStrings.Get("web.admin.metadata.artwork.poster", fallback: "Poster"),
         "backdrop" => AppStrings.Get("web.admin.metadata.artwork.backdrop", fallback: "Backdrop"),
         "logo" => AppStrings.Get("web.admin.metadata.artwork.logo", fallback: "Logo"),
-        _ => AppStrings.Get("web.admin.metadata.artwork.still", fallback: "Still"),
+        _ => AppStrings.Get("web.item.images.stills", fallback: "Stills"),
     };
 
     private async Task SetArtworkLockAsync(int field, bool locked)
@@ -210,7 +228,7 @@ public sealed partial class EditMetadataDialog
                 var catalog = App.Services.GetRequiredService<CatalogApi>();
                 var current = await catalog.GetItemDetailAsync(_identityOwner, _item.ContentId, ct);
                 if (current.ContentId != _item.ContentId || current.Type != _item.Type)
-                    throw new InvalidOperationException(AppStrings.Get("web.admin.metadata.loadFailed", fallback: "Could not load metadata"));
+                    throw new InvalidOperationException(ArtworkLoadFailed());
                 if (field != ItemArtworkUpload.AllImagesLock)
                 {
                     var parentLocked = false;
@@ -220,7 +238,7 @@ public sealed partial class EditMetadataDialog
                         parentLocked = parent.LockedFields.Contains(ItemArtworkUpload.AllImagesLock);
                     }
                     if (parentLocked || current.LockedFields.Contains(ItemArtworkUpload.AllImagesLock))
-                        throw new InvalidOperationException(AppStrings.Get("web.admin.metadata.artwork.allLocked", fallback: "Artwork is locked"));
+                        throw new InvalidOperationException(AppStrings.Get("web.admin.metadata.artwork.allLocked", fallback: "All artwork is locked."));
                 }
                 var locks = ItemArtworkUpload.UpdateLocks(current.LockedFields, field, locked);
                 var saved = await _api.UpdateMetadataAsync(_item.ContentId, new Dictionary<string, object?> { ["locked_fields"] = locks }, ct);
@@ -250,6 +268,7 @@ public sealed partial class EditMetadataDialog
         Grid.SetColumnSpan(_scroll, 2);
         _artworkPickerHost!.Visibility = CanBrowseArtwork ? Visibility.Visible : Visibility.Collapsed;
         var sideBySide = CanBrowseArtwork && (EditorXamlRoot?.Size.Width ?? 1100) >= 860;
+        _artworkGrid.ColumnSpacing = sideBySide ? 16 : 0;
         _artworkGrid.ColumnDefinitions[0].Width = sideBySide ? new GridLength(272) : new GridLength(1, GridUnitType.Star);
         _artworkGrid.ColumnDefinitions[1].Width = sideBySide ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
         Grid.SetColumn(_artworkPickerHost, sideBySide ? 1 : 0);
