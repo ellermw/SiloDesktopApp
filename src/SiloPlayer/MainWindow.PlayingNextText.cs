@@ -38,6 +38,16 @@ public sealed partial class MainWindow
         ? AppStrings.Get("web.player.upNext.autoplayOn", fallback: "Auto-play is on")
         : AppStrings.Get("web.player.upNext.autoplayOff", fallback: "Auto-play is off");
 
+    // The WebUI says nothing while the still-watching limit holds the countdown, so this
+    // has no catalog key and stays English (native-only), like the shuffle wording.
+    internal static string PlayingNextStillWatchingText(int threshold, bool shuffle)
+    {
+        var one = shuffle ? "title" : "episode";
+        return threshold == 1
+            ? $"Still watching? Auto-play paused after 1 {one}."
+            : $"Still watching? Auto-play paused after {threshold} {one}s in a row.";
+    }
+
     /// <summary>Keys the screen's fixed labels once; they then follow the interface language.</summary>
     private void EnsurePlayingNextTextKeys()
     {
