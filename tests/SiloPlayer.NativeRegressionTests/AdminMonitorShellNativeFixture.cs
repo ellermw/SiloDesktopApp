@@ -226,7 +226,7 @@ internal static partial class AdminMonitorShellNativeFixture
             .AddSingleton(new AdminInsightsApi(client)).AddSingleton<AdminInsightsRefreshGate>().AddSingleton(new AdminPlaybackHistoryApi(client))
             .AddSingleton(new AdminPageRegistration(AdminRoute.PlaybackHistory, typeof(AdminPlaybackHistoryPage)))
             .AddSingleton<IDashboardLayoutCache, DashboardMemoryLayoutCache>().AddAdminInsights()
-            .AddSingleton<ThemeService>();
+            .AddSingleton<ThemeService>().AddSingleton<AccessibilityService>();
         if (mode == "sidebar-navigation")
             foreach (var leaf in AdminRouteCatalog.Sections.Where(section => section.Id != "monitor")
                 .SelectMany(section => section.Entries.OfType<AdminNavTopic>()).SelectMany(topic => topic.Leaves)
@@ -656,6 +656,42 @@ internal static partial class AdminMonitorShellNativeFixture
             // rounded-sm = --radius - 4px = 8px on the poster (the empty placeholder keeps the same radius).
             Check(Descendants(table).OfType<Border>().Any(b => (b.Width == 32 || b.Width == 40) && b.CornerRadius.TopLeft == 8), $"{width}: the poster has 8px corners");
             await CaptureAsync(frame, $"admin-activity-{width}x{height}.png");
+        }
+        {
+            // Official #5613: the narrow header gives a cut title room. The title ends before the buttons with an ellipsis, and when the
+            // header's content is under 16.75rem at the current text size the logo tile is hidden.
+            var accessibility = ((IServiceProvider)typeof(SiloPlayer.App).GetField("_services", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!)
+                .GetRequiredService<AccessibilityService>();
+            var narrowHeader = (Border)Field(shell, "_narrowHeader")!;
+            var narrowTitle = (TextBlock)Field(shell, "_narrowTitle")!;
+            var logoTile = (Border)Field(shell, "_narrowLogoTile")!;
+            var actions = ((Grid)narrowHeader.Child).Children.OfType<StackPanel>().Single();
+            var shownTitle = narrowTitle.Text;
+            try
+            {
+                narrowTitle.Text = "A very long administration page title that cannot fit on one line of a narrow header at any size";
+                foreach (var (width, scale) in new[] { (560, "default"), (360, "default"), (360, "x-large"), (320, "x-large") })
+                {
+                    window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(width, 900));
+                    accessibility.Apply(scale, "default", false, frame);
+                    await Task.Delay(400);
+                    frame.UpdateLayout();
+                    var compact = shell.ActualWidth - 50 < 16.75 * 16 * accessibility.TextScaleFactor;
+                    var titleEnd = narrowTitle.TransformToVisual(narrowHeader).TransformPoint(new Windows.Foundation.Point(narrowTitle.ActualWidth, 0)).X;
+                    var actionsStart = actions.TransformToVisual(narrowHeader).TransformPoint(new Windows.Foundation.Point(0, 0)).X;
+                    Check(narrowTitle.IsTextTrimmed && titleEnd <= actionsStart - 3.5,
+                        $"{width} {scale}: a long narrow-header title is cut with an ellipsis before the buttons (title ends {titleEnd:0.#}, buttons start {actionsStart:0.#})");
+                    Check(logoTile.Visibility == (compact ? Visibility.Collapsed : Visibility.Visible) && narrowTitle.ActualWidth > 20,
+                        $"{width} {scale}: the logo tile is {(compact ? "hidden" : "shown")} at {shell.ActualWidth:0.#} wide and the title keeps room ({narrowTitle.ActualWidth:0.#})");
+                    await CaptureAsync(narrowHeader, $"admin-narrow-header-{width}-{scale}.png");
+                }
+            }
+            finally
+            {
+                narrowTitle.Text = shownTitle;
+                accessibility.Apply("default", "default", false, frame);
+                await Task.Delay(300);
+            }
         }
         {
             // A filter row narrower than a whole group (a narrow window, long translated labels): the strip wraps, so every segment stays
