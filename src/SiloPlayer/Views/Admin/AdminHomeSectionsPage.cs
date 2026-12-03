@@ -614,17 +614,17 @@ public sealed partial class AdminHomeSectionsPage : Page, IAdminGutterScrollPage
         private string TitleCountSuffix => !AdminHomeSectionsKinds.HoldsCollections(Row.SectionType) && Row.ItemLimit > 0 ? AdminHomeSectionsDescription.TitleCount(Row.ItemLimit) : "";
         /// <summary>The dot between the parts of a meta line: a quiet separator.</summary>
         private static Microsoft.UI.Xaml.Documents.Run Dot() => new() { Text = " · ", Foreground = AdminHomeSectionsUi.Themed("SecondaryTextBrush"), FontWeight = FontWeights.Normal };
-        private string _collapsedKey = "";
+        private (bool Typed, string Title, string Words)? _collapsedKey;
         /// <summary>
         /// An off row's one line (official <c>ListRow</c>, collapsed): the name and the words after it are cut in their own boxes, so a name in the other
         /// script keeps its start, and the words are cut first. A typed name takes its own direction; the server's own (translated) title keeps the page's.
         /// </summary>
         private void FillCollapsed(Border host)
         {
-            if (Row.Enabled) { host.Child = null; _collapsedKey = ""; return; }
+            if (Row.Enabled) { host.Child = null; _collapsedKey = null; return; }
             var typed = string.IsNullOrEmpty(Row.TitleKey);
             var words = AdminHomeSectionsDescription.CollapsedText();
-            var key = (typed ? "typed|" : "server|") + Title + "|" + words;
+            var key = (typed, Title, words);
             if (key == _collapsedKey && host.Child != null) return;
             _collapsedKey = key;
             TextBlock Part(string text) => new() { Text = text, FontSize = 13.5, TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1, HorizontalAlignment = HorizontalAlignment.Left };
