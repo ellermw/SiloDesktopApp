@@ -30,11 +30,13 @@ internal static class LibraryLettersNativeFixture
         using var events = new EventChannelClient(client, auth);
         using var images = new ImageService(Path.Combine(Program.ResultDirectory, "images"));
         var navigation = new NavigationService();
+        var local = new SettingsService(Path.Combine(Program.ResultDirectory, "settings"));
+        var accessibility = new AccessibilityService(local, new ThemeService(local, settings));
         field.SetValue(null, new Services(previous, new()
         {
             [typeof(SiloApiClient)] = client, [typeof(AuthService)] = auth, [typeof(CatalogApi)] = catalog,
             [typeof(SettingsApi)] = settings, [typeof(NavigationService)] = navigation,
-            [typeof(SettingsService)] = new SettingsService(Path.Combine(Program.ResultDirectory, "settings")),
+            [typeof(SettingsService)] = local, [typeof(AccessibilityService)] = accessibility,
             [typeof(UICustomizationService)] = new UICustomizationService(settings),
             [typeof(CardOverlayService)] = new CardOverlayService(settings), [typeof(EventChannelClient)] = events,
             [typeof(ImageService)] = images, [typeof(HttpClient)] = http,
@@ -107,6 +109,8 @@ internal static class LibraryLettersNativeFixture
                     continue;
                 }
                 await VerifyFailedViewportWindowRailAsync(page, scroll, rail, railColumn, wire);
+                if (verifyImmediateFeedback && height >= 900)
+                    await VerifyTextScaleRailAsync(page, frame, railColumn, buttons, accessibility, width);
                 if (verifyImmediateFeedback)
                 {
                     wire.CatalogWindowGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1202,6 +1206,42 @@ internal static class LibraryLettersNativeFixture
             finally { retired.Release.TrySetResult(); }
         }
         Program.Log("PASS: actual Library controls retire queued success, delayed failure after native manual/subpixel scroll and profile/language/filter changes; preserve reversed/repeated choices and scoped failure/Retry.");
+    }
+    // Official #5644: the rail wraps to two columns below 37.5rem times the text scale, and its letters grow with the text.
+    private static async Task VerifyTextScaleRailAsync(LibraryPage page, Frame frame, ColumnDefinition railColumn, Button[] buttons,
+        AccessibilityService accessibility, int width)
+    {
+        var area = (FrameworkElement)page.FindName("LibraryContentArea");
+        var original = frame.Height;
+        double Available() => Math.Max(14, area.ActualHeight - 88);
+        try
+        {
+            // 600 px of rail space: one column at the default size (540 px threshold), two at Extra Large (675 px).
+            frame.Height = original - (Available() - 600); page.UpdateLayout();
+            await Until(() => Math.Abs(Available() - 600) < 1);
+            if (accessibility.TextScaleFactor != 1 || buttons.Any(button => button.Width != 24) || railColumn.Width.Value != 24 + 18)
+                throw new InvalidOperationException($"At the default text size 600 px of rail space keeps one 24 px column (column {railColumn.Width.Value}).");
+            await CaptureFeedbackAsync(page, $"library-letter-rail-600-default-{width}.png");
+
+            accessibility.Apply("x-large", "default", false, frame);
+            var scale = accessibility.TextScaleFactor;
+            var letter = Math.Round(24 * scale);
+            await Until(() => buttons.All(button => button.Width == letter));
+            page.UpdateLayout();
+            if (scale <= 1 || railColumn.Width.Value != 2 * letter + 18)
+                throw new InvalidOperationException($"At Extra Large text 600 px of rail space wraps to two {letter} px columns (column {railColumn.Width.Value}, scale {scale}).");
+            var bottoms = buttons.Select(button => button.TransformToVisual(area).TransformPoint(new(0, button.ActualHeight)).Y).ToArray();
+            if (buttons.Any(button => button.ActualHeight < 1) || bottoms.Max() > area.ActualHeight + .5)
+                throw new InvalidOperationException("At Extra Large text every letter stays inside the space below the toolbar.");
+            await CaptureFeedbackAsync(page, $"library-letter-rail-600-x-large-{width}.png");
+        }
+        finally
+        {
+            accessibility.Apply("default", "default", false, frame);
+            frame.Height = original; page.UpdateLayout();
+            await Until(() => buttons.All(button => button.Width == 24));
+        }
+        Program.Log("PASS: the letter rail keeps one column at the default text size and wraps to two wider columns at Extra Large in the same space.");
     }
     private static async Task CaptureFeedbackAsync(LibraryPage page, string name)
     {
