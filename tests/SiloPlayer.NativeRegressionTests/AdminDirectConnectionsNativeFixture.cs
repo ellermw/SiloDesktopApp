@@ -46,7 +46,7 @@ internal static class AdminDirectConnectionsNativeFixture
     {
         internal readonly ConcurrentQueue<string> Requests = new();
         internal readonly ConcurrentQueue<string> Bodies = new();
-        internal string Enabled = "false", Port = "true", Stun = "stun.fixture.invalid:3478";
+        internal string Enabled = "false", Port = "true", Stun = "stun.fixture.invalid:3478", Announced = "203.0.113.7:8094,home.fixture.invalid:8094";
         internal int Etag = 1;
         internal bool SettingsFail, StatusFails;
         internal string[] Managed = [];
@@ -67,7 +67,7 @@ internal static class AdminDirectConnectionsNativeFixture
                 case "/api/v2/admin/settings/effective":
                 {
                     if (SettingsFail) return Json(new { title = "Unavailable", status = 503 }, HttpStatusCode.ServiceUnavailable);
-                    var response = Json(new Dictionary<string, string> { ["direct_connections.enabled"] = Enabled, ["direct_connections.port_mapping"] = Port, ["direct_connections.stun_servers"] = Stun });
+                    var response = Json(new Dictionary<string, string> { ["direct_connections.enabled"] = Enabled, ["direct_connections.port_mapping"] = Port, ["direct_connections.stun_servers"] = Stun, ["direct_connections.announced_endpoints"] = Announced });
                     response.Headers.ETag = new($"\"fixture-{Etag}\"");
                     return response;
                 }
@@ -88,11 +88,12 @@ internal static class AdminDirectConnectionsNativeFixture
                     {
                         if (value.Name.EndsWith("enabled")) Enabled = value.Value.GetString()!;
                         else if (value.Name.EndsWith("port_mapping")) Port = value.Value.GetString()!;
+                        else if (value.Name.EndsWith("announced_endpoints")) Announced = value.Value.GetString()!.Trim().ToLowerInvariant();
                         else Stun = value.Value.GetString()!.Trim().ToLowerInvariant();
                     }
                     Etag++;
                     var canonical = new Dictionary<string, string>();
-                    foreach (var value in values.EnumerateObject()) canonical[value.Name] = value.Name.EndsWith("enabled") ? Enabled : value.Name.EndsWith("port_mapping") ? Port : Stun;
+                    foreach (var value in values.EnumerateObject()) canonical[value.Name] = value.Name.EndsWith("enabled") ? Enabled : value.Name.EndsWith("port_mapping") ? Port : value.Name.EndsWith("announced_endpoints") ? Announced : Stun;
                     var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { values = canonical, restart_required = false }), Encoding.UTF8, "application/json") };
                     response.Headers.ETag = new($"\"fixture-{Etag}\"");
                     return response;
@@ -128,9 +129,9 @@ internal static class AdminDirectConnectionsNativeFixture
         /// <summary>Every state the section words: features, listeners and tuning, with text that must wrap at the narrowest width.</summary>
         private static object Status(string marker)
         {
-            object F(string feature, string state, string? reason = null, string? requested = null, string? granted = null, string? detail = null) => new Dictionary<string, object?>
+            object F(string feature, string state, string? reason = null, string? requested = null, string? granted = null, string? detail = null, string? observedAt = null) => new Dictionary<string, object?>
             {
-                ["feature"] = feature, ["kind"] = "local", ["state"] = state, ["reason"] = reason, ["requested"] = requested, ["granted"] = granted, ["detail"] = detail,
+                ["feature"] = feature, ["kind"] = "local", ["state"] = state, ["reason"] = reason, ["requested"] = requested, ["granted"] = granted, ["detail"] = detail, ["observed_at"] = observedAt,
             };
             object L(string name, string requested, string granted, string state, string reason, string? errno, object buffer) =>
                 new { listener = name, requested, granted, state, reason, errno, send_buffer = buffer };
@@ -152,7 +153,7 @@ internal static class AdminDirectConnectionsNativeFixture
                             F("ipv4", "on", detail: "192.0.2.10"),
                             F("ipv6", "off", "not_available"),
                             F("port_mapping", "on", detail: "upnp,pmp"),
-                            F("reachability", "unknown", "not_measured", detail: "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff"),
+                            F("reachability", "unknown", "no_outside_peer", detail: "192.0.2.10:40000,[2001:db8::1]:40000", observedAt: "2026-11-15T09:55:00Z"),
                             F("socket_receive_buffer", "capped", "limit", "33554432", "212992"),
                             F("socket_send_buffer", "capped", "no_cap_net_admin", "33554432", "212992"),
                             F("gso", "on"),
@@ -301,6 +302,10 @@ internal static class AdminDirectConnectionsNativeFixture
                   Value(page, "Feature_socket_receive_buffer") == "Capped" && Value(page, "Feature_pmtu_fallback") == "Fallback", "each feature reads its state in plain words");
             Check(Lines(page, "Feature_ipv6").SequenceEqual(["Not available"]) && Lines(page, "Feature_nat_hairpin").SequenceEqual(["Not measured"]) && Lines(page, "Feature_gro").SequenceEqual(["Not supported by this kernel"]), "reasons read in plain words");
             Check(Lines(page, "Feature_nat_mapping").SequenceEqual(["Observed public address: 192.0.2.10:40000"]) && Lines(page, "Feature_port_mapping").SequenceEqual(["UPnP, NAT-PMP"]), "detail lines read as the official section words them");
+            var reachability = Lines(page, "Feature_reachability");
+            Check(reachability.Count == 3 && reachability[0] == "No outside device in the last 7 days" && reachability[1] == "Observed public address: 192.0.2.10:40000, [2001:db8::1]:40000" &&
+                  reachability[2].StartsWith("Last direct connection from outside: ", StringComparison.Ordinal) && reachability[2].Length > "Last direct connection from outside: ".Length,
+                "reachability shows its reason, the joined observed endpoints and the time of the latest outside reply");
             Check(Lines(page, "Feature_socket_receive_buffer").SequenceEqual(["Host buffer limit reached", "Requested: 32.0 MB; granted: 208.0 KB"]), "requested and granted bytes show as sizes");
             Check(Value(page, "Feature_cap_net_admin") == "Off" && Lines(page, "Feature_cap_net_admin").Count == 0 && Lines(page, "Feature_socket_send_buffer").Contains("NET_ADMIN capability missing"),
                 "the NET_ADMIN row stays Off when a buffer needed it and the reason sits on the buffer");
@@ -407,15 +412,18 @@ internal static class AdminDirectConnectionsNativeFixture
 
             // ── Settings: advanced disclosure, toggles, STUN editor ──────
             var advanced = Button(page, "NetworkAccessDirectAdvanced");
-            Check(AutomationProperties.GetName(advanced) == "Advanced · 2 settings" && AutomationProperties.GetItemStatus(advanced) == "collapsed", "the advanced row is collapsed and names its two settings");
+            Check(AutomationProperties.GetName(advanced) == "Advanced · 3 settings" && AutomationProperties.GetItemStatus(advanced) == "collapsed", "the advanced row is collapsed and names its three settings");
             Check(!Present(page, "NetworkAccessDirectStun") || !Visible(TextBox(page, "NetworkAccessDirectStun")), "collapsed advanced hides its settings");
             Check(Toggle(page, "NetworkAccessDirectEnabled").IsOn, "the enable switch reflects the saved value");
             Invoke(advanced);
             await Task.Delay(150);
-            Check(Visible(TextBox(page, "NetworkAccessDirectStun")) && AutomationProperties.GetItemStatus(advanced) == "expanded", "opening advanced shows Port mapping and STUN servers");
+            Check(Visible(TextBox(page, "NetworkAccessDirectStun")) && AutomationProperties.GetItemStatus(advanced) == "expanded", "opening advanced shows Port mapping, STUN servers and Announced endpoints");
             Check(Texts(page).Contains("Port mapping") && Texts(page).Contains("Ask your router to forward the port automatically using UPnP, NAT-PMP, or PCP.") && Texts(page).Contains("STUN servers") &&
-                  Texts(page).Contains("Up to 8 comma-separated host:port entries. Leave blank to use the defaults."), "advanced settings use the official labels and descriptions");
-            Check(TextBox(page, "NetworkAccessDirectStun").Text == "stun.fixture.invalid:3478" && Toggle(page, "NetworkAccessDirectPortMapping").IsOn, "the fields start from the saved values");
+                  Texts(page).Contains("Up to 8 comma-separated host:port entries. Leave blank to use the defaults.") &&
+                  Texts(page).Contains("Announced endpoints") && Texts(page).Contains("Extra addresses devices can try to reach this server directly: up to eight host:port entries, separated by commas, as IP addresses or DNS names. Use the outside port your router or firewall forwards; it can differ from the server's own UDP port."),
+                "advanced settings use the official labels and descriptions");
+            Check(TextBox(page, "NetworkAccessDirectStun").Text == "stun.fixture.invalid:3478" && Toggle(page, "NetworkAccessDirectPortMapping").IsOn &&
+                  TextBox(page, "NetworkAccessDirectAnnouncedEndpoints").Text == "203.0.113.7:8094,home.fixture.invalid:8094", "the fields start from the saved values");
             await CaptureAsync(outer, "direct-advanced-1440.png");
             Invoke(advanced); await Task.Delay(100);
             Check(!Visible(TextBox(page, "NetworkAccessDirectStun")), "advanced collapses again");
@@ -438,11 +446,15 @@ internal static class AdminDirectConnectionsNativeFixture
             TextBox(page, "NetworkAccessDirectStun").Text = string.Join(",", Enumerable.Range(1, 8).Select(i => $"s{i}.fixture.invalid:3478"));
             await Until(() => Controller().State.Stun.IsValid, "eight entries valid");
             Check(Text(page, "NetworkAccessDirectStunError").Visibility == Visibility.Collapsed && Button(page, "NetworkAccessSave").IsEnabled, "eight entries are accepted");
+            TextBox(page, "NetworkAccessDirectAnnouncedEndpoints").Text = "198.51.100.9:8094";
+            await Until(() => Controller().State.DirtyKeys.Contains("direct_connections.announced_endpoints"), "announced endpoints staged");
+            Check(Controller().State.DirtyKeys.Count == 3, "the announced endpoints join the staged changes like their neighbours");
 
             Invoke(Button(page, "NetworkAccessDiscard"));
             await Until(() => Controller().State.DirtyKeys.Count == 0, "discard");
             await Task.Delay(250);
-            Check(TextBox(page, "NetworkAccessDirectStun").Text == "stun.fixture.invalid:3478" && Toggle(page, "NetworkAccessDirectPortMapping").IsOn, "Discard restores the saved values");
+            Check(TextBox(page, "NetworkAccessDirectStun").Text == "stun.fixture.invalid:3478" && Toggle(page, "NetworkAccessDirectPortMapping").IsOn &&
+                  TextBox(page, "NetworkAccessDirectAnnouncedEndpoints").Text == "203.0.113.7:8094,home.fixture.invalid:8094", "Discard restores the saved values");
 
             // After Discard the forced-open reason is gone; open the disclosure as a person would before editing inside it.
             if (AutomationProperties.GetItemStatus(Button(page, "NetworkAccessDirectAdvanced")) != "expanded") { Invoke(Button(page, "NetworkAccessDirectAdvanced")); await Task.Delay(150); }
