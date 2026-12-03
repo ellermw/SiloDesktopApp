@@ -200,11 +200,14 @@ public sealed class PlaybackSessionEndTests
         }
     }
 
-    [Fact]
-    public async Task ARecoveryThatWouldReopenWithoutAskingChecksTheSessionFirst()
+    [Theory]
+    [InlineData(HttpStatusCode.NotFound, "not_found")]
+    [InlineData(HttpStatusCode.Gone, PausedTimeout)]
+    public async Task ARecoveryThatWouldReopenWithoutAskingChecksTheSessionFirst(HttpStatusCode status, string code)
     {
         var handler = new SessionEndHandler();
         using var manager = Manager(handler);
+        manager.LeavesOnPausedTimeout = true;
         var ends = new ConcurrentQueue<(string, PlaybackSessionEndReason)>();
         manager.SessionEnded += (session, reason) => ends.Enqueue((session, reason));
         await manager.StartSessionAsync(123, forceStartPosition: true);
@@ -215,16 +218,22 @@ public sealed class PlaybackSessionEndTests
         handler.ProgressAnswer = (_, _) => Problem(HttpStatusCode.ServiceUnavailable, "dependency_unavailable");
         await manager.ConfirmSessionAsync();
         Assert.False(manager.CurrentSessionMissing);
-        // A restarted server's or an idle expiry's 404 says the attempt is gone: a replacement, never a reopen (#5512).
-        handler.ProgressAnswer = (_, _) => Problem(HttpStatusCode.NotFound, "not_found");
-        Assert.Equal("session-1", (await Assert.ThrowsAsync<PlaybackSessionMissingException>(() => manager.ConfirmSessionAsync())).SessionId);
-        Assert.True(manager.CurrentSessionMissing);
-        Assert.Empty(ends);
 
-        handler.ProgressAnswer = (_, _) => Problem(HttpStatusCode.Gone, PausedTimeout);
-        var error = await Assert.ThrowsAsync<PlaybackSessionEndedException>(() => manager.ConfirmSessionAsync());
-        Assert.Equal(PlaybackSessionEndReason.PausedTimeout, error.Reason);
-        Assert.Equal(("session-1", PlaybackSessionEndReason.PausedTimeout), Assert.Single(ends));
+        // Expiry and paused timeout are distinct final outcomes, not successive answers for one attempt.
+        handler.ProgressAnswer = (_, _) => Problem(status, code);
+        if (status == HttpStatusCode.NotFound)
+        {
+            // A 404 says the attempt is gone: a replacement, never a reopen (#5512).
+            Assert.Equal("session-1", (await Assert.ThrowsAsync<PlaybackSessionMissingException>(() => manager.ConfirmSessionAsync())).SessionId);
+            Assert.True(manager.CurrentSessionMissing);
+            Assert.Empty(ends);
+        }
+        else
+        {
+            var error = await Assert.ThrowsAsync<PlaybackSessionEndedException>(() => manager.ConfirmSessionAsync());
+            Assert.Equal(PlaybackSessionEndReason.PausedTimeout, error.Reason);
+            Assert.Equal(("session-1", PlaybackSessionEndReason.PausedTimeout), Assert.Single(ends));
+        }
     }
 
     [Fact]
