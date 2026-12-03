@@ -285,16 +285,12 @@ public sealed partial class AdminScheduledTasksPage
         {
             if (run.Tag == "link" && linkable)
             {
-                var link = new Hyperlink { Foreground = AdminSettingsUi.Brush("PrimaryTextBrush"), FontWeight = FontWeights.Medium, UnderlineStyle = UnderlineStyle.None };
+                var link = new Hyperlink { Foreground = AdminSettingsUi.Brush("PrimaryTextBrush"), FontWeight = FontWeights.Medium, UnderlineStyle = UnderlineStyle.Single }; // official underline underline-offset-2 (#5727): underlined at rest, not only on hover
                 var linkRun = new Run { Text = run.Text };
                 link.Inlines.Add(linkRun);
                 link.Click += (_, _) => OpenLocation(new AdminRouteRequest(AdminRoute.Libraries));
                 AutomationProperties.SetAutomationId(link, "TaskLibrariesLink");
                 text.Inlines.Add(link);
-                // Official hover:underline (#4627): underlined only while the pointer is over the link's own text, which the text block's
-                // pointer-move position is tested against (the inline link has no pointer events of its own).
-                WireHover(text, over => link.UnderlineStyle = over ? UnderlineStyle.Single : UnderlineStyle.None,
-                    args => IsOverRun(linkRun, args.GetCurrentPoint(text).Position));
             }
             else text.Inlines.Add(new Run { Text = run.Text });
         }
@@ -322,18 +318,6 @@ public sealed partial class AdminScheduledTasksPage
 
     /// <summary>The hover callback wired to an element, or null when it has none.</summary>
     internal static Action<bool>? HoverSetter(UIElement element) => HoverWired.TryGetValue(element, out var wiring) ? wiring.Set : null;
-
-    private static bool IsOverRun(Run run, Windows.Foundation.Point point)
-    {
-        var start = run.ContentStart.GetCharacterRect(LogicalDirection.Forward);
-        var end = run.ContentEnd.GetCharacterRect(LogicalDirection.Backward);
-        if (point.Y < start.Top || point.Y > end.Bottom) return false;
-        if (Math.Abs(start.Top - end.Top) < 1) return point.X >= start.Left && point.X <= end.Right;
-        // The link text wraps over several lines: the first line starts at its start, the last ends at its end, lines between are whole.
-        if (point.Y < start.Bottom) return point.X >= start.Left;
-        if (point.Y >= end.Top) return point.X <= end.Right;
-        return true;
-    }
 
     /// <summary>Official RefreshMetricsPanel: counters, reason breakdown with attempt buckets, recent errors and due samples.</summary>
     private FrameworkElement MetricsPanel(AdminTaskMetrics metrics)
