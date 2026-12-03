@@ -10,6 +10,9 @@ public class HomeSectionWithItems : SiloPlayer.Core.Localization.IServerTitled, 
 {
     public string Id { get; set; } = "";
     public string SectionType { get; set; } = "";
+    [JsonPropertyName("library_id")]
+    [JsonNumberHandling(JsonNumberHandling.AllowReadingFromString)]
+    public int? LibraryId { get; set; }
     /// <summary>The server's title: the stored value pins, edits and saves use. Show <see cref="DisplayTitle"/>.</summary>
     public string Title { get; set; } = "";
     /// <summary>Optional <c>home.section.*</c> catalog key for <see cref="Title"/> while it is the server's own text.</summary>

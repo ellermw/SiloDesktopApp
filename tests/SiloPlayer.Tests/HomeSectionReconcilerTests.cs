@@ -7,6 +7,25 @@ namespace SiloPlayer.Tests;
 public class HomeSectionReconcilerTests
 {
     [Fact]
+    public void LibraryScopeSurvivesTheSnapshotAndRefreshesWithoutReplacingCards()
+    {
+        var incoming = System.Text.Json.JsonSerializer.Deserialize<HomeSectionWithItems>(
+            """{"library_id":"42"}""")!;
+        var current = HomeSectionDedupe.Snapshot(incoming);
+        Assert.Equal(42, current.LibraryId);
+        var items = current.Items;
+
+        incoming.LibraryId = 43;
+        Assert.Equal(HomeSectionChange.Metadata, HomeSectionReconciler.Apply(current, incoming));
+        Assert.Equal(43, current.LibraryId);
+
+        incoming.LibraryId = null;
+        Assert.Equal(HomeSectionChange.Metadata, HomeSectionReconciler.Apply(current, incoming));
+        Assert.Null(current.LibraryId);
+        Assert.Same(items, current.Items);
+    }
+
+    [Fact]
     public void IdenticalPayloadKeepsTheMountedCollectionAndItemInstances()
     {
         var currentItem = Item("movie-1", "Movie", "https://images.test/poster.jpg?old-signature");

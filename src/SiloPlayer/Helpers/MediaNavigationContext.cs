@@ -1,4 +1,5 @@
 using Microsoft.UI.Xaml.Media;
+using SiloPlayer.Controls;
 using SiloPlayer.Views;
 
 namespace SiloPlayer.Helpers;
@@ -14,6 +15,8 @@ public static class MediaNavigationContext
         for (DependencyObject? node = source; node != null; node = VisualTreeHelper.GetParent(node))
         {
             if (node is FrameworkElement { Tag: ItemDetailNavigationArgs scoped }) return scoped.LibraryId;
+            if (node is SectionRow row && (row.LibraryId ?? row.Section?.LibraryId) is > 0 and var rowLibraryId)
+                return rowLibraryId;
             if (node is LibraryPage library) return library.ViewModel.Library?.Id;
             if (node is CollectionBrowsePage collection) return collection.CurrentLibraryId;
             if (node is BoxSetPage boxSet) return boxSet.CurrentLibraryId;
