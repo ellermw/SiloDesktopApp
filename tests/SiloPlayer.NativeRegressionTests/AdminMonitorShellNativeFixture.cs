@@ -665,6 +665,7 @@ internal static partial class AdminMonitorShellNativeFixture
             var narrowHeader = (Border)Field(shell, "_narrowHeader")!;
             var narrowTitle = (TextBlock)Field(shell, "_narrowTitle")!;
             var logoTile = (Border)Field(shell, "_narrowLogoTile")!;
+            var narrowMenu = ((Grid)Field(shell, "_narrowLeft")!).Children.OfType<Button>().Single();
             var actions = ((Grid)narrowHeader.Child).Children.OfType<StackPanel>().Single();
             var shownTitle = narrowTitle.Text;
             try
@@ -683,6 +684,12 @@ internal static partial class AdminMonitorShellNativeFixture
                         $"{width} {scale}: a long narrow-header title is cut with an ellipsis before the buttons (title ends {titleEnd:0.#}, buttons start {actionsStart:0.#})");
                     Check(logoTile.Visibility == (compact ? Visibility.Collapsed : Visibility.Visible) && narrowTitle.ActualWidth > 20,
                         $"{width} {scale}: the logo tile is {(compact ? "hidden" : "shown")} at {shell.ActualWidth:0.#} wide and the title keeps room ({narrowTitle.ActualWidth:0.#})");
+                    FrameworkElement brandStart = compact ? narrowTitle : logoTile;
+                    var menuEnd = narrowMenu.TransformToVisual(narrowHeader).TransformPoint(new Windows.Foundation.Point(narrowMenu.ActualWidth, 0)).X;
+                    var menuGap = brandStart.TransformToVisual(narrowHeader).TransformPoint(new Windows.Foundation.Point(0, 0)).X - menuEnd;
+                    var expectedGap = compact ? 4 : 10;
+                    Check(Math.Abs(menuGap - expectedGap) < 1.5,
+                        $"{width} {scale}: the menu-to-brand gap is {expectedGap}px (measured {menuGap:0.#}px)");
                     await CaptureAsync(narrowHeader, $"admin-narrow-header-{width}-{scale}.png");
                 }
             }

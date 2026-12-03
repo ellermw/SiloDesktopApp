@@ -847,7 +847,7 @@ public sealed partial class AdminShellPage : Page
         brand.Children.Add(_narrowLogoTile);
         Grid.SetColumn(titles, 1);
         brand.Children.Add(titles);
-        _narrowLeft = new Grid { ColumnSpacing = 6 };
+        _narrowLeft = new Grid { ColumnSpacing = 10 };
         _narrowLeft.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         _narrowLeft.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         _narrowLeft.Children.Add(menu);
@@ -937,7 +937,7 @@ public sealed partial class AdminShellPage : Page
         var contentWidth = Math.Max(0, width - NarrowHeaderChromeWidth);
         var compact = contentWidth < NarrowHeaderCompactRem * 16 * scale;
         _narrowLogoTile.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
-        _narrowLeft.ColumnSpacing = compact ? 4 : 6;
+        _narrowLeft.ColumnSpacing = compact ? 4 : 10;
     }
 
     private void OnTextScaleChanged() => DispatcherQueue?.TryEnqueue(() =>
