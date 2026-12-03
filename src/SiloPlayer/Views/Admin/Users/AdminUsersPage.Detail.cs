@@ -320,6 +320,33 @@ public sealed partial class AdminUsersPage
         return TintedBadge(PlayMethod(method), AdminMonitorUi.ToneColor(tone), AdminMonitorUi.LabelColor(tone), pill: true);
     }
 
+    /// <summary>
+    /// A played title as an Overview row shows it (official <c>playRowTitle</c>): a title from metadata takes its own direction, so an English title cut
+    /// short in an Arabic page keeps its start; its episode code follows it in the page's direction, so the series cannot flip the code to the other side
+    /// and the code stays whole while the series is cut; the translated fallback for a missing title keeps the page's direction.
+    /// </summary>
+    private static FrameworkElement PlayTitleHeading(JsonObject play)
+    {
+        var series = play.Text("series_title");
+        var title = series.Length > 0 ? series : play.Text("media_title");
+        if (title.Length == 0)
+        {
+            var fallback = Truncated(T("web.admin.users.detail.common.unknownTitle"), 14, medium: true);
+            fallback.TextReadingOrder = TextReadingOrder.UseFlowDirection;
+            return fallback;
+        }
+        var heading = Truncated(title, 14, medium: true); // own direction (dir="auto"), cut at its own end
+        var code = series.Length > 0
+            ? EpisodeCode(play["season_number"] is JsonValue s && s.TryGetValue<long>(out var season) ? season : null, play["episode_number"] is JsonValue e && e.TryGetValue<long>(out var episode) ? episode : null)
+            : "";
+        if (code.Length == 0) return heading;
+        var after = Truncated(" · " + code, 14, medium: true);
+        after.TextReadingOrder = TextReadingOrder.UseFlowDirection; after.TextTrimming = TextTrimming.None; // the page's direction, never cut before the title
+        var line = new AdminPriorityLine(heading, after, firstKept: false);
+        AutomationProperties.SetName(line, PlayTitle(play));
+        return line;
+    }
+
     private static string PlayTitle(JsonObject play)
     {
         var series = play.Text("series_title");
@@ -397,7 +424,7 @@ public sealed partial class AdminUsersPage
             var duration = session["file_duration"] is JsonValue d && d.TryGetValue<double>(out var length) ? length : 0;
             var position = session["position_seconds"] is JsonValue p && p.TryGetValue<double>(out var at) ? at : 0;
             var row = ListRow(null, PlayTitle(session), string.Join(" · ", meta),
-                duration > 0 ? Trailing(T("web.admin.users.detail.overview.watching.position", ("position", Math.Max(0, (long)(position / 60))), ("duration", Math.Round(duration / 60)))) : null);
+                duration > 0 ? Trailing(T("web.admin.users.detail.overview.watching.position", ("position", Math.Max(0, (long)(position / 60))), ("duration", Math.Round(duration / 60)))) : null, heading: PlayTitleHeading(session));
             if (duration > 0 && row.Child is Grid grid && grid.Children.OfType<StackPanel>().FirstOrDefault() is { } copy)
             {
                 var bar = Bar(position / duration, 208); bar.Margin = new(0, 6, 0, 0); copy.Children.Add(bar);
@@ -418,7 +445,7 @@ public sealed partial class AdminUsersPage
         {
             var progress = play.Flag("completed") ? T("web.admin.users.detail.overview.recent.finished") : T("web.admin.users.detail.common.percent", ("percent", Math.Round(WatchedFraction(play) * 100)));
             var meta = string.Join(" · ", new[] { play.Text("profile_name"), PlayMethod(play.Text("play_method")), progress }.Where(part => part.Length > 0));
-            return ListRow(null, PlayTitle(play), meta, Trailing(DayTime(play.Text("ended_at"))));
+            return ListRow(null, PlayTitle(play), meta, Trailing(DayTime(play.Text("ended_at"))), heading: PlayTitleHeading(play));
         }));
         return DetailCard(T("web.admin.users.detail.overview.recent.title"), null, all, body);
     }

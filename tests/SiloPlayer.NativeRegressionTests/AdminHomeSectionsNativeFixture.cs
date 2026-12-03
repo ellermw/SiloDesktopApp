@@ -249,6 +249,30 @@ internal static class AdminHomeSectionsNativeFixture
                 Check(narrow ? Math.Abs(add.Height - 48) < .5 : Math.Abs(add.Height - 32) < .5, "at " + width + "px Add row has its " + (narrow ? "48px dock" : "32px header") + " size");
             }
             Check(Writes() == writesBefore, "changing the width re-renders every row switch without sending a write");
+            // Right-to-left page (official #5706): an off row's typed name takes its own direction, sits at the start (right), and the words after it
+            // follow to its left, so the words are what is cut when the line is short.
+            // The direction is set on the window content, as the app sets it, so the capture draws glyphs the right way round.
+            ((FrameworkElement)window.Content).FlowDirection = FlowDirection.RightToLeft;
+            try
+            {
+                foreach (var width in new[] { 1280, 560 })
+                {
+                    await Resize(window, width); await Settled(window);
+                    var line = Tree(page).OfType<Panel>().FirstOrDefault(panel => panel.GetType().Name == "AdminPriorityLine" && panel.ActualWidth > 0);
+                    Check(line != null, "rtl-" + width + ": an off row shows its name and the words after it as one priority line");
+                    if (line != null)
+                    {
+                        var name = (TextBlock)line.Children[0]; var rest = (TextBlock)line.Children[1];
+                        double LeftEdge(FrameworkElement element) { var map = element.TransformToVisual(null); return Math.Min(map.TransformPoint(new(0, 0)).X, map.TransformPoint(new(element.ActualWidth, 0)).X); } // physical, whichever way the element maps its own x
+                        var nameX = LeftEdge(name); var restX = LeftEdge(rest);
+                        Check(name.TextReadingOrder == TextReadingOrder.DetectFromContent, "rtl-" + width + ": a typed name takes its own direction");
+                        Check(nameX > restX, "rtl-" + width + ": the name is at the start (right) and the words follow to its left (" + nameX.ToString("0") + " > " + restX.ToString("0") + ")");
+                        Check(name.ActualWidth >= name.DesiredSize.Width - 1 || rest.ActualWidth < 1, "rtl-" + width + ": the name is kept whole before the words are cut");
+                    }
+                    await Capture(window, "home-sections-rtl-" + width + ".png");
+                }
+            }
+            finally { ((FrameworkElement)window.Content).FlowDirection = FlowDirection.LeftToRight; await Resize(window, 1280); await Settled(window); }
             await Resize(window, 1280); await Settled(window);
             // Within one breakpoint a resize leaves the header buttons where they are: Add keeps its place and its keyboard focus.
             var headerAdd = Find<Button>(page, "HomeSectionsAdd")!; var headerParent = headerAdd.Parent; var addFocusLost = 0; headerAdd.LostFocus += (_, _) => addFocusLost++;

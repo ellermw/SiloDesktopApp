@@ -277,7 +277,8 @@ internal static class AdminUsersUi
     }
 
     /// <summary>Official ListRow: a leading tile, the title (one line) with its meta line, and a trailing end-aligned note.</summary>
-    internal static Border ListRow(UIElement? leading, string title, string? meta, UIElement? trailing, bool mono = false)
+    /// <param name="heading">A title the caller has laid out itself (a played title in its own direction, with its episode code); it replaces the plain one-line title.</param>
+    internal static Border ListRow(UIElement? leading, string title, string? meta, UIElement? trailing, bool mono = false, FrameworkElement? heading = null)
     {
         var grid = new Grid { ColumnSpacing = 12 };
         grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
@@ -285,8 +286,12 @@ internal static class AdminUsersUi
         grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         if (leading != null) { grid.Children.Add(leading); }
         var copy = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        var heading = mono ? Mono(AdminNameText.SingleLine(title), 14) : Truncated(title, 14, medium: true);
-        if (mono) { heading.TextWrapping = TextWrapping.Wrap; heading.FontWeight = FontWeights.Medium; }
+        if (heading == null)
+        {
+            var plain = mono ? Mono(AdminNameText.SingleLine(title), 14) : Truncated(title, 14, medium: true);
+            if (mono) { plain.TextWrapping = TextWrapping.Wrap; plain.FontWeight = FontWeights.Medium; }
+            heading = plain;
+        }
         copy.Children.Add(heading);
         if (!string.IsNullOrEmpty(meta)) { var line = Text(meta, 12, true); line.LineHeight = 16; copy.Children.Add(line); }
         Grid.SetColumn(copy, 1); grid.Children.Add(copy);
