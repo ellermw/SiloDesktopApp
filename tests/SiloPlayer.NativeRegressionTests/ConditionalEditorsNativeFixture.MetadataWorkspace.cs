@@ -47,6 +47,7 @@ internal static partial class ConditionalEditorsNativeFixture
             window.AppWindow.Show(false);
             await Task.Delay(180);
             await CaseAsync("metadata workspace movie artwork and text draft", () => MovieWorkspaceAsync(owner, wire));
+            await CaseAsync("metadata workspace inline season artwork", () => SeasonArtworkAsync(owner, window, wire));
             await CaseAsync("metadata refresh completes after Done", () => RefreshAfterDoneAsync(owner, wire, client, changeHub));
             window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(520, 760));
             await Task.Delay(120);
@@ -62,6 +63,7 @@ internal static partial class ConditionalEditorsNativeFixture
             wire.Curator = true;
             auth.SetCurrentUser(new() { Id = "fixture", Role = "user", Permissions = [AuthorizationPolicy.MetadataCuration] });
             await CaseAsync("metadata workspace curator locks without provider access", () => CuratorWorkspaceAsync(owner, wire));
+            await CaseAsync("metadata workspace curator season artwork cards", () => CuratorSeasonArtworkAsync(owner, window, wire));
             wire.ListingFailure = HttpStatusCode.InternalServerError;
             await CaseAsync("failed curator listing preserves reset", () => StandaloneEditorAsync(owner, wire.Season, resetEnabled: true));
             if (Failures.Count != 0) throw new InvalidOperationException(string.Join(" | ", Failures));
@@ -137,6 +139,77 @@ internal static partial class ConditionalEditorsNativeFixture
             Check(wire.Series.LockedFields.Count == 0 && wire.Season.LockedFields.Count == 0, "episode still locked its parent");
             Close(dialog);
             await showing;
+        }
+        finally { ForceClose(dialog); await showing; }
+    }
+
+    private static async Task CaptureWorkspaceSizesAsync(EditMetadataDialog dialog, Window window, string state)
+    {
+        foreach (var (width, height, size) in new[] { (1320, 900, "wide"), (520, 760, "narrow") })
+        {
+            window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(width, height));
+            await Task.Delay(140);
+            foreach (var text in ScrollbarGutterSurfaces.Sizes)
+            {
+                ScrollbarGutterProbe.TextSize(dialog, text);
+                await CaptureAsync(dialog, $"metadata-workspace-{state}-{size}-{text}.png");
+            }
+            ScrollbarGutterProbe.TextSize(dialog, "default");
+        }
+    }
+
+    private static async Task SeasonArtworkAsync(FrameworkElement owner, Window window, WorkspaceWire wire)
+    {
+        var dialog = new EditMetadataDialog(wire.Series) { XamlRoot = owner.XamlRoot };
+        var showing = dialog.ShowAsync();
+        try
+        {
+            var before = wire.Writes.Count;
+            await UntilAsync(() => dialog.CloseButtonText == "Done");
+            Invoke(WorkspaceButton(dialog, "artwork"));
+            await UntilAsync(() => Descendants<ToggleButton>(dialog).Any(toggle => Equals(toggle.Tag, "lock-season-poster") && toggle.IsEnabled));
+            var posterLock = Descendants<ToggleButton>(dialog).Single(toggle => Equals(toggle.Tag, "lock-season-poster"));
+            await UntilAsync(() => Descendants<TextBlock>(dialog).Any(text => text.Text.EndsWith(" · 1")));
+            Toggle(posterLock);
+            await UntilAsync(() => wire.Season.LockedFields.SequenceEqual([14]) && posterLock.IsEnabled);
+            Check(wire.Writes[before].Path.EndsWith("/items/season")
+                && wire.Writes[before].Body.EnumerateObject().Select(member => member.Name).SequenceEqual(["locked_fields"])
+                && wire.Series.LockedFields.Count == 0, "season poster lock wrote another item or another field");
+
+            Invoke(WorkspaceButton(dialog, "artwork-season-backdrop"));
+            await UntilAsync(() => Descendants<Button>(dialog).Any(button => Equals(button.Tag, "file:///alternate-backdrop.png")));
+            Check(Field<string>(dialog, "_workspaceTab") == "artwork" && Field<EditMetadataDialog?>(dialog, "_activeSeasonEditor") == null,
+                "season artwork picker left the Artwork tab");
+            Invoke(WorkspaceButton(dialog, "file:///alternate-backdrop.png"));
+            await UntilAsync(() => dialog.PrimaryButtonText == "Apply Backdrop" && dialog.IsPrimaryButtonEnabled);
+            await CaptureWorkspaceSizesAsync(dialog, window, "season-artwork-draft");
+            Save(dialog);
+            await UntilAsync(() => dialog.CloseButtonText == "Done" && wire.Season.LockedFields.SequenceEqual([14, 15]));
+            Check(wire.Writes.Last().Path.EndsWith("/season/images/apply"), "season backdrop apply targeted the wrong item");
+        }
+        finally { ForceClose(dialog); await showing; wire.Season.LockedFields.Clear(); }
+    }
+
+    private static async Task CuratorSeasonArtworkAsync(FrameworkElement owner, Window window, WorkspaceWire wire)
+    {
+        var dialog = new EditMetadataDialog(wire.Series) { XamlRoot = owner.XamlRoot };
+        var showing = dialog.ShowAsync();
+        try
+        {
+            var images = wire.ImageReads;
+            await UntilAsync(() => dialog.CloseButtonText == "Done");
+            Invoke(WorkspaceButton(dialog, "artwork"));
+            await UntilAsync(() => Descendants<ToggleButton>(dialog).Any(toggle => Equals(toggle.Tag, "lock-season-backdrop") && toggle.IsEnabled));
+            Check(wire.ImageReads == images && !Descendants<Button>(dialog).Any(button => Equals(button.Tag, "artwork-season-backdrop")),
+                "curator cards offered or queried the provider picker");
+            var all = WorkspaceButton(dialog, "lock-all");
+            var backdrop = Descendants<ToggleButton>(dialog).Single(toggle => Equals(toggle.Tag, "lock-season-backdrop"));
+            Invoke(all);
+            await UntilAsync(() => backdrop.IsChecked == true && !backdrop.IsEnabled && all.IsEnabled);
+            await CaptureWorkspaceSizesAsync(dialog, window, "curator-season-artwork-inherited");
+            Invoke(all);
+            await UntilAsync(() => backdrop.IsChecked == true && backdrop.IsEnabled);
+            Check(wire.Season.LockedFields.SequenceEqual([15, 99]), "inherited series lock changed season slot locks");
         }
         finally { ForceClose(dialog); await showing; }
     }
@@ -308,11 +381,11 @@ internal static partial class ConditionalEditorsNativeFixture
             {
                 if (Curator) throw new InvalidOperationException("Curator browsed providers");
                 ImageReads++;
-                var slot = path.Contains("/episode/") ? "still" : "poster";
+                var slots = path.Contains("/episode/") ? new[] { "still" } : path.Contains("/season/") ? new[] { "poster", "backdrop" } : new[] { "poster" };
                 return Ok(new
                 {
-                    items = new[] { new { type = slot, provider_id = "local", original_url = "file:///alternate-" + slot + ".png", url = "" } },
-                    current = new Dictionary<string, string> { [slot + "_url"] = "local/current-" + slot },
+                    items = slots.Select(slot => new { type = slot, provider_id = "local", original_url = "file:///alternate-" + slot + ".png", url = "" }),
+                    current = slots.ToDictionary(slot => slot + "_url", slot => "local/current-" + slot),
                     page = new { has_more = false },
                 });
             }

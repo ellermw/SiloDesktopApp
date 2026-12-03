@@ -235,7 +235,7 @@ public sealed partial class EditMetadataDialog : ContentDialog
             Reflow();
             _ = LoadSeriesOrderAsync();
             await LoadResetCapabilityAsync();
-            if (CurrentOwner) await BuildTranslation();
+                if (CurrentOwner) await BuildTranslation();
         };
         _stopEditor = () =>
         {
@@ -353,7 +353,7 @@ public sealed partial class EditMetadataDialog : ContentDialog
     private void ShowSection(string key)
     {
         foreach (var section in _sections) section.Value.Visibility = section.Key == key ? Visibility.Visible : Visibility.Collapsed;
-        if (key == "images" && CanBrowseArtwork) _visitImages?.Invoke();
+        if (key == "images" && CanBrowseArtwork && _artworkSeasonTarget == null) _visitImages?.Invoke();
         RefreshNavigation(); _scroll.ChangeView(null, 0, null); if (EditorXamlRoot is not null) Reflow();
     }
     private void RefreshNavigation()
@@ -905,7 +905,20 @@ public sealed partial class EditMetadataDialog : ContentDialog
             loadingImages = true;
             grid.Children.Clear();
             grid.Children.Add(new ProgressRing { IsActive = true, Width = 24, Height = 24 });
-            try { var result = await _api.GetImagesAsync(_item.ContentId, _lifetime.Token); if (!CurrentOwner) return; images = result.Items; current = result.Current; providerErrors = result.Errors; RefreshProviderErrors(); Render(); }
+            var context = _api.CaptureContext();
+            try
+            {
+                var result = await _api.GetImagesAsync(_item.ContentId, _lifetime.Token);
+                if (!CurrentOwner) return;
+                if (!_api.IsCurrentContext(context)) throw new OperationCanceledException();
+                images = result.Items;
+                current = result.Current;
+                providerErrors = result.Errors;
+                _artworkSlotCounts = images.GroupBy(image => String(image, "type")).ToDictionary(group => group.Key, group => group.Count());
+                RefreshProviderErrors();
+                Render();
+                _workspaceArtworkRefresh?.Invoke();
+            }
             catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
             catch
             {

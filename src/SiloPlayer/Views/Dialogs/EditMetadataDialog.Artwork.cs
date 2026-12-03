@@ -1,12 +1,14 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Localization;
+using SiloPlayer.Core.Models.Catalog;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Helpers;
 using SiloPlayer.Services;
@@ -17,6 +19,15 @@ public sealed partial class EditMetadataDialog
 {
     private Grid? _artworkGrid;
     private StackPanel? _artworkRail, _artworkPickerPanel, _artworkSeasonRail;
+    private Border? _artworkPickerHost;
+    private ScrollViewer? _seasonSlotScroll;
+    private Dictionary<string, int> _artworkSlotCounts = [];
+    private readonly List<Action> _seasonSlotRefreshers = [];
+    private readonly Dictionary<string, ArtworkChild> _artworkChildren = [];
+    private readonly SemaphoreSlim _artworkReads = new(4);
+    private (string Id, string Slot)? _artworkSeasonTarget;
+    private EditMetadataDialog? _inlineSeasonPicker;
+    private bool _artworkSeasonsLoaded;
     private bool _artworkHasPicker, _renderingArtworkLocks, _artworkSeasonsLoading;
     private string? _activeArtworkSlot;
     private Action<string>? _selectArtworkSlot;
@@ -33,10 +44,11 @@ public sealed partial class EditMetadataDialog
         _artworkGrid.RowDefinitions.Add(new() { Height = GridLength.Auto });
         _artworkGrid.RowDefinitions.Add(new() { Height = GridLength.Auto });
         _artworkRail = new StackPanel { Spacing = 8, Visibility = Visibility.Collapsed };
-        _artworkPickerPanel = new StackPanel { Visibility = canPickImages ? Visibility.Visible : Visibility.Collapsed };
+        _artworkPickerPanel = new StackPanel();
+        _artworkPickerHost = new Border { Child = _artworkPickerPanel };
         _artworkGrid.Children.Add(_artworkRail);
-        _artworkGrid.Children.Add(_artworkPickerPanel);
-        Grid.SetColumn(_artworkPickerPanel, 1);
+        _artworkGrid.Children.Add(_artworkPickerHost);
+        Grid.SetColumn(_artworkPickerHost, 1);
         _attachArtworkLayout = () =>
         {
             foreach (var child in section.Children.ToArray())
@@ -60,7 +72,7 @@ public sealed partial class EditMetadataDialog
         _artworkRail.Children.Add(all);
         _artworkRail.Children.Add(hint);
 
-        var rows = new List<(string Slot, Button Preview, Image Image, ToggleButton Lock)>();
+        var rows = new List<(string Slot, Button Preview, Image Image, ToggleButton Lock, TextBlock Status)>();
         foreach (var slot in ItemArtworkUpload.SlotsFor(_item.Type))
         {
             var name = ArtworkSlotName(slot);
@@ -73,9 +85,11 @@ public sealed partial class EditMetadataDialog
                 Child = image, Height = 40, Width = slot == "poster" ? 28 : 64,
                 CornerRadius = new CornerRadius(4), Background = Brush("MutedBrush"),
             });
-            var label = new TextBlock { Text = name, FontSize = 12, FontWeight = FontWeights.Medium, VerticalAlignment = VerticalAlignment.Center };
-            Grid.SetColumn(label, 1);
-            previewBody.Children.Add(label);
+            var label = new TextBlock { Text = name, FontSize = 12, FontWeight = FontWeights.Medium, TextWrapping = TextWrapping.Wrap };
+            var status = new TextBlock { FontSize = 11, TextWrapping = TextWrapping.Wrap, Foreground = Brush("SecondaryTextBrush") };
+            var names = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { label, status } };
+            Grid.SetColumn(names, 1);
+            previewBody.Children.Add(names);
             var preview = new Button
             {
                 Content = previewBody, Tag = "artwork-" + slot, Padding = new Thickness(4),
@@ -83,7 +97,7 @@ public sealed partial class EditMetadataDialog
                 Style = (Style)Application.Current.Resources["GhostButtonStyle"],
             };
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(preview, name);
-            preview.Click += (_, _) => _selectArtworkSlot?.Invoke(slot);
+            preview.Click += (_, _) => SelectArtworkTarget(null, slot, preview);
             var toggle = new ToggleButton
             {
                 Tag = "lock-" + slot, Width = 32, Height = 32, MinHeight = 0, MinWidth = 0,
@@ -107,12 +121,13 @@ public sealed partial class EditMetadataDialog
             Grid.SetColumn(toggle, 1);
             row.Children.Add(toggle);
             _artworkRail.Children.Add(row);
-            rows.Add((slot, preview, image, toggle));
+            rows.Add((slot, preview, image, toggle, status));
         }
         if (_item.Type == "series")
         {
-            _artworkSeasonRail = new StackPanel { Spacing = 4 };
-            _artworkRail.Children.Add(_artworkSeasonRail);
+            _artworkSeasonRail = new StackPanel { Spacing = 12 };
+            _seasonSlotScroll = new ScrollViewer { Content = _artworkSeasonRail, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+            _artworkRail.Children.Add(_seasonSlotScroll);
         }
         _activeArtworkSlot = rows[0].Slot;
         _workspaceArtworkRefresh = () =>
@@ -120,7 +135,7 @@ public sealed partial class EditMetadataDialog
             if (!UsesWorkspace) return;
             var ownsAllLock = _item.LockedFields.Contains(ItemArtworkUpload.AllImagesLock);
             var allLocked = AllArtworkLocked;
-            var canWriteLocks = CurrentOwner && !WritePending && _resetCapability?.ImageSlotLocks == true;
+            var canWriteLocks = CanWriteArtworkLocks;
             var allKey = ownsAllLock ? "web.admin.metadata.artwork.unlockAll" : "web.admin.metadata.artwork.lockAll";
             Localized.SetContent(all, allKey);
             all.Content = AppStrings.Get(allKey, fallback: ownsAllLock ? "Unlock all artwork" : "Lock all artwork");
@@ -134,7 +149,7 @@ public sealed partial class EditMetadataDialog
             _renderingArtworkLocks = true;
             try
             {
-                foreach (var (slot, preview, image, toggle) in rows)
+                foreach (var (slot, preview, image, toggle, status) in rows)
                 {
                     var locked = allLocked || _item.LockedFields.Contains(ItemArtworkUpload.SlotLock(slot));
                     toggle.IsChecked = locked;
@@ -145,20 +160,23 @@ public sealed partial class EditMetadataDialog
                         fallback: allLocked ? "Locked by “Lock all artwork”" : locked
                             ? "Locked: refreshes keep this image. Click to unlock."
                             : "Unlocked: a refresh may replace this image. Click to lock."));
-                    preview.IsEnabled = CanBrowseArtwork && !WritePending;
+                    preview.IsEnabled = CanBrowseArtwork && !WritePending && _inlineSeasonPicker?.WritePending != true;
                     preview.BorderBrush = Brush("AccentBrush");
-                    preview.BorderThickness = CanBrowseArtwork && slot == _activeArtworkSlot ? new Thickness(1) : new Thickness(0);
-                    SetArtworkSource(image, slot switch
+                    preview.BorderThickness = CanBrowseArtwork && _artworkSeasonTarget == null && slot == _activeArtworkSlot ? new Thickness(1) : new Thickness(0);
+                    var source = slot switch
                     {
                         "poster" => _item.PosterUrl,
                         "backdrop" => _item.BackdropUrl,
                         "logo" => _item.LogoUrl,
                         _ => _item.PosterIsEpisodeStill == true ? _item.PosterUrl
                             : _item.BackdropIsEpisodeStill == true ? _item.BackdropUrl : null,
-                    });
+                    };
+                    SetArtworkSource(image, source);
+                    status.Text = ArtworkSlotStatus(source, CanBrowseArtwork ? _artworkSlotCounts.GetValueOrDefault(slot) : 0);
                 }
             }
             finally { _renderingArtworkLocks = false; }
+            foreach (var refresh in _seasonSlotRefreshers) refresh();
         };
         return section;
     }
@@ -176,7 +194,7 @@ public sealed partial class EditMetadataDialog
 
     private async Task SetArtworkLockAsync(int field, bool locked)
     {
-        if (WritePending || !CurrentOwner || _resetCapability?.ImageSlotLocks != true
+        if (!CanWriteArtworkLocks
             || (field != ItemArtworkUpload.AllImagesLock && AllArtworkLocked))
         {
             _workspaceArtworkRefresh?.Invoke();
@@ -230,57 +248,13 @@ public sealed partial class EditMetadataDialog
         _root.ColumnDefinitions[0].Width = new GridLength(0);
         Grid.SetColumn(_scroll, 0);
         Grid.SetColumnSpan(_scroll, 2);
-        _artworkPickerPanel!.Visibility = CanBrowseArtwork ? Visibility.Visible : Visibility.Collapsed;
+        _artworkPickerHost!.Visibility = CanBrowseArtwork ? Visibility.Visible : Visibility.Collapsed;
         var sideBySide = CanBrowseArtwork && (EditorXamlRoot?.Size.Width ?? 1100) >= 860;
-        _artworkGrid.ColumnDefinitions[0].Width = sideBySide ? new GridLength(200) : new GridLength(1, GridUnitType.Star);
+        _artworkGrid.ColumnDefinitions[0].Width = sideBySide ? new GridLength(272) : new GridLength(1, GridUnitType.Star);
         _artworkGrid.ColumnDefinitions[1].Width = sideBySide ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
-        Grid.SetColumn(_artworkPickerPanel, sideBySide ? 1 : 0);
-        Grid.SetRow(_artworkPickerPanel, sideBySide ? 0 : 1);
+        Grid.SetColumn(_artworkPickerHost, sideBySide ? 1 : 0);
+        Grid.SetRow(_artworkPickerHost, sideBySide ? 0 : 1);
+        ReflowSeasonArtwork(sideBySide);
     }
 
-    private async Task LoadArtworkSeasonsAsync()
-    {
-        if (_artworkSeasonRail == null || _artworkSeasonsLoading || _artworkSeasonRail.Children.Count > 0 || !CurrentOwner) return;
-        _artworkSeasonsLoading = true;
-        try
-        {
-            var seasons = await GetWorkspaceSeasonsAsync();
-            if (!CurrentOwner) return;
-            foreach (var season in seasons)
-            {
-                var title = new TextBlock { Text = season.Title, FontSize = 12, TextWrapping = TextWrapping.Wrap };
-                _artworkSeasonRail.Children.Add(title);
-                var actions = new WrapPanel { HorizontalSpacing = 4 };
-                foreach (var slot in ItemArtworkUpload.SlotsFor("season"))
-                {
-                    var button = WorkspaceButton("web.admin.metadata.artwork." + slot, ArtworkSlotName(slot), season.ContentId + "-" + slot);
-                    button.Click += async (_, _) =>
-                    {
-                        async Task Open()
-                        {
-                            _discardArtworkDraft?.Invoke();
-                            await OpenSeasonEditorAsync(season.ContentId, "season", season.SeasonNumber, button, slot);
-                        }
-                        if (_hasArtworkDraft) ConfirmDiscard(button, () => _ = Open());
-                        else await Open();
-                    };
-                    actions.Children.Add(button);
-                }
-                _artworkSeasonRail.Children.Add(actions);
-            }
-        }
-        catch (OperationCanceledException) when (!CurrentOwner) { }
-        catch (Exception)
-        {
-            if (!CurrentOwner) return;
-            var retry = WorkspaceButton("web.admin.metadata.retry", "Retry seasons", "retry-season-artwork");
-            retry.Click += async (_, _) =>
-            {
-                _artworkSeasonRail.Children.Clear();
-                await LoadArtworkSeasonsAsync();
-            };
-            _artworkSeasonRail.Children.Add(retry);
-        }
-        finally { _artworkSeasonsLoading = false; }
-    }
 }

@@ -329,6 +329,7 @@ public sealed partial class EditMetadataDialog
 
     private void CloseSeasonEditors()
     {
+        CloseInlineSeasonPicker();
         foreach (var editor in _seasonEditors.Values) editor._stopEditor!();
         _seasonEditors.Clear();
     }

@@ -36,7 +36,12 @@ public sealed partial class EditMetadataDialog
 
     private bool UsesWorkspace => _workspaceTabs != null;
     private XamlRoot? EditorXamlRoot => _embedded ? _root.XamlRoot ?? _workspaceHost?.XamlRoot : XamlRoot;
-    private EditMetadataDialog? ActiveEditor => _workspaceTab == "seasons" ? _activeSeasonEditor : this;
+    private EditMetadataDialog? ActiveEditor => _workspaceTab switch
+    {
+        "seasons" => _activeSeasonEditor,
+        "artwork" => _inlineSeasonPicker ?? this,
+        _ => this,
+    };
     private bool HasFieldDraft => _state.HasChanges(_item.LockedFields) || _tagInputs.Values.Any(input => input.HasPending);
     private bool HasDraft => HasFieldDraft || _hasArtworkDraft;
     private bool ActiveDraft => ActiveEditor is { } editor && (editor._workspaceTab == "artwork" ? editor._hasArtworkDraft : editor.HasFieldDraft);
@@ -341,7 +346,7 @@ public sealed partial class EditMetadataDialog
     private void GuardWorkspaceClose(ContentDialog sender, ContentDialogClosingEventArgs args)
     {
         if (!UsesWorkspace || !CurrentOwner || _allowClose
-            || (!HasDraft && !_seasonEditors.Values.Any(editor => editor.HasDraft))) return;
+            || (!HasDraft && _inlineSeasonPicker?.HasDraft != true && !_seasonEditors.Values.Any(editor => editor.HasDraft))) return;
         args.Cancel = true;
         var anchor = _header.Children.OfType<Grid>().FirstOrDefault() ?? _header;
         DispatcherQueue.TryEnqueue(() => ConfirmDiscard(anchor, () => { _allowClose = true; Hide(); }));
