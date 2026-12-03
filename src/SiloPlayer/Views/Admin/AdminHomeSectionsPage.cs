@@ -565,7 +565,7 @@ public sealed partial class AdminHomeSectionsPage : Page, IAdminGutterScrollPage
             PropertyChanged?.Invoke(this, new(string.Empty));
             Sync();
         }
-        public void AttachRoot(FrameworkElement root) { _root = root; _artKey = _tagKey = ""; Sync(); }
+        public void AttachRoot(FrameworkElement root) { _root = root; _artKey = _tagKey = ""; _collapsedKey = null; Sync(); }
         public void DetachRoot(FrameworkElement root) { if (ReferenceEquals(_root, root)) _root = null; }
         /// <summary>Puts the saved values back into the realized controls: a binding does not push an unchanged value over what the admin just flipped.</summary>
         private void Sync()

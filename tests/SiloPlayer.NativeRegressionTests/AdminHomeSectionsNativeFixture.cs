@@ -231,6 +231,7 @@ internal static class AdminHomeSectionsNativeFixture
             Check(Texts(page).Contains("3 rows · 2 on"), "the summary counts rows and rows that are on");
             Check(Texts(page).Any(text => text.StartsWith("Newest movies and episodes from all libraries · 20 titles", StringComparison.Ordinal)), "a row reads as the official one-line description");
             Check(Texts(page).Any(text => text.Contains("is off. Nobody sees this row.")), "an off row collapses to the official off text");
+            CheckRecycledCollapsedRow(Find<ListView>(page, "HomeSectionsRows")!.ItemTemplate);
             await Until(() => Texts(page).Any(text => text.StartsWith("The Synthetic collection collection", StringComparison.Ordinal)), "the collection row names its collection");
             var pills = Tree(page).OfType<ToggleButton>().Where(button => AutomationProperties.GetAutomationId(button).StartsWith("HomeSectionsPage_", StringComparison.Ordinal)).ToList();
             Check(pills.Count == 4 && pills[0].IsChecked == true && pills.Count(button => button.IsChecked == true) == 1, "the page switcher lists Home and each library as pills, Home pressed");
@@ -638,6 +639,31 @@ internal static class AdminHomeSectionsNativeFixture
             if (withCollections != null) await withCollections.DisposeAsync();
         }
         Program.Log("PASS: Home sections native workflow fixture completed against synthetic data only.");
+    }
+
+    private static void CheckRecycledCollapsedRow(DataTemplate template)
+    {
+        static AdminHomeSectionsPage.RowView OffRow(string title)
+        {
+            var row = new AdminHomeSectionsPage.RowView();
+            row.Update(new() { Title = title, SectionType = "favorites", Enabled = false }, false, false, true, false, [], default);
+            return row;
+        }
+
+        // Drive the same detach/attach sequence as recycling, without depending on which container scrolling reuses.
+        var root = (FrameworkElement)template.LoadContent();
+        var host = (Border)root.FindName("CollapsedHost");
+        var first = OffRow("First off row"); var second = OffRow("Second off row");
+        var words = AdminHomeSectionsDescription.CollapsedText();
+        foreach (var row in new[] { first, second, first })
+        {
+            row.AttachRoot(root);
+            Check(host.Child is Panel line && line.Children.Count == 2 &&
+                line.Children[0] is TextBlock name && name.Text == row.Title &&
+                line.Children[1] is TextBlock rest && rest.Text == words &&
+                AutomationProperties.GetName(line) == row.Title + words, "the recycled off row displays and announces " + row.Title);
+            row.DetachRoot(root);
+        }
     }
 
     private static void Check(bool condition, string message) { Program.Log((condition ? "PASS: " : "FAIL: ") + message); if (!condition) throw new InvalidOperationException(message); }
