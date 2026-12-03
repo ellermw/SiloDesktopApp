@@ -35,7 +35,7 @@ public static class AdminDirectConnectionsPresentation
     [
         "disabled", "admin_off", "kernel_unsupported", "limit", "force_failed", "no_cap_net_admin", "net_admin_dropped", "unsupported_platform",
         "probe_failed", "not_available", "no_gateway", "gateway_unsupported", "mapping_varies", "not_measured", "module_missing", "module_not_loaded",
-        "overridden", "kernel_error", "not_allowed", "limits_unknown", "no_net_admin", "helper_unavailable", "granted_below_request", "not_needed", "invalid",
+        "overridden", "no_outside_peer", "kernel_error", "not_allowed", "limits_unknown", "no_net_admin", "helper_unavailable", "granted_below_request", "not_needed", "invalid",
         "invalid_default", "clamped", "multiple_api_replicas", "replica_census_unavailable", "replica_lease_pending", "replica_lease_held",
         "udp_port_invalid", "udp_port_bind_failed", "engine_start_failed", "state_store_unavailable",
     ];
@@ -135,9 +135,10 @@ public static class AdminDirectConnectionsPresentation
             if (feature.Requested != null || feature.Granted != null)
                 details.Add(T.T(Prefix + "requestedGranted", new { requested = Size(feature.Requested, unknown), granted = Size(feature.Granted, unknown) }));
             if (!string.IsNullOrEmpty(feature.Detail))
-                details.Add(feature.Feature is "reachability" or "nat_mapping" ? T.T(Prefix + "observedAddress", new { address = feature.Detail })
+                details.Add(feature.Feature is "reachability" or "nat_mapping" ? T.T(Prefix + "observedAddress", new { address = JoinList(feature.Detail.Split(',')) })
                     : feature.Feature == "port_mapping" ? JoinList(feature.Detail.Split(',').Select(protocol => PortMappingLabels.TryGetValue(protocol, out var label) ? label : protocol.ToUpperInvariant()))
                     : feature.Detail);
+            if (feature.ObservedAt is { } observedAt) details.Add(T.T(Prefix + "outsideObservedAt", new { time = formatTime(observedAt) }));
             return new AdminDirectConnectionsRowView(feature.Feature, FeatureLabel(feature.Feature), null, state, details);
         }).ToArray();
 

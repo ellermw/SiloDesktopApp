@@ -19,7 +19,7 @@ namespace SiloPlayer.Views.Admin;
 
 /// <summary>
 /// The Direct connections section of Network access (official <c>DirectConnectionsSection.tsx</c>): the enable switch, the
-/// readiness diagnostics with Run check, connected devices when supported, and the advanced Port mapping and STUN servers
+/// readiness diagnostics with Run check, connected devices when supported, and the advanced Port mapping, STUN servers and Announced endpoints
 /// settings. The page-wide save bar and leave guard cover its three settings. Every server string is shown as plain text, left to right.
 /// </summary>
 internal sealed class NetworkAccessDirectSection : StackPanel
@@ -58,6 +58,8 @@ internal sealed class NetworkAccessDirectSection : StackPanel
     private readonly TextBox _stun = U.Input(T.T("web.admin.settings.network.direct.stunServers.label"), "NetworkAccessDirectStun");
     private readonly AdminSettingsRow _stunRow;
     private readonly TextBlock _stunError = U.Text("", 13);
+    private readonly TextBox _announced = U.Input(T.T("web.admin.settings.network.direct.announcedEndpoints.label"), "NetworkAccessDirectAnnouncedEndpoints");
+    private readonly AdminSettingsRow _announcedRow;
     private readonly Dictionary<string, DirectHostBlock> _blocks = new(StringComparer.Ordinal);
     private bool _syncing, _checking, _disclosureHover, _persistedOpen, _forced, _advancedOpen, _preferencesRead;
     private bool? _override;
@@ -68,6 +70,7 @@ internal sealed class NetworkAccessDirectSection : StackPanel
     internal ToggleSwitch EnabledSwitch => _enabled;
     internal ToggleSwitch PortMappingSwitch => _portMapping;
     internal TextBox StunBox => _stun;
+    internal TextBox AnnouncedEndpointsBox => _announced;
     internal Button RunCheckButton => _run.Button;
     internal Button RetryButton => _retry;
     internal Button Disclosure => _disclosure;
@@ -143,7 +146,7 @@ internal sealed class NetworkAccessDirectSection : StackPanel
         };
         _group.Fields.Children.Add(_peers);
 
-        // Advanced: Port mapping and STUN servers.
+        // Advanced: Port mapping, STUN servers and Announced endpoints.
         _disclosure = NewDisclosure();
         _rail = new Border
         {
@@ -163,8 +166,12 @@ internal sealed class NetworkAccessDirectSection : StackPanel
         _stunError.Foreground = U.Brush("ErrorBrush"); _stunError.FlowDirection = FlowDirection.LeftToRight; _stunError.Visibility = Visibility.Collapsed;
         AutomationProperties.SetLiveSetting(_stunError, AutomationLiveSetting.Polite);
         _stunRow.AddStatus(_stunError);
-        _stunRow.BorderThickness = new(0); // the last row of the list: official last:border-b-0
         rail.Children.Add(_stunRow);
+        _announcedRow = new AdminSettingsRow(T.T("web.admin.settings.network.direct.announcedEndpoints.label"), T.T("web.admin.settings.network.direct.announcedEndpoints.description"), _announced);
+        _announced.FlowDirection = FlowDirection.LeftToRight;
+        _announced.TextChanged += (_, _) => { if (!_syncing) _controller()?.SetAnnouncedEndpoints(_announced.Text); };
+        _announcedRow.BorderThickness = new(0); // the last row of the list: official last:border-b-0
+        rail.Children.Add(_announcedRow);
         _advanced.Children.Add(_disclosure); _advanced.Children.Add(_rail);
         _group.Fields.Children.Add(_advanced);
         Children.Add(_group);
@@ -180,12 +187,14 @@ internal sealed class NetworkAccessDirectSection : StackPanel
     /// <summary>Reads the persisted disclosure choice once per page visit.</summary>
     /// <summary>The STUN box must take the form's value on the next loaded render even while it has focus (the owner changed under it).</summary>
     private bool _resyncStun;
+    /// <summary>The same for the announced endpoints box.</summary>
+    private bool _resyncAnnounced;
 
     internal void Reset()
     {
         // Typed text belongs to the owner it was typed for. The box is not cleared here (TextChanged is raised later and would stage the empty
         // text): it is disabled while the next owner's form loads, and takes that form's value on the first loaded render, focused or not.
-        _resyncStun = true;
+        _resyncStun = true; _resyncAnnounced = true;
         _preferencesRead = false; _override = null; _forced = false;
         foreach (var block in _blocks.Values) block.Clear();
         _blocks.Clear(); _hosts.Children.Clear(); _hostSignature = "";
@@ -242,6 +251,13 @@ internal sealed class NetworkAccessDirectSection : StackPanel
             U.UpdateLiveText(_stunError, stunMessage);
             _stunError.Visibility = stunMessage.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
             AutomationProperties.SetHelpText(_stun, _stunRow.HelpText);
+            var announced = state.Values.GetValueOrDefault(R.AnnouncedEndpoints) ?? "";
+            if (_announced.Text != announced && (_announced.FocusState == FocusState.Unfocused || (_resyncAnnounced && state.Loaded))) _announced.Text = announced;
+            if (state.Loaded) _resyncAnnounced = false;
+            _announced.IsEnabled = Editable(R.AnnouncedEndpoints);
+            _announcedRow.State(dirty.Contains(R.AnnouncedEndpoints), false);
+            _announcedRow.SetEnvironmentNote(state.EnvManaged.Note(R.AnnouncedEndpoints));
+            AutomationProperties.SetHelpText(_announced, _announcedRow.HelpText);
             var advancedDirty = R.AdvancedForcedOpen(dirty);
             _advanced.Visibility = state.DiagnosticsVisible || advancedDirty ? Visibility.Visible : Visibility.Collapsed;
             UpdateAdvanced(advancedDirty);

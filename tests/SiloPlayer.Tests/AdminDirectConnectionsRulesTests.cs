@@ -135,6 +135,7 @@ public sealed class AdminDirectConnectionsRulesTests
     [InlineData("probe_failed", "Check failed")]
     [InlineData("not_available", "Not available")]
     [InlineData("not_measured", "Not measured")]
+    [InlineData("no_outside_peer", "No outside device in the last 7 days")]
     [InlineData("no_gateway", "No router found")]
     [InlineData("mapping_varies", "Public address varies by destination")]
     [InlineData("granted_below_request", "Buffer is smaller than requested")]
@@ -291,7 +292,35 @@ public sealed class AdminDirectConnectionsRulesTests
         Assert.False(R.AdvancedForcedOpen([R.Enabled]));
         Assert.True(R.AdvancedForcedOpen([R.Enabled, R.PortMapping]));
         Assert.True(R.AdvancedForcedOpen([R.StunServers]));
-        Assert.Equal([R.Enabled, R.PortMapping, R.StunServers], R.Keys);
+        Assert.True(R.AdvancedForcedOpen([R.AnnouncedEndpoints]));
+        Assert.Equal([R.Enabled, R.PortMapping, R.StunServers, R.AnnouncedEndpoints], R.Keys);
+        Assert.Equal([R.PortMapping, R.StunServers, R.AnnouncedEndpoints], R.AdvancedKeys);
+        Assert.Equal("direct_connections.announced_endpoints", R.AnnouncedEndpoints);
+    }
+
+    [Fact]
+    public void TheAnnouncedEndpointsSettingUsesTheOfficialLabelAndDescription()
+    {
+        Assert.Equal("Announced endpoints", AdminDirectConnectionsText.T("web.admin.settings.network.direct.announcedEndpoints.label"));
+        Assert.Equal("Extra addresses devices can try to reach this server directly: up to eight host:port entries, separated by commas, as IP addresses or DNS names. " +
+            "Use the outside port your router or firewall forwards; it can differ from the server's own UDP port.",
+            AdminDirectConnectionsText.T("web.admin.settings.network.direct.announcedEndpoints.description"));
+    }
+
+    [Fact]
+    public void ReachabilityJoinsItsObservedEndpointsAndShowsTheLatestOutsideReply()
+    {
+        var observed = new DateTimeOffset(2026, 11, 15, 9, 55, 0, TimeSpan.Zero);
+        var view = Show(features:
+        [
+            new("reachability", "unknown", "no_outside_peer", null, null, "192.0.2.10:40000,[2001:db8::1]:40000", observed),
+            new("nat_mapping", "on", null, null, null, "192.0.2.10:40000"),
+        ]);
+        Assert.Equal("Unknown", Row(view.Features, "Reachability").Value);
+        Assert.Equal(["No outside device in the last 7 days", "Observed public address: 192.0.2.10:40000, [2001:db8::1]:40000",
+            "Last direct connection from outside: 2026-11-15 09:55:00Z"], Row(view.Features, "Reachability").Details);
+        // Without observed_at there is no outside line.
+        Assert.Equal(["Observed public address: 192.0.2.10:40000"], Row(view.Features, "NAT mapping").Details);
     }
 
     // ── STUN list: the server's rules ────────────────────
@@ -434,6 +463,23 @@ public sealed class AdminDirectConnectionsRulesTests
             using var lease = authority.Capture();
             await Assert.ThrowsAsync<InvalidDataException>(() => api.GetStatusAsync(lease));
             await Assert.ThrowsAsync<AdminDirectConnectionsOutcomeUnknownException>(() => api.RefreshAsync(lease));
+        }
+    }
+
+    [Fact]
+    public async Task AFeatureRowKeepsItsObservedTime()
+    {
+        var (api, kit, authority) = await ApiAsync(_ => AdminMonitorKit.Json("""
+            {"enabled":true,"hosts":[{"host":{"id":"api"},"checked_at":"2026-11-22T10:00:00Z","knobs":[],
+             "features":[{"feature":"reachability","kind":"local","state":"on","detail":"192.0.2.10:40000,[2001:db8::1]:40000","observed_at":"2026-11-22T09:58:30Z"},
+                         {"feature":"direct","kind":"local","state":"on"}]}]}
+            """));
+        using (kit) using (authority)
+        {
+            using var lease = authority.Capture();
+            var features = Assert.Single((await api.GetStatusAsync(lease)).Hosts).Features;
+            Assert.Equal(new DateTimeOffset(2026, 11, 22, 9, 58, 30, TimeSpan.Zero), features[0].ObservedAt);
+            Assert.Null(features[1].ObservedAt);
         }
     }
 

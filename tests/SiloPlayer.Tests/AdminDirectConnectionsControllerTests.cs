@@ -530,6 +530,24 @@ public sealed class AdminDirectConnectionsControllerTests
     }
 
     [Fact]
+    public async Task TheAnnouncedEndpointsAreStagedAndSentAsTypedAndNeverBlockedByTheStunCheck()
+    {
+        using var h = await OpenedAsync();
+        Assert.True(h.Controller.SetAnnouncedEndpoints(" 203.0.113.7:8094 , Home.Fixture.Invalid:8094 "));
+        Assert.Equal([R.AnnouncedEndpoints], h.Controller.State.DirtyKeys);
+        Assert.True(h.Controller.State.Stun.IsValid);
+        Assert.True(h.Controller.State.CanSave);
+        h.Controller.SetAnnouncedEndpoints("");
+        Assert.Empty(h.Controller.State.DirtyKeys);
+        h.Controller.SetAnnouncedEndpoints("203.0.113.7:8094");
+        await h.Controller.SaveAsync();
+        var sent = JsonDocument.Parse(h.Puts.Single().Split(" | ")[0]).RootElement.GetProperty("values");
+        Assert.Equal(["direct_connections.announced_endpoints"], sent.EnumerateObject().Select(p => p.Name));
+        Assert.Equal("203.0.113.7:8094", sent.GetProperty("direct_connections.announced_endpoints").GetString());
+        Assert.Empty(h.Controller.State.DirtyKeys);
+    }
+
+    [Fact]
     public async Task AnInvalidStunDraftBlocksSaveWithTheServersMessageAndKeepsTheText()
     {
         using var h = await OpenedAsync();
