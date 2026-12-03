@@ -1221,6 +1221,13 @@ internal static class LibraryLettersNativeFixture
             await Until(() => Math.Abs(Available() - 600) < 1);
             if (accessibility.TextScaleFactor != 1 || buttons.Any(button => button.Width != 24) || railColumn.Width.Value != 24 + 18)
                 throw new InvalidOperationException($"At the default text size 600 px of rail space keeps one 24 px column (column {railColumn.Width.Value}).");
+            // The current letter is bg-primary text-primary-foreground: its glyph must not take the page text colour, which is unreadable on a light primary.
+            var resources = Microsoft.UI.Xaml.Application.Current.Resources;
+            var accent = ((Microsoft.UI.Xaml.Media.SolidColorBrush)resources["AccentBrush"]).Color;
+            var onAccent = ((Microsoft.UI.Xaml.Media.SolidColorBrush)resources["AccentForegroundBrush"]).Color;
+            var current = buttons.Where(button => button.Background is Microsoft.UI.Xaml.Media.SolidColorBrush fill && fill.Color == accent).ToArray();
+            if (current.Length != 1 || current[0].Foreground is not Microsoft.UI.Xaml.Media.SolidColorBrush ink || ink.Color != onAccent || onAccent == accent)
+                throw new InvalidOperationException($"The current letter is drawn in the primary-foreground colour on the primary fill ({current.Length} current).");
             await CaptureFeedbackAsync(page, $"library-letter-rail-600-default-{width}.png");
 
             accessibility.Apply("x-large", "default", false, frame);

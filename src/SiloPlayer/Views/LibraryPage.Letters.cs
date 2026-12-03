@@ -216,7 +216,8 @@ public sealed partial class LibraryPage
         {
             var active = letter == _activeLibraryLetter;
             button.Background = active ? (Brush)Application.Current.Resources["AccentBrush"] : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-            button.Foreground = (Brush)Application.Current.Resources[active ? "PrimaryTextBrush" : "SecondaryTextBrush"];
+            // The current letter is bg-primary text-primary-foreground in the official LetterBar.
+            button.Foreground = (Brush)Application.Current.Resources[active ? "AccentForegroundBrush" : "SecondaryTextBrush"];
             button.Opacity = button.IsEnabled ? 1 : .35;
             AutomationProperties.SetHelpText(button, letter == ViewModel.PendingLetter ? "Loading titles" :
                 active ? "Current letter" : "Jump to letter");
