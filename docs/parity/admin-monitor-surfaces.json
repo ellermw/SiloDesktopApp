@@ -294,6 +294,7 @@
     "src/SiloPlayer/Controls/Admin/DashboardWidgets.Operations.cs",
     "src/SiloPlayer/Controls/Admin/DashboardWidgets.Status.cs",
     "src/SiloPlayer/Controls/AdminMonitorUi.cs",
+    "src/SiloPlayer/Controls/AdminPriorityLine.cs",
     "src/SiloPlayer/Controls/AdminShrinkPanel.cs",
     "src/SiloPlayer/Helpers/AdminPosterArtwork.cs",
     "src/SiloPlayer/MainWindow.AdminMonitor.cs",

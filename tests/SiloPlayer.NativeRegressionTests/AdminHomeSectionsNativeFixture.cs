@@ -231,6 +231,7 @@ internal static class AdminHomeSectionsNativeFixture
             Check(Texts(page).Contains("3 rows · 2 on"), "the summary counts rows and rows that are on");
             Check(Texts(page).Any(text => text.StartsWith("Newest movies and episodes from all libraries · 20 titles", StringComparison.Ordinal)), "a row reads as the official one-line description");
             Check(Texts(page).Any(text => text.Contains("is off. Nobody sees this row.")), "an off row collapses to the official off text");
+            CheckRecycledCollapsedRow(Find<ListView>(page, "HomeSectionsRows")!.ItemTemplate);
             await Until(() => Texts(page).Any(text => text.StartsWith("The Synthetic collection collection", StringComparison.Ordinal)), "the collection row names its collection");
             var pills = Tree(page).OfType<ToggleButton>().Where(button => AutomationProperties.GetAutomationId(button).StartsWith("HomeSectionsPage_", StringComparison.Ordinal)).ToList();
             Check(pills.Count == 4 && pills[0].IsChecked == true && pills.Count(button => button.IsChecked == true) == 1, "the page switcher lists Home and each library as pills, Home pressed");
@@ -249,6 +250,30 @@ internal static class AdminHomeSectionsNativeFixture
                 Check(narrow ? Math.Abs(add.Height - 48) < .5 : Math.Abs(add.Height - 32) < .5, "at " + width + "px Add row has its " + (narrow ? "48px dock" : "32px header") + " size");
             }
             Check(Writes() == writesBefore, "changing the width re-renders every row switch without sending a write");
+            // Right-to-left page (official #5706): an off row's typed name takes its own direction, sits at the start (right), and the words after it
+            // follow to its left, so the words are what is cut when the line is short.
+            // The direction is set on the window content, as the app sets it, so the capture draws glyphs the right way round.
+            ((FrameworkElement)window.Content).FlowDirection = FlowDirection.RightToLeft;
+            try
+            {
+                foreach (var width in new[] { 1280, 560 })
+                {
+                    await Resize(window, width); await Settled(window);
+                    var line = Tree(page).OfType<Panel>().FirstOrDefault(panel => panel.GetType().Name == "AdminPriorityLine" && panel.ActualWidth > 0);
+                    Check(line != null, "rtl-" + width + ": an off row shows its name and the words after it as one priority line");
+                    if (line != null)
+                    {
+                        var name = (TextBlock)line.Children[0]; var rest = (TextBlock)line.Children[1];
+                        double LeftEdge(FrameworkElement element) { var map = element.TransformToVisual(null); return Math.Min(map.TransformPoint(new(0, 0)).X, map.TransformPoint(new(element.ActualWidth, 0)).X); } // physical, whichever way the element maps its own x
+                        var nameX = LeftEdge(name); var restX = LeftEdge(rest);
+                        Check(name.TextReadingOrder == TextReadingOrder.DetectFromContent, "rtl-" + width + ": a typed name takes its own direction");
+                        Check(nameX > restX, "rtl-" + width + ": the name is at the start (right) and the words follow to its left (" + nameX.ToString("0") + " > " + restX.ToString("0") + ")");
+                        Check(name.ActualWidth >= name.DesiredSize.Width - 1 || rest.ActualWidth < 1, "rtl-" + width + ": the name is kept whole before the words are cut");
+                    }
+                    await Capture(window, "home-sections-rtl-" + width + ".png");
+                }
+            }
+            finally { ((FrameworkElement)window.Content).FlowDirection = FlowDirection.LeftToRight; await Resize(window, 1280); await Settled(window); }
             await Resize(window, 1280); await Settled(window);
             // Within one breakpoint a resize leaves the header buttons where they are: Add keeps its place and its keyboard focus.
             var headerAdd = Find<Button>(page, "HomeSectionsAdd")!; var headerParent = headerAdd.Parent; var addFocusLost = 0; headerAdd.LostFocus += (_, _) => addFocusLost++;
@@ -614,6 +639,31 @@ internal static class AdminHomeSectionsNativeFixture
             if (withCollections != null) await withCollections.DisposeAsync();
         }
         Program.Log("PASS: Home sections native workflow fixture completed against synthetic data only.");
+    }
+
+    private static void CheckRecycledCollapsedRow(DataTemplate template)
+    {
+        static AdminHomeSectionsPage.RowView OffRow(string title)
+        {
+            var row = new AdminHomeSectionsPage.RowView();
+            row.Update(new() { Title = title, SectionType = "favorites", Enabled = false }, false, false, true, false, [], default);
+            return row;
+        }
+
+        // Drive the same detach/attach sequence as recycling, without depending on which container scrolling reuses.
+        var root = (FrameworkElement)template.LoadContent();
+        var host = (Border)root.FindName("CollapsedHost");
+        var first = OffRow("First off row"); var second = OffRow("Second off row");
+        var words = AdminHomeSectionsDescription.CollapsedText();
+        foreach (var row in new[] { first, second, first })
+        {
+            row.AttachRoot(root);
+            Check(host.Child is Panel line && line.Children.Count == 2 &&
+                line.Children[0] is TextBlock name && name.Text == row.Title &&
+                line.Children[1] is TextBlock rest && rest.Text == words &&
+                AutomationProperties.GetName(line) == row.Title + words, "the recycled off row displays and announces " + row.Title);
+            row.DetachRoot(root);
+        }
     }
 
     private static void Check(bool condition, string message) { Program.Log((condition ? "PASS: " : "FAIL: ") + message); if (!condition) throw new InvalidOperationException(message); }

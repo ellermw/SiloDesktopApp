@@ -48,8 +48,8 @@
           </Grid>
           <TextBlock x:Name="MetaText" Visibility="{Binding ExpandedVisibility}" FontSize="13" LineHeight="18.85" LineStackingStrategy="BlockLineHeight" Margin="0,4,0,0"
                      TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" MaxLines="1" Foreground="{ThemeResource SecondaryTextBrush}"/>
-          <TextBlock x:Name="CollapsedText" Visibility="{Binding CollapsedVisibility}" FontSize="13.5" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" MaxLines="1"
-                     Foreground="{ThemeResource SecondaryTextBrush}"/>
+          <!-- The name and the words after it are cut in their own boxes (AdminPriorityLine), filled in code. -->
+          <Border x:Name="CollapsedHost" Visibility="{Binding CollapsedVisibility}"/>
         </StackPanel>
         <ToggleSwitch Grid.Column="3" x:Name="ShownSwitch" IsOn="{Binding Shown, Mode=OneWay}" IsEnabled="{Binding CanWrite}" OnContent="" OffContent="" MinWidth="0" Margin="0,0,-12,0"
                       AutomationProperties.Name="{Binding ShownAccessibleLabel}" Toggled="ShownToggled" VerticalAlignment="Center"/>

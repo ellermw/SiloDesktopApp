@@ -1283,6 +1283,50 @@ internal static class AdminUsersNativeFixture
             server.LongSessionLabel = false;
             await Show("2", "overview"); await Shot("users-detail-overview", 800, 700);
             Check(Descendants(body).OfType<TextBlock>().Any(text => text.Text.StartsWith("Family group", StringComparison.Ordinal)), "Overview names the account's access group as the source of its limits");
+
+            // Right-to-left page (official #5704, #5706): an address reads left to right and sits on the start (right) side; a played title keeps its
+            // own direction and its episode code follows it in the page's direction.
+            body.FlowDirection = FlowDirection.RightToLeft;
+            try
+            {
+                foreach (var width in new[] { 1440, 560 })
+                {
+                    Resize(window, width, 900);
+                    await SettledAsync(() => Math.Abs((window.Content.XamlRoot?.Size.Width ?? 0) - width) < 2);
+                    await Show("2", "overview");
+                    window.Content.UpdateLayout();
+                    var lines = Descendants(body).OfType<Panel>().Where(panel => panel.GetType().Name == "AdminPriorityLine").ToArray();
+                    Check(lines.Length > 0, $"rtl-{width}: a played series row lays its title and episode code out as a priority line");
+                    foreach (var line in lines)
+                    {
+                        var title = (TextBlock)line.Children[0]; var code = (TextBlock)line.Children[1];
+                        double LeftEdge(FrameworkElement element) { var map = element.TransformToVisual(null); return Math.Min(map.TransformPoint(new(0, 0)).X, map.TransformPoint(new(element.ActualWidth, 0)).X); } // physical, whichever way the element maps its own x
+                        var titleX = LeftEdge(title); var codeX = LeftEdge(code);
+                        Check(title.TextReadingOrder == TextReadingOrder.DetectFromContent && code.TextReadingOrder == TextReadingOrder.UseFlowDirection,
+                            $"rtl-{width}: the title takes its own direction and the episode code the page's");
+                        Check(titleX > codeX, $"rtl-{width}: the title is at the start (right) and its episode code follows it to the left ({titleX:0} > {codeX:0})");
+                        Check(code.ActualWidth >= code.DesiredSize.Width - 1, $"rtl-{width}: the episode code is not cut");
+                    }
+                    await CaptureAsync(body, $"users-rtl-overview-{width}.png");
+                    await Show("2", "activity");
+                    window.Content.UpdateLayout();
+                    var ips = Descendants(body).OfType<TextBlock>().Where(text => text.Text is "192.168.1.20" or "203.0.113.77").ToArray();
+                    Check(ips.Length == 2 && ips.All(text => text.FlowDirection == FlowDirection.LeftToRight), $"rtl-{width}: each client address in the IP addresses card reads left to right");
+                    foreach (var ip in ips)
+                    {
+                        DependencyObject? parent = VisualTreeHelper.GetParent(ip);
+                        while (parent != null && !(parent is Border { ActualWidth: > 300 })) parent = VisualTreeHelper.GetParent(parent);
+                        var card = (FrameworkElement)parent!;
+                        // Physical right edges: a right-to-left element maps its own x from the right, so take the larger of the two mapped sides.
+                        double RightEdge(FrameworkElement element) { var map = element.TransformToVisual(null); return Math.Max(map.TransformPoint(new(0, 0)).X, map.TransformPoint(new(element.ActualWidth, 0)).X); }
+                        var right = RightEdge(ip);
+                        var edge = RightEdge(card);
+                        Check(edge - right < 40, $"rtl-{width}: the address {ip.Text} sits on the start (right) side of its row ({edge - right:0} from the edge)");
+                    }
+                    await CaptureAsync(body, $"users-rtl-activity-{width}.png");
+                }
+            }
+            finally { body.FlowDirection = FlowDirection.LeftToRight; }
         }
         finally
         {

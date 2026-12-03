@@ -565,7 +565,7 @@ public sealed partial class AdminHomeSectionsPage : Page, IAdminGutterScrollPage
             PropertyChanged?.Invoke(this, new(string.Empty));
             Sync();
         }
-        public void AttachRoot(FrameworkElement root) { _root = root; _artKey = _tagKey = ""; Sync(); }
+        public void AttachRoot(FrameworkElement root) { _root = root; _artKey = _tagKey = ""; _collapsedKey = null; Sync(); }
         public void DetachRoot(FrameworkElement root) { if (ReferenceEquals(_root, root)) _root = null; }
         /// <summary>Puts the saved values back into the realized controls: a binding does not push an unchanged value over what the admin just flipped.</summary>
         private void Sync()
@@ -574,7 +574,7 @@ public sealed partial class AdminHomeSectionsPage : Page, IAdminGutterScrollPage
             if ((_root as Grid ?? _root.FindName("RowRoot") as Grid) is { } grid && grid.ColumnDefinitions.Count == 5 && Math.Abs(grid.ColumnDefinitions[4].Width.Value - MenuWidth) > .1)
                 grid.ColumnDefinitions[4].Width = new GridLength(MenuWidth);
             if (_root.FindName("MetaText") is TextBlock meta) FillMeta(meta);
-            if (_root.FindName("CollapsedText") is TextBlock collapsed) FillCollapsed(collapsed);
+            if (_root.FindName("CollapsedHost") is Border collapsed) FillCollapsed(collapsed);
             if (_root.FindName("ArtHost") is Border art)
             {
                 var key = Row.SectionType + "|" + Row.Enabled + "|" + Layout.Phone;
@@ -614,11 +614,27 @@ public sealed partial class AdminHomeSectionsPage : Page, IAdminGutterScrollPage
         private string TitleCountSuffix => !AdminHomeSectionsKinds.HoldsCollections(Row.SectionType) && Row.ItemLimit > 0 ? AdminHomeSectionsDescription.TitleCount(Row.ItemLimit) : "";
         /// <summary>The dot between the parts of a meta line: a quiet separator.</summary>
         private static Microsoft.UI.Xaml.Documents.Run Dot() => new() { Text = " · ", Foreground = AdminHomeSectionsUi.Themed("SecondaryTextBrush"), FontWeight = FontWeights.Normal };
-        private void FillCollapsed(TextBlock text)
+        private (bool Typed, string Title, string Words)? _collapsedKey;
+        /// <summary>
+        /// An off row's one line (official <c>ListRow</c>, collapsed): the name and the words after it are cut in their own boxes, so a name in the other
+        /// script keeps its start, and the words are cut first. A typed name takes its own direction; the server's own (translated) title keeps the page's.
+        /// </summary>
+        private void FillCollapsed(Border host)
         {
-            text.Inlines.Clear(); if (Row.Enabled) return;
-            text.Inlines.Add(new Run { Text = Title, FontWeight = FontWeights.SemiBold, Foreground = AdminHomeSectionsUi.Solid(AdminMonitorUi.Foreground, .8) });
-            text.Inlines.Add(new Run { Text = AdminHomeSectionsDescription.CollapsedText() });
+            if (Row.Enabled) { host.Child = null; _collapsedKey = null; return; }
+            var typed = string.IsNullOrEmpty(Row.TitleKey);
+            var words = AdminHomeSectionsDescription.CollapsedText();
+            var key = (typed, Title, words);
+            if (key == _collapsedKey && host.Child != null) return;
+            _collapsedKey = key;
+            TextBlock Part(string text) => new() { Text = text, FontSize = 13.5, TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1, HorizontalAlignment = HorizontalAlignment.Left };
+            var name = Part(Title);
+            name.FontWeight = FontWeights.SemiBold; name.Foreground = AdminHomeSectionsUi.Solid(AdminMonitorUi.Foreground, .8);
+            if (typed) name.TextReadingOrder = TextReadingOrder.DetectFromContent;
+            var rest = Part(words); rest.Foreground = AdminHomeSectionsUi.Themed("SecondaryTextBrush");
+            var line = new AdminPriorityLine(name, rest, firstKept: true);
+            AutomationProperties.SetName(line, Title + words);
+            host.Child = line;
         }
         private void FillMeta(TextBlock meta)
         {

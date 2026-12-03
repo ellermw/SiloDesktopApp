@@ -258,7 +258,7 @@ public sealed partial class AdminActivityPage
     /// <summary>The address as a ROW_LINK (hover:text-primary hover:underline, e130f262d #4626); it opens IP Lookup, not the row.</summary>
     private Button IpButton(string ip)
     {
-        var button = A.LinkButton(A.Text(ip, 11, A.Muted), ip, A.Muted);
+        var button = A.LinkButton(LogsNativeUi.LeftToRight(A.Text(ip, 11, A.Muted)), ip, A.Muted); // official dir="ltr": an IPv6 address keeps its order
         ToolTipService.SetToolTip(button, AdminText.T("web.admin.activity.ipLookup.heading"));
         button.Click += (_, _) => RunIpLookup(ip);
         return button;
