@@ -7,6 +7,7 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Core.Models.Admin;
 using SiloPlayer.Core.Services.Admin;
+using Windows.Foundation;
 using Windows.System;
 using static SiloPlayer.Controls.Admin.DashboardUi;
 
@@ -115,9 +116,9 @@ internal static class DashboardViewingHeatmap
                     MinHeight = 0,
                 };
                 AutomationProperties.SetName(cell, tooltip);
-                // The readout opens at once on hover or keyboard focus and closes the moment the pointer or focus leaves.
+                // The readout opens at once on hover or keyboard focus; a pointer exit does not dismiss the focused cell.
                 cell.PointerEntered += (_, _) => { hovered = true; Ring(); readout.Show(cell, title, rows); };
-                cell.PointerExited += (_, _) => { hovered = false; Ring(); readout.Hide(cell); };
+                cell.PointerExited += (_, _) => { hovered = false; Ring(); if (!focused) readout.Hide(cell); };
                 cell.LostFocus += (_, _) => { focused = false; Ring(); readout.Hide(cell); };
                 cell.Unloaded += (_, _) => readout.Hide(cell);
                 cell.GotFocus += (_, _) =>
@@ -162,7 +163,6 @@ internal static class DashboardViewingHeatmap
             VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
             VerticalScrollMode = ScrollMode.Disabled,
         };
-        scroller.ViewChanging += (_, _) => readout.Close();
 
         var legend = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, HorizontalAlignment = HorizontalAlignment.Right };
         legend.Children.Add(Text(AdminInsightsText.T("web.admin.insights.activity.heatmap.less"), 11, color: MutedForeground));
@@ -185,40 +185,77 @@ internal static class DashboardViewingHeatmap
     {
         private const double Gap = 4, Edge = 8;
         private readonly Popup _popup = new() { IsHitTestVisible = false, IsLightDismissEnabled = false };
-        private FrameworkElement? _owner;
+        private readonly List<ScrollViewer> _scrollHosts = [];
+        private ContentControl? _owner;
 
-        public void Show(FrameworkElement cell, string title, IEnumerable<(Windows.UI.Color? Swatch, string Label, string Value)> rows)
+        public void Show(ContentControl cell, string title, IEnumerable<(Windows.UI.Color? Swatch, string Label, string Value)> rows)
         {
-            if (cell.XamlRoot is not { } root) return;
+            if (ReferenceEquals(_owner, cell) || cell.XamlRoot is not { } root) return;
+            Close();
             var card = DashboardChartChrome.Tooltip(title, rows);
             card.FlowDirection = cell.FlowDirection;
-            card.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+            card.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
             _owner = cell;
             _popup.XamlRoot = root;
             _popup.Child = card;
-            Place(cell, card, root);
-            // The laid-out card can be a pixel or two wider than its first measure; keep it inside the edge margin at its real size.
-            card.SizeChanged += (_, _) => { if (ReferenceEquals(_owner, cell)) Place(cell, card, root); };
-            _popup.IsOpen = true;
+            for (var parent = VisualTreeHelper.GetParent(cell); parent != null; parent = VisualTreeHelper.GetParent(parent))
+            {
+                if (parent is not ScrollViewer scroll) continue;
+                _scrollHosts.Add(scroll);
+                scroll.ViewChanged += OnViewChanged;
+            }
+            cell.LayoutUpdated += OnLayoutUpdated;
+            // The laid-out card can be a pixel or two wider than its first measure; use its real size when available.
+            card.SizeChanged += OnCardSizeChanged;
+            Place();
         }
 
-        private void Place(FrameworkElement cell, FrameworkElement card, XamlRoot root)
+        private void OnViewChanged(object? sender, ScrollViewerViewChangedEventArgs e)
         {
+            // Focus navigation itself can scroll either viewer. Keep tracking that cell instead of dismissing it.
+            if (_owner?.FocusState == FocusState.Keyboard) Place();
+            else Close();
+        }
+
+        private void OnLayoutUpdated(object? sender, object e) => Place();
+        private void OnCardSizeChanged(object sender, SizeChangedEventArgs e) => Place();
+
+        private void Place()
+        {
+            if (_owner is not { } cell || cell.XamlRoot is not { } root || _popup.Child is not FrameworkElement card) return;
+            var bounds = cell.TransformToVisual(null).TransformBounds(new Rect(0, 0, cell.ActualWidth, cell.ActualHeight));
+            var visible = bounds;
+            visible.Intersect(new Rect(0, 0, root.Size.Width, root.Size.Height));
+            foreach (var scroll in _scrollHosts)
+                visible.Intersect(scroll.TransformToVisual(null).TransformBounds(new Rect(0, 0, scroll.ActualWidth, scroll.ActualHeight)));
+            if (visible.IsEmpty || visible.Width <= 0 || visible.Height <= 0)
+            {
+                // Focus can arrive before the cell is brought into view. Hide the card, but keep its anchor.
+                _popup.IsOpen = false;
+                return;
+            }
             var width = card.ActualWidth > 0 ? card.ActualWidth : card.DesiredSize.Width;
             var height = card.ActualHeight > 0 ? card.ActualHeight : card.DesiredSize.Height;
-            // The cell's physical box: a right-to-left page maps an element's own x from the right.
-            var map = cell.TransformToVisual(null);
-            var left = Math.Min(map.TransformPoint(new Windows.Foundation.Point(0, 0)).X, map.TransformPoint(new Windows.Foundation.Point(cell.ActualWidth, 0)).X);
-            var top = map.TransformPoint(new Windows.Foundation.Point(0, 0)).Y;
-            var x = Math.Clamp(left + (cell.ActualWidth - width) / 2, Edge, Math.Max(Edge, root.Size.Width - Edge - width));
-            var above = top - Gap - height;
+            var x = Math.Clamp(bounds.Left + (bounds.Width - width) / 2, Edge, Math.Max(Edge, root.Size.Width - Edge - width));
+            var above = bounds.Top - Gap - height;
             _popup.HorizontalOffset = x;
-            _popup.VerticalOffset = above >= Edge ? above : top + cell.ActualHeight + Gap;
+            _popup.VerticalOffset = above >= Edge ? above : bounds.Bottom + Gap;
+            _popup.IsOpen = true;
         }
 
         /// <summary>Closes the readout when it belongs to <paramref name="cell"/> (a later cell may already have taken it over).</summary>
         public void Hide(FrameworkElement cell) { if (ReferenceEquals(_owner, cell)) Close(); }
 
-        public void Close() { _popup.IsOpen = false; _popup.Child = null; _owner = null; }
+        private void Close()
+        {
+            if (_owner == null) return;
+            _owner.LayoutUpdated -= OnLayoutUpdated;
+            _owner = null;
+            foreach (var scroll in _scrollHosts) scroll.ViewChanged -= OnViewChanged;
+            _scrollHosts.Clear();
+            if (_popup.Child is FrameworkElement card) card.SizeChanged -= OnCardSizeChanged;
+            _popup.IsOpen = false;
+            _popup.Child = null;
+        }
     }
 }

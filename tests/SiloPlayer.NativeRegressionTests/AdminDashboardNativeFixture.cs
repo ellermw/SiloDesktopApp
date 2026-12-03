@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.WebSockets;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.WindowsRuntime;
 using System.Text;
 using System.Text.Json;
@@ -356,6 +357,14 @@ internal static partial class AdminDashboardNativeFixture
         }
     }
 
+    [DllImport("user32.dll")]
+    private static extern nint GetFocus();
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(nint window, out uint process);
+    [DllImport("user32.dll", EntryPoint = "PostMessageW")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool PostFixtureMessage(nint window, uint message, nuint key, nint flags);
+
     private static async Task DashboardAsync(Window window, Server server, AuthService auth, Realtime realtime)
     {
         window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1440, 900));
@@ -509,6 +518,31 @@ internal static partial class AdminDashboardNativeFixture
             Check(origin.X > 4 && origin.X < 24 && origin.Y + badge.ActualHeight > widgetFrame.ActualHeight - 2 && !badge.IsHitTestVisible,
                 $"the size badge sits at the widget's bottom start and lets the pointer through ({origin.X:0},{origin.Y:0}, widget {widgetFrame.ActualHeight:0} tall)");
             await CaptureAsync(frame, "admin-dashboard-resize-handle-focus-1440x900.png");
+
+            var id = (string)widgetFrame.GetType().GetProperty("Id")!.GetValue(widgetFrame)!;
+            var originalSize = page.LayoutSync.Entries.Single(entry => entry.Id == id);
+            var step = originalSize.Span < DashboardRegistry.Get(id).MaxSpan ? 1 : -1;
+            var right = (step == 1) != (widgetFrame.FlowDirection == FlowDirection.RightToLeft);
+            var key = right ? Windows.System.VirtualKey.Right : Windows.System.VirtualKey.Left;
+            uint flags = right ? 0x014D0001u : 0x014B0001u; // extended arrow scan code, one press
+            var target = GetFocus();
+            // Post only to the owned fixture window, never through global keyboard input.
+            var posted = target != 0 && GetWindowThreadProcessId(target, out var process) != 0 && process == (uint)Environment.ProcessId
+                && ReferenceEquals(FocusManager.GetFocusedElement(resizeHandle.XamlRoot), resizeHandle)
+                && PostFixtureMessage(target, 0x0100, (nuint)key, (nint)flags)
+                && PostFixtureMessage(target, 0x0101, (nuint)key, unchecked((nint)(flags | 0xC0000000u)));
+            Check(posted, "posted a resize arrow to the fixture's focused resize handle");
+            if (posted)
+            {
+                var nextSpan = originalSize.Span + step;
+                bool Resized() => page.LayoutSync.Entries.Single(entry => entry.Id == id).Span == nextSpan;
+                await Until(Resized, 1500);
+                Check(Resized() && ReferenceEquals(FocusManager.GetFocusedElement(resizeHandle.XamlRoot), resizeHandle)
+                    && badge.Visibility == Visibility.Visible && Part<TextBlock>("_sizeText").Text == DashboardText.T(
+                        "web.admin.dashboard.grid.sizeBadge", ("span", (long)nextSpan), ("rows", (long)originalSize.Rows)),
+                    "an arrow-key resize updates the visible size badge without leaving the handle");
+                page.LayoutSync.ResizeWidget(id, originalSize.Span, originalSize.Rows);
+            }
             ((Button)widgetFrame.GetType().GetProperty("MoveButton")!.GetValue(widgetFrame)!).Focus(FocusState.Programmatic);
             await Task.Delay(250);
             Check(badge.Visibility == Visibility.Collapsed && outline.StrokeDashArray is { Count: > 0 }, "leaving the resize handle hides the size badge and restores the dashed outline");

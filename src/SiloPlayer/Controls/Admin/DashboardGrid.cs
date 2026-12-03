@@ -235,8 +235,15 @@ internal sealed class DashboardWidgetFrame : Grid
     public DashboardGridHost Host { get; }
     public Button MoveButton { get; }
     public int Order { get; set; }
-    public int Span { get; set; }
-    public int Rows { get; set; }
+    public int Span { get; private set; }
+    public int Rows { get; private set; }
+
+    public void SetSize(int span, int rows)
+    {
+        if (Span == span && Rows == rows) return;
+        (Span, Rows) = (span, rows);
+        if (_handleFocused && _preview == null) UpdateResizeChrome();
+    }
 
     /// <summary>Customize mode always renders full size so drag and resize targets hold still.</summary>
     public int EffectiveSpan => _preview?.Span ?? Span;
