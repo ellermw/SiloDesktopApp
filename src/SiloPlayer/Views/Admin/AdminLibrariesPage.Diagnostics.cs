@@ -355,7 +355,7 @@ public sealed partial class AdminLibrariesPage
         {
             _panel = panel;
             Section.SetIcon("search", Amber);
-            _view = new ComboBox { Width = 180, Height = 32, FontSize = 12, CornerRadius = new(RadiusMd) };
+            _view = new ComboBox { MinWidth = 180, Height = 32, FontSize = 12, CornerRadius = new(RadiusMd) };
             _view.Items.Add(new ComboBoxItem { Content = T("web.admin.libraries.unmatched.viewAwaiting"), Tag = "unmatched" });
             _view.Items.Add(new ComboBoxItem { Content = T("web.admin.libraries.unmatched.viewIgnored"), Tag = "ignored" });
             _view.SelectedIndex = 0;
@@ -396,13 +396,13 @@ public sealed partial class AdminLibrariesPage
             var searchHost = _searchHost;
             if (Page._phone)
             {
-                _view.Width = double.NaN; _view.HorizontalAlignment = HorizontalAlignment.Stretch;
+                _view.Width = double.NaN; _view.MinWidth = 0; _view.HorizontalAlignment = HorizontalAlignment.Stretch;
                 _controls.RowDefinitions.Add(new() { Height = GridLength.Auto }); _controls.RowDefinitions.Add(new() { Height = GridLength.Auto });
                 _controls.Children.Add(_view); Grid.SetRow(searchHost, 1); _controls.Children.Add(searchHost);
             }
             else
             {
-                _view.Width = 180;
+                _view.Width = double.NaN; _view.MinWidth = 180; _view.HorizontalAlignment = HorizontalAlignment.Left;
                 _controls.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); _controls.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
                 _controls.Children.Add(_view); Grid.SetColumn(searchHost, 1); _controls.Children.Add(searchHost);
             }

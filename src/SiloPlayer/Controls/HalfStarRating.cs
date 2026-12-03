@@ -20,8 +20,8 @@ namespace SiloPlayer.Controls;
 /// even one, so the scores run from 1 (half a star) to 10. A click or tap on either half fills the whole star,
 /// or clears the rating when that star is the one set; pressing and moving sideways picks half stars and sets
 /// the half under the pointer on release; the arrow keys step half a star; activating a half from the keyboard
-/// sets that half's own score. Hovering a star previews it filled up to its end, and previews removal (dimmed
-/// stars) over the star that is set. The control only reports what was picked: the owner applies it and sets
+/// sets that half's own score. Hovering a star previews it filled up to its end, and previews removal (yellow
+/// outline with no fill) over the star that is set. The control only reports what was picked: the owner applies it and sets
 /// <see cref="Value"/>.
 /// </summary>
 public sealed class HalfStarRating : Grid
@@ -139,7 +139,8 @@ public sealed class HalfStarRating : Grid
         var muted = (Brush)Application.Current.Resources["TertiaryTextBrush"];
         var preview = _dragScore == null && _suppressStar == null && _hoverStar != null;
         var shown = _dragScore ?? (preview ? _hoverStar!.Value * 2 : _value);
-        // Hovering the star that is already set previews removal, so its stars dim instead of showing the same fill.
+        // Hovering the star that is already set previews removal: clicking it clears the rating,
+        // so the set stars lose their fill and keep only their yellow outline at full opacity (silo-server #5705).
         var removing = preview && RatingScale.Clears(_hoverStar!.Value * 2, _value);
         var tabbable = RatingScale.TabbableScore(_value);
         var removeText = AppStrings.Get("web.item.rating.remove", fallback: "Remove rating");
@@ -148,8 +149,8 @@ public sealed class HalfStarRating : Grid
             var half = _halves[score - 1]; var path = _paths[score - 1];
             var filled = RatingScale.IsFilled(score, shown);
             path.Stroke = filled ? Filled : muted;
-            path.Fill = filled ? Filled : null;
-            half.Opacity = removing ? 0.45 : 1;
+            path.Fill = filled && !removing ? Filled : null;
+            half.Opacity = 1;
             half.IsTabStop = score == tabbable;
             AutomationProperties.SetName(half, RatingScale.Label(score));
             AutomationProperties.SetItemStatus(half, _value == score ? "Selected" : "Not selected");

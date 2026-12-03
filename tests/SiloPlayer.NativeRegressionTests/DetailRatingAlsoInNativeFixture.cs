@@ -106,15 +106,21 @@ internal static class DetailRatingAlsoInNativeFixture
         gallery.Children.Add(keyboard); gallery.UpdateLayout();
         keyboard.Halves[6].Focus(FocusState.Keyboard); await Task.Delay(120); gallery.UpdateLayout();
 
+        var yellow = ((SolidColorBrush)typeof(HalfStarRating).GetField("Filled", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!).Color;
         foreach (var (label, pill) in rows.Append(("keyboard", keyboard)))
         {
             var paths = (Microsoft.UI.Xaml.Shapes.Path[])pill.GetType().GetField("_paths", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(pill)!;
             int? hover = (int?)pill.GetType().GetField("_hoverStar", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(pill);
             var shown = hover is { } star ? star * 2 : pill.Value;
+            var removing = hover is { } hoverStar && RatingScale.Clears(hoverStar * 2, pill.Value);
             for (var score = 1; score <= 10; score++)
             {
+                var active = RatingScale.IsFilled(score, shown);
                 var filled = paths[score - 1].Fill != null;
-                if (filled != RatingScale.IsFilled(score, shown)) differences.Add($"{width}: '{label}' half {score} is {(filled ? "filled" : "empty")}, expected shown {shown}.");
+                var expectedFill = active && !removing;
+                if (filled != expectedFill) differences.Add($"{width}: '{label}' half {score} is {(filled ? "filled" : "empty")}, expected {(expectedFill ? "filled" : "empty")} for shown {shown} (removing={removing}).");
+                var strokeYellow = paths[score - 1].Stroke is SolidColorBrush brush && brush.Color == yellow;
+                if (strokeYellow != active) differences.Add($"{width}: '{label}' half {score} stroke {(strokeYellow ? "is" : "is not")} yellow, expected shown {shown}.");
             }
             // The halves tile into five stars of equal pitch, left half then right half, with no gap or overlap inside a star.
             var x = pill.Halves.Select(half => half.TransformToVisual(pill).TransformPoint(new Windows.Foundation.Point(0, 0)).X).ToArray();
@@ -138,7 +144,7 @@ internal static class DetailRatingAlsoInNativeFixture
             }
         }
         var removal = rows[6].Pill;
-        if (removal.Halves.Any(half => Math.Abs(half.Opacity - 0.45) > .001)) differences.Add($"{width}: hovering the set star must dim the stars to preview removal.");
+        if (removal.Halves.Any(half => half.Opacity != 1)) differences.Add($"{width}: hovering the set star must keep every star at full opacity during the removal preview.");
         if (rows[5].Pill.Halves.Any(half => half.Opacity != 1)) differences.Add($"{width}: a hover preview over an unset star must not dim.");
 
         // Assistive activation sets the half's own score, or clears when that half is the rating.

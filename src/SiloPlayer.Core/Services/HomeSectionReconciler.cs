@@ -102,6 +102,7 @@ public static class HomeSectionReconciler
     {
         var changed = current.Id != incoming.Id
             || current.SectionType != incoming.SectionType
+            || current.LibraryId != incoming.LibraryId
             || current.Title != incoming.Title
             || current.TitleKey != incoming.TitleKey
             || current.KeyedTitle != incoming.KeyedTitle
@@ -121,6 +122,7 @@ public static class HomeSectionReconciler
 
         current.Id = incoming.Id;
         current.SectionType = incoming.SectionType;
+        current.LibraryId = incoming.LibraryId;
         current.Title = incoming.Title;
         current.TitleKey = incoming.TitleKey;
         current.TitleArgs = Localization.SectionTitles.CopyArguments(incoming.TitleArgs);
