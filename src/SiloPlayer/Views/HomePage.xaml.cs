@@ -282,6 +282,7 @@ public sealed partial class HomePage : Page
     private void RefreshHeroIfChanged()
     {
         var hero = ViewModel.FeaturedSections.FirstOrDefault();
+        HeroCarouselControl.LibraryId = hero?.LibraryId;
         if (hero is { LoadFailed: false } && hero.Items.Count > 0
             && HeroCarouselControl.Visibility == Visibility.Visible
             && HomeSectionReconciler.IsHeroSnapshotCurrent(HeroCarouselControl.ItemsSource, hero.Items, hero.ItemLimit))
@@ -383,6 +384,7 @@ public sealed partial class HomePage : Page
         _failedHeroSectionId = null;
 
         var heroSection = ViewModel.FeaturedSections.FirstOrDefault();
+        HeroCarouselControl.LibraryId = heroSection?.LibraryId;
         var hasRenderableHero = heroSection != null
             && (!heroSection.LoadCompleted || heroSection.LoadFailed || heroSection.Items.Count > 0);
         ContentPanel.Padding = hasRenderableHero
