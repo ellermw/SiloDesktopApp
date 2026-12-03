@@ -997,6 +997,14 @@ public sealed partial class MainWindow : Window
             : Visibility.Collapsed;
         PlayingNextAutoplayToggle.Visibility = hasNextEpisode ? Visibility.Visible : Visibility.Collapsed;
         PlayingNextAutoplayToggleText.Text = PlayingNextAutoplayText(_playingNextAutoPlay);
+        // Auto-play is on but the still-watching limit holds it: without this line the
+        // card just sits there with "Auto-play is on" and looks stuck.
+        var heldByStillWatching = hasNextEpisode && _playingNextAutoPlayLoaded && _playingNextAutoPlay &&
+            _playerService.IsStillWatchingGated;
+        if (heldByStillWatching)
+            PlayingNextStillWatchingNote.Text = PlayingNextStillWatchingText(
+                _playerService.StillWatchingThresholdSetting, _playerService.IsShufflePlayback);
+        PlayingNextStillWatchingNote.Visibility = heldByStillWatching ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private async void PlayingNextPlayNow_Click(object sender, RoutedEventArgs e)
@@ -1077,7 +1085,7 @@ public sealed partial class MainWindow : Window
         PlayingNextScroller.HorizontalContentAlignment = alignment;
         PlayingNextPrimaryActions.HorizontalAlignment = alignment;
         PlayingNextAutoplayToggle.HorizontalAlignment = alignment;
-        foreach (var text in new[] { PlayingNextSeriesText, PlayingNextTitleText, PlayingNextMetaText, PlayingNextOverviewText })
+        foreach (var text in new[] { PlayingNextSeriesText, PlayingNextTitleText, PlayingNextMetaText, PlayingNextOverviewText, PlayingNextStillWatchingNote })
         {
             text.HorizontalAlignment = alignment; text.TextAlignment = wide ? TextAlignment.Left : TextAlignment.Center;
         }

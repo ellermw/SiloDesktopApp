@@ -833,6 +833,11 @@
                             </StackPanel>
                         </StackPanel>
 
+                        <!-- Shown while the still-watching limit holds the countdown, so the wait has a reason. -->
+                        <TextBlock x:Name="PlayingNextStillWatchingNote" Visibility="Collapsed" FontSize="13"
+                                   Foreground="#D9FFFFFF" TextWrapping="Wrap" TextAlignment="Center"
+                                   HorizontalAlignment="Center" AutomationProperties.LiveSetting="Polite" />
+
                         <Button x:Name="PlayingNextAutoplayToggle" Click="PlayingNextAutoplayToggle_Click"
                                 Style="{StaticResource GhostButtonStyle}" HorizontalAlignment="Center"
                                 Padding="12,5" CornerRadius="14">
