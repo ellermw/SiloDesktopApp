@@ -35,6 +35,10 @@ public sealed partial class AdminShellPage : Page
     public const double SidebarWidth = 240;
     public const double DesktopBreakpoint = 1024;
     public const double ContentMaxWidth = 1560;
+    // WebUI AdminLayout (#5613): mobile header @max-[16.75rem] hides the decorative logo tile and tightens the menu gap.
+    // The header border's own horizontal chrome is 12px margin + 1px border + 12px padding on each side (50px total).
+    private const double NarrowHeaderCompactRem = 16.75;
+    private const double NarrowHeaderChromeWidth = 50;
     public static readonly TimeSpan ServerStatusStaleAfter = TimeSpan.FromSeconds(15);
 
     /// <summary>Raised whenever the shell changes route; popovers close on it.</summary>
@@ -46,12 +50,15 @@ public sealed partial class AdminShellPage : Page
     private readonly NavigationService? _navigation;
     private readonly SettingsService? _settings;
     private readonly ThemeService? _theme;
+    private readonly AccessibilityService? _accessibility;
     private readonly SidebarPalette _sidebarPalette = new();
     private readonly Grid _root = new();
     private readonly Grid _desktopSidebarHost = new() { Width = SidebarWidth, HorizontalAlignment = HorizontalAlignment.Left };
     private SidebarView? _desktopSidebar;
     private SidebarView? _drawerSidebar;
     private readonly Border _narrowHeader = new();
+    private Border? _narrowLogoTile;
+    private Grid? _narrowLeft;
     private readonly TextBlock _narrowTitle = new();
     private readonly Grid _drawerLayer = new() { Visibility = Visibility.Collapsed };
     private readonly Grid _drawerPanelHost = new();
@@ -105,6 +112,7 @@ public sealed partial class AdminShellPage : Page
             _navigation = App.Services.GetService<NavigationService>();
             _settings = App.Services.GetService<SettingsService>();
             _theme = App.Services.GetService<ThemeService>();
+            _accessibility = App.Services.GetService<AccessibilityService>();
             _issueSettingsAvailability = App.Services.GetService<AdminIssueSettingsAvailability>();
             _issueCounts = App.Services.GetService<AdminIssueCountStore>();
         }
@@ -340,6 +348,7 @@ public sealed partial class AdminShellPage : Page
         if (_store != null) _store.Changed += OnStoreChanged;
         foreach (var source in _badgeSources) source.Changed += OnBadgeChanged;
         if (_theme != null) _theme.PaletteChanged += OnPaletteChanged;
+        if (_accessibility != null) _accessibility.TextScaleChanged += OnTextScaleChanged;
         if (_issueSettingsAvailability != null) _issueSettingsAvailability.Changed += OnIssueAvailabilityChanged;
         _sidebarPalette.Refresh();
         Recapture();
@@ -409,6 +418,7 @@ public sealed partial class AdminShellPage : Page
         if (_store != null) _store.Changed -= OnStoreChanged;
         foreach (var source in _badgeSources) source.Changed -= OnBadgeChanged;
         if (_theme != null) _theme.PaletteChanged -= OnPaletteChanged;
+        if (_accessibility != null) _accessibility.TextScaleChanged -= OnTextScaleChanged;
         if (_issueSettingsAvailability != null) _issueSettingsAvailability.Changed -= OnIssueAvailabilityChanged;
         _desktopActivity.Eligible = false;
         _narrowActivity.Eligible = false;
@@ -806,11 +816,14 @@ public sealed partial class AdminShellPage : Page
     private void BuildNarrowHeader()
     {
         var menu = SquareButton("menu", AdminText.T("web.admin.shell.mobileHeader.openNavigation"), bordered: false);
+        menu.VerticalAlignment = VerticalAlignment.Center;
         menu.Click += (_, _) => OpenDrawer();
-        var tile = new Border
+        _narrowLogoTile = new Border
         {
             Width = 36, Height = 36, CornerRadius = new CornerRadius(12), BorderThickness = new Thickness(1),
             BorderBrush = A.Solid(A.Border, 0.7), Background = A.Brush("SurfaceBrush"),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 8, 0),
             Child = new TextBlock { Text = "▶", FontSize = 14, FontWeight = FontWeights.Bold, Foreground = A.Solid(A.Primary), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
         };
         _narrowTitle.FontSize = 15;
@@ -826,13 +839,29 @@ public sealed partial class AdminShellPage : Page
         eyebrow.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
         eyebrow.LineHeight = 10;
         var titles = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { eyebrow, _narrowTitle } };
-        var left = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Children = { menu, new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { tile, titles } } } };
+        // Nested Grids give titles a finite * width so TextTrimming trims with an ellipsis rather than overlapping the right buttons.
+        // The logo tile carries its 8px gap as Margin so collapsing it under 16.75rem removes the gap too.
+        var brand = new Grid();
+        brand.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        brand.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        brand.Children.Add(_narrowLogoTile);
+        Grid.SetColumn(titles, 1);
+        brand.Children.Add(titles);
+        _narrowLeft = new Grid { ColumnSpacing = 10 };
+        _narrowLeft.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        _narrowLeft.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        _narrowLeft.Children.Add(menu);
+        Grid.SetColumn(brand, 1);
+        _narrowLeft.Children.Add(brand);
         var search = SquareButton("search", AdminText.T("web.admin.shell.search.label"), bordered: true);
         search.Click += (_, _) => _ = ShowSearchAsync();
         _narrowActivity.HideWhenEmpty = false;
         var right = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Children = { search, _narrowActivity } };
-        var grid = new Grid();
-        grid.Children.Add(left);
+        var grid = new Grid { ColumnSpacing = 4 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.Children.Add(_narrowLeft);
+        Grid.SetColumn(right, 1);
         grid.Children.Add(right);
         _narrowHeader.Child = grid;
         _narrowHeader.Margin = new Thickness(12, 12, 12, 0);
@@ -889,6 +918,7 @@ public sealed partial class AdminShellPage : Page
         _narrow = narrow;
         _desktopSidebarHost.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
         _narrowHeader.Visibility = narrow ? Visibility.Visible : Visibility.Collapsed;
+        ApplyNarrowHeaderCompact(width);
         SetActivityButtonSuppressed(_activityButtonSuppressed);
         if (!narrow) CloseDrawer();
 
@@ -899,6 +929,22 @@ public sealed partial class AdminShellPage : Page
         if (changed) RefreshSidebars();
         if (_restartBannerHost.Parent != null) RenderRestartBanner();
     }
+
+    private void ApplyNarrowHeaderCompact(double width)
+    {
+        if (_narrowLogoTile == null || _narrowLeft == null) return;
+        var scale = _accessibility?.TextScaleFactor ?? 1;
+        var contentWidth = Math.Max(0, width - NarrowHeaderChromeWidth);
+        var compact = contentWidth < NarrowHeaderCompactRem * 16 * scale;
+        _narrowLogoTile.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        _narrowLeft.ColumnSpacing = compact ? 4 : 10;
+    }
+
+    private void OnTextScaleChanged() => DispatcherQueue?.TryEnqueue(() =>
+    {
+        if (!_active) return;
+        ApplyResponsiveLayout(ActualWidth > 0 ? ActualWidth : App.MainWindowInstance?.Bounds.Width ?? 1440);
+    });
 
     /// <summary>
     /// WebUI pads its scrolling document with the gutters, so the scrollbar sits at the viewport

@@ -300,9 +300,16 @@ internal static class AdminSettingsUi
 
     internal static Border Restart(string label)
     {
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
-        row.Children.Add(AdminMonitorUi.Icon("refresh-cw", 10, AdminMonitorUi.Amber400));
-        row.Children.Add(Text(label, 12));
+        // Never wider than its row: the label takes what the icon leaves and wraps (breaking a word that is longer than that) inside the chip.
+        var row = new Grid { ColumnSpacing = 4 };
+        row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        // One label line tall and top-aligned, so a wrapped label keeps the icon beside its first line.
+        var icon = new Grid { Height = 16, VerticalAlignment = VerticalAlignment.Top };
+        icon.Children.Add(AdminMonitorUi.Icon("refresh-cw", 10, AdminMonitorUi.Amber400));
+        row.Children.Add(icon);
+        var text = Text(label, 12); text.VerticalAlignment = VerticalAlignment.Top;
+        Grid.SetColumn(text, 1); row.Children.Add(text);
         var badge = new Border
         {
             Child = row, CornerRadius = new(10), Padding = new(6, 2, 6, 2),

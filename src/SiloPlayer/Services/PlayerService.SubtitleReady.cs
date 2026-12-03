@@ -197,7 +197,7 @@ public partial class PlayerService
     }
 
     private static bool SubtitleInventoryRequiresTransportReload(PlaybackStartResponse previous, PlaybackStartResponse next)
-        => previous.ProtocolVersion >= 3 && previous.Delivery == "original_http"
+        => previous.SessionId != next.SessionId || (previous.ProtocolVersion >= 3 && previous.Delivery == "original_http"
             ? !PlaybackTransportPlanner.KeepsOriginalStream(previous, next)
             : previous.StreamUrl != next.StreamUrl || previous.Delivery != next.Delivery ||
             PlaybackTransportPlanner.Plan(previous).TransportKind != PlaybackTransportPlanner.Plan(next).TransportKind ||
@@ -207,7 +207,7 @@ public partial class PlayerService
                     ? previous.SelectedSubtitleTrackId != next.SelectedSubtitleTrackId
                     : previous.SelectedSubtitleTrackIndex != next.SelectedSubtitleTrackIndex) ||
                  previous.SelectedSubtitleArtifactUrl != next.SelectedSubtitleArtifactUrl ||
-                 previous.SubtitleTimingOriginSeconds != next.SubtitleTimingOriginSeconds);
+                 previous.SubtitleTimingOriginSeconds != next.SubtitleTimingOriginSeconds));
 
     // The video file is unchanged. Move index-keyed native state by unique,
     // stable identity rather than reopening mpv just to replace the menu rows.

@@ -118,7 +118,7 @@ public sealed class AdminDirectConnectionsApi(SiloApiClient client)
     {
         if (wire?.Feature is not { Length: > 0 } feature || wire.State is not { Length: > 0 }) throw new InvalidDataException("Invalid direct connection feature.");
         return new(Bound(feature, MaxLabelLength)!, Bound(wire.State, MaxLabelLength)!, Bound(wire.Reason, MaxLabelLength), Bound(Text(wire.Requested), MaxLabelLength),
-            Bound(Text(wire.Granted), MaxLabelLength), Bound(wire.Detail, MaxDetailLength));
+            Bound(Text(wire.Granted), MaxLabelLength), Bound(wire.Detail, MaxDetailLength), wire.ObservedAt);
     }
 
     private static AdminDirectConnectionsListener Listener(ListenerWire? wire)
@@ -195,6 +195,7 @@ public sealed class AdminDirectConnectionsApi(SiloApiClient client)
         public JsonElement? Requested { get; init; }
         public JsonElement? Granted { get; init; }
         public string? Detail { get; init; }
+        public DateTimeOffset? ObservedAt { get; init; }
     }
     private sealed record SendBufferWire { public string? State { get; init; } public string? Reason { get; init; } public long? Requested { get; init; } public long? Granted { get; init; } public string? Errno { get; init; } }
     private sealed record ListenerWire

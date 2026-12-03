@@ -242,10 +242,18 @@ internal static partial class PlaybackHudCompletionNativeFixture
         service.Mpv!.SetProperty("loop-file","no"); service.Mpv.Seek(29.8);
         await Until(()=>service.IsPostRollVideoEnded,"Actual native EOF never reached the ended screen.");
         Check(service.IsStillWatchingGated && Field(window,"_playingNextTimer")==null && wire.Starts==starts,"Gated native EOF started a countdown or successor.");
+        // The 30-second fixture media opened its early post-roll before the hint existed; present the ended card again with its next episode.
+        var shell=(FrameworkElement)window.Content; var note=(TextBlock)shell.FindName("PlayingNextStillWatchingNote");
+        Call(window,"OnPostRollReturnRequested"); Call(window,"OnShowPlayingNextRequested",true);
+        await Until(()=>((FrameworkElement)shell.FindName("PlayingNextEpisodePanel")).Visibility==Visibility.Visible && note.Visibility==Visibility.Visible && note.ActualHeight>0 &&
+            note.Text=="Still watching? Auto-play paused after 1 episode.","Gated ended screen did not say why auto-play is waiting: "+note.Text);
+        Check(Field(window,"_playingNextTimer")==null && ((FrameworkElement)shell.FindName("PlayingNextCountdownPanel")).Visibility==Visibility.Collapsed,"Gated ended screen showed a countdown beside its still-watching line.");
+        await Capture(shell,"still-watching-held.png");
         await service.ContinuePlayingNextAsync(); await Loaded("episode-6");
         service.SetStillWatchingThreshold(0); Hint("episode-7");
         service.Mpv!.SetProperty("loop-file","no"); service.Mpv.Seek(29.8);
         await Until(()=>Field(window,"_playingNextTimer")!=null && service.IsPostRollVideoEnded,"Ungated native EOF did not start the real ended timer.");
+        Check(note.Visibility==Visibility.Collapsed,"The still-watching line stayed up while the countdown ran.");
         var timer=Field(window,"_playingNextTimer");
         typeof(MainWindow).GetField("_playingNextRemaining",Flags)!.SetValue(window,1);
         Call(window,"PlayingNextTimer_Tick",timer,new object()); await Loaded("episode-7");

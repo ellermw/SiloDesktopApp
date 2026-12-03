@@ -223,6 +223,7 @@ public sealed class AdminDirectConnectionsController : IDisposable
     public bool SetEnabled(bool on) => Set(R.Enabled, on ? "true" : "false");
     public bool SetPortMapping(bool on) => Set(R.PortMapping, on ? "true" : "false");
     public bool SetStunServers(string value) => Set(R.StunServers, value);
+    public bool SetAnnouncedEndpoints(string value) => Set(R.AnnouncedEndpoints, value);
 
     public void Discard()
     {

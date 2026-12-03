@@ -1,7 +1,7 @@
 namespace SiloPlayer.Core.Models.Admin;
 
-/// <summary>One readiness row (official <c>DirectConnectionsFeature</c>). Every text is bounded server text, shown as plain text.</summary>
-public sealed record AdminDirectConnectionsFeature(string Feature, string State, string? Reason, string? Requested, string? Granted, string? Detail);
+/// <summary>One readiness row (official <c>DirectConnectionsFeature</c>). Every text is bounded server text, shown as plain text. <c>ObservedAt</c> is the time of the latest outside direct reply (reachability only).</summary>
+public sealed record AdminDirectConnectionsFeature(string Feature, string State, string? Reason, string? Requested, string? Granted, string? Detail, DateTimeOffset? ObservedAt = null);
 
 /// <summary>A listener's send buffer (official <c>DirectConnectionsSendBuffer</c>); byte counts are whole numbers.</summary>
 public sealed record AdminDirectConnectionsSendBuffer(string State, string Reason, long Requested, long Granted, string? Errno);

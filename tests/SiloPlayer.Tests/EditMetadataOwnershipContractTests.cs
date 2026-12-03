@@ -58,7 +58,7 @@ public sealed class EditMetadataOwnershipContractTests
     {
         var ownership = Source("src/SiloPlayer/Views/Dialogs/EditMetadataDialog.Ownership.cs");
         var write = ownership.IndexOf("await write(ct);", StringComparison.Ordinal);
-        var publish = ownership.IndexOf("Changed();", write, StringComparison.Ordinal);
+        var publish = ownership.IndexOf("Changed(targetId);", write, StringComparison.Ordinal);
         var refetch = ownership.IndexOf("await catalog.GetItemDetailAsync", write, StringComparison.Ordinal);
         Assert.True(write >= 0 && publish > write && publish < refetch);
         var dialog = Source("src/SiloPlayer/Views/Dialogs/EditMetadataDialog.cs");

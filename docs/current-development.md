@@ -1,3 +1,33 @@
+# December 3 — Parity pass against official Silo Server `e3047ba46`
+
+Official `Silo-Server/silo-server` main was fetched at `e3047ba465c51950d96a2fd2dfcb872b4b18be64` (December 2). The previous pass was verified against `cf67b46d5` (December 1; PRs #463, #472, #473), so the new range is 43 commits. A read-only audit of the earlier range `c59798116..cf67b46d5` (141 customer-facing commits examined) found 119 present, 5 missing and 2 partly ported; those seven are included below. Every branch was cut from Beta `257848cb216315fd2325a37c5ba2d2bafdffe790` (stable 1.2.2467 merged into beta). Versions are unchanged; no release was made.
+
+Use `e3047ba46` as the last verified official commit for the next pass.
+
+| PR | Change | Official |
+|---|---|---|
+| #474 | Translation catalog from release `2026.12.02-c8ad2d4` (7,496 messages) | `e3047ba46` |
+| #475 | A Home row or hero built from one library opens its titles in that library | #5758 |
+| #476 | Rating removal preview drops the star fill instead of dimming it | earlier range |
+| #477 | Admin Libraries: the Unmatched view filter fits its selected label | earlier range |
+| #478 | Playback: a replayed start or replan that needs replacing starts a new attempt; `503 dependency_unavailable` is retried after `Retry-After` | #5755 |
+| #479 | Device override counts refresh on `user_settings.changed` (`profile_device`) in Admin Devices, Admin Users and Settings | #5700 |
+| #480 | Admin shell: the narrow header gives a cut title room at large text | #5613 |
+| #481 | Library A–Z rail follows the text size; the current letter uses the primary-foreground colour | #5644 |
+| #482 | Edit Metadata: season posters and backdrops in the Artwork tab, season summary, episode still lock, official wording, opening on the season it was opened from | #5717, #5750 |
+| #483 | Admin Network Access: Announced endpoints setting and outside reachability details | #5755 |
+| #485 | Admin Scheduled Tasks: underlined scan link; the Restart badge fits its row | #5727, #5725, #5730 |
+| #486 | Admin Dashboard: clearer resize handle with keyboard outline and size badge; Viewing hours cell ring and instant readout | #5723, #5753 |
+| #487 | Admin in right-to-left languages: IP addresses read left to right; cut titles keep their own direction | #5704, #5724, #5706 |
+
+Each pull request's description holds its head commit, the build and test runs on the D: verification checkout (labels `dec03-*`) and the captures that were opened. When this record was written #474–#477, #479–#481 and #483 had merged into beta and the rest were with the pipeline.
+
+Compared and needing no change: the DV8 base-layer compatibility ids (#5760; the desktop does not claim `client_dv8_base_layer_fallback_v1`), the marker editor's unsaved-change comparison, the Activity table header (#5704), the Scheduled Tasks max runtime label (#5725), and server-only changes (transcode node logs #5707, NVENC #5797, WebSocket origin handling, `source_video_width/height`). The WebUI's forced-colors CSS (#5728) has no WinUI counterpart to change. The 2026.12.02 catalog carries keys for a Metadata manager page and two other groups that the WebUI at `e3047ba46` does not use yet; nothing in the desktop shows them.
+
+Not done: the direct UDP client path (official #5469, the `shunpike` module on forked quic-go). The desktop still plays over the API host or a media proxy, which the server keeps supporting; #478 covers the replay rule that came with direct connections. A native client path is its own project and was not started.
+
+Two native suites fail on unchanged Beta `257848cb2` and so also on these branches: `home-row-review` ("Removal confirmation must match the current WebUI", 25 pass, 1 fail) and `admin-monitor` ("a suppressed Admin shell hides both buttons and releases all activity read demand" and "Logs keeps the gutter outside its frame", 1,621 pass, 2 fail; runs `dec03-base` and `dec03-base2`). All verification used synthetic server responses; no real-server, second-device or real right-to-left session was run.
+
 # November 27 — Admin Users: one official confirmation dialog (official `c59798116`)
 
 Branch `t3/admin-users-forms-confirmations`, on top of the profile and invitation forms (`ccb1bb488`); versions unchanged. Every confirmation in Admin › Users is now the official confirm dialog: a title that names the thing (for example "Delete Target?", "Unlink Plex?", "Sign Target out everywhere?"), the official description, Cancel and the confirm button, which is red when the action is destructive; "This can't be undone." where the web says it, and a typed name for Delete account, which also offers "Disable instead". Covered: disable and make owner, delete account, view as, sign out everywhere and revoke one session, unlink identity, remove PIN and delete profile, replace, email and revoke an invitation (the new link then shows in the same window under Done), delete invite code, reset a setting and reset Home sections. Enabling an account, switching an invite code on or off, saving the Home layout and clearing a legacy request block are saved when clicked, as on the web. The setting editor now has a switch, a named choice or a number box instead of a true/false list. The dialogs' raw wording and the page notice's "Read back / review" lines are gone.

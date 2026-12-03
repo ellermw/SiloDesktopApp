@@ -10,6 +10,7 @@ using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Admin;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin;
+using SiloPlayer.Helpers;
 using static SiloPlayer.Views.Admin.AdminUserResourceUi;
 
 namespace SiloPlayer.Views.Admin;
@@ -33,6 +34,7 @@ public sealed partial class AdminDevicesPage : Page, IAdminPageSuspension
     private WrapPanel? _pulse;
     private TextBox? _searchBox;
     private Grid? _panes;
+    private DeviceOverrideCountObservation? _deviceCountObservation;
     public AdminUserResourceController Session => _host.Session;
 
     public AdminDevicesPage()
@@ -58,6 +60,8 @@ public sealed partial class AdminDevicesPage : Page, IAdminPageSuspension
 
     private void Clear()
     {
+        _deviceCountObservation?.Dispose();
+        _deviceCountObservation = null;
         _detailRevision++; _subtitleDialog?.Hide(); _subtitleDialog = null; _fleet = []; _values = []; _anomalies = new Dictionary<string, AdminDeviceAnomaly>(); _device = default;
         _search = _saved = ""; _platforms.Clear(); _ranges.Clear(); _recency.Clear(); _groupOpen.Clear(); _overridesOnly = false; _visibleDevices = 100;
         _list.Children.Clear(); _detail.Children.Clear(); _rail.Children.Clear(); _panes = null; _pulse = null;
@@ -78,7 +82,45 @@ public sealed partial class AdminDevicesPage : Page, IAdminPageSuspension
         if (!Session.IsCurrent(pageOwner)) return;
         if (fleet == null) { ShowFailure("Devices could not be loaded."); return; }
         _fleet = fleet; _anomalies = AdminDevicePresentation.Anomalies(fleet, DateTimeOffset.UtcNow); RenderFleet();
+        _deviceCountObservation?.Dispose();
+        _deviceCountObservation = new(DispatcherQueue, token => RefreshFleetAsync(pageOwner, token));
         if (_route.Segments.Count == 2) await LoadDetailAsync(); else ShowEmptyDetail();
+    }
+
+    private async Task RefreshFleetAsync(MonitorAuthorityLease? pageOwner, CancellationToken token)
+    {
+        if (!Session.IsCurrent(pageOwner)) return;
+        using var read = CancellationTokenSource.CreateLinkedTokenSource(token);
+        read.CancelAfter(TimeSpan.FromSeconds(30));
+        var detailRefresh = RefreshDeviceDetailCountsAsync(pageOwner, read.Token);
+        var fleet = await Session.ReadAsync("fleet", owner => _api.ListAllDevicesAsync(owner, read.Token));
+        if (!read.IsCancellationRequested && Session.IsCurrent(pageOwner) && fleet != null)
+        {
+            _fleet = fleet;
+            _anomalies = AdminDevicePresentation.Anomalies(fleet, DateTimeOffset.UtcNow);
+            RenderPulse();
+            RenderFilters();
+            RenderList();
+        }
+        await detailRefresh;
+    }
+
+    private async Task RefreshDeviceDetailCountsAsync(MonitorAuthorityLease? pageOwner, CancellationToken token)
+    {
+        if (_device.ValueKind != JsonValueKind.Object || Session.Busy || Session.NeedsReview || _subtitleBusy) return;
+        var revision = _detailRevision;
+        var overrideRevision = _overrideRevision;
+        var user = _device.Text("user_id");
+        var device = _device.Text("device_id");
+        var detail = Session.ReadAsync("device", owner => _api.GetDeviceAsync(owner, user, device, token));
+        var values = await Session.ReadAsync("values", owner => _api.GetDeviceValuesAsync(owner, user, token));
+        var updated = await detail;
+        if (token.IsCancellationRequested || !Session.IsCurrent(pageOwner) || revision != _detailRevision ||
+            overrideRevision != _overrideRevision || Session.Busy || Session.NeedsReview || _subtitleBusy ||
+            HasSliderGesture(_rowsHost) || updated.ValueKind != JsonValueKind.Object || values == null) return;
+        _device = updated;
+        _values = values.Items;
+        RenderDetailBody();
     }
 
     private void ShowEmptyDetail()

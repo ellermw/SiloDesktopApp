@@ -16,6 +16,7 @@ public sealed partial class EditMetadataDialog
     private StackPanel? _writeNotice;
     private Action? _refreshImageSelection;
     private bool WritePending => _pending || _imagePending || _uploadPending || _observingWrite || _writeRefreshFailed
+        || _workspaceHost?._pending == true
         || _api.PendingWrites.IsPending(_identityOwner, _item.ContentId);
 
     private void RefreshWriteControls()
@@ -31,7 +32,11 @@ public sealed partial class EditMetadataDialog
         foreach (var input in _tagInputs.Values) input.IsEnabled = !WritePending;
         foreach (var (_, button) in _lockButtons) button.IsEnabled = !WritePending;
         _refreshImageSelection?.Invoke();
+        _inlineSeasonPicker?.RefreshWriteControls();
+        foreach (var editor in _seasonEditors.Values) editor.RefreshWriteControls();
         _workspaceArtworkRefresh?.Invoke();
+        _workspaceHost?._workspaceArtworkRefresh?.Invoke();
+        RefreshSeasonBrowse();
         UpdateWorkspaceFooter();
     }
 
@@ -106,15 +111,17 @@ public sealed partial class EditMetadataDialog
         }
         RefreshWorkspaceHero();
         _workspaceHost?.RefreshSeasonEditorTitle(this);
+        _workspaceHost?.UpdateArtworkChild(refreshed);
         _workspaceArtworkRefresh?.Invoke();
         _activeSeasonEditor?._workspaceArtworkRefresh?.Invoke();
+        RefreshSeasonBrowse();
     }
 
-    private async Task<MediaItemDetail?> RunOwnedWriteAsync(Func<CancellationToken, Task> write)
+    private async Task<MediaItemDetail?> RunOwnedWriteAsync(Func<CancellationToken, Task> write, string? targetId = null)
     {
         var owner = _identityOwner;
         var access = _client.CaptureContext().AccessGeneration;
-        var itemId = _item.ContentId;
+        var itemId = targetId ?? _item.ContentId;
         var catalog = App.Services.GetRequiredService<CatalogApi>();
         var auth = App.Services.GetRequiredService<AuthService>();
         using var authority = new CancellationTokenSource();
@@ -136,7 +143,7 @@ public sealed partial class EditMetadataDialog
                 }
                 // Publish the committed write even if its reconciliation fails
                 // or the initiating dialog has already closed.
-                if (CurrentIdentity()) DispatcherQueue.TryEnqueue(() => { if (CurrentIdentity()) Changed(); });
+                if (CurrentIdentity()) DispatcherQueue.TryEnqueue(() => { if (CurrentIdentity()) Changed(targetId); });
             }, async ct =>
             {
                 if (!CurrentIdentity()) throw new OperationCanceledException(ct);

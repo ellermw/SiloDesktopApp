@@ -22,8 +22,9 @@ public static class AdminDirectConnectionsRules
     public const string Enabled = "direct_connections.enabled";
     public const string PortMapping = "direct_connections.port_mapping";
     public const string StunServers = "direct_connections.stun_servers";
-    public static IReadOnlyList<string> AdvancedKeys { get; } = Array.AsReadOnly(new[] { PortMapping, StunServers });
-    public static IReadOnlyList<string> Keys { get; } = Array.AsReadOnly(new[] { Enabled, PortMapping, StunServers });
+    public const string AnnouncedEndpoints = "direct_connections.announced_endpoints";
+    public static IReadOnlyList<string> AdvancedKeys { get; } = Array.AsReadOnly(new[] { PortMapping, StunServers, AnnouncedEndpoints });
+    public static IReadOnlyList<string> Keys { get; } = Array.AsReadOnly(new[] { Enabled, PortMapping, StunServers, AnnouncedEndpoints });
     public static IReadOnlyList<string> Secrets { get; } = Array.AsReadOnly(Array.Empty<string>());
 
     /// <summary>Status poll period (official <c>STATUS_POLL_INTERVAL</c>, also its stale time).</summary>

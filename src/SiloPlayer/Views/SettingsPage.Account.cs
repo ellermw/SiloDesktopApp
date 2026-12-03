@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Api;
@@ -19,11 +20,22 @@ public sealed partial class SettingsPage
 {
     private int _deviceDetailGeneration;
     private int _deviceListGeneration;
-    private void DeactivateDevices() { ++_deviceListGeneration; ++_deviceDetailGeneration; }
+    private DeviceOverrideCountObservation? _deviceCountObservation;
+    private CancellationTokenSource? _deviceScopeRead;
+    private void DeactivateDevices()
+    {
+        ++_deviceListGeneration;
+        ++_deviceDetailGeneration;
+        _deviceCountObservation?.Dispose();
+        _deviceCountObservation = null;
+        _deviceScopeRead?.Cancel();
+        _deviceScopeRead = null;
+    }
+
     private async Task LoadDevicesAsync()
     {
-        var generation = ++_deviceListGeneration;
-        ++_deviceDetailGeneration;
+        DeactivateDevices();
+        var generation = _deviceListGeneration;
         var api = App.Services.GetRequiredService<SettingsApi>();
         var context = api.CaptureContext();
         bool Current() => generation == _deviceListGeneration && api.IsCurrentContext(context);
@@ -83,6 +95,48 @@ public sealed partial class SettingsPage
             DevicesContentHost.Children.Add(reveal);
             var detailOpen = false;
             var scopeRevision = 0;
+            var detailRefreshPending = false;
+            var detailWrites = 0;
+            var renameOpen = false;
+            async Task LoadSelectedDetailAsync()
+            {
+                detailRefreshPending = false;
+                renameOpen = false;
+                if (Current() && selected is { } device)
+                    await LoadDeviceDetailAsync(device, detailHost, LoadSelectedDetailAsync, ChangeDetailWrites, SetRenameOpen);
+            }
+            void QueueDetailRefresh()
+            {
+                if (detailRefreshPending)
+                    DispatcherQueue.TryEnqueue(() => _ = RefreshSelectedDetailAsync());
+            }
+            void ChangeDetailWrites(int delta)
+            {
+                detailWrites += delta;
+                if (detailWrites == 0) QueueDetailRefresh();
+            }
+            void SetRenameOpen(bool open)
+            {
+                renameOpen = open;
+                if (!open) QueueDetailRefresh();
+            }
+            async Task RefreshSelectedDetailAsync()
+            {
+                if (!detailRefreshPending || !Current() || selected == null || detailWrites != 0 || renameOpen) return;
+                if (detailHost.XamlRoot is { } root)
+                {
+                    // Moving focus to an action button is still an interaction with the detail pane.
+                    for (var element = FocusManager.GetFocusedElement(root) as DependencyObject;
+                        element != null; element = (element is ComboBoxItem item ? ItemsControl.ItemsControlFromItemContainer(item) : null)
+                            ?? VisualTreeHelper.GetParent(element))
+                    {
+                        if (ReferenceEquals(element, detailHost)) return;
+                    }
+                }
+                await LoadSelectedDetailAsync();
+            }
+            detailHost.LostFocus += (_, _) => QueueDetailRefresh();
+
             void AdaptBrowser()
             {
                 var narrow = browser.ActualWidth < 900;
@@ -96,7 +150,7 @@ public sealed partial class SettingsPage
             backToList.Click += (_, _) => { detailOpen = false; AdaptBrowser(); };
             browser.SizeChanged += (_, _) => AdaptBrowser();
 
-            async Task RenderListAsync(bool chooseDefault)
+            async Task RenderListAsync(bool chooseDefault, bool refreshCounts = false)
             {
                 if (!Current()) return;
                 var query = search.Text?.Trim() ?? "";
@@ -119,12 +173,19 @@ public sealed partial class SettingsPage
                     listHost.Children.Add(SecondaryText(devices.Count == 0
                         ? L("web.settings.device.empty", "No devices yet. They appear here as you sign in on them.")
                         : L("web.settings.deviceList.emptySearch", "No devices match this search.")));
+                    detailRefreshPending = false;
+                    ++_deviceDetailGeneration;
                     detailHost.Children.Clear();
                     return;
                 }
-                var loadSelected = chooseDefault || selected == null || !visible.Any(device => DeviceSelection.Key(device) == DeviceSelection.Key(selected));
-                selected = DeviceSelection.Select(visible, chooseDefault ? null : selected == null ? null : DeviceSelection.Key(selected),
+                var previous = selected;
+                var loadSelected = chooseDefault || detailHost.Children.Count == 0 || previous == null ||
+                    !visible.Any(device => DeviceSelection.Key(device) == DeviceSelection.Key(previous));
+                selected = DeviceSelection.Select(visible, chooseDefault || previous == null ? null : DeviceSelection.Key(previous),
                     App.Services.GetRequiredService<AuthService>().SelectedProfileId);
+                if (refreshCounts && !loadSelected && previous != null && selected != null &&
+                    (previous.ChangedCount != selected.ChangedCount || previous.LastSeenAt != selected.LastSeenAt))
+                    detailRefreshPending = true;
 
                 void AddGroup(string title, IEnumerable<UserDevice> group)
                 {
@@ -166,7 +227,7 @@ public sealed partial class SettingsPage
                         button.Click += async (_, _) =>
                         {
                             selected = device;
-                            await LoadDeviceDetailAsync(device, detailHost);
+                            await LoadSelectedDetailAsync();
                             await RenderListAsync(false);
                             detailOpen = true;
                             AdaptBrowser();
@@ -188,32 +249,34 @@ public sealed partial class SettingsPage
                 AddGroup(L("web.settings.deviceList.group.earlier", "Earlier"), visible.Where(device => !device.IsCurrentDevice && now - ParseTimestamp(device.LastSeenAt) > TimeSpan.FromDays(7)));
                 }
 
-                if (loadSelected)
-                {
-                    if (selected == null) return;
-                    await LoadDeviceDetailAsync(selected, detailHost);
-                }
+                if (loadSelected) await LoadSelectedDetailAsync();
+                else await RefreshSelectedDetailAsync();
             }
 
-            async Task LoadScopeAsync(bool useHousehold)
+            async Task LoadScopeAsync(bool useHousehold, bool refreshCounts = false, CancellationToken token = default)
             {
                 if (!Current()) return;
                 if (useHousehold && !_canManageProfiles)
                     return;
                 var revision = ++scopeRevision;
+                _deviceScopeRead?.Cancel();
+                using var read = CancellationTokenSource.CreateLinkedTokenSource(token);
+                _deviceScopeRead = read;
+                read.CancelAfter(TimeSpan.FromSeconds(15));
                 household = useHousehold;
                 mine.IsEnabled = useHousehold;
                 everyone.IsEnabled = !useHousehold;
                 try
                 {
-                    var response = await api.GetUserDevicesAsync(useHousehold);
-                    if (!Current() || revision != scopeRevision) return;
+                    var response = await api.GetUserDevicesAsync(useHousehold, read.Token);
+                    if (read.IsCancellationRequested || !Current() || revision != scopeRevision) return;
                     devices = response.Devices
                         .OrderByDescending(device => device.IsCurrentDevice)
                         .ThenByDescending(device => ParseTimestamp(device.LastSeenAt))
                         .ToList();
                     suppressProfileFilter = true;
-                    selectedProfileId = null;
+                    if (!refreshCounts || !devices.Any(device => device.ProfileId == selectedProfileId))
+                        selectedProfileId = null;
                     profileFilter.Items.Clear();
                     profileFilter.Items.Add(new ComboBoxItem { Content = "All profiles", Tag = "" });
                     foreach (var profile in devices
@@ -229,7 +292,8 @@ public sealed partial class SettingsPage
                             Tag = profile.ProfileId,
                         });
                     }
-                    profileFilter.SelectedIndex = 0;
+                    profileFilter.SelectedItem = profileFilter.Items.OfType<ComboBoxItem>()
+                        .First(item => Equals(item.Tag, selectedProfileId ?? ""));
                     profileFilter.Visibility = useHousehold && profileFilter.Items.Count > 2
                         ? Visibility.Visible
                         : Visibility.Collapsed;
@@ -237,14 +301,19 @@ public sealed partial class SettingsPage
                     everyone.Content = useHousehold && devices.Count > 0
             ? L("web.settings.device.household.everyoneCount", $"Everyone ({devices.Count})", Args(("count", Count(devices.Count))))
             : L("web.settings.device.household.everyone", "Everyone");
-                    selected = null;
-                    await RenderListAsync(true);
+                    if (!refreshCounts) selected = null;
+                    await RenderListAsync(!refreshCounts, refreshCounts);
                 }
-                catch when (useHousehold)
+                catch (OperationCanceledException) when (!Current() || revision != scopeRevision || token.IsCancellationRequested) { }
+                catch when (useHousehold && !refreshCounts)
                 {
                     if (!Current() || revision != scopeRevision) return;
                     everyone.IsEnabled = false;
                     Toast("Household devices are not available for this account", error: true);
+                }
+                finally
+                {
+                    if (ReferenceEquals(_deviceScopeRead, read)) _deviceScopeRead = null;
                 }
             }
 
@@ -263,6 +332,8 @@ public sealed partial class SettingsPage
             mine.Click += async (_, _) => await LoadScopeAsync(false);
             everyone.Click += async (_, _) => await LoadScopeAsync(true);
             await LoadScopeAsync(false);
+            if (Current())
+                _deviceCountObservation = new(DispatcherQueue, token => LoadScopeAsync(household, refreshCounts: true, token));
         }
         catch (Exception ex)
         {
@@ -275,7 +346,8 @@ public sealed partial class SettingsPage
         }
     }
 
-    private async Task LoadDeviceDetailAsync(UserDevice device, StackPanel host)
+    private async Task LoadDeviceDetailAsync(UserDevice device, StackPanel host, Func<Task> reload,
+        Action<int> changeWrites, Action<bool> setRenameOpen)
     {
         var generation = ++_deviceDetailGeneration;
         host.Children.Clear();
@@ -314,7 +386,10 @@ public sealed partial class SettingsPage
                     L("web.settings.device.capabilitiesFailed.title", "Couldn't check settings compatibility"),
                     L("web.settings.device.capabilitiesFailed.body", "Device controls stay unavailable until Silo confirms which settings this server supports."));
                 var retry = new Button { Content = L("web.settings.device.capabilitiesFailed.retry", "Retry compatibility check"), HorizontalAlignment = HorizontalAlignment.Left };
-                retry.Click += async (_, _) => await LoadDeviceDetailAsync(device, host);
+                retry.Click += async (_, _) =>
+                {
+                    if (generation == _deviceDetailGeneration) await reload();
+                };
                 ((StackPanel)unavailable.Child).Children.Add(retry);
                 host.Children.Add(unavailable);
                 return;
@@ -358,7 +433,7 @@ public sealed partial class SettingsPage
             heading.Children.Add(nameStack);
 
             var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-            if (capabilities.SupportsDeviceRename) actions.Children.Add(BuildDeviceRenameButton(api, device, summaryStack, context, generation));
+            if (capabilities.SupportsDeviceRename) actions.Children.Add(BuildDeviceRenameButton(api, device, summaryStack, context, generation, setRenameOpen));
             if (device.ChangedCount > 0)
             {
                 var clear = new Button { Content = L("web.settings.device.useProfileSettings", "Use profile settings") };
@@ -430,7 +505,7 @@ public sealed partial class SettingsPage
                 if (visible.Count == 0) continue;
                 var groupHeading = groupName switch { "Picture" => L("web.settings.deviceGroups.picture.title", "Picture"), "Sound" => L("web.settings.deviceGroups.sound.title", "Sound"), "Subtitles" => L("web.settings.deviceGroups.subtitles.title", "Subtitles"), _ => L("web.settings.deviceGroups.episodes.title", "Episodes") };
                 var group = CreateSettingsGroup(groupHeading, groupName switch { "Picture" => L("web.settings.deviceGroups.picture.description", "How video looks on this device"), "Sound" => L("web.settings.deviceGroups.sound.description", "Audio on this device"), "Subtitles" => L("web.settings.deviceGroups.subtitles.description", "On this device"), _ => L("web.settings.deviceGroups.episodes.description", "What happens between episodes") });
-                foreach (var definition in visible) AddDefinedDeviceControl(group, api, device, values, definition, retainedOnDevice);
+                foreach (var definition in visible) AddDefinedDeviceControl(group, api, device, values, definition, retainedOnDevice, reload, changeWrites);
                 host.Children.Add(group);
             }
 
@@ -805,7 +880,7 @@ public sealed partial class SettingsPage
 
     private void AddDefinedDeviceControl(Border group, SettingsApi api, UserDevice device,
         IReadOnlyDictionary<string, ContractEffectiveSettingEntry> values, DeviceSettingDefinition definition,
-        IReadOnlyDictionary<string, JsonElement> retainedOnDevice)
+        IReadOnlyDictionary<string, JsonElement> retainedOnDevice, Func<Task> reload, Action<int> changeWrites)
     {
         var entry = values[definition.Key];
         var row = SettingsRow(definition.Label, definition.Description, out var controls);
@@ -839,14 +914,16 @@ public sealed partial class SettingsPage
                     : L("web.settings.deviceSettingGroups.profileWide", "Set for all devices on this profile. Turn off “Apply to all devices” to choose per device."))));
             }
         }
-        AddChangedHereIndicator(row, controls, api, device, values, definition.Key, retainedHere);
+        AddChangedHereIndicator(row, controls, api, device, values, definition.Key, changeWrites, retainedHere);
         var busy = false;
         async Task SaveAsync(object? value)
         {
             if (!mainWritable || busy || generation != _deviceDetailGeneration || !api.IsCurrentContext(context)) return;
-            busy = true; SetSettingsEnabled(row, false);
+            busy = true;
+            changeWrites(1);
             try
             {
+                SetSettingsEnabled(row, false);
                 if (value == null) await api.DeleteContractSettingValueAsync(context, definition.Key, "profile_device", device.DeviceId, device.ProfileId);
                 else await api.SetContractSettingValueAsync(context, definition.Key, "profile_device", value, device.DeviceId, device.ProfileId);
                 if (generation == _deviceDetailGeneration && api.IsCurrentContext(context) && definition.Key == "ui.title_art") ViewModel.PublishTitleArtPreferenceChanged();
@@ -855,8 +932,9 @@ public sealed partial class SettingsPage
             finally
             {
                 busy = false;
+                changeWrites(-1);
                 // Re-resolve inheritance and constraints after both success and rejection.
-                if (generation == _deviceDetailGeneration && api.IsCurrentContext(context) && group.Parent is StackPanel currentHost) await LoadDeviceDetailAsync(device, currentHost);
+                if (generation == _deviceDetailGeneration && api.IsCurrentContext(context) && group.Parent is StackPanel) await reload();
                 else SetSettingsEnabled(row, mainWritable);
             }
         }
@@ -894,7 +972,8 @@ public sealed partial class SettingsPage
                 controls.Children.Add(box);
                 break;
             case "panel" when definition.Key == "playback.subtitle_appearance":
-                AddDevicePanelButton(group, api, device, values, definition.Key, definition.Label, definition.Description, L("web.settings.deviceSettingGroups.changeAppearance", "Change how they look"));
+                AddDevicePanelButton(group, api, device, values, definition.Key, definition.Label, definition.Description,
+                    L("web.settings.deviceSettingGroups.changeAppearance", "Change how they look"), changeWrites);
                 if (((StackPanel)group.Child).Children.LastOrDefault() is Grid panelRow) SetSettingsEnabled(panelRow, writable);
                 return;
             default:
@@ -910,10 +989,10 @@ public sealed partial class SettingsPage
 
     private void AddDevicePanelButton(Border group, SettingsApi api, UserDevice device,
         IReadOnlyDictionary<string, ContractEffectiveSettingEntry> values, string key,
-        string label, string description, string buttonText)
+        string label, string description, string buttonText, Action<int> changeWrites)
     {
         var row = SettingsRow(label, description, out var controls);
-        AddChangedHereIndicator(row, controls, api, device, values, key);
+        AddChangedHereIndicator(row, controls, api, device, values, key, changeWrites);
         var button = new Button { Content = buttonText };
         button.Click += async (_, _) =>
         {
@@ -957,7 +1036,7 @@ public sealed partial class SettingsPage
     }
 
     private void AddChangedHereIndicator(Grid row, StackPanel controls, SettingsApi api, UserDevice device,
-        IReadOnlyDictionary<string, ContractEffectiveSettingEntry> values, string key, bool retainedHere = false)
+        IReadOnlyDictionary<string, ContractEffectiveSettingEntry> values, string key, Action<int> changeWrites, bool retainedHere = false)
     {
         if (!values.TryGetValue(key, out var entry) || (!retainedHere && !string.Equals(entry.Scope, "profile_device", StringComparison.OrdinalIgnoreCase))) return;
         if (!DeviceSettingDisplay.CanWrite(entry)) return;
@@ -974,9 +1053,10 @@ public sealed partial class SettingsPage
         reset.Click += async (_, _) =>
         {
             if (!reset.IsEnabled || resetGeneration != _deviceDetailGeneration || !api.IsCurrentContext(resetContext)) return;
-            reset.IsEnabled = false;
+            changeWrites(1);
             try
             {
+                reset.IsEnabled = false;
                 await api.DeleteContractSettingValueAsync(resetContext, key, "profile_device", device.DeviceId, device.ProfileId);
                 if (resetGeneration != _deviceDetailGeneration || !api.IsCurrentContext(resetContext)) return;
                 if (key == "ui.title_art") ViewModel.PublishTitleArtPreferenceChanged();
@@ -985,7 +1065,11 @@ public sealed partial class SettingsPage
                     await LoadDevicesAsync();
             }
             catch (Exception ex) { Toast($"Could not reset setting: {ex.DisplayMessage()}", error: true); }
-            finally { reset.IsEnabled = true; }
+            finally
+            {
+                reset.IsEnabled = true;
+                changeWrites(-1);
+            }
         };
         if (row.Children[0] is StackPanel copy) copy.Children.Add(reset);
         else controls.Children.Add(reset);
@@ -1060,12 +1144,13 @@ public sealed partial class SettingsPage
     private static Brush PrimaryBrush() => (Brush)Application.Current.Resources["PrimaryTextBrush"];
 
     private Button BuildDeviceRenameButton(SettingsApi api, UserDevice device, StackPanel summary,
-        ApiRequestContext context, int generation)
+        ApiRequestContext context, int generation, Action<bool> setRenameOpen)
     {
         var rename = new Button { Content = L("web.settings.device.rename", "Rename") };
         rename.Click += (_, _) =>
         {
             if (generation != _deviceDetailGeneration || !api.IsCurrentContext(context)) return;
+            setRenameOpen(true);
             rename.IsEnabled = false;
             var editor = new StackPanel { Spacing = 10 };
             var input = new TextBox { Header = L("web.settings.device.nameLabel", "Device name"), Text = device.CustomName ?? device.DeviceName, MaxLength = 240,
@@ -1078,7 +1163,13 @@ public sealed partial class SettingsPage
             buttons.Children.Add(save); buttons.Children.Add(cancel); buttons.Children.Add(reset);
             editor.Children.Add(input); editor.Children.Add(error); editor.Children.Add(buttons);
             summary.Children.Add(editor);
-            cancel.Click += (_, _) => { summary.Children.Remove(editor); rename.IsEnabled = true; };
+            cancel.Click += (_, _) =>
+            {
+                if (!cancel.IsEnabled || generation != _deviceDetailGeneration) return;
+                summary.Children.Remove(editor);
+                rename.IsEnabled = true;
+                setRenameOpen(false);
+            };
             async Task ApplyAsync(string? value)
             {
                 if (!save.IsEnabled || generation != _deviceDetailGeneration || !api.IsCurrentContext(context)) return;
