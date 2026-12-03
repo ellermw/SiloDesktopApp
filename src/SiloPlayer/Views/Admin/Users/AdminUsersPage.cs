@@ -10,6 +10,7 @@ using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin;
 using SiloPlayer.Core.Services.Admin.Users;
+using SiloPlayer.Helpers;
 using SiloPlayer.Services;
 
 namespace SiloPlayer.Views.Admin;
@@ -21,6 +22,7 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
     private AdminUsersWorkspace _workspace;
     private bool _workspaceDisposed;
     private bool _activePage;
+    private DeviceOverrideCountObservation? _deviceCountObservation;
     private readonly StackPanel _body = new() { Spacing = 24, Padding = new Thickness(0, 0, 0, 24), HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly TextBlock _notice = AdminUsersUi.Text("", 14);
     /// <summary>The shell pads the scrolling content with its gutters and max width on this element, as it does for the other Admin pages.</summary>
@@ -103,6 +105,7 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
         Loaded += (_, _) =>
         {
             if (_accessibility != null) _accessibility.TextScaleChanged += ApplyWidth;
+            _deviceCountObservation ??= new(DispatcherQueue, RefreshDeviceCountsAsync);
             ApplyWidth();
         };
     }
@@ -124,7 +127,34 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
     protected override void OnNavigatedFrom(NavigationEventArgs args) { SuspendAdminPage(); base.OnNavigatedFrom(args); }
     public bool RequiresLeaveConfirmation => _dialogDirty && _workspace.IsCurrent(_generation);
     public Task<bool> CanLeaveAsync() => Task.FromResult(!RequiresLeaveConfirmation);
-    public void SuspendAdminPage() { _activePage = false; _backToUsers = false; _workspace.Suspend(); Clear(); }
+    public void SuspendAdminPage()
+    {
+        _activePage = false;
+        _backToUsers = false;
+        _deviceCountObservation?.Dispose();
+        _deviceCountObservation = null;
+        _workspace.Suspend();
+        Clear();
+    }
+
+    private async Task RefreshDeviceCountsAsync(CancellationToken ct)
+    {
+        var generation = _generation;
+        if (!CanPublish(generation)) return;
+        _detailData.Fresh.Remove("devices");
+        _detailData.Fresh.Remove("settings");
+        if (_loading || _location.Segment(0) is not { } account ||
+            DetailTab is not ("activity" or "downloads" or "preferences")) return;
+
+        var root = AdminUsersApi.UserPath(account);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(15));
+        await Task.WhenAll(
+            Feature("account_devices") ? RowsAsync("devices", root + "/devices", generation, true, ct: deadline.Token) : Task.CompletedTask,
+            DetailTab == "preferences" && AdminUsersRules.Available(Document("settings-capabilities"))
+                ? RowsAsync("settings", root + "/settings/values", generation, limit: 200, ct: deadline.Token) : Task.CompletedTask);
+        if (!ct.IsCancellationRequested && CanPublish(generation) && !_loading && _dialog == null) RenderAt();
+    }
     private void Clear()
     {
         RetirePageActions();
@@ -345,7 +375,8 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
         }
         catch (Exception error) when (CanPublish(generation)) { FailedRead(key, error); }
     }
-    private async Task RowsAsync(string key, string path, long generation, bool unpaged = false, int limit = 100, string? filter = null)
+    private async Task RowsAsync(string key, string path, long generation, bool unpaged = false, int limit = 100,
+        string? filter = null, CancellationToken ct = default)
     {
         if (!CanPublish(generation)) return;
         // History's relative window has a stable filter, but pagination must reuse the original time cutoff.
@@ -355,8 +386,12 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
         _loadErrors.Remove(key);
         try
         {
-            var page = await _workspace.ReadAsync(generation, (lease, token) => _api.PageAsync(lease, path, limit, unpaged: unpaged, ct: token));
-            if (!CanPublish(generation)) return;
+            var page = await _workspace.ReadAsync(generation, async (lease, token) =>
+            {
+                using var read = CancellationTokenSource.CreateLinkedTokenSource(token, ct);
+                return await _api.PageAsync(lease, path, limit, unpaged: unpaged, ct: read.Token);
+            });
+            if (ct.IsCancellationRequested || !CanPublish(generation)) return;
             var complete = page.NextCursor == null;
             _data.Fresh[key] = Environment.TickCount64;
             _data.Scopes[key] = scope;
@@ -369,6 +404,7 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
             if (key != "home-overrides") AcceptReloadReadback(generation, path, complete);
             if (changed) QueueReadRender(generation);
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception error) when (CanPublish(generation)) { FailedRead(key, error); }
     }
     private void FailedRead(string key, Exception error)

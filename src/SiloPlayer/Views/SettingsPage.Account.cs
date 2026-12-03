@@ -19,11 +19,22 @@ public sealed partial class SettingsPage
 {
     private int _deviceDetailGeneration;
     private int _deviceListGeneration;
-    private void DeactivateDevices() { ++_deviceListGeneration; ++_deviceDetailGeneration; }
+    private DeviceOverrideCountObservation? _deviceCountObservation;
+    private CancellationTokenSource? _deviceScopeRead;
+    private void DeactivateDevices()
+    {
+        ++_deviceListGeneration;
+        ++_deviceDetailGeneration;
+        _deviceCountObservation?.Dispose();
+        _deviceCountObservation = null;
+        _deviceScopeRead?.Cancel();
+        _deviceScopeRead = null;
+    }
+
     private async Task LoadDevicesAsync()
     {
-        var generation = ++_deviceListGeneration;
-        ++_deviceDetailGeneration;
+        DeactivateDevices();
+        var generation = _deviceListGeneration;
         var api = App.Services.GetRequiredService<SettingsApi>();
         var context = api.CaptureContext();
         bool Current() => generation == _deviceListGeneration && api.IsCurrentContext(context);
@@ -195,25 +206,30 @@ public sealed partial class SettingsPage
                 }
             }
 
-            async Task LoadScopeAsync(bool useHousehold)
+            async Task LoadScopeAsync(bool useHousehold, bool refreshCounts = false, CancellationToken token = default)
             {
                 if (!Current()) return;
                 if (useHousehold && !_canManageProfiles)
                     return;
                 var revision = ++scopeRevision;
+                _deviceScopeRead?.Cancel();
+                using var read = CancellationTokenSource.CreateLinkedTokenSource(token);
+                _deviceScopeRead = read;
+                read.CancelAfter(TimeSpan.FromSeconds(15));
                 household = useHousehold;
                 mine.IsEnabled = useHousehold;
                 everyone.IsEnabled = !useHousehold;
                 try
                 {
-                    var response = await api.GetUserDevicesAsync(useHousehold);
+                    var response = await api.GetUserDevicesAsync(useHousehold, read.Token);
                     if (!Current() || revision != scopeRevision) return;
                     devices = response.Devices
                         .OrderByDescending(device => device.IsCurrentDevice)
                         .ThenByDescending(device => ParseTimestamp(device.LastSeenAt))
                         .ToList();
                     suppressProfileFilter = true;
-                    selectedProfileId = null;
+                    if (!refreshCounts || !devices.Any(device => device.ProfileId == selectedProfileId))
+                        selectedProfileId = null;
                     profileFilter.Items.Clear();
                     profileFilter.Items.Add(new ComboBoxItem { Content = "All profiles", Tag = "" });
                     foreach (var profile in devices
@@ -229,7 +245,8 @@ public sealed partial class SettingsPage
                             Tag = profile.ProfileId,
                         });
                     }
-                    profileFilter.SelectedIndex = 0;
+                    profileFilter.SelectedItem = profileFilter.Items.OfType<ComboBoxItem>()
+                        .First(item => Equals(item.Tag, selectedProfileId ?? ""));
                     profileFilter.Visibility = useHousehold && profileFilter.Items.Count > 2
                         ? Visibility.Visible
                         : Visibility.Collapsed;
@@ -237,14 +254,19 @@ public sealed partial class SettingsPage
                     everyone.Content = useHousehold && devices.Count > 0
             ? L("web.settings.device.household.everyoneCount", $"Everyone ({devices.Count})", Args(("count", Count(devices.Count))))
             : L("web.settings.device.household.everyone", "Everyone");
-                    selected = null;
-                    await RenderListAsync(true);
+                    if (!refreshCounts) selected = null;
+                    await RenderListAsync(!refreshCounts);
                 }
-                catch when (useHousehold)
+                catch (OperationCanceledException) when (!Current() || revision != scopeRevision || token.IsCancellationRequested) { }
+                catch when (useHousehold && !refreshCounts)
                 {
                     if (!Current() || revision != scopeRevision) return;
                     everyone.IsEnabled = false;
                     Toast("Household devices are not available for this account", error: true);
+                }
+                finally
+                {
+                    if (ReferenceEquals(_deviceScopeRead, read)) _deviceScopeRead = null;
                 }
             }
 
@@ -263,6 +285,8 @@ public sealed partial class SettingsPage
             mine.Click += async (_, _) => await LoadScopeAsync(false);
             everyone.Click += async (_, _) => await LoadScopeAsync(true);
             await LoadScopeAsync(false);
+            if (Current())
+                _deviceCountObservation = new(DispatcherQueue, token => LoadScopeAsync(household, refreshCounts: true, token));
         }
         catch (Exception ex)
         {

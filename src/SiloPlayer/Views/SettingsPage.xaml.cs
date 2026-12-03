@@ -210,6 +210,7 @@ public sealed partial class SettingsPage : Page
             ViewModel.SubtitleSettingsApi.LocalProfileSettingChanged -= OnSubtitlePreferenceChanged;
             ViewModel.CloseNewEpisodesPreference();
             StopHouseholdSessionsPolling();
+            DeactivateDevices();
         };
         BuildSubtitleColorSwatches();
         InitializeNotInterested();
