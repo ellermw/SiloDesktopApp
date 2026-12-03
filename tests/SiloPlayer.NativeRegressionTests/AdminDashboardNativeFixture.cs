@@ -479,6 +479,40 @@ internal static partial class AdminDashboardNativeFixture
         // Customize: chrome, keyboard-equivalent edits and a debounced guarded save.
         page.ToggleCustomize();
         Check(page.LayoutSync.IsCustomizing, "Customize enters customize mode");
+
+        // Resize handle (official #5723): a visible edge, a 24px target around the 14px square, and the outline and size badge on keyboard focus.
+        await Task.Delay(300);
+        var resizeHandle = Descendants(page).Where(element => element.GetType().Name == "DashboardResizeHandle").OfType<Button>()
+            .FirstOrDefault(button => button.Visibility == Visibility.Visible && button.ActualWidth > 0 && button.TransformToVisual(frame).TransformPoint(new(0, 0)).Y > 40
+                && button.TransformToVisual(frame).TransformPoint(new(0, 0)).Y < 700);
+        Check(resizeHandle != null, "customize mode shows a resize handle on a widget that can resize");
+        if (resizeHandle != null)
+        {
+            var square = (Microsoft.UI.Xaml.Controls.Border)resizeHandle.Content;
+            Check(resizeHandle.ActualWidth >= 24 && resizeHandle.ActualHeight >= 24 && Math.Abs(square.ActualWidth - 14) < .5 && Math.Abs(square.ActualHeight - 14) < .5,
+                $"the resize handle is a 24px target around a 14px square ({resizeHandle.ActualWidth:0}x{resizeHandle.ActualHeight:0} around {square.ActualWidth:0}x{square.ActualHeight:0})");
+            var edge = ((Microsoft.UI.Xaml.Media.SolidColorBrush)square.BorderBrush).Color;
+            var inputEdge = (Windows.UI.Color)typeof(AdminShellPage).Assembly.GetType("SiloPlayer.Controls.Admin.DashboardUi")!.GetProperty("InputBorder", BindingFlags.Public | BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+            Check(inputEdge != default && inputEdge != (Windows.UI.Color)typeof(AdminShellPage).Assembly.GetType("SiloPlayer.Controls.Admin.DashboardUi")!.GetProperty("BorderColor", BindingFlags.Public | BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!, "the form-control boundary colour is stronger than the hairline border");
+            Check(edge == inputEdge, "the resize handle's edge is the form-control boundary colour");
+            DependencyObject? owner = resizeHandle;
+            while (owner != null && owner.GetType().Name != "DashboardWidgetFrame") owner = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(owner);
+            var widgetFrame = (FrameworkElement)owner!;
+            T Part<T>(string name) => (T)widgetFrame.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(widgetFrame)!;
+            var badge = Part<FrameworkElement>("_sizeBadge"); var outline = Part<Microsoft.UI.Xaml.Shapes.Rectangle>("_outline");
+            Check(badge.Visibility == Visibility.Collapsed && outline.StrokeDashArray is { Count: > 0 }, "at rest the widget shows the dashed outline and no size badge");
+            Check(resizeHandle.Focus(FocusState.Keyboard), "the resize handle takes keyboard focus");
+            await Task.Delay(250);
+            var origin = badge.TransformToVisual(widgetFrame).TransformPoint(new(0, 0));
+            Check(badge.Visibility == Visibility.Visible && outline.StrokeDashArray is not { Count: > 0 },
+                "keyboard focus on the resize handle shows the solid outline and the size badge");
+            Check(origin.X > 4 && origin.X < 24 && origin.Y + badge.ActualHeight > widgetFrame.ActualHeight - 2 && !badge.IsHitTestVisible,
+                $"the size badge sits at the widget's bottom start and lets the pointer through ({origin.X:0},{origin.Y:0}, widget {widgetFrame.ActualHeight:0} tall)");
+            await CaptureAsync(frame, "admin-dashboard-resize-handle-focus-1440x900.png");
+            ((Button)widgetFrame.GetType().GetProperty("MoveButton")!.GetValue(widgetFrame)!).Focus(FocusState.Programmatic);
+            await Task.Delay(250);
+            Check(badge.Visibility == Visibility.Collapsed && outline.StrokeDashArray is { Count: > 0 }, "leaving the resize handle hides the size badge and restores the dashed outline");
+        }
         page.OpenAddSheet();
         Check(page.IsSheetOpen, "Add widget sheet opens in customize mode");
         await CaptureAsync(frame, "admin-dashboard-customize-1440x900.png");
