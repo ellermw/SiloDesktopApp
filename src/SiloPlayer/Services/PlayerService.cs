@@ -1948,6 +1948,13 @@ public partial class PlayerService : IDisposable
     /// <see cref="WatchTogetherCoordinator"/> use this to attach the session
     /// to any active room so transport commands reach mpv.</summary>
     public event Action<string>? SessionStarted;
+    private string? _announcedPlaybackSessionId;
+
+    private void AnnouncePlaybackSession(string sessionId)
+    {
+        _announcedPlaybackSessionId = sessionId;
+        InvokeSubscribersSafely(SessionStarted, sessionId, nameof(SessionStarted));
+    }
 
     /// <summary>Raised when the native OSC Watch Party panel requests one of
     /// the same host actions exposed by the WebUI panel.</summary>
@@ -3217,7 +3224,7 @@ public partial class PlayerService : IDisposable
             PlayMethod = session.PlayMethod;
             if (session.ProtocolVersion >= 3)
                 _activeQualityTier = session.ActiveQuality;
-            InvokeSubscribersSafely(SessionStarted, session.SessionId, nameof(SessionStarted));
+            AnnouncePlaybackSession(session.SessionId);
 
             if (Math.Abs(session.Position - startPosition) > 0.001)
             {
@@ -3555,6 +3562,9 @@ public partial class PlayerService : IDisposable
                 ReferenceEquals(authority, _activeAuthority) && authority.ApiClient.IsCurrentIdentityContext(identity);
             _nativeOutputOwner = new(SessionCurrent, fileOwner, prepared.LocalUrl);
             mpv.LoadFile(prepared.LocalUrl, null, prepared.MpvLoadStartSeconds);
+            // A replan replay can now replace the session as well as its media.
+            if (_announcedPlaybackSessionId != sessionId && SessionCurrent())
+                AnnouncePlaybackSession(sessionId);
         }
         catch
         {
@@ -4280,7 +4290,7 @@ public partial class PlayerService : IDisposable
                 previousFinalPosition: resumePosition,
                 qualityPreference: manager.QualityPreference,
                 ct: ct);
-            InvokeSubscribersSafely(SessionStarted, newSession.SessionId, nameof(SessionStarted));
+            AnnouncePlaybackSession(newSession.SessionId);
             PlayMethod = newSession.PlayMethod;
 
             var streamUrl = manager.StreamUrl;
@@ -6169,7 +6179,7 @@ public partial class PlayerService : IDisposable
                     previousFinalPosition: currentPos,
                     ct: ct);
                 if (!CurrentSwitch() || !ResumePlaybackBusy(busyOwner)) return;
-                InvokeSubscribersSafely(SessionStarted, session.SessionId, nameof(SessionStarted));
+                AnnouncePlaybackSession(session.SessionId);
                 var streamUrl = manager.StreamUrl;
                 if (string.IsNullOrWhiteSpace(streamUrl))
                     throw new InvalidOperationException("No stream URL for selected version.");

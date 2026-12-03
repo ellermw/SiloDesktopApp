@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Globalization;
 using SiloPlayer.Core.Models.Playback;
 
@@ -56,7 +57,7 @@ public partial class PlaybackApi
             {
                 var decision = await RetryDeliveryAsync(
                     token => SendOwnedAsync<PlaybackDecisionResponseV3>(HttpMethod.Post, "/api/v2/playback/start", body, token),
-                    authority, TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(45), ct).ConfigureAwait(false);
+                    authority, TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(45), ct, retryDependencyUnavailable: true).ConfigureAwait(false);
                 EnsureAuthority(authority);
                 var session = decision.PlaybackPlan?.SessionId ?? decision.SessionId;
                 if (decision.Outcome == "playable" && !string.IsNullOrEmpty(session))
@@ -114,7 +115,7 @@ public partial class PlaybackApi
         // A lost response is ambiguous delivery. Retry this same request and ID.
         var decision = await RetryDeliveryAsync(token => client.SendIdentityBoundRequestAsync<PlaybackDecisionResponseV3>(state.Context, HttpMethod.Post,
             $"/api/v2/playback/{Uri.EscapeDataString(sessionId)}/replan", request, token),
-            state.Context, TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(20), ct).ConfigureAwait(false);
+            state.Context, TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(20), ct, retryDependencyUnavailable: true).ConfigureAwait(false);
         EnsureAuthority(state.Context);
         return decision;
     }
@@ -245,10 +246,11 @@ public partial class PlaybackApi
     }
 
     private async Task<T> RetryDeliveryAsync<T>(Func<CancellationToken, Task<T>> deliver, ApiIdentityContext authority,
-        TimeSpan budget, TimeSpan perRequest, CancellationToken ct)
+        TimeSpan budget, TimeSpan perRequest, CancellationToken ct, bool retryDependencyUnavailable = false)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(budget);
+        var started = Stopwatch.GetTimestamp();
         for (var attempt = 0; ; attempt++)
         {
             deadline.Token.ThrowIfCancellationRequested();
@@ -256,6 +258,14 @@ public partial class PlaybackApi
             using var request = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
             request.CancelAfter(perRequest);
             try { return await deliver(request.Token).ConfigureAwait(false); }
+            catch (ApiException ex) when (retryDependencyUnavailable && attempt < 2 &&
+                ex is { StatusCode: 503, ErrorCode: "dependency_unavailable", RetryAfterSeconds: { } waitSeconds } &&
+                !deadline.IsCancellationRequested)
+            {
+                EnsureAuthority(authority);
+                if (waitSeconds >= (budget - Stopwatch.GetElapsedTime(started)).TotalSeconds) throw;
+                await Task.Delay(TimeSpan.FromSeconds(waitSeconds), deadline.Token).ConfigureAwait(false);
+            }
             catch (Exception ex) when (attempt < 2 && !deadline.IsCancellationRequested &&
                 (ex is HttpRequestException or IOException or System.Text.Json.JsonException ||
                     ex is OperationCanceledException && (request.IsCancellationRequested || ex.InnerException is TimeoutException)))
