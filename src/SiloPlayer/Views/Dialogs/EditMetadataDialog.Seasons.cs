@@ -28,7 +28,7 @@ public sealed partial class EditMetadataDialog
     private CancellationTokenSource? _seasonRead;
     private bool _loadingSeasons;
     private Action? _refreshSeasonSummary;
-    private readonly List<Action> _refreshEpisodeRows = [];
+    private readonly Dictionary<string, Action> _refreshEpisodeRows = new(StringComparer.Ordinal);
 
     private void BuildSeasonsPane()
     {
@@ -233,8 +233,14 @@ public sealed partial class EditMetadataDialog
             Text = AppStrings.Uppercase(AppStrings.Get("web.admin.metadata.episodes", fallback: "Episodes")),
             FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Brush("SecondaryTextBrush"),
         }.Keyed("web.admin.metadata.episodes"));
+        // The episode list has still URLs but only item detail has locked_fields.
         foreach (var episode in episodes)
+        {
+            var id = episode.ContentId;
+            _artworkChildren.TryAdd(id, new());
             _seasonRows.Children.Add(BuildEpisodeRow(episode, season.SeasonNumber));
+            _ = LoadArtworkChildAsync(id, "episode");
+        }
     }
 
     private Grid SeasonCard(string id)
@@ -337,7 +343,7 @@ public sealed partial class EditMetadataDialog
             var source = detail?.PosterIsEpisodeStill == true ? detail.PosterUrl : detail?.BackdropIsEpisodeStill == true ? detail.BackdropUrl : episode.StillUrl;
             SetArtworkSource(still, source);
         }
-        _refreshEpisodeRows.Add(RefreshEpisode);
+        _refreshEpisodeRows[id] = RefreshEpisode;
         RefreshEpisode();
         return card;
     }
@@ -439,7 +445,7 @@ public sealed partial class EditMetadataDialog
     private void RefreshSeasonBrowse()
     {
         _refreshSeasonSummary?.Invoke();
-        foreach (var refresh in _refreshEpisodeRows) refresh();
+        foreach (var refresh in _refreshEpisodeRows.Values) refresh();
     }
 
     private void CloseSeasonEditors()

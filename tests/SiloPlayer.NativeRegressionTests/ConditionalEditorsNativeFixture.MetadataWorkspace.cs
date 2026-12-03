@@ -284,6 +284,21 @@ internal static partial class ConditionalEditorsNativeFixture
             await UntilAsync(() => Descendants<Button>(dialog).Any(button => Equals(button.Tag, "file:///alternate-backdrop.png")));
             Check(Field<string>(dialog, "_workspaceTab") == "artwork" && Field<EditMetadataDialog?>(dialog, "_activeSeasonEditor") == null,
                 "season artwork picker left the Artwork tab");
+
+            var picker = Field<EditMetadataDialog>(dialog, "_inlineSeasonPicker");
+            var notice = Field<StackPanel>(picker, "_writeNotice");
+            var pickerTitle = Box(picker, "Title");
+            var recovery = wire.SeasonLockRecoveryGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            Toggle(posterLock);
+            await UntilAsync(() => Volatile.Read(ref wire.SeasonReadsAfterRejection) >= 2 && !Field<bool>(picker, "_observingWrite"),
+                () => "the inline picker did not settle before the host's recovery read");
+            Check(notice.Visibility == Visibility.Visible && pickerTitle.IsReadOnly, "inline controls unblocked during the host's recovery read");
+            recovery.SetResult();
+            await UntilAsync(() => posterLock.IsEnabled && notice.Visibility == Visibility.Collapsed && !pickerTitle.IsReadOnly,
+                () => "inline controls stayed pending after a rejected season lock");
+            wire.SeasonLockRecoveryGate = null;
+            Check(posterLock.IsChecked == true && wire.Season.LockedFields.SequenceEqual([14]), "rejected season unlock changed the lock");
+
             Invoke(WorkspaceButton(dialog, "file:///alternate-backdrop.png"));
             await UntilAsync(() => dialog.PrimaryButtonText == "Apply Backdrop" && dialog.IsPrimaryButtonEnabled);
             var backdropCard = Descendants<Border>(dialog).Single(border => Equals(border.Tag, "artwork-card-season-backdrop"));
@@ -317,6 +332,8 @@ internal static partial class ConditionalEditorsNativeFixture
         {
             wire.SeasonsGate?.TrySetResult(HttpStatusCode.BadGateway);
             wire.SeasonsGate = null;
+            wire.SeasonLockRecoveryGate?.TrySetResult();
+            wire.SeasonLockRecoveryGate = null;
             ForceClose(dialog);
             await showing;
             wire.Season.LockedFields.Clear();
@@ -364,6 +381,8 @@ internal static partial class ConditionalEditorsNativeFixture
     private static async Task SeasonWorkspaceAsync(FrameworkElement owner, Window window, WorkspaceWire wire)
     {
         wire.Season.LockedFields = [10, 15, 99];
+        var episodeLocks = wire.Episode.LockedFields;
+        wire.Episode.LockedFields = [17, 99];
         var opening = new EditMetadataDialog(wire.Season) { XamlRoot = owner.XamlRoot };
         var dialog = await PrepareWorkspaceAsync(opening);
         var showing = dialog.ShowAsync();
@@ -378,6 +397,9 @@ internal static partial class ConditionalEditorsNativeFixture
             Check(Descendants<TextBlock>(dialog).Any(text => text.Text == wire.Season.Overview)
                 && Descendants<TextBlock>(dialog).Any(text => text.Text == "Locked fields: 3"),
                 "season summary does not show the overview and current locked field count");
+            await UntilAsync(() => Descendants<ToggleButton>(dialog).Any(button => Equals(button.Tag, "lock-episode-still")
+                && button.IsEnabled && button.IsChecked == true && button.Parent is Border { Visibility: Visibility.Visible }),
+                () => "the episode row did not show its stored still lock before opening an editor");
             await CaptureWorkspaceSizesAsync(dialog, window, "season-summary");
             Invoke(WorkspaceButton(dialog, "season-artwork"));
             await UntilAsync(() => Field<EditMetadataDialog?>(dialog, "_activeSeasonEditor") is { } active && HasTranslation(active),
@@ -397,7 +419,7 @@ internal static partial class ConditionalEditorsNativeFixture
             Check(wire.Season.LockedFields.SequenceEqual([15, 99]) && wire.Series.LockedFields.Count == 0,
                 "season unlock changed another lock or the parent series");
         }
-        finally { ForceClose(dialog); await showing; }
+        finally { wire.Episode.LockedFields = episodeLocks; ForceClose(dialog); await showing; }
     }
 
     private static async Task StandaloneEditorAsync(FrameworkElement owner, MediaItemDetail item, bool resetEnabled)
@@ -522,6 +544,8 @@ internal static partial class ConditionalEditorsNativeFixture
         internal TaskCompletionSource? RefreshGate;
         internal TaskCompletionSource<HttpStatusCode>? EpisodeLockGate;
         internal TaskCompletionSource<HttpStatusCode>? SeasonsGate;
+        internal TaskCompletionSource? SeasonLockRecoveryGate;
+        internal int SeasonReadsAfterRejection = -1;
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -582,12 +606,21 @@ internal static partial class ConditionalEditorsNativeFixture
             if (path.Contains("episode-order")) return Ok(new { inherited = true });
             var item = path.Contains("/items/episode") ? Episode : path.Contains("/items/season-one") ? FirstSeason
                 : path.Contains("/items/season") ? Season : path.Contains("/items/show") ? Series : Movie;
+            // Let the registry's first read settle the observer, but hold the host's recovery read.
+            if (request.Method == HttpMethod.Get && item == Season && SeasonLockRecoveryGate is { } recovery
+                && Volatile.Read(ref SeasonReadsAfterRejection) >= 0 && Interlocked.Increment(ref SeasonReadsAfterRejection) >= 2)
+                await recovery.Task.WaitAsync(ct);
             if (request.Method != HttpMethod.Get)
             {
                 using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
                 Writes.Add(new(path, body.RootElement.Clone()));
                 if (item == Episode && body.RootElement.TryGetProperty("locked_fields", out _) && EpisodeLockGate is { } lockGate)
                     return Response(await lockGate.Task.WaitAsync(ct), "{}");
+                if (item == Season && body.RootElement.TryGetProperty("locked_fields", out _) && SeasonLockRecoveryGate != null)
+                {
+                    Volatile.Write(ref SeasonReadsAfterRejection, 0);
+                    return Response(HttpStatusCode.Conflict, "{}");
+                }
                 if (path.EndsWith("/images/apply"))
                 {
                     var slot = body.RootElement.GetProperty("type").GetString()!;

@@ -32,7 +32,8 @@ public sealed partial class EditMetadataDialog
         foreach (var input in _tagInputs.Values) input.IsEnabled = !WritePending;
         foreach (var (_, button) in _lockButtons) button.IsEnabled = !WritePending;
         _refreshImageSelection?.Invoke();
-        _inlineSeasonPicker?._refreshImageSelection?.Invoke();
+        _inlineSeasonPicker?.RefreshWriteControls();
+        foreach (var editor in _seasonEditors.Values) editor.RefreshWriteControls();
         _workspaceArtworkRefresh?.Invoke();
         _workspaceHost?._workspaceArtworkRefresh?.Invoke();
         RefreshSeasonBrowse();

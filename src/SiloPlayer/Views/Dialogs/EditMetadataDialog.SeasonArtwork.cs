@@ -306,8 +306,9 @@ public sealed partial class EditMetadataDialog
     {
         var child = _artworkChildren[id];
         if (child.Loading || !CurrentOwner) return;
+        var previous = child.Detail;
         child.Loading = true;
-        RefreshArtworkChild();
+        RefreshArtworkChild(id, type);
         try
         {
             await _artworkReads.WaitAsync(_lifetime.Token);
@@ -320,14 +321,18 @@ public sealed partial class EditMetadataDialog
                     ?? await ReadWorkspaceChildAsync(id, type, read.Token);
                 if (!CurrentOwner) return;
                 if (!_api.IsCurrentContext(context)) throw new OperationCanceledException();
-                child.Detail = detail;
-                child.Failed = false;
+                // An editor may have published newer detail while this read was in flight.
+                if (ReferenceEquals(child.Detail, previous))
+                {
+                    child.Detail = detail;
+                    child.Failed = false;
+                }
             }
             finally { _artworkReads.Release(); }
         }
         catch (OperationCanceledException) when (!CurrentOwner) { }
-        catch (Exception) { child.Failed = true; }
-        finally { child.Loading = false; if (CurrentOwner) RefreshArtworkChild(); }
+        catch (Exception) { if (ReferenceEquals(child.Detail, previous)) child.Failed = true; }
+        finally { child.Loading = false; if (CurrentOwner) RefreshArtworkChild(id, type); }
     }
 
     private void UpdateArtworkChild(MediaItemDetail detail)
@@ -339,8 +344,13 @@ public sealed partial class EditMetadataDialog
         RefreshSeasonBrowse();
     }
 
-    private void RefreshArtworkChild()
+    private void RefreshArtworkChild(string id, string type)
     {
+        if (type == "episode")
+        {
+            if (_refreshEpisodeRows.TryGetValue(id, out var refresh)) refresh();
+            return;
+        }
         _workspaceArtworkRefresh?.Invoke();
         RefreshSeasonBrowse();
         if (_artworkSeasonTarget != null && _inlineSeasonPicker == null) ShowSeasonArtworkPicker();
@@ -412,7 +422,7 @@ public sealed partial class EditMetadataDialog
         if (!CanWriteArtworkLocks || child.Loading || child.Failed || child.Detail == null || AllArtworkLocked
             || child.Detail.LockedFields.Contains(ItemArtworkUpload.AllImagesLock) || _api.PendingWrites.IsPending(_identityOwner, id))
         {
-            RefreshArtworkChild();
+            RefreshArtworkChild(id, type);
             return;
         }
         _pending = true;
