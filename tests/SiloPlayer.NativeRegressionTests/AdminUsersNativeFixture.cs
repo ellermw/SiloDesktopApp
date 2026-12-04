@@ -1788,7 +1788,7 @@ internal static class AdminUsersNativeFixture
     private static async Task ContinuationRetryChecksAsync(AdminUsersPage page, Server server)
     {
         var generation = (long)Field(page, "_generation")!;
-        await CallAsync(page, "RowsAsync", "retry-pages", "/api/v2/admin/fixture-pages", generation, false, 100, null);
+        await CallAsync(page, "RowsAsync", "retry-pages", "/api/v2/admin/fixture-pages", generation, false, 100, null, CancellationToken.None);
         for (var index = 0; index < 8; index++) await CallAsync(page, "MoreAsync", "retry-pages");
         var rows = (System.Collections.IDictionary)Field(page, "_rows")!;
         var state = rows["retry-pages"]!;
@@ -1802,7 +1802,7 @@ internal static class AdminUsersNativeFixture
         await CallAsync(page, "MoreAsync", "retry-pages");
         Check(server.FixturePageCalls == 11, "accepted-page bound still blocks a tenth continuation");
 
-        await CallAsync(page, "RowsAsync", "groups", "/api/v2/admin/fixture-pages", generation, false, 100, "editor-fixture");
+        await CallAsync(page, "RowsAsync", "groups", "/api/v2/admin/fixture-pages", generation, false, 100, "editor-fixture", CancellationToken.None);
         var callsBeforeEditor = server.FixturePageCalls;
         server.FailNextFixturePage = true;
         await InvokeAsync(FindButton(page, "Edit limit"));
