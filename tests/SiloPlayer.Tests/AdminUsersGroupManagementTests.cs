@@ -392,7 +392,7 @@ public sealed class AdminUsersGroupManagementTests
         var api = new AdminUsersApi(kit.Client);
         var review = await api.ReviewAsync(lease, account);
         var state = await api.ReadGroupManagementAsync(lease, account);
-        await Assert.ThrowsAsync<AdminUsersReviewRequiredException>(() => api.WriteAsync(lease, review, Change(review, state)));
+        await Assert.ThrowsAsync<AdminUsersAccountValidatorUnavailableException>(() => api.WriteAsync(lease, review, Change(review, state)));
         Assert.Equal(confirmingReadOnly ? 3 : 2, targetReads);
         Assert.DoesNotContain(kit.Http.Requests, request => request.StartsWith("PUT ", StringComparison.Ordinal));
     }
@@ -701,22 +701,29 @@ public sealed class AdminUsersGroupManagementTests
     }
 
     [Theory]
-    [InlineData(true, false, false)]
-    [InlineData(false, false, false)]
-    [InlineData(true, true, false)]
-    [InlineData(false, false, true)]
-    public async Task ReadbackDiscardsFiguresWhenAssignmentOrQuotaChangesDuringUsage(bool moveGroup, bool keepMoving, bool moveQuota)
+    [InlineData(true, false, null)]
+    [InlineData(false, false, null)]
+    [InlineData(true, true, null)]
+    [InlineData(false, false, "group")]
+    [InlineData(false, false, "account")]
+    [InlineData(false, false, "server")]
+    public async Task ReadbackDiscardsFiguresWhenAssignmentOrQuotaChangesDuringUsage(bool moveGroup, bool keepMoving, string? changedQuotaLayer)
     {
         using var kit = AdminMonitorKit.Create();
         using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
         using var lease = authority.Capture();
         using var workspace = new AdminUsersWorkspace(authority);
         var generation = workspace.Activate();
+        var moveQuota = changedQuotaLayer != null;
         var pinned = moveQuota;
         var group = "2";
         var revision = 1;
         var groupLimit = 10;
-        var quotaRevision = 1;
+        var accountLimit = 10;
+        var serverLimit = 10;
+        var groupQuotaRevision = 1;
+        var accountQuotaRevision = 1;
+        var settingsRevision = 1;
         var usageReads = 0;
         kit.Http.Respond = (request, _) =>
         {
@@ -730,17 +737,41 @@ public sealed class AdminUsersGroupManagementTests
             {
                 if (++usageReads == 1 || keepMoving)
                 {
-                    if (moveQuota) { groupLimit = 2; quotaRevision++; }
-                    else if (moveGroup) group = group == "2" ? "3" : "2";
-                    else revision++;
+                    switch (changedQuotaLayer)
+                    {
+                        case "group": groupLimit = 2; groupQuotaRevision++; break;
+                        case "account": accountLimit = 2; accountQuotaRevision++; break;
+                        case "server": serverLimit = 2; settingsRevision++; break;
+                        default:
+                            if (moveGroup) group = group == "2" ? "3" : "2";
+                            else revision++;
+                            break;
+                    }
                 }
-                return Task.FromResult(AdminMonitorKit.Json($$"""{"max_requests":{{(group == "2" ? groupLimit : 2)}},"window_days":7,"used":1}"""));
+                var max = changedQuotaLayer switch { "account" => accountLimit, "server" => serverLimit, _ => group == "2" ? groupLimit : 2 };
+                return Task.FromResult(AdminMonitorKit.Json($$"""{"requests_enabled":true,"allowed":true,"unlimited":false,"max_requests":{{max}},"window_days":7,"used":1}"""));
+            }
+            if (path == "/api/v2/admin/request-users/2/limit")
+            {
+                var reply = AdminMonitorKit.Json(changedQuotaLayer == "account"
+                    ? $$"""{"user_id":"2","limit_mode":"custom","max_requests":{{accountLimit}},"window_days":7,"approval_mode":"inherit"}"""
+                    : """{"user_id":"2","limit_mode":"inherit","max_requests":null,"window_days":null,"approval_mode":"inherit"}""");
+                reply.Headers.ETag = new EntityTagHeaderValue($"\"account-limit-v{accountQuotaRevision}\"");
+                return Task.FromResult(reply);
+            }
+            if (path == "/api/v2/admin/request-settings")
+            {
+                var reply = AdminMonitorKit.Json($$"""{"requests_enabled":true,"global_max_requests":{{serverLimit}},"global_window_days":7,"global_auto_approval_enabled":false}""");
+                reply.Headers.ETag = new EntityTagHeaderValue($"\"settings-v{settingsRevision}\"");
+                return Task.FromResult(reply);
             }
             if (path.StartsWith("/api/v2/admin/request-groups/", StringComparison.Ordinal))
             {
                 var id = path.Split('/')[5];
-                var reply = AdminMonitorKit.Json($$"""{"group_id":"{{id}}","limit_mode":"custom","max_requests":{{(id == "2" ? groupLimit : 2)}},"window_days":7,"approval_mode":"manual"}""");
-                reply.Headers.ETag = new EntityTagHeaderValue($"\"group-{id}-limit-v{quotaRevision}\"");
+                var reply = AdminMonitorKit.Json(changedQuotaLayer == "server"
+                    ? $$"""{"group_id":"{{id}}","limit_mode":"inherit","max_requests":null,"window_days":null,"approval_mode":"inherit"}"""
+                    : $$"""{"group_id":"{{id}}","limit_mode":"custom","max_requests":{{(id == "2" ? groupLimit : 2)}},"window_days":7,"approval_mode":"manual"}""");
+                reply.Headers.ETag = new EntityTagHeaderValue($"\"group-{id}-limit-v{groupQuotaRevision}\"");
                 return Task.FromResult(reply);
             }
             return Task.FromResult(Reply(request, group: group, revision: revision));
@@ -758,6 +789,8 @@ public sealed class AdminUsersGroupManagementTests
             Assert.Null(readback.Receipt);
             Assert.Null(readback.GroupQuota);
             Assert.Null(readback.Usage);
+            Assert.Null(readback.AccountQuota);
+            Assert.Null(readback.RequestDefaults);
         }
         else if (moveQuota)
         {
@@ -766,6 +799,8 @@ public sealed class AdminUsersGroupManagementTests
             Assert.Equal(review.ETag, readback.Account?.ETag);
             Assert.Null(Assert.IsType<GroupManagementFigureRead>(readback.GroupQuota).Document);
             Assert.Null(Assert.IsType<GroupManagementFigureRead>(readback.Usage).Document);
+            Assert.Null(Assert.IsType<GroupManagementFigureRead>(readback.AccountQuota).Document);
+            Assert.Null(Assert.IsType<GroupManagementFigureRead>(readback.RequestDefaults).Document);
             Assert.True(workspace.AcceptGroupReadback(generation, Assert.IsType<AdminUsersReconciliation>(readback.Receipt)));
         }
         else
@@ -774,6 +809,8 @@ public sealed class AdminUsersGroupManagementTests
             Assert.Equal(group, readback.Account?.User.Text("access_group_id"));
             Assert.Equal($"\"account-v{revision}\"", readback.Account?.ETag);
             Assert.Equal(group, readback.GroupQuota?.Document?.Body.Text("group_id"));
+            Assert.Equal("inherit", readback.AccountQuota?.Document?.Body.Text("limit_mode"));
+            Assert.Equal(10L, readback.RequestDefaults?.Document?.Body.Count("global_max_requests"));
             Assert.Equal(moveGroup ? 2L : 10L, readback.Usage?.Document?.Body.Count("max_requests"));
         }
         Assert.Single(kit.Http.Requests, request => request == "PUT " + AdminUsersGroupManagement.Path("2"));

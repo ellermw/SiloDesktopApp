@@ -89,7 +89,7 @@ internal static class AdminUsersNativeFixture
         private JsonObject RichTarget()
         {
             var target = Target.DeepClone().AsObject();
-            target["access_group_id"] = AssignedGroup; target["max_streams"] = 3; target["max_profiles"] = 5;
+            target["access_group_id"] = AssignedGroup.Length == 0 ? null : AssignedGroup; target["max_streams"] = 3; target["max_profiles"] = 5;
             target["created_at"] = "2026-03-14T09:30:00Z"; target["updated_at"] = RichUpdated; target["last_active_at"] = RichActive;
             target["effective_policy"] = JsonNode.Parse("""{"max_profiles":5,"max_streams":3,"max_transcodes":1,"transcode_allowed":true,"audio_transcode_allowed":true,"max_playback_quality":"standard","max_remote_stream_bitrate_kbps":20000,"max_local_stream_bitrate_kbps":0,"download_allowed":true,"download_transcode_allowed":false,"requests_allowed":true,"permissions":["marker_edit"],"library_ids":null}""");
             return target;
@@ -121,7 +121,12 @@ internal static class AdminUsersNativeFixture
                 ]);
                 return MoreUsers ? Json("{\"items\":[" + everyone + "],\"page\":{\"has_more\":true,\"next_cursor\":\"c2\"}}") : Items(everyone);
             }
-            if (path == "/api/v2/admin/users/2") return Json(RichTarget().ToJsonString(), "\"account-" + Version + "\"");
+            if (path == "/api/v2/admin/users/2")
+            {
+                var reply = Json(RichTarget().ToJsonString(), "\"account-" + Version + "\"");
+                if (WeakGroupAccountValidator) reply.Headers.ETag = new EntityTagHeaderValue(reply.Headers.ETag!.Tag, isWeak: true);
+                return reply;
+            }
             if (path == "/api/v2/libraries") return Items("{\"id\":\"l1\",\"name\":\"Movies\",\"type\":\"movie\",\"enabled\":true},{\"id\":\"l2\",\"name\":\"TV Shows\",\"type\":\"series\",\"enabled\":true},{\"id\":\"l3\",\"name\":\"Music\",\"type\":\"music\",\"enabled\":false}");
             if (path == "/api/v2/admin/access-groups") return Items("{\"id\":\"g1\",\"name\":\"Family\"},{\"id\":\"g2\",\"name\":\"Guests\"}");
             if (path == "/api/v2/admin/invitations") return Items(InvitationText());
@@ -179,7 +184,7 @@ internal static class AdminUsersNativeFixture
         internal string? GroupCapability;   // null: the server's ordinary plugin capability answer; "404": an older server
         internal bool GroupPinned, GroupPending, FailGroupState, GroupManaged = true, GroupHasProvider = true;
         internal string GroupReason = "rule", ExpectedGroup = "g1", AssignedGroup = "g1";
-        internal bool FailExpectedGroup, FailGroupAccountOnce, GroupRouteMissing;
+        internal bool FailExpectedGroup, FailGroupAccountOnce, GroupRouteMissing, WeakGroupAccountValidator;
         internal (string Limit, string Approval)? GroupQuotaModes;
         internal string? AssignOnUnpin;
         internal string? RefuseGroupWrite;
@@ -187,7 +192,7 @@ internal static class AdminUsersNativeFixture
         internal readonly ConcurrentQueue<string> GroupRequests = new(), GroupWrites = new();
         internal void ResetGroup()
         {
-            GroupPinned = GroupPending = FailGroupState = FailExpectedGroup = FailGroupAccountOnce = GroupRouteMissing = false;
+            GroupPinned = GroupPending = FailGroupState = FailExpectedGroup = FailGroupAccountOnce = GroupRouteMissing = WeakGroupAccountValidator = false;
             GroupManaged = GroupHasProvider = true; GroupReason = "rule"; ExpectedGroup = AssignedGroup = "g1";
             RefuseGroupWrite = AssignOnUnpin = null;
             HoldGroupWrite = GroupWriteArrived = null;
@@ -440,7 +445,7 @@ internal static class AdminUsersNativeFixture
             if (path.EndsWith("/plugins/installations", StringComparison.Ordinal)) return Json("""{"items":[{"id":"provider1","plugin_id":"synthetic","metadata":{"name":"Synthetic provider"},"capabilities":[{"id":"auth1","type":"auth_provider.v1"}],"auth_bindings":[{"capability_id":"auth1"}]}],"page":{"has_more":false}}""");
             if (path.EndsWith("/login-sessions", StringComparison.Ordinal)) return Json("""{"items":[{"id":"session1","device_name":"Synthetic desktop","current":false}],"page":{"has_more":false}}""");
             if (path.EndsWith("/limit", StringComparison.Ordinal)) return Json("""{"user_id":"2","limit_mode":"inherit","max_requests":null,"window_days":null,"approval_mode":"inherit"}""", "\"quota-1\"");
-            if (path.EndsWith("/request-settings", StringComparison.Ordinal)) return Json("""{"requests_enabled":true,"global_max_requests":10,"global_window_days":7,"global_auto_approval_enabled":false}""");
+            if (path.EndsWith("/request-settings", StringComparison.Ordinal)) return Json("""{"requests_enabled":true,"global_max_requests":10,"global_window_days":7,"global_auto_approval_enabled":false}""", "\"request-settings-1\"");
             if (path.EndsWith("/policy-defaults", StringComparison.Ordinal)) return Json("""{"admin":{"max_profiles":3},"ungrouped":{"max_profiles":3}}""");
             if (path.EndsWith("/devices", StringComparison.Ordinal)) return Json("""{"items":[{"device_id":"device2","device_name":"Synthetic phone","device_platform":"android","profiles":[{"profile_id":"p2"}]}]}""");
             if (path.EndsWith("/sections", StringComparison.Ordinal) || path == "/api/v2/libraries") return Json("""{"items":[]}""");
@@ -1364,22 +1369,42 @@ internal static class AdminUsersNativeFixture
                 Check(!workspace.NeedsGroupReadback("2") && Has("Guests") && !Has(unconfirmed) && server.GroupWrites.Count == 5,
                     "a valid explicit retry shows the new assignment and management without replaying the write");
 
+                var assignedGroup = server.AssignedGroup;
                 try
                 {
-                    foreach (var modes in new[] { ("inherit", "manual"), ("unlimited", "inherit"), ("inherit", "inherit") })
+                    foreach (var (group, limit, approval) in new[] { (assignedGroup, "inherit", "manual"), (assignedGroup, "unlimited", "inherit"),
+                        (assignedGroup, "inherit", "inherit"), ("", "inherit", "inherit") })
                     {
-                        server.GroupQuotaModes = modes;
+                        server.AssignedGroup = group;
+                        server.GroupQuotaModes = (limit, approval);
                         await Show("2", "access");
                         await InvokeAsync(Link("Reset request limit"));
                         await SettledAsync(() => Field(users, "_dialog") is ContentDialog);
                         var dialog = (ContentDialog)Field(users, "_dialog")!;
                         Check(dialog.PrimaryButtonText == "Reset request limit" && Texts(dialog).Any(line =>
                             line.Contains("Each setting", StringComparison.Ordinal) && line.Contains("server default", StringComparison.Ordinal)),
-                            $"quota reset for confirmed group modes {modes} describes independent fallback without promising group terms");
+                            $"quota reset for group '{group}' and modes ({limit}, {approval}) describes independent fallback without promising a source");
                         await CloseDialogAsync(users, "Reset request limit wording");
                     }
                 }
-                finally { server.GroupQuotaModes = null; }
+                finally { server.AssignedGroup = assignedGroup; server.GroupQuotaModes = null; }
+
+                await Show("2", "access");
+                server.WeakGroupAccountValidator = true;
+                var validatorRequired = AdminUsersText.T("admin.native.users.groupManagement.accountValidatorRequired");
+                await InvokeAsync(Link(G("pin")));
+                await SettledAsync(() => Has(validatorRequired) && Ready(users));
+                Check(!Has(G("changed")) && !Has(G("pin")) && !Has(AdminUsersText.T("admin.native.users.groupManagement.verify")) &&
+                    !workspace.NeedsGroupReadback("2") && server.GroupWrites.Count == 5,
+                    "a weak preflight validator blocks pin before the PUT without a changed-group message or receipt to verify");
+                var accountReadsBeforeRetry = server.Requests.Count(request => request == "GET /api/v2/admin/users/2");
+                await InvokeAsync(Link(G("retry")));
+                await SettledAsync(() => server.Requests.Count(request => request == "GET /api/v2/admin/users/2") > accountReadsBeforeRetry && Ready(users));
+                Check(Has(validatorRequired) && !Has(G("pin")), "a fresh read with a weak validator still does not offer pin");
+                server.WeakGroupAccountValidator = false;
+                await InvokeAsync(Link(G("retry")));
+                await SettledAsync(() => Has(G("pin")) && Ready(users));
+                Check(!Has(validatorRequired) && Link(G("pin")).IsEnabled, "a fresh strong validator restores pin without replaying it");
 
                 // The same reader learns a definitive write preflight refusal, then discovers support again on explicit reload.
                 var reads = server.GroupRequests.Count;
@@ -1450,12 +1475,14 @@ internal static class AdminUsersNativeFixture
                         Check(Has(stale) && Has(AdminUsersText.T("admin.native.users.groupManagement.policyUnconfirmed")) &&
                             !Descendants(body).OfType<TextBlock>().Any(block => block.Text.Contains("Family", StringComparison.Ordinal)),
                             "Overview does not show the old group as the source of the account's limits");
-                        var usageReads = server.Requests.Count(request => request == "GET /api/v2/admin/request-users/2/usage");
-                        var quotaReads = server.Requests.Count(request => request == "GET /api/v2/admin/request-users/2/limit");
+                        int Reads(string path) => server.Requests.Count(request => request == "GET " + path);
+                        const string usagePath = "/api/v2/admin/request-users/2/usage", quotaPath = "/api/v2/admin/request-users/2/limit",
+                            requestDefaultsPath = "/api/v2/admin/request-settings", policyDefaultsPath = "/api/v2/admin/users/policy-defaults";
+                        var (usageReads, quotaReads, settingsReads, policyReads) = (Reads(usagePath), Reads(quotaPath), Reads(requestDefaultsPath), Reads(policyDefaultsPath));
                         var reopen = CallAsync(users, "LoadAsync", new AdminRouteRequest(AdminRoute.Users, new Dictionary<string, string> { ["tab"] = "access" }) { Segments = ["2"] });
-                        await SettledAsync(() => server.Requests.Count(request => request == "GET /api/v2/admin/request-users/2/limit") > quotaReads);
-                        Check(!reopen.IsCompleted && server.Requests.Count(request => request == "GET /api/v2/admin/request-users/2/usage") == usageReads,
-                            "Access waits for the assignment before reading effective usage");
+                        await SettledAsync(() => Reads(policyDefaultsPath) > policyReads);
+                        Check(!reopen.IsCompleted && Reads(usagePath) == usageReads && Reads(quotaPath) == quotaReads && Reads(requestDefaultsPath) == settingsReads,
+                            "Access waits for the assignment before reading quota, request defaults, or effective usage");
                         release.SetResult();
                         await put;
                         await reopen.WaitAsync(TimeSpan.FromSeconds(5));

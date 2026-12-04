@@ -47,8 +47,6 @@ public sealed partial class AdminUsersPage
                 await Task.WhenAll(
                     groups,
                     Feature("policy_defaults") ? DocumentAsync("defaults", "/api/v2/admin/users/policy-defaults", generation) : Task.CompletedTask,
-                    DocumentAsync("quota", requestUser + "/limit", generation),
-                    DocumentAsync("request-defaults", "/api/v2/admin/request-settings", generation),
                     ReadAccessGroupAsync(groups));
                 break;
             case "sign-in":
@@ -76,8 +74,12 @@ public sealed partial class AdminUsersPage
         async Task ReadAccessGroupAsync(Task groups)
         {
             var figuresReconciled = await ReadGroupManagementAsync(generation, groups, reprobeGroupSupport);
-            if (!CanPublish(generation) || figuresReconciled || GroupAssignmentUnconfirmed(account)) return;
+            if (!CanPublish(generation) || figuresReconciled) return;
+            var quota = DocumentAsync("quota", requestUser + "/limit", generation);
+            if (GroupAssignmentUnconfirmed(account)) { await quota; return; } // Still allow review of the account override.
             await Task.WhenAll(
+                quota,
+                DocumentAsync("request-defaults", "/api/v2/admin/request-settings", generation),
                 GroupQuotaPath() is { } currentQuota ? DocumentAsync("group-quota", currentQuota, generation) : Task.CompletedTask,
                 Feature("request_usage") ? DocumentAsync("usage", requestUser + "/usage", generation) : Task.CompletedTask);
         }
@@ -723,7 +725,7 @@ public sealed partial class AdminUsersPage
         if (Policy)
         {
             footer.Children.Add(Action(T("admin.native.users.access.editLimit"), EditQuotaAsync));
-            footer.Children.Add(Action(T("admin.native.users.quota.resetAction"), () => ResetQuotaAsync(false)));
+            footer.Children.Add(Action(T("admin.native.users.quota.resetAction"), () => ResetQuotaAsync(false), enabled: Document("quota") != null));
             if (Document("quota").Text("limit_mode") == "blocked" || Document("quota").Text("approval_mode") == "blocked")
                 footer.Children.Add(Action(T("web.admin.users.detail.access.requests.resetToDefault"), () => ResetQuotaAsync(true)));
         }

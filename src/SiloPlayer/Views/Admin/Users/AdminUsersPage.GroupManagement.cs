@@ -21,7 +21,7 @@ public sealed partial class AdminUsersPage
     private const string GroupRecoveryText = "admin.native.users.groupManagement.";
     private sealed record GroupManagementView(AdminUserReview Review, JsonObject? State, string Provider = "", string ExpectedGroup = "",
         bool AccountValidatorUnavailable = false);
-    private sealed record GroupManagementError(long Epoch, string Account, string Message, bool CapabilityRefusal = false);
+    private sealed record GroupManagementError(long Epoch, string Account, string Message, bool CapabilityRefusal = false, bool ValidatorUnavailable = false);
     private (string Id, string Name)? _assignedGroup;
     private GroupManagementView? _groupView;
     private GroupManagementError? _groupError;
@@ -53,7 +53,9 @@ public sealed partial class AdminUsersPage
                 AlignVisibleQueries();
                 if (result.Receipt is { } receipt && read.State is { } state)
                 {
-                    // Publish only the figures staged with this assignment, never a cached or post-label usage read.
+                    // Publish only the figures staged with this assignment, never independent or cached request policy.
+                    InstallFigure("quota", result.AccountQuota);
+                    InstallFigure("request-defaults", result.RequestDefaults);
                     InstallFigure("group-quota", result.GroupQuota);
                     InstallFigure("usage", result.Usage);
                     figuresReconciled = true;
@@ -66,8 +68,9 @@ public sealed partial class AdminUsersPage
                     }
                 }
             }
-            if (read.Kind == GroupManagementReadKind.Ready && _groupError is { } error && error.Epoch == review.Epoch && error.Account == account &&
-                (reprobeUnsupported && error.CapabilityRefusal || reviewedReceipt && error.Message == UnconfirmedPageText))
+            if (_groupError is { } error && error.Epoch == review.Epoch && error.Account == account &&
+                (error.ValidatorUnavailable && AdminUsersApi.HasStrongValidator(review.ETag) || read.Kind == GroupManagementReadKind.Ready &&
+                    (reprobeUnsupported && error.CapabilityRefusal || reviewedReceipt && error.Message == UnconfirmedPageText)))
                 _groupError = null;
         }
         catch (Exception error) when (CanPublish(generation) && AdminUsersApi.CanRetainAfterReadFailure(error))
@@ -142,11 +145,11 @@ public sealed partial class AdminUsersPage
         return AdminNameText.SingleLine(string.IsNullOrWhiteSpace(name) ? id : name);
     }
 
-    private async Task RetryGroupManagementAsync()
+    private async Task RetryGroupManagementAsync(bool refreshAccount = false)
     {
         var generation = _generation;
         RequireGeneration(generation);
-        if (_location.Segment(0) is { } account && _workspace.NeedsGroupReadback(account))
+        if (refreshAccount || _location.Segment(0) is { } account && _workspace.NeedsGroupReadback(account))
         {
             await LoadUsersLocationAsync(_location, force: true, reprobeGroupSupport: true);
             return;
@@ -163,7 +166,7 @@ public sealed partial class AdminUsersPage
         var account = review.User.Text("id");
         var view = _groupView is { } candidate && candidate.Review.Epoch == review.Epoch && candidate.Review.User.Text("id") == account &&
             candidate.Review.User.Text("access_group_id") == review.User.Text("access_group_id") ? candidate : null;
-        var error = _groupError is { } failure && failure.Epoch == review.Epoch && failure.Account == account ? failure.Message : null;
+        var error = _groupError is { } failure && failure.Epoch == review.Epoch && failure.Account == account ? failure : null;
         var stack = new StackPanel { Spacing = 4, HorizontalAlignment = HorizontalAlignment.Right };
         AutomationProperties.SetAutomationId(stack, "UsersAccessGroupManagement");
         TextBlock Line(string text, bool isError = false)
@@ -182,6 +185,8 @@ public sealed partial class AdminUsersPage
             return Wire(button, run, enabled);
         }
         var pending = _workspace.ReceiptReview(account, AdminUsersOperation.SetGroupManagement);
+        var validatorUnavailable = manageable && pending == null && (error?.ValidatorUnavailable == true ||
+            view?.State?["provider"] is JsonObject && !AdminUsersApi.HasStrongValidator(review.ETag));
         var mismatch = _groupMismatch is { } observed && ReferenceEquals(pending, observed.Receipt) ? observed.Message : null;
         if ((pending == null || mismatch != null) && view?.State is { } state && state["provider"] is JsonObject provider)
         {
@@ -191,20 +196,20 @@ public sealed partial class AdminUsersPage
             var pinned = state.Flag("pinned");
             stack.Children.Add(Line(T(AdminUsersGroupManagement.StatusKey(pinned, provider.Flag("managed"), provider.Text("reason")), ("provider", name), ("group", expected))));
             if (state.Flag("pending")) stack.Children.Add(Line(T(GroupText + "pending")));
-            if (manageable && pending == null)
+            if (manageable && pending == null && !validatorUnavailable)
             {
                 if (!pinned) stack.Children.Add(Line(T(GroupRecoveryText + "pinScope")));
                 stack.Children.Add(Link(pinned ? T(GroupText + "unpin", ("provider", name)) : T(GroupText + "pin"),
                     () => SetGroupPinnedAsync(review, state), enabled: !_workspace.NeedsReloadReview));
             }
         }
-        else if (mismatch == null && (view is { State: null } || pending != null && !_loadingLocation))
+        else if (!validatorUnavailable && mismatch == null && (view is { State: null } || pending != null && !_loadingLocation))
         {
             var unavailable = pending?.GroupReadUnavailable == true;
             var message = view?.AccountValidatorUnavailable == true ? GroupRecoveryText + "accountValidatorUnavailable" :
                 unavailable ? GroupRecoveryText + "recoveryUnavailable" : GroupText + "loadFailed";
             stack.Children.Add(Line(T(message), isError: true));
-            stack.Children.Add(Link(T(GroupText + "retry"), RetryGroupManagementAsync));
+            stack.Children.Add(Link(T(GroupText + "retry"), () => RetryGroupManagementAsync()));
             if (unavailable && pending is { GroupEditsVerified: false })
                 stack.Children.Add(Link(T(GroupRecoveryText + "verify"), () => ConfirmSeparateVerificationAsync(pending)));
         }
@@ -219,7 +224,12 @@ public sealed partial class AdminUsersPage
                 return Task.CompletedTask;
             }));
         }
-        if (error != null) stack.Children.Add(Line(error, isError: true));
+        if (validatorUnavailable)
+        {
+            stack.Children.Add(Line(T(GroupRecoveryText + "accountValidatorRequired"), isError: true));
+            stack.Children.Add(Link(T(GroupText + "retry"), () => RetryGroupManagementAsync(refreshAccount: true)));
+        }
+        else if (error is { ValidatorUnavailable: false }) stack.Children.Add(Line(error.Message, isError: true));
         return stack.Children.Count == 0 ? null : stack;
     }
 
@@ -243,6 +253,13 @@ public sealed partial class AdminUsersPage
         catch (OperationCanceledException) when (_workspace.IsCurrent(generation))
         {
             error = _workspace.OutcomeUnknownFor(account, operation) ? UnconfirmedPageText : T("admin.native.users.requestUnfinished");
+        }
+        catch (AdminUsersAccountValidatorUnavailableException) when (CanPublish(generation))
+        {
+            _data.ReviewedAt = null; // The previously displayed strong tag must not re-enable the action on a cached tab revisit.
+            _groupError = new(review.Epoch, account, T(GroupRecoveryText + "accountValidatorRequired"), ValidatorUnavailable: true);
+            RenderAt();
+            return;
         }
         catch (Exception exception) when (_workspace.IsCurrent(generation))
         {

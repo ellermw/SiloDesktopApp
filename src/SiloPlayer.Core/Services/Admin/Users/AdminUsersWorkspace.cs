@@ -14,7 +14,8 @@ public sealed record AdminUsersReconciliation(AdminUsersOperation Operation, str
 
 public sealed record GroupManagementFigureRead(string Path, AdminUsersDocument? Document);
 public sealed record GroupManagementReadback(GroupManagementRead Management, AdminUserReview? Account = null, AdminUsersReconciliation? Receipt = null,
-    GroupManagementFigureRead? GroupQuota = null, GroupManagementFigureRead? Usage = null);
+    GroupManagementFigureRead? GroupQuota = null, GroupManagementFigureRead? Usage = null,
+    GroupManagementFigureRead? AccountQuota = null, GroupManagementFigureRead? RequestDefaults = null);
 
 // A replaced page must not forget a lost receipt or race a receipt that is still arriving.
 internal sealed class AdminUsersReceiptReviews
@@ -295,19 +296,21 @@ public sealed class AdminUsersWorkspace : IDisposable
                     var review = await api.ReviewAsync(lease, account, token).ConfigureAwait(false);
                     if (!AdminUsersRules.Available(review.Capabilities)) return new(management, review);
                     if (!AdminUsersApi.HasStrongValidator(review.ETag)) return Incomplete(pending, new(GroupManagementReadKind.AccountValidatorUnavailable));
-                    // Usage has no assignment validator, and the group's request limit has a revision separate from the account ETag.
-                    var quota = await ReadFigureAsync(AdminUsersGroupManagement.GroupQuotaPath(review.User)).ConfigureAwait(false);
+                    // Usage has no policy revision. Bracket it with all request-policy layers, which have separate ETags.
+                    var requestUser = "/api/v2/admin/request-users/" + AdminUsersApi.Segment(account);
+                    var layers = await Task.WhenAll(
+                        ReadFigureAsync(requestUser + "/limit"),
+                        ReadFigureAsync(AdminUsersGroupManagement.GroupQuotaPath(review.User)),
+                        ReadFigureAsync("/api/v2/admin/request-settings")).ConfigureAwait(false);
                     var usage = await ReadFigureAsync(AdminUsersRules.Feature(review.Capabilities, "request_usage")
-                        ? "/api/v2/admin/request-users/" + AdminUsersApi.Segment(account) + "/usage" : null).ConfigureAwait(false);
-                    if (quota is { Document: { } limit } && usage is { Document: not null })
+                        ? requestUser + "/usage" : null).ConfigureAwait(false);
+                    if (usage != null && (usage.Document == null ||
+                        !(await Task.WhenAll(layers.Select(HasStableRevisionAsync)).ConfigureAwait(false)).All(stable => stable)))
                     {
-                        var confirmedQuota = await ReadFigureAsync(quota.Path).ConfigureAwait(false);
-                        if (!AdminUsersApi.HasStrongValidator(limit.ETag) || limit.ETag != confirmedQuota?.Document?.ETag)
-                        {
-                            // Hide both figures and offer a reload, but still reconcile the assignment if it is stable.
-                            quota = quota with { Document = null };
-                            usage = usage with { Document = null };
-                        }
+                        // Withhold the whole set, but still reconcile the assignment if it is stable.
+                        for (var i = 0; i < layers.Length; i++)
+                            if (layers[i] is { } layer) layers[i] = layer with { Document = null };
+                        usage = usage with { Document = null };
                     }
                     management = await reader.ReadAsync(api, lease, account, token).ConfigureAwait(false);
                     if (management.State is not { } after) return Incomplete(pending, management);
@@ -318,7 +321,8 @@ public sealed class AdminUsersWorkspace : IDisposable
                         if (review.ETag == latest.ETag &&
                             latest.Body.Text("id") == account && latest.Body.Text("role") == review.User.Text("role") &&
                             latest.Body.Text("access_group_id") == review.User.Text("access_group_id"))
-                            return new(management, review, pending, quota, usage);
+                            return new(management, review, pending, GroupQuota: layers[1], Usage: usage,
+                                AccountQuota: layers[0], RequestDefaults: layers[2]);
                     }
                     if (attempt == 1) return new(new(GroupManagementReadKind.Failed));
                 }
@@ -332,6 +336,13 @@ public sealed class AdminUsersWorkspace : IDisposable
                             receipts.MarkGroupReadUnavailable(receipt);
                         }
                     return new(read);
+                }
+                async Task<bool> HasStableRevisionAsync(GroupManagementFigureRead? figure)
+                {
+                    if (figure == null) return true; // No group terms for an ungrouped account or an admin.
+                    var tag = figure.Document?.ETag;
+                    return AdminUsersApi.HasStrongValidator(tag) &&
+                        tag == (await ReadFigureAsync(figure.Path).ConfigureAwait(false))?.Document?.ETag;
                 }
                 async Task<GroupManagementFigureRead?> ReadFigureAsync(string? path)
                 {

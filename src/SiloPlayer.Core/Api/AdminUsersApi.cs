@@ -33,6 +33,7 @@ public enum AdminUsersOperation
 public sealed record AdminUsersWrite(AdminUsersOperation Operation, JsonObject? Body = null, string? ResourceId = null,
     AdminUserSettingIdentity? Identity = null, string? SettingKey = null, IReadOnlyList<AdminUsersReadback>? Readbacks = null);
 public sealed class AdminUsersReviewRequiredException() : InvalidOperationException("This data changed or the write outcome is unknown. Reload locally, review the current values, and explicitly choose the action again. Nothing was replayed.");
+public sealed class AdminUsersAccountValidatorUnavailableException() : InvalidOperationException("This connection did not provide a strong account validator. No group change was sent.");
 
 public sealed partial class AdminUsersApi(SiloApiClient client)
 {
@@ -40,7 +41,7 @@ public sealed partial class AdminUsersApi(SiloApiClient client)
     public static string Segment(string value) => string.IsNullOrWhiteSpace(value) || value is "." or ".." || value.Length > 256
         ? throw new ArgumentException("A complete resource identity is required.") : Uri.EscapeDataString(value);
     public static string UserPath(string id) => "/api/v2/admin/users/" + Segment(id);
-    internal static bool HasStrongValidator(string? etag) =>
+    public static bool HasStrongValidator(string? etag) =>
         EntityTagHeaderValue.TryParse(etag, out var parsed) && parsed is { IsWeak: false, Tag: not "*" };
     private static readonly object RefusedPathKey = new();
     public static string? RefusedReadPath(Exception error) => error.Data[RefusedPathKey] as string;
@@ -210,13 +211,16 @@ public sealed partial class AdminUsersApi(SiloApiClient client)
         var code = operation is AdminUsersOperation.CreateCode or AdminUsersOperation.UpdateCode or AdminUsersOperation.TopUpCode or AdminUsersOperation.DeleteCode;
         if (!invitation && !code) RequireCapability(AdminUsersRules.Available(fresh.Capabilities), "/api/v2/admin/users/capabilities");
         var groupManagement = operation == AdminUsersOperation.SetGroupManagement;
-        if (groupManagement ? !MatchesGroupAccount(fresh.User, fresh.ETag) :
-            fresh.ETag != reviewed.ETag || !JsonNode.DeepEquals(fresh.User, reviewed.User)) throw new AdminUsersReviewRequiredException();
+        if (groupManagement) RequireMatchingGroupAccount(fresh.User, fresh.ETag);
+        else if (fresh.ETag != reviewed.ETag || !JsonNode.DeepEquals(fresh.User, reviewed.User)) throw new AdminUsersReviewRequiredException();
 
         // The account validator covers account and group revisions, not best-effort activity metadata.
-        bool MatchesGroupAccount(JsonObject user, string? etag) => HasStrongValidator(etag) && etag == reviewed.ETag &&
-            user.Text("id") == reviewed.User.Text("id") && user.Text("access_group_id") == reviewed.User.Text("access_group_id") &&
-            user.Text("role") == reviewed.User.Text("role") && user.Flag("is_owner") == reviewed.User.Flag("is_owner");
+        void RequireMatchingGroupAccount(JsonObject user, string? etag)
+        {
+            if (!HasStrongValidator(reviewed.ETag) || !HasStrongValidator(etag)) throw new AdminUsersAccountValidatorUnavailableException();
+            if (etag != reviewed.ETag || user.Text("id") != reviewed.User.Text("id") || user.Text("access_group_id") != reviewed.User.Text("access_group_id") ||
+                user.Text("role") != reviewed.User.Text("role") || user.Flag("is_owner") != reviewed.User.Flag("is_owner")) throw new AdminUsersReviewRequiredException();
+        }
         var owner = fresh.Viewer.Flag("is_owner");
         var target = fresh.User;
         var manage = AdminUsersRules.CanManage(target, lease.AccountId, owner);
@@ -377,7 +381,7 @@ public sealed partial class AdminUsersApi(SiloApiClient client)
         {
             // Management reports the rules' expected group, not the assigned one. Check the assignment last.
             var latest = await ReadAsync(lease, root, ct).ConfigureAwait(false);
-            if (!MatchesGroupAccount(latest.Body!, latest.ETag)) throw new AdminUsersReviewRequiredException();
+            RequireMatchingGroupAccount(latest.Body!, latest.ETag);
         }
         lease.ThrowIfRetired();
         ct.ThrowIfCancellationRequested();

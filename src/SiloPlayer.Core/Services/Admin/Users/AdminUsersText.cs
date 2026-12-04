@@ -58,6 +58,7 @@ public static class AdminUsersText
         ["admin.native.users.groupManagement.acknowledgeReadback"] = "I reviewed the current assignment",
         ["admin.native.users.groupManagement.recoveryUnavailable"] = "This server can’t confirm who sets this group. You can still make unrelated changes. Restore group-management support, then try again to confirm this change.",
         ["admin.native.users.groupManagement.accountValidatorUnavailable"] = "This connection didn’t provide the account revision needed to confirm the group change. Try again or review the account separately.",
+        ["admin.native.users.groupManagement.accountValidatorRequired"] = "This connection didn’t provide the account revision needed to change who sets this group. No change was sent.",
         ["admin.native.users.groupManagement.reviewFirst"] = "Close this window and review the pending group change on the Access tab before making this edit.",
         ["admin.native.users.groupManagement.verify"] = "I reviewed this account separately…",
         ["admin.native.users.groupManagement.verifyDescription"] = "Confirm only if you checked this account’s assigned access group and sign-in setup outside this page. You can then edit the account, but the pin state will stay unconfirmed until the server can report it. Nothing is retried.",
