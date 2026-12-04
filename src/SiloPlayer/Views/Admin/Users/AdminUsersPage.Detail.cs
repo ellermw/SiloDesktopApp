@@ -48,9 +48,8 @@ public sealed partial class AdminUsersPage
                     Feature("policy_defaults") ? DocumentAsync("defaults", "/api/v2/admin/users/policy-defaults", generation) : Task.CompletedTask,
                     DocumentAsync("quota", requestUser + "/limit", generation),
                     DocumentAsync("request-defaults", "/api/v2/admin/request-settings", generation),
-                    groupQuota != null ? DocumentAsync("group-quota", groupQuota, generation) : Task.CompletedTask,
                     Feature("request_usage") ? DocumentAsync("usage", requestUser + "/usage", generation) : Task.CompletedTask,
-                    ReadGroupManagementAsync(generation, groups, reprobeGroupSupport));
+                    ReadAccessGroupAsync(groups));
                 break;
             case "sign-in":
                 await Task.WhenAll(ReadIdentitiesAsync(), ReadLoginSessionsAsync());
@@ -72,6 +71,13 @@ public sealed partial class AdminUsersPage
                     Feature("account_devices") ? RowsAsync("devices", root + "/devices", generation, true) : Task.CompletedTask);
                 break;
             case "preferences": await ReadPreferencesAsync(generation, root); break;
+        }
+
+        async Task ReadAccessGroupAsync(Task groups)
+        {
+            await ReadGroupManagementAsync(generation, groups, reprobeGroupSupport);
+            if (CanPublish(generation) && GroupQuotaPath() is { } currentQuota)
+                await DocumentAsync("group-quota", currentQuota, generation);
         }
 
         async Task ReadIdentitiesAsync()
@@ -145,7 +151,8 @@ public sealed partial class AdminUsersPage
         copy.Children.Add(title);
         var meta = new List<string>();
         if (user.Text("email").Length > 0) meta.Add(user.Text("email"));
-        if (user.Text("role") != "admin" && user.Text("access_group_id").Length > 0 && Rows("groups").FirstOrDefault(group => group.Text("id") == user.Text("access_group_id"))?.Text("name") is { Length: > 0 } groupName)
+        if (!_workspace.NeedsGroupReadback(id) && user.Text("role") != "admin" && user.Text("access_group_id").Length > 0 &&
+            Rows("groups").FirstOrDefault(group => group.Text("id") == user.Text("access_group_id"))?.Text("name") is { Length: > 0 } groupName)
             meta.Add(T("web.admin.users.detail.header.group", ("name", groupName)));
         if (!_phone) meta.Add(T("web.admin.users.detail.header.joined", ("date", AccountDate(user.Text("created_at")))));
         meta.Add(user.Text("last_active_at").Length > 0 ? T("web.admin.users.detail.header.lastActive", ("when", LastSeen(user.Text("last_active_at")))) : T("web.admin.users.detail.header.noActivity"));
@@ -637,7 +644,7 @@ public sealed partial class AdminUsersPage
         // Library access
         var libraryTitle = T("web.admin.users.detail.common.cardTitle.library");
         var admin = user.Text("role") == "admin";
-        var groupName = admin ? T("web.admin.users.list.adminGroupNone") : user.Text("access_group_id").Length == 0 ? T("web.admin.users.detail.access.library.noGroup") : GroupName(user);
+        var groupName = AssignedAccessGroup(user);
         var permissions = (effective?["permissions"] as JsonArray)?.Select(item => item?.GetValue<string>()).ToArray() ?? [];
         var library = DetailCard(libraryTitle, admin ? T("web.admin.users.detail.access.library.adminDescription") : null, EditAction(libraryTitle, EditLibraryAsync, Policy), RowStack(
         [

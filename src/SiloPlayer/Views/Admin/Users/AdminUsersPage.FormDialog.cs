@@ -201,7 +201,15 @@ public sealed partial class AdminUsersPage
             }
             catch (AdminUsersReviewRequiredException)
             {
-                if (IsActive()) HandleReviewOrFailure();
+                if (IsActive())
+                {
+                    if (_workspace.NeedsGroupReviewFor(account, write))
+                    {
+                        blocked = true;
+                        Show(error, T(GroupRecoveryText + "reviewFirst"));
+                    }
+                    else HandleReviewOrFailure();
+                }
             }
             catch (Exception exception)
             {

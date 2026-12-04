@@ -2,26 +2,61 @@ using SiloPlayer.Core.Api;
 
 namespace SiloPlayer.Core.Services.Admin.Users;
 
-public sealed record AdminUsersReconciliation(AdminUsersOperation Operation, string? AccountId, string? Path, bool Collection, bool CanReadBack);
+public sealed record AdminUsersReconciliation(AdminUsersOperation Operation, string? AccountId, string? Path, bool Collection, bool CanReadBack)
+{
+    public bool GroupReadUnavailable { get; internal init; }
+    public bool GroupEditsVerified { get; internal init; }
+}
 
 // A replaced page must not forget a lost receipt or race a receipt that is still arriving.
 internal sealed class AdminUsersReceiptReviews
 {
     private readonly Dictionary<(string Account, AdminUsersOperation Family), AdminUsersReconciliation> _pending = [];
     internal readonly SemaphoreSlim Writer = new(1, 1);
+    private readonly Dictionary<string, SemaphoreSlim> _groupWriters = [];
+
+    internal SemaphoreSlim GroupWriter(string account)
+    {
+        lock (_pending)
+        {
+            if (!_groupWriters.TryGetValue(account, out var writer)) _groupWriters.Add(account, writer = new(1, 1));
+            return writer;
+        }
+    }
 
     private static AdminUsersOperation Family(AdminUsersOperation operation) =>
         operation == AdminUsersOperation.ResetEmail ? AdminUsersOperation.ResetLink : operation;
     internal static bool Tracks(AdminUsersOperation operation) =>
-        operation is AdminUsersOperation.ViewAs or AdminUsersOperation.ResetLink or AdminUsersOperation.ResetEmail;
+        operation is AdminUsersOperation.ViewAs or AdminUsersOperation.ResetLink or AdminUsersOperation.ResetEmail or AdminUsersOperation.SetGroupManagement;
     internal bool Any { get { lock (_pending) return _pending.Count != 0; } }
+    internal bool RequiresSeparateVerification { get { lock (_pending) return _pending.Values.Any(pending => !pending.CanReadBack); } }
     internal AdminUsersReconciliation? Find(string account, AdminUsersOperation operation)
     {
         lock (_pending) return _pending.GetValueOrDefault((account, Family(operation)));
     }
-    internal void Record(string account, AdminUsersOperation operation)
+    internal AdminUsersReconciliation Record(string account, AdminUsersOperation operation)
     {
-        lock (_pending) _pending[(account, Family(operation))] = new(operation, account, null, false, false);
+        var group = operation == AdminUsersOperation.SetGroupManagement;
+        var pending = new AdminUsersReconciliation(operation, account, group ? AdminUsersGroupManagement.Path(account) : null, false, group);
+        lock (_pending) _pending[(account, Family(operation))] = pending;
+        return pending;
+    }
+    internal AdminUsersReconciliation UpdateGroupAvailability(string account, bool unavailable)
+    {
+        var key = (account, AdminUsersOperation.SetGroupManagement);
+        lock (_pending)
+        {
+            var current = _pending[key]; // Caller holds the account's group writer.
+            if (current.GroupReadUnavailable == unavailable) return current;
+            return _pending[key] = current with { GroupReadUnavailable = unavailable, GroupEditsVerified = false };
+        }
+    }
+    internal void VerifyGroupEdits(AdminUsersReconciliation pending)
+    {
+        if (pending.AccountId is not { } account || !pending.GroupReadUnavailable) return;
+        var key = (account, AdminUsersOperation.SetGroupManagement);
+        lock (_pending)
+            if (ReferenceEquals(_pending.GetValueOrDefault(key), pending)) _pending[key] = pending with { GroupEditsVerified = true };
     }
     internal void Accept(AdminUsersReconciliation pending)
     {
@@ -59,6 +94,20 @@ public sealed class AdminUsersWorkspace : IDisposable
     {
         lock (_gate) return account == null || !AdminUsersReceiptReviews.Tracks(operation) ? null : CurrentReceiptReviews?.Find(account, operation);
     }
+    public bool NeedsGroupReadback(string account) => ReceiptReview(account, AdminUsersOperation.SetGroupManagement) != null;
+
+    private static bool ConflictsWithGroupManagement(AdminUsersWrite write) => write.Operation switch
+    {
+        AdminUsersOperation.SetGroupManagement or AdminUsersOperation.LinkIdentity or AdminUsersOperation.UnlinkIdentity => true,
+        AdminUsersOperation.UpdateAccount or AdminUsersOperation.UpdatePolicy =>
+            write.Body?.ContainsKey("access_group_id") == true || write.Body?.ContainsKey("role") == true,
+        _ => false,
+    };
+
+    public bool NeedsGroupReviewFor(string account, AdminUsersWrite write) => ConflictsWithGroupManagement(write) &&
+        ReceiptReview(account, AdminUsersOperation.SetGroupManagement) is { } pending &&
+        (write.Operation == AdminUsersOperation.SetGroupManagement || !pending.GroupEditsVerified);
+
     public bool NeedsReviewFor(string? account, AdminUsersOperation operation)
     {
         lock (_gate) return _needsReview || ReceiptReview(account, operation) != null;
@@ -78,7 +127,7 @@ public sealed class AdminUsersWorkspace : IDisposable
         lock (_gate)
         {
             if (!IsCurrent(generation)) throw new MonitorAuthorityRetiredException();
-            if (_outcomeUnknown || _reconciliation == null && CurrentReceiptReviews?.Any == true)
+            if (_outcomeUnknown || _reconciliation == null && CurrentReceiptReviews?.RequiresSeparateVerification == true)
                 throw new AdminUsersReviewRequiredException();
             ClearReviewRequirement();
         }
@@ -99,6 +148,9 @@ public sealed class AdminUsersWorkspace : IDisposable
             if (!IsCurrent(generation)) throw new MonitorAuthorityRetiredException();
             if (pending.Collection && ReferenceEquals(_reconciliation, pending)) ClearReviewRequirement();
             else if (!pending.CanReadBack) CurrentReceiptReviews?.Accept(pending);
+            else if (pending.GroupReadUnavailable)
+                // Separate verification permits ordinary edits, but cannot confirm the pin or permit another pin/unpin.
+                CurrentReceiptReviews?.VerifyGroupEdits(pending);
         }
     }
     private void ClearReviewRequirement()
@@ -188,6 +240,39 @@ public sealed class AdminUsersWorkspace : IDisposable
             }
         }
     }
+    public Task<(GroupManagementRead Management, AdminUserReview? Account)> ReadGroupManagementAsync(long generation, AdminUsersApi api,
+        AdminUsersGroupManagementReader reader, string account, bool isAdmin, bool reprobeUnsupported = false) =>
+        RunAsync<(GroupManagementRead, AdminUserReview?)>(generation, async (lease, token) =>
+        {
+            var receipts = _authority.UsersReceiptReviews(lease.Epoch) ?? throw new MonitorAuthorityRetiredException();
+            var writer = receipts.GroupWriter(account);
+            await writer.WaitAsync(token).ConfigureAwait(false);
+            try
+            {
+                var pending = receipts.Find(account, AdminUsersOperation.SetGroupManagement);
+                if (isAdmin && pending == null) return (new(GroupManagementReadKind.Unavailable), null);
+                var management = await reader.ReadAsync(api, lease, account, token, reprobeUnsupported).ConfigureAwait(false);
+                if (pending == null) return (management, null);
+                lock (_gate)
+                {
+                    if (!IsCurrent(generation)) throw new MonitorAuthorityRetiredException();
+                    pending = receipts.UpdateGroupAvailability(account, management.Unsupported);
+                }
+                if (management.Kind != GroupManagementReadKind.Ready) return (management, null);
+
+                // Unpinning can already have changed the assignment. Read it after the management state, never use the cached review.
+                var review = await api.ReviewAsync(lease, account, token).ConfigureAwait(false);
+                lock (_gate)
+                {
+                    if (!IsCurrent(generation)) throw new MonitorAuthorityRetiredException();
+                    lease.ThrowIfRetired();
+                    if (AdminUsersRules.Available(review.Capabilities)) receipts.Accept(pending);
+                }
+                return (management, review);
+            }
+            finally { writer.Release(); }
+        }, exclusive: false);
+
     public async Task<AdminUsersDocument> WriteAsync(long generation, AdminUsersApi api, AdminUserReview review, AdminUsersWrite write)
     {
         var attempted = false;
@@ -197,16 +282,33 @@ public sealed class AdminUsersWorkspace : IDisposable
             return await RunAsync(generation, async (lease, token) =>
             {
                 var account = review.User.Text("id");
-                var receipts = AdminUsersReceiptReviews.Tracks(write.Operation)
+                var groupWrite = write.Operation == AdminUsersOperation.SetGroupManagement;
+                var groupConflict = ConflictsWithGroupManagement(write);
+                var receipts = groupConflict || AdminUsersReceiptReviews.Tracks(write.Operation)
                     ? _authority.UsersReceiptReviews(lease.Epoch) ?? throw new MonitorAuthorityRetiredException() : null;
-                if (receipts != null) await receipts.Writer.WaitAsync(token).ConfigureAwait(false);
+                var writer = groupConflict ? receipts!.GroupWriter(account) : receipts?.Writer;
+                if (writer != null) await writer.WaitAsync(token).ConfigureAwait(false);
                 try
                 {
                     if (!IsCurrent(generation)) throw new MonitorAuthorityRetiredException();
-                    if (NeedsReloadReview || receipts?.Find(account, write.Operation) != null) throw new AdminUsersReviewRequiredException();
+                    if (NeedsReloadReview || receipts?.Find(account, write.Operation) != null ||
+                        NeedsGroupReviewFor(account, write)) throw new AdminUsersReviewRequiredException();
+                    // Preflight still follows the page token. Once sent, use the authority and the request's own deadline
+                    // so a replacement page waits for the actual PUT, not the old page's cancellation.
+                    using var groupLease = groupWrite ? _authority.Capture() : null;
+                    if (groupLease != null && groupLease.Epoch != lease.Epoch) throw new MonitorAuthorityRetiredException();
+                    AdminUsersReconciliation? groupReceipt = null;
                     try
                     {
-                        result = await api.WriteAsync(lease, review, write, token, () => attempted = true).ConfigureAwait(false);
+                        result = await api.WriteAsync(groupLease ?? lease, review, write, token, () =>
+                        {
+                            if (groupWrite)
+                            {
+                                token.ThrowIfCancellationRequested();
+                                groupReceipt = receipts!.Record(account, write.Operation);
+                            }
+                            attempted = true;
+                        }, finishGroupWriteOnPageExit: groupWrite).ConfigureAwait(false);
                         return result;
                     }
                     catch (Exception error)
@@ -215,7 +317,14 @@ public sealed class AdminUsersWorkspace : IDisposable
                         var unknown = attempted && error is not AdminUsersReviewRequiredException && (error is OperationCanceledException ||
                             failure is AdminFailureKind.Transport or AdminFailureKind.Server or AdminFailureKind.Unknown or AdminFailureKind.InvalidResponse or AdminFailureKind.Cancelled);
                         // Page cancellation can lose a sent receipt without retiring its authority epoch.
-                        if (unknown && receipts != null) receipts.Record(account, write.Operation);
+                        if (groupWrite)
+                        {
+                            // Even a successful PUT needs readback for the actual assignment. Only a definitive refusal
+                            // proves there is no attempted change to reconcile.
+                            if (!unknown && error is not ApiException { StatusCode: 408 } && groupReceipt != null)
+                                receipts!.Accept(groupReceipt);
+                        }
+                        else if (unknown && receipts != null && AdminUsersReceiptReviews.Tracks(write.Operation)) receipts.Record(account, write.Operation);
                         else lock (_gate)
                         {
                             if (IsCurrent(generation) && (error is AdminUsersReviewRequiredException || unknown ||
@@ -229,7 +338,7 @@ public sealed class AdminUsersWorkspace : IDisposable
                         throw;
                     }
                 }
-                finally { receipts?.Writer.Release(); }
+                finally { writer?.Release(); }
             }, exclusive: true).ConfigureAwait(false);
         }
         catch
@@ -257,7 +366,6 @@ public sealed class AdminUsersWorkspace : IDisposable
             AdminUsersOperation.SaveSections or AdminUsersOperation.ResetSections
                 => new(operation, account, root + "/profiles/" + AdminUsersApi.Segment(write.ResourceId!) + "/sections?scope=home", true, true),
             AdminUsersOperation.Quota => new(operation, account, "/api/v2/admin/request-users/" + AdminUsersApi.Segment(account) + "/limit", false, true),
-            AdminUsersOperation.SetGroupManagement => new(operation, account, AdminUsersGroupManagement.Path(account), false, true),
             _ => new(operation, account, null, false, true),
         };
     }

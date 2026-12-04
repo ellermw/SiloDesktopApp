@@ -291,6 +291,9 @@ public sealed class AdminUsersGroupManagementTests
     [InlineData("group")]
     [InlineData("pin")]
     [InlineData("provider")]
+    [InlineData("reason")]
+    [InlineData("expected group")]
+    [InlineData("managed")]
     public async Task AChangeSinceTheDisplayedReviewStopsThePut(string changed)
     {
         using var kit = AdminMonitorKit.Create();
@@ -308,9 +311,163 @@ public sealed class AdminUsersGroupManagementTests
             case "group": assignedGroup = "3"; break;
             case "pin": state["pinned"] = true; break;
             case "provider": state["provider"]!["installation_id"] = "6"; break;
+            case "reason": state["provider"]!["reason"] = "no_match"; break;
+            case "expected group": state["provider"]!["expected_access_group_id"] = "3"; break;
+            case "managed": state["provider"]!["managed"] = false; break;
         }
         await Assert.ThrowsAsync<AdminUsersReviewRequiredException>(() => api.WriteAsync(lease, review, Change(review, displayed)));
         Assert.DoesNotContain(kit.Http.Requests, request => request.StartsWith("PUT ", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LastActivityChangesDoNotRefusePinOrUnpin(bool pin)
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        using var lease = authority.Capture();
+        var activity = "2026-08-01T12:00:00Z";
+        kit.Http.Respond = (request, _) => Task.FromResult(request.RequestUri!.AbsolutePath == AdminUsersGroupManagement.Path("2")
+            ? AdminMonitorKit.Json(State(request.Method == HttpMethod.Put ? pin : !pin).ToJsonString()) : Reply(request, active: activity));
+        var api = new AdminUsersApi(kit.Client);
+        var review = await api.ReviewAsync(lease, "2");
+        activity = "2026-08-01T12:01:00Z";
+        await api.WriteAsync(lease, review, Change(review, State(!pin), pin));
+        Assert.Single(kit.Http.Requests, request => request == "PUT " + AdminUsersGroupManagement.Path("2"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AGroupOrRevisionChangeDuringTheCapabilityProbeStopsThePut(bool moveGroup)
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        using var lease = authority.Capture();
+        var probe = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var group = "2";
+        var revision = 1;
+        kit.Http.Respond = async (request, token) =>
+        {
+            if (request.RequestUri!.AbsolutePath == AdminUsersGroupManagement.CapabilitiesPath)
+            {
+                probe.SetResult();
+                await release.Task.WaitAsync(token);
+            }
+            return Reply(request, group: group, revision: revision);
+        };
+        var api = new AdminUsersApi(kit.Client);
+        var review = await api.ReviewAsync(lease, "2");
+        var state = await api.ReadGroupManagementAsync(lease, "2");
+        var write = api.WriteAsync(lease, review, Change(review, state));
+        await probe.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        if (moveGroup) group = "3";
+        else revision++;
+        release.SetResult();
+        await Assert.ThrowsAsync<AdminUsersReviewRequiredException>(() => write);
+        Assert.DoesNotContain(kit.Http.Requests, request => request.StartsWith("PUT ", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PendingGroupWriteSurvivesPageReplacementAndRequiresBothReads(bool leaveDuringPut)
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        using var lease = authority.Capture();
+        using var first = new AdminUsersWorkspace(authority);
+        using var replacement = new AdminUsersWorkspace(authority);
+        var generation = first.Activate();
+        var arrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var group = "2";
+        var pinned = true;
+        var unavailable = false;
+        var failAccount = false;
+        kit.Http.Respond = async (request, token) =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path == AdminUsersGroupManagement.Path("2"))
+            {
+                if (request.Method == HttpMethod.Put)
+                {
+                    arrived.SetResult();
+                    await release.Task.WaitAsync(token);
+                    pinned = false;
+                    group = "3";
+                    throw new HttpRequestException("Unpin applied but the response was lost.");
+                }
+                return unavailable ? AdminMonitorKit.Json("{}", HttpStatusCode.NotFound) : AdminMonitorKit.Json(State(pinned).ToJsonString());
+            }
+            if (path == AdminUsersApi.UserPath("2") && failAccount) return AdminMonitorKit.Json("{}", HttpStatusCode.ServiceUnavailable);
+            if (request.Method == HttpMethod.Put) return AdminMonitorKit.Json("{}");
+            return Reply(request, group: group);
+        };
+        var api = new AdminUsersApi(kit.Client);
+        var review = await api.ReviewAsync(lease, "2");
+        var reader = new AdminUsersGroupManagementReader();
+        var write = first.WriteAsync(generation, api, review, Change(review, State(true), pinned: false));
+        await arrived.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        unavailable = true;
+        var next = replacement.Activate();
+        var managementReads = kit.Http.Requests.Count(request => request == StateRequest);
+        Task<(GroupManagementRead Management, AdminUserReview? Account)>? inFlightRecovery = null;
+        if (leaveDuringPut)
+        {
+            first.Suspend();
+            first.Dispose();
+            inFlightRecovery = replacement.ReadGroupManagementAsync(next, api, reader, "2", isAdmin: false);
+            Assert.False(inFlightRecovery.IsCompleted);
+            Assert.Equal(managementReads, kit.Http.Requests.Count(request => request == StateRequest));
+        }
+        release.SetResult();
+        await Assert.ThrowsAsync<HttpRequestException>(() => write);
+        if (inFlightRecovery != null) Assert.True((await inFlightRecovery).Management.Unsupported);
+        else
+        {
+            Assert.True((await first.ReadGroupManagementAsync(generation, api, reader, "2", isAdmin: false)).Management.Unsupported);
+            first.Suspend();
+            first.Dispose();
+        }
+
+        Assert.True(replacement.NeedsGroupReadback("2"));
+        Assert.False(replacement.NeedsGroupReadback("3"));
+        Assert.False(replacement.NeedsReloadReview);
+        var fresh = await api.ReviewAsync(lease, "2");
+        Assert.True(replacement.NeedsGroupReadback("2")); // An ordinary account GET is not proof of the pin.
+        await Assert.ThrowsAsync<AdminUsersReviewRequiredException>(() => replacement.WriteAsync(next, api, fresh, Change(fresh, State())));
+        var editGroup = new AdminUsersWrite(AdminUsersOperation.UpdatePolicy, new JsonObject { ["access_group_id"] = "4" });
+        await Assert.ThrowsAsync<AdminUsersReviewRequiredException>(() => replacement.WriteAsync(next, api, fresh, editGroup));
+        await replacement.WriteAsync(next, api, fresh, new(AdminUsersOperation.UpdateAccount, new JsonObject { ["email"] = "fresh@example.test" }));
+        var other = await api.ReviewAsync(lease, "3");
+        await replacement.WriteAsync(next, api, other, new(AdminUsersOperation.UpdatePolicy, new JsonObject { ["access_group_id"] = "4" }));
+        Assert.Contains("PUT /api/v2/admin/users/2", kit.Http.Requests);
+        Assert.Contains("PUT /api/v2/admin/users/3", kit.Http.Requests);
+
+        var pending = Assert.IsType<AdminUsersReconciliation>(replacement.ReceiptReview("2", AdminUsersOperation.SetGroupManagement));
+        Assert.True(pending.GroupReadUnavailable);
+        replacement.AcceptVerifiedOutcome(next, pending);
+        Assert.False(replacement.NeedsGroupReviewFor("2", editGroup));
+        await replacement.WriteAsync(next, api, fresh, editGroup);
+        Assert.Equal(2, kit.Http.Requests.Count(request => request == "PUT /api/v2/admin/users/2"));
+        Assert.True(replacement.NeedsGroupReadback("2"));
+        await Assert.ThrowsAsync<AdminUsersReviewRequiredException>(() => replacement.WriteAsync(next, api, fresh, Change(fresh, State())));
+
+        unavailable = false;
+        failAccount = true;
+        await Assert.ThrowsAsync<ApiException>(() => replacement.ReadGroupManagementAsync(next, api, reader, "2", isAdmin: false));
+        Assert.True(replacement.NeedsGroupReadback("2"));
+        Assert.True(replacement.NeedsGroupReviewFor("2", editGroup));
+        failAccount = false;
+        var recovered = await replacement.ReadGroupManagementAsync(next, api, reader, "2", isAdmin: false);
+        Assert.Equal(GroupManagementReadKind.Ready, recovered.Management.Kind);
+        Assert.False(recovered.Management.State.Flag("pinned"));
+        Assert.Equal("3", recovered.Account?.User.Text("access_group_id"));
+        Assert.False(replacement.NeedsGroupReadback("2"));
+        Assert.Single(kit.Http.Requests, request => request == "PUT " + AdminUsersGroupManagement.Path("2"));
     }
 
     private static AdminUsersWrite Change(AdminUserReview review, JsonObject reviewed, bool pinned = true) =>
@@ -323,7 +480,8 @@ public sealed class AdminUsersGroupManagementTests
         ["provider"] = new JsonObject { ["installation_id"] = "5", ["plugin_id"] = "silo.auth.oidc", ["managed"] = true, ["expected_access_group_id"] = "2", ["reason"] = "rule" },
     };
 
-    private static HttpResponseMessage Reply(HttpRequestMessage request, bool supported = true, string targetRole = "user", string viewerId = "1", string group = "2")
+    private static HttpResponseMessage Reply(HttpRequestMessage request, bool supported = true, string targetRole = "user", string viewerId = "1", string group = "2",
+        string? active = null, int revision = 1)
     {
         var path = request.RequestUri!.AbsolutePath;
         if (path == "/api/v2/admin/users/capabilities")
@@ -340,8 +498,9 @@ public sealed class AdminUsersGroupManagementTests
             ["id"] = id, ["username"] = "Synthetic" + id, ["email"] = "fixture@example.test", ["role"] = id == viewerId ? "admin" : targetRole,
             ["is_owner"] = id == "1", ["enabled"] = true, ["access_group_id"] = group,
         };
+        if (active != null) account["last_active_at"] = active;
         var reply = AdminMonitorKit.Json(account.ToJsonString());
-        reply.Headers.ETag = new EntityTagHeaderValue("\"account-v1\"");
+        reply.Headers.ETag = new EntityTagHeaderValue($"\"account-v{revision}\"");
         return reply;
     }
 }

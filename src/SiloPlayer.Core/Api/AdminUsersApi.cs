@@ -114,7 +114,7 @@ public sealed partial class AdminUsersApi(SiloApiClient client)
         ct.ThrowIfCancellationRequested();
         return pluginId;
     }
-    public async Task<string> ReadExpectedGroupNameAsync(MonitorAuthorityLease lease, string id, CancellationToken ct = default)
+    public async Task<string> ReadGroupNameAsync(MonitorAuthorityLease lease, string id, CancellationToken ct = default)
     {
         // The exact-ID endpoint requires a positive decimal ID. An unreadable name must not hide the ID or the management state.
         if (id.Length is 0 or > 19 || id[0] == '0' || id.Any(ch => ch is < '0' or > '9') ||
@@ -193,7 +193,11 @@ public sealed partial class AdminUsersApi(SiloApiClient client)
             return error;
         }
     }
-    public async Task<AdminUsersDocument> WriteAsync(MonitorAuthorityLease lease, AdminUserReview reviewed, AdminUsersWrite write, CancellationToken ct = default, Action? writeAttempted = null)
+    public Task<AdminUsersDocument> WriteAsync(MonitorAuthorityLease lease, AdminUserReview reviewed, AdminUsersWrite write, CancellationToken ct = default, Action? writeAttempted = null) =>
+        WriteAsync(lease, reviewed, write, ct, writeAttempted, finishGroupWriteOnPageExit: false);
+
+    internal async Task<AdminUsersDocument> WriteAsync(MonitorAuthorityLease lease, AdminUserReview reviewed, AdminUsersWrite write, CancellationToken ct, Action? writeAttempted,
+        bool finishGroupWriteOnPageExit)
     {
         lease.ThrowIfRetired();
         if (reviewed.Epoch != lease.Epoch || reviewed.Viewer.Text("id") != lease.AccountId) throw new MonitorAuthorityRetiredException();
@@ -202,7 +206,14 @@ public sealed partial class AdminUsersApi(SiloApiClient client)
         var invitation = operation is AdminUsersOperation.CreateInvitation or AdminUsersOperation.ResendInvitation or AdminUsersOperation.RevokeInvitation;
         var code = operation is AdminUsersOperation.CreateCode or AdminUsersOperation.UpdateCode or AdminUsersOperation.TopUpCode or AdminUsersOperation.DeleteCode;
         if (!invitation && !code) RequireCapability(AdminUsersRules.Available(fresh.Capabilities), "/api/v2/admin/users/capabilities");
-        if (fresh.ETag != reviewed.ETag || !JsonNode.DeepEquals(fresh.User, reviewed.User)) throw new AdminUsersReviewRequiredException();
+        var groupManagement = operation == AdminUsersOperation.SetGroupManagement;
+        if (groupManagement ? !MatchesGroupAccount(fresh.User, fresh.ETag) :
+            fresh.ETag != reviewed.ETag || !JsonNode.DeepEquals(fresh.User, reviewed.User)) throw new AdminUsersReviewRequiredException();
+
+        // The account validator covers account and group revisions, not best-effort activity metadata.
+        bool MatchesGroupAccount(JsonObject user, string? etag) => etag == reviewed.ETag &&
+            user.Text("id") == reviewed.User.Text("id") && user.Text("access_group_id") == reviewed.User.Text("access_group_id") &&
+            user.Text("role") == reviewed.User.Text("role") && user.Flag("is_owner") == reviewed.User.Flag("is_owner");
         var owner = fresh.Viewer.Flag("is_owner");
         var target = fresh.User;
         var manage = AdminUsersRules.CanManage(target, lease.AccountId, owner);
@@ -286,7 +297,7 @@ public sealed partial class AdminUsersApi(SiloApiClient client)
                 tag = AdminValidators.RequireStrong(write.Readbacks?.FirstOrDefault(readback => readback.Path == path && readback.Strong)?.ETag); break;
             case AdminUsersOperation.SetGroupManagement:
                 // This PUT has no server-side precondition. Check the exact rendered management readback before sending.
-                Require(policy); Validate("AdminAccountGroupManagementUpdateInputBody");
+                Require(policy && target.Text("role") != "admin"); Validate("AdminAccountGroupManagementUpdateInputBody");
                 RequireCapability(await ReadGroupManagementSupportAsync(lease, ct).ConfigureAwait(false), AdminUsersGroupManagement.CapabilitiesPath);
                 path = AdminUsersGroupManagement.Path(target.Text("id")); method = HttpMethod.Put;
                 Require(write.Readbacks is [{ Strong: false } group] && group.Path == path && AdminUsersGroupManagement.Valid(group.Body) &&
@@ -341,7 +352,7 @@ public sealed partial class AdminUsersApi(SiloApiClient client)
             if (resetReadbacks?.Contains(readback) == true) continue;
             var current = await ReadAsync(lease, readback.Path, ct).ConfigureAwait(false);
             if (readback.Strong) AdminValidators.RequireStrong(current.ETag);
-            var matches = operation == AdminUsersOperation.SetGroupManagement
+            var matches = groupManagement
                 ? AdminUsersGroupManagement.MatchesReviewedControl(readback.Body, current.Body!)
                 : MatchesReadback(write, root, readback, current.Body!);
             if ((readback.Strong && current.ETag != readback.ETag) || !matches) throw new AdminUsersReviewRequiredException();
@@ -359,10 +370,20 @@ public sealed partial class AdminUsersApi(SiloApiClient client)
                 return new(null, null);
             }
         }
+        if (groupManagement)
+        {
+            // Management reports the rules' expected group, not the assigned one. Check the assignment last.
+            var latest = await ReadAsync(lease, root, ct).ConfigureAwait(false);
+            if (!MatchesGroupAccount(latest.Body!, latest.ETag)) throw new AdminUsersReviewRequiredException();
+        }
         lease.ThrowIfRetired();
         ct.ThrowIfCancellationRequested();
         AdminUsersDocument result;
-        try { result = await client.AdminUsersSendAsync(lease, method, path, body, tag, ct, writeAttempted).ConfigureAwait(false); }
+        try
+        {
+            result = await client.AdminUsersSendAsync(lease, method, path, body, tag,
+                finishGroupWriteOnPageExit ? CancellationToken.None : ct, writeAttempted).ConfigureAwait(false);
+        }
         catch (ApiException error) when (error.StatusCode == 404 && resetReadbacks != null)
         {
             // A missing route and an already-removed value can both return 404.
@@ -395,6 +416,8 @@ public sealed partial class AdminUsersApi(SiloApiClient client)
         {
             if (operation == AdminUsersOperation.ViewAs && (result.Body?["user"] is not JsonObject user || user.Text("id") != target.Text("id") || result.Body.Text("access_token").Length == 0))
                 throw new InvalidDataException("The temporary sign-in result did not identify the reviewed account. Read back/review; nothing was replayed.");
+            if (groupManagement && !AdminUsersGroupManagement.Valid(result.Body))
+                throw new InvalidDataException("Invalid access group management write response.");
             return result;
         }
         catch

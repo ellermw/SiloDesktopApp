@@ -27,9 +27,11 @@ public static class AdminUsersGroupManagement
     private static bool Boolean(JsonNode? node) => node is JsonValue value && value.TryGetValue<bool>(out _);
 
     internal static bool MatchesReviewedControl(JsonObject reviewed, JsonObject current) =>
-        Valid(current) && reviewed.Flag("pinned") == current.Flag("pinned") &&
+        Valid(current) && reviewed.Flag("pinned") == current.Flag("pinned") && reviewed.Flag("pending") == current.Flag("pending") &&
         reviewed["provider"] is JsonObject before && current["provider"] is JsonObject after &&
-        before.Text("installation_id") == after.Text("installation_id") && before.Text("plugin_id") == after.Text("plugin_id");
+        before.Text("installation_id") == after.Text("installation_id") && before.Text("plugin_id") == after.Text("plugin_id") &&
+        before.Flag("managed") == after.Flag("managed") && before.Text("mapping_state") == after.Text("mapping_state") &&
+        before.Text("reason") == after.Text("reason") && before.Text("expected_access_group_id") == after.Text("expected_access_group_id");
 
     /// <summary>Official <c>statusText</c>: pinned first, then rules off, then the reason the rules gave.</summary>
     public static string StatusKey(bool pinned, bool managed, string reason)
@@ -56,7 +58,7 @@ public static class AdminUsersGroupManagement
 public enum GroupManagementReadKind { Unavailable, Failed, Ready }
 
 /// <summary>One read of an account's group management: <see cref="Unavailable"/> shows nothing, <see cref="Failed"/> shows the error line with its retry.</summary>
-public sealed record GroupManagementRead(GroupManagementReadKind Kind, JsonObject? State = null);
+public sealed record GroupManagementRead(GroupManagementReadKind Kind, JsonObject? State = null, bool Unsupported = false);
 
 /// <summary>
 /// Cache the feature probe per sign-in. An explicit reload can recheck a negative, and a definitive write preflight refusal supersedes a cached positive.
@@ -84,8 +86,10 @@ public sealed class AdminUsersGroupManagementReader
             }
             catch (Exception) when (lease.IsCurrent && !ct.IsCancellationRequested) { return new(GroupManagementReadKind.Unavailable); }
         }
-        if (!capability.Supported) return new(GroupManagementReadKind.Unavailable);
+        if (!capability.Supported) return new(GroupManagementReadKind.Unavailable, Unsupported: true);
         try { return new(GroupManagementReadKind.Ready, await api.ReadGroupManagementAsync(lease, accountId, ct).ConfigureAwait(false)); }
+        catch (ApiException error) when (lease.IsCurrent && !ct.IsCancellationRequested && error.StatusCode is 404 or 501)
+        { return new(GroupManagementReadKind.Failed, Unsupported: true); }
         catch (Exception) when (lease.IsCurrent && !ct.IsCancellationRequested) { return new(GroupManagementReadKind.Failed); }
     }
 }

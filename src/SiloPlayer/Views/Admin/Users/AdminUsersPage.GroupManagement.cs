@@ -18,52 +18,100 @@ namespace SiloPlayer.Views.Admin;
 public sealed partial class AdminUsersPage
 {
     private const string GroupText = "web.admin.users.detail.access.groupManagement.";
+    private const string GroupRecoveryText = "admin.native.users.groupManagement.";
     private sealed record GroupManagementView(AdminUserReview Review, JsonObject? State, string Provider = "", string ExpectedGroup = "");
-    private sealed record GroupManagementError(long Epoch, string Account, string Message);
+    private sealed record GroupManagementError(long Epoch, string Account, string Message, bool CapabilityRefusal = false);
+    private (string Id, string Name)? _assignedGroup;
     private GroupManagementView? _groupView;
     private GroupManagementError? _groupError;
     private readonly AdminUsersGroupManagementReader _groupReader = new();
-
-    private bool NeedsGroupReadback(string account) =>
-        _workspace.Reconciliation is { Operation: AdminUsersOperation.SetGroupManagement } pending && pending.AccountId == account;
 
     private async Task ReadGroupManagementAsync(long generation, Task groups, bool reprobeUnsupported)
     {
         if (!CanPublish(generation) || _review is not { } review) return;
         var account = review.User.Text("id");
-        if (review.User.Text("role") == "admin" && !NeedsGroupReadback(account)) return;
-        var read = await _workspace.ReadAsync(generation, (lease, token) => _groupReader.ReadAsync(_api, lease, account, token, reprobeUnsupported));
-        if (!CanPublish(generation)) return;
-        if (read.Kind == GroupManagementReadKind.Ready && NeedsGroupReadback(account))
-            _workspace.AcceptReloadReadback(generation, account, AdminUsersGroupManagement.Path(account));
-        _groupView = read.Kind == GroupManagementReadKind.Unavailable ? null : new(review, read.State);
-        if (read.State?["provider"] is not JsonObject provider) return;
-
-        // Publish the validated state with the plugin ID while the optional names are being resolved.
-        if (_loading) QueueReadRender(generation);
-        else RenderAt();
-        var providerLabel = _workspace.ReadAsync(generation, (lease, token) =>
-            _api.ReadProviderLabelAsync(lease, provider.Text("installation_id"), provider.Text("plugin_id"), token));
-        var expectedGroup = ResolveExpectedGroupAsync();
-        await Task.WhenAll(providerLabel, expectedGroup);
-        if (CanPublish(generation)) _groupView = new(review, read.State, providerLabel.Result, expectedGroup.Result);
-
-        async Task<string> ResolveExpectedGroupAsync()
+        GroupManagementRead read;
+        try
         {
-            var id = provider.Text("expected_access_group_id");
-            if (id.Length == 0 || read.State.Flag("pinned") || !provider.Flag("managed") || provider.Text("reason") == "source_changed") return "";
+            var result = await _workspace.ReadGroupManagementAsync(generation, _api, _groupReader, account,
+                review.User.Text("role") == "admin", reprobeUnsupported);
+            if (!CanPublish(generation)) return;
+            read = result.Management;
+            if (result.Account is { } fresh)
+            {
+                if (!AdminUsersRules.Available(fresh.Capabilities))
+                {
+                    InvalidateGeneralCapability();
+                    throw new InvalidOperationException("Admin Users capability is unavailable. Reload to review current access.");
+                }
+                _data.Review = _review = review = fresh;
+                _data.ReviewedAt = Environment.TickCount64;
+                AlignVisibleQueries();
+            }
+            if (read.Kind == GroupManagementReadKind.Ready && _groupError is { } error && error.Epoch == review.Epoch && error.Account == account &&
+                (reprobeUnsupported && error.CapabilityRefusal || result.Account != null && error.Message == UnconfirmedPageText))
+                _groupError = null;
+        }
+        catch (Exception error) when (CanPublish(generation) && AdminUsersApi.CanRetainAfterReadFailure(error))
+        {
+            _data.ReviewedAt = null;
+            read = new(GroupManagementReadKind.Failed);
+        }
+        catch (Exception error) when (CanPublish(generation) && AdminUsersApi.RefusedReadPath(error) != null)
+        {
+            InvalidateReview();
+            throw;
+        }
+
+        _groupView = read.Kind == GroupManagementReadKind.Unavailable && !_workspace.NeedsGroupReadback(account)
+            ? null : new(review, read.State);
+        if (_loading) QueueReadRender(generation);
+        var assignedId = review.User.Text("access_group_id");
+        var assigned = review.User.Text("role") != "admin" && !_workspace.NeedsGroupReadback(account) ? ResolveGroupNameAsync(assignedId) : Task.FromResult("");
+        if (read.State?["provider"] is JsonObject provider && review.User.Text("role") != "admin")
+        {
+            var providerLabel = _workspace.ReadAsync(generation, (lease, token) =>
+                _api.ReadProviderLabelAsync(lease, provider.Text("installation_id"), provider.Text("plugin_id"), token));
+            var expectedId = provider.Text("expected_access_group_id");
+            var expected = read.State.Flag("pinned") || !provider.Flag("managed") || provider.Text("reason") == "source_changed" ? Task.FromResult("") :
+                expectedId == assignedId ? assigned : ResolveGroupNameAsync(expectedId);
+            await Task.WhenAll(providerLabel, expected, assigned);
+            if (CanPublish(generation)) _groupView = new(review, read.State, providerLabel.Result, expected.Result);
+        }
+        var assignedName = await assigned;
+        if (CanPublish(generation)) _assignedGroup = (assignedId, assignedName);
+
+        async Task<string> ResolveGroupNameAsync(string id)
+        {
+            if (id.Length == 0) return "";
             await groups;
             if (!CanPublish(generation)) return "";
             var name = Rows("groups").FirstOrDefault(group => group.Text("id") == id).Text("name");
             return !string.IsNullOrWhiteSpace(name) ? name : await _workspace.ReadAsync(generation,
-                (lease, token) => _api.ReadExpectedGroupNameAsync(lease, id, token));
+                (lease, token) => _api.ReadGroupNameAsync(lease, id, token));
         }
+    }
+
+    private string AssignedAccessGroup(JsonObject user)
+    {
+        if (_workspace.NeedsGroupReadback(user.Text("id"))) return T(GroupRecoveryText + "assignmentUnconfirmed");
+        if (user.Text("role") == "admin") return T("web.admin.users.list.adminGroupNone");
+        var id = user.Text("access_group_id");
+        if (id.Length == 0) return T("web.admin.users.detail.access.library.noGroup");
+        var name = _assignedGroup is { } assigned && assigned.Id == id ? assigned.Name :
+            Rows("groups").FirstOrDefault(group => group.Text("id") == id).Text("name");
+        return AdminNameText.SingleLine(string.IsNullOrWhiteSpace(name) ? id : name);
     }
 
     private async Task RetryGroupManagementAsync()
     {
         var generation = _generation;
         RequireGeneration(generation);
+        if (_location.Segment(0) is { } account && _workspace.NeedsGroupReadback(account))
+        {
+            await LoadUsersLocationAsync(_location, force: true, reprobeGroupSupport: true);
+            return;
+        }
         await ReadGroupManagementAsync(generation, Task.CompletedTask, reprobeUnsupported: true);
         RequireGeneration(generation);
         RenderAt();
@@ -94,7 +142,8 @@ public sealed partial class AdminUsersPage
             button.HorizontalAlignment = HorizontalAlignment.Right; button.MinHeight = 0; button.MaxWidth = _phone ? 240 : 420;
             return Wire(button, run, enabled);
         }
-        if (view?.State is { } state && state["provider"] is JsonObject provider)
+        var pending = _workspace.ReceiptReview(account, AdminUsersOperation.SetGroupManagement);
+        if (pending == null && view?.State is { } state && state["provider"] is JsonObject provider)
         {
             var name = AdminNameText.SingleLine(view.Provider.Length > 0 ? view.Provider : provider.Text("plugin_id"));
             var expected = view.ExpectedGroup.Length > 0 ? view.ExpectedGroup : provider.Text("expected_access_group_id");
@@ -106,10 +155,13 @@ public sealed partial class AdminUsersPage
                 stack.Children.Add(Link(pinned ? T(GroupText + "unpin", ("provider", name)) : T(GroupText + "pin"),
                     () => SetGroupPinnedAsync(review, state), enabled: !_workspace.NeedsReloadReview));
         }
-        else if (view is { State: null } || !_loadingLocation && NeedsGroupReadback(account))
+        else if (view is { State: null } || pending != null && !_loadingLocation)
         {
-            stack.Children.Add(Line(T(GroupText + "loadFailed"), isError: true));
+            var unavailable = pending?.GroupReadUnavailable == true;
+            stack.Children.Add(Line(T(unavailable ? GroupRecoveryText + "recoveryUnavailable" : GroupText + "loadFailed"), isError: true));
             stack.Children.Add(Link(T(GroupText + "retry"), RetryGroupManagementAsync));
+            if (unavailable && pending is { GroupEditsVerified: false })
+                stack.Children.Add(Link(T(GroupRecoveryText + "verify"), () => ConfirmSeparateVerificationAsync(pending)));
         }
         if (error != null) stack.Children.Add(Line(error, isError: true));
         return stack.Children.Count == 0 ? null : stack;
@@ -125,6 +177,7 @@ public sealed partial class AdminUsersPage
         var account = review.User.Text("id");
         _groupError = null;
         string? error = null;
+        var capabilityRefusal = false;
         try
         {
             var result = await _workspace.WriteAsync(generation, _api, review, new(operation, AdminUsersGroupManagement.Body(!state.Flag("pinned")),
@@ -140,6 +193,7 @@ public sealed partial class AdminUsersPage
             if (AdminUsersApi.RefusedReadPath(exception) == AdminUsersGroupManagement.CapabilitiesPath)
             {
                 _groupReader.MarkUnsupported(review.Epoch);
+                capabilityRefusal = true;
                 error = exception.Message;
             }
             else
@@ -153,7 +207,7 @@ public sealed partial class AdminUsersPage
             }
         }
         RequireGeneration(generation);
-        if (error != null) _groupError = new(review.Epoch, account, error);
+        if (error != null) _groupError = new(review.Epoch, account, error, capabilityRefusal);
         await LoadUsersLocationAsync(_location, force: true, reprobeGroupSupport: false);
     }
 }

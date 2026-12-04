@@ -89,7 +89,7 @@ internal static class AdminUsersNativeFixture
         private JsonObject RichTarget()
         {
             var target = Target.DeepClone().AsObject();
-            target["access_group_id"] = "g1"; target["max_streams"] = 3; target["max_profiles"] = 5;
+            target["access_group_id"] = AssignedGroup; target["max_streams"] = 3; target["max_profiles"] = 5;
             target["created_at"] = "2026-03-14T09:30:00Z"; target["updated_at"] = RichUpdated; target["last_active_at"] = RichActive;
             target["effective_policy"] = JsonNode.Parse("""{"max_profiles":5,"max_streams":3,"max_transcodes":1,"transcode_allowed":true,"audio_transcode_allowed":true,"max_playback_quality":"standard","max_remote_stream_bitrate_kbps":20000,"max_local_stream_bitrate_kbps":0,"download_allowed":true,"download_transcode_allowed":false,"requests_allowed":true,"permissions":["marker_edit"],"library_ids":null}""");
             return target;
@@ -178,15 +178,17 @@ internal static class AdminUsersNativeFixture
         // ── Who sets the access group (official #5824) ──
         internal string? GroupCapability;   // null: the server's ordinary plugin capability answer; "404": an older server
         internal bool GroupPinned, GroupPending, FailGroupState, GroupManaged = true, GroupHasProvider = true;
-        internal string GroupReason = "rule", ExpectedGroup = "g1";
-        internal bool FailExpectedGroup;
+        internal string GroupReason = "rule", ExpectedGroup = "g1", AssignedGroup = "g1";
+        internal bool FailExpectedGroup, FailGroupAccountOnce, GroupRouteMissing;
+        internal string? AssignOnUnpin;
         internal string? RefuseGroupWrite;
         internal TaskCompletionSource? HoldGroupWrite, GroupWriteArrived;
         internal readonly ConcurrentQueue<string> GroupRequests = new(), GroupWrites = new();
         internal void ResetGroup()
         {
-            GroupPinned = GroupPending = FailGroupState = FailExpectedGroup = false;
-            GroupManaged = GroupHasProvider = true; GroupReason = "rule"; ExpectedGroup = "g1"; RefuseGroupWrite = null;
+            GroupPinned = GroupPending = FailGroupState = FailExpectedGroup = FailGroupAccountOnce = GroupRouteMissing = false;
+            GroupManaged = GroupHasProvider = true; GroupReason = "rule"; ExpectedGroup = AssignedGroup = "g1";
+            RefuseGroupWrite = AssignOnUnpin = null;
             HoldGroupWrite = GroupWriteArrived = null;
             while (GroupWrites.TryDequeue(out _)) { }
             while (GroupRequests.TryDequeue(out _)) { }
@@ -213,6 +215,11 @@ internal static class AdminUsersNativeFixture
                 return Items("""{"id":"5","plugin_id":"silo.auth.oidc","capabilities":[{"type":"auth_provider.v1","id":"c1","display_name":"OIDC"}],"global_configs":[{"key":"display_name","value":{"value":"Acme SSO"}}]}""");
             if (path == "/api/v2/admin/access-groups/101")
                 return FailExpectedGroup ? new(HttpStatusCode.NotFound) : Json("""{"id":"101","name":"Later group"}""");
+            if (path == "/api/v2/admin/users/2" && request.Method == HttpMethod.Get && FailGroupAccountOnce)
+            {
+                FailGroupAccountOnce = false;
+                return new(HttpStatusCode.ServiceUnavailable);
+            }
             if (path == "/api/v2/admin/users/2/access-group-management")
             {
                 GroupRequests.Enqueue(request.Method + " " + path);
@@ -228,6 +235,12 @@ internal static class AdminUsersNativeFixture
                     }
                     if (RefuseGroupWrite == "empty") return new(HttpStatusCode.BadRequest) { Content = new StringContent("{}", Encoding.UTF8, "application/json") };
                     GroupPinned = JsonNode.Parse(GroupWrites.Last())!["pinned"]!.GetValue<bool>();
+                    if (!GroupPinned && AssignOnUnpin is { } reassigned)
+                    {
+                        AssignedGroup = ExpectedGroup = reassigned;
+                        FailGroupAccountOnce = true;
+                        Version++;
+                    }
                     if (RefuseGroupWrite == "lost")
                     {
                         FailGroupState = true;
@@ -235,6 +248,7 @@ internal static class AdminUsersNativeFixture
                     }
                     return Json(GroupState());
                 }
+                if (GroupRouteMissing) return new(HttpStatusCode.NotFound);
                 if (FailGroupState) return new(HttpStatusCode.InternalServerError) { Content = new StringContent("{}", Encoding.UTF8, "application/json") };
                 return Json(GroupState());
             }
@@ -1310,30 +1324,54 @@ internal static class AdminUsersNativeFixture
 
                 var workspace = (AdminUsersWorkspace)Field(users, "_workspace")!;
                 server.RefuseGroupWrite = "lost";
+                server.AssignOnUnpin = "g2";
                 await InvokeAsync(Link(G("unpin")));
                 const string unconfirmed = "We couldn't confirm that this change was saved. Check the page before trying again.";
                 await SettledAsync(() => Has(unconfirmed) && Has(G("retry")) && Ready(users));
-                Check(workspace.NeedsReloadReview && workspace.Reconciliation?.Path == AdminUsersGroupManagement.Path("2"),
-                    "a lost receipt stays blocked after the ordinary account reload and failed management GET");
-                server.FailGroupState = false;
+                var stale = AdminUsersText.T("admin.native.users.groupManagement.assignmentUnconfirmed");
+                Check(workspace.ReceiptReview("2", AdminUsersOperation.SetGroupManagement)?.Path == AdminUsersGroupManagement.Path("2") &&
+                    !workspace.NeedsReloadReview && Has(stale) && !Has("Family"),
+                    "a lost receipt and failed account reload leave only the affected group stale and blocked");
                 await InvokeAsync(Link(G("retry")));
-                await SettledAsync(() => Has(G("managedByRule")) && Ready(users));
-                Check(!workspace.NeedsReloadReview && server.GroupWrites.Count == 5, "a valid explicit retry reconciles the pin without replaying the write");
+                await SettledAsync(() => Has(G("loadFailed")) && Has(G("retry")) && Ready(users));
+                Check(workspace.NeedsGroupReadback("2") && Has(stale) && !Has("Guests"),
+                    "a fresh account without a successful management read still does not publish the assignment");
+                server.GroupRouteMissing = true;
+                await InvokeAsync(Link(G("retry")));
+                var unavailable = AdminUsersText.T("admin.native.users.groupManagement.recoveryUnavailable");
+                await SettledAsync(() => Has(unavailable) && Has(G("retry")) && Ready(users));
+                Check(workspace.NeedsGroupReadback("2") && Has(stale) && Has(AdminUsersText.T("admin.native.users.groupManagement.verify")),
+                    "a missing route offers separate account review without confirming the pin");
+                server.GroupRouteMissing = server.FailGroupState = false;
+                string Rule(string group) => AdminUsersText.T(text + "managedByRule", ("provider", "Acme SSO"), ("group", group));
+                await InvokeAsync(Link(G("retry")));
+                await SettledAsync(() => Has(Rule("Guests")) && Ready(users));
+                Check(!workspace.NeedsGroupReadback("2") && Has("Guests") && !Has(unconfirmed) && server.GroupWrites.Count == 5,
+                    "a valid explicit retry shows the new assignment and management without replaying the write");
 
                 // The same reader learns a definitive write preflight refusal, then discovers support again on explicit reload.
                 var reads = server.GroupRequests.Count;
                 server.GroupCapability = "404";
                 await InvokeAsync(Link(G("pin")));
                 await SettledAsync(() => !Has(G("pin")) && Ready(users));
-                Check(server.GroupRequests.Count == reads && server.GroupWrites.Count == 5, "a negative preflight stops the write and account route on automatic reload");
+                const string capabilityRefusal = "This capability is no longer available. Reload before making another change.";
+                Check(Has(capabilityRefusal) && server.GroupRequests.Count == reads && server.GroupWrites.Count == 5,
+                    "a negative preflight stops the write and account route on automatic reload and keeps its refusal");
                 server.GroupCapability = ok;
                 server.ExpectedGroup = "101";
-                string Rule(string group) => AdminUsersText.T(text + "managedByRule", ("provider", "Acme SSO"), ("group", group));
                 await Show("2", "access");
-                Check(Has(Rule("Later group")) && server.Requests.Contains("GET /api/v2/admin/access-groups/101"), "explicit reload reprobes and resolves a group missing from the list page");
+                Check(Has(Rule("Later group")) && server.Requests.Contains("GET /api/v2/admin/access-groups/101") && !Has(capabilityRefusal),
+                    "explicit reload reprobes, resolves a group missing from the list page, and clears the superseded refusal");
                 server.FailExpectedGroup = true;
                 await Show("2", "access");
                 Check(Has(Rule("101")), "when the exact name cannot be read, the rules line shows the group ID");
+                server.GroupManaged = false; server.ExpectedGroup = "g1"; server.AssignedGroup = "101";
+                server.FailExpectedGroup = false;
+                await Show("2", "access");
+                Check(Has(G("mappingOff")) && Has(G("pin")) && Has("Later group"), "Keep this group names the assigned group even with rules off");
+                server.FailExpectedGroup = true;
+                await Show("2", "access");
+                Check(Has("101"), "an unreadable assigned group name falls back to its ID");
                 server.GroupCapability = null; server.ResetGroup();
                 readerField.SetValue(users, new AdminUsersGroupManagementReader());
                 await Show(null, "users");
