@@ -725,6 +725,7 @@ public sealed class AdminUsersGroupManagementTests
         var accountQuotaRevision = 1;
         var settingsRevision = 1;
         var usageReads = 0;
+        var moveAgain = false;
         kit.Http.Respond = (request, _) =>
         {
             var path = request.RequestUri!.AbsolutePath;
@@ -735,7 +736,7 @@ public sealed class AdminUsersGroupManagementTests
             }
             if (path == "/api/v2/admin/request-users/2/usage")
             {
-                if (++usageReads == 1 || keepMoving)
+                if (++usageReads == 1 || keepMoving || moveAgain)
                 {
                     switch (changedQuotaLayer)
                     {
@@ -801,7 +802,31 @@ public sealed class AdminUsersGroupManagementTests
             Assert.Null(Assert.IsType<GroupManagementFigureRead>(readback.Usage).Document);
             Assert.Null(Assert.IsType<GroupManagementFigureRead>(readback.AccountQuota).Document);
             Assert.Null(Assert.IsType<GroupManagementFigureRead>(readback.RequestDefaults).Document);
+            Assert.Equal($"\"account-limit-v{accountQuotaRevision}\"", readback.AccountQuotaBaseline?.Document?.ETag);
+            workspace.AcceptGroupFiguresReadback(generation, readback);
             Assert.True(workspace.AcceptGroupReadback(generation, Assert.IsType<AdminUsersReconciliation>(readback.Receipt)));
+            Assert.False(workspace.NeedsGroupReadback("2"));
+
+            using var replacement = new AdminUsersWorkspace(authority);
+            var reload = replacement.Activate();
+            Assert.True(replacement.NeedsGroupFiguresRefresh("2"));
+            Assert.False(replacement.NeedsGroupFiguresRefresh("3"));
+            moveAgain = true;
+            var retry = await replacement.ReadGroupManagementAsync(reload, api, new(), "2", isAdmin: false);
+            Assert.Null(retry.Receipt);
+            Assert.Null(Assert.IsType<GroupManagementFigureRead>(retry.RequestDefaults).Document);
+            Assert.Null(Assert.IsType<GroupManagementFigureRead>(retry.Usage).Document);
+            replacement.AcceptGroupFiguresReadback(reload, retry);
+            Assert.True(replacement.NeedsGroupFiguresRefresh("2"));
+
+            moveAgain = false;
+            var stable = await replacement.ReadGroupManagementAsync(reload, api, new(), "2", isAdmin: false);
+            Assert.Null(stable.Receipt);
+            Assert.NotNull(stable.RequestDefaults?.Document);
+            Assert.Equal(2L, stable.Usage?.Document?.Body.Count("max_requests"));
+            Assert.True(replacement.NeedsGroupFiguresRefresh("2"));
+            replacement.AcceptGroupFiguresReadback(reload, stable);
+            Assert.False(replacement.NeedsGroupFiguresRefresh("2"));
         }
         else
         {
@@ -814,6 +839,120 @@ public sealed class AdminUsersGroupManagementTests
             Assert.Equal(moveGroup ? 2L : 10L, readback.Usage?.Document?.Body.Count("max_requests"));
         }
         Assert.Single(kit.Http.Requests, request => request == "PUT " + AdminUsersGroupManagement.Path("2"));
+    }
+
+    [Fact]
+    public async Task ReadbackChecksInterleavedAccountAndServerLimitsEvenWithoutUsage()
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        using var lease = authority.Capture();
+        using var workspace = new AdminUsersWorkspace(authority);
+        var generation = workspace.Activate();
+        var firstAccountLimitRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pinned = false;
+        var accountLimit = 0;
+        var serverLimit = 10;
+        kit.Http.Respond = async (request, token) =>
+        {
+            switch (request.RequestUri!.AbsolutePath)
+            {
+                case "/api/v2/admin/users/capabilities":
+                    return AdminMonitorKit.Json("""{"available":true,"allowed":true,"state":"available","guarded_configuration":true,"request_usage":false}""");
+                case "/api/v2/admin/users/2/access-group-management":
+                    if (request.Method == HttpMethod.Put) pinned = true;
+                    return AdminMonitorKit.Json(State(pinned).ToJsonString());
+                case "/api/v2/admin/request-users/2/limit":
+                    var response = Tagged(accountLimit == 0
+                        ? """{"user_id":"2","limit_mode":"inherit","max_requests":null,"window_days":null,"approval_mode":"inherit"}"""
+                        : """{"user_id":"2","limit_mode":"custom","max_requests":3,"window_days":7,"approval_mode":"inherit"}""", $"account-limit-{accountLimit}");
+                    firstAccountLimitRead.TrySetResult();
+                    return response;
+                case "/api/v2/admin/request-settings":
+                    await firstAccountLimitRead.Task.WaitAsync(token);
+                    accountLimit = 3;
+                    serverLimit = 2;
+                    return Tagged($$"""{"requests_enabled":true,"global_max_requests":{{serverLimit}},"global_window_days":7,"global_auto_approval_enabled":false}""", $"server-limit-{serverLimit}");
+                default:
+                    return Reply(request, group: "");
+            }
+        };
+        var api = new AdminUsersApi(kit.Client);
+        var reader = new AdminUsersGroupManagementReader();
+        var review = await api.ReviewAsync(lease, "2");
+        await workspace.WriteAsync(generation, api, review, Change(review, State()));
+        var readback = await workspace.ReadGroupManagementAsync(generation, api, reader, "2", isAdmin: false);
+        Assert.Null(readback.GroupQuota);
+        Assert.Null(readback.Usage);
+        Assert.Null(Assert.IsType<GroupManagementFigureRead>(readback.AccountQuota).Document);
+        Assert.Null(Assert.IsType<GroupManagementFigureRead>(readback.RequestDefaults).Document);
+        Assert.Equal(3L, readback.AccountQuotaBaseline?.Document?.Body.Count("max_requests"));
+        var receipt = Assert.IsType<AdminUsersReconciliation>(readback.Receipt);
+        Assert.Null(AdminUsersGroupManagement.OutcomeMismatch(receipt, readback.Management.State!, readback.Account!.User));
+        workspace.AcceptGroupFiguresReadback(generation, readback);
+        Assert.True(workspace.AcceptGroupReadback(generation, receipt));
+
+        var stable = await workspace.ReadGroupManagementAsync(generation, api, reader, "2", isAdmin: false);
+        Assert.Null(stable.Usage);
+        Assert.Equal(3L, stable.AccountQuota?.Document?.Body.Count("max_requests"));
+        Assert.Equal(2L, stable.RequestDefaults?.Document?.Body.Count("global_max_requests"));
+        Assert.DoesNotContain("GET /api/v2/admin/request-users/2/usage", kit.Http.Requests);
+        Assert.Single(kit.Http.Requests, request => request == "PUT " + AdminUsersGroupManagement.Path("2"));
+    }
+
+    [Fact]
+    public async Task UsageFailureKeepsGuardedLegacyLimitAndAllowsQuotaWriteReviewDespiteGroupMismatch()
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        using var lease = authority.Capture();
+        using var workspace = new AdminUsersWorkspace(authority);
+        var generation = workspace.Activate();
+        const string limitPath = "/api/v2/admin/request-users/2/limit";
+        const string savedLimit = """{"user_id":"2","limit_mode":"blocked","max_requests":null,"window_days":null,"approval_mode":"inherit"}""";
+        kit.Http.Respond = (request, _) => request.RequestUri!.AbsolutePath switch
+        {
+            limitPath when request.Method == HttpMethod.Put => Task.FromException<HttpResponseMessage>(new HttpRequestException("Synthetic lost quota response.")),
+            limitPath => Task.FromResult(Tagged(savedLimit, "limit-v1")),
+            "/api/v2/admin/request-users/2/usage" => Task.FromResult(AdminMonitorKit.Json("{}", HttpStatusCode.GatewayTimeout)),
+            "/api/v2/admin/request-settings" => Task.FromResult(Tagged("""{"requests_enabled":true,"global_max_requests":10,"global_window_days":7,"global_auto_approval_enabled":false}""", "settings-v1")),
+            _ => Task.FromResult(Reply(request, group: "")),
+        };
+        var api = new AdminUsersApi(kit.Client);
+        var review = await api.ReviewAsync(lease, "2");
+        var reader = new AdminUsersGroupManagementReader();
+        var management = await reader.ReadAsync(api, lease, "2");
+        await workspace.WriteAsync(generation, api, review, Change(review, management.State!));
+        var saved = JsonNode.Parse(savedLimit)!.AsObject();
+        var reset = new AdminUsersWrite(AdminUsersOperation.Quota, AdminUserRequestTerms.ClearLegacy(saved),
+            Readbacks: [new(limitPath, saved, "\"limit-v1\"", true)]);
+        await Assert.ThrowsAsync<HttpRequestException>(() => workspace.WriteAsync(generation, api, review, reset));
+        generation = workspace.Activate(preserveReview: true);
+        Assert.True(workspace.NeedsReloadReview);
+        Assert.True(workspace.OutcomeUnknownFor("2", AdminUsersOperation.Quota));
+
+        var readback = await workspace.ReadGroupManagementAsync(generation, api, reader, "2", isAdmin: false);
+        var receipt = Assert.IsType<AdminUsersReconciliation>(readback.Receipt);
+        Assert.Equal("pinNotObserved", AdminUsersGroupManagement.OutcomeMismatch(receipt, readback.Management.State!, readback.Account!.User));
+        Assert.Null(Assert.IsType<GroupManagementFigureRead>(readback.Usage).Document);
+        Assert.Null(Assert.IsType<GroupManagementFigureRead>(readback.AccountQuota).Document);
+        Assert.Null(Assert.IsType<GroupManagementFigureRead>(readback.RequestDefaults).Document);
+        var baseline = Assert.IsType<GroupManagementFigureRead>(readback.AccountQuotaBaseline);
+        Assert.Equal(limitPath, baseline.Path);
+        Assert.Equal("\"limit-v1\"", baseline.Document?.ETag);
+        Assert.Equal("blocked", baseline.Document?.Body.Text("limit_mode"));
+        workspace.AcceptReloadReadback(generation, "2", baseline.Path);
+        Assert.Same(receipt, workspace.PresentGroupMismatch(generation, receipt));
+        Assert.False(workspace.NeedsReviewFor("2", AdminUsersOperation.Quota));
+        Assert.True(workspace.NeedsGroupReadback("2"));
+        Assert.Single(kit.Http.Requests, request => request == "PUT " + limitPath);
+    }
+
+    private static HttpResponseMessage Tagged(string body, string tag)
+    {
+        var response = AdminMonitorKit.Json(body);
+        response.Headers.ETag = new EntityTagHeaderValue($"\"{tag}\"");
+        return response;
     }
 
     private static AdminUsersWrite Change(AdminUserReview review, JsonObject reviewed, bool pinned = true) =>

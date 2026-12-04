@@ -1406,6 +1406,24 @@ internal static class AdminUsersNativeFixture
                 await SettledAsync(() => Has(G("pin")) && Ready(users));
                 Check(!Has(validatorRequired) && Link(G("pin")).IsEnabled, "a fresh strong validator restores pin without replaying it");
 
+                server.WeakGroupAccountValidator = true;
+                await InvokeAsync(Link(G("pin")));
+                await SettledAsync(() => Has(validatorRequired) && Ready(users));
+                server.FailGroupState = true;
+                await InvokeAsync(Link(G("retry")));
+                await SettledAsync(() => Has(G("loadFailed")) && Ready(users));
+                Check(!Has(validatorRequired) && Has(G("retry")), "a failed management read offers its own retry instead of a validator warning");
+                server.FailGroupState = false;
+                server.GroupHasProvider = false;
+                var managementReadsBeforeUnlinkRetry = server.GroupRequests.Count;
+                await InvokeAsync(Link(G("retry")));
+                await SettledAsync(() => server.GroupRequests.Count > managementReadsBeforeUnlinkRetry && !Has(G("loadFailed")) && Ready(users));
+                Check(!Has(validatorRequired) && !Has(G("retry")) && !Has(G("pin")) && server.GroupWrites.Count == 5,
+                    "a definitive read without a provider retires the validator retry even when the account tag is still weak");
+                server.WeakGroupAccountValidator = false;
+                server.GroupHasProvider = true;
+                await Show("2", "access");
+
                 // The same reader learns a definitive write preflight refusal, then discovers support again on explicit reload.
                 var reads = server.GroupRequests.Count;
                 server.GroupCapability = "404";

@@ -33,7 +33,7 @@ public sealed partial class AdminUsersPage
         if (!CanPublish(generation) || _review is not { } review) return false;
         var account = review.User.Text("id");
         GroupManagementRead read;
-        var figuresReconciled = false;
+        var figuresHandled = false;
         try
         {
             var result = await _workspace.ReadGroupManagementAsync(generation, _api, _groupReader, account,
@@ -51,14 +51,18 @@ public sealed partial class AdminUsersPage
                 _data.Review = _review = review = fresh;
                 _data.ReviewedAt = Environment.TickCount64;
                 AlignVisibleQueries();
-                if (result.Receipt is { } receipt && read.State is { } state)
+                if (result.RequestDefaults != null)
                 {
-                    // Publish only the figures staged with this assignment, never independent or cached request policy.
-                    InstallFigure("quota", result.AccountQuota);
+                    // The account-limit record can be reviewed even when effective terms and usage were withheld.
+                    InstallFigure("quota", result.AccountQuotaBaseline ?? result.AccountQuota);
                     InstallFigure("request-defaults", result.RequestDefaults);
                     InstallFigure("group-quota", result.GroupQuota);
                     InstallFigure("usage", result.Usage);
-                    figuresReconciled = true;
+                    _workspace.AcceptGroupFiguresReadback(generation, result);
+                    figuresHandled = true;
+                }
+                if (result.Receipt is { } receipt && read.State is { } state)
+                {
                     var mismatch = AdminUsersGroupManagement.OutcomeMismatch(receipt, state, fresh.User);
                     if (mismatch == null) reviewedReceipt = _workspace.AcceptGroupReadback(generation, receipt);
                     else if (_workspace.PresentGroupMismatch(generation, receipt) is { } observed)
@@ -69,7 +73,8 @@ public sealed partial class AdminUsersPage
                 }
             }
             if (_groupError is { } error && error.Epoch == review.Epoch && error.Account == account &&
-                (error.ValidatorUnavailable && AdminUsersApi.HasStrongValidator(review.ETag) || read.Kind == GroupManagementReadKind.Ready &&
+                (error.ValidatorUnavailable && (AdminUsersApi.HasStrongValidator(review.ETag) || read.Unsupported ||
+                    read.Kind == GroupManagementReadKind.Ready && read.State?["provider"] is not JsonObject) || read.Kind == GroupManagementReadKind.Ready &&
                     (reprobeUnsupported && error.CapabilityRefusal || reviewedReceipt && error.Message == UnconfirmedPageText)))
                 _groupError = null;
         }
@@ -101,7 +106,7 @@ public sealed partial class AdminUsersPage
         }
         var assignedName = await assigned;
         if (CanPublish(generation)) _assignedGroup = (assignedId, assignedName);
-        return figuresReconciled;
+        return figuresHandled;
 
         void InstallFigure(string key, GroupManagementFigureRead? figure)
         {
@@ -149,7 +154,8 @@ public sealed partial class AdminUsersPage
     {
         var generation = _generation;
         RequireGeneration(generation);
-        if (refreshAccount || _location.Segment(0) is { } account && _workspace.NeedsGroupReadback(account))
+        if (refreshAccount || _location.Segment(0) is { } account &&
+            (_workspace.NeedsGroupReadback(account) || _workspace.NeedsGroupFiguresRefresh(account)))
         {
             await LoadUsersLocationAsync(_location, force: true, reprobeGroupSupport: true);
             return;
@@ -185,8 +191,8 @@ public sealed partial class AdminUsersPage
             return Wire(button, run, enabled);
         }
         var pending = _workspace.ReceiptReview(account, AdminUsersOperation.SetGroupManagement);
-        var validatorUnavailable = manageable && pending == null && (error?.ValidatorUnavailable == true ||
-            view?.State?["provider"] is JsonObject && !AdminUsersApi.HasStrongValidator(review.ETag));
+        var validatorUnavailable = manageable && pending == null && view?.State?["provider"] is JsonObject &&
+            (error?.ValidatorUnavailable == true || !AdminUsersApi.HasStrongValidator(review.ETag));
         var mismatch = _groupMismatch is { } observed && ReferenceEquals(pending, observed.Receipt) ? observed.Message : null;
         if ((pending == null || mismatch != null) && view?.State is { } state && state["provider"] is JsonObject provider)
         {

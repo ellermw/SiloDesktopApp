@@ -32,7 +32,8 @@ public sealed partial class AdminUsersPage
             case "overview":
                 await Task.WhenAll(
                     RowsAsync("profiles", root + "/profiles", generation, true),
-                    !GroupAssignmentUnconfirmed(account) && Feature("request_usage") ? DocumentAsync("usage", requestUser + "/usage", generation) : Task.CompletedTask,
+                    !GroupAssignmentUnconfirmed(account) && !_workspace.NeedsGroupFiguresRefresh(account) && Feature("request_usage")
+                        ? DocumentAsync("usage", requestUser + "/usage", generation) : Task.CompletedTask,
                     Feature("watch_summary") ? DocumentAsync("watch-summary", root + "/watch-summary?days=30", generation) : Task.CompletedTask,
                     RowsAsync("watching", "/api/v2/admin/sessions?user_id=" + id, generation),
                     RowsAsync("overview-history", HistoryPath(), generation, limit: 25, filter: HistoryQuery),
@@ -73,10 +74,12 @@ public sealed partial class AdminUsersPage
 
         async Task ReadAccessGroupAsync(Task groups)
         {
-            var figuresReconciled = await ReadGroupManagementAsync(generation, groups, reprobeGroupSupport);
-            if (!CanPublish(generation) || figuresReconciled) return;
+            var figuresHandled = await ReadGroupManagementAsync(generation, groups, reprobeGroupSupport);
+            if (!CanPublish(generation) || figuresHandled) return;
+            var figuresNeedRefresh = _workspace.NeedsGroupFiguresRefresh(account);
+            if (figuresNeedRefresh) _loadErrors["request-defaults"] = T(GroupRecoveryText + "figuresLoadFailed");
             var quota = DocumentAsync("quota", requestUser + "/limit", generation);
-            if (GroupAssignmentUnconfirmed(account)) { await quota; return; } // Still allow review of the account override.
+            if (GroupAssignmentUnconfirmed(account) || figuresNeedRefresh) { await quota; return; } // Still allow review of the account override.
             await Task.WhenAll(
                 quota,
                 DocumentAsync("request-defaults", "/api/v2/admin/request-settings", generation),
@@ -407,7 +410,7 @@ public sealed partial class AdminUsersPage
         }
         if (Feature("request_usage"))
         {
-            var usage = groupUnconfirmed ? null : Document("usage");
+            var usage = groupUnconfirmed || _workspace.NeedsGroupFiguresRefresh(user.Text("id")) ? null : Document("usage");
             var days = usage.Count("window_days");
             var label = usage != null ? T("web.admin.users.detail.overview.stats.requestsWindow", ("days", days), ("days_text", days)) : T("web.admin.users.detail.overview.stats.requests");
             if (usage == null) tiles.Add(StatTile(label, "—"));
@@ -713,11 +716,13 @@ public sealed partial class AdminUsersPage
         // Requests
         var requestsTitle = T("web.admin.users.detail.common.cardTitle.requests");
         var rows = new List<Border> { PolicyRow(T("web.admin.users.detail.access.requests.canRequest"), null, YesNo(effective.Flag("requests_allowed")), "requests_allowed") };
-        var terms = groupUnconfirmed ? unconfirmed : AdminUserRequestTerms.Describe(user, Document("quota"), Document("group-quota"), Document("request-defaults"));
-        var after = groupUnconfirmed ? unconfirmed : AdminUserRequestTerms.Describe(user, Document("quota"), Document("group-quota"), Document("request-defaults"), true);
+        var figuresNeedRefresh = _workspace.NeedsGroupFiguresRefresh(user.Text("id"));
+        var requestDefaults = figuresNeedRefresh ? null : Document("request-defaults");
+        var terms = groupUnconfirmed ? unconfirmed : AdminUserRequestTerms.Describe(user, Document("quota"), Document("group-quota"), requestDefaults);
+        var after = groupUnconfirmed ? unconfirmed : AdminUserRequestTerms.Describe(user, Document("quota"), Document("group-quota"), requestDefaults, true);
         rows.Add(KeyValueRow(T("web.admin.users.detail.access.requests.limit"), null, terms));
         if (after != terms) rows.Add(KeyValueRow(T("web.admin.users.detail.access.requests.approval"), null, after));
-        var usage = groupUnconfirmed ? null : Document("usage");
+        var usage = groupUnconfirmed || figuresNeedRefresh ? null : Document("usage");
         if (usage != null && usage.Flag("requests_enabled") && !usage.Flag("unlimited"))
             rows.Add(KeyValueRow(T("web.admin.users.detail.overview.stats.requests"), null, usage.Count("used").ToString(CultureInfo.CurrentCulture) + " / " + usage.Count("max_requests").ToString(CultureInfo.CurrentCulture),
                 T("web.admin.users.detail.access.requests.used", ("used", usage.Count("used")))));
