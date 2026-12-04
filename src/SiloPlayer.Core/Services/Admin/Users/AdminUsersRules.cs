@@ -39,6 +39,12 @@ public static class AdminUsersRules
         !target.Flag("is_owner") && (target.Text("role") != "admin" || owner);
     public static bool CanChangePolicy(JsonObject target, string viewer, bool owner) => CanManage(target, viewer, owner) && (target.Text("role") != "admin" || owner);
     public static bool CanManageProfiles(JsonObject target, string viewer, bool owner) => CanManage(target, viewer, owner) && (target.Text("role") != "admin" || owner);
+    public static long? ProfileLimit(JsonObject account, bool assignmentUnconfirmed = false)
+    {
+        // An explicit override remains usable even when the effective inherited policy is stale.
+        var limit = assignmentUnconfirmed ? account.Count("max_profiles") : account["effective_policy"].Count("max_profiles");
+        return limit > 0 ? limit : null;
+    }
     public static bool CanTransfer(JsonObject target, string viewer, bool owner) => owner && target.Text("id") != viewer &&
         !target.Flag("is_owner") && target.Text("role") == "admin" && target.Flag("enabled");
     public static bool CanViewAs(JsonObject target, string viewer, bool owner) => target.Flag("enabled") && !target.Flag("is_owner") &&

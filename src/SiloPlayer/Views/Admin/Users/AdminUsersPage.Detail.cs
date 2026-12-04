@@ -75,8 +75,8 @@ public sealed partial class AdminUsersPage
 
         async Task ReadAccessGroupAsync(Task groups)
         {
-            await ReadGroupManagementAsync(generation, groups, reprobeGroupSupport);
-            if (!CanPublish(generation) || GroupAssignmentUnconfirmed(account)) return;
+            var figuresReconciled = await ReadGroupManagementAsync(generation, groups, reprobeGroupSupport);
+            if (!CanPublish(generation) || figuresReconciled || GroupAssignmentUnconfirmed(account)) return;
             await Task.WhenAll(
                 GroupQuotaPath() is { } currentQuota ? DocumentAsync("group-quota", currentQuota, generation) : Task.CompletedTask,
                 Feature("request_usage") ? DocumentAsync("usage", requestUser + "/usage", generation) : Task.CompletedTask);
@@ -100,8 +100,7 @@ public sealed partial class AdminUsersPage
                 await RowsAsync("login-sessions", root + "/login-sessions", generation);
         }
     }
-    private string? GroupQuotaPath() => _review?.User is { } user && user.Text("role") != "admin" && user.Text("access_group_id") is { Length: > 0 } group
-        ? "/api/v2/admin/request-groups/" + AdminUsersApi.Segment(group) + "/limit" : null;
+    private string? GroupQuotaPath() => AdminUsersGroupManagement.GroupQuotaPath(_review?.User);
 
     private string HistoryQuery => "/api/v2/admin/playback-history?user_id=" + AdminUsersApi.Segment(_location.Segment(0)!) + "&days=" + _historyDays +
         (_historyProfile.Length == 0 ? "" : "&profile_id=" + AdminUsersApi.Segment(_historyProfile));
@@ -398,8 +397,12 @@ public sealed partial class AdminUsersPage
         else if (!liveKnown) tiles.Add(StatTile(T("web.admin.users.detail.overview.stats.transcodesNow"), "—"));
         else { var count = watching.Count(row => AdminUsersPresentation.IsVideoTranscode(row)); Against(T("web.admin.users.detail.overview.stats.transcodesNow"), count.ToString(CultureInfo.CurrentCulture), effective.Count("max_transcodes"), count); }
         if (!_rows.ContainsKey("profiles")) tiles.Add(StatTile(T("web.admin.users.detail.overview.stats.profiles"), "—"));
-        else if (groupUnconfirmed) tiles.Add(StatTile(T("web.admin.users.detail.overview.stats.profiles"), Rows("profiles").Count.ToString(CultureInfo.CurrentCulture)));
-        else { var max = effective.Count("max_profiles"); tiles.Add(StatTile(T("web.admin.users.detail.overview.stats.profiles"), Rows("profiles").Count.ToString(CultureInfo.CurrentCulture), max.ToString(CultureInfo.CurrentCulture), max > 0 ? Rows("profiles").Count / (double)max : 0)); }
+        else
+        {
+            var count = Rows("profiles").Count;
+            Against(T("web.admin.users.detail.overview.stats.profiles"), count.ToString(CultureInfo.CurrentCulture),
+                AdminUsersRules.ProfileLimit(user, groupUnconfirmed) ?? 0, count);
+        }
         if (Feature("request_usage"))
         {
             var usage = groupUnconfirmed ? null : Document("usage");
@@ -467,7 +470,7 @@ public sealed partial class AdminUsersPage
 
     private FrameworkElement OverviewProfilesCard(IReadOnlyList<JsonObject> watching)
     {
-        var max = (_review!.User["effective_policy"] as JsonObject).Count("max_profiles");
+        var limit = DisplayedProfileLimit(_review!.User);
         var watchingIds = new HashSet<string>(watching.Select(row => row.Text("profile_id")), StringComparer.Ordinal);
         var profiles = Rows("profiles");
         UIElement body;
@@ -476,8 +479,7 @@ public sealed partial class AdminUsersPage
         else body = RowStack(profiles.Select((profile, index) => ListRow(Avatar(profile.Text("name"), index), profile.Text("name"), null,
             Trailing(watchingIds.Contains(profile.Text("id")) ? T("web.admin.users.detail.common.watchingNow") : profile.Text("last_seen_at").Length > 0 ? LastSeen(profile.Text("last_seen_at")) : T("web.admin.users.detail.common.noDeviceActivity")))));
         var manage = Wire(ActionButton(T("web.admin.users.detail.overview.profiles.manage"), null, "GhostButtonStyle", 28), () => { Navigate(_review.User.Text("id"), "profiles"); return Task.CompletedTask; });
-        return DetailCard(T("web.admin.users.detail.overview.profiles.title"), _rows.ContainsKey("profiles") && !GroupAssignmentUnconfirmed(_review.User.Text("id"))
-            ? T("web.admin.users.detail.common.profilesAllowed", ("count", profiles.Count), ("max", max)) : null, manage, body);
+        return DetailCard(T("web.admin.users.detail.overview.profiles.title"), _rows.ContainsKey("profiles") ? ProfileCountText(profiles.Count, limit) : null, manage, body);
     }
 
     private FrameworkElement DetailsCard()
@@ -557,16 +559,22 @@ public sealed partial class AdminUsersPage
 
     // ── Profiles ───────────────────────────────────────────────────────────────────────────────────────
 
+    private long? DisplayedProfileLimit(JsonObject user) => AdminUsersRules.ProfileLimit(user, GroupAssignmentUnconfirmed(user.Text("id")));
+    private static string ProfileCountText(int count, long? limit) => limit is { } max
+        ? T("web.admin.users.detail.common.profilesAllowed", ("count", count), ("max", max))
+        : T("admin.native.users.profileCount", ("count", count));
+
     private FrameworkElement ProfilesTab()
     {
-        var limit = (_review!.User["effective_policy"] as JsonObject).Count("max_profiles");
+        var limit = DisplayedProfileLimit(_review!.User);
         var profiles = Rows("profiles");
         var panel = new StackPanel { Spacing = 16 };
         UIElement? add = null;
         if (ProfilesManage && _rows.ContainsKey("profiles"))
         {
-            var button = Wire(ActionButton(T("web.admin.users.detail.profiles.add"), "plus"), () => ProfileAsync(null), limit < 1 || profiles.Count < limit);
-            if (limit >= 1 && profiles.Count >= limit) ToolTipService.SetToolTip(button, T("web.admin.users.detail.profiles.atLimit"));
+            var atLimit = limit is { } max && profiles.Count >= max;
+            var button = Wire(ActionButton(T("web.admin.users.detail.profiles.add"), "plus"), () => ProfileAsync(null), !atLimit);
+            if (atLimit) ToolTipService.SetToolTip(button, T("web.admin.users.detail.profiles.atLimit"));
             add = button;
         }
         UIElement body;
@@ -574,7 +582,7 @@ public sealed partial class AdminUsersPage
         else if (profiles.Count == 0) body = Empty(T("web.admin.users.detail.common.noProfiles"));
         else body = RowStack(profiles.Select((profile, index) => ProfileRow(profile, index, profiles.Count)));
         if (!ProfilesManage) panel.Children.Add(Text(T(Manage ? "web.admin.users.detail.profiles.readOnly.unsupported" : "web.admin.users.detail.profiles.readOnly.ownerOnly"), 14, true));
-        panel.Children.Add(DetailCard(T("web.admin.users.detail.profiles.title"), _rows.ContainsKey("profiles") ? T("web.admin.users.detail.common.profilesAllowed", ("count", profiles.Count), ("max", limit)) : null, add, body));
+        panel.Children.Add(DetailCard(T("web.admin.users.detail.profiles.title"), _rows.ContainsKey("profiles") ? ProfileCountText(profiles.Count, limit) : null, add, body));
         return panel;
     }
 
@@ -643,7 +651,8 @@ public sealed partial class AdminUsersPage
     {
         var user = _review!.User;
         var groupUnconfirmed = GroupAssignmentUnconfirmed(user.Text("id"));
-        var profileLimitUnconfirmed = groupUnconfirmed && user["max_profiles"] == null;
+        var profileLimit = DisplayedProfileLimit(user);
+        var profileLimitUnconfirmed = groupUnconfirmed && profileLimit == null;
         var unconfirmed = T(GroupRecoveryText + "inheritedUnconfirmed");
         var effective = user["effective_policy"] as JsonObject;
         var panel = new StackPanel { Spacing = 16 };
@@ -658,7 +667,7 @@ public sealed partial class AdminUsersPage
             KeyValueRow(T("web.admin.users.detail.access.signIn.role"), null, user.Flag("is_owner") ? T("web.admin.users.detail.access.role.owner") : user.Text("role") == "admin" ? T("web.admin.users.detail.access.role.admin") : T("web.admin.users.detail.access.role.user")),
             KeyValueRow(T("web.admin.users.detail.access.signIn.canSignIn"), null, YesNo(user.Flag("enabled"))),
             KeyValueRow(T("web.admin.users.detail.access.signIn.profilesAllowed"), null,
-                profileLimitUnconfirmed ? unconfirmed : effective.Count("max_profiles").ToString(CultureInfo.CurrentCulture),
+                profileLimitUnconfirmed ? unconfirmed : profileLimit?.ToString(CultureInfo.CurrentCulture) ?? "—",
                 _rows.ContainsKey("profiles") ? T("web.admin.users.detail.access.signIn.profilesUsed", ("used", Rows("profiles").Count)) : null,
                 profileLimitUnconfirmed ? null : SourceTag(PolicySource("max_profiles"))),
         ]), id: "UsersAccessSignIn");
@@ -714,7 +723,7 @@ public sealed partial class AdminUsersPage
         if (Policy)
         {
             footer.Children.Add(Action(T("admin.native.users.access.editLimit"), EditQuotaAsync));
-            footer.Children.Add(Action(T("web.admin.users.detail.access.requests.useServerDefault"), () => ResetQuotaAsync(false)));
+            footer.Children.Add(Action(T("admin.native.users.quota.resetAction"), () => ResetQuotaAsync(false)));
             if (Document("quota").Text("limit_mode") == "blocked" || Document("quota").Text("approval_mode") == "blocked")
                 footer.Children.Add(Action(T("web.admin.users.detail.access.requests.resetToDefault"), () => ResetQuotaAsync(true)));
         }

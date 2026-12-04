@@ -27,7 +27,6 @@ public sealed partial class AdminUsersPage
         var operation = id == null ? AdminUsersOperation.CreateProfile : AdminUsersOperation.UpdateProfile;
         if (FormBlocked(operation)) return;
         var review = await FreshReviewAsync(generation);
-        await LoadChoicesAsync(generation, false, true);
         var path = AdminUsersApi.UserPath(review.User.Text("id")) + "/profiles" + (id == null ? "" : "/" + AdminUsersApi.Segment(id));
         async Task<AdminUsersReadback> ReadProfileAsync()
         {
@@ -40,6 +39,10 @@ public sealed partial class AdminUsersPage
             return await ReadProfileDetailAsync(path, id, generation);
         }
         var readback = await ReadProfileAsync();
+        // When the page has no confirmed inherited limit, the Add action checks the fresh account and list instead.
+        if (id == null && AdminUsersRules.ProfileLimit(review.User) is { } limit && readback.Body.Items().Count >= limit)
+            throw new InvalidOperationException(T("web.admin.users.detail.profiles.atLimit"));
+        await LoadChoicesAsync(generation, false, true);
         if (!_workspace.IsCurrent(generation) || XamlRoot == null) return;
         var flags = Document("profile-flags");
         AdminUsersProfileForm MakeForm(AdminUserReview account, AdminUsersReadback baseline, AdminUsersProfileForm? previous = null)

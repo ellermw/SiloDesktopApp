@@ -111,9 +111,14 @@ public sealed partial class AdminUsersPage
         var body = legacyOnly ? AdminUserRequestTerms.ClearLegacy(full.Body!) : new JsonObject { ["limit_mode"] = "inherit", ["approval_mode"] = "inherit", ["max_requests"] = null, ["window_days"] = null };
         var write = new AdminUsersWrite(AdminUsersOperation.Quota, body, Readbacks: [new(path, full.Body!, full.ETag, true)]);
         if (legacyOnly) { await QuickWriteAsync(write, T("admin.native.users.confirmFailed"), generation); return; }
-        var grouped = _review.User.Text("role") != "admin" && _review.User.Text("access_group_id").Length > 0;
-        await ConfirmAsync(new(T("admin.native.users.quota.resetTitle", ("username", AccountName)), T(grouped ? "admin.native.users.quota.resetGroup" : "admin.native.users.quota.resetServer"),
-            T(grouped ? "web.admin.users.detail.access.requests.useGroupDefault" : "web.admin.users.detail.access.requests.useServerDefault")), write, expectedGeneration: generation);
+        await ConfirmFreshAsync(user =>
+        {
+            var unresolved = GroupAssignmentUnconfirmed(user.Text("id"));
+            var grouped = AdminUsersGroupManagement.GroupQuotaPath(user) != null;
+            return new(T("admin.native.users.quota.resetTitle", ("username", user.Text("username"))),
+                T(unresolved ? "admin.native.users.quota.resetUnconfirmed" : grouped ? "admin.native.users.quota.resetGroup" : "admin.native.users.quota.resetServer"),
+                T(unresolved ? "admin.native.users.quota.resetAction" : grouped ? "web.admin.users.detail.access.requests.useGroupDefault" : "web.admin.users.detail.access.requests.useServerDefault"));
+        }, write, expectedGeneration: generation);
     }
 
     private Task CopySensitiveAsync(string value)

@@ -18,6 +18,20 @@ public static class AdminUsersGroupManagement
 
     public static JsonObject Body(bool pinned) => new() { ["pinned"] = pinned };
 
+    public static string? GroupQuotaPath(JsonObject? account) => account.Text("role") != "admin" && account.Text("access_group_id") is { Length: > 0 } group
+        ? "/api/v2/admin/request-groups/" + AdminUsersApi.Segment(group) + "/limit" : null;
+
+    internal static string ProviderInstallationId(JsonObject? state) => (state?["provider"] as JsonObject).Text("installation_id");
+
+    public static string? OutcomeMismatch(AdminUsersReconciliation receipt, JsonObject state, JsonObject account)
+    {
+        if (receipt.RequestedPinned != state.Flag("pinned")) return receipt.RequestedPinned == true ? "pinNotObserved" : "unpinNotObserved";
+        if (receipt.RequestedPinned == true) return receipt.ReviewedGroupId != account.Text("access_group_id") ? "differentGroupPinned" : null;
+        var installation = ProviderInstallationId(state);
+        if (installation.Length == 0) return "unpinProviderMissing";
+        return installation != receipt.ReviewedProviderInstallationId ? "unpinProviderChanged" : null;
+    }
+
     /// <summary>The provider can be absent, but a present provider must identify the installation and report whether it manages the group.</summary>
     public static bool Valid(JsonObject? state) =>
         state is { } && Boolean(state["pinned"]) && Boolean(state["pending"]) &&

@@ -27,16 +27,17 @@ public sealed partial class AdminUsersPage
     private (AdminUsersReconciliation Receipt, string Message)? _groupMismatch;
     private readonly AdminUsersGroupManagementReader _groupReader = new();
 
-    private async Task ReadGroupManagementAsync(long generation, Task groups, bool reprobeUnsupported)
+    private async Task<bool> ReadGroupManagementAsync(long generation, Task groups, bool reprobeUnsupported)
     {
-        if (!CanPublish(generation) || _review is not { } review) return;
+        if (!CanPublish(generation) || _review is not { } review) return false;
         var account = review.User.Text("id");
         GroupManagementRead read;
+        var figuresReconciled = false;
         try
         {
             var result = await _workspace.ReadGroupManagementAsync(generation, _api, _groupReader, account,
                 review.User.Text("role") == "admin", reprobeUnsupported);
-            if (!CanPublish(generation)) return;
+            if (!CanPublish(generation)) return false;
             read = result.Management;
             var reviewedReceipt = false;
             if (result.Account is { } fresh)
@@ -48,21 +49,20 @@ public sealed partial class AdminUsersPage
                 }
                 _data.Review = _review = review = fresh;
                 _data.ReviewedAt = Environment.TickCount64;
-                // Effective usage is assignment-dependent, even though its URL only contains the account ID.
-                EvictRead(_data, "usage");
                 AlignVisibleQueries();
-                if (result.Receipt is { } receipt && ReferenceEquals(receipt, _workspace.ReceiptReview(account, AdminUsersOperation.SetGroupManagement)))
+                if (result.Receipt is { } receipt && read.State is { } state)
                 {
-                    var mismatch = receipt.RequestedPinned != read.State.Flag("pinned")
-                        ? (receipt.RequestedPinned == true ? "pinNotObserved" : "unpinNotObserved")
-                        : receipt.RequestedPinned == true && receipt.ReviewedGroupId != fresh.User.Text("access_group_id")
-                            ? "differentGroupPinned" : null;
-                    if (mismatch != null)
+                    // Publish only the figures staged with this assignment, never a cached or post-label usage read.
+                    InstallFigure("group-quota", result.GroupQuota);
+                    InstallFigure("usage", result.Usage);
+                    figuresReconciled = true;
+                    var mismatch = AdminUsersGroupManagement.OutcomeMismatch(receipt, state, fresh.User);
+                    if (mismatch == null) reviewedReceipt = _workspace.AcceptGroupReadback(generation, receipt);
+                    else if (_workspace.PresentGroupMismatch(generation, receipt) is { } observed)
                     {
-                        _groupMismatch = (receipt, T(GroupRecoveryText + mismatch));
+                        _groupMismatch = (observed, T(GroupRecoveryText + mismatch));
                         reviewedReceipt = true;
                     }
-                    else reviewedReceipt = _workspace.AcceptGroupReadback(generation, receipt);
                 }
             }
             if (read.Kind == GroupManagementReadKind.Ready && _groupError is { } error && error.Epoch == review.Epoch && error.Account == account &&
@@ -97,6 +97,23 @@ public sealed partial class AdminUsersPage
         }
         var assignedName = await assigned;
         if (CanPublish(generation)) _assignedGroup = (assignedId, assignedName);
+        return figuresReconciled;
+
+        void InstallFigure(string key, GroupManagementFigureRead? figure)
+        {
+            EvictRead(_data, key);
+            _loadErrors.Remove(key);
+            if (figure == null) return;
+            if (figure.Document?.Body is not { } body)
+            {
+                _loadErrors[key] = T(GroupRecoveryText + "figuresLoadFailed");
+                return;
+            }
+            _data.Scopes[key] = new(figure.Path);
+            _data.Fresh[key] = Environment.TickCount64;
+            _documents[key] = body;
+            AcceptReloadReadback(generation, figure.Path);
+        }
 
         async Task<string> ResolveGroupNameAsync(string id)
         {

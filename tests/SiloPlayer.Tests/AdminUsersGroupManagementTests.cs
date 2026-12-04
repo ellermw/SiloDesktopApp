@@ -371,9 +371,9 @@ public sealed class AdminUsersGroupManagementTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task PendingGroupWriteSurvivesPageReplacementAndRequiresBothReads(bool leaveDuringPut)
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task PendingGroupWriteSurvivesPageReplacementAndRequiresBothReads(bool leaveDuringPut, bool confirmingReadTimesOut)
     {
         using var kit = AdminMonitorKit.Create();
         using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
@@ -388,6 +388,8 @@ public sealed class AdminUsersGroupManagementTests
         var unavailable = false;
         var transientFailure = false;
         var failAccount = false;
+        var failConfirmingManagement = false;
+        var recoveryManagementReads = 0;
         kit.Http.Respond = async (request, token) =>
         {
             var path = request.RequestUri!.AbsolutePath;
@@ -401,10 +403,15 @@ public sealed class AdminUsersGroupManagementTests
                     group = "3";
                     throw new HttpRequestException("Unpin applied but the response was lost.");
                 }
+                if (failConfirmingManagement && ++recoveryManagementReads >= 2)
+                {
+                    if (confirmingReadTimesOut) throw new TaskCanceledException("Confirming management GET timed out.");
+                    return AdminMonitorKit.Json("{}", HttpStatusCode.ServiceUnavailable);
+                }
                 return transientFailure ? AdminMonitorKit.Json("{}", HttpStatusCode.ServiceUnavailable) :
                     unavailable ? AdminMonitorKit.Json("{}", HttpStatusCode.NotFound) : AdminMonitorKit.Json(State(pinned).ToJsonString());
             }
-            if (path == AdminUsersApi.UserPath("2") && failAccount) return AdminMonitorKit.Json("{}", HttpStatusCode.ServiceUnavailable);
+            if (path == AdminUsersApi.UserPath("2") && failAccount) throw new TaskCanceledException("Account GET timed out.");
             if (request.Method == HttpMethod.Put) return AdminMonitorKit.Json("{}");
             return Reply(request, group: group);
         };
@@ -416,7 +423,7 @@ public sealed class AdminUsersGroupManagementTests
         unavailable = true;
         var next = replacement.Activate();
         var managementReads = kit.Http.Requests.Count(request => request == StateRequest);
-        Task<(GroupManagementRead Management, AdminUserReview? Account, AdminUsersReconciliation? Receipt)>? inFlightRecovery = null;
+        Task<GroupManagementReadback>? inFlightRecovery = null;
         if (leaveDuringPut)
         {
             first.Suspend();
@@ -466,10 +473,19 @@ public sealed class AdminUsersGroupManagementTests
 
         unavailable = false;
         failAccount = true;
-        await Assert.ThrowsAsync<ApiException>(() => replacement.ReadGroupManagementAsync(next, api, reader, "2", isAdmin: false));
-        Assert.True(replacement.NeedsGroupReadback("2"));
-        Assert.True(replacement.NeedsGroupReviewFor("2", editGroup));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => replacement.ReadGroupManagementAsync(next, api, reader, "2", isAdmin: false));
+        Assert.Same(verified, replacement.ReceiptReview("2", AdminUsersOperation.SetGroupManagement));
+        Assert.False(replacement.NeedsGroupReviewFor("2", editGroup));
         failAccount = false;
+        failConfirmingManagement = true;
+        var partial = await replacement.ReadGroupManagementAsync(next, api, reader, "2", isAdmin: false);
+        Assert.True(recoveryManagementReads >= 2);
+        Assert.Equal(GroupManagementReadKind.Failed, partial.Management.Kind);
+        Assert.Null(partial.Account);
+        Assert.Null(partial.Receipt);
+        Assert.Same(verified, replacement.ReceiptReview("2", AdminUsersOperation.SetGroupManagement));
+        Assert.False(replacement.NeedsGroupReviewFor("2", editGroup));
+        failConfirmingManagement = false;
         var recovered = await replacement.ReadGroupManagementAsync(next, api, reader, "2", isAdmin: false);
         Assert.Equal(GroupManagementReadKind.Ready, recovered.Management.Kind);
         Assert.False(recovered.Management.State.Flag("pinned"));
@@ -477,6 +493,10 @@ public sealed class AdminUsersGroupManagementTests
         var receipt = Assert.IsType<AdminUsersReconciliation>(recovered.Receipt);
         Assert.False(receipt.RequestedPinned ?? true);
         Assert.Equal("2", receipt.ReviewedGroupId);
+        Assert.Equal("5", receipt.ReviewedProviderInstallationId);
+        Assert.Null(AdminUsersGroupManagement.OutcomeMismatch(receipt, recovered.Management.State!, recovered.Account!.User));
+        Assert.Same(verified, receipt);
+        Assert.False(replacement.NeedsGroupReviewFor("2", editGroup));
         Assert.True(replacement.NeedsGroupReadback("2"));
         var retired = next;
         next = replacement.Activate(); // The returned account snapshot was discarded before publication.
@@ -538,6 +558,118 @@ public sealed class AdminUsersGroupManagementTests
         }
     }
 
+    [Theory]
+    [InlineData(null, "unpinProviderMissing")]
+    [InlineData("6", "unpinProviderChanged")]
+    public async Task UnpinRequiresAcknowledgmentIfRecoveredProviderIsNotTheOneReviewed(string? installation, string expectedMismatch)
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        using var lease = authority.Capture();
+        using var workspace = new AdminUsersWorkspace(authority);
+        var generation = workspace.Activate();
+        var after = State();
+        if (installation == null) after.Remove("provider");
+        else after["provider"]!["installation_id"] = installation;
+        var wrote = false;
+        var unavailable = true;
+        kit.Http.Respond = (request, _) =>
+        {
+            if (request.RequestUri!.AbsolutePath != AdminUsersGroupManagement.Path("2")) return Task.FromResult(Reply(request));
+            if (request.Method == HttpMethod.Put)
+            {
+                wrote = true;
+                return Task.FromResult(AdminMonitorKit.Json(State().ToJsonString()));
+            }
+            return Task.FromResult(wrote && unavailable ? AdminMonitorKit.Json("{}", HttpStatusCode.NotFound) :
+                AdminMonitorKit.Json((wrote ? after : State(true)).ToJsonString()));
+        };
+        var api = new AdminUsersApi(kit.Client);
+        var review = await api.ReviewAsync(lease, "2");
+        await workspace.WriteAsync(generation, api, review, Change(review, State(true), pinned: false));
+        var reader = new AdminUsersGroupManagementReader();
+        Assert.True((await workspace.ReadGroupManagementAsync(generation, api, reader, "2", isAdmin: false)).Management.Unsupported);
+        workspace.AcceptVerifiedOutcome(generation, workspace.ReceiptReview("2", AdminUsersOperation.SetGroupManagement)!);
+        unavailable = false;
+        var readback = await workspace.ReadGroupManagementAsync(generation, api, reader, "2", isAdmin: false);
+        var receipt = Assert.IsType<AdminUsersReconciliation>(readback.Receipt);
+        Assert.Equal("5", receipt.ReviewedProviderInstallationId);
+        Assert.True(receipt.GroupEditsVerified);
+        Assert.False(readback.Management.State.Flag("pinned"));
+        Assert.Equal(expectedMismatch, AdminUsersGroupManagement.OutcomeMismatch(receipt, readback.Management.State!, readback.Account!.User));
+        var presented = Assert.IsType<AdminUsersReconciliation>(workspace.PresentGroupMismatch(generation, receipt));
+        Assert.False(presented.GroupReadUnavailable);
+        Assert.False(presented.GroupEditsVerified);
+        Assert.True(workspace.NeedsGroupReadback("2"));
+        Assert.True(workspace.AcceptGroupReadback(generation, presented));
+        Assert.False(workspace.NeedsGroupReadback("2"));
+        Assert.Single(kit.Http.Requests, request => request == "PUT " + AdminUsersGroupManagement.Path("2"));
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task ReadbackDiscardsFiguresWhenAssignmentOrRevisionMovesDuringUsage(bool moveGroup, bool keepMoving)
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        using var lease = authority.Capture();
+        using var workspace = new AdminUsersWorkspace(authority);
+        var generation = workspace.Activate();
+        var pinned = false;
+        var group = "2";
+        var revision = 1;
+        var usageReads = 0;
+        kit.Http.Respond = (request, _) =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path == AdminUsersGroupManagement.Path("2"))
+            {
+                if (request.Method == HttpMethod.Put) pinned = true;
+                return Task.FromResult(AdminMonitorKit.Json(State(pinned).ToJsonString()));
+            }
+            if (path == "/api/v2/admin/request-users/2/usage")
+            {
+                if (++usageReads == 1 || keepMoving)
+                {
+                    if (moveGroup) group = group == "2" ? "3" : "2";
+                    else revision++;
+                }
+                return Task.FromResult(AdminMonitorKit.Json($$"""{"max_requests":{{(group == "2" ? 10 : 2)}},"used":1}"""));
+            }
+            if (path.StartsWith("/api/v2/admin/request-groups/", StringComparison.Ordinal))
+            {
+                var id = path.Split('/')[5];
+                return Task.FromResult(AdminMonitorKit.Json($$"""{"group_id":"{{id}}","limit_mode":"custom","max_requests":{{(id == "2" ? 10 : 2)}}}"""));
+            }
+            return Task.FromResult(Reply(request, group: group, revision: revision));
+        };
+        var api = new AdminUsersApi(kit.Client);
+        var review = await api.ReviewAsync(lease, "2");
+        await workspace.WriteAsync(generation, api, review, Change(review, State()));
+        var readback = await workspace.ReadGroupManagementAsync(generation, api, new(), "2", isAdmin: false);
+        Assert.Equal(2, usageReads);
+        Assert.True(workspace.NeedsGroupReadback("2"));
+        if (keepMoving)
+        {
+            Assert.Equal(GroupManagementReadKind.Failed, readback.Management.Kind);
+            Assert.Null(readback.Account);
+            Assert.Null(readback.Receipt);
+            Assert.Null(readback.GroupQuota);
+            Assert.Null(readback.Usage);
+        }
+        else
+        {
+            Assert.NotNull(readback.Receipt);
+            Assert.Equal(group, readback.Account?.User.Text("access_group_id"));
+            Assert.Equal($"\"account-v{revision}\"", readback.Account?.ETag);
+            Assert.Equal(group, readback.GroupQuota?.Document?.Body.Text("group_id"));
+            Assert.Equal(moveGroup ? 2L : 10L, readback.Usage?.Document?.Body.Count("max_requests"));
+        }
+        Assert.Single(kit.Http.Requests, request => request == "PUT " + AdminUsersGroupManagement.Path("2"));
+    }
+
     private static AdminUsersWrite Change(AdminUserReview review, JsonObject reviewed, bool pinned = true) =>
         new(AdminUsersOperation.SetGroupManagement, AdminUsersGroupManagement.Body(pinned),
             Readbacks: [new(AdminUsersGroupManagement.Path(review.User.Text("id")), reviewed)]);
@@ -553,7 +685,7 @@ public sealed class AdminUsersGroupManagementTests
     {
         var path = request.RequestUri!.AbsolutePath;
         if (path == "/api/v2/admin/users/capabilities")
-            return AdminMonitorKit.Json("""{"available":true,"allowed":true,"state":"available","guarded_configuration":true,"access_groups":true}""");
+            return AdminMonitorKit.Json("""{"available":true,"allowed":true,"state":"available","guarded_configuration":true,"access_groups":true,"request_usage":true}""");
         if (path == "/api/v2/admin/plugins/capabilities")
             return AdminMonitorKit.Json($$"""{"state":"available","allowed":true,"env_declarations":true,"revision":"r","group_mapping":{{(supported ? "true" : "false")}}}""");
         if (path == "/api/v2/admin/plugins/installations")

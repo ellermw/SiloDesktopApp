@@ -53,6 +53,20 @@ public sealed class AdminUsersRulesTests
     }
 
     [Fact]
+    public void UnconfirmedGroupHidesOnlyTheInheritedProfileLimit()
+    {
+        var account = Account();
+        account["max_profiles"] = null;
+        account["effective_policy"] = new JsonObject { ["max_profiles"] = 2 };
+        Assert.Equal(2L, AdminUsersRules.ProfileLimit(account));
+        Assert.Null(AdminUsersRules.ProfileLimit(account, assignmentUnconfirmed: true));
+        account["effective_policy"]!["max_profiles"] = 5;
+        Assert.Equal(5L, AdminUsersRules.ProfileLimit(account)); // A fresh Add review must use the current assignment.
+        account["max_profiles"] = 3;
+        Assert.Equal(3L, AdminUsersRules.ProfileLimit(account, assignmentUnconfirmed: true));
+    }
+
+    [Fact]
     public void NonOwnerSelfCannotChangeAdminProfilesOrPins()
     {
         Assert.True(AdminUsersRules.CanManage(Account("1", "admin"), "1", false));

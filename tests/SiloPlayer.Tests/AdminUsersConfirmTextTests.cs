@@ -62,6 +62,15 @@ public sealed class AdminUsersConfirmTextTests
     }
 
     [Fact]
+    public void QuotaResetWithUnresolvedAssignmentDoesNotPromiseEitherSource()
+    {
+        var description = T("admin.native.users.quota.resetUnconfirmed");
+        Assert.Contains("current access group", description);
+        Assert.Contains("if no group terms apply", description);
+        Assert.Equal("Reset request limit", T("admin.native.users.quota.resetAction"));
+    }
+
+    [Fact]
     public void TheImpersonationTextNamesTheAccountItContinuesAs() =>
         Assert.StartsWith("Continue as \"Target\"?", T("web.admin.users.impersonateDialog.descriptionUser", ("username", "Target")));
 }
