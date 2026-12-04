@@ -430,6 +430,8 @@ public sealed partial class EditMetadataDialog
         try
         {
             var item = _item;
+            MediaItemDetail? blockingParent = null;
+            var refused = false;
             int[] locks = [];
             async Task<MediaItemDetail?> Preflight(CancellationToken ct)
             {
@@ -437,14 +439,17 @@ public sealed partial class EditMetadataDialog
                 var parent = await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(_identityOwner, item.ContentId, ct);
                 if (parent.ContentId != item.ContentId || parent.Type != item.Type)
                     throw new InvalidOperationException(ArtworkLoadFailed());
-                if (parent.LockedFields.Contains(ItemArtworkUpload.AllImagesLock) || current.LockedFields.Contains(ItemArtworkUpload.AllImagesLock))
-                    throw new InvalidOperationException(AppStrings.Get("web.admin.metadata.artwork.allLocked", fallback: "All artwork is locked."));
+                if (parent.LockedFields.Contains(ItemArtworkUpload.AllImagesLock)) blockingParent = parent;
+                refused = blockingParent != null || current.LockedFields.Contains(ItemArtworkUpload.AllImagesLock);
+                if (refused || current.LockedFields.Contains(field) == locked) return current;
                 locks = ItemArtworkUpload.UpdateLocks(current.LockedFields, field, locked);
                 return null;
             }
             var detail = await RunOwnedWriteAsync(ct => _api.UpdateMetadataAsync(id, new Dictionary<string, object?> { ["locked_fields"] = locks }, ct),
                 id, preflight: Preflight);
             if (!CurrentOwner) return;
+            if (blockingParent != null) RebaseItem(blockingParent);
+            if (refused) Toast().Error(AppStrings.Get("web.admin.metadata.artwork.allLocked", fallback: "All artwork is locked."));
             if (detail != null && detail.ContentId == id && detail.Type == type && detail.SeriesId == _item.ContentId)
                 UpdateArtworkChild(detail);
             else await LoadArtworkChildAsync(id, type);

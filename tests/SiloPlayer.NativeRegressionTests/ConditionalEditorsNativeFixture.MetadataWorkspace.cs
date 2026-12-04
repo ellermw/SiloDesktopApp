@@ -50,9 +50,11 @@ internal static partial class ConditionalEditorsNativeFixture
             window.AppWindow.Show(false);
             await Task.Delay(180);
             await CaseAsync("metadata workspace movie artwork and text draft", () => MovieWorkspaceAsync(owner, window, wire));
+            await CaseAsync("artwork preflight adopts remote locks without writing", () => RemoteMovieArtworkLocksAsync(owner, wire));
             await CaseAsync("metadata workspace keeps reconciliation locks newer than the preflight", () => ReconciledLocksAsync(owner, wire));
             await CaseAsync("series Discard cancels an episode save before Closed", () => DiscardChildSaveAsync(owner, wire));
             await CaseAsync("metadata workspace inline season artwork", () => SeasonArtworkAsync(owner, window, wire));
+            await CaseAsync("season poster preflight adopts a remote series lock", () => RemoteSeriesArtworkLockAsync(owner, wire));
             await CaseAsync("closing cancels a season poster lock during the child read", () => CloseDuringArtworkLockAsync(owner, wire, client, embedded: false, afterDispatch: false));
             await CaseAsync("closing cancels an embedded artwork lock during the parent read", () => CloseDuringArtworkLockAsync(owner, wire, client, embedded: true, afterDispatch: false));
             await CaseAsync("closing preserves an artwork lock PATCH already dispatched", () => CloseDuringArtworkLockAsync(owner, wire, client, embedded: false, afterDispatch: true));
@@ -204,6 +206,72 @@ internal static partial class ConditionalEditorsNativeFixture
             await showing;
         }
         finally { wire.EpisodeLockGate?.TrySetResult(HttpStatusCode.Conflict); wire.EpisodeLockGate = null; ForceClose(dialog); await showing; }
+    }
+
+    private static async Task RemoteMovieArtworkLocksAsync(FrameworkElement owner, WorkspaceWire wire)
+    {
+        var originalLocks = wire.Movie.LockedFields;
+        wire.Movie.LockedFields = [15, 99];
+        var dialog = new EditMetadataDialog(new MediaItemDetail
+        {
+            ContentId = wire.Movie.ContentId, Type = wire.Movie.Type, Title = wire.Movie.Title, LockedFields = [.. wire.Movie.LockedFields],
+        }) { XamlRoot = owner.XamlRoot };
+        var showing = dialog.ShowAsync();
+        try
+        {
+            var before = wire.Writes.Count;
+            await UntilAsync(() => dialog.CloseButtonText == "Done");
+            Invoke(WorkspaceButton(dialog, "artwork"));
+            await UntilAsync(() => Descendants<ToggleButton>(dialog).Any(toggle => Equals(toggle.Tag, "lock-poster") && toggle.IsEnabled));
+            var poster = Descendants<ToggleButton>(dialog).Single(toggle => Equals(toggle.Tag, "lock-poster"));
+            var all = WorkspaceButton(dialog, "lock-all");
+            Check(poster.IsChecked == false, "the poster was not initially unlocked");
+
+            wire.Movie.LockedFields = [ItemArtworkUpload.AllImagesLock, 15, 99];
+            Toggle(poster);
+            await UntilAsync(() => !poster.IsEnabled && poster.IsChecked == true && all.IsEnabled
+                && Localized.GetContent(all) == "web.admin.metadata.artwork.unlockAll");
+            Check(wire.Writes.Count == before && !dialog.HasSaved, "the refused slot toggle wrote or reported a save");
+
+            wire.Movie.LockedFields = [15, 99];
+            Invoke(all); // A remote editor already unlocked all artwork.
+            await UntilAsync(() => poster.IsEnabled && poster.IsChecked == false
+                && Localized.GetContent(all) == "web.admin.metadata.artwork.lockAll");
+
+            var posterField = ItemArtworkUpload.SlotLock("poster");
+            wire.Movie.LockedFields = [posterField, 15, 99];
+            Toggle(poster); // A remote editor already locked this slot.
+            await UntilAsync(() => poster.IsEnabled && poster.IsChecked == true
+                && Field<MediaItemDetail>(dialog, "_item").LockedFields.Contains(posterField));
+            Check(wire.Writes.Count == before && !dialog.HasSaved, "an already satisfied artwork toggle wrote or reported a save");
+        }
+        finally { ForceClose(dialog); await showing; wire.Movie.LockedFields = originalLocks; }
+    }
+
+    private static async Task RemoteSeriesArtworkLockAsync(FrameworkElement owner, WorkspaceWire wire)
+    {
+        var originalLocks = wire.Series.LockedFields;
+        var dialog = new EditMetadataDialog(new MediaItemDetail
+        {
+            ContentId = wire.Series.ContentId, Type = wire.Series.Type, Title = wire.Series.Title, LockedFields = [.. originalLocks],
+        }) { XamlRoot = owner.XamlRoot };
+        var showing = dialog.ShowAsync();
+        try
+        {
+            var before = wire.Writes.Count;
+            await UntilAsync(() => dialog.CloseButtonText == "Done");
+            Invoke(WorkspaceButton(dialog, "artwork"));
+            await UntilAsync(() => Descendants<ToggleButton>(dialog).Any(toggle => Equals(toggle.Tag, "lock-season-poster") && toggle.IsEnabled));
+            var poster = Descendants<ToggleButton>(dialog).Single(toggle => Equals(toggle.Tag, "lock-season-poster"));
+            var all = WorkspaceButton(dialog, "lock-all");
+
+            wire.Series.LockedFields = [.. originalLocks, ItemArtworkUpload.AllImagesLock];
+            Toggle(poster);
+            await UntilAsync(() => !poster.IsEnabled && poster.IsChecked == true && all.IsEnabled
+                && Localized.GetContent(all) == "web.admin.metadata.artwork.unlockAll");
+            Check(wire.Writes.Count == before && !dialog.HasSaved, "the inherited lock refusal wrote or reported a save");
+        }
+        finally { ForceClose(dialog); await showing; wire.Series.LockedFields = originalLocks; }
     }
 
     private static async Task ReconciledLocksAsync(FrameworkElement owner, WorkspaceWire wire)

@@ -227,6 +227,8 @@ public sealed partial class EditMetadataDialog
         {
             var item = _item;
             var hostItem = _workspaceHost?._item;
+            MediaItemDetail? blockingParent = null;
+            var refused = false;
             int[] locks = [];
             int[]? writtenLocks = null;
             async Task<MediaItemDetail?> Preflight(CancellationToken ct)
@@ -237,17 +239,17 @@ public sealed partial class EditMetadataDialog
                     throw new InvalidOperationException(ArtworkLoadFailed());
                 if (field != ItemArtworkUpload.AllImagesLock)
                 {
-                    var parentLocked = false;
                     if (hostItem != null)
                     {
                         var parent = await catalog.GetItemDetailAsync(_identityOwner, hostItem.ContentId, ct);
                         if (parent.ContentId != hostItem.ContentId || parent.Type != hostItem.Type)
                             throw new InvalidOperationException(ArtworkLoadFailed());
-                        parentLocked = parent.LockedFields.Contains(ItemArtworkUpload.AllImagesLock);
+                        if (parent.LockedFields.Contains(ItemArtworkUpload.AllImagesLock)) blockingParent = parent;
                     }
-                    if (parentLocked || current.LockedFields.Contains(ItemArtworkUpload.AllImagesLock))
-                        throw new InvalidOperationException(AppStrings.Get("web.admin.metadata.artwork.allLocked", fallback: "All artwork is locked."));
+                    refused = blockingParent != null || current.LockedFields.Contains(ItemArtworkUpload.AllImagesLock);
                 }
+                // Settle with the validated detail so observers see the refusal without a write.
+                if (refused || current.LockedFields.Contains(field) == locked) return current;
                 locks = ItemArtworkUpload.UpdateLocks(current.LockedFields, field, locked);
                 return null;
             }
@@ -257,8 +259,10 @@ public sealed partial class EditMetadataDialog
                 writtenLocks = saved?.LockedFields.ToArray() ?? locks;
             }, preflight: Preflight);
             if (!CurrentOwner) return;
+            if (blockingParent != null && _workspaceHost is { CurrentOwner: true } host) host.RebaseItem(blockingParent);
             if (detail != null) RebaseItem(detail);
             else if (writtenLocks != null) _item.LockedFields = [.. writtenLocks];
+            if (refused) Toast().Error(AppStrings.Get("web.admin.metadata.artwork.allLocked", fallback: "All artwork is locked."));
         }
         catch (OperationCanceledException) when (!CurrentOwner) { }
         catch (Exception ex) { if (CurrentOwner) Toast().Error(ex); }
