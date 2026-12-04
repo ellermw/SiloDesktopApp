@@ -27,7 +27,7 @@ public partial class SiloApiClient
             if (!response.IsSuccessStatusCode)
             {
                 string code = "request_failed";
-                string? detail = null;
+                string? detail = null, serverText = null;
                 try
                 {
                     using var problem = JsonDocument.Parse(bytes);
@@ -47,12 +47,19 @@ public partial class SiloApiClient
                                 detail = text.GetString();
                         }
                     }
+                    // The group rules' own refusals explain themselves (the rules changed since they were read; values the server would not take): the section shows that sentence, bounded and redacted.
+                    if (path.Contains("/group-mapping", StringComparison.Ordinal) && response.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.PreconditionFailed or HttpStatusCode.UnprocessableEntity or HttpStatusCode.PreconditionRequired)
+                    {
+                        var text = problem.RootElement.TryGetProperty("detail", out var said) && said.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(said.GetString()) ? said.GetString()
+                            : problem.RootElement.TryGetProperty("title", out var titled) && titled.ValueKind == JsonValueKind.String ? titled.GetString() : null;
+                        serverText = AdminSignInText.Plain(LocalLog.RedactDiagnosticText(text ?? ""), 500);
+                    }
                     // A change to a plugin field the deployment owns is a 422 validation problem whose error entry carries the code managed_by_environment. Only that identifier is read; no server text crosses.
                     if (code == "validation_failed" && problem.RootElement.TryGetProperty("errors", out var entries) && entries.ValueKind == JsonValueKind.Array
                         && entries.EnumerateArray().Any(e => e.ValueKind == JsonValueKind.Object && e.TryGetProperty("code", out var entryCode) && entryCode.ValueKind == JsonValueKind.String && entryCode.GetString() == "managed_by_environment")) code = "managed_by_environment";
                 }
                 catch (JsonException) { }
-                throw new AdminAccessException(code, (int)response.StatusCode, uncertain: method != HttpMethod.Get && ((int)response.StatusCode >= 500 || response.StatusCode == HttpStatusCode.RequestTimeout), detail: detail);
+                throw new AdminAccessException(code, (int)response.StatusCode, uncertain: method != HttpMethod.Get && ((int)response.StatusCode >= 500 || response.StatusCode == HttpStatusCode.RequestTimeout), detail: detail, serverText: serverText);
             }
             if (response.StatusCode != expected) throw new AdminAccessException("invalid_response", uncertain: method != HttpMethod.Get);
             if (expected == HttpStatusCode.NoContent)
@@ -74,12 +81,14 @@ public partial class SiloApiClient
     }
 }
 
-public sealed class AdminAccessException(string code, int status = 0, bool uncertain = false, string? detail = null)
+public sealed class AdminAccessException(string code, int status = 0, bool uncertain = false, string? detail = null, string? serverText = null)
     : Exception(MessageFor(code, status, uncertain, detail))
 {
     public string Code { get; } = code;
     public int Status { get; } = status;
     public bool Uncertain { get; } = uncertain;
+    /// <summary>The server's own explanation of a refusal on the sign-in group rules (bounded and redacted plain text); null for every other request and refusal.</summary>
+    public string? ServerText { get; } = serverText;
     /// <summary>A definite answer that changed nothing and leaves the screen valid (for example 409 conflict): the admin may correct the cause and try again without a reload.</summary>
     public bool Refusal => !Uncertain && Code is "conflict" or "policy_domain_enabled";
     private static string MessageFor(string code, int status, bool uncertain, string? detail) => uncertain

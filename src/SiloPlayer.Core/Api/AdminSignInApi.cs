@@ -79,5 +79,86 @@ public sealed class AdminSignInApi(SiloApiClient client)
         foreach (var step in result.Steps) { step.Label = Safe(step.Label); step.Message = Safe(step.Message); }
         return result;
     }
+
+    // ── Access groups from provider groups (official Silo Server a55887d31) ──
+    /// <summary>
+    /// Whether the server offers the group rules (<c>group_mapping: true</c> in the plugin administration capabilities). A server that predates them answers 404, or
+    /// leaves the flag out or false: no section, no error and no request to the group-rule routes. Any failure to read the document means the same; only a retired page
+    /// ends the read with an exception.
+    /// </summary>
+    public async Task<bool> GroupMappingAvailableAsync(MonitorAuthorityLease owner)
+    {
+        try
+        {
+            var document = (await client.AdminAccessSendAsync<AdminPluginFeatureDocument>(owner, HttpMethod.Get, "/api/v2/admin/plugins/capabilities").ConfigureAwait(false)).Body;
+            return document.GroupMapping;
+        }
+        catch (AdminAccessException) { return false; }
+    }
+
+    /// <summary>One provider's group rules with the ETag a save of them must send.</summary>
+    public async Task<AdminGroupMappingRead> GroupMappingAsync(MonitorAuthorityLease owner, string installationId, CancellationToken ct = default)
+    {
+        var response = await client.AdminAccessSendAsync<AdminGroupMapping>(owner, HttpMethod.Get, Root(installationId) + "/group-mapping", ct: ct).ConfigureAwait(false);
+        AdminSignInGroupMappingRules.Validate(response.Body);
+        return new(response.Body, StrongTag(response.ETag));
+    }
+
+    /// <summary>
+    /// Saves the rules once, against the ETag of the read the draft started from. Nothing is retried or replayed: a stale tag is 412, another save that won is 409, and an
+    /// answer that never came is an unknown outcome the page says so about.
+    /// </summary>
+    public async Task<AdminGroupMappingRead> SaveGroupMappingAsync(MonitorAuthorityLease owner, string installationId, string etag, IReadOnlyDictionary<string, object?> body)
+    {
+        var response = await client.AdminAccessSendAsync<AdminGroupMapping>(owner, HttpMethod.Put, Root(installationId) + "/group-mapping", body, etag: etag).ConfigureAwait(false);
+        AdminSignInGroupMappingRules.Validate(response.Body);
+        // A saved answer without a usable tag is still a save: the section reads the rules again for the tag.
+        return new(response.Body, TryStrongTag(response.ETag) ?? "");
+    }
+
+    /// <summary>One page of linked accounts an administrator keeps (pinned), 50 at a time.</summary>
+    public async Task<AdminAccessPage<AdminGroupMappingAccount>> GroupMappingAccountsAsync(MonitorAuthorityLease owner, string installationId, string? cursor, CancellationToken ct = default)
+    {
+        var path = AdminPaging.WithPage(Root(installationId) + "/group-mapping/accounts?pinned=true", AdminSignInGroupMappingRules.AccountPageSize, cursor);
+        var page = Bounded((await client.AdminAccessSendAsync<AdminBoundedPage<AdminGroupMappingAccount>>(owner, HttpMethod.Get, path, ct: ct).ConfigureAwait(false)).Body, cursor, AdminSignInGroupMappingRules.AccountPageSize, AdminSignInGroupMappingRules.AccountPageSize);
+        foreach (var account in page.Items) { if (account == null) throw new AdminAccessException("invalid_response"); AdminAccessRules.Id(account.Id); AdminSignInGroupMappingRules.Validate(account); }
+        return page;
+    }
+
+    /// <summary>Hands the chosen accounts to the rules, once. The answer is how many were handed over.</summary>
+    public async Task<long> AdoptGroupMappingAccountsAsync(MonitorAuthorityLease owner, string installationId, IReadOnlyList<string> userIds)
+    {
+        if (userIds.Count is 0 or > AdminSignInGroupMappingRules.MaxAdoptedAtOnce) throw new ArgumentException("Choose the accounts to hand over.");
+        foreach (var id in userIds) AdminAccessRules.Id(id);
+        var result = (await client.AdminAccessSendAsync<AdminGroupMappingAdoptResult>(owner, HttpMethod.Post, Root(installationId) + "/group-mapping/adopt", AdminSignInGroupMappingRules.AdoptBody(userIds)).ConfigureAwait(false)).Body;
+        if (result.Adopted < 0) throw new AdminAccessException("invalid_response", uncertain: true);
+        return result.Adopted;
+    }
+
+    /// <summary>The access groups the fallback and every rule pick from, read a page of 100 at a time (at most ten pages).</summary>
+    public async Task<IReadOnlyList<AdminSignInAccessGroup>> AccessGroupsAsync(MonitorAuthorityLease owner, CancellationToken ct = default)
+    {
+        var groups = new List<AdminSignInAccessGroup>(); var cursors = new HashSet<string>(StringComparer.Ordinal); string? cursor = null;
+        for (var pages = 0; pages < 10; pages++)
+        {
+            var page = Bounded((await client.AdminAccessSendAsync<AdminBoundedPage<AdminSignInAccessGroup>>(owner, HttpMethod.Get, AdminPaging.WithPage("/api/v2/admin/access-groups", 100, cursor), ct: ct).ConfigureAwait(false)).Body, cursor, 100, 1000);
+            foreach (var group in page.Items) { if (group == null) throw new AdminAccessException("invalid_response"); AdminAccessRules.Id(group.Id); group.Name ??= ""; if (groups.All(g => g.Id != group.Id)) groups.Add(group); }
+            cursor = page.Page!.NextCursor;
+            if (cursor == null) return groups;
+            if (!cursors.Add(cursor)) throw new AdminAccessException("invalid_response");
+        }
+        return groups;
+    }
+
+    /// <summary>A page the way every admin list is checked, except that a bounded list the server does not paginate omits <c>page</c> (the schema allows it) and is then the whole list.</summary>
+    private static AdminAccessPage<T> Bounded<T>(AdminBoundedPage<T> read, string? cursor, int size, int whole)
+    {
+        var page = new AdminAccessPage<T> { Items = read.Items, Page = read.Page };
+        if (page.Items != null && page.Page == null && page.Items.Count <= whole) { page.Page = new() { HasMore = false }; return page; }
+        return AdminAccessRules.Page(page, cursor, size);
+    }
+    private static string StrongTag(string? tag) => TryStrongTag(tag) ?? throw new AdminAccessException("invalid_response");
+    private static string? TryStrongTag(string? tag) => !string.IsNullOrEmpty(tag) && tag.Length <= 256 && !tag.StartsWith("W/", StringComparison.Ordinal) ? tag : null;
+
     private static string Root(string id) => "/api/v2/admin/plugins/installations/" + AdminAccessRules.Id(id);
 }
