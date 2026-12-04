@@ -161,7 +161,6 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
         _listData = new(); _detailData = new(); _data = new(); _rows = _data.Rows; _detailAccount = null; _dataEpoch = null;
         _listIdentity = null; _listOffset = 0; _pendingRender = 0; _displayPage = 0; _search = "";
         _filters.Clear(); _usersResults = null; _settingIdentity = null;
-        _groupView = null; _groupError = null; _assignedGroup = null; _groupMismatch = null;
         _loadErrors.Clear(); _review = null; _body.Children.Clear(); _body.Children.Add(_notice);
     }
     private void RetirePageActions()
@@ -181,9 +180,8 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
         _preview?.Dispose(); _preview = null;
     }
     private Task LoadAsync(AdminRouteRequest request) => LoadLocationAsync(request, force: true);
-    private Task LoadLocationAsync(AdminRouteRequest request, bool force) => LoadUsersLocationAsync(request, force, reprobeGroupSupport: force);
 
-    private async Task LoadUsersLocationAsync(AdminRouteRequest request, bool force, bool reprobeGroupSupport)
+    private async Task LoadLocationAsync(AdminRouteRequest request, bool force)
     {
         if (!_activePage) return;
         if (_workspaceDisposed) { _workspace = CreateWorkspace(); _workspaceDisposed = false; }
@@ -194,8 +192,6 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
         var account = request.Segment(0);
         var changedTab = previousAccount != account || (previous.Get("tab") ?? "users") != (request.Get("tab") ?? "users");
         _location = request; // Recovery must retry the intended route even if activation fails.
-        _groupView = null; _assignedGroup = null; _groupMismatch = null;
-        if (previousAccount != account) _groupError = null;
         CancelPageActions();
         _loading = _loadingLocation = true; _actionBusy = false; _pendingRender = 0;
         var generation = _generation;
@@ -264,7 +260,7 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
                 QueueReadRender(generation);
             }
             if (account == null) await ReadListAsync(generation);
-            else await ReadDetailAsync(generation, reprobeGroupSupport);
+            else await ReadDetailAsync(generation);
             if (!CanPublish(generation)) return;
             _notice.Text = ""; _loading = _loadingLocation = false; _pendingRender = 0;
             RenderAt();
@@ -309,14 +305,12 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
     {
         if (_dialog != null || XamlRoot == null) return;
         var generation = _generation;
-        var group = pending.Operation == AdminUsersOperation.SetGroupManagement;
         var scope = pending.Collection ? $"the change to {pending.Path}"
             : pending.Operation == AdminUsersOperation.ViewAs ? "the temporary sign-in for this account" : "the password reset for this account";
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot, Title = "Confirm separate verification",
-            Content = Text(group ? AdminUsersUi.T(GroupRecoveryText + "verifyDescription") :
-                $"Confirm only if you verified the outcome of {scope} outside this page. This clears the review requirement without retrying the previous request."),
+            Content = Text($"Confirm only if you verified the outcome of {scope} outside this page. This clears the review requirement without retrying the previous request."),
             PrimaryButtonText = "Confirm verification", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Close,
         };
         _dialog = dialog;
@@ -336,7 +330,6 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
         EvictRead(_listData, "users"); EvictRead(_listData, "groups");
         _listData.Review = null; _listData.ReviewedAt = null;
         _detailData = new(); _settingIdentity = null;
-        _groupView = null; _groupError = null; _assignedGroup = null; _groupMismatch = null;
         _data = _location.Segment(0) == null ? _listData : _detailData;
         _rows = _data.Rows; _review = null;
         _filters.Clear(); _usersResults = null;
