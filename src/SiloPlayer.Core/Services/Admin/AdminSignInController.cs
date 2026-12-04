@@ -26,6 +26,9 @@ public sealed class AdminSignInController(AdminSignInApi api, AdminServerSetting
     private readonly Dictionary<(string Provider, string Schema), AdminSignInConfigWrite> _drafts = [];
     private readonly Dictionary<string, bool> _auto = [];
     public AdminSignInCapabilities? Capabilities { get; private set; }
+    private AdminSignInGroupMappingSection? _groupMapping;
+    /// <summary>The "Access groups from provider groups" section: its own state, reads and saves, apart from the page's settings and save bar. It reads the server only when the server offers it.</summary>
+    public AdminSignInGroupMappingSection GroupMapping => _groupMapping ??= new(api, () => Owner, Notify);
     public IReadOnlyList<AdminSignInProvider> Providers { get; private set; } = [];
     public IReadOnlyList<AdminAccessAccount> Accounts { get; private set; } = [];
     public string? AccountCursor { get; private set; }
@@ -74,7 +77,7 @@ public sealed class AdminSignInController(AdminSignInApi api, AdminServerSetting
         Providers = []; Accounts = []; AccountCursor = null; Capabilities = null; Managed = []; EnvManaged = AdminEnvManagedSettings.None; PublicUrl = ""; Loaded = ProvidersKnown = _accountsRead = false;
         ProviderError = LocalPasswordError = null; _confirmedPasswordOff = null;
         TestResults = new Dictionary<string, AdminSignInTestResult>(); TestFailures = new Dictionary<string, string>(); LastChange = null; RestartKeys = new();
-        _applied = _secretErased = false; _why = _note = null;
+        _applied = _secretErased = false; _why = _note = null; _groupMapping?.Reset();
     }
     /// <summary>Records which settings the environment sets: a key it sets loses its draft and is never sent. Called under the controller's publish.</summary>
     private void ApplyEnvironment(AdminEnvManagedSettings environment)
@@ -167,6 +170,7 @@ public sealed class AdminSignInController(AdminSignInApi api, AdminServerSetting
             {
                 var providers = await api.GetInstallationsAsync(owner).ConfigureAwait(false);
                 Publish(owner, () => { Providers = providers; ProvidersKnown = true; });
+                await OpenGroupMappingAsync(owner, providers).ConfigureAwait(false);
             }
             else Publish(owner, () => { Providers = []; ProvidersKnown = true; });
         }
@@ -474,6 +478,8 @@ public sealed class AdminSignInController(AdminSignInApi api, AdminServerSetting
                 Providers = refreshed; Message = done; PruneManagedDrafts();
                 if (Capabilities is { Available: true }) { ProvidersKnown = true; ProviderError = null; }
             });
+            // A provider turned on or off, or set up again, can change what the group rules may do and which accounts they place (official: that refreshes the admin users data).
+            if (providersChanged) await RefreshGroupMappingAsync(owner, refreshed).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!owner.IsCurrent) { throw; }
         catch
@@ -488,6 +494,19 @@ public sealed class AdminSignInController(AdminSignInApi api, AdminServerSetting
                 Message = done + " The provider list could not be refreshed: reload to see the current provider state.";
             });
         }
+    }
+    /// <summary>The group rules are an extra: whatever goes wrong reading them leaves the rest of the page as it is. Only a retired page ends the read.</summary>
+    private async Task OpenGroupMappingAsync(MonitorAuthorityLease owner, IReadOnlyList<AdminSignInProvider> providers)
+    {
+        try { await GroupMapping.OpenAsync(owner, providers).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (!owner.IsCurrent) { throw; }
+        catch (Exception) { GroupMapping.Reset(); Notify(); }
+    }
+    private async Task RefreshGroupMappingAsync(MonitorAuthorityLease owner, IReadOnlyList<AdminSignInProvider> providers)
+    {
+        try { await GroupMapping.RefreshAsync(owner, providers).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (!owner.IsCurrent) { throw; }
+        catch (Exception) { }
     }
     /// <summary>The four binding fields a write restates, as a read shows them (a missing row or field reads as the server's defaults).</summary>
     private static (bool Enabled, bool Auto, bool DefaultLogin, int Order) RowOf(AdminSignInProvider p) => (p.Binding?.Enabled == true, p.Binding?.AutoProvision ?? true, p.Binding?.DefaultLogin ?? false, p.Binding?.DisplayOrder ?? 1);
