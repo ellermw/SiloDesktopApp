@@ -165,6 +165,7 @@ public sealed partial class AdminSignInSettingsPage : Page, IAdminGutterScrollPa
             if (_groups.TryGetValue("keys", out var keys)) keys.State(Controller.Dirty(AdminSignInController.UserKeys), "");
         }
         finally { _sync = false; }
+        RenderMapping();
     }
 
     private void Build()
@@ -173,7 +174,7 @@ public sealed partial class AdminSignInSettingsPage : Page, IAdminGutterScrollPa
         _sync = true;
         try
         {
-            AdminAccessPageUi.ClearPrivateControls(_ui.Fields); _ui.Fields.Children.Clear(); _settings.Clear(); _passwordMinimum = null; _settingRows.Clear(); _groups.Clear(); _providerFields.Clear(); _auto.Clear(); _networkEnabled.Clear(); _usernames.Clear(); _syncs.Clear(); _breakGlass = null; _loadMore = null;
+            AdminAccessPageUi.ClearPrivateControls(_ui.Fields); _ui.Fields.Children.Clear(); _settings.Clear(); _passwordMinimum = null; _settingRows.Clear(); _groups.Clear(); _providerFields.Clear(); _auto.Clear(); _networkEnabled.Clear(); _usernames.Clear(); _syncs.Clear(); _breakGlass = null; _loadMore = null; ResetMapping();
             // An unavailable or failed read leaves the provider list the same empty instance, so what Build draws from it is recorded beside the list.
             _built = true; _builtProviders = Controller.Providers; _builtCapabilities = Controller.Capabilities; _builtProviderError = Controller.ProviderError; _builtProvidersKnown = Controller.ProvidersKnown;
             var settingKeys = _builtSettingKeys = Controller.SupportedKeys;
@@ -213,6 +214,8 @@ public sealed partial class AdminSignInSettingsPage : Page, IAdminGutterScrollPa
             {
                 AddSetting(sso, AdminSignInController.EmailMatch, "emailMatch"); sso.Add(U.Text(T("page.emailMatchWarning"), 12, true));
             }
+            // The group rules belong between the provider and the network sign-in; the section draws itself, and only when the server offers it.
+            AddMappingHost();
             var network = Controller.Providers.Where(p => p.Network).ToArray();
             if (network.Length > 0)
             {
