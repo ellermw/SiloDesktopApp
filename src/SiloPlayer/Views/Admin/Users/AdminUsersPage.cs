@@ -161,7 +161,7 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
         _listData = new(); _detailData = new(); _data = new(); _rows = _data.Rows; _detailAccount = null; _dataEpoch = null;
         _listIdentity = null; _listOffset = 0; _pendingRender = 0; _displayPage = 0; _search = "";
         _filters.Clear(); _usersResults = null; _settingIdentity = null;
-        _groupView = null; _groupError = null; _assignedGroup = null;
+        _groupView = null; _groupError = null; _assignedGroup = null; _groupMismatch = null;
         _loadErrors.Clear(); _review = null; _body.Children.Clear(); _body.Children.Add(_notice);
     }
     private void RetirePageActions()
@@ -194,7 +194,7 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
         var account = request.Segment(0);
         var changedTab = previousAccount != account || (previous.Get("tab") ?? "users") != (request.Get("tab") ?? "users");
         _location = request; // Recovery must retry the intended route even if activation fails.
-        _groupView = null; _assignedGroup = null;
+        _groupView = null; _assignedGroup = null; _groupMismatch = null;
         if (previousAccount != account) _groupError = null;
         CancelPageActions();
         _loading = _loadingLocation = true; _actionBusy = false; _pendingRender = 0;
@@ -336,7 +336,7 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
         EvictRead(_listData, "users"); EvictRead(_listData, "groups");
         _listData.Review = null; _listData.ReviewedAt = null;
         _detailData = new(); _settingIdentity = null;
-        _groupView = null; _groupError = null; _assignedGroup = null;
+        _groupView = null; _groupError = null; _assignedGroup = null; _groupMismatch = null;
         _data = _location.Segment(0) == null ? _listData : _detailData;
         _rows = _data.Rows; _review = null;
         _filters.Clear(); _usersResults = null;

@@ -142,7 +142,7 @@ internal static class AdminUsersNativeFixture
                     "{\"session_id\":\"h2\",\"media_item_id\":\"m2\",\"media_title\":\"Dune: Part Two\",\"profile_id\":\"p3\",\"profile_name\":\"Kids\",\"play_method\":\"transcode\",\"ended_at\":\"" + Ago(TimeSpan.FromDays(2)) + "\",\"end_position_seconds\":1800,\"duration_seconds\":9960,\"completed\":false}," +
                     "{\"session_id\":\"h3\",\"media_item_id\":\"m3\",\"media_title\":\"Pilot\",\"series_title\":\"Andor\",\"season_number\":1,\"episode_number\":1,\"profile_id\":\"p2\",\"profile_name\":\"Primary\",\"play_method\":\"direct_stream\",\"ended_at\":\"" + Ago(TimeSpan.FromDays(5)) + "\",\"end_position_seconds\":2700,\"duration_seconds\":2800,\"completed\":true}," +
                     "{\"session_id\":\"h4\",\"media_item_id\":\"m4\",\"media_title\":\"Blade Runner 2049\",\"profile_id\":\"p2\",\"profile_name\":\"Primary\",\"play_method\":\"remux\",\"ended_at\":\"" + Ago(TimeSpan.FromDays(9)) + "\",\"end_position_seconds\":9000,\"duration_seconds\":9840,\"completed\":false}");
-            if (path.EndsWith("/usage", StringComparison.Ordinal)) return Json("{\"requests_enabled\":true,\"allowed\":true,\"unlimited\":false,\"used\":3,\"max_requests\":10,\"window_days\":7}");
+            if (path.EndsWith("/usage", StringComparison.Ordinal)) return Json($$"""{"requests_enabled":true,"allowed":true,"unlimited":false,"used":3,"max_requests":{{(GroupCapability != null && AssignedGroup == "g2" ? 2 : 10)}},"window_days":7}""");
             if (path.EndsWith("/watch-summary", StringComparison.Ordinal)) return Json("{\"watched_seconds\":66000,\"plays\":42}");
             if (path.EndsWith("/ips", StringComparison.Ordinal))
                 return Items("{\"client_ip\":\"192.168.1.20\",\"first_seen\":\"" + Ago(TimeSpan.FromDays(80)) + "\",\"last_seen\":\"" + Ago(TimeSpan.FromHours(2)) + "\",\"request_count\":18400,\"location\":\"local\"}," +
@@ -215,6 +215,11 @@ internal static class AdminUsersNativeFixture
                 return Items("""{"id":"5","plugin_id":"silo.auth.oidc","capabilities":[{"type":"auth_provider.v1","id":"c1","display_name":"OIDC"}],"global_configs":[{"key":"display_name","value":{"value":"Acme SSO"}}]}""");
             if (path == "/api/v2/admin/access-groups/101")
                 return FailExpectedGroup ? new(HttpStatusCode.NotFound) : Json("""{"id":"101","name":"Later group"}""");
+            if (GroupCapability != null && path is "/api/v2/admin/request-groups/g1/limit" or "/api/v2/admin/request-groups/g2/limit")
+            {
+                var group = path.Split('/')[5];
+                return Json($$"""{"group_id":"{{group}}","limit_mode":"custom","max_requests":{{(group == "g1" ? 10 : 2)}},"window_days":7,"approval_mode":"manual"}""");
+            }
             if (path == "/api/v2/admin/users/2" && request.Method == HttpMethod.Get && FailGroupAccountOnce)
             {
                 FailGroupAccountOnce = false;
@@ -234,11 +239,13 @@ internal static class AdminUsersNativeFixture
                         return new(HttpStatusCode.UnprocessableEntity) { Content = new StringContent("""{"detail":"The provider has not reported this account's groups yet."}""", Encoding.UTF8, "application/json") };
                     }
                     if (RefuseGroupWrite == "empty") return new(HttpStatusCode.BadRequest) { Content = new StringContent("{}", Encoding.UTF8, "application/json") };
+                    if (RefuseGroupWrite == "lost-before") throw new HttpRequestException("Synthetic pin write not applied.");
+                    if (RefuseGroupWrite == "moved-before-pin") { AssignedGroup = "g2"; Version++; }
                     GroupPinned = JsonNode.Parse(GroupWrites.Last())!["pinned"]!.GetValue<bool>();
                     if (!GroupPinned && AssignOnUnpin is { } reassigned)
                     {
                         AssignedGroup = ExpectedGroup = reassigned;
-                        FailGroupAccountOnce = true;
+                        FailGroupAccountOnce = RefuseGroupWrite == "lost";
                         Version++;
                     }
                     if (RefuseGroupWrite == "lost")
@@ -1332,6 +1339,8 @@ internal static class AdminUsersNativeFixture
                 Check(workspace.ReceiptReview("2", AdminUsersOperation.SetGroupManagement)?.Path == AdminUsersGroupManagement.Path("2") &&
                     !workspace.NeedsReloadReview && Has(stale) && !Has("Family"),
                     "a lost receipt and failed account reload leave only the affected group stale and blocked");
+                Check(Has(AdminUsersText.T("admin.native.users.groupManagement.inheritedUnconfirmed")) && !Has("3 / 10") &&
+                    !Has("10 per 7 days · Group #g1; Manual approval · Group #g1"), "a failed refresh hides cached inherited terms and usage");
                 await InvokeAsync(Link(G("retry")));
                 await SettledAsync(() => Has(G("loadFailed")) && Has(G("retry")) && Ready(users));
                 Check(workspace.NeedsGroupReadback("2") && Has(stale) && !Has("Guests"),
@@ -1372,6 +1381,66 @@ internal static class AdminUsersNativeFixture
                 server.FailExpectedGroup = true;
                 await Show("2", "access");
                 Check(Has("101"), "an unreadable assigned group name falls back to its ID");
+
+                foreach (var (mode, warning, status, group) in new[]
+                {
+                    ("lost-before", "pinNotObserved", "managedByRule", "Family"),
+                    ("moved-before-pin", "differentGroupPinned", "pinned", "Guests"),
+                })
+                {
+                    server.ResetGroup();
+                    server.RefuseGroupWrite = mode;
+                    await Show("2", "access");
+                    Check(Has(AdminUsersText.T("admin.native.users.groupManagement.pinScope")), "the pin action describes which group the server keeps");
+                    await InvokeAsync(Link(G("pin")));
+                    var mismatch = AdminUsersText.T("admin.native.users.groupManagement." + warning);
+                    await SettledAsync(() => Ready(users) && Has(mismatch));
+                    Check(workspace.NeedsGroupReadback("2") && Has(G(status)) && Has(group) && !Has(G("pin")) && !Has(G("unpin")),
+                        "a mismatched readback shows the observed assignment and requires review before another change");
+                    await InvokeAsync(Link(AdminUsersText.T("admin.native.users.groupManagement.acknowledgeReadback")));
+                    Check(!workspace.NeedsGroupReadback("2") && !Has(mismatch) && server.GroupWrites.Count == 1,
+                        "acknowledging the observed assignment never replays the write");
+                }
+
+                server.ResetGroup();
+                server.GroupPinned = true;
+                server.AssignOnUnpin = "g2";
+                await Show("2", "access");
+                Check(Has("3 / 10"), "the original group supplies effective usage");
+                var services = SiloPlayer.App.Services;
+                var authority = services.GetRequiredService<AdminMonitorAuthority>();
+                var api = services.GetRequiredService<AdminUsersApi>();
+                using (var writer = new AdminUsersWorkspace(authority))
+                using (var lease = authority.Capture())
+                {
+                    var generation = writer.Activate();
+                    var review = await api.ReviewAsync(lease, "2");
+                    var state = await api.ReadGroupManagementAsync(lease, "2");
+                    server.GroupWriteArrived = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    var release = server.HoldGroupWrite = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    var put = writer.WriteAsync(generation, api, review, new(AdminUsersOperation.SetGroupManagement, AdminUsersGroupManagement.Body(false),
+                        Readbacks: [new(AdminUsersGroupManagement.Path("2"), state)]));
+                    try
+                    {
+                        await server.GroupWriteArrived.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                        await Show("2", "overview");
+                        Check(Has(stale) && Has(AdminUsersText.T("admin.native.users.groupManagement.policyUnconfirmed")) &&
+                            !Descendants(body).OfType<TextBlock>().Any(block => block.Text.Contains("Family", StringComparison.Ordinal)),
+                            "Overview does not show the old group as the source of the account's limits");
+                        var usageReads = server.Requests.Count(request => request == "GET /api/v2/admin/request-users/2/usage");
+                        var quotaReads = server.Requests.Count(request => request == "GET /api/v2/admin/request-users/2/limit");
+                        var reopen = CallAsync(users, "LoadAsync", new AdminRouteRequest(AdminRoute.Users, new Dictionary<string, string> { ["tab"] = "access" }) { Segments = ["2"] });
+                        await SettledAsync(() => server.Requests.Count(request => request == "GET /api/v2/admin/request-users/2/limit") > quotaReads);
+                        Check(!reopen.IsCompleted && server.Requests.Count(request => request == "GET /api/v2/admin/request-users/2/usage") == usageReads,
+                            "Access waits for the assignment before reading effective usage");
+                        release.SetResult();
+                        await put;
+                        await reopen.WaitAsync(TimeSpan.FromSeconds(5));
+                        Check(Has("3 / 2") && Has("2 per 7 days · Group #g2; Manual approval · Group #g2") && !Has("3 / 10"),
+                            "reconciled Access shows both the new group's terms and its effective usage");
+                    }
+                    finally { release.TrySetResult(); }
+                }
                 server.GroupCapability = null; server.ResetGroup();
                 readerField.SetValue(users, new AdminUsersGroupManagementReader());
                 await Show(null, "users");

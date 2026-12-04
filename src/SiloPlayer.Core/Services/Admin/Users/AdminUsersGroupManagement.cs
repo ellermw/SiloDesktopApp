@@ -28,10 +28,10 @@ public static class AdminUsersGroupManagement
 
     internal static bool MatchesReviewedControl(JsonObject reviewed, JsonObject current) =>
         Valid(current) && reviewed.Flag("pinned") == current.Flag("pinned") && reviewed.Flag("pending") == current.Flag("pending") &&
-        reviewed["provider"] is JsonObject before && current["provider"] is JsonObject after &&
+        (reviewed["provider"] is null && current["provider"] is null || reviewed["provider"] is JsonObject before && current["provider"] is JsonObject after &&
         before.Text("installation_id") == after.Text("installation_id") && before.Text("plugin_id") == after.Text("plugin_id") &&
         before.Flag("managed") == after.Flag("managed") && before.Text("mapping_state") == after.Text("mapping_state") &&
-        before.Text("reason") == after.Text("reason") && before.Text("expected_access_group_id") == after.Text("expected_access_group_id");
+        before.Text("reason") == after.Text("reason") && before.Text("expected_access_group_id") == after.Text("expected_access_group_id"));
 
     /// <summary>Official <c>statusText</c>: pinned first, then rules off, then the reason the rules gave.</summary>
     public static string StatusKey(bool pinned, bool managed, string reason)

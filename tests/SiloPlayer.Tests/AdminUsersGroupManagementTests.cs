@@ -386,6 +386,7 @@ public sealed class AdminUsersGroupManagementTests
         var group = "2";
         var pinned = true;
         var unavailable = false;
+        var transientFailure = false;
         var failAccount = false;
         kit.Http.Respond = async (request, token) =>
         {
@@ -400,7 +401,8 @@ public sealed class AdminUsersGroupManagementTests
                     group = "3";
                     throw new HttpRequestException("Unpin applied but the response was lost.");
                 }
-                return unavailable ? AdminMonitorKit.Json("{}", HttpStatusCode.NotFound) : AdminMonitorKit.Json(State(pinned).ToJsonString());
+                return transientFailure ? AdminMonitorKit.Json("{}", HttpStatusCode.ServiceUnavailable) :
+                    unavailable ? AdminMonitorKit.Json("{}", HttpStatusCode.NotFound) : AdminMonitorKit.Json(State(pinned).ToJsonString());
             }
             if (path == AdminUsersApi.UserPath("2") && failAccount) return AdminMonitorKit.Json("{}", HttpStatusCode.ServiceUnavailable);
             if (request.Method == HttpMethod.Put) return AdminMonitorKit.Json("{}");
@@ -414,7 +416,7 @@ public sealed class AdminUsersGroupManagementTests
         unavailable = true;
         var next = replacement.Activate();
         var managementReads = kit.Http.Requests.Count(request => request == StateRequest);
-        Task<(GroupManagementRead Management, AdminUserReview? Account)>? inFlightRecovery = null;
+        Task<(GroupManagementRead Management, AdminUserReview? Account, AdminUsersReconciliation? Receipt)>? inFlightRecovery = null;
         if (leaveDuringPut)
         {
             first.Suspend();
@@ -451,6 +453,12 @@ public sealed class AdminUsersGroupManagementTests
         Assert.True(pending.GroupReadUnavailable);
         replacement.AcceptVerifiedOutcome(next, pending);
         Assert.False(replacement.NeedsGroupReviewFor("2", editGroup));
+        transientFailure = true;
+        Assert.Equal(GroupManagementReadKind.Failed, (await replacement.ReadGroupManagementAsync(next, api, reader, "2", isAdmin: false)).Management.Kind);
+        var verified = Assert.IsType<AdminUsersReconciliation>(replacement.ReceiptReview("2", AdminUsersOperation.SetGroupManagement));
+        Assert.True(verified.GroupReadUnavailable && verified.GroupEditsVerified);
+        Assert.False(replacement.NeedsGroupReviewFor("2", editGroup));
+        transientFailure = false;
         await replacement.WriteAsync(next, api, fresh, editGroup);
         Assert.Equal(2, kit.Http.Requests.Count(request => request == "PUT /api/v2/admin/users/2"));
         Assert.True(replacement.NeedsGroupReadback("2"));
@@ -466,8 +474,68 @@ public sealed class AdminUsersGroupManagementTests
         Assert.Equal(GroupManagementReadKind.Ready, recovered.Management.Kind);
         Assert.False(recovered.Management.State.Flag("pinned"));
         Assert.Equal("3", recovered.Account?.User.Text("access_group_id"));
+        var receipt = Assert.IsType<AdminUsersReconciliation>(recovered.Receipt);
+        Assert.False(receipt.RequestedPinned ?? true);
+        Assert.Equal("2", receipt.ReviewedGroupId);
+        Assert.True(replacement.NeedsGroupReadback("2"));
+        var retired = next;
+        next = replacement.Activate(); // The returned account snapshot was discarded before publication.
+        Assert.Throws<MonitorAuthorityRetiredException>(() => { replacement.AcceptGroupReadback(retired, receipt); });
+        Assert.True(replacement.NeedsGroupReadback("2"));
+        var published = await replacement.ReadGroupManagementAsync(next, api, reader, "2", isAdmin: false);
+        Assert.Equal("3", published.Account?.User.Text("access_group_id"));
+        Assert.True(replacement.AcceptGroupReadback(next, Assert.IsType<AdminUsersReconciliation>(published.Receipt)));
         Assert.False(replacement.NeedsGroupReadback("2"));
         Assert.Single(kit.Http.Requests, request => request == "PUT " + AdminUsersGroupManagement.Path("2"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReadbackRetriesWhenManagementChangesAroundTheAccountRead(bool keepsChanging)
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        using var lease = authority.Capture();
+        using var workspace = new AdminUsersWorkspace(authority);
+        var generation = workspace.Activate();
+        var pinned = true;
+        var group = "2";
+        var recovering = false;
+        var reads = 0;
+        kit.Http.Respond = (request, _) =>
+        {
+            if (request.RequestUri!.AbsolutePath != AdminUsersGroupManagement.Path("2")) return Task.FromResult(Reply(request, group: group));
+            if (request.Method == HttpMethod.Put)
+            {
+                pinned = false; group = "3"; recovering = true;
+                return Task.FromResult(AdminMonitorKit.Json(State(false).ToJsonString()));
+            }
+            var response = AdminMonitorKit.Json(State(pinned).ToJsonString());
+            if (recovering && (++reads == 1 || keepsChanging))
+            {
+                // Another administrator's assignment pins the account after the first management GET.
+                pinned = !pinned; group = "4";
+            }
+            return Task.FromResult(response);
+        };
+        var api = new AdminUsersApi(kit.Client);
+        var review = await api.ReviewAsync(lease, "2");
+        await workspace.WriteAsync(generation, api, review, Change(review, State(true), pinned: false));
+        var recovered = await workspace.ReadGroupManagementAsync(generation, api, new(), "2", isAdmin: false);
+        Assert.Equal(3, reads);
+        Assert.True(workspace.NeedsGroupReadback("2"));
+        if (keepsChanging)
+        {
+            Assert.Equal(GroupManagementReadKind.Failed, recovered.Management.Kind);
+            Assert.Null(recovered.Account);
+        }
+        else
+        {
+            Assert.Equal(GroupManagementReadKind.Ready, recovered.Management.Kind);
+            Assert.Equal("4", recovered.Account?.User.Text("access_group_id"));
+            Assert.True(recovered.Management.State.Flag("pinned"));
+        }
     }
 
     private static AdminUsersWrite Change(AdminUserReview review, JsonObject reviewed, bool pinned = true) =>

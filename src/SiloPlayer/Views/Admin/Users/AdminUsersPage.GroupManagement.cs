@@ -24,6 +24,7 @@ public sealed partial class AdminUsersPage
     private (string Id, string Name)? _assignedGroup;
     private GroupManagementView? _groupView;
     private GroupManagementError? _groupError;
+    private (AdminUsersReconciliation Receipt, string Message)? _groupMismatch;
     private readonly AdminUsersGroupManagementReader _groupReader = new();
 
     private async Task ReadGroupManagementAsync(long generation, Task groups, bool reprobeUnsupported)
@@ -37,6 +38,7 @@ public sealed partial class AdminUsersPage
                 review.User.Text("role") == "admin", reprobeUnsupported);
             if (!CanPublish(generation)) return;
             read = result.Management;
+            var reviewedReceipt = false;
             if (result.Account is { } fresh)
             {
                 if (!AdminUsersRules.Available(fresh.Capabilities))
@@ -46,10 +48,25 @@ public sealed partial class AdminUsersPage
                 }
                 _data.Review = _review = review = fresh;
                 _data.ReviewedAt = Environment.TickCount64;
+                // Effective usage is assignment-dependent, even though its URL only contains the account ID.
+                EvictRead(_data, "usage");
                 AlignVisibleQueries();
+                if (result.Receipt is { } receipt && ReferenceEquals(receipt, _workspace.ReceiptReview(account, AdminUsersOperation.SetGroupManagement)))
+                {
+                    var mismatch = receipt.RequestedPinned != read.State.Flag("pinned")
+                        ? (receipt.RequestedPinned == true ? "pinNotObserved" : "unpinNotObserved")
+                        : receipt.RequestedPinned == true && receipt.ReviewedGroupId != fresh.User.Text("access_group_id")
+                            ? "differentGroupPinned" : null;
+                    if (mismatch != null)
+                    {
+                        _groupMismatch = (receipt, T(GroupRecoveryText + mismatch));
+                        reviewedReceipt = true;
+                    }
+                    else reviewedReceipt = _workspace.AcceptGroupReadback(generation, receipt);
+                }
             }
             if (read.Kind == GroupManagementReadKind.Ready && _groupError is { } error && error.Epoch == review.Epoch && error.Account == account &&
-                (reprobeUnsupported && error.CapabilityRefusal || result.Account != null && error.Message == UnconfirmedPageText))
+                (reprobeUnsupported && error.CapabilityRefusal || reviewedReceipt && error.Message == UnconfirmedPageText))
                 _groupError = null;
         }
         catch (Exception error) when (CanPublish(generation) && AdminUsersApi.CanRetainAfterReadFailure(error))
@@ -67,7 +84,7 @@ public sealed partial class AdminUsersPage
             ? null : new(review, read.State);
         if (_loading) QueueReadRender(generation);
         var assignedId = review.User.Text("access_group_id");
-        var assigned = review.User.Text("role") != "admin" && !_workspace.NeedsGroupReadback(account) ? ResolveGroupNameAsync(assignedId) : Task.FromResult("");
+        var assigned = review.User.Text("role") != "admin" && !GroupAssignmentUnconfirmed(account) ? ResolveGroupNameAsync(assignedId) : Task.FromResult("");
         if (read.State?["provider"] is JsonObject provider && review.User.Text("role") != "admin")
         {
             var providerLabel = _workspace.ReadAsync(generation, (lease, token) =>
@@ -92,9 +109,13 @@ public sealed partial class AdminUsersPage
         }
     }
 
+    private bool GroupAssignmentUnconfirmed(string account) =>
+        _workspace.ReceiptReview(account, AdminUsersOperation.SetGroupManagement) is { } receipt &&
+        !ReferenceEquals(receipt, _groupMismatch?.Receipt);
+
     private string AssignedAccessGroup(JsonObject user)
     {
-        if (_workspace.NeedsGroupReadback(user.Text("id"))) return T(GroupRecoveryText + "assignmentUnconfirmed");
+        if (GroupAssignmentUnconfirmed(user.Text("id"))) return T(GroupRecoveryText + "assignmentUnconfirmed");
         if (user.Text("role") == "admin") return T("web.admin.users.list.adminGroupNone");
         var id = user.Text("access_group_id");
         if (id.Length == 0) return T("web.admin.users.detail.access.library.noGroup");
@@ -143,7 +164,8 @@ public sealed partial class AdminUsersPage
             return Wire(button, run, enabled);
         }
         var pending = _workspace.ReceiptReview(account, AdminUsersOperation.SetGroupManagement);
-        if (pending == null && view?.State is { } state && state["provider"] is JsonObject provider)
+        var mismatch = _groupMismatch is { } observed && ReferenceEquals(pending, observed.Receipt) ? observed.Message : null;
+        if ((pending == null || mismatch != null) && view?.State is { } state && state["provider"] is JsonObject provider)
         {
             var name = AdminNameText.SingleLine(view.Provider.Length > 0 ? view.Provider : provider.Text("plugin_id"));
             var expected = view.ExpectedGroup.Length > 0 ? view.ExpectedGroup : provider.Text("expected_access_group_id");
@@ -151,17 +173,31 @@ public sealed partial class AdminUsersPage
             var pinned = state.Flag("pinned");
             stack.Children.Add(Line(T(AdminUsersGroupManagement.StatusKey(pinned, provider.Flag("managed"), provider.Text("reason")), ("provider", name), ("group", expected))));
             if (state.Flag("pending")) stack.Children.Add(Line(T(GroupText + "pending")));
-            if (manageable)
+            if (manageable && pending == null)
+            {
+                if (!pinned) stack.Children.Add(Line(T(GroupRecoveryText + "pinScope")));
                 stack.Children.Add(Link(pinned ? T(GroupText + "unpin", ("provider", name)) : T(GroupText + "pin"),
                     () => SetGroupPinnedAsync(review, state), enabled: !_workspace.NeedsReloadReview));
+            }
         }
-        else if (view is { State: null } || pending != null && !_loadingLocation)
+        else if (mismatch == null && (view is { State: null } || pending != null && !_loadingLocation))
         {
             var unavailable = pending?.GroupReadUnavailable == true;
             stack.Children.Add(Line(T(unavailable ? GroupRecoveryText + "recoveryUnavailable" : GroupText + "loadFailed"), isError: true));
             stack.Children.Add(Link(T(GroupText + "retry"), RetryGroupManagementAsync));
             if (unavailable && pending is { GroupEditsVerified: false })
                 stack.Children.Add(Link(T(GroupRecoveryText + "verify"), () => ConfirmSeparateVerificationAsync(pending)));
+        }
+        if (mismatch != null && pending != null)
+        {
+            stack.Children.Add(Line(mismatch, isError: true));
+            var generation = _generation;
+            stack.Children.Add(Link(T(GroupRecoveryText + "acknowledgeReadback"), () =>
+            {
+                if (_workspace.AcceptGroupReadback(generation, pending)) _groupMismatch = null;
+                RenderAt();
+                return Task.CompletedTask;
+            }));
         }
         if (error != null) stack.Children.Add(Line(error, isError: true));
         return stack.Children.Count == 0 ? null : stack;
