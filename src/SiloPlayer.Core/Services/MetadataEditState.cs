@@ -55,6 +55,10 @@ public sealed class MetadataEditState
             if (ValuesEqual(Fields[key], _original[key])) Fields[key] = value;
             _original[key] = value;
         }
+        // A confirmed snapshot that already matches a manual toggle settles it.
+        // Dirty fields still derive their automatic locks independently.
+        foreach (var (field, locked) in _overrides.ToArray())
+            if (item.LockedFields.Contains(field) == locked) _overrides.Remove(field);
     }
     public void SetLock(int field, bool locked, IReadOnlyCollection<int>? baseline = null)
     {

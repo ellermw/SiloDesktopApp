@@ -10,7 +10,8 @@ namespace SiloPlayer.Views.Dialogs;
 
 public sealed partial class EditMetadataDialog
 {
-    private bool _observingWrite, _writeRefreshFailed, _updatingForm, _reconcileAgain;
+    private bool _observingWrite, _writeRefreshFailed, _updatingForm;
+    private Task<ItemMetadataWriteRegistry.Settlement>? _nextWriteSettlement;
     private readonly TextBlock _writeStatus = new() { TextWrapping = TextWrapping.Wrap, FontSize = 12 };
     private readonly Button _retryWriteRefresh = new() { Visibility = Visibility.Collapsed };
     private StackPanel? _writeNotice;
@@ -45,7 +46,7 @@ public sealed partial class EditMetadataDialog
         if (owner != _identityOwner || itemId != _item.ContentId) return;
         // Capture the shared task before posting to the dispatcher: even a
         // write that finishes before that post runs must reach this opening.
-        var pending = _api.PendingWrites.WaitForIdleAsync(owner, itemId, _lifetime.Token);
+        var pending = _api.PendingWrites.PendingSettlement(owner, itemId);
         if (!DispatcherQueue.HasThreadAccess)
         {
             DispatcherQueue.TryEnqueue(() => _ = FollowPendingWritesAsync(pending: pending));
@@ -54,31 +55,38 @@ public sealed partial class EditMetadataDialog
         _ = FollowPendingWritesAsync(pending: pending);
     }
 
-    private async Task FollowPendingWritesAsync(bool retry = false, Task<MediaItemDetail?>? pending = null)
+    private async Task FollowPendingWritesAsync(bool retry = false, Task<ItemMetadataWriteRegistry.Settlement>? pending = null)
     {
         if (!CurrentOwner) return;
-        if (_observingWrite) { _reconcileAgain = true; return; }
-        if (!retry && pending == null && !_api.PendingWrites.IsPending(_identityOwner, _item.ContentId)) return;
+        pending ??= _api.PendingWrites.PendingSettlement(_identityOwner, _item.ContentId);
+        if (_observingWrite) { if (pending != null) _nextWriteSettlement = pending; return; }
+        if (!retry && pending == null) return;
+        var needsRetry = _writeRefreshFailed;
         _observingWrite = true; _writeRefreshFailed = false; RefreshWriteControls();
         try
         {
-            MediaItemDetail? refreshed;
             do
             {
-                _reconcileAgain = false;
-                refreshed = await (pending ?? _api.PendingWrites.WaitForIdleAsync(_identityOwner, _item.ContentId, _lifetime.Token));
-                pending = null;
+                _nextWriteSettlement = null;
+                var settled = pending == null ? new ItemMetadataWriteRegistry.Settlement(null, retry) : await pending.WaitAsync(_lifetime.Token);
                 if (!CurrentOwner) return;
-                // A failed reconciliation must never expose stale locks to Save.
-                if (refreshed == null)
+                var refreshed = settled.Detail;
+                // A failed reconciliation or an explicit refresh must never expose stale locks to Save.
+                if (refreshed == null && (settled.RequiresRefresh || retry))
                 {
                     using var read = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
                     read.CancelAfter(TimeSpan.FromSeconds(30));
                     refreshed = await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(_identityOwner, _item.ContentId, read.Token);
                 }
+                retry = false;
                 if (!CurrentOwner) return;
-                RebaseItem(refreshed);
-            } while (_reconcileAgain || _api.PendingWrites.IsPending(_identityOwner, _item.ContentId));
+                if (refreshed != null) { RebaseItem(refreshed); needsRetry = false; }
+                var next = _api.PendingWrites.PendingSettlement(_identityOwner, _item.ContentId) ?? _nextWriteSettlement;
+                // An overlapping reservation can notify us about the same settlement task.
+                if (next == null || ReferenceEquals(next, pending)) break;
+                pending = next;
+            } while (true);
+            _writeRefreshFailed = needsRetry;
         }
         catch (OperationCanceledException) when (!CurrentOwner) { }
         catch (Exception)
@@ -96,6 +104,7 @@ public sealed partial class EditMetadataDialog
         _updatingForm = true;
         try
         {
+            _unconfirmedLegacyArtworkLock = false;
             _state.Rebase(refreshed); _item = refreshed;
             foreach (var (key, input) in _textInputs) input.Text = _state.Fields[key]?.ToString() ?? "";
             foreach (var (key, input) in _numberInputs) input.Value = _state.Fields[key] is double value ? value : double.NaN;
@@ -117,10 +126,8 @@ public sealed partial class EditMetadataDialog
         RefreshSeasonBrowse();
     }
 
-    private Task<MediaItemDetail?> RunOwnedWriteAsync(Func<CancellationToken, Task> write, string? targetId = null)
-        => RunOwnedWriteIfNeededAsync(async ct => { await write(ct); return true; }, targetId);
-
-    private async Task<MediaItemDetail?> RunOwnedWriteIfNeededAsync(Func<CancellationToken, Task<bool>> write, string? targetId = null)
+    private async Task<MediaItemDetail?> RunOwnedWriteAsync(Func<CancellationToken, Task> write, string? targetId = null,
+        Func<CancellationToken, Task<MediaItemDetail?>>? preflight = null)
     {
         var owner = _identityOwner;
         var access = _client.CaptureContext().AccessGeneration;
@@ -138,7 +145,7 @@ public sealed partial class EditMetadataDialog
             RetireWrite();
             return await _api.PendingWrites.RunAsync(owner, itemId, async ct =>
             {
-                if (!await write(ct)) return;
+                await write(ct);
                 if (CurrentOwner)
                 {
                     HasSaved = true;
@@ -153,7 +160,7 @@ public sealed partial class EditMetadataDialog
                 var refreshed = await catalog.GetItemDetailAsync(owner, itemId, ct);
                 if (!CurrentIdentity()) throw new OperationCanceledException(ct);
                 return refreshed;
-            }, _lifetime.Token, authority.Token);
+            }, _lifetime.Token, authority.Token, preflight);
         }
         finally
         {

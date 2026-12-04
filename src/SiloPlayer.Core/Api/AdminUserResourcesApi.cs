@@ -11,7 +11,7 @@ public sealed partial class AdminUserResourcesApi(SiloApiClient client)
     public const int PageSize = 100;
     public const int MaxConfigurationRows = 2000;
     private const int MaxUnpagedRows = 2000;
-    private const string Groups = "/api/v2/admin/access-groups";
+    internal const string Groups = "/api/v2/admin/access-groups";
     private const string Users = "/api/v2/admin/users";
 
     public Task<JsonElement> GroupCapabilitiesAsync(MonitorAuthorityLease owner, CancellationToken ct = default) => ReadAsync(owner, Users + "/capabilities", ct);

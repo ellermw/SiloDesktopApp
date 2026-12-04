@@ -66,6 +66,7 @@ internal static partial class ConditionalEditorsNativeFixture
             await CaseAsync("person diff clear pending rejection retry", () => PersonSaveAsync(owner, wire));
             await CaseAsync("image immediate apply Cancel", () => ImageAsync(owner, wire, false));
             await CaseAsync("image current lock merge with metadata save", () => ImageAsync(owner, wire, true));
+            await CaseAsync("legacy image readback does not replay a remotely removed lock", () => ImageAsync(owner, wire, true, unlockRemotely: true));
             await CaseAsync("image pending tab switch keeps submitted type", () => ImageTabSwitchAsync(owner, wire));
             await CaseAsync("image close reopen retains write until refetch", () => ImageReopenAsync(owner, wire));
             await CaseAsync("save succeeds and publishes despite failed refetch", () => AcceptedWriteFailedRefetchAsync(owner, wire, false));
@@ -288,13 +289,14 @@ internal static partial class ConditionalEditorsNativeFixture
         }
         finally { wire.PatchGate?.TrySetResult(Response(HttpStatusCode.OK, JsonSerializer.Serialize(Person(), Json))); dialog.Hide(); await showing; }
     }
-    private static async Task ImageAsync(FrameworkElement owner, Wire wire, bool saveMetadata)
+    private static async Task ImageAsync(FrameworkElement owner, Wire wire, bool saveMetadata, bool unlockRemotely = false)
     {
         wire.Reset(); wire.ImageGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
         var dialog = new EditMetadataDialog(Movie()) { XamlRoot = owner.XamlRoot }; var showing = dialog.ShowAsync(); await Task.Delay(150);
         try
         {
-            Box(dialog, "Title").Text = "Image and Title"; Section(dialog, "Images"); await Task.Delay(100);
+            if (!unlockRemotely) Box(dialog, "Title").Text = "Image and Title";
+            Section(dialog, "Images"); await Task.Delay(100);
             var images = Field<Dictionary<string, StackPanel>>(dialog, "_sections")["images"];
             var grid = images.Children.OfType<WrapPanel>().Single(); Invoke(grid.Children.OfType<Button>().Last());
             var apply = images.Children.OfType<Button>().Single(); Invoke(apply); await UntilAsync(() => wire.Writes.Count == 1);
@@ -303,7 +305,18 @@ internal static partial class ConditionalEditorsNativeFixture
             await CaptureAsync(dialog, "edit-metadata-image-pending.png");
             wire.ImageGate.SetResult(Response(HttpStatusCode.OK, "{}")); await UntilAsync(() => dialog.IsPrimaryButtonEnabled);
             Check(dialog.HasSaved && Descendants<TextBlock>(grid).Any(text => text.Text == "Current"), "applied image did not immediately update current state");
-            if (saveMetadata)
+            if (unlockRemotely)
+            {
+                Check(Field<MediaItemDetail>(dialog, "_item").LockedFields.Contains(10), "image readback did not confirm the artwork lock");
+                wire.DetailItem = Movie(); // Another editor removes the artwork lock after readback.
+                Invoke(Field<StackPanel>(dialog, "_navigation").Children.OfType<Button>().Single(button => Equals(button.Tag, "ids")));
+                Field<Dictionary<string, TextBox>>(dialog, "_textInputs")["imdb_id"].Text = "tt1234567";
+                Save(dialog); await UntilAsync(() => showing.Status != Windows.Foundation.AsyncStatus.Started);
+                var payload = wire.Writes.Last().Body;
+                Check(wire.Writes.Count == 2 && payload.EnumerateObject().Select(value => value.Name).SequenceEqual(["imdb_id"])
+                    && payload.GetProperty("imdb_id").GetString() == "tt1234567", "an ID-only save replayed the removed artwork lock");
+            }
+            else if (saveMetadata)
             {
                 Save(dialog); await showing; var payload = wire.Writes.Last().Body;
                 Check(payload.GetProperty("title").GetString() == "Image and Title" && payload.GetProperty("locked_fields").EnumerateArray().Select(value => value.GetInt32()).SequenceEqual(new[] { 0, 3, 10 }), "metadata save did not merge current image lock");
@@ -352,7 +365,9 @@ internal static partial class ConditionalEditorsNativeFixture
                 await UntilAsync(() => !Field<bool>(dialog, "_imagePending") && Field<bool>(dialog, "_writeRefreshFailed"));
                 Check(!dialog.IsPrimaryButtonEnabled && Field<Button>(dialog, "_retryWriteRefresh").Visibility == Visibility.Visible, "Failed reconciliation did not guard Save with Retry.");
                 Check(Descendants<TextBlock>(images!).Any(text => text.Text == "Current"), "Accepted image did not update Current after refetch failed.");
-                Check(Field<MetadataEditState>(dialog, "_state").EffectiveLocks(Movie().LockedFields).Contains(10), "Accepted image lost its local artwork lock.");
+                Check(Field<TextBlock>(dialog, "_lockedCount").Text == "2 locked"
+                    && !Field<MetadataEditState>(dialog, "_state").CaptureLockEdits().ContainsKey(10),
+                    "Accepted image lost its local lock indicator or added it to the metadata draft.");
                 wire.DetailGate = null;
                 Invoke(Field<Button>(dialog, "_retryWriteRefresh"));
                 await UntilAsync(() => dialog.IsPrimaryButtonEnabled);
@@ -553,6 +568,7 @@ internal static partial class ConditionalEditorsNativeFixture
         foreach (var editTitle in new[] { true, false })
         {
             wire.Reset();
+            wire.FailDetailAfterFirst = !editTitle;
             var book = new MediaItemDetail { ContentId = "fixture-audiobook", Type = "audiobook", Title = "Fixture Book" };
             wire.DetailItem = new() { ContentId = book.ContentId, Type = book.Type, Title = book.Title, LockedFields = [42, 0] };
             var dialog = new EditMetadataDialog(book) { XamlRoot = owner.XamlRoot }; var showing = dialog.ShowAsync();
@@ -570,7 +586,9 @@ internal static partial class ConditionalEditorsNativeFixture
                     Check(dialog.HasSaved && body.GetProperty("title").GetString() == "Edited Book" && !body.TryGetProperty("locked_fields", out _),
                         "metadata PATCH carried an already satisfied lock or lost the field edit");
                 }
-                else Check(wire.Writes.Count == 0 && !dialog.HasSaved, "a satisfied lock-only draft dispatched or reported a write");
+                else Check(wire.Writes.Count == 0 && !dialog.HasSaved
+                    && wire.Reads.Count(path => path == "/api/v2/catalog/items/fixture-audiobook") == 1
+                    && !Field<bool>(dialog, "_writeRefreshFailed"), "a satisfied lock-only draft dispatched, reported or reconciled a write");
             }
             finally { dialog.Hide(); await showing; }
         }
@@ -602,7 +620,8 @@ internal static partial class ConditionalEditorsNativeFixture
             await registry.WaitForIdleAsync(identity, book.ContentId, cleanup.Token);
             await UntilAsync(() => !Field<bool>(dialog, "_pending"));
         }
-        Check(wire.Writes.Count == 0 && !dialog.HasSaved, "Cancel during pre-save read still performed a PATCH");
+        Check(wire.Writes.Count == 0 && !dialog.HasSaved && wire.DetailReads == 1,
+            "Cancel during pre-save read dispatched or reconciled a PATCH");
     }
 
     private static async Task AudiobookMatchAsync(FrameworkElement owner, Wire wire, AuthService auth)
@@ -756,6 +775,7 @@ internal static partial class ConditionalEditorsNativeFixture
         public TaskCompletionSource<HttpResponseMessage>? PatchGate, ImageGate, DetailGate;
         public TaskCompletionSource? DetailReadCanceled;
         public int DetailReads;
+        public bool FailDetailAfterFirst;
         public int? TranslationTotal;
         // Artwork upload: every multipart request, a gate to hold the reply, a failure to answer with, and the slot whose upload the list now offers.
         private readonly List<UploadRequest> _uploads = [];
@@ -769,6 +789,7 @@ internal static partial class ConditionalEditorsNativeFixture
         {
             lock (_writes) _writes.Clear(); lock (_reads) _reads.Clear(); lock (_uploads) _uploads.Clear();
             _applied = false; PatchGate = ImageGate = DetailGate = null; DetailReadCanceled = null; DetailReads = 0; DetailItem = null; MatchHintsUri = null;
+            FailDetailAfterFirst = false;
             UploadGate = null; UploadFailure = null; RichImages = false; _uploadedSlot = null; ImageListReads = 0;
         }
         private string ImageList()
@@ -833,7 +854,9 @@ internal static partial class ConditionalEditorsNativeFixture
                 try { return await held.Task.WaitAsync(ct); }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { DetailReadCanceled?.TrySetResult(); throw; }
             }
-            var movie = DetailItem ?? Movie(); if (_applied) movie.LockedFields = [3, 10];
+            if (FailDetailAfterFirst && request.Method == HttpMethod.Get && path.StartsWith("/api/v2/catalog/items/")
+                && Reads.Count(read => read == path) > 1) return Response(HttpStatusCode.ServiceUnavailable, "{}");
+            var movie = DetailItem ?? Movie(); if (_applied && DetailItem == null) movie.LockedFields = [3, 10];
             return Response(HttpStatusCode.OK, JsonSerializer.Serialize(movie, Json));
         }
     }
