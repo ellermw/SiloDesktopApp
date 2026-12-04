@@ -1,3 +1,29 @@
+# December 4 — Parity pass against official Silo Server `a55887d31`
+
+Official `Silo-Server/silo-server` main was fetched at `a55887d319d5c4b4dbe60ef228cc435ab18deeaa` (December 3). The previous pass was verified against `e3047ba46`, so the new range is 6 commits. The desktop baseline was stable 1.2.2493 (`c7d429a60`); every branch was cut from Beta `f0fb8fead89c5da15792c7696961bb0dffde4cf6` (stable 1.2.2493 merged into beta). Versions are unchanged; no release was made.
+
+Use `a55887d31` as the last verified official commit for the next pass.
+
+The `/api/v2` contract gained six admin operations and one capability flag (`group_mapping` in the plugin administration capabilities); no operation or schema was removed or changed. Both changes below read that flag first, so a server older than `a55887d31` is shown nothing and is never sent the new routes.
+
+| PR | Change | Official |
+|---|---|---|
+| #490 | Admin Users, Access & limits: under the Access group, who sets it (the sign-in provider's group rules or an administrator) and the link that switches between the two | #5824 |
+| #491 | Admin Settings, Sign-in: the "Access groups from provider groups" section (switch, fallback group, ordered rules, hand accounts to the rules) | #5824 |
+| #489 | Tests only: the Admin Users native fixture passes the cancellation token `RowsAsync` gained in #479; the fixture had stopped partway on Beta since then | none |
+
+Each pull request's description holds its head commit, the build and test runs on the D: verification checkout (labels `dec04-*`) and the captures that were opened. When this record was written all three were with the pipeline.
+
+Compared and needing no change:
+
+- Audiobookshelf 2.38 compatibility (#5802) is the server's listener for Audiobookshelf apps. The two new metadata lock ids (18 series, 19 language) are kept by Edit Metadata, which sends the server's full lock set with only its own changes. An admin chapter list for an audiobook arrives split per file in the shape the desktop already reads.
+- Arabic subtitle faces (#5822) is a browser font fix. The desktop sets libmpv's subtitle font to Sans, Serif or Monospace, which Windows resolves to system fonts that each carry Arabic letters. This was concluded from source; no Arabic subtitle was rendered.
+- Transcode prefetch (#5763), the keyframe group refactor (#5759) and the batch download tie-break (#5827) are server-only.
+- The translation release `2026.12.03-df4da74` adds only `web.admin.` keys, which the desktop catalog excludes, and changes no existing message, so the catalog was not re-imported. It carries keys the WebUI at `a55887d31` does not use yet (an Issues summary sheet, an MPEG-TS playlist setting, a Taste Picker task).
+- Deleting an access group that a provider's rules use is now refused with 409; the Access Groups page already shows the server's refusal text.
+
+All verification used synthetic server responses; no real server with a group-reporting sign-in provider was run.
+
 # December 3 — Parity pass against official Silo Server `e3047ba46`
 
 Official `Silo-Server/silo-server` main was fetched at `e3047ba465c51950d96a2fd2dfcb872b4b18be64` (December 2). The previous pass was verified against `cf67b46d5` (December 1; PRs #463, #472, #473), so the new range is 43 commits. A read-only audit of the earlier range `c59798116..cf67b46d5` (141 customer-facing commits examined) found 119 present, 5 missing and 2 partly ported; those seven are included below. Every branch was cut from Beta `257848cb216315fd2325a37c5ba2d2bafdffe790` (stable 1.2.2467 merged into beta). Versions are unchanged; no release was made.
