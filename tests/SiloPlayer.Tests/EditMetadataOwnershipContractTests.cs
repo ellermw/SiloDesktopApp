@@ -103,9 +103,8 @@ public sealed class EditMetadataOwnershipContractTests
         Assert.Contains("CurrentOwner && !WritePending", dialog);
         Assert.Contains("_api.PendingWrites.WriteStarted += MetadataWriteStarted", dialog);
         Assert.Contains("_api.PendingWrites.WriteStarted -= MetadataWriteStarted", dialog);
-        Assert.Contains("PendingSettlement(_identityOwner, _item.ContentId)", ownership);
-        Assert.Contains("await pending.WaitAsync(_lifetime.Token)", ownership);
-        Assert.Contains("}, _lifetime.Token, authority.Token, preflight)", ownership);
+        Assert.Contains("WaitForIdleAsync(_identityOwner, _item.ContentId, _lifetime.Token)", ownership);
+        Assert.Contains("}, _lifetime.Token, authority.Token)", ownership);
         Assert.Contains("RebaseItem(refreshed)", ownership);
         Assert.Contains("revision != _api.PendingWrites.Revision", dialog);
         Assert.Contains("ResetToProviderAndWaitAsync", dialog);

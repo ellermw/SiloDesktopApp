@@ -21,10 +21,10 @@ Compared and needing no change:
 - Transcode prefetch (#5763), the keyframe group refactor (#5759) and the batch download tie-break (#5827) are server-only.
 - The translation release `2026.12.03-df4da74` adds only `web.admin.` keys, which the desktop catalog excludes, and changes no existing message, so the catalog was not re-imported. It carries keys the WebUI at `a55887d31` does not use yet (an Issues summary sheet, an MPEG-TS playlist setting, a Taste Picker task).
 
-Compatibility caveats and follow-ups:
+Seen while comparing, not changed in this pass:
 
-- When saving a metadata lock change, Edit Metadata re-reads the current lock set, including for audiobooks, and merges only the net local toggles and automatic locks for edited fields. This preserves unknown locks present in that read, such as a series lock (`18`) added through Audiobookshelf while the dialog was open. If the fresh set already satisfies the lock edits, the desktop omits `locked_fields`. When sent, the PATCH still replaces the full set: `a55887d31` offers neither a revision precondition nor an atomic lock delta, so lock changes after the read can still be overwritten. Closing that race requires server support.
-- If a provider's mapping uses an access group, the server refuses deletion with 409. Access Groups shows the localized conflict and, when safe to display, the server detail naming the providers. If the provider list is filtered out, the dialog still tells the administrator to change the provider's rules and fallback group first.
+- Metadata locks. Edit Metadata passes lock ids it does not know, such as the series lock (`18`) an Audiobookshelf edit adds, through as numbers. A save that changes locks sends the whole set: the one read when the dialog opened, with the dialog's own changes. Only the tabbed workspace editor reads the set again just before saving. A lock added on the server while a dialog is open is therefore replaced by that save. `a55887d31` has no revision check or per-lock change for this write, so re-reading narrows the gap but cannot close it.
+- Deleting an access group that a provider's mapping uses is refused with 409. Access Groups shows the server's sentence naming the provider when it is at most 300 characters and holds none of the words the desktop filters from server text (a provider id containing `token`, for example). Otherwise it shows the general conflict message, which does not name the provider.
 
 All verification used synthetic server responses; no real server with a group-reporting sign-in provider was run.
 

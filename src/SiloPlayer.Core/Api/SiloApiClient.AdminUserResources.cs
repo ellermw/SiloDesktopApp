@@ -46,10 +46,7 @@ public partial class SiloApiClient
                     throw new AdminResourceOutcomeUnknownException();
                 response.Content.Dispose(); response.Content = new ByteArrayContent(bytes);
                 try { await ThrowApiException(response, request, deadline.Token).ConfigureAwait(false); }
-                catch (ApiException error)
-                {
-                    throw SafeAdminResourceRefusal(error, method == HttpMethod.Delete && path.StartsWith(AdminUserResourcesApi.Groups + "/", StringComparison.Ordinal));
-                }
+                catch (ApiException error) { throw SafeAdminResourceRefusal(error); }
             }
             deadline.Token.ThrowIfCancellationRequested(); lease.ThrowIfRetired();
             using var document = JsonDocument.Parse(bytes.Length == 0 ? "{}"u8.ToArray() : bytes);
@@ -68,17 +65,9 @@ public partial class SiloApiClient
     /// A refusal as the admin may read it: the server's own problem title, detail and field errors (they say what to correct), without
     /// echoed bodies, credentials or signed URLs, which are dropped, never summarized.
     /// </summary>
-    internal static ApiException SafeAdminResourceRefusal(ApiException error, bool deletingAccessGroup = false)
+    internal static ApiException SafeAdminResourceRefusal(ApiException error)
     {
         var detail = SafeAdminResourceText(error.ProblemDetail);
-        // The server uses the generic conflict type for several group refusals.
-        // Match its fixed wording here, before redaction, and never copy the filtered provider list.
-        const string mappingPrefix = "A sign-in provider's group mapping assigns this group (";
-        const string mappingSuffix = "). Change its rules and fallback group first.";
-        if (detail == null && deletingAccessGroup && error is { StatusCode: 409, ProblemType: "conflict", ProblemDetail: { } raw }
-            && raw.Length >= mappingPrefix.Length + mappingSuffix.Length
-            && raw.StartsWith(mappingPrefix, StringComparison.Ordinal) && raw.EndsWith(mappingSuffix, StringComparison.Ordinal))
-            detail = "A sign-in provider's group mapping assigns this group. Change its rules and fallback group first.";
         var fields = error.FieldErrors.Take(16).Select(field => new ApiFieldError(SafeAdminResourceLocation(field.Location), SafeAdminResourceFieldCode(field.Code), SafeAdminResourceText(field.Detail))).ToArray();
         return new ApiException(SafeAdminResourceCode(error.ErrorCode), detail ?? "The administrator request was rejected.", error.StatusCode, retryAfterSeconds: error.RetryAfterSeconds)
         {

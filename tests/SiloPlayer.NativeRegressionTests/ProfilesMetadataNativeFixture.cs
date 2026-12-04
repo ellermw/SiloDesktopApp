@@ -201,8 +201,7 @@ internal static class ProfilesMetadataNativeFixture
 
     private static async Task ChildEditor(StackPanel parent, Wire wire, string type, int[] preservedLocks)
     {
-        wire.ChildDetail = new MediaItemDetail { ContentId = "child", Type = type, Title = "Before", LockedFields = preservedLocks.ToList() };
-        var dialog = new EditMetadataDialog(wire.ChildDetail) { XamlRoot = parent.XamlRoot };
+        var dialog = new EditMetadataDialog(new MediaItemDetail { ContentId = "child", Type = type, Title = "Before", LockedFields = preservedLocks.ToList() }) { XamlRoot = parent.XamlRoot };
         var showing = dialog.ShowAsync();
         try
         {
@@ -233,8 +232,7 @@ internal static class ProfilesMetadataNativeFixture
         }
         finally { dialog.Hide(); await showing; await Task.Delay(80); }
         wire.MetadataOrder.Clear();
-        wire.ChildDetail = new MediaItemDetail { ContentId = "child", Type = type, Title = "Locked", LockedFields = (type == "episode" ? new[] { 0, 1, 7, 13 } : new[] { 0, 1, 13 }).Concat(preservedLocks).ToList() };
-        var resetting = new EditMetadataDialog(wire.ChildDetail) { XamlRoot = parent.XamlRoot };
+        var resetting = new EditMetadataDialog(new MediaItemDetail { ContentId = "child", Type = type, Title = "Locked", LockedFields = (type == "episode" ? new[] { 0, 1, 7, 13 } : new[] { 0, 1, 13 }).Concat(preservedLocks).ToList() }) { XamlRoot = parent.XamlRoot };
         var resetShowing = resetting.ShowAsync();
         try
         {
@@ -356,7 +354,6 @@ internal static class ProfilesMetadataNativeFixture
         internal TaskCompletionSource? HouseholdGate;
         internal TaskCompletionSource? HintsGate;
         internal JsonElement ProfileBody, MetadataBody, SearchBody;
-        internal MediaItemDetail ChildDetail = new();
         internal List<string> MetadataOrder = [];
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -389,21 +386,7 @@ internal static class ProfilesMetadataNativeFixture
             {
                 var body = JsonSerializer.Deserialize<JsonElement>(await request.Content.ReadAsStringAsync(ct));
                 if (path.StartsWith("/api/v2/profiles")) { ProfileBody = body; return Json(new { id = "primary", name = "Entered name", is_primary = true }); }
-                if (path == "/api/v2/admin/items/child/metadata")
-                {
-                    MetadataBody = body;
-                    var savedLocks = body.TryGetProperty("locked_fields", out var locks)
-                        ? locks.EnumerateArray().Select(v => v.GetInt32()).ToList() : ChildDetail.LockedFields;
-                    MetadataOrder.Add("PATCH:" + string.Join(",", savedLocks));
-                    ChildDetail = new MediaItemDetail
-                    {
-                        ContentId = ChildDetail.ContentId, Type = ChildDetail.Type, LockedFields = savedLocks,
-                        Title = body.TryGetProperty("title", out var title) ? title.GetString()! : ChildDetail.Title,
-                        AirDate = body.TryGetProperty("air_date", out var airDate) ? airDate.GetString() : ChildDetail.AirDate,
-                        Runtime = body.TryGetProperty("runtime", out var runtime) ? runtime.GetInt32() : ChildDetail.Runtime,
-                    };
-                    return ChildResponse();
-                }
+                if (path.EndsWith("/metadata")) { MetadataBody = body; MetadataOrder.Add("PATCH:" + string.Join(",", body.GetProperty("locked_fields").EnumerateArray().Select(v => v.GetInt32()))); return Json(new { content_id = "child", type = "episode", title = "Child edit" }); }
                 if (path.EndsWith("/refresh-metadata")) { MetadataOrder.Add("POST:" + body.GetProperty("mode").GetString()); return Json(new { id = "fixture-job", state = "queued" }); }
                 if (path.EndsWith("/match/search")) { SearchBody = body; Searches++; return Json(new { candidates = Array.Empty<object>() }); }
             }
@@ -415,7 +398,6 @@ internal static class ProfilesMetadataNativeFixture
                 if (FailHints) return Json(new { detail = "Fixture lookup failed" }, HttpStatusCode.InternalServerError);
                 return Json(new { title = $"Folder {library}", year = 1997, provider_ids = NullHintProviders ? null : new { imdb = $"tt{library}" } });
             }
-            if (request.Method == HttpMethod.Get && path == "/api/v2/catalog/items/child") return ChildResponse();
             return Json(path switch
             {
                 "/api/v2/profiles" => new { items = new[] { new { id = "primary", name = "Primary", is_primary = true } }, max_profiles = Maximum },
@@ -426,8 +408,6 @@ internal static class ProfilesMetadataNativeFixture
                 _ => (object)new { items = Array.Empty<object>(), state = "unavailable", sections = Array.Empty<object>(), devices = Array.Empty<object>(), providers = Array.Empty<object>() },
             });
         }
-        private HttpResponseMessage ChildResponse() => Json(new { content_id = ChildDetail.ContentId, type = ChildDetail.Type, title = ChildDetail.Title,
-            locked_fields = ChildDetail.LockedFields, air_date = ChildDetail.AirDate, runtime = ChildDetail.Runtime });
         private static HttpResponseMessage Json(object body, HttpStatusCode status = HttpStatusCode.OK) => new(status) { Content = new StringContent(JsonSerializer.Serialize(body), System.Text.Encoding.UTF8, "application/json") };
     }
 }

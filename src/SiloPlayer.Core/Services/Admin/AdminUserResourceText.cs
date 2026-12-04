@@ -71,17 +71,9 @@ public static class AdminUserResourceText
     private static string Refusal(ApiException error, string fallback)
     {
         var shown = error.ProblemDetail is { Length: > 0 } ? ApiProblemText.Display(error) : "";
-        // A generic localized conflict cannot tell an administrator which provider rules to correct.
-        var detail = "";
-        if (error is { StatusCode: 409, ProblemType: "conflict", ProblemDetail: { Length: > 0 } serverDetail })
-        {
-            detail = AdminNameText.Label(serverDetail, max: 0);
-            shown = ApiProblemText.Display(error, detail);
-            if (detail == shown) detail = "";
-        }
         var fields = error.FieldErrors.Where(field => !string.IsNullOrWhiteSpace(field.Detail)).Select(ApiProblemText.FieldDetail)
-            .Where(text => text.Length > 0 && text != shown && text != detail).Distinct().Take(3).ToArray();
-        var text = string.Join(" ", new[] { shown, detail }.Concat(fields).Where(part => part.Length > 0));
+            .Where(text => text.Length > 0 && !string.Equals(text, shown, StringComparison.Ordinal)).Distinct().Take(3).ToArray();
+        var text = string.Join(" ", new[] { shown }.Concat(fields).Where(part => part.Length > 0));
         return text.Length == 0 ? fallback : text;
     }
 }

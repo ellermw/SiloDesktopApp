@@ -50,16 +50,8 @@ internal static partial class ConditionalEditorsNativeFixture
             window.AppWindow.Show(false);
             await Task.Delay(180);
             await CaseAsync("metadata workspace movie artwork and text draft", () => MovieWorkspaceAsync(owner, window, wire));
-            await CaseAsync("artwork preflight adopts remote locks without writing", () => RemoteMovieArtworkLocksAsync(owner, wire));
-            await CaseAsync("metadata workspace keeps reconciliation locks newer than the preflight", () => ReconciledLocksAsync(owner, wire));
-            await CaseAsync("series Discard cancels an episode save before Closed", () => DiscardChildSaveAsync(owner, wire));
             await CaseAsync("metadata workspace inline season artwork", () => SeasonArtworkAsync(owner, window, wire));
-            await CaseAsync("season poster preflight adopts a remote series lock", () => RemoteSeriesArtworkLockAsync(owner, wire));
-            await CaseAsync("closing cancels a season poster lock during the child read", () => CloseDuringArtworkLockAsync(owner, wire, client, embedded: false, afterDispatch: false));
-            await CaseAsync("closing cancels an embedded artwork lock during the parent read", () => CloseDuringArtworkLockAsync(owner, wire, client, embedded: true, afterDispatch: false));
-            await CaseAsync("closing preserves an artwork lock PATCH already dispatched", () => CloseDuringArtworkLockAsync(owner, wire, client, embedded: false, afterDispatch: true));
             await CaseAsync("metadata refresh completes after Done", () => RefreshAfterDoneAsync(owner, wire, client, changeHub));
-            await CaseAsync("metadata refresh supersedes a delayed save readback", () => RefreshDuringReconciliationAsync(owner, wire));
             window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(520, 760));
             await Task.Delay(120);
             wire.TranslationAvailable = true;
@@ -206,207 +198,6 @@ internal static partial class ConditionalEditorsNativeFixture
             await showing;
         }
         finally { wire.EpisodeLockGate?.TrySetResult(HttpStatusCode.Conflict); wire.EpisodeLockGate = null; ForceClose(dialog); await showing; }
-    }
-
-    private static async Task RemoteMovieArtworkLocksAsync(FrameworkElement owner, WorkspaceWire wire)
-    {
-        var originalLocks = wire.Movie.LockedFields;
-        wire.Movie.LockedFields = [15, 99];
-        var dialog = new EditMetadataDialog(new MediaItemDetail
-        {
-            ContentId = wire.Movie.ContentId, Type = wire.Movie.Type, Title = wire.Movie.Title, LockedFields = [.. wire.Movie.LockedFields],
-        }) { XamlRoot = owner.XamlRoot };
-        var showing = dialog.ShowAsync();
-        try
-        {
-            var before = wire.Writes.Count;
-            await UntilAsync(() => dialog.CloseButtonText == "Done");
-            Invoke(WorkspaceButton(dialog, "artwork"));
-            await UntilAsync(() => Descendants<ToggleButton>(dialog).Any(toggle => Equals(toggle.Tag, "lock-poster") && toggle.IsEnabled));
-            var poster = Descendants<ToggleButton>(dialog).Single(toggle => Equals(toggle.Tag, "lock-poster"));
-            var all = WorkspaceButton(dialog, "lock-all");
-            Check(poster.IsChecked == false, "the poster was not initially unlocked");
-
-            wire.Movie.LockedFields = [ItemArtworkUpload.AllImagesLock, 15, 99];
-            Toggle(poster);
-            await UntilAsync(() => !poster.IsEnabled && poster.IsChecked == true && all.IsEnabled
-                && Localized.GetContent(all) == "web.admin.metadata.artwork.unlockAll");
-            Check(wire.Writes.Count == before && !dialog.HasSaved, "the refused slot toggle wrote or reported a save");
-
-            wire.Movie.LockedFields = [15, 99];
-            Invoke(all); // A remote editor already unlocked all artwork.
-            await UntilAsync(() => poster.IsEnabled && poster.IsChecked == false
-                && Localized.GetContent(all) == "web.admin.metadata.artwork.lockAll");
-
-            var posterField = ItemArtworkUpload.SlotLock("poster");
-            wire.Movie.LockedFields = [posterField, 15, 99];
-            Toggle(poster); // A remote editor already locked this slot.
-            await UntilAsync(() => poster.IsEnabled && poster.IsChecked == true
-                && Field<MediaItemDetail>(dialog, "_item").LockedFields.Contains(posterField));
-            Check(wire.Writes.Count == before && !dialog.HasSaved, "an already satisfied artwork toggle wrote or reported a save");
-        }
-        finally { ForceClose(dialog); await showing; wire.Movie.LockedFields = originalLocks; }
-    }
-
-    private static async Task RemoteSeriesArtworkLockAsync(FrameworkElement owner, WorkspaceWire wire)
-    {
-        var originalLocks = wire.Series.LockedFields;
-        var dialog = new EditMetadataDialog(new MediaItemDetail
-        {
-            ContentId = wire.Series.ContentId, Type = wire.Series.Type, Title = wire.Series.Title, LockedFields = [.. originalLocks],
-        }) { XamlRoot = owner.XamlRoot };
-        var showing = dialog.ShowAsync();
-        try
-        {
-            var before = wire.Writes.Count;
-            await UntilAsync(() => dialog.CloseButtonText == "Done");
-            Invoke(WorkspaceButton(dialog, "artwork"));
-            await UntilAsync(() => Descendants<ToggleButton>(dialog).Any(toggle => Equals(toggle.Tag, "lock-season-poster") && toggle.IsEnabled));
-            var poster = Descendants<ToggleButton>(dialog).Single(toggle => Equals(toggle.Tag, "lock-season-poster"));
-            var all = WorkspaceButton(dialog, "lock-all");
-
-            wire.Series.LockedFields = [.. originalLocks, ItemArtworkUpload.AllImagesLock];
-            Toggle(poster);
-            await UntilAsync(() => !poster.IsEnabled && poster.IsChecked == true && all.IsEnabled
-                && Localized.GetContent(all) == "web.admin.metadata.artwork.unlockAll");
-            Check(wire.Writes.Count == before && !dialog.HasSaved, "the inherited lock refusal wrote or reported a save");
-        }
-        finally { ForceClose(dialog); await showing; wire.Series.LockedFields = originalLocks; }
-    }
-
-    private static async Task ReconciledLocksAsync(FrameworkElement owner, WorkspaceWire wire)
-    {
-        var originalLocks = wire.Movie.LockedFields;
-        var originalTitle = wire.Movie.Title;
-        wire.Movie.LockedFields = [0, 14, 15, 99];
-        wire.MovieLocksAfterPatch = [0, 14, 15, 18, 99];
-        var dialog = new EditMetadataDialog(wire.Movie) { XamlRoot = owner.XamlRoot };
-        var showing = dialog.ShowAsync();
-        try
-        {
-            var before = wire.Writes.Count;
-            await UntilAsync(() => dialog.CloseButtonText == "Done");
-            Box(dialog, "Title").Text = "Save with satisfied title lock";
-            await UntilAsync(() => dialog.IsPrimaryButtonEnabled);
-            Save(dialog);
-            await UntilAsync(() => wire.Writes.Count == before + 1 && !Field<bool>(dialog, "_pending") && !Field<bool>(dialog, "_observingWrite"));
-            Check(dialog.HasSaved && !wire.Writes.Last().Body.TryGetProperty("locked_fields", out _), "the save sent an already satisfied lock");
-            Check(Field<MediaItemDetail>(dialog, "_item").LockedFields.SequenceEqual(wire.MovieLocksAfterPatch!),
-                "the workspace replaced the reconciled locks with the preflight snapshot");
-        }
-        finally
-        {
-            ForceClose(dialog); await showing;
-            wire.Movie.LockedFields = originalLocks;
-            wire.Movie.Title = originalTitle;
-            wire.MovieLocksAfterPatch = null;
-        }
-    }
-
-    private static async Task DiscardChildSaveAsync(FrameworkElement owner, WorkspaceWire wire)
-    {
-        var originalTitle = wire.Episode.Title;
-        var originalLocks = wire.Episode.LockedFields;
-        var opening = new EditMetadataDialog(wire.Episode) { XamlRoot = owner.XamlRoot };
-        var dialog = await PrepareWorkspaceAsync(opening);
-        var showing = dialog.ShowAsync();
-        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        Action? completeClose = null;
-        var closed = false;
-        var holdClose = true;
-        dialog.Closing += (_, args) => { if (holdClose && !args.Cancel) completeClose ??= args.GetDeferral().Complete; };
-        dialog.Closed += (_, _) => closed = true;
-        try
-        {
-            await UntilAsync(() => Field<EditMetadataDialog?>(dialog, "_activeSeasonEditor") != null
-                && Descendants<ToggleButton>(dialog).Any(button => Equals(button.Tag, "lock-episode-still")));
-            var child = Field<EditMetadataDialog>(dialog, "_activeSeasonEditor");
-            wire.EpisodeDetailHold = (entered, held);
-            var before = wire.Writes.Count;
-            Box(child, "Title").Text = "Discard this episode edit";
-            await UntilAsync(() => dialog.IsPrimaryButtonEnabled);
-            Save(dialog);
-            await entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
-
-            dialog.Hide();
-            Button? DiscardButton() => VisualTreeHelper.GetOpenPopupsForXamlRoot(owner.XamlRoot)
-                .Where(popup => popup.Child != null).SelectMany(popup => Descendants<Button>(popup.Child!))
-                .FirstOrDefault(button => Equals(button.Tag, "discard"));
-            await UntilAsync(() => DiscardButton() != null);
-            Invoke(DiscardButton()!);
-            await UntilAsync(() => completeClose != null);
-            held.TrySetResult();
-            await UntilAsync(() => !Field<bool>(child, "_pending"));
-            Check(!closed && wire.Writes.Count == before && !dialog.HasSaved,
-                "the discarded episode saved before the host's Closed event");
-        }
-        finally
-        {
-            holdClose = false;
-            held.TrySetResult();
-            if (completeClose == null) ForceClose(dialog);
-            completeClose?.Invoke();
-            await showing;
-            wire.EpisodeDetailHold = null;
-            wire.Episode.Title = originalTitle;
-            wire.Episode.LockedFields = originalLocks;
-        }
-    }
-
-    private static async Task CloseDuringArtworkLockAsync(FrameworkElement owner, WorkspaceWire wire, SiloApiClient client, bool embedded, bool afterDispatch)
-    {
-        var originalLocks = wire.Season.LockedFields;
-        var opening = new EditMetadataDialog(embedded ? wire.Season : wire.Series) { XamlRoot = owner.XamlRoot };
-        var dialog = embedded ? await PrepareWorkspaceAsync(opening) : opening;
-        var showing = dialog.ShowAsync();
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var editor = dialog;
-        try
-        {
-            FrameworkElement rail = dialog;
-            var tag = "lock-season-poster";
-            await UntilAsync(() => dialog.CloseButtonText == "Done");
-            if (embedded)
-            {
-                await UntilAsync(() => Descendants<Button>(dialog).Any(button => Equals(button.Tag, "season-artwork") && button.Visibility == Visibility.Visible));
-                Invoke(WorkspaceButton(dialog, "season-artwork"));
-                await UntilAsync(() => Field<EditMetadataDialog?>(dialog, "_activeSeasonEditor") != null);
-                editor = Field<EditMetadataDialog>(dialog, "_activeSeasonEditor");
-                rail = Field<StackPanel>(editor, "_artworkRail");
-                tag = "lock-poster";
-            }
-            else Invoke(WorkspaceButton(dialog, "artwork"));
-            await UntilAsync(() => Descendants<ToggleButton>(rail).Any(toggle => Equals(toggle.Tag, tag) && toggle.IsEnabled));
-
-            var before = wire.Writes.Count;
-            if (afterDispatch) wire.SeasonPatchHold = release;
-            else wire.DetailHold = (embedded ? "/api/v2/catalog/items/show" : "/api/v2/catalog/items/season", entered, release);
-            Toggle(Descendants<ToggleButton>(rail).Single(toggle => Equals(toggle.Tag, tag)));
-            if (afterDispatch) await UntilAsync(() => wire.Writes.Count == before + 1);
-            else await entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
-
-            Close(dialog);
-            await showing;
-            release.TrySetResult();
-            await UntilAsync(() => !Field<bool>(editor, "_pending"));
-            var registry = SiloPlayer.App.Services.GetRequiredService<MediaMaintenanceApi>().PendingWrites;
-            Check(!registry.IsPending(client.CaptureIdentityContext(), wire.Season.ContentId), "the artwork reservation did not settle");
-            if (afterDispatch)
-                Check(wire.Writes.Count == before + 1 && wire.Writes.Last().Path == "/api/v2/admin/items/season/metadata"
-                    && wire.Season.LockedFields.Contains(ItemArtworkUpload.SlotLock("poster")), "closing canceled or replayed the dispatched artwork PATCH");
-            else Check(wire.Writes.Count == before && wire.Season.LockedFields.SequenceEqual(originalLocks), "the artwork PATCH dispatched after close");
-        }
-        finally
-        {
-            ForceClose(dialog); await showing;
-            release.TrySetResult();
-            wire.DetailHold = null;
-            wire.SeasonPatchHold = null;
-            await UntilAsync(() => !Field<bool>(editor, "_pending"));
-            wire.Season.LockedFields = originalLocks;
-        }
     }
 
     private static readonly (int Width, int Height, string Name)[] WorkspaceSizes = [(1320, 900, "wide"), (520, 760, "narrow")];
@@ -701,54 +492,6 @@ internal static partial class ConditionalEditorsNativeFixture
         finally { gate.TrySetResult(); ForceClose(dialog); await showing; wire.RefreshGate = null; }
     }
 
-    private static async Task RefreshDuringReconciliationAsync(FrameworkElement owner, WorkspaceWire wire)
-    {
-        var originalOverview = wire.Movie.Overview;
-        var originalImdbId = wire.Movie.ImdbId;
-        const string refreshedOverview = "An overview supplied by the provider refresh.";
-        var job = wire.RefreshGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var dialog = new EditMetadataDialog(wire.Movie) { XamlRoot = owner.XamlRoot };
-        var showing = dialog.ShowAsync();
-        try
-        {
-            var jobReads = Volatile.Read(ref wire.JobReads);
-            var before = wire.Writes.Count;
-            await UntilAsync(() => dialog.CloseButtonText == "Done");
-            Invoke(WorkspaceButton(dialog, "refresh"));
-            await UntilAsync(() => Volatile.Read(ref wire.JobReads) > jobReads && Field<bool>(dialog, "_followingWorkspaceRefresh"));
-
-            var inputs = Field<Dictionary<string, TextBox>>(dialog, "_textInputs");
-            // An ID edit has no lock preflight, so the next detail GET is the save's reconciliation.
-            inputs["imdb_id"].Text = "tt1234567";
-            await UntilAsync(() => dialog.IsPrimaryButtonEnabled);
-            wire.DetailHold = ("/api/v2/catalog/items/movie", entered, release);
-            Save(dialog);
-            await entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
-            Check(wire.Writes.Count == before + 1 && Field<bool>(dialog, "_observingWrite"), "the save did not enter reconciliation");
-
-            wire.Movie.Overview = refreshedOverview;
-            job.TrySetResult();
-            await UntilAsync(() => !Field<bool>(dialog, "_followingWorkspaceRefresh"));
-            release.TrySetResult();
-            await UntilAsync(() => !Field<bool>(dialog, "_pending") && !Field<bool>(dialog, "_observingWrite"));
-            Check(inputs["overview"].Text == refreshedOverview && inputs["imdb_id"].Text == "tt1234567"
-                && !Field<bool>(dialog, "_writeRefreshFailed") && wire.Writes.Count == before + 1,
-                "the delayed save readback hid the completed provider refresh or replayed the save");
-        }
-        finally
-        {
-            ForceClose(dialog); await showing;
-            job.TrySetResult(); release.TrySetResult();
-            await UntilAsync(() => !Field<bool>(dialog, "_pending") && !Field<bool>(dialog, "_followingWorkspaceRefresh"));
-            wire.RefreshGate = null;
-            wire.DetailHold = null;
-            wire.Movie.Overview = originalOverview;
-            wire.Movie.ImdbId = originalImdbId;
-        }
-    }
-
     private static async Task CuratorWorkspaceAsync(FrameworkElement owner, WorkspaceWire wire)
     {
         var dialog = new EditMetadataDialog(wire.Movie) { XamlRoot = owner.XamlRoot };
@@ -803,10 +546,6 @@ internal static partial class ConditionalEditorsNativeFixture
         internal TaskCompletionSource<HttpStatusCode>? SeasonsGate;
         internal TaskCompletionSource? SeasonLockRecoveryGate;
         internal int SeasonReadsAfterRejection = -1;
-        internal List<int>? MovieLocksAfterPatch;
-        internal (TaskCompletionSource Entered, TaskCompletionSource Hold)? EpisodeDetailHold;
-        internal (string Path, TaskCompletionSource Entered, TaskCompletionSource Release)? DetailHold;
-        internal TaskCompletionSource? SeasonPatchHold;
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -867,19 +606,6 @@ internal static partial class ConditionalEditorsNativeFixture
             if (path.Contains("episode-order")) return Ok(new { inherited = true });
             var item = path.Contains("/items/episode") ? Episode : path.Contains("/items/season-one") ? FirstSeason
                 : path.Contains("/items/season") ? Season : path.Contains("/items/show") ? Series : Movie;
-            if (request.Method == HttpMethod.Get && DetailHold is { } hold && path == hold.Path)
-            {
-                DetailHold = null;
-                var snapshot = Ok(item);
-                hold.Entered.TrySetResult();
-                await hold.Release.Task; // Return the captured response, even after cancellation.
-                return snapshot;
-            }
-            if (request.Method == HttpMethod.Get && path == "/api/v2/catalog/items/episode" && EpisodeDetailHold is { } detailHold)
-            {
-                detailHold.Entered.TrySetResult();
-                await detailHold.Hold.Task; // Complete the read even if the client has canceled it.
-            }
             // Let the registry's first read settle the observer, but hold the host's recovery read.
             if (request.Method == HttpMethod.Get && item == Season && SeasonLockRecoveryGate is { } recovery
                 && Volatile.Read(ref SeasonReadsAfterRejection) >= 0 && Interlocked.Increment(ref SeasonReadsAfterRejection) >= 2)
@@ -888,8 +614,6 @@ internal static partial class ConditionalEditorsNativeFixture
             {
                 using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
                 Writes.Add(new(path, body.RootElement.Clone()));
-                if (path == "/api/v2/admin/items/season/metadata" && SeasonPatchHold is { } patchHold)
-                    await patchHold.Task.WaitAsync(ct);
                 if (item == Episode && body.RootElement.TryGetProperty("locked_fields", out _) && EpisodeLockGate is { } lockGate)
                     return Response(await lockGate.Task.WaitAsync(ct), "{}");
                 if (item == Season && body.RootElement.TryGetProperty("locked_fields", out _) && SeasonLockRecoveryGate != null)
@@ -906,8 +630,6 @@ internal static partial class ConditionalEditorsNativeFixture
                 if (body.RootElement.TryGetProperty("locked_fields", out var locks))
                     item.LockedFields = locks.EnumerateArray().Select(value => value.GetInt32()).ToList();
                 if (body.RootElement.TryGetProperty("title", out var title)) item.Title = title.GetString()!;
-                if (body.RootElement.TryGetProperty("imdb_id", out var imdbId)) item.ImdbId = imdbId.GetString();
-                if (item == Movie && MovieLocksAfterPatch is { } newer) item.LockedFields = [.. newer];
             }
             return Ok(item);
         }

@@ -54,7 +54,6 @@ public sealed partial class EditMetadataDialog : ContentDialog
     private readonly TextBlock _resetExplanation = new() { TextWrapping = TextWrapping.Wrap };
     private readonly CancellationTokenSource _lifetime = new();
     private bool _pending, _imagePending, _uploadPending;
-    private bool _unconfirmedLegacyArtworkLock;
     private Func<Task<ArtworkUploadFile?>> _artworkPicker = PickArtworkFileAsync;
     private Action? _resizeImages;
     private Action? _visitImages;
@@ -257,14 +256,7 @@ public sealed partial class EditMetadataDialog : ContentDialog
         {
             Opened += async (_, _) => await _startEditor();
             SizeChanged += (_, _) => Reflow();
-            Closing += (sender, args) =>
-            {
-                GuardWorkspaceClose(sender, args);
-                if (args.Cancel) return;
-                _lifetime.Cancel();
-                _inlineSeasonPicker?._lifetime.Cancel();
-                foreach (var editor in _seasonEditors.Values) editor._lifetime.Cancel();
-            };
+            Closing += GuardWorkspaceClose;
             Closed += (_, _) =>
             {
                 CloseSeasonEditors();
@@ -486,10 +478,9 @@ public sealed partial class EditMetadataDialog : ContentDialog
             // state RefreshLocks computes finds nothing to change.
             void ApplyToggle()
             {
-                if (_updatingForm) return;
                 var wanted = button.IsChecked == true;
                 if (wanted == _state.EffectiveLocks(_item.LockedFields).Contains(field)) return;
-                _state.SetLock(field, wanted, _item.LockedFields); RefreshLocks();
+                _state.SetLock(field, wanted); RefreshLocks();
             }
             button.Checked += (_, _) => ApplyToggle(); button.Unchecked += (_, _) => ApplyToggle();
             _lockButtons.Add((key, button)); row.Children.Add(button); RefreshLocks();
@@ -499,7 +490,6 @@ public sealed partial class EditMetadataDialog : ContentDialog
     private void RefreshLocks()
     {
         var locks = _state.EffectiveLocks(_item.LockedFields);
-        if (_unconfirmedLegacyArtworkLock) locks.Add(ItemArtworkUpload.AllImagesLock);
         _lockedCount.Text = AppStrings.Get("web.item.editMetadata.lockedCount", new Dictionary<string, object?> { ["count"] = locks.Count.ToString("N0", AppStrings.FormatCulture) }, $"{locks.Count} locked");
         _lockedCount.Visibility = _state.FieldLockMap.Count > 0 && locks.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         foreach (var (field, button) in _lockButtons)
@@ -562,34 +552,28 @@ public sealed partial class EditMetadataDialog : ContentDialog
         foreach (var (key, value) in changes)
             if (key.EndsWith("_date") && value is string date && date.Length > 0 && !DateOnly.TryParseExact(date, "yyyy-MM-dd", out _)) { Toast().Error("Use YYYY-MM-DD for dates."); return; }
         if (changes.Count == 0) { if (!UsesWorkspace) Hide(); return; }
-        var lockEdits = _state.CaptureLockEdits();
-        var item = _item;
         _pending = true; RefreshWriteControls();
         try
         {
-            // PATCH replaces the full lock set; apply only the captured edits to a fresh read.
-            // This legacy API cannot guard against concurrent changes after the read.
-            async Task<MediaItemDetail?> Preflight(CancellationToken ct)
+            var refreshed = await RunOwnedWriteAsync(async ct =>
             {
-                var current = await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(_identityOwner, item.ContentId, ct);
-                if (current.ContentId != item.ContentId || current.Type != item.Type)
-                    throw new InvalidOperationException(AppStrings.Get("web.common.ui.loadError.generic"));
-                var merged = MetadataEditState.ApplyLockEdits(current.LockedFields, lockEdits);
-                if (merged.SetEquals(current.LockedFields)) changes.Remove("locked_fields");
-                else changes["locked_fields"] = merged.Order().ToArray();
-                return changes.Count == 0 ? current : null;
-            }
-            var refreshed = await RunOwnedWriteAsync(ct => _api.UpdateMetadataAsync(item.ContentId, changes, ct),
-                preflight: lockEdits.Count > 0 ? Preflight : null);
+                if (UsesWorkspace && changes.ContainsKey("locked_fields"))
+                {
+                    var current = await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(_identityOwner, _item.ContentId, ct);
+                    if (current.ContentId != _item.ContentId || current.Type != _item.Type)
+                        throw new InvalidOperationException(ArtworkLoadFailed());
+                    changes["locked_fields"] = _state.EffectiveLocks(current.LockedFields).Order().ToArray();
+                }
+                await _api.UpdateMetadataAsync(_item.ContentId, changes, ct);
+            });
             if (!CurrentOwner) return;
             if (UsesWorkspace)
             {
+                if (changes.TryGetValue("locked_fields", out var locks)) _item.LockedFields = [.. (int[])locks!];
                 _state.AcceptChanges();
-                // Observers may already own this shared detail. Never paint a preflight lock set over it.
                 if (refreshed != null) RebaseItem(refreshed);
-                else RefreshLocks();
             }
-            if (changes.Count > 0) Toast().Success(AppStrings.Get("web.item.toast.metadataSaved"));
+            Toast().Success(AppStrings.Get("web.item.toast.metadataSaved"));
             if (!UsesWorkspace) Hide();
         }
         catch (Exception ex) { if (CurrentOwner) Toast().Error(ex); }
@@ -941,14 +925,10 @@ public sealed partial class EditMetadataDialog : ContentDialog
             var selected = selection;
             var selectedType = String(selected, "type");
             _imagePending = true; RefreshWriteControls();
-            try { var refreshed = await RunOwnedWriteAsync(async ct =>
-                {
-                    await _api.ApplyImageAsync(_item.ContentId, String(selected, "original_url"), selectedType, String(selected, "provider_id"), ct);
-                    if (CurrentOwner && _resetCapability?.ImageSlotLocks == false && !UsesWorkspace) _unconfirmedLegacyArtworkLock = true;
-                }); if (!CurrentOwner) return;
+            try { var refreshed = await RunOwnedWriteAsync(async ct => { await _api.ApplyImageAsync(_item.ContentId, String(selected, "original_url"), selectedType, String(selected, "provider_id"), ct); }); if (!CurrentOwner) return;
                 applied[selectedType] = String(selected, "original_url");
+                if (_resetCapability?.ImageSlotLocks == false && !UsesWorkspace) _state.SetLock(ItemArtworkUpload.AllImagesLock, true);
                 if (refreshed != null) RebaseItem(refreshed);
-                else RefreshLocks();
                 Render(); Toast().Success(AppStrings.Get("web.item.toast.imageApplied")); }
             catch (Exception ex) { if (CurrentOwner) Toast().Error(ex); }
             finally { _imagePending = false; RefreshWriteControls(); }
@@ -1010,16 +990,12 @@ public sealed partial class EditMetadataDialog : ContentDialog
                 if (!CurrentOwner) return;
                 if (bytes == null) { Toast().Error(ItemArtworkUpload.RefusalMessage(ArtworkUploadRefusal.TooLarge)); return; }
                 var owner = _identityOwner; var itemId = _item.ContentId;
-                var refreshed = await RunOwnedWriteAsync(async ct =>
-                {
-                    await _api.UploadImageAsync(owner, itemId, slot, bytes, file.Name, file.ContentType, ct);
-                    if (CurrentOwner && _resetCapability?.ImageSlotLocks == false && !UsesWorkspace) _unconfirmedLegacyArtworkLock = true;
-                });
+                var refreshed = await RunOwnedWriteAsync(async ct => { await _api.UploadImageAsync(owner, itemId, slot, bytes, file.Name, file.ContentType, ct); });
                 if (!CurrentOwner) return;
                 // The list marks the upload as current once it reloads, so no earlier choice stays marked.
                 applied.Remove(slot);
+                if (_resetCapability?.ImageSlotLocks == false && !UsesWorkspace) _state.SetLock(ItemArtworkUpload.AllImagesLock, true);
                 if (refreshed != null) RebaseItem(refreshed);
-                else RefreshLocks();
                 Toast().Success(ItemArtworkUpload.SuccessMessage());
                 await LoadImagesAsync();
             }

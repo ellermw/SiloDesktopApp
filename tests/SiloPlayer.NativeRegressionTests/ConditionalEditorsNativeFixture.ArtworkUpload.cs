@@ -164,8 +164,7 @@ internal static partial class ConditionalEditorsNativeFixture
             var current = after.Where(card => Descendants<TextBlock>(card).Any(text => text.Text == "Current")).Select(card => (string)card.Tag).ToArray();
             Check(current.SequenceEqual(["upload://sha256:0123abcd"]), "only the upload should be Current afterwards: " + string.Join(",", current));
             Check(upload.IsEnabled && UploadText(upload) == "Upload" && !Descendants<ProgressRing>(upload).Any(), "the control stayed busy after the upload");
-            Check(dialog.HasSaved && Field<MediaItemDetail>(dialog, "_item").LockedFields.Contains(10)
-                && !Field<MetadataEditState>(dialog, "_state").CaptureLockEdits().ContainsKey(10), "the upload did not adopt the confirmed images lock as server state");
+            Check(dialog.HasSaved && Field<MetadataEditState>(dialog, "_state").EffectiveLocks(Movie().LockedFields).Contains(10), "the upload did not record the images lock");
             Check(ToastTexts().Contains("Image uploaded"), "no success toast: " + string.Join("|", ToastTexts()));
             await CaptureAsync(dialog, $"artwork-upload-after-{width}.png"); await ShowToastAsync($"artwork-upload-after-toast-{width}.png");
             // Another tab still shows its own choices; the poster list is unchanged.

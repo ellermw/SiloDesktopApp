@@ -1,5 +1,4 @@
 using System.Net;
-using System.Text.Json;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Admin;
 using SiloPlayer.Core.Services;
@@ -108,34 +107,6 @@ public sealed class AdminUserResourceTransportTests
         Assert.DoesNotContain("source.invalid", text + unsafeRefusal.Message + unsafeRefusal.ToString());
         Assert.DoesNotContain("token", text, StringComparison.OrdinalIgnoreCase); Assert.DoesNotContain("password", text, StringComparison.OrdinalIgnoreCase);
         Assert.Equal("The server rejected these values. Review the fields and selected identities.", text);
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task GroupDeleteRetainsCorrectiveActionButNotFilteredProviders(bool sensitive)
-    {
-        using var kit = AdminMonitorKit.Create(); using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth); using var lease = authority.Capture();
-        var api = new AdminUserResourcesApi(kit.Client);
-        kit.Http.Respond = (_, _) => Task.FromResult(Reply(Group));
-        var editor = await api.GetGroupAsync(lease, "2");
-        const string provider = "fixture-oidc";
-        var providers = sensitive ? provider + ", fixture-token" : string.Join(", ", Enumerable.Repeat(provider, 25));
-        void Conflict(string detail) => kit.Http.Respond = (_, _) => Task.FromResult(Reply(JsonSerializer.Serialize(new
-        {
-            type = "https://siloserver.org/docs/api/v2/problems/conflict", title = "Conflict", status = 409, detail,
-        }), HttpStatusCode.Conflict, null));
-        Conflict($"A sign-in provider's group mapping assigns this group ({providers}). Change its rules and fallback group first.");
-        var refusal = await Assert.ThrowsAsync<ApiException>(() => api.DeleteGroupAsync(lease, editor));
-        var shown = AdminUserResourceText.Failure(refusal);
-        Assert.Contains("Change its rules and fallback group first.", shown);
-        Assert.DoesNotContain(provider, shown + refusal.Message);
-        Assert.DoesNotContain("fixture-token", shown + refusal.Message);
-
-        Conflict("A different conflict: " + providers);
-        var unrelated = await Assert.ThrowsAsync<ApiException>(() => api.DeleteGroupAsync(lease, editor));
-        Assert.Null(unrelated.ProblemDetail);
-        Assert.DoesNotContain("fallback group", AdminUserResourceText.Failure(unrelated));
     }
 
     [Fact]

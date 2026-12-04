@@ -97,23 +97,6 @@ public class MetadataEditStateTests
     }
 
     [Fact]
-    public void RebaseRetiresAnAbsorbedUnlockWithoutRemovingAutomaticDraftLocks()
-    {
-        var state = new MetadataEditState(new MediaItemDetail { Type = "movie", LockedFields = [0] });
-        state.SetLock(0, false, [0]);
-        state.Rebase(new MediaItemDetail { Type = "movie", LockedFields = [10] });
-        Assert.False(state.HasChanges([10]));
-
-        state.Set("imdb_id", "tt1234567");
-        Assert.Empty(state.CaptureLockEdits());
-        Assert.False(state.Changes([0, 10]).ContainsKey("locked_fields"));
-
-        state.Set("overview", "Still a draft");
-        state.Rebase(new MediaItemDetail { Type = "movie", LockedFields = [1, 10] });
-        Assert.True(state.CaptureLockEdits()[1]);
-    }
-
-    [Fact]
     public void NoChangesSendNothingAndSeasonTitleAutoLocks()
     {
         var item = new MediaItemDetail { Type = "season", Title = "Season 1", SeasonNumber = 1 };

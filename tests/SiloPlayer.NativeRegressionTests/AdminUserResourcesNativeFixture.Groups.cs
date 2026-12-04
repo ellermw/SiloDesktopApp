@@ -4,7 +4,6 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
-using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Services.Admin;
 using SiloPlayer.Views.Admin;
 
@@ -162,31 +161,6 @@ internal static partial class AdminUserResourcesNativeFixture
             await OpenDialogAsync(c, () => Find<Button>(c.Groups, "GroupDelete"), "confirmation opened a third time"); Click(Primary(Dialog(c.Frame)!));
             await Until(() => Has(c.Groups, "GroupCard_2") && !Has(c.Groups, "GroupCard_3"), "a successful delete returns to a list without the group");
             Check(s.Count("DELETE", GroupsPath + "/3") == 2, "each confirmed delete was sent once");
-        });
-
-        await ScenarioAsync(c, "groups: French delete refusal preserves provider instructions", async () =>
-        {
-            s.Reset();
-            var locales = LocaleService.Shared;
-            var previous = locales.Current;
-            const string detail = "A sign-in provider's group mapping assigns this group (fixture-oidc, fixture-ldap). Change its rules and fallback group first.";
-            try
-            {
-                locales.Apply(locales.Create(AppLocaleResolution.Resolve("fr", ["en-US"], "en-US")));
-                var localized = AppStrings.ServerText("error.conflict", null, detail);
-                Check(AppStrings.Language == "fr" && localized != detail, "French catalog supplies a distinct conflict message");
-                await c.OpenAsync(AdminRouteRequest.AccessGroup("3"), "Mapped group editor");
-                await Until(() => All(c.Frame).OfType<AdminAccessGroupsPage>().Any() && Has(c.Groups, "GroupDelete"), "mapped group editor rendered");
-                await OpenDialogAsync(c, () => Find<Button>(c.Groups, "GroupDelete"), "mapped group delete confirmation opened");
-                s.Fail("DELETE", GroupsPath + "/3", 409, $$"""{"type":"https://siloserver.org/docs/api/v2/problems/conflict","title":"Conflict","status":409,"detail":"{{detail}}","instance":"urn:silo:request:fixture"}""");
-                Click(Primary(Dialog(c.Frame)!));
-                await Until(() => Dialog(c.Frame) == null && All(c.Groups).OfType<TextBlock>().Any(text =>
-                    text.Text.Contains(localized, StringComparison.Ordinal) && text.Text.Contains(detail, StringComparison.Ordinal)),
-                    "the French refusal shows the provider identifiers and corrective action alongside the localized message");
-                Check(!c.Groups.Session.NeedsReview && Find<Button>(c.Groups, "GroupDelete").IsEnabled && s.Count("DELETE", GroupsPath + "/3") == 1,
-                    "the refusal keeps the editor and does not replay the delete");
-            }
-            finally { locales.Apply(locales.Create(previous.Resolution)); }
         });
 
         await ScenarioAsync(c, "groups: members move, refusal, add, lost answer", async () =>
