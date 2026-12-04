@@ -7,6 +7,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using SiloPlayer.Controls;
@@ -57,6 +58,8 @@ internal static partial class ConditionalEditorsNativeFixture
             await CaseAsync("metadata unchanged save", () => UnchangedAsync(new EditMetadataDialog(Movie()), owner, wire));
             await CaseAsync("metadata tag entry duplicate removal and save", () => TagsAsync(owner, wire));
             await CaseAsync("audiobook form fields hidden controls and owned save", () => AudiobookAsync(owner, wire));
+            await CaseAsync("audiobook save omits already satisfied locks", () => SatisfiedLocksAsync(owner, wire));
+            await CaseAsync("audiobook Cancel during pre-save read", () => CancelLockReadAsync(owner, wire));
             await CaseAsync("scoped audiobook card curator hints search and match", () => AudiobookMatchAsync(owner, wire, auth));
             await CaseAsync("person unchanged save", () => UnchangedAsync(new EditPersonDialog(Person()), owner, wire));
             await CaseAsync("metadata diff clear pending rejection retry", () => MetadataSaveAsync(owner, wire));
@@ -503,7 +506,7 @@ internal static partial class ConditionalEditorsNativeFixture
     private static async Task AudiobookAsync(FrameworkElement owner, Wire wire)
     {
         wire.Reset(); wire.TranslationTotal = 3;
-        var book = new MediaItemDetail { ContentId = "fixture-audiobook", Type = "audiobook", Title = "Fixture Book", Year = 2019, ReleaseDate = "2019-01-02", Genres = ["Fiction"], LockedFields = [10, 42] };
+        var book = new MediaItemDetail { ContentId = "fixture-audiobook", Type = "audiobook", Title = "Fixture Book", Year = 2019, ReleaseDate = "2019-01-02", Genres = ["Fiction"], LockedFields = [9, 10, 42] };
         wire.DetailItem = book;
         var dialog = new EditMetadataDialog(book) { XamlRoot = owner.XamlRoot }; var showing = dialog.ShowAsync(); await Task.Delay(140);
         try
@@ -520,24 +523,88 @@ internal static partial class ConditionalEditorsNativeFixture
             Check(reset.Visibility == Visibility.Collapsed && !reset.IsEnabled, "audiobook exposes Reset to Provider");
             Check(!wire.Reads.Any(path => path.Contains("metadata-ai") || path.EndsWith("/images") || path.EndsWith("/catalog/capabilities")), "audiobook requested a hidden video-only capability");
             await CaptureAsync(dialog, "edit-metadata-audiobook-general.png");
+            var toggles = Field<List<(string Field, ToggleButton Button)>>(dialog, "_lockButtons");
+            var overviewLock = toggles.Single(pair => pair.Field == "overview").Button;
+            var ratingLock = toggles.Single(pair => pair.Field == "content_rating").Button;
+            Check(overviewLock.IsChecked == false && ratingLock.IsChecked == true, "audiobook starting lock states are wrong");
+            overviewLock.IsChecked = true; ratingLock.IsChecked = false;
+            await UntilAsync(() => Field<MetadataEditState>(dialog, "_state").HasChanges(book.LockedFields));
+            overviewLock.IsChecked = false; ratingLock.IsChecked = true;
             text["title"].Text = "Edited Book";
             Section(dialog, "Dates & Ratings"); numbers["year"].Value = 2001; text["release_date"].Text = "";
             await CaptureAsync(dialog, "edit-metadata-audiobook-dates.png");
             Section(dialog, "Tags & Genres");
             Descendants<TextBox>(tags["genres"]).Single().Text = "Fantasy,";
             await CaptureAsync(dialog, "edit-metadata-audiobook-tags.png");
-            // Audiobookshelf adds a series lock after this editor has opened.
-            wire.DetailItem = new() { ContentId = book.ContentId, Type = book.Type, Title = book.Title, LockedFields = [10, 18, 42] };
+            // While open, another writer locks Overview and unlocks Content Rating, and Audiobookshelf adds a series lock.
+            wire.DetailItem = new() { ContentId = book.ContentId, Type = book.Type, Title = book.Title, LockedFields = [1, 10, 18, 42] };
             Save(dialog); await UntilAsync(() => wire.Writes.Count == 1 && dialog.HasSaved); await showing;
             var write = wire.Writes.Single();
             Check(write.Path == "/api/v2/admin/items/fixture-audiobook/metadata", "audiobook saved to the wrong item");
             Check(write.Body.EnumerateObject().Select(value => value.Name).Order().SequenceEqual(new[] { "genres", "locked_fields", "release_date", "title", "year" }), "audiobook save includes hidden or unchanged fields");
             Check(write.Body.GetProperty("title").GetString() == "Edited Book" && write.Body.GetProperty("year").GetInt32() == 2001 && write.Body.GetProperty("release_date").ValueKind == JsonValueKind.Null, "audiobook edits did not reach the PATCH");
             Check(write.Body.GetProperty("genres").EnumerateArray().Select(value => value.GetString()).SequenceEqual(new[] { "Fiction", "Fantasy" }), "audiobook tag edit did not reach the PATCH");
-            Check(write.Body.GetProperty("locked_fields").EnumerateArray().Select(value => value.GetInt32()).SequenceEqual(new[] { 0, 2, 10, 13, 18, 42 }), "audiobook save lost automatic or foreign locks, including the series lock added while open");
+            Check(write.Body.GetProperty("locked_fields").EnumerateArray().Select(value => value.GetInt32()).SequenceEqual(new[] { 0, 1, 2, 10, 13, 18, 42 }), "audiobook save lost an automatic or foreign lock or replayed a reverted toggle");
         }
         finally { dialog.Hide(); await showing; wire.TranslationTotal = null; }
     }
+    private static async Task SatisfiedLocksAsync(FrameworkElement owner, Wire wire)
+    {
+        foreach (var editTitle in new[] { true, false })
+        {
+            wire.Reset();
+            var book = new MediaItemDetail { ContentId = "fixture-audiobook", Type = "audiobook", Title = "Fixture Book" };
+            wire.DetailItem = new() { ContentId = book.ContentId, Type = book.Type, Title = book.Title, LockedFields = [42, 0] };
+            var dialog = new EditMetadataDialog(book) { XamlRoot = owner.XamlRoot }; var showing = dialog.ShowAsync();
+            try
+            {
+                await UntilAsync(() => Descendants<Button>(dialog).Any(button => button.Name == "PrimaryButton" && button.IsEnabled));
+                if (editTitle) Box(dialog, "Title").Text = "Edited Book";
+                else Field<List<(string Field, ToggleButton Button)>>(dialog, "_lockButtons").Single(pair => pair.Field == "title").Button.IsChecked = true;
+                Save(dialog);
+                await UntilAsync(() => showing.Status != Windows.Foundation.AsyncStatus.Started);
+                Check(wire.Reads.Contains("/api/v2/catalog/items/fixture-audiobook"), "save did not check the server's locks");
+                if (editTitle)
+                {
+                    var body = wire.Writes.Single().Body;
+                    Check(dialog.HasSaved && body.GetProperty("title").GetString() == "Edited Book" && !body.TryGetProperty("locked_fields", out _),
+                        "metadata PATCH carried an already satisfied lock or lost the field edit");
+                }
+                else Check(wire.Writes.Count == 0 && !dialog.HasSaved, "a satisfied lock-only draft dispatched or reported a write");
+            }
+            finally { dialog.Hide(); await showing; }
+        }
+    }
+
+    private static async Task CancelLockReadAsync(FrameworkElement owner, Wire wire)
+    {
+        wire.Reset();
+        var book = new MediaItemDetail { ContentId = "fixture-audiobook", Type = "audiobook", Title = "Fixture Book" };
+        wire.DetailItem = book;
+        var held = wire.DetailGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var canceled = wire.DetailReadCanceled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var registry = SiloPlayer.App.Services.GetRequiredService<MediaMaintenanceApi>().PendingWrites;
+        var identity = SiloPlayer.App.Services.GetRequiredService<SiloApiClient>().CaptureIdentityContext();
+        var dialog = new EditMetadataDialog(book) { XamlRoot = owner.XamlRoot }; var showing = dialog.ShowAsync();
+        try
+        {
+            await UntilAsync(() => Descendants<Button>(dialog).Any(button => button.Name == "PrimaryButton" && button.IsEnabled));
+            Box(dialog, "Title").Text = "Must not save";
+            Save(dialog); await UntilAsync(() => wire.DetailReads > 0);
+            Close(dialog); await showing;
+            await canceled.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        }
+        finally
+        {
+            held.TrySetResult(Response(HttpStatusCode.OK, JsonSerializer.Serialize(book, Json)));
+            dialog.Hide(); await showing;
+            using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            await registry.WaitForIdleAsync(identity, book.ContentId, cleanup.Token);
+            await UntilAsync(() => !Field<bool>(dialog, "_pending"));
+        }
+        Check(wire.Writes.Count == 0 && !dialog.HasSaved, "Cancel during pre-save read still performed a PATCH");
+    }
+
     private static async Task AudiobookMatchAsync(FrameworkElement owner, Wire wire, AuthService auth)
     {
         wire.Reset();
@@ -687,6 +754,7 @@ internal static partial class ConditionalEditorsNativeFixture
         public MediaItemDetail? DetailItem;
         public Uri? MatchHintsUri;
         public TaskCompletionSource<HttpResponseMessage>? PatchGate, ImageGate, DetailGate;
+        public TaskCompletionSource? DetailReadCanceled;
         public int DetailReads;
         public int? TranslationTotal;
         // Artwork upload: every multipart request, a gate to hold the reply, a failure to answer with, and the slot whose upload the list now offers.
@@ -700,7 +768,7 @@ internal static partial class ConditionalEditorsNativeFixture
         public void Reset()
         {
             lock (_writes) _writes.Clear(); lock (_reads) _reads.Clear(); lock (_uploads) _uploads.Clear();
-            _applied = false; PatchGate = ImageGate = DetailGate = null; DetailReads = 0; DetailItem = null; MatchHintsUri = null;
+            _applied = false; PatchGate = ImageGate = DetailGate = null; DetailReadCanceled = null; DetailReads = 0; DetailItem = null; MatchHintsUri = null;
             UploadGate = null; UploadFailure = null; RichImages = false; _uploadedSlot = null; ImageListReads = 0;
         }
         private string ImageList()
@@ -759,8 +827,12 @@ internal static partial class ConditionalEditorsNativeFixture
             if (path.EndsWith("/metadata-translation/jobs")) return Response(HttpStatusCode.OK, JsonSerializer.Serialize(new { jobs = new[] { new { id = "fixture-translation", status = "completed", fields_total = TranslationTotal ?? 0, fields_done = TranslationTotal ?? 0 } } }, Json));
             if (path.Contains("metadata-ai")) return Response(HttpStatusCode.OK, TranslationTotal == null ? "{\"state\":\"disabled\"}" : "{\"state\":\"available\"}");
             if (path.Contains("/people/")) return Response(HttpStatusCode.OK, JsonSerializer.Serialize(Person(), Json));
-            if (request.Method == HttpMethod.Get && path.StartsWith("/api/v2/catalog/items/") && DetailGate != null)
-            { Interlocked.Increment(ref DetailReads); return await DetailGate.Task.WaitAsync(ct); }
+            if (request.Method == HttpMethod.Get && path.StartsWith("/api/v2/catalog/items/") && DetailGate is { } held)
+            {
+                Interlocked.Increment(ref DetailReads);
+                try { return await held.Task.WaitAsync(ct); }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { DetailReadCanceled?.TrySetResult(); throw; }
+            }
             var movie = DetailItem ?? Movie(); if (_applied) movie.LockedFields = [3, 10];
             return Response(HttpStatusCode.OK, JsonSerializer.Serialize(movie, Json));
         }

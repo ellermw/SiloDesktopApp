@@ -117,7 +117,10 @@ public sealed partial class EditMetadataDialog
         RefreshSeasonBrowse();
     }
 
-    private async Task<MediaItemDetail?> RunOwnedWriteAsync(Func<CancellationToken, Task> write, string? targetId = null)
+    private Task<MediaItemDetail?> RunOwnedWriteAsync(Func<CancellationToken, Task> write, string? targetId = null)
+        => RunOwnedWriteIfNeededAsync(async ct => { await write(ct); return true; }, targetId);
+
+    private async Task<MediaItemDetail?> RunOwnedWriteIfNeededAsync(Func<CancellationToken, Task<bool>> write, string? targetId = null)
     {
         var owner = _identityOwner;
         var access = _client.CaptureContext().AccessGeneration;
@@ -135,7 +138,7 @@ public sealed partial class EditMetadataDialog
             RetireWrite();
             return await _api.PendingWrites.RunAsync(owner, itemId, async ct =>
             {
-                await write(ct);
+                if (!await write(ct)) return;
                 if (CurrentOwner)
                 {
                     HasSaved = true;

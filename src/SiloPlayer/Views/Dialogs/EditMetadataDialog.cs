@@ -256,7 +256,11 @@ public sealed partial class EditMetadataDialog : ContentDialog
         {
             Opened += async (_, _) => await _startEditor();
             SizeChanged += (_, _) => Reflow();
-            Closing += GuardWorkspaceClose;
+            Closing += (sender, args) =>
+            {
+                GuardWorkspaceClose(sender, args);
+                if (!args.Cancel) _lifetime.Cancel();
+            };
             Closed += (_, _) =>
             {
                 CloseSeasonEditors();
@@ -480,7 +484,7 @@ public sealed partial class EditMetadataDialog : ContentDialog
             {
                 var wanted = button.IsChecked == true;
                 if (wanted == _state.EffectiveLocks(_item.LockedFields).Contains(field)) return;
-                _state.SetLock(field, wanted); RefreshLocks();
+                _state.SetLock(field, wanted, _item.LockedFields); RefreshLocks();
             }
             button.Checked += (_, _) => ApplyToggle(); button.Unchecked += (_, _) => ApplyToggle();
             _lockButtons.Add((key, button)); row.Children.Add(button); RefreshLocks();
@@ -552,29 +556,42 @@ public sealed partial class EditMetadataDialog : ContentDialog
         foreach (var (key, value) in changes)
             if (key.EndsWith("_date") && value is string date && date.Length > 0 && !DateOnly.TryParseExact(date, "yyyy-MM-dd", out _)) { Toast().Error("Use YYYY-MM-DD for dates."); return; }
         if (changes.Count == 0) { if (!UsesWorkspace) Hide(); return; }
+        var lockEdits = _state.CaptureLockEdits();
+        var item = _item;
+        int[]? savedLocks = null;
         _pending = true; RefreshWriteControls();
         try
         {
-            var refreshed = await RunOwnedWriteAsync(async ct =>
+            var refreshed = await RunOwnedWriteIfNeededAsync(async ct =>
             {
-                if (changes.ContainsKey("locked_fields"))
+                if (lockEdits.Count > 0)
                 {
-                    // PATCH replaces the full lock set; the opening snapshot may be stale.
-                    var current = await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(_identityOwner, _item.ContentId, ct);
-                    if (current.ContentId != _item.ContentId || current.Type != _item.Type)
+                    // PATCH replaces the full lock set; apply only the captured edits to a fresh read.
+                    using var preflight = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetime.Token);
+                    var current = await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(_identityOwner, item.ContentId, preflight.Token);
+                    preflight.Token.ThrowIfCancellationRequested();
+                    if (current.ContentId != item.ContentId || current.Type != item.Type)
                         throw new InvalidOperationException(AppStrings.Get("web.common.ui.loadError.generic"));
-                    changes["locked_fields"] = _state.EffectiveLocks(current.LockedFields).Order().ToArray();
+                    var merged = MetadataEditState.ApplyLockEdits(current.LockedFields, lockEdits);
+                    savedLocks = merged.Order().ToArray();
+                    if (merged.SetEquals(current.LockedFields)) changes.Remove("locked_fields");
+                    else changes["locked_fields"] = savedLocks;
                 }
-                await _api.UpdateMetadataAsync(_item.ContentId, changes, ct);
+                // Once dispatched, the write and its reconciliation outlive the dialog.
+                _lifetime.Token.ThrowIfCancellationRequested();
+                if (changes.Count == 0) return false;
+                await _api.UpdateMetadataAsync(item.ContentId, changes, ct);
+                return true;
             });
             if (!CurrentOwner) return;
             if (UsesWorkspace)
             {
-                if (changes.TryGetValue("locked_fields", out var locks)) _item.LockedFields = [.. (int[])locks!];
+                if (savedLocks != null) _item.LockedFields = [.. savedLocks];
                 _state.AcceptChanges();
                 if (refreshed != null) RebaseItem(refreshed);
+                else RefreshLocks();
             }
-            Toast().Success(AppStrings.Get("web.item.toast.metadataSaved"));
+            if (changes.Count > 0) Toast().Success(AppStrings.Get("web.item.toast.metadataSaved"));
             if (!UsesWorkspace) Hide();
         }
         catch (Exception ex) { if (CurrentOwner) Toast().Error(ex); }

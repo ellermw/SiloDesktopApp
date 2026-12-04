@@ -23,8 +23,8 @@ Compared and needing no change:
 
 Compatibility caveats and follow-ups:
 
-- When saving a metadata lock change, Edit Metadata re-reads the current lock set, including for audiobooks, and merges only its own lock changes. This preserves unknown locks present in that read, such as a series lock (`18`) added through Audiobookshelf while the dialog was open. The PATCH replaces `locked_fields`; `a55887d31` offers neither a revision precondition nor an atomic lock delta, so lock changes after the read can still be overwritten. Closing that race requires server support.
-- If a provider's mapping uses an access group, the server refuses deletion with 409. The English Access Groups page shows the server detail naming the provider and telling the administrator to change its rules and fallback group first. Translated interfaces such as French can replace that detail with a generic conflict message. Follow-up: show the actionable server detail alongside the localized refusal.
+- When saving a metadata lock change, Edit Metadata re-reads the current lock set, including for audiobooks, and merges only the net local toggles and automatic locks for edited fields. This preserves unknown locks present in that read, such as a series lock (`18`) added through Audiobookshelf while the dialog was open. If the fresh set already satisfies the lock edits, the desktop omits `locked_fields`. When sent, the PATCH still replaces the full set: `a55887d31` offers neither a revision precondition nor an atomic lock delta, so lock changes after the read can still be overwritten. Closing that race requires server support.
+- If a provider's mapping uses an access group, the server refuses deletion with 409. Access Groups shows the server detail naming the provider and telling the administrator to change its rules and fallback group first, alongside the localized conflict message when it differs.
 
 All verification used synthetic server responses; no real server with a group-reporting sign-in provider was run.
 

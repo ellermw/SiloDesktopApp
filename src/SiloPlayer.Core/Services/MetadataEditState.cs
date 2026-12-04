@@ -8,6 +8,7 @@ public sealed class MetadataEditState
     public Dictionary<string, object?> Fields { get; } = [];
     private readonly Dictionary<string, object?> _original;
     private readonly Dictionary<int, bool> _overrides = [];
+    private readonly HashSet<int> _suppressAutoLock = [];
     public IReadOnlyDictionary<string, int> FieldLockMap { get; }
     private static readonly IReadOnlyDictionary<string, int> SeasonLockMap = new Dictionary<string, int> { ["title"] = 0, ["overview"] = 1, ["air_date"] = 13 };
     private static readonly IReadOnlyDictionary<string, int> EpisodeLockMap = new Dictionary<string, int> { ["title"] = 0, ["overview"] = 1, ["air_date"] = 13, ["runtime"] = 7 };
@@ -37,8 +38,13 @@ public sealed class MetadataEditState
     }
     public void Set(string key, object? value)
     {
+        if (!ValuesEqual(Fields.GetValueOrDefault(key), value) && FieldLockMap.TryGetValue(key, out var field))
+        {
+            // A new field edit re-enables auto-locking, even after a manual unlock.
+            _suppressAutoLock.Remove(field);
+            if (_overrides.TryGetValue(field, out var locked) && !locked) _overrides.Remove(field);
+        }
         Fields[key] = value;
-        if (FieldLockMap.TryGetValue(key, out var field)) _overrides[field] = true;
     }
     /// <summary>Let a write's refetch show through without discarding this opening's edits.</summary>
     public void Rebase(MediaItemDetail item)
@@ -50,21 +56,28 @@ public sealed class MetadataEditState
             _original[key] = value;
         }
     }
-    public void SetLock(int field, bool locked)
+    public void SetLock(int field, bool locked, IReadOnlyCollection<int>? baseline = null)
     {
-        if (FieldLockMap.Values.Contains(field) || field == 10 && FieldLockMap.Count > 0) _overrides[field] = locked;
+        if (!FieldLockMap.Values.Contains(field) && !(field == 10 && FieldLockMap.Count > 0)) return;
+        // Restoring the displayed baseline isn't a change to replay on a fresh lock set.
+        if (baseline != null && baseline.Contains(field) == locked) _overrides.Remove(field);
+        else _overrides[field] = locked;
+        // Turning off an automatic lock may leave the baseline itself unchanged.
+        if (locked) _suppressAutoLock.Remove(field); else _suppressAutoLock.Add(field);
     }
 
     public void AcceptChanges()
     {
         foreach (var (key, value) in Fields) _original[key] = value;
         _overrides.Clear();
+        _suppressAutoLock.Clear();
     }
 
     public void DiscardChanges()
     {
         foreach (var (key, value) in _original) Fields[key] = value;
         _overrides.Clear();
+        _suppressAutoLock.Clear();
     }
 
     public bool HasChanges(IReadOnlyCollection<int> currentLocks)
@@ -73,11 +86,21 @@ public sealed class MetadataEditState
 
     private static bool ValuesEqual(object? first, object? second)
         => first is string[] left && second is string[] right ? left.SequenceEqual(right) : Equals(first, second);
-    public HashSet<int> EffectiveLocks(IReadOnlyCollection<int> currentLocks)
+    public Dictionary<int, bool> CaptureLockEdits()
+    {
+        var edits = new Dictionary<int, bool>(_overrides);
+        foreach (var (key, value) in Fields)
+            if (FieldLockMap.TryGetValue(key, out var field) && !_suppressAutoLock.Contains(field) && !ValuesEqual(value, _original[key]))
+                edits.TryAdd(field, true);
+        return edits;
+    }
+    public HashSet<int> EffectiveLocks(IReadOnlyCollection<int> currentLocks) => ApplyLockEdits(currentLocks, CaptureLockEdits());
+
+    public static HashSet<int> ApplyLockEdits(IReadOnlyCollection<int> currentLocks, IReadOnlyDictionary<int, bool> edits)
     {
         // locked_fields replaces the full server set, including locks this editor cannot change.
         var locks = currentLocks.ToHashSet();
-        foreach (var (field, locked) in _overrides) { if (locked) locks.Add(field); else locks.Remove(field); }
+        foreach (var (field, locked) in edits) { if (locked) locks.Add(field); else locks.Remove(field); }
         return locks;
     }
     public Dictionary<string, object?> Changes(IReadOnlyCollection<int> currentLocks)
