@@ -26,6 +26,8 @@ public sealed class AdminSignInGroupMappingSection(AdminSignInApi api, Func<Moni
     private string? _baseEtag;
     private AdminGroupMappingFeedback? _feedback;
     private int _structure, _focusFeedback;
+    // Unlike Structure, this does not change on a read of the same provider while a save is in flight.
+    private int _providerGeneration;
 
     public bool Available { get { lock (_gate) return _available; } }
     public AdminGroupMappingPhase Phase { get { lock (_gate) return _phase; } }
@@ -61,6 +63,7 @@ public sealed class AdminSignInGroupMappingSection(AdminSignInApi api, Func<Moni
     }
     private void Clear()
     {
+        _providerGeneration++;
         _phase = AdminGroupMappingPhase.None; _provider = null; _read = null; _groups = []; _saved = _edit = null; _baseEtag = null; _feedback = null; _saving = false;
     }
 
@@ -196,48 +199,54 @@ public sealed class AdminSignInGroupMappingSection(AdminSignInApi api, Func<Moni
     public async Task SaveAsync()
     {
         MonitorAuthorityLease owner; AdminGroupMapping mapping; AdminGroupMappingDraft draft; string tag; AdminSignInProvider provider; Dictionary<string, object?> body;
+        int providerGeneration;
         lock (_gate)
         {
             if (currentOwner() is not { IsCurrent: true } current || _saving || _read == null || _provider == null || !TryDraft(out draft!) || _saved == null ||
                 AdminSignInGroupMappingRules.SameDraft(draft, _saved) || AdminSignInGroupMappingRules.Incomplete(draft)) return;
             owner = current; mapping = _read.Mapping; provider = _provider; tag = _baseEtag ?? _read.ETag;
+            providerGeneration = _providerGeneration;
             body = AdminSignInGroupMappingRules.Body(mapping, draft); _saving = true; _feedback = null;
         }
         notify();
         AdminGroupMappingRead saved;
         try { saved = await api.SaveGroupMappingAsync(owner, provider.Id, tag, body).ConfigureAwait(false); }
-        catch (OperationCanceledException) when (!owner.IsCurrent) { return; }
-        catch (Exception error) when (Live(owner))
+        catch (Exception error)
         {
             lock (_gate)
             {
+                if (!ProviderContextMatches(owner, provider.Id, providerGeneration)) return;
                 _saving = false; _feedback = new(false, AdminSignInGroupMappingRules.ErrorText(error, AdminText.T("web.admin.settings.signIn.groupMapping.saveFailed"))); _focusFeedback++; _structure++;
             }
             notify();
             // Another save may have won; Discard then starts from the fresh read.
-            await ReloadAsync(owner, provider.Id, keepDraft: true).ConfigureAwait(false);
+            await ReloadAsync(owner, provider.Id, keepDraft: true, expectedProviderGeneration: providerGeneration).ConfigureAwait(false);
             return;
         }
-        if (!Live(owner)) return;
         lock (_gate)
         {
+            if (!ProviderContextMatches(owner, provider.Id, providerGeneration)) return;
             _saving = false; _edit = null; _baseEtag = null; _saved = AdminSignInGroupMappingRules.DraftOf(saved.Mapping);
             _read = new(saved.Mapping, saved.ETag ?? ""); _feedback = new(true, AdminText.T("web.admin.settings.signIn.groupMapping.saved")); _structure++;
         }
         notify();
         // Official: the saved answer is shown, then the rules are read again (a save moves accounts, so their counts change).
-        await ReloadAsync(owner, provider.Id, keepDraft: true).ConfigureAwait(false);
+        await ReloadAsync(owner, provider.Id, keepDraft: true, expectedProviderGeneration: providerGeneration).ConfigureAwait(false);
     }
 
+    // Called under _gate. Clear already releases the old editor's saving state on a switch or reset.
+    private bool ProviderContextMatches(MonitorAuthorityLease owner, string installationId, int? generation = null) =>
+        Live(owner) && _provider?.Id == installationId && (generation == null || _providerGeneration == generation);
+
     /// <summary>Reads the rules again, keeping an edit in progress (and the tag of the read it started from). A read that fails leaves what is shown.</summary>
-    private async Task ReloadAsync(MonitorAuthorityLease owner, string installationId, bool keepDraft, int? expectedStructure = null)
+    private async Task ReloadAsync(MonitorAuthorityLease owner, string installationId, bool keepDraft, int? expectedStructure = null, int? expectedProviderGeneration = null)
     {
         try
         {
             var read = await api.GroupMappingAsync(owner, installationId, owner.Token).ConfigureAwait(false);
             lock (_gate)
             {
-                if (!Live(owner) || _provider?.Id != installationId || (expectedStructure is int structure && _structure != structure)) return;
+                if (!ProviderContextMatches(owner, installationId, expectedProviderGeneration) || (expectedStructure is int structure && _structure != structure)) return;
                 _read = read; _saved = AdminSignInGroupMappingRules.DraftOf(read.Mapping);
                 if (!keepDraft) { _edit = null; _baseEtag = null; }
                 _structure++;

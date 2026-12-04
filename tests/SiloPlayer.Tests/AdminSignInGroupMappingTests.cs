@@ -15,6 +15,7 @@ namespace SiloPlayer.Tests;
 public sealed class AdminSignInGroupMappingTests
 {
     private const string Root = "/api/v2/admin/plugins/installations/3/group-mapping", Capabilities = "/api/v2/admin/plugins/capabilities";
+    private const string OtherRoot = "/api/v2/admin/plugins/installations/4/group-mapping", OtherTag = "\"gm-other-1\"";
     private const string DefaultRules = """[{"provider_group_id":"admins","provider_group_name":"Admins","access_group_id":"3"}]""";
     private const string DefaultSeen = """[{"id":"admins","name":"Admins","accounts":4,"last_seen_at":"2026-01-01T00:00:00Z"},{"id":"ops-team","name":"Operations","accounts":1,"last_seen_at":null}]""";
 
@@ -42,6 +43,7 @@ public sealed class AdminSignInGroupMappingTests
         internal string SavedBody = MappingJson(rules: """[{"provider_group_id":"Staff-A","provider_group_name":"","access_group_id":"2"}]"""), SavedTag = "\"gm-2\"";
         internal bool Network;
         internal TaskCompletionSource? PutGate;
+        internal readonly TaskCompletionSource PutStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal Func<string, HttpResponseMessage>? Accounts;
 
         internal Harness()
@@ -58,6 +60,7 @@ public sealed class AdminSignInGroupMappingTests
                     if (path == Root && request.Method == HttpMethod.Put)
                     {
                         request.Headers.TryGetValues("If-Match", out var match); Puts.Add((match?.SingleOrDefault(), body));
+                        PutStarted.TrySetResult();
                         if (PutGate != null) await PutGate.Task;
                         if (PutStatus != 200) return AdminMonitorKit.Json(PutBody, (HttpStatusCode)PutStatus);
                         MappingBody = SavedBody; Tag = SavedTag;
@@ -77,7 +80,7 @@ public sealed class AdminSignInGroupMappingTests
                     "/api/v2/admin/plugins/installations" => Reply(Inventory()),
                     Capabilities => AdminMonitorKit.Json(CapabilitiesBody, (HttpStatusCode)CapabilitiesStatus),
                     Root => Reply(MappingBody, Tag),
-                    "/api/v2/admin/plugins/installations/4/group-mapping" => Reply(MappingBody, Tag),
+                    OtherRoot => Reply(MappingJson(rules: """[{"provider_group_id":"other-group","access_group_id":"2"}]"""), OtherTag),
                     Root + "/accounts" => Accounts?.Invoke(request.RequestUri.Query) ?? Reply(AccountsJson(new[] { 1, 2 }, null)),
                     "/api/v2/admin/access-groups" => AdminMonitorKit.Json(GroupsBody),
                     _ => Reply("{}"),
@@ -271,6 +274,69 @@ public sealed class AdminSignInGroupMappingTests
         await s.SaveAsync();
         h.PutGate.SetResult(); await save;
         Assert.Single(h.Puts); Assert.False(s.Saving);
+    }
+
+    [Theory]
+    [InlineData(200, false)]
+    [InlineData(412, false)]
+    [InlineData(200, true)]
+    [InlineData(412, true)]
+    public async Task AProviderSwitchDiscardsALateSaveResultEvenAfterSwitchingBack(int status, bool switchBack)
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var h = new Harness { PutGate = gate, PutStatus = status, SavedBody = MappingJson(state: "off", managed: 0) };
+        await h.Open(); var s = h.Section;
+        var owner = h.Controller.Owner!;
+        var original = Assert.Single(h.Controller.Providers);
+        var other = new AdminSignInProvider { Id = "4", Capabilities = original.Capabilities, AuthBindings = original.AuthBindings };
+        Assert.True(s.SetEnabled(false));
+        var save = s.SaveAsync();
+        try
+        {
+            await h.PutStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(s.Saving);
+            await s.RefreshAsync(owner, [other]);
+            if (switchBack) await s.RefreshAsync(owner, [original]);
+            Assert.Equal(switchBack ? "3" : "4", s.Provider?.Id);
+            Assert.False(s.Saving);
+            Assert.True(s.SetFallback("3"));
+            var draft = s.Draft;
+            var mapping = s.Mapping;
+            var focus = s.FocusFeedback;
+            var requests = h.Requests;
+
+            gate.SetResult();
+            await save;
+
+            Assert.Same(draft, s.Draft);
+            Assert.Same(mapping, s.Mapping);
+            Assert.Equal(switchBack ? "\"gm-1\"" : OtherTag, s.SaveTag);
+            Assert.Null(s.Feedback);
+            Assert.Equal(focus, s.FocusFeedback);
+            Assert.False(s.Saving);
+            Assert.Equal(requests, h.Requests);
+        }
+        finally { gate.TrySetResult(); await save; }
+    }
+
+    [Fact]
+    public async Task RefreshingTheSameProviderDoesNotInvalidateAnInFlightSave()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var h = new Harness { PutGate = gate };
+        await h.Open(); var s = h.Section;
+        Assert.True(s.SetFallback("3"));
+        var save = s.SaveAsync();
+        try
+        {
+            await h.PutStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await s.RefreshAsync(h.Controller.Owner!, h.Controller.Providers);
+            Assert.True(s.Saving);
+        }
+        finally { gate.TrySetResult(); await save; }
+        Assert.False(s.Saving);
+        Assert.Equal(h.SavedTag, s.SaveTag);
+        Assert.Equal(new AdminGroupMappingFeedback(true, "Saved."), s.Feedback);
     }
 
     [Fact]
