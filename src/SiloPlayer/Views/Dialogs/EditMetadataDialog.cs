@@ -557,11 +557,12 @@ public sealed partial class EditMetadataDialog : ContentDialog
         {
             var refreshed = await RunOwnedWriteAsync(async ct =>
             {
-                if (UsesWorkspace && changes.ContainsKey("locked_fields"))
+                if (changes.ContainsKey("locked_fields"))
                 {
+                    // PATCH replaces the full lock set; the opening snapshot may be stale.
                     var current = await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(_identityOwner, _item.ContentId, ct);
                     if (current.ContentId != _item.ContentId || current.Type != _item.Type)
-                        throw new InvalidOperationException(ArtworkLoadFailed());
+                        throw new InvalidOperationException(AppStrings.Get("web.common.ui.loadError.generic"));
                     changes["locked_fields"] = _state.EffectiveLocks(current.LockedFields).Order().ToArray();
                 }
                 await _api.UpdateMetadataAsync(_item.ContentId, changes, ct);

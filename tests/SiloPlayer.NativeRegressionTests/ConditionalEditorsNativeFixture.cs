@@ -311,7 +311,9 @@ internal static partial class ConditionalEditorsNativeFixture
     }
     private static async Task AcceptedWriteFailedRefetchAsync(FrameworkElement owner, Wire wire, bool image)
     {
-        wire.Reset(); wire.DetailGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        wire.Reset();
+        if (image) wire.DetailGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        else wire.PatchGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
         var recipient = new object(); var broadcasts = 0;
         WeakReferenceMessenger.Default.Register<MediaSurfaceChanged>(recipient, (_, message) =>
         {
@@ -331,10 +333,17 @@ internal static partial class ConditionalEditorsNativeFixture
                 await UntilAsync(() => grid.Children.OfType<Button>().Count() == 4);
                 Invoke(grid.Children.OfType<Button>().Last()); Invoke(images.Children.OfType<Button>().Single());
             }
-            else { Box(dialog, "Title").Text = "Accepted title"; Save(dialog); }
+            else
+            {
+                Box(dialog, "Title").Text = "Accepted title"; Save(dialog);
+                await UntilAsync(() => wire.Writes.Count == 1);
+                // Allow the pre-save lock read; gate only the read after the PATCH.
+                wire.DetailGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                wire.PatchGate!.SetResult(Response(HttpStatusCode.OK, JsonSerializer.Serialize(Movie(), Json)));
+            }
             await UntilAsync(() => wire.DetailReads > 0 && broadcasts == 1);
             Check(dialog.HasSaved, "Accepted write was not recorded before reconciliation.");
-            wire.DetailGate.SetException(new HttpRequestException("Synthetic item read failure"));
+            wire.DetailGate!.SetException(new HttpRequestException("Synthetic item read failure"));
             if (image)
             {
                 await UntilAsync(() => !Field<bool>(dialog, "_imagePending") && Field<bool>(dialog, "_writeRefreshFailed"));
@@ -350,6 +359,7 @@ internal static partial class ConditionalEditorsNativeFixture
         }
         finally
         {
+            wire.PatchGate?.TrySetCanceled();
             wire.DetailGate?.TrySetException(new HttpRequestException("Fixture cleanup"));
             WeakReferenceMessenger.Default.UnregisterAll(recipient);
             dialog.Hide(); await showing;
@@ -516,13 +526,15 @@ internal static partial class ConditionalEditorsNativeFixture
             Section(dialog, "Tags & Genres");
             Descendants<TextBox>(tags["genres"]).Single().Text = "Fantasy,";
             await CaptureAsync(dialog, "edit-metadata-audiobook-tags.png");
+            // Audiobookshelf adds a series lock after this editor has opened.
+            wire.DetailItem = new() { ContentId = book.ContentId, Type = book.Type, Title = book.Title, LockedFields = [10, 18, 42] };
             Save(dialog); await UntilAsync(() => wire.Writes.Count == 1 && dialog.HasSaved); await showing;
             var write = wire.Writes.Single();
             Check(write.Path == "/api/v2/admin/items/fixture-audiobook/metadata", "audiobook saved to the wrong item");
             Check(write.Body.EnumerateObject().Select(value => value.Name).Order().SequenceEqual(new[] { "genres", "locked_fields", "release_date", "title", "year" }), "audiobook save includes hidden or unchanged fields");
             Check(write.Body.GetProperty("title").GetString() == "Edited Book" && write.Body.GetProperty("year").GetInt32() == 2001 && write.Body.GetProperty("release_date").ValueKind == JsonValueKind.Null, "audiobook edits did not reach the PATCH");
             Check(write.Body.GetProperty("genres").EnumerateArray().Select(value => value.GetString()).SequenceEqual(new[] { "Fiction", "Fantasy" }), "audiobook tag edit did not reach the PATCH");
-            Check(write.Body.GetProperty("locked_fields").EnumerateArray().Select(value => value.GetInt32()).SequenceEqual(new[] { 0, 2, 10, 13, 42 }), "audiobook save lost automatic or foreign locks");
+            Check(write.Body.GetProperty("locked_fields").EnumerateArray().Select(value => value.GetInt32()).SequenceEqual(new[] { 0, 2, 10, 13, 18, 42 }), "audiobook save lost automatic or foreign locks, including the series lock added while open");
         }
         finally { dialog.Hide(); await showing; wire.TranslationTotal = null; }
     }

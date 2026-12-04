@@ -2,9 +2,9 @@
 
 Official `Silo-Server/silo-server` main was fetched at `a55887d319d5c4b4dbe60ef228cc435ab18deeaa` (December 3). The previous pass was verified against `e3047ba46`, so the new range is 6 commits. The desktop baseline was stable 1.2.2493 (`c7d429a60`); every branch was cut from Beta `f0fb8fead89c5da15792c7696961bb0dffde4cf6` (stable 1.2.2493 merged into beta). Versions are unchanged; no release was made.
 
-Use `a55887d31` as the last verified official commit for the next pass.
+`a55887d31` is the upstream commit reviewed. Keep `e3047ba46` as the desktop parity checkpoint until both #490 and #491 are part of the desktop baseline chosen for the next pass; only then advance the checkpoint to `a55887d31`.
 
-The `/api/v2` contract gained six admin operations and one capability flag (`group_mapping` in the plugin administration capabilities); no operation or schema was removed or changed. Both changes below read that flag first, so a server older than `a55887d31` is shown nothing and is never sent the new routes.
+The `/api/v2` contract added six admin operations and the `group_mapping` field to the existing plugin administration capabilities response. Both desktop ports check that flag before showing the new controls or calling the new routes, so they work against older servers without attempting unsupported operations. The newer server also changes two existing writes: changing a managed account's `access_group_id` through `updateAdminUser` pins the account, taking its group out of provider control even when an older desktop makes the edit; `deleteAdminAccessGroup` now refuses to delete a group used by a provider's mapping.
 
 | PR | Change | Official |
 |---|---|---|
@@ -16,11 +16,15 @@ Each pull request's description holds its head commit, the build and test runs o
 
 Compared and needing no change:
 
-- Audiobookshelf 2.38 compatibility (#5802) is the server's listener for Audiobookshelf apps. The two new metadata lock ids (18 series, 19 language) are kept by Edit Metadata, which sends the server's full lock set with only its own changes. An admin chapter list for an audiobook arrives split per file in the shape the desktop already reads.
+- Audiobookshelf 2.38 compatibility (#5802) is the server's listener for Audiobookshelf apps. An admin chapter list for an audiobook arrives split per file in the shape the desktop already reads.
 - Arabic subtitle faces (#5822) is a browser font fix. The desktop sets libmpv's subtitle font to Sans, Serif or Monospace, which Windows resolves to system fonts that each carry Arabic letters. This was concluded from source; no Arabic subtitle was rendered.
 - Transcode prefetch (#5763), the keyframe group refactor (#5759) and the batch download tie-break (#5827) are server-only.
 - The translation release `2026.12.03-df4da74` adds only `web.admin.` keys, which the desktop catalog excludes, and changes no existing message, so the catalog was not re-imported. It carries keys the WebUI at `a55887d31` does not use yet (an Issues summary sheet, an MPEG-TS playlist setting, a Taste Picker task).
-- Deleting an access group that a provider's rules use is now refused with 409; the Access Groups page already shows the server's refusal text.
+
+Compatibility caveats and follow-ups:
+
+- When saving a metadata lock change, Edit Metadata re-reads the current lock set, including for audiobooks, and merges only its own lock changes. This preserves unknown locks present in that read, such as a series lock (`18`) added through Audiobookshelf while the dialog was open. The PATCH replaces `locked_fields`; `a55887d31` offers neither a revision precondition nor an atomic lock delta, so lock changes after the read can still be overwritten. Closing that race requires server support.
+- If a provider's mapping uses an access group, the server refuses deletion with 409. The English Access Groups page shows the server detail naming the provider and telling the administrator to change its rules and fallback group first. Translated interfaces such as French can replace that detail with a generic conflict message. Follow-up: show the actionable server detail alongside the localized refusal.
 
 All verification used synthetic server responses; no real server with a group-reporting sign-in provider was run.
 
