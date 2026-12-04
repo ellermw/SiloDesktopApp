@@ -53,7 +53,11 @@ internal static partial class ConditionalEditorsNativeFixture
             await CaseAsync("metadata workspace keeps reconciliation locks newer than the preflight", () => ReconciledLocksAsync(owner, wire));
             await CaseAsync("series Discard cancels an episode save before Closed", () => DiscardChildSaveAsync(owner, wire));
             await CaseAsync("metadata workspace inline season artwork", () => SeasonArtworkAsync(owner, window, wire));
+            await CaseAsync("closing cancels a season poster lock during the child read", () => CloseDuringArtworkLockAsync(owner, wire, client, embedded: false, afterDispatch: false));
+            await CaseAsync("closing cancels an embedded artwork lock during the parent read", () => CloseDuringArtworkLockAsync(owner, wire, client, embedded: true, afterDispatch: false));
+            await CaseAsync("closing preserves an artwork lock PATCH already dispatched", () => CloseDuringArtworkLockAsync(owner, wire, client, embedded: false, afterDispatch: true));
             await CaseAsync("metadata refresh completes after Done", () => RefreshAfterDoneAsync(owner, wire, client, changeHub));
+            await CaseAsync("metadata refresh supersedes a delayed save readback", () => RefreshDuringReconciliationAsync(owner, wire));
             window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(520, 760));
             await Task.Delay(120);
             wire.TranslationAvailable = true;
@@ -279,6 +283,61 @@ internal static partial class ConditionalEditorsNativeFixture
             wire.EpisodeDetailHold = null;
             wire.Episode.Title = originalTitle;
             wire.Episode.LockedFields = originalLocks;
+        }
+    }
+
+    private static async Task CloseDuringArtworkLockAsync(FrameworkElement owner, WorkspaceWire wire, SiloApiClient client, bool embedded, bool afterDispatch)
+    {
+        var originalLocks = wire.Season.LockedFields;
+        var opening = new EditMetadataDialog(embedded ? wire.Season : wire.Series) { XamlRoot = owner.XamlRoot };
+        var dialog = embedded ? await PrepareWorkspaceAsync(opening) : opening;
+        var showing = dialog.ShowAsync();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var editor = dialog;
+        try
+        {
+            FrameworkElement rail = dialog;
+            var tag = "lock-season-poster";
+            await UntilAsync(() => dialog.CloseButtonText == "Done");
+            if (embedded)
+            {
+                await UntilAsync(() => Descendants<Button>(dialog).Any(button => Equals(button.Tag, "season-artwork") && button.Visibility == Visibility.Visible));
+                Invoke(WorkspaceButton(dialog, "season-artwork"));
+                await UntilAsync(() => Field<EditMetadataDialog?>(dialog, "_activeSeasonEditor") != null);
+                editor = Field<EditMetadataDialog>(dialog, "_activeSeasonEditor");
+                rail = Field<StackPanel>(editor, "_artworkRail");
+                tag = "lock-poster";
+            }
+            else Invoke(WorkspaceButton(dialog, "artwork"));
+            await UntilAsync(() => Descendants<ToggleButton>(rail).Any(toggle => Equals(toggle.Tag, tag) && toggle.IsEnabled));
+
+            var before = wire.Writes.Count;
+            if (afterDispatch) wire.SeasonPatchHold = release;
+            else wire.DetailHold = (embedded ? "/api/v2/catalog/items/show" : "/api/v2/catalog/items/season", entered, release);
+            Toggle(Descendants<ToggleButton>(rail).Single(toggle => Equals(toggle.Tag, tag)));
+            if (afterDispatch) await UntilAsync(() => wire.Writes.Count == before + 1);
+            else await entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+
+            Close(dialog);
+            await showing;
+            release.TrySetResult();
+            await UntilAsync(() => !Field<bool>(editor, "_pending"));
+            var registry = SiloPlayer.App.Services.GetRequiredService<MediaMaintenanceApi>().PendingWrites;
+            Check(!registry.IsPending(client.CaptureIdentityContext(), wire.Season.ContentId), "the artwork reservation did not settle");
+            if (afterDispatch)
+                Check(wire.Writes.Count == before + 1 && wire.Writes.Last().Path == "/api/v2/admin/items/season/metadata"
+                    && wire.Season.LockedFields.Contains(ItemArtworkUpload.SlotLock("poster")), "closing canceled or replayed the dispatched artwork PATCH");
+            else Check(wire.Writes.Count == before && wire.Season.LockedFields.SequenceEqual(originalLocks), "the artwork PATCH dispatched after close");
+        }
+        finally
+        {
+            ForceClose(dialog); await showing;
+            release.TrySetResult();
+            wire.DetailHold = null;
+            wire.SeasonPatchHold = null;
+            await UntilAsync(() => !Field<bool>(editor, "_pending"));
+            wire.Season.LockedFields = originalLocks;
         }
     }
 
@@ -574,6 +633,54 @@ internal static partial class ConditionalEditorsNativeFixture
         finally { gate.TrySetResult(); ForceClose(dialog); await showing; wire.RefreshGate = null; }
     }
 
+    private static async Task RefreshDuringReconciliationAsync(FrameworkElement owner, WorkspaceWire wire)
+    {
+        var originalOverview = wire.Movie.Overview;
+        var originalImdbId = wire.Movie.ImdbId;
+        const string refreshedOverview = "An overview supplied by the provider refresh.";
+        var job = wire.RefreshGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var dialog = new EditMetadataDialog(wire.Movie) { XamlRoot = owner.XamlRoot };
+        var showing = dialog.ShowAsync();
+        try
+        {
+            var jobReads = Volatile.Read(ref wire.JobReads);
+            var before = wire.Writes.Count;
+            await UntilAsync(() => dialog.CloseButtonText == "Done");
+            Invoke(WorkspaceButton(dialog, "refresh"));
+            await UntilAsync(() => Volatile.Read(ref wire.JobReads) > jobReads && Field<bool>(dialog, "_followingWorkspaceRefresh"));
+
+            var inputs = Field<Dictionary<string, TextBox>>(dialog, "_textInputs");
+            // An ID edit has no lock preflight, so the next detail GET is the save's reconciliation.
+            inputs["imdb_id"].Text = "tt1234567";
+            await UntilAsync(() => dialog.IsPrimaryButtonEnabled);
+            wire.DetailHold = ("/api/v2/catalog/items/movie", entered, release);
+            Save(dialog);
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Check(wire.Writes.Count == before + 1 && Field<bool>(dialog, "_observingWrite"), "the save did not enter reconciliation");
+
+            wire.Movie.Overview = refreshedOverview;
+            job.TrySetResult();
+            await UntilAsync(() => !Field<bool>(dialog, "_followingWorkspaceRefresh"));
+            release.TrySetResult();
+            await UntilAsync(() => !Field<bool>(dialog, "_pending") && !Field<bool>(dialog, "_observingWrite"));
+            Check(inputs["overview"].Text == refreshedOverview && inputs["imdb_id"].Text == "tt1234567"
+                && !Field<bool>(dialog, "_writeRefreshFailed") && wire.Writes.Count == before + 1,
+                "the delayed save readback hid the completed provider refresh or replayed the save");
+        }
+        finally
+        {
+            ForceClose(dialog); await showing;
+            job.TrySetResult(); release.TrySetResult();
+            await UntilAsync(() => !Field<bool>(dialog, "_pending") && !Field<bool>(dialog, "_followingWorkspaceRefresh"));
+            wire.RefreshGate = null;
+            wire.DetailHold = null;
+            wire.Movie.Overview = originalOverview;
+            wire.Movie.ImdbId = originalImdbId;
+        }
+    }
+
     private static async Task CuratorWorkspaceAsync(FrameworkElement owner, WorkspaceWire wire)
     {
         var dialog = new EditMetadataDialog(wire.Movie) { XamlRoot = owner.XamlRoot };
@@ -630,6 +737,8 @@ internal static partial class ConditionalEditorsNativeFixture
         internal int SeasonReadsAfterRejection = -1;
         internal List<int>? MovieLocksAfterPatch;
         internal (TaskCompletionSource Entered, TaskCompletionSource Hold)? EpisodeDetailHold;
+        internal (string Path, TaskCompletionSource Entered, TaskCompletionSource Release)? DetailHold;
+        internal TaskCompletionSource? SeasonPatchHold;
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -690,6 +799,14 @@ internal static partial class ConditionalEditorsNativeFixture
             if (path.Contains("episode-order")) return Ok(new { inherited = true });
             var item = path.Contains("/items/episode") ? Episode : path.Contains("/items/season-one") ? FirstSeason
                 : path.Contains("/items/season") ? Season : path.Contains("/items/show") ? Series : Movie;
+            if (request.Method == HttpMethod.Get && DetailHold is { } hold && path == hold.Path)
+            {
+                DetailHold = null;
+                var snapshot = Ok(item);
+                hold.Entered.TrySetResult();
+                await hold.Release.Task; // Return the captured response, even after cancellation.
+                return snapshot;
+            }
             if (request.Method == HttpMethod.Get && path == "/api/v2/catalog/items/episode" && EpisodeDetailHold is { } detailHold)
             {
                 detailHold.Entered.TrySetResult();
@@ -703,6 +820,8 @@ internal static partial class ConditionalEditorsNativeFixture
             {
                 using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
                 Writes.Add(new(path, body.RootElement.Clone()));
+                if (path == "/api/v2/admin/items/season/metadata" && SeasonPatchHold is { } patchHold)
+                    await patchHold.Task.WaitAsync(ct);
                 if (item == Episode && body.RootElement.TryGetProperty("locked_fields", out _) && EpisodeLockGate is { } lockGate)
                     return Response(await lockGate.Task.WaitAsync(ct), "{}");
                 if (item == Season && body.RootElement.TryGetProperty("locked_fields", out _) && SeasonLockRecoveryGate != null)
@@ -719,6 +838,7 @@ internal static partial class ConditionalEditorsNativeFixture
                 if (body.RootElement.TryGetProperty("locked_fields", out var locks))
                     item.LockedFields = locks.EnumerateArray().Select(value => value.GetInt32()).ToList();
                 if (body.RootElement.TryGetProperty("title", out var title)) item.Title = title.GetString()!;
+                if (body.RootElement.TryGetProperty("imdb_id", out var imdbId)) item.ImdbId = imdbId.GetString();
                 if (item == Movie && MovieLocksAfterPatch is { } newer) item.LockedFields = [.. newer];
             }
             return Ok(item);

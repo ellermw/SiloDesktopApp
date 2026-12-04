@@ -10,18 +10,22 @@ namespace SiloPlayer.Views.Dialogs;
 
 public sealed partial class EditMetadataDialog
 {
-    private bool _observingWrite, _writeRefreshFailed, _updatingForm;
+    private bool _observingWrite, _writeRefreshFailed, _updatingForm, _writeRefreshRequested;
     private Task<ItemMetadataWriteRegistry.Settlement>? _nextWriteSettlement;
     private readonly TextBlock _writeStatus = new() { TextWrapping = TextWrapping.Wrap, FontSize = 12 };
     private readonly Button _retryWriteRefresh = new() { Visibility = Visibility.Collapsed };
     private StackPanel? _writeNotice;
     private Action? _refreshImageSelection;
-    private bool WritePending => _pending || _imagePending || _uploadPending || _observingWrite || _writeRefreshFailed
+    private bool LocalWritePending => _pending || _imagePending || _uploadPending;
+    private bool CanReadRequestedRefresh => _writeRefreshRequested && !LocalWritePending;
+    private bool WritePending => LocalWritePending || _observingWrite || _writeRefreshFailed
         || _workspaceHost?._pending == true
         || _api.PendingWrites.IsPending(_identityOwner, _item.ContentId);
 
     private void RefreshWriteControls()
     {
+        // Let the local write handler finish applying its readback before taking a newer snapshot.
+        if (CanReadRequestedRefresh && !_observingWrite) _ = FollowPendingWritesAsync();
         _reset.IsEnabled = CanSubmitReset;
         _writeStatus.Text = AppStrings.Get(_writeRefreshFailed ? "web.common.ui.loadError.generic" : "web.item.dialog.saving");
         _retryWriteRefresh.Content = AppStrings.Get("common.retry");
@@ -58,9 +62,10 @@ public sealed partial class EditMetadataDialog
     private async Task FollowPendingWritesAsync(bool retry = false, Task<ItemMetadataWriteRegistry.Settlement>? pending = null)
     {
         if (!CurrentOwner) return;
+        if (retry) _writeRefreshRequested = true;
         pending ??= _api.PendingWrites.PendingSettlement(_identityOwner, _item.ContentId);
         if (_observingWrite) { if (pending != null) _nextWriteSettlement = pending; return; }
-        if (!retry && pending == null) return;
+        if (!CanReadRequestedRefresh && pending == null) return;
         var needsRetry = _writeRefreshFailed;
         _observingWrite = true; _writeRefreshFailed = false; RefreshWriteControls();
         try
@@ -68,22 +73,25 @@ public sealed partial class EditMetadataDialog
             do
             {
                 _nextWriteSettlement = null;
-                var settled = pending == null ? new ItemMetadataWriteRegistry.Settlement(null, retry) : await pending.WaitAsync(_lifetime.Token);
+                ItemMetadataWriteRegistry.Settlement settled = pending == null ? default : await pending.WaitAsync(_lifetime.Token);
                 if (!CurrentOwner) return;
                 var refreshed = settled.Detail;
-                // A failed reconciliation or an explicit refresh must never expose stale locks to Save.
-                if (refreshed == null && (settled.RequiresRefresh || retry))
+                // A settlement can contain a snapshot taken before an explicit refresh was requested.
+                // Consume the request only when starting a new read, so requests during it survive.
+                if ((pending == null && CanReadRequestedRefresh) || (!_writeRefreshRequested && refreshed == null && settled.RequiresRefresh))
                 {
+                    _writeRefreshRequested = false;
                     using var read = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
                     read.CancelAfter(TimeSpan.FromSeconds(30));
-                    refreshed = await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(_identityOwner, _item.ContentId, read.Token);
+                    try { refreshed = await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(_identityOwner, _item.ContentId, read.Token); }
+                    catch (Exception) when (CurrentOwner) { refreshed = null; needsRetry = true; }
                 }
-                retry = false;
                 if (!CurrentOwner) return;
                 if (refreshed != null) { RebaseItem(refreshed); needsRetry = false; }
                 var next = _api.PendingWrites.PendingSettlement(_identityOwner, _item.ContentId) ?? _nextWriteSettlement;
                 // An overlapping reservation can notify us about the same settlement task.
-                if (next == null || ReferenceEquals(next, pending)) break;
+                if (ReferenceEquals(next, pending)) next = null;
+                if (next == null && !CanReadRequestedRefresh) break;
                 pending = next;
             } while (true);
             _writeRefreshFailed = needsRetry;

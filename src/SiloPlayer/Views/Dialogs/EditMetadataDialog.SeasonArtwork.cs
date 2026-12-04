@@ -429,17 +429,21 @@ public sealed partial class EditMetadataDialog
         RefreshWriteControls();
         try
         {
-            var detail = await RunOwnedWriteAsync(async ct =>
+            var item = _item;
+            int[] locks = [];
+            async Task<MediaItemDetail?> Preflight(CancellationToken ct)
             {
                 var current = await ReadWorkspaceChildAsync(id, type, ct);
-                var parent = await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(_identityOwner, _item.ContentId, ct);
-                if (parent.ContentId != _item.ContentId || parent.Type != _item.Type)
+                var parent = await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(_identityOwner, item.ContentId, ct);
+                if (parent.ContentId != item.ContentId || parent.Type != item.Type)
                     throw new InvalidOperationException(ArtworkLoadFailed());
                 if (parent.LockedFields.Contains(ItemArtworkUpload.AllImagesLock) || current.LockedFields.Contains(ItemArtworkUpload.AllImagesLock))
                     throw new InvalidOperationException(AppStrings.Get("web.admin.metadata.artwork.allLocked", fallback: "All artwork is locked."));
-                var locks = ItemArtworkUpload.UpdateLocks(current.LockedFields, field, locked);
-                await _api.UpdateMetadataAsync(id, new Dictionary<string, object?> { ["locked_fields"] = locks }, ct);
-            }, id);
+                locks = ItemArtworkUpload.UpdateLocks(current.LockedFields, field, locked);
+                return null;
+            }
+            var detail = await RunOwnedWriteAsync(ct => _api.UpdateMetadataAsync(id, new Dictionary<string, object?> { ["locked_fields"] = locks }, ct),
+                id, preflight: Preflight);
             if (!CurrentOwner) return;
             if (detail != null && detail.ContentId == id && detail.Type == type && detail.SeriesId == _item.ContentId)
                 UpdateArtworkChild(detail);
