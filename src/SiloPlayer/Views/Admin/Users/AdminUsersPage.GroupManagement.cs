@@ -19,7 +19,8 @@ public sealed partial class AdminUsersPage
 {
     private const string GroupText = "web.admin.users.detail.access.groupManagement.";
     private const string GroupRecoveryText = "admin.native.users.groupManagement.";
-    private sealed record GroupManagementView(AdminUserReview Review, JsonObject? State, string Provider = "", string ExpectedGroup = "");
+    private sealed record GroupManagementView(AdminUserReview Review, JsonObject? State, string Provider = "", string ExpectedGroup = "",
+        bool AccountValidatorUnavailable = false);
     private sealed record GroupManagementError(long Epoch, string Account, string Message, bool CapabilityRefusal = false);
     private (string Id, string Name)? _assignedGroup;
     private GroupManagementView? _groupView;
@@ -81,7 +82,7 @@ public sealed partial class AdminUsersPage
         }
 
         _groupView = read.Kind == GroupManagementReadKind.Unavailable && !_workspace.NeedsGroupReadback(account)
-            ? null : new(review, read.State);
+            ? null : new(review, read.State, AccountValidatorUnavailable: read.Kind == GroupManagementReadKind.AccountValidatorUnavailable);
         if (_loading) QueueReadRender(generation);
         var assignedId = review.User.Text("access_group_id");
         var assigned = review.User.Text("role") != "admin" && !GroupAssignmentUnconfirmed(account) ? ResolveGroupNameAsync(assignedId) : Task.FromResult("");
@@ -200,7 +201,9 @@ public sealed partial class AdminUsersPage
         else if (mismatch == null && (view is { State: null } || pending != null && !_loadingLocation))
         {
             var unavailable = pending?.GroupReadUnavailable == true;
-            stack.Children.Add(Line(T(unavailable ? GroupRecoveryText + "recoveryUnavailable" : GroupText + "loadFailed"), isError: true));
+            var message = view?.AccountValidatorUnavailable == true ? GroupRecoveryText + "accountValidatorUnavailable" :
+                unavailable ? GroupRecoveryText + "recoveryUnavailable" : GroupText + "loadFailed";
+            stack.Children.Add(Line(T(message), isError: true));
             stack.Children.Add(Link(T(GroupText + "retry"), RetryGroupManagementAsync));
             if (unavailable && pending is { GroupEditsVerified: false })
                 stack.Children.Add(Link(T(GroupRecoveryText + "verify"), () => ConfirmSeparateVerificationAsync(pending)));

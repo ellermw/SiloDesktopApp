@@ -142,7 +142,7 @@ internal static class AdminUsersNativeFixture
                     "{\"session_id\":\"h2\",\"media_item_id\":\"m2\",\"media_title\":\"Dune: Part Two\",\"profile_id\":\"p3\",\"profile_name\":\"Kids\",\"play_method\":\"transcode\",\"ended_at\":\"" + Ago(TimeSpan.FromDays(2)) + "\",\"end_position_seconds\":1800,\"duration_seconds\":9960,\"completed\":false}," +
                     "{\"session_id\":\"h3\",\"media_item_id\":\"m3\",\"media_title\":\"Pilot\",\"series_title\":\"Andor\",\"season_number\":1,\"episode_number\":1,\"profile_id\":\"p2\",\"profile_name\":\"Primary\",\"play_method\":\"direct_stream\",\"ended_at\":\"" + Ago(TimeSpan.FromDays(5)) + "\",\"end_position_seconds\":2700,\"duration_seconds\":2800,\"completed\":true}," +
                     "{\"session_id\":\"h4\",\"media_item_id\":\"m4\",\"media_title\":\"Blade Runner 2049\",\"profile_id\":\"p2\",\"profile_name\":\"Primary\",\"play_method\":\"remux\",\"ended_at\":\"" + Ago(TimeSpan.FromDays(9)) + "\",\"end_position_seconds\":9000,\"duration_seconds\":9840,\"completed\":false}");
-            if (path.EndsWith("/usage", StringComparison.Ordinal)) return Json($$"""{"requests_enabled":true,"allowed":true,"unlimited":false,"used":3,"max_requests":{{(GroupCapability != null && AssignedGroup == "g2" ? 2 : 10)}},"window_days":7}""");
+            if (path.EndsWith("/usage", StringComparison.Ordinal)) return Json($$"""{"requests_enabled":true,"allowed":true,"unlimited":false,"used":3,"max_requests":{{(GroupQuotaModes != null ? 4 : GroupCapability != null && AssignedGroup == "g2" ? 2 : 10)}},"window_days":7}""");
             if (path.EndsWith("/watch-summary", StringComparison.Ordinal)) return Json("{\"watched_seconds\":66000,\"plays\":42}");
             if (path.EndsWith("/ips", StringComparison.Ordinal))
                 return Items("{\"client_ip\":\"192.168.1.20\",\"first_seen\":\"" + Ago(TimeSpan.FromDays(80)) + "\",\"last_seen\":\"" + Ago(TimeSpan.FromHours(2)) + "\",\"request_count\":18400,\"location\":\"local\"}," +
@@ -180,6 +180,7 @@ internal static class AdminUsersNativeFixture
         internal bool GroupPinned, GroupPending, FailGroupState, GroupManaged = true, GroupHasProvider = true;
         internal string GroupReason = "rule", ExpectedGroup = "g1", AssignedGroup = "g1";
         internal bool FailExpectedGroup, FailGroupAccountOnce, GroupRouteMissing;
+        internal (string Limit, string Approval)? GroupQuotaModes;
         internal string? AssignOnUnpin;
         internal string? RefuseGroupWrite;
         internal TaskCompletionSource? HoldGroupWrite, GroupWriteArrived;
@@ -218,8 +219,13 @@ internal static class AdminUsersNativeFixture
             if (GroupCapability != null && path is "/api/v2/admin/request-groups/g1/limit" or "/api/v2/admin/request-groups/g2/limit")
             {
                 var group = path.Split('/')[5];
-                return Json($$"""{"group_id":"{{group}}","limit_mode":"custom","max_requests":{{(group == "g1" ? 10 : 2)}},"window_days":7,"approval_mode":"manual"}""");
+                var tag = $"\"group-{group}-quota-1\"";
+                if (GroupQuotaModes is { } modes)
+                    return Json($$"""{"group_id":"{{group}}","limit_mode":"{{modes.Limit}}","max_requests":null,"window_days":null,"approval_mode":"{{modes.Approval}}"}""", tag);
+                return Json($$"""{"group_id":"{{group}}","limit_mode":"custom","max_requests":{{(group == "g1" ? 10 : 2)}},"window_days":7,"approval_mode":"manual"}""", tag);
             }
+            if (path == "/api/v2/admin/request-users/2/limit" && request.Method == HttpMethod.Get && GroupQuotaModes != null)
+                return Json("""{"user_id":"2","limit_mode":"custom","max_requests":4,"window_days":7,"approval_mode":"auto"}""", "\"quota-2\"");
             if (path == "/api/v2/admin/users/2" && request.Method == HttpMethod.Get && FailGroupAccountOnce)
             {
                 FailGroupAccountOnce = false;
@@ -1357,6 +1363,23 @@ internal static class AdminUsersNativeFixture
                 await SettledAsync(() => Has(Rule("Guests")) && Ready(users));
                 Check(!workspace.NeedsGroupReadback("2") && Has("Guests") && !Has(unconfirmed) && server.GroupWrites.Count == 5,
                     "a valid explicit retry shows the new assignment and management without replaying the write");
+
+                try
+                {
+                    foreach (var modes in new[] { ("inherit", "manual"), ("unlimited", "inherit"), ("inherit", "inherit") })
+                    {
+                        server.GroupQuotaModes = modes;
+                        await Show("2", "access");
+                        await InvokeAsync(Link("Reset request limit"));
+                        await SettledAsync(() => Field(users, "_dialog") is ContentDialog);
+                        var dialog = (ContentDialog)Field(users, "_dialog")!;
+                        Check(dialog.PrimaryButtonText == "Reset request limit" && Texts(dialog).Any(line =>
+                            line.Contains("Each setting", StringComparison.Ordinal) && line.Contains("server default", StringComparison.Ordinal)),
+                            $"quota reset for confirmed group modes {modes} describes independent fallback without promising group terms");
+                        await CloseDialogAsync(users, "Reset request limit wording");
+                    }
+                }
+                finally { server.GroupQuotaModes = null; }
 
                 // The same reader learns a definitive write preflight refusal, then discovers support again on explicit reload.
                 var reads = server.GroupRequests.Count;

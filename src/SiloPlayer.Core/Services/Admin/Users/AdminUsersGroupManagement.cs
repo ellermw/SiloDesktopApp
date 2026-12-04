@@ -29,7 +29,8 @@ public static class AdminUsersGroupManagement
         if (receipt.RequestedPinned == true) return receipt.ReviewedGroupId != account.Text("access_group_id") ? "differentGroupPinned" : null;
         var installation = ProviderInstallationId(state);
         if (installation.Length == 0) return "unpinProviderMissing";
-        return installation != receipt.ReviewedProviderInstallationId ? "unpinProviderChanged" : null;
+        if (installation != receipt.ReviewedProviderInstallationId) return "unpinProviderChanged";
+        return receipt.ReviewedMappingOn && !state["provider"].Flag("managed") ? "unpinRulesOff" : null;
     }
 
     /// <summary>The provider can be absent, but a present provider must identify the installation and report whether it manages the group.</summary>
@@ -69,7 +70,7 @@ public static class AdminUsersGroupManagement
     }
 }
 
-public enum GroupManagementReadKind { Unavailable, Failed, Ready }
+public enum GroupManagementReadKind { Unavailable, Failed, Ready, AccountValidatorUnavailable }
 
 /// <summary>One read of an account's group management: <see cref="Unavailable"/> shows nothing, <see cref="Failed"/> shows the error line with its retry.</summary>
 public sealed record GroupManagementRead(GroupManagementReadKind Kind, JsonObject? State = null, bool Unsupported = false);

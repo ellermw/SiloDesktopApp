@@ -113,11 +113,10 @@ public sealed partial class AdminUsersPage
         if (legacyOnly) { await QuickWriteAsync(write, T("admin.native.users.confirmFailed"), generation); return; }
         await ConfirmFreshAsync(user =>
         {
-            var unresolved = GroupAssignmentUnconfirmed(user.Text("id"));
-            var grouped = AdminUsersGroupManagement.GroupQuotaPath(user) != null;
+            var useNeutralWording = GroupAssignmentUnconfirmed(user.Text("id")) || AdminUsersGroupManagement.GroupQuotaPath(user) != null;
             return new(T("admin.native.users.quota.resetTitle", ("username", user.Text("username"))),
-                T(unresolved ? "admin.native.users.quota.resetUnconfirmed" : grouped ? "admin.native.users.quota.resetGroup" : "admin.native.users.quota.resetServer"),
-                T(unresolved ? "admin.native.users.quota.resetAction" : grouped ? "web.admin.users.detail.access.requests.useGroupDefault" : "web.admin.users.detail.access.requests.useServerDefault"));
+                T(useNeutralWording ? "admin.native.users.quota.resetUnconfirmed" : "admin.native.users.quota.resetServer"),
+                T(useNeutralWording ? "admin.native.users.quota.resetAction" : "web.admin.users.detail.access.requests.useServerDefault"));
         }, write, expectedGeneration: generation);
     }
 

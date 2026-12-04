@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using SiloPlayer.Core.Services;
@@ -39,6 +40,8 @@ public sealed partial class AdminUsersApi(SiloApiClient client)
     public static string Segment(string value) => string.IsNullOrWhiteSpace(value) || value is "." or ".." || value.Length > 256
         ? throw new ArgumentException("A complete resource identity is required.") : Uri.EscapeDataString(value);
     public static string UserPath(string id) => "/api/v2/admin/users/" + Segment(id);
+    internal static bool HasStrongValidator(string? etag) =>
+        EntityTagHeaderValue.TryParse(etag, out var parsed) && parsed is { IsWeak: false, Tag: not "*" };
     private static readonly object RefusedPathKey = new();
     public static string? RefusedReadPath(Exception error) => error.Data[RefusedPathKey] as string;
     public static bool CanRetainAfterReadFailure(Exception error) => error switch
@@ -211,7 +214,7 @@ public sealed partial class AdminUsersApi(SiloApiClient client)
             fresh.ETag != reviewed.ETag || !JsonNode.DeepEquals(fresh.User, reviewed.User)) throw new AdminUsersReviewRequiredException();
 
         // The account validator covers account and group revisions, not best-effort activity metadata.
-        bool MatchesGroupAccount(JsonObject user, string? etag) => etag == reviewed.ETag &&
+        bool MatchesGroupAccount(JsonObject user, string? etag) => HasStrongValidator(etag) && etag == reviewed.ETag &&
             user.Text("id") == reviewed.User.Text("id") && user.Text("access_group_id") == reviewed.User.Text("access_group_id") &&
             user.Text("role") == reviewed.User.Text("role") && user.Flag("is_owner") == reviewed.User.Flag("is_owner");
         var owner = fresh.Viewer.Flag("is_owner");

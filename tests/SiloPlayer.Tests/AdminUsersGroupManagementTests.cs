@@ -371,6 +371,86 @@ public sealed class AdminUsersGroupManagementTests
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task PinIsNotSentWithoutAStrongAccountValidator(bool weak, bool confirmingReadOnly)
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        using var lease = authority.Capture();
+        var targetReads = 0;
+        const string account = "2";
+        kit.Http.Respond = (request, _) =>
+        {
+            var reply = Reply(request);
+            if (request.RequestUri!.AbsolutePath == AdminUsersApi.UserPath(account) && (++targetReads == 3 || !confirmingReadOnly))
+                reply.Headers.ETag = weak ? new EntityTagHeaderValue("\"account-v1\"", isWeak: true) : null;
+            return Task.FromResult(reply);
+        };
+        var api = new AdminUsersApi(kit.Client);
+        var review = await api.ReviewAsync(lease, account);
+        var state = await api.ReadGroupManagementAsync(lease, account);
+        await Assert.ThrowsAsync<AdminUsersReviewRequiredException>(() => api.WriteAsync(lease, review, Change(review, state)));
+        Assert.Equal(confirmingReadOnly ? 3 : 2, targetReads);
+        Assert.DoesNotContain(kit.Http.Requests, request => request.StartsWith("PUT ", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task MissingStrongValidatorDuringRecoveryOffersSeparateVerification(bool weak, bool confirmingReadOnly)
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        using var lease = authority.Capture();
+        using var workspace = new AdminUsersWorkspace(authority);
+        var generation = workspace.Activate();
+        const string account = "2";
+        var pinned = false;
+        var stripValidator = true;
+        var recoveryAccountReads = 0;
+        kit.Http.Respond = (request, _) =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path == AdminUsersGroupManagement.Path(account))
+            {
+                if (request.Method == HttpMethod.Put) pinned = true;
+                return Task.FromResult(AdminMonitorKit.Json(State(pinned).ToJsonString()));
+            }
+            var reply = Reply(request);
+            if (pinned && stripValidator && path == AdminUsersApi.UserPath(account) && (++recoveryAccountReads == 2 || !confirmingReadOnly))
+                reply.Headers.ETag = weak ? new EntityTagHeaderValue("\"account-v1\"", isWeak: true) : null;
+            return Task.FromResult(reply);
+        };
+        var api = new AdminUsersApi(kit.Client);
+        var review = await api.ReviewAsync(lease, account);
+        var write = Change(review, State());
+        await workspace.WriteAsync(generation, api, review, write);
+        var reader = new AdminUsersGroupManagementReader();
+        var unavailable = await workspace.ReadGroupManagementAsync(generation, api, reader, account, isAdmin: false);
+        Assert.Equal(GroupManagementReadKind.AccountValidatorUnavailable, unavailable.Management.Kind);
+        Assert.False(unavailable.Management.Unsupported);
+        Assert.Null(unavailable.Receipt);
+        var pending = Assert.IsType<AdminUsersReconciliation>(workspace.ReceiptReview(account, write.Operation));
+        Assert.True(pending.GroupReadUnavailable);
+        var edit = new AdminUsersWrite(AdminUsersOperation.UpdatePolicy, new JsonObject { ["access_group_id"] = "3" });
+        Assert.True(workspace.NeedsGroupReviewFor(account, edit));
+        workspace.AcceptVerifiedOutcome(generation, pending);
+        Assert.False(workspace.NeedsGroupReviewFor(account, edit));
+        Assert.True(workspace.NeedsGroupReviewFor(account, write));
+
+        stripValidator = false;
+        var recovered = await workspace.ReadGroupManagementAsync(generation, api, reader, account, isAdmin: false);
+        Assert.Equal(GroupManagementReadKind.Ready, recovered.Management.Kind);
+        Assert.True(workspace.AcceptGroupReadback(generation, Assert.IsType<AdminUsersReconciliation>(recovered.Receipt)));
+        Assert.Single(kit.Http.Requests, request => request == "PUT " + AdminUsersGroupManagement.Path(account));
+    }
+
+    [Theory]
     [InlineData(true, true)]
     [InlineData(false, false)]
     public async Task PendingGroupWriteSurvivesPageReplacementAndRequiresBothReads(bool leaveDuringPut, bool confirmingReadTimesOut)
@@ -559,18 +639,28 @@ public sealed class AdminUsersGroupManagementTests
     }
 
     [Theory]
-    [InlineData(null, "unpinProviderMissing")]
-    [InlineData("6", "unpinProviderChanged")]
-    public async Task UnpinRequiresAcknowledgmentIfRecoveredProviderIsNotTheOneReviewed(string? installation, string expectedMismatch)
+    [InlineData(null, true, "unpinProviderMissing")]
+    [InlineData("6", true, "unpinProviderChanged")]
+    [InlineData("5", true, "unpinRulesOff")]
+    [InlineData("5", false, null)]
+    public async Task UnpinRequiresAcknowledgmentIfTheReviewedHandoffDidNotOccur(string? installation, bool reviewedMappingOn, string? expectedMismatch)
     {
         using var kit = AdminMonitorKit.Create();
         using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
         using var lease = authority.Capture();
         using var workspace = new AdminUsersWorkspace(authority);
         var generation = workspace.Activate();
+        var before = State(pinned: true);
+        before["provider"]!["mapping_state"] = reviewedMappingOn ? "on" : "off";
+        before["provider"]!["managed"] = reviewedMappingOn;
         var after = State();
         if (installation == null) after.Remove("provider");
-        else after["provider"]!["installation_id"] = installation;
+        else
+        {
+            after["provider"]!["installation_id"] = installation;
+            after["provider"]!["mapping_state"] = "off";
+            after["provider"]!["managed"] = false;
+        }
         var wrote = false;
         var unavailable = true;
         kit.Http.Respond = (request, _) =>
@@ -582,11 +672,11 @@ public sealed class AdminUsersGroupManagementTests
                 return Task.FromResult(AdminMonitorKit.Json(State().ToJsonString()));
             }
             return Task.FromResult(wrote && unavailable ? AdminMonitorKit.Json("{}", HttpStatusCode.NotFound) :
-                AdminMonitorKit.Json((wrote ? after : State(true)).ToJsonString()));
+                AdminMonitorKit.Json((wrote ? after : before).ToJsonString()));
         };
         var api = new AdminUsersApi(kit.Client);
         var review = await api.ReviewAsync(lease, "2");
-        await workspace.WriteAsync(generation, api, review, Change(review, State(true), pinned: false));
+        await workspace.WriteAsync(generation, api, review, Change(review, before, pinned: false));
         var reader = new AdminUsersGroupManagementReader();
         Assert.True((await workspace.ReadGroupManagementAsync(generation, api, reader, "2", isAdmin: false)).Management.Unsupported);
         workspace.AcceptVerifiedOutcome(generation, workspace.ReceiptReview("2", AdminUsersOperation.SetGroupManagement)!);
@@ -594,62 +684,72 @@ public sealed class AdminUsersGroupManagementTests
         var readback = await workspace.ReadGroupManagementAsync(generation, api, reader, "2", isAdmin: false);
         var receipt = Assert.IsType<AdminUsersReconciliation>(readback.Receipt);
         Assert.Equal("5", receipt.ReviewedProviderInstallationId);
+        Assert.Equal(reviewedMappingOn, receipt.ReviewedMappingOn);
         Assert.True(receipt.GroupEditsVerified);
         Assert.False(readback.Management.State.Flag("pinned"));
         Assert.Equal(expectedMismatch, AdminUsersGroupManagement.OutcomeMismatch(receipt, readback.Management.State!, readback.Account!.User));
-        var presented = Assert.IsType<AdminUsersReconciliation>(workspace.PresentGroupMismatch(generation, receipt));
-        Assert.False(presented.GroupReadUnavailable);
-        Assert.False(presented.GroupEditsVerified);
-        Assert.True(workspace.NeedsGroupReadback("2"));
-        Assert.True(workspace.AcceptGroupReadback(generation, presented));
+        if (expectedMismatch != null)
+        {
+            receipt = Assert.IsType<AdminUsersReconciliation>(workspace.PresentGroupMismatch(generation, receipt));
+            Assert.False(receipt.GroupReadUnavailable);
+            Assert.False(receipt.GroupEditsVerified);
+            Assert.True(workspace.NeedsGroupReadback("2"));
+        }
+        Assert.True(workspace.AcceptGroupReadback(generation, receipt));
         Assert.False(workspace.NeedsGroupReadback("2"));
         Assert.Single(kit.Http.Requests, request => request == "PUT " + AdminUsersGroupManagement.Path("2"));
     }
 
     [Theory]
-    [InlineData(true, false)]
-    [InlineData(false, false)]
-    [InlineData(true, true)]
-    public async Task ReadbackDiscardsFiguresWhenAssignmentOrRevisionMovesDuringUsage(bool moveGroup, bool keepMoving)
+    [InlineData(true, false, false)]
+    [InlineData(false, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, true)]
+    public async Task ReadbackDiscardsFiguresWhenAssignmentOrQuotaChangesDuringUsage(bool moveGroup, bool keepMoving, bool moveQuota)
     {
         using var kit = AdminMonitorKit.Create();
         using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
         using var lease = authority.Capture();
         using var workspace = new AdminUsersWorkspace(authority);
         var generation = workspace.Activate();
-        var pinned = false;
+        var pinned = moveQuota;
         var group = "2";
         var revision = 1;
+        var groupLimit = 10;
+        var quotaRevision = 1;
         var usageReads = 0;
         kit.Http.Respond = (request, _) =>
         {
             var path = request.RequestUri!.AbsolutePath;
             if (path == AdminUsersGroupManagement.Path("2"))
             {
-                if (request.Method == HttpMethod.Put) pinned = true;
+                if (request.Method == HttpMethod.Put) pinned = !moveQuota;
                 return Task.FromResult(AdminMonitorKit.Json(State(pinned).ToJsonString()));
             }
             if (path == "/api/v2/admin/request-users/2/usage")
             {
                 if (++usageReads == 1 || keepMoving)
                 {
-                    if (moveGroup) group = group == "2" ? "3" : "2";
+                    if (moveQuota) { groupLimit = 2; quotaRevision++; }
+                    else if (moveGroup) group = group == "2" ? "3" : "2";
                     else revision++;
                 }
-                return Task.FromResult(AdminMonitorKit.Json($$"""{"max_requests":{{(group == "2" ? 10 : 2)}},"used":1}"""));
+                return Task.FromResult(AdminMonitorKit.Json($$"""{"max_requests":{{(group == "2" ? groupLimit : 2)}},"window_days":7,"used":1}"""));
             }
             if (path.StartsWith("/api/v2/admin/request-groups/", StringComparison.Ordinal))
             {
                 var id = path.Split('/')[5];
-                return Task.FromResult(AdminMonitorKit.Json($$"""{"group_id":"{{id}}","limit_mode":"custom","max_requests":{{(id == "2" ? 10 : 2)}}}"""));
+                var reply = AdminMonitorKit.Json($$"""{"group_id":"{{id}}","limit_mode":"custom","max_requests":{{(id == "2" ? groupLimit : 2)}},"window_days":7,"approval_mode":"manual"}""");
+                reply.Headers.ETag = new EntityTagHeaderValue($"\"group-{id}-limit-v{quotaRevision}\"");
+                return Task.FromResult(reply);
             }
             return Task.FromResult(Reply(request, group: group, revision: revision));
         };
         var api = new AdminUsersApi(kit.Client);
         var review = await api.ReviewAsync(lease, "2");
-        await workspace.WriteAsync(generation, api, review, Change(review, State()));
+        await workspace.WriteAsync(generation, api, review, Change(review, State(pinned), pinned: !pinned));
         var readback = await workspace.ReadGroupManagementAsync(generation, api, new(), "2", isAdmin: false);
-        Assert.Equal(2, usageReads);
+        Assert.Equal(moveQuota ? 1 : 2, usageReads);
         Assert.True(workspace.NeedsGroupReadback("2"));
         if (keepMoving)
         {
@@ -658,6 +758,15 @@ public sealed class AdminUsersGroupManagementTests
             Assert.Null(readback.Receipt);
             Assert.Null(readback.GroupQuota);
             Assert.Null(readback.Usage);
+        }
+        else if (moveQuota)
+        {
+            Assert.Equal(GroupManagementReadKind.Ready, readback.Management.Kind);
+            Assert.False(readback.Management.State.Flag("pinned"));
+            Assert.Equal(review.ETag, readback.Account?.ETag);
+            Assert.Null(Assert.IsType<GroupManagementFigureRead>(readback.GroupQuota).Document);
+            Assert.Null(Assert.IsType<GroupManagementFigureRead>(readback.Usage).Document);
+            Assert.True(workspace.AcceptGroupReadback(generation, Assert.IsType<AdminUsersReconciliation>(readback.Receipt)));
         }
         else
         {

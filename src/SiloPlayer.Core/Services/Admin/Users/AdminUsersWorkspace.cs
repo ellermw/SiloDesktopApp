@@ -9,6 +9,7 @@ public sealed record AdminUsersReconciliation(AdminUsersOperation Operation, str
     public bool? RequestedPinned { get; internal init; }
     public string? ReviewedGroupId { get; internal init; }
     public string? ReviewedProviderInstallationId { get; internal init; }
+    public bool ReviewedMappingOn { get; internal init; }
 }
 
 public sealed record GroupManagementFigureRead(string Path, AdminUsersDocument? Document);
@@ -42,11 +43,12 @@ internal sealed class AdminUsersReceiptReviews
         lock (_pending) return _pending.GetValueOrDefault((account, Family(operation)));
     }
     internal AdminUsersReconciliation Record(string account, AdminUsersOperation operation, bool? requestedPinned = null, string? reviewedGroupId = null,
-        string? reviewedProviderInstallationId = null)
+        string? reviewedProviderInstallationId = null, bool reviewedMappingOn = false)
     {
         var group = operation == AdminUsersOperation.SetGroupManagement;
         var pending = new AdminUsersReconciliation(operation, account, group ? AdminUsersGroupManagement.Path(account) : null, false, group)
-            { RequestedPinned = requestedPinned, ReviewedGroupId = reviewedGroupId, ReviewedProviderInstallationId = reviewedProviderInstallationId };
+            { RequestedPinned = requestedPinned, ReviewedGroupId = reviewedGroupId, ReviewedProviderInstallationId = reviewedProviderInstallationId,
+                ReviewedMappingOn = reviewedMappingOn };
         lock (_pending) _pending[(account, Family(operation))] = pending;
         return pending;
     }
@@ -292,27 +294,38 @@ public sealed class AdminUsersWorkspace : IDisposable
                     if (management.State is not { } before) return Incomplete(pending, management);
                     var review = await api.ReviewAsync(lease, account, token).ConfigureAwait(false);
                     if (!AdminUsersRules.Available(review.Capabilities)) return new(management, review);
-                    // Usage is resolved against the assignment at request time and carries no assignment validator of its own.
-                    var quota = ReadFigureAsync(AdminUsersGroupManagement.GroupQuotaPath(review.User));
-                    var usage = ReadFigureAsync(AdminUsersRules.Feature(review.Capabilities, "request_usage")
-                        ? "/api/v2/admin/request-users/" + AdminUsersApi.Segment(account) + "/usage" : null);
-                    await Task.WhenAll(quota, usage).ConfigureAwait(false);
+                    if (!AdminUsersApi.HasStrongValidator(review.ETag)) return Incomplete(pending, new(GroupManagementReadKind.AccountValidatorUnavailable));
+                    // Usage has no assignment validator, and the group's request limit has a revision separate from the account ETag.
+                    var quota = await ReadFigureAsync(AdminUsersGroupManagement.GroupQuotaPath(review.User)).ConfigureAwait(false);
+                    var usage = await ReadFigureAsync(AdminUsersRules.Feature(review.Capabilities, "request_usage")
+                        ? "/api/v2/admin/request-users/" + AdminUsersApi.Segment(account) + "/usage" : null).ConfigureAwait(false);
+                    if (quota is { Document: { } limit } && usage is { Document: not null })
+                    {
+                        var confirmedQuota = await ReadFigureAsync(quota.Path).ConfigureAwait(false);
+                        if (!AdminUsersApi.HasStrongValidator(limit.ETag) || limit.ETag != confirmedQuota?.Document?.ETag)
+                        {
+                            // Hide both figures and offer a reload, but still reconcile the assignment if it is stable.
+                            quota = quota with { Document = null };
+                            usage = usage with { Document = null };
+                        }
+                    }
                     management = await reader.ReadAsync(api, lease, account, token).ConfigureAwait(false);
                     if (management.State is not { } after) return Incomplete(pending, management);
                     if (AdminUsersGroupManagement.MatchesReviewedControl(before, after))
                     {
                         var latest = await api.ReadAsync(lease, AdminUsersApi.UserPath(account), token).ConfigureAwait(false);
-                        if (review.ETag is { Length: >= 2 } tag && tag[0] == '"' && tag == latest.ETag &&
+                        if (!AdminUsersApi.HasStrongValidator(latest.ETag)) return Incomplete(pending, new(GroupManagementReadKind.AccountValidatorUnavailable));
+                        if (review.ETag == latest.ETag &&
                             latest.Body.Text("id") == account && latest.Body.Text("role") == review.User.Text("role") &&
                             latest.Body.Text("access_group_id") == review.User.Text("access_group_id"))
-                            return new(management, review, pending, await quota.ConfigureAwait(false), await usage.ConfigureAwait(false));
+                            return new(management, review, pending, quota, usage);
                     }
                     if (attempt == 1) return new(new(GroupManagementReadKind.Failed));
                 }
 
                 GroupManagementReadback Incomplete(AdminUsersReconciliation receipt, GroupManagementRead read)
                 {
-                    if (read.Unsupported)
+                    if (read.Unsupported || read.Kind == GroupManagementReadKind.AccountValidatorUnavailable)
                         lock (_gate)
                         {
                             if (!IsCurrent(generation)) throw new MonitorAuthorityRetiredException();
@@ -363,8 +376,11 @@ public sealed class AdminUsersWorkspace : IDisposable
                             {
                                 token.ThrowIfCancellationRequested();
                                 var pinned = write.Body.Flag("pinned");
+                                var state = write.Readbacks?.FirstOrDefault()?.Body;
+                                var provider = state?["provider"];
                                 groupReceipt = receipts!.Record(account, write.Operation, pinned, review.User.Text("access_group_id"),
-                                    pinned ? null : AdminUsersGroupManagement.ProviderInstallationId(write.Readbacks?.FirstOrDefault()?.Body));
+                                    pinned ? null : AdminUsersGroupManagement.ProviderInstallationId(state),
+                                    reviewedMappingOn: !pinned && (provider.Text("mapping_state") == "on" || provider.Flag("managed")));
                             }
                             attempted = true;
                         }, finishGroupWriteOnPageExit: groupWrite).ConfigureAwait(false);
