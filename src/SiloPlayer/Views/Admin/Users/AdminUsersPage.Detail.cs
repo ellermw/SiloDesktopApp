@@ -48,7 +48,8 @@ public sealed partial class AdminUsersPage
                     DocumentAsync("quota", requestUser + "/limit", generation),
                     DocumentAsync("request-defaults", "/api/v2/admin/request-settings", generation),
                     groupQuota != null ? DocumentAsync("group-quota", groupQuota, generation) : Task.CompletedTask,
-                    Feature("request_usage") ? DocumentAsync("usage", requestUser + "/usage", generation) : Task.CompletedTask);
+                    Feature("request_usage") ? DocumentAsync("usage", requestUser + "/usage", generation) : Task.CompletedTask,
+                    ReadGroupManagementAsync(generation));
                 break;
             case "sign-in":
                 await Task.WhenAll(ReadIdentitiesAsync(), ReadLoginSessionsAsync());
@@ -639,7 +640,7 @@ public sealed partial class AdminUsersPage
         var permissions = (effective?["permissions"] as JsonArray)?.Select(item => item?.GetValue<string>()).ToArray() ?? [];
         var library = DetailCard(libraryTitle, admin ? T("web.admin.users.detail.access.library.adminDescription") : null, EditAction(libraryTitle, EditLibraryAsync, Policy), RowStack(
         [
-            KeyValueRow(T("web.admin.users.detail.access.library.accessGroup"), null, groupName),
+            KeyValueRow(T("web.admin.users.detail.access.library.accessGroup"), null, groupName, belowContent: admin ? null : GroupManagementBlock(Policy)),
             PolicyRow(T("web.admin.users.detail.access.library.libraries"), null, LibrariesText(effective), "library_ids"),
             PolicyRow(T("web.admin.users.detail.access.library.markerEdit"), T("web.admin.users.detail.access.library.markerEditDescription"), YesNo(permissions.Contains("marker_edit")), "permissions"),
             PolicyRow(T("web.admin.users.detail.access.library.metadataCuration"), T("web.admin.users.detail.access.library.metadataCurationDescription"), YesNo(permissions.Contains("metadata_curation")), "permissions"),
