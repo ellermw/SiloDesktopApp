@@ -26,7 +26,7 @@ public enum AdminUsersOperation
     CreateUser, UpdateAccount, UpdatePolicy, DeleteAccount, ViewAs, Transfer, ResetLink, ResetEmail,
     CreateProfile, UpdateProfile, DeleteProfile, LinkIdentity, UnlinkIdentity, RevokeSession, RevokeSessions,
     Quota, SetSetting, ResetSetting, SaveSections, ResetSections, CreateInvitation, ResendInvitation,
-    RevokeInvitation, CreateCode, UpdateCode, TopUpCode, DeleteCode
+    RevokeInvitation, CreateCode, UpdateCode, TopUpCode, DeleteCode, SetGroupManagement
 }
 public sealed record AdminUsersWrite(AdminUsersOperation Operation, JsonObject? Body = null, string? ResourceId = null,
     AdminUserSettingIdentity? Identity = null, string? SettingKey = null, IReadOnlyList<AdminUsersReadback>? Readbacks = null);
@@ -71,6 +71,41 @@ public sealed partial class AdminUsersApi(SiloApiClient client)
             error.Data[RefusedPathKey] = path;
             throw;
         }
+    }
+    /// <summary>
+    /// Whether this server can say who sets an account's access group. A server that predates the feature answers 404 (or leaves the field out): that is a plain
+    /// no, never a failure. Any other failure is thrown so the caller can leave the answer unknown and ask again later.
+    /// </summary>
+    public async Task<bool> ReadGroupManagementSupportAsync(MonitorAuthorityLease lease, CancellationToken ct = default)
+    {
+        try
+        {
+            var response = await client.AdminUsersSendAsync(lease, HttpMethod.Get, AdminUsersGroupManagement.CapabilitiesPath, ct: ct).ConfigureAwait(false);
+            return AdminUsersGroupManagement.Supported(response.Body);
+        }
+        catch (ApiException error) when (error.StatusCode == 404) { return false; }
+    }
+    public async Task<JsonObject> ReadGroupManagementAsync(MonitorAuthorityLease lease, string accountId, CancellationToken ct = default)
+    {
+        var response = await client.AdminUsersSendAsync(lease, HttpMethod.Get, AdminUsersGroupManagement.Path(accountId), ct: ct).ConfigureAwait(false);
+        return AdminUsersGroupManagement.Valid(response.Body) ? response.Body! : throw new InvalidDataException("Invalid access group management read.");
+    }
+    /// <summary>The label of one installed sign-in provider; without a readable installation list it is the plugin id, as in the official page.</summary>
+    public async Task<string> ReadProviderLabelAsync(MonitorAuthorityLease lease, string installationId, string pluginId, CancellationToken ct = default)
+    {
+        try
+        {
+            string? cursor = null;
+            for (var page = 0; page < 5; page++)
+            {
+                var read = await PageAsync(lease, "/api/v2/admin/plugins/installations", 200, cursor, ct: ct).ConfigureAwait(false);
+                if (read.Items.FirstOrDefault(item => item.Text("id") == installationId) is { } installation) return AdminUsersGroupManagement.ProviderLabel(installation, pluginId);
+                if (read.NextCursor == null) break;
+                cursor = read.NextCursor;
+            }
+        }
+        catch (Exception error) when (error is not OperationCanceledException && lease.IsCurrent) { }
+        return pluginId;
     }
     public async Task<AdminUsersCollectionPage> PageAsync(MonitorAuthorityLease lease, string path, int limit = 100, string? cursor = null,
         bool unpaged = false, CancellationToken ct = default)
@@ -224,6 +259,10 @@ public sealed partial class AdminUsersApi(SiloApiClient client)
                 Require(policy); path = "/api/v2/admin/request-users/" + Segment(target.Text("id")) + "/limit"; method = HttpMethod.Put;
                 AdminUsersRules.ValidateQuota(body!);
                 tag = AdminValidators.RequireStrong(write.Readbacks?.FirstOrDefault(readback => readback.Path == path && readback.Strong)?.ETag); break;
+            case AdminUsersOperation.SetGroupManagement:
+                Require(policy); Validate("AdminAccountGroupManagementUpdateInputBody");
+                RequireCapability(AdminUsersGroupManagement.Supported(await Capability(AdminUsersGroupManagement.CapabilitiesPath)), AdminUsersGroupManagement.CapabilitiesPath);
+                path = AdminUsersGroupManagement.Path(target.Text("id")); method = HttpMethod.Put; break;
             case AdminUsersOperation.SetSetting:
             case AdminUsersOperation.ResetSetting:
                 Require(manage); write.Identity!.Validate(); path += "/settings/values/" + Segment(write.SettingKey!) + write.Identity.Query();

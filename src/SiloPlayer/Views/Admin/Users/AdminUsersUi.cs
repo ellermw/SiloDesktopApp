@@ -246,7 +246,7 @@ internal static class AdminUsersUi
     }
 
     /// <summary>Official KeyValueRow: label (and description) at the start, the value (with a line under it and a source tag) at the end.</summary>
-    internal static Border KeyValueRow(string label, string? description, UIElement value, string? below = null, UIElement? tag = null, bool changed = false)
+    internal static Border KeyValueRow(string label, string? description, UIElement value, string? below = null, UIElement? tag = null, bool changed = false, UIElement? belowContent = null)
     {
         var start = new StackPanel { Spacing = 0 };
         start.Children.Add(Text(label, 14, true));
@@ -255,6 +255,7 @@ internal static class AdminUsersUi
         if (value is TextBlock block) { block.TextAlignment = TextAlignment.Right; block.HorizontalAlignment = HorizontalAlignment.Right; }
         valueStack.Children.Add(value);
         if (!string.IsNullOrEmpty(below)) { var line = Text(below, 12, true); line.TextAlignment = TextAlignment.Right; line.HorizontalAlignment = HorizontalAlignment.Right; valueStack.Children.Add(line); }
+        if (belowContent != null) { valueStack.Children.Add(belowContent); }
         UIElement end = valueStack;
         if (tag != null)
         {
@@ -269,11 +270,11 @@ internal static class AdminUsersUi
             Background = changed ? AdminMonitorUi.Solid(AdminMonitorUi.Amber500, 0.04) : null,
         };
     }
-    internal static Border KeyValueRow(string label, string? description, string value, string? below = null, UIElement? tag = null, bool mono = false)
+    internal static Border KeyValueRow(string label, string? description, string value, string? below = null, UIElement? tag = null, bool mono = false, UIElement? belowContent = null)
     {
         var text = mono ? Mono(value, 14) : Medium(value, 14);
         text.FontWeight = FontWeights.Medium; text.IsTextSelectionEnabled = true;
-        return KeyValueRow(label, description, text, below, tag);
+        return KeyValueRow(label, description, text, below, tag, belowContent: belowContent);
     }
 
     /// <summary>Official ListRow: a leading tile, the title (one line) with its meta line, and a trailing end-aligned note.</summary>
