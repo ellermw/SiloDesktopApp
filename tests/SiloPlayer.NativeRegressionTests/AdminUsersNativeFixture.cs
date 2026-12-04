@@ -178,20 +178,22 @@ internal static class AdminUsersNativeFixture
         // ── Who sets the access group (official #5824) ──
         internal string? GroupCapability;   // null: the server's ordinary plugin capability answer; "404": an older server
         internal bool GroupPinned, GroupPending, FailGroupState, GroupManaged = true, GroupHasProvider = true;
-        internal string GroupReason = "rule";
-        internal string? RefuseGroupWrite;  // "detail": the server says why; "empty": nothing to say
+        internal string GroupReason = "rule", ExpectedGroup = "g1";
+        internal bool FailExpectedGroup;
+        internal string? RefuseGroupWrite;
         internal TaskCompletionSource? HoldGroupWrite, GroupWriteArrived;
         internal readonly ConcurrentQueue<string> GroupRequests = new(), GroupWrites = new();
         internal void ResetGroup()
         {
-            GroupPinned = GroupPending = FailGroupState = false; GroupManaged = GroupHasProvider = true; GroupReason = "rule"; RefuseGroupWrite = null;
+            GroupPinned = GroupPending = FailGroupState = FailExpectedGroup = false;
+            GroupManaged = GroupHasProvider = true; GroupReason = "rule"; ExpectedGroup = "g1"; RefuseGroupWrite = null;
             HoldGroupWrite = GroupWriteArrived = null;
             while (GroupWrites.TryDequeue(out _)) { }
             while (GroupRequests.TryDequeue(out _)) { }
         }
         private string GroupState() => "{\"pinned\":" + (GroupPinned ? "true" : "false") + ",\"pending\":" + (GroupPending ? "true" : "false") + (GroupHasProvider
             ? ",\"provider\":{\"installation_id\":\"5\",\"plugin_id\":\"silo.auth.oidc\",\"mapping_state\":\"on\",\"managed\":" + (GroupManaged ? "true" : "false") +
-              ",\"groups\":[],\"groups_seen_at\":null,\"expected_access_group_id\":\"g1\",\"reason\":\"" + GroupReason + "\"}" : "") + "}";
+              ",\"groups\":[],\"groups_seen_at\":null,\"expected_access_group_id\":\"" + ExpectedGroup + "\",\"reason\":\"" + GroupReason + "\"}" : "") + "}";
         internal bool LongSessionLabel;
         private string? _invitationText;
         private string InvitationText() => _invitationText ??= "{\"id\":\"inv1\",\"email\":\"newperson@example.test\",\"delivery\":\"email_sent\",\"role\":\"user\",\"status\":\"pending\",\"expires_at\":\"" + Ago(TimeSpan.FromDays(-5)) + "\",\"invited_by_name\":\"Owner\",\"created_at\":\"" + Ago(TimeSpan.FromDays(2)) + "\"}," +
@@ -209,6 +211,8 @@ internal static class AdminUsersNativeFixture
                     : Json(GroupCapability);
             if (GroupCapability != null && path.EndsWith("/plugins/installations", StringComparison.Ordinal))
                 return Items("""{"id":"5","plugin_id":"silo.auth.oidc","capabilities":[{"type":"auth_provider.v1","id":"c1","display_name":"OIDC"}],"global_configs":[{"key":"display_name","value":{"value":"Acme SSO"}}]}""");
+            if (path == "/api/v2/admin/access-groups/101")
+                return FailExpectedGroup ? new(HttpStatusCode.NotFound) : Json("""{"id":"101","name":"Later group"}""");
             if (path == "/api/v2/admin/users/2/access-group-management")
             {
                 GroupRequests.Enqueue(request.Method + " " + path);
@@ -217,10 +221,18 @@ internal static class AdminUsersNativeFixture
                     GroupWrites.Enqueue(await request.Content!.ReadAsStringAsync(token));
                     GroupWriteArrived?.TrySetResult();
                     if (HoldGroupWrite is { } hold) await hold.Task.WaitAsync(token);
-                    if (RefuseGroupWrite == "detail")
+                    if (RefuseGroupWrite is "detail" or "detail-read-fails")
+                    {
+                        if (RefuseGroupWrite == "detail-read-fails") FailGroupState = true;
                         return new(HttpStatusCode.UnprocessableEntity) { Content = new StringContent("""{"detail":"The provider has not reported this account's groups yet."}""", Encoding.UTF8, "application/json") };
+                    }
                     if (RefuseGroupWrite == "empty") return new(HttpStatusCode.BadRequest) { Content = new StringContent("{}", Encoding.UTF8, "application/json") };
                     GroupPinned = JsonNode.Parse(GroupWrites.Last())!["pinned"]!.GetValue<bool>();
+                    if (RefuseGroupWrite == "lost")
+                    {
+                        FailGroupState = true;
+                        throw new HttpRequestException("Synthetic pin response lost.");
+                    }
                     return Json(GroupState());
                 }
                 if (FailGroupState) return new(HttpStatusCode.InternalServerError) { Content = new StringContent("{}", Encoding.UTF8, "application/json") };
@@ -1289,8 +1301,42 @@ internal static class AdminUsersNativeFixture
                 await SettledAsync(() => Has(G("failed")) && Ready(users));
                 Check(!Has(why) && server.GroupWrites.Count == 3, "a refusal with no message says the official fallback, once");
                 await Shot("users-group-refused-fallback", 1440, 900); await Shot("users-group-refused-fallback", 560, 900);
+                server.RefuseGroupWrite = "detail-read-fails";
+                await InvokeAsync(Link(G("unpin")));
+                await SettledAsync(() => Has(why) && Has(G("loadFailed")) && Ready(users));
+                server.FailGroupState = false;
+                await InvokeAsync(Link(G("retry")));
+                await SettledAsync(() => Has(G("pinned")) && Has(why) && !Has(G("loadFailed")) && Ready(users));
+
+                var workspace = (AdminUsersWorkspace)Field(users, "_workspace")!;
+                server.RefuseGroupWrite = "lost";
+                await InvokeAsync(Link(G("unpin")));
+                const string unconfirmed = "We couldn't confirm that this change was saved. Check the page before trying again.";
+                await SettledAsync(() => Has(unconfirmed) && Has(G("retry")) && Ready(users));
+                Check(workspace.NeedsReloadReview && workspace.Reconciliation?.Path == AdminUsersGroupManagement.Path("2"),
+                    "a lost receipt stays blocked after the ordinary account reload and failed management GET");
+                server.FailGroupState = false;
+                await InvokeAsync(Link(G("retry")));
+                await SettledAsync(() => Has(G("managedByRule")) && Ready(users));
+                Check(!workspace.NeedsReloadReview && server.GroupWrites.Count == 5, "a valid explicit retry reconciles the pin without replaying the write");
+
+                // The same reader learns a definitive write preflight refusal, then discovers support again on explicit reload.
+                var reads = server.GroupRequests.Count;
+                server.GroupCapability = "404";
+                await InvokeAsync(Link(G("pin")));
+                await SettledAsync(() => !Has(G("pin")) && Ready(users));
+                Check(server.GroupRequests.Count == reads && server.GroupWrites.Count == 5, "a negative preflight stops the write and account route on automatic reload");
+                server.GroupCapability = ok;
+                server.ExpectedGroup = "101";
+                string Rule(string group) => AdminUsersText.T(text + "managedByRule", ("provider", "Acme SSO"), ("group", group));
+                await Show("2", "access");
+                Check(Has(Rule("Later group")) && server.Requests.Contains("GET /api/v2/admin/access-groups/101"), "explicit reload reprobes and resolves a group missing from the list page");
+                server.FailExpectedGroup = true;
+                await Show("2", "access");
+                Check(Has(Rule("101")), "when the exact name cannot be read, the rules line shows the group ID");
                 server.GroupCapability = null; server.ResetGroup();
                 readerField.SetValue(users, new AdminUsersGroupManagementReader());
+                await Show(null, "users");
             }
             // The Access card forms over the rich account (a group, overrides, libraries), captured wide and narrow.
             await Show("2", "access");

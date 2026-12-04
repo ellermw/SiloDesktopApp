@@ -18,7 +18,7 @@ public sealed partial class AdminUsersPage
 {
     private static readonly string[] DetailTabs = ["overview", "profiles", "access", "sign-in", "activity", "downloads", "preferences"];
     private string DetailTab => DetailTabs.Contains(_location.Get("tab")) ? _location.Get("tab")! : "overview";
-    private async Task ReadDetailAsync(long generation)
+    private async Task ReadDetailAsync(long generation, bool reprobeGroupSupport = false)
     {
         var root = AdminUsersApi.UserPath(_location.Segment(0)!);
         if (!AdminUsersRules.Available(_review?.Capabilities)) return;
@@ -42,14 +42,15 @@ public sealed partial class AdminUsersPage
                     DocumentAsync("profile-flags", "/api/v2/profiles", generation));
                 break;
             case "access":
+                var groups = Feature("access_groups") ? RowsAsync("groups", "/api/v2/admin/access-groups", generation) : Task.CompletedTask;
                 await Task.WhenAll(
-                    Feature("access_groups") ? RowsAsync("groups", "/api/v2/admin/access-groups", generation) : Task.CompletedTask,
+                    groups,
                     Feature("policy_defaults") ? DocumentAsync("defaults", "/api/v2/admin/users/policy-defaults", generation) : Task.CompletedTask,
                     DocumentAsync("quota", requestUser + "/limit", generation),
                     DocumentAsync("request-defaults", "/api/v2/admin/request-settings", generation),
                     groupQuota != null ? DocumentAsync("group-quota", groupQuota, generation) : Task.CompletedTask,
                     Feature("request_usage") ? DocumentAsync("usage", requestUser + "/usage", generation) : Task.CompletedTask,
-                    ReadGroupManagementAsync(generation));
+                    ReadGroupManagementAsync(generation, groups, reprobeGroupSupport));
                 break;
             case "sign-in":
                 await Task.WhenAll(ReadIdentitiesAsync(), ReadLoginSessionsAsync());
@@ -640,7 +641,7 @@ public sealed partial class AdminUsersPage
         var permissions = (effective?["permissions"] as JsonArray)?.Select(item => item?.GetValue<string>()).ToArray() ?? [];
         var library = DetailCard(libraryTitle, admin ? T("web.admin.users.detail.access.library.adminDescription") : null, EditAction(libraryTitle, EditLibraryAsync, Policy), RowStack(
         [
-            KeyValueRow(T("web.admin.users.detail.access.library.accessGroup"), null, groupName, belowContent: admin ? null : GroupManagementBlock(Policy)),
+            KeyValueRow(T("web.admin.users.detail.access.library.accessGroup"), null, groupName, belowContent: GroupManagementBlock(!admin && Policy)),
             PolicyRow(T("web.admin.users.detail.access.library.libraries"), null, LibrariesText(effective), "library_ids"),
             PolicyRow(T("web.admin.users.detail.access.library.markerEdit"), T("web.admin.users.detail.access.library.markerEditDescription"), YesNo(permissions.Contains("marker_edit")), "permissions"),
             PolicyRow(T("web.admin.users.detail.access.library.metadataCuration"), T("web.admin.users.detail.access.library.metadataCurationDescription"), YesNo(permissions.Contains("metadata_curation")), "permissions"),

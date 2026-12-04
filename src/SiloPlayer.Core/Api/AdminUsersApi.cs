@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using SiloPlayer.Core.Services;
@@ -90,22 +91,46 @@ public sealed partial class AdminUsersApi(SiloApiClient client)
         var response = await client.AdminUsersSendAsync(lease, HttpMethod.Get, AdminUsersGroupManagement.Path(accountId), ct: ct).ConfigureAwait(false);
         return AdminUsersGroupManagement.Valid(response.Body) ? response.Body! : throw new InvalidDataException("Invalid access group management read.");
     }
+    private static readonly TimeSpan GroupLabelTimeout = TimeSpan.FromSeconds(2);
+
     /// <summary>The label of one installed sign-in provider; without a readable installation list it is the plugin id, as in the official page.</summary>
     public async Task<string> ReadProviderLabelAsync(MonitorAuthorityLease lease, string installationId, string pluginId, CancellationToken ct = default)
     {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(GroupLabelTimeout);
         try
         {
             string? cursor = null;
             for (var page = 0; page < 5; page++)
             {
-                var read = await PageAsync(lease, "/api/v2/admin/plugins/installations", 200, cursor, ct: ct).ConfigureAwait(false);
+                var read = await PageAsync(lease, "/api/v2/admin/plugins/installations", 200, cursor, ct: deadline.Token).ConfigureAwait(false);
                 if (read.Items.FirstOrDefault(item => item.Text("id") == installationId) is { } installation) return AdminUsersGroupManagement.ProviderLabel(installation, pluginId);
                 if (read.NextCursor == null) break;
                 cursor = read.NextCursor;
             }
         }
-        catch (Exception error) when (error is not OperationCanceledException && lease.IsCurrent) { }
+        catch (Exception) when (lease.IsCurrent && !ct.IsCancellationRequested) { }
+        lease.ThrowIfRetired();
+        ct.ThrowIfCancellationRequested();
         return pluginId;
+    }
+    public async Task<string> ReadExpectedGroupNameAsync(MonitorAuthorityLease lease, string id, CancellationToken ct = default)
+    {
+        // The exact-ID endpoint requires a positive decimal ID. An unreadable name must not hide the ID or the management state.
+        if (id.Length is 0 or > 19 || id[0] == '0' || id.Any(ch => ch is < '0' or > '9') ||
+            !long.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out _)) return id;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(GroupLabelTimeout);
+        try
+        {
+            var group = (await ReadAsync(lease, "/api/v2/admin/access-groups/" + Segment(id), deadline.Token).ConfigureAwait(false)).Body!;
+            var name = group.Text("name");
+            if (group.Text("id") == id && !string.IsNullOrWhiteSpace(name)) return name;
+        }
+        catch (Exception) when (lease.IsCurrent && !ct.IsCancellationRequested) { }
+        lease.ThrowIfRetired();
+        ct.ThrowIfCancellationRequested();
+        return id;
     }
     public async Task<AdminUsersCollectionPage> PageAsync(MonitorAuthorityLease lease, string path, int limit = 100, string? cursor = null,
         bool unpaged = false, CancellationToken ct = default)
@@ -260,9 +285,13 @@ public sealed partial class AdminUsersApi(SiloApiClient client)
                 AdminUsersRules.ValidateQuota(body!);
                 tag = AdminValidators.RequireStrong(write.Readbacks?.FirstOrDefault(readback => readback.Path == path && readback.Strong)?.ETag); break;
             case AdminUsersOperation.SetGroupManagement:
+                // This PUT has no server-side precondition. Check the exact rendered management readback before sending.
                 Require(policy); Validate("AdminAccountGroupManagementUpdateInputBody");
-                RequireCapability(AdminUsersGroupManagement.Supported(await Capability(AdminUsersGroupManagement.CapabilitiesPath)), AdminUsersGroupManagement.CapabilitiesPath);
-                path = AdminUsersGroupManagement.Path(target.Text("id")); method = HttpMethod.Put; break;
+                RequireCapability(await ReadGroupManagementSupportAsync(lease, ct).ConfigureAwait(false), AdminUsersGroupManagement.CapabilitiesPath);
+                path = AdminUsersGroupManagement.Path(target.Text("id")); method = HttpMethod.Put;
+                Require(write.Readbacks is [{ Strong: false } group] && group.Path == path && AdminUsersGroupManagement.Valid(group.Body) &&
+                    group.Body["provider"] is JsonObject && group.Body.Flag("pinned") != body.Flag("pinned"));
+                break;
             case AdminUsersOperation.SetSetting:
             case AdminUsersOperation.ResetSetting:
                 Require(manage); write.Identity!.Validate(); path += "/settings/values/" + Segment(write.SettingKey!) + write.Identity.Query();
@@ -312,7 +341,10 @@ public sealed partial class AdminUsersApi(SiloApiClient client)
             if (resetReadbacks?.Contains(readback) == true) continue;
             var current = await ReadAsync(lease, readback.Path, ct).ConfigureAwait(false);
             if (readback.Strong) AdminValidators.RequireStrong(current.ETag);
-            if ((readback.Strong && current.ETag != readback.ETag) || !MatchesReadback(write, root, readback, current.Body!)) throw new AdminUsersReviewRequiredException();
+            var matches = operation == AdminUsersOperation.SetGroupManagement
+                ? AdminUsersGroupManagement.MatchesReviewedControl(readback.Body, current.Body!)
+                : MatchesReadback(write, root, readback, current.Body!);
+            if ((readback.Strong && current.ETag != readback.ETag) || !matches) throw new AdminUsersReviewRequiredException();
         }
         if (resetReadbacks != null)
         {

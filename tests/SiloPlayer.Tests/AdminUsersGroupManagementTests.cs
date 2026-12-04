@@ -112,7 +112,8 @@ public sealed class AdminUsersGroupManagementTests
         var reader = new AdminUsersGroupManagementReader();
         var first = await reader.ReadAsync(api, lease, "2");
         Assert.Equal(GroupManagementReadKind.Ready, first.Kind);
-        Assert.Equal("Acme SSO", first.Provider);
+        var provider = Assert.IsType<JsonObject>(first.State!["provider"]);
+        Assert.Equal("Acme SSO", await api.ReadProviderLabelAsync(lease, provider.Text("installation_id"), provider.Text("plugin_id")));
         Assert.True(first.State.Flag("pending") == false && first.State.Flag("pinned") == false);
         await reader.ReadAsync(api, lease, "2");
         Assert.Single(kit.Http.Requests, request => request == CapabilitiesRequest);
@@ -179,34 +180,51 @@ public sealed class AdminUsersGroupManagementTests
         var writes = new List<string>();
         kit.Http.Respond = (request, _) =>
         {
-            if (request.Method == HttpMethod.Get) return Task.FromResult(Reply(request, supported: true));
+            if (request.Method == HttpMethod.Get) return Task.FromResult(request.RequestUri!.AbsolutePath.EndsWith("/access-group-management")
+                ? AdminMonitorKit.Json(State(!pinned).ToJsonString()) : Reply(request, supported: true));
             writes.Add(request.Method + " " + request.RequestUri!.PathAndQuery);
             return Task.FromResult(AdminMonitorKit.Json("""{"pinned":true,"pending":false}""", HttpStatusCode.Unauthorized));
         };
         var api = new AdminUsersApi(kit.Client);
         var review = await api.ReviewAsync(lease, "2");
-        await Assert.ThrowsAnyAsync<Exception>(() => api.WriteAsync(lease, review, new(AdminUsersOperation.SetGroupManagement, AdminUsersGroupManagement.Body(pinned))));
+        await Assert.ThrowsAnyAsync<Exception>(() => api.WriteAsync(lease, review, Change(review, State(!pinned), pinned)));
         Assert.Equal(["PUT /api/v2/admin/users/2/access-group-management"], writes);
         Assert.Equal(0, refreshes);
         Assert.Equal($$"""{"pinned":{{(pinned ? "true" : "false")}}}""", kit.Http.Bodies.Last());
     }
 
-    [Fact]
-    public async Task ChangeIsRefusedBeforeSendingWhenTheServerNoLongerHasTheFeature()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ChangeIsRefusedBeforeSendingWhenTheServerNoLongerHasTheFeature(bool missingRoute)
     {
         using var kit = AdminMonitorKit.Create();
         using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
         using var lease = authority.Capture();
+        var supported = true;
         var writes = 0;
         kit.Http.Respond = (request, _) =>
         {
             if (request.Method != HttpMethod.Get) { writes++; return Task.FromResult(AdminMonitorKit.Json("{}")); }
-            return Task.FromResult(Reply(request, supported: false));
+            if (!supported && missingRoute && request.RequestUri!.AbsolutePath == AdminUsersGroupManagement.CapabilitiesPath)
+                return Task.FromResult(AdminMonitorKit.Json("{}", HttpStatusCode.NotFound));
+            return Task.FromResult(Reply(request, supported));
         };
         var api = new AdminUsersApi(kit.Client);
+        var reader = new AdminUsersGroupManagementReader();
         var review = await api.ReviewAsync(lease, "2");
-        await Assert.ThrowsAnyAsync<Exception>(() => api.WriteAsync(lease, review, new(AdminUsersOperation.SetGroupManagement, AdminUsersGroupManagement.Body(true))));
+        var displayed = await reader.ReadAsync(api, lease, "2");
+        Assert.Equal(GroupManagementReadKind.Ready, displayed.Kind);
+        supported = false;
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => api.WriteAsync(lease, review, Change(review, displayed.State!)));
+        Assert.Equal(AdminUsersGroupManagement.CapabilitiesPath, AdminUsersApi.RefusedReadPath(error));
+        reader.MarkUnsupported(lease.Epoch);
+        Assert.Equal(GroupManagementReadKind.Unavailable, (await reader.ReadAsync(api, lease, "2")).Kind);
+        Assert.Single(kit.Http.Requests, request => request == StateRequest);
         Assert.Equal(0, writes);
+        supported = true;
+        Assert.Equal(GroupManagementReadKind.Ready, (await reader.ReadAsync(api, lease, "2", reprobeUnsupported: true)).Kind);
+        Assert.Equal(2, kit.Http.Requests.Count(request => request == StateRequest));
     }
 
     [Fact]
@@ -223,11 +241,89 @@ public sealed class AdminUsersGroupManagementTests
         };
         var api = new AdminUsersApi(kit.Client);
         var review = await api.ReviewAsync(lease, "2");
-        await Assert.ThrowsAnyAsync<Exception>(() => api.WriteAsync(lease, review, new(AdminUsersOperation.SetGroupManagement, AdminUsersGroupManagement.Body(true))));
+        await Assert.ThrowsAnyAsync<Exception>(() => api.WriteAsync(lease, review, Change(review, State())));
         Assert.Equal(0, writes);
     }
 
-    private static HttpResponseMessage Reply(HttpRequestMessage request, bool supported = true, string targetRole = "user", string viewerId = "1")
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("{\"installation_id\":\"5\",\"managed\":true}")]
+    [InlineData("{\"installation_id\":5,\"plugin_id\":\"silo.auth.oidc\",\"managed\":true}")]
+    [InlineData("{\"installation_id\":\"5\",\"plugin_id\":\"silo.auth.oidc\",\"managed\":\"false\"}")]
+    public async Task IncompleteProviderIsAFailedStateRead(string provider)
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        using var lease = authority.Capture();
+        kit.Http.Respond = (request, _) => Task.FromResult(request.RequestUri!.AbsolutePath.EndsWith("/access-group-management")
+            ? AdminMonitorKit.Json("{\"pinned\":false,\"pending\":false,\"provider\":" + provider + "}") : Reply(request));
+        var read = await new AdminUsersGroupManagementReader().ReadAsync(new(kit.Client), lease, "2");
+        Assert.Equal(GroupManagementReadKind.Failed, read.Kind);
+        Assert.Null(read.State);
+    }
+
+    [Fact]
+    public async Task InventoryTimeoutKeepsStateWithPluginIdButStateTimeoutFailsTheRead()
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        using var lease = authority.Capture();
+        var slowState = false;
+        kit.Http.Respond = async (request, token) =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/plugins/installations")) await Task.Delay(Timeout.Infinite, token);
+            if (slowState && path.EndsWith("/access-group-management")) throw new TaskCanceledException("Management request timed out.");
+            return Reply(request);
+        };
+        var api = new AdminUsersApi(kit.Client);
+        var reader = new AdminUsersGroupManagementReader();
+        var ready = await reader.ReadAsync(api, lease, "2");
+        Assert.Equal(GroupManagementReadKind.Ready, ready.Kind);
+        var provider = Assert.IsType<JsonObject>(ready.State!["provider"]);
+        Assert.DoesNotContain(kit.Http.Requests, request => request.Contains("/plugins/installations"));
+        Assert.Equal("silo.auth.oidc", await api.ReadProviderLabelAsync(lease, provider.Text("installation_id"), provider.Text("plugin_id")));
+        slowState = true;
+        Assert.Equal(GroupManagementReadKind.Failed, (await reader.ReadAsync(api, lease, "2")).Kind);
+    }
+
+    [Theory]
+    [InlineData("group")]
+    [InlineData("pin")]
+    [InlineData("provider")]
+    public async Task AChangeSinceTheDisplayedReviewStopsThePut(string changed)
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        using var lease = authority.Capture();
+        var assignedGroup = "2";
+        var state = State();
+        kit.Http.Respond = (request, _) => Task.FromResult(request.RequestUri!.AbsolutePath.EndsWith("/access-group-management")
+            ? AdminMonitorKit.Json(state.ToJsonString()) : Reply(request, group: assignedGroup));
+        var api = new AdminUsersApi(kit.Client);
+        var review = await api.ReviewAsync(lease, "2");
+        var displayed = await api.ReadGroupManagementAsync(lease, "2");
+        switch (changed)
+        {
+            case "group": assignedGroup = "3"; break;
+            case "pin": state["pinned"] = true; break;
+            case "provider": state["provider"]!["installation_id"] = "6"; break;
+        }
+        await Assert.ThrowsAsync<AdminUsersReviewRequiredException>(() => api.WriteAsync(lease, review, Change(review, displayed)));
+        Assert.DoesNotContain(kit.Http.Requests, request => request.StartsWith("PUT ", StringComparison.Ordinal));
+    }
+
+    private static AdminUsersWrite Change(AdminUserReview review, JsonObject reviewed, bool pinned = true) =>
+        new(AdminUsersOperation.SetGroupManagement, AdminUsersGroupManagement.Body(pinned),
+            Readbacks: [new(AdminUsersGroupManagement.Path(review.User.Text("id")), reviewed)]);
+
+    private static JsonObject State(bool pinned = false) => new()
+    {
+        ["pinned"] = pinned, ["pending"] = false,
+        ["provider"] = new JsonObject { ["installation_id"] = "5", ["plugin_id"] = "silo.auth.oidc", ["managed"] = true, ["expected_access_group_id"] = "2", ["reason"] = "rule" },
+    };
+
+    private static HttpResponseMessage Reply(HttpRequestMessage request, bool supported = true, string targetRole = "user", string viewerId = "1", string group = "2")
     {
         var path = request.RequestUri!.AbsolutePath;
         if (path == "/api/v2/admin/users/capabilities")
@@ -242,7 +338,7 @@ public sealed class AdminUsersGroupManagementTests
         var account = new JsonObject
         {
             ["id"] = id, ["username"] = "Synthetic" + id, ["email"] = "fixture@example.test", ["role"] = id == viewerId ? "admin" : targetRole,
-            ["is_owner"] = id == "1", ["enabled"] = true,
+            ["is_owner"] = id == "1", ["enabled"] = true, ["access_group_id"] = group,
         };
         var reply = AdminMonitorKit.Json(account.ToJsonString());
         reply.Headers.ETag = new EntityTagHeaderValue("\"account-v1\"");

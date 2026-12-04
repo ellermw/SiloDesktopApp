@@ -18,10 +18,18 @@ public static class AdminUsersGroupManagement
 
     public static JsonObject Body(bool pinned) => new() { ["pinned"] = pinned };
 
-    /// <summary>The state read: <c>pinned</c> and <c>pending</c> are required booleans, <c>provider</c> an object when a mapped provider is linked.</summary>
+    /// <summary>The provider can be absent, but a present provider must identify the installation and report whether it manages the group.</summary>
     public static bool Valid(JsonObject? state) =>
-        state is { } && state["pinned"] is JsonValue pinned && pinned.TryGetValue<bool>(out _) && state["pending"] is JsonValue pending && pending.TryGetValue<bool>(out _) &&
-        state["provider"] is null or JsonObject;
+        state is { } && Boolean(state["pinned"]) && Boolean(state["pending"]) &&
+        (state["provider"] is null || state["provider"] is JsonObject provider &&
+            !string.IsNullOrWhiteSpace(provider.Text("installation_id")) && !string.IsNullOrWhiteSpace(provider.Text("plugin_id")) && Boolean(provider["managed"]));
+
+    private static bool Boolean(JsonNode? node) => node is JsonValue value && value.TryGetValue<bool>(out _);
+
+    internal static bool MatchesReviewedControl(JsonObject reviewed, JsonObject current) =>
+        Valid(current) && reviewed.Flag("pinned") == current.Flag("pinned") &&
+        reviewed["provider"] is JsonObject before && current["provider"] is JsonObject after &&
+        before.Text("installation_id") == after.Text("installation_id") && before.Text("plugin_id") == after.Text("plugin_id");
 
     /// <summary>Official <c>statusText</c>: pinned first, then rules off, then the reason the rules gave.</summary>
     public static string StatusKey(bool pinned, bool managed, string reason)
@@ -48,32 +56,36 @@ public static class AdminUsersGroupManagement
 public enum GroupManagementReadKind { Unavailable, Failed, Ready }
 
 /// <summary>One read of an account's group management: <see cref="Unavailable"/> shows nothing, <see cref="Failed"/> shows the error line with its retry.</summary>
-public sealed record GroupManagementRead(GroupManagementReadKind Kind, JsonObject? State = null, string Provider = "");
+public sealed record GroupManagementRead(GroupManagementReadKind Kind, JsonObject? State = null);
 
 /// <summary>
-/// Asks the server whether it has the feature once per sign-in (one reader per page) and only then reads an account. An older server, or one that does not
-/// report <c>group_mapping</c>, is never sent the account route; a capability read that fails for any other reason leaves the answer unknown and shows nothing.
+/// Cache the feature probe per sign-in. An explicit reload can recheck a negative, and a definitive write preflight refusal supersedes a cached positive.
+/// A transient capability failure leaves the answer unknown.
 /// </summary>
 public sealed class AdminUsersGroupManagementReader
 {
-    private long? _epoch;
-    private bool _supported;
+    private sealed record Capability(long Epoch, bool Supported);
+    private Capability? _capability;
 
-    public async Task<GroupManagementRead> ReadAsync(AdminUsersApi api, MonitorAuthorityLease lease, string accountId, CancellationToken ct = default)
+    public void MarkUnsupported(long epoch) => _capability = new(epoch, false);
+
+    public async Task<GroupManagementRead> ReadAsync(AdminUsersApi api, MonitorAuthorityLease lease, string accountId, CancellationToken ct = default,
+        bool reprobeUnsupported = false)
     {
-        if (_epoch != lease.Epoch)
+        var capability = _capability;
+        if (capability == null || capability.Epoch != lease.Epoch || reprobeUnsupported && !capability.Supported)
         {
-            try { _supported = await api.ReadGroupManagementSupportAsync(lease, ct).ConfigureAwait(false); _epoch = lease.Epoch; }
+            try
+            {
+                var supported = await api.ReadGroupManagementSupportAsync(lease, ct).ConfigureAwait(false);
+                lease.ThrowIfRetired();
+                ct.ThrowIfCancellationRequested();
+                _capability = capability = new(lease.Epoch, supported);
+            }
             catch (Exception) when (lease.IsCurrent && !ct.IsCancellationRequested) { return new(GroupManagementReadKind.Unavailable); }
         }
-        if (!_supported) return new(GroupManagementReadKind.Unavailable);
-        try
-        {
-            var state = await api.ReadGroupManagementAsync(lease, accountId, ct).ConfigureAwait(false);
-            if (state["provider"] is not JsonObject provider) return new(GroupManagementReadKind.Ready, state);
-            var label = await api.ReadProviderLabelAsync(lease, provider.Text("installation_id"), provider.Text("plugin_id"), ct).ConfigureAwait(false);
-            return new(GroupManagementReadKind.Ready, state, label);
-        }
+        if (!capability.Supported) return new(GroupManagementReadKind.Unavailable);
+        try { return new(GroupManagementReadKind.Ready, await api.ReadGroupManagementAsync(lease, accountId, ct).ConfigureAwait(false)); }
         catch (Exception) when (lease.IsCurrent && !ct.IsCancellationRequested) { return new(GroupManagementReadKind.Failed); }
     }
 }
