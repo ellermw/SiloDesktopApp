@@ -77,6 +77,7 @@ public sealed class AdminSignInGroupMappingTests
                     "/api/v2/admin/plugins/installations" => Reply(Inventory()),
                     Capabilities => AdminMonitorKit.Json(CapabilitiesBody, (HttpStatusCode)CapabilitiesStatus),
                     Root => Reply(MappingBody, Tag),
+                    "/api/v2/admin/plugins/installations/4/group-mapping" => Reply(MappingBody, Tag),
                     Root + "/accounts" => Accounts?.Invoke(request.RequestUri.Query) ?? Reply(AccountsJson(new[] { 1, 2 }, null)),
                     "/api/v2/admin/access-groups" => AdminMonitorKit.Json(GroupsBody),
                     _ => Reply("{}"),
@@ -409,9 +410,41 @@ public sealed class AdminSignInGroupMappingTests
     {
         using var h = new Harness();
         await h.Open();
-        Assert.Null(await h.Section.AdoptAsync(["2", "1"]));
+        var list = h.Section.CreateAccountList()!;
+        await list.LoadNextAsync();
+        Assert.Null(await list.AdoptAsync(["2", "1"]));
         Assert.Equal("""{"user_ids":["2","1"]}""", Assert.Single(h.Adopts));
+        Assert.Contains("POST " + Root + "/adopt", h.Requests);
         Assert.Equal(2, h.Requests.Count(r => r == "GET " + Root));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AProviderSwitchInvalidatesTheAccountListEvenAfterSwitchingBack(bool switchBack)
+    {
+        using var h = new Harness();
+        h.Accounts = _ => AdminMonitorKit.Json(AccountsJson([1], "c1"));
+        await h.Open();
+        var owner = h.Controller.Owner!;
+        var original = Assert.Single(h.Controller.Providers);
+        var list = h.Section.CreateAccountList()!;
+        await list.LoadNextAsync();
+        Assert.Equal("1", Assert.Single(list.Items).Id);
+        Assert.True(list.HasMore);
+
+        var other = new AdminSignInProvider { Id = "4", Capabilities = original.Capabilities, AuthBindings = original.AuthBindings };
+        await h.Section.RefreshAsync(owner, [other]);
+        Assert.Equal("4", h.Section.Provider?.Id);
+        Assert.Equal(AdminGroupMappingPhase.Ready, h.Section.Phase);
+        if (switchBack) await h.Section.RefreshAsync(owner, [original]);
+        Assert.Equal(switchBack ? "3" : "4", h.Section.Provider?.Id);
+        Assert.False(list.IsCurrent);
+
+        var requests = h.Requests;
+        await list.LoadNextAsync();
+        Assert.Equal("This account list is out of date. Close it and choose accounts again.", await list.AdoptAsync(["1"]));
+        Assert.Equal(requests, h.Requests);
     }
 
     [Fact]
@@ -419,11 +452,11 @@ public sealed class AdminSignInGroupMappingTests
     {
         using var h = new Harness { AdoptStatus = 409, AdoptBody = """{"type":"https://siloserver.org/docs/api/v2/problems/conflict","status":409,"detail":"The rules are being turned off."}""" };
         await h.Open();
-        Assert.Equal("The rules are being turned off.", await h.Section.AdoptAsync(["1"]));
+        Assert.Equal("The rules are being turned off.", await h.Section.CreateAccountList()!.AdoptAsync(["1"]));
         Assert.Single(h.Adopts);
         using var other = new Harness { AdoptStatus = 400, AdoptBody = "{}" };
         await other.Open();
-        Assert.Equal("Couldn’t hand over the accounts.", await other.Section.AdoptAsync(["1"]));
+        Assert.Equal("Couldn’t hand over the accounts.", await other.Section.CreateAccountList()!.AdoptAsync(["1"]));
     }
 
     [Fact]
@@ -431,8 +464,9 @@ public sealed class AdminSignInGroupMappingTests
     {
         using var h = new Harness();
         await h.Open();
-        Assert.Equal("Couldn’t hand over the accounts.", await h.Section.AdoptAsync([]));
-        Assert.Equal("Couldn’t hand over the accounts.", await h.Section.AdoptAsync(Enumerable.Range(1, AdminSignInGroupMappingRules.MaxAdoptedAtOnce + 1).Select(i => i.ToString()).ToArray()));
+        var list = h.Section.CreateAccountList()!;
+        Assert.Equal("Couldn’t hand over the accounts.", await list.AdoptAsync([]));
+        Assert.Equal("Couldn’t hand over the accounts.", await list.AdoptAsync(Enumerable.Range(1, AdminSignInGroupMappingRules.MaxAdoptedAtOnce + 1).Select(i => i.ToString()).ToArray()));
         Assert.Empty(h.Adopts);
     }
 

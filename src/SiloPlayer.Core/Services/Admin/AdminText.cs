@@ -414,6 +414,7 @@ public static class AdminText
         ["web.admin.settings.signIn.groupMapping.adoptDescription"] = "These linked accounts keep the access group an administrator set. The ones you choose follow the rules from now on.",
         ["web.admin.settings.signIn.groupMapping.adoptFailed"] = "Couldn’t hand over the accounts.",
         ["web.admin.settings.signIn.groupMapping.adoptNone"] = "Every linked account already follows the rules.",
+        ["web.admin.settings.signIn.groupMapping.adoptStale"] = "This account list is out of date. Close it and choose accounts again.",
         ["web.admin.settings.signIn.groupMapping.adoptTitle"] = "Hand accounts to the group rules",
         ["web.admin.settings.signIn.groupMapping.chooseAccounts"] = "Choose accounts…",
         ["web.admin.settings.signIn.groupMapping.chooseGroup"] = "Choose a group",

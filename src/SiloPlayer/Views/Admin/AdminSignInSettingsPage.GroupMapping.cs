@@ -304,10 +304,10 @@ public sealed partial class AdminSignInSettingsPage
     /// <summary>"Hand accounts to the group rules": the linked accounts an administrator keeps, a page at a time, and a hand-over of the ones that are ticked. Nothing starts ticked.</summary>
     private async Task ShowAdoptDialogAsync()
     {
-        var section = Controller.GroupMapping;
-        if (XamlRoot is not { } root || Controller.Owner is not { IsCurrent: true } owner || section.CreateAccountList() is not { } accounts) return;
-        using var closed = CancellationTokenSource.CreateLinkedTokenSource(owner.Token);
-        var groups = section.Groups; var chosen = new List<string>(); var pending = false; var built = 0;
+        if (XamlRoot is not { } root || Controller.GroupMapping.CreateAccountList() is not { } accounts) return;
+        using var closed = CancellationTokenSource.CreateLinkedTokenSource(accounts.OwnerToken);
+        var dispatcher = DispatcherQueue;
+        var chosen = new List<string>(); var pending = false; var built = 0;
         var dialog = new ContentDialog { Title = T("groupMapping.adoptTitle") };
         AutomationProperties.SetAutomationId(dialog, MappingId + "AdoptDialog");
         var description = U.Text(T("groupMapping.adoptDescription"), 14, true);
@@ -337,16 +337,26 @@ public sealed partial class AdminSignInSettingsPage
 
         void Update()
         {
-            for (; built < accounts.Items.Count; built++) rows.Children.Add(AdoptRow(accounts.Items[built], groups, built > 0, chosen, Refresh));
+            for (; built < accounts.Items.Count; built++) rows.Children.Add(AdoptRow(accounts.Items[built], accounts.Groups, built > 0, chosen, Refresh));
             loading.Visibility = accounts.Loading && accounts.Items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             none.Visibility = accounts.Loaded && accounts.Items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            more.Visibility = accounts.HasMore ? Visibility.Visible : Visibility.Collapsed; more.IsEnabled = !accounts.Loading;
+            more.Visibility = accounts.HasMore ? Visibility.Visible : Visibility.Collapsed;
             Refresh();
         }
         void Refresh()
         {
             action.Content = T("groupMapping.adoptAction", new { count = chosen.Count }); AutomationProperties.SetName(action, action.Content.ToString());
-            action.IsEnabled = chosen.Count > 0 && !pending;
+            var current = accounts.IsCurrent;
+            action.IsEnabled = current && chosen.Count > 0 && !pending;
+            more.IsEnabled = current && !accounts.Loading;
+            if (!current && !pending && error.Visibility != Visibility.Visible)
+            {
+                error.Text = T("groupMapping.adoptStale"); error.Visibility = Visibility.Visible;
+            }
+        }
+        void ContextChanged()
+        {
+            if (!accounts.IsCurrent) dispatcher.TryEnqueue(() => { if (!closed.IsCancellationRequested) Refresh(); });
         }
         async Task Load()
         {
@@ -360,7 +370,7 @@ public sealed partial class AdminSignInSettingsPage
         {
             if (pending || chosen.Count == 0) return;
             pending = true; error.Visibility = Visibility.Collapsed; Refresh();
-            var message = await section.AdoptAsync(chosen.ToArray());
+            var message = await accounts.AdoptAsync(chosen.ToArray());
             pending = false;
             if (closed.IsCancellationRequested) return;
             if (message == null) { dialog.Hide(); return; }
@@ -368,9 +378,9 @@ public sealed partial class AdminSignInSettingsPage
         };
         dialog.Opened += async (_, _) => { root.Changed += Resized; cancel.Focus(FocusState.Programmatic); var load = Load(); Update(); await load; };
         dialog.Closed += (_, _) => root.Changed -= Resized;
-        Refresh();
-        try { await _ui.ShowAsync(dialog); }
-        finally { closed.Cancel(); }
+        Controller.Changed += ContextChanged;
+        try { Refresh(); await _ui.ShowAsync(dialog); }
+        finally { Controller.Changed -= ContextChanged; closed.Cancel(); }
         if (_mappingControls.TryGetValue(MappingId + "Choose", out var choose) && choose.IsEnabled && Controller.Current) choose.Focus(FocusState.Programmatic);
     }
 

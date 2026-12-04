@@ -215,7 +215,7 @@ public sealed class AdminSignInGroupMappingSection(AdminSignInApi api, Func<Moni
             }
             notify();
             // Another save may have won; Discard then starts from the fresh read.
-            await ReloadAsync(owner, provider, keepDraft: true).ConfigureAwait(false);
+            await ReloadAsync(owner, provider.Id, keepDraft: true).ConfigureAwait(false);
             return;
         }
         if (!Live(owner)) return;
@@ -226,19 +226,18 @@ public sealed class AdminSignInGroupMappingSection(AdminSignInApi api, Func<Moni
         }
         notify();
         // Official: the saved answer is shown, then the rules are read again (a save moves accounts, so their counts change).
-        await ReloadAsync(owner, provider, keepDraft: true).ConfigureAwait(false);
+        await ReloadAsync(owner, provider.Id, keepDraft: true).ConfigureAwait(false);
     }
 
     /// <summary>Reads the rules again, keeping an edit in progress (and the tag of the read it started from). A read that fails leaves what is shown.</summary>
-    private async Task ReloadAsync(MonitorAuthorityLease owner, AdminSignInProvider provider, bool keepDraft)
+    private async Task ReloadAsync(MonitorAuthorityLease owner, string installationId, bool keepDraft, int? expectedStructure = null)
     {
         try
         {
-            var read = await api.GroupMappingAsync(owner, provider.Id, owner.Token).ConfigureAwait(false);
-            if (!Live(owner)) return;
+            var read = await api.GroupMappingAsync(owner, installationId, owner.Token).ConfigureAwait(false);
             lock (_gate)
             {
-                if (_provider?.Id != provider.Id) return;
+                if (!Live(owner) || _provider?.Id != installationId || (expectedStructure is int structure && _structure != structure)) return;
                 _read = read; _saved = AdminSignInGroupMappingRules.DraftOf(read.Mapping);
                 if (!keepDraft) { _edit = null; _baseEtag = null; }
                 _structure++;
@@ -249,27 +248,40 @@ public sealed class AdminSignInGroupMappingSection(AdminSignInApi api, Func<Moni
         catch (Exception) when (Live(owner)) { }
     }
 
-    /// <summary>The accounts an administrator keeps, for the hand-over dialog; null when the section is not showing rules.</summary>
+    /// <summary>The account hand-over session, bound to the lease, installation and section generation it opened on.</summary>
     public AdminGroupMappingAccountList? CreateAccountList()
     {
-        MonitorAuthorityLease? owner; string? id;
-        lock (_gate) { owner = currentOwner(); id = _provider?.Id; if (_read == null) id = null; }
-        if (owner is not { IsCurrent: true } || id == null) return null;
-        return new((cursor, ct) => api.GroupMappingAccountsAsync(owner, id, cursor, ct));
+        lock (_gate)
+        {
+            if (currentOwner() is not { IsCurrent: true } owner || _provider?.Id is not { } id || _read == null) return null;
+            var structure = _structure;
+            bool IsCurrent() { lock (_gate) return AccountContextMatches(owner, id, structure); }
+            return new(owner.Token, _groups, IsCurrent,
+                (cursor, ct) => api.GroupMappingAccountsAsync(owner, id, cursor, ct),
+                userIds => AdoptAsync(owner, id, structure, userIds));
+        }
     }
 
-    /// <summary>
-    /// Hands the chosen accounts to the rules, once. Returns null when it worked (the rules are then read again) and the sentence to show when it did not.
-    /// </summary>
-    public async Task<string?> AdoptAsync(IReadOnlyList<string> userIds)
+    // Called under _gate. The generation also rules out a dialog from before a switch away and back.
+    private bool AccountContextMatches(MonitorAuthorityLease owner, string installationId, int structure) =>
+        Live(owner) && _provider?.Id == installationId && _structure == structure;
+
+    private async Task<string?> AdoptAsync(MonitorAuthorityLease owner, string installationId, int structure, IReadOnlyList<string> userIds)
     {
-        MonitorAuthorityLease? owner; AdminSignInProvider? provider;
-        lock (_gate) { owner = currentOwner(); provider = _provider; }
-        if (owner is not { IsCurrent: true } || provider == null) return AdminText.T("web.admin.settings.signIn.groupMapping.adoptFailed");
-        try { await api.AdoptGroupMappingAccountsAsync(owner, provider.Id, userIds).ConfigureAwait(false); }
+        try
+        {
+            Task<long> request;
+            lock (_gate)
+            {
+                if (!AccountContextMatches(owner, installationId, structure)) return AdminText.T("web.admin.settings.signIn.groupMapping.adoptStale");
+                request = api.AdoptGroupMappingAccountsAsync(owner, installationId, userIds);
+            }
+            await request.ConfigureAwait(false);
+        }
         catch (OperationCanceledException) when (!owner.IsCurrent) { return null; }
         catch (Exception error) { return AdminSignInGroupMappingRules.ErrorText(error, AdminText.T("web.admin.settings.signIn.groupMapping.adoptFailed")); }
-        await ReloadAsync(owner, provider, keepDraft: true).ConfigureAwait(false);
+        lock (_gate) { if (!AccountContextMatches(owner, installationId, structure)) return null; }
+        await ReloadAsync(owner, installationId, keepDraft: true, expectedStructure: structure).ConfigureAwait(false);
         return null;
     }
 }
@@ -280,14 +292,23 @@ public sealed class AdminSignInGroupMappingSection(AdminSignInApi api, Func<Moni
 /// </summary>
 public sealed class AdminGroupMappingAccountList
 {
+    private readonly Func<bool> _isCurrent;
     private readonly Func<string?, CancellationToken, Task<AdminAccessPage<AdminGroupMappingAccount>>> _read;
+    private readonly Func<IReadOnlyList<string>, Task<string?>> _adopt;
     private readonly HashSet<string> _cursors = new(StringComparer.Ordinal), _ids = new(StringComparer.Ordinal);
     private readonly List<AdminGroupMappingAccount> _items = [];
     private string? _cursor;
     private bool _started;
 
-    internal AdminGroupMappingAccountList(Func<string?, CancellationToken, Task<AdminAccessPage<AdminGroupMappingAccount>>> read) { _read = read; Items = _items.AsReadOnly(); }
+    internal AdminGroupMappingAccountList(CancellationToken ownerToken, IReadOnlyList<AdminSignInAccessGroup> groups, Func<bool> isCurrent,
+        Func<string?, CancellationToken, Task<AdminAccessPage<AdminGroupMappingAccount>>> read, Func<IReadOnlyList<string>, Task<string?>> adopt)
+    {
+        OwnerToken = ownerToken; Groups = groups; _isCurrent = isCurrent; _read = read; _adopt = adopt; Items = _items.AsReadOnly();
+    }
 
+    public CancellationToken OwnerToken { get; }
+    public IReadOnlyList<AdminSignInAccessGroup> Groups { get; }
+    public bool IsCurrent => _isCurrent();
     public IReadOnlyList<AdminGroupMappingAccount> Items { get; }
     public bool Loading { get; private set; }
     public bool Failed { get; private set; }
@@ -295,14 +316,18 @@ public sealed class AdminGroupMappingAccountList
     public bool Loaded => _started && !Loading && !Failed;
     public bool HasMore => _cursor != null && _items.Count < AdminSignInGroupMappingRules.MaxListedAccounts;
 
+    /// <summary>Hands the chosen accounts to this list's installation. Returns a message if refused or no longer current.</summary>
+    public Task<string?> AdoptAsync(IReadOnlyList<string> userIds) => _adopt(userIds);
+
     public async Task LoadNextAsync(CancellationToken ct = default)
     {
-        if (Loading || _started && !HasMore && !Failed) return;
+        if (!IsCurrent || Loading || _started && !HasMore && !Failed) return;
         Loading = true; Failed = false;
         try
         {
             var page = await _read(_cursor, ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
+            if (!IsCurrent) return;
             var next = page.Page!.NextCursor;
             if (next != null && !_cursors.Add(next)) throw new AdminAccessException("invalid_response");
             foreach (var account in page.Items) if (_items.Count < AdminSignInGroupMappingRules.MaxListedAccounts && _ids.Add(account.Id)) _items.Add(account);
