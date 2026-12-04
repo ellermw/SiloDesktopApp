@@ -1,3 +1,33 @@
+# December 4 — Parity pass against official Silo Server `a55887d31`
+
+Official `Silo-Server/silo-server` main was fetched at `a55887d319d5c4b4dbe60ef228cc435ab18deeaa` (December 3). The previous pass was verified against `e3047ba46`, so the new range is 6 commits. The desktop baseline was stable 1.2.2493 (`c7d429a60`); every branch was cut from Beta `f0fb8fead89c5da15792c7696961bb0dffde4cf6` (stable 1.2.2493 merged into beta). Versions are unchanged; no release was made.
+
+`a55887d31` is the upstream commit reviewed. Keep `e3047ba46` as the desktop parity checkpoint until both #490 and #491 are part of the desktop baseline chosen for the next pass; only then advance the checkpoint to `a55887d31`.
+
+The `/api/v2` contract added six admin operations and the `group_mapping` field to the existing plugin administration capabilities response. Both desktop ports check that flag before showing the new controls or calling the new routes, so they work against older servers without attempting unsupported operations. The newer server also changes two existing writes: changing a managed account's `access_group_id` through `updateAdminUser` pins the account, taking its group out of provider control even when an older desktop makes the edit; `deleteAdminAccessGroup` now refuses to delete a group used by a provider's mapping.
+
+| PR | Change | Official |
+|---|---|---|
+| #490 | Admin Users, Access & limits: under the Access group, who sets it (the sign-in provider's group rules or an administrator) and the link that switches between the two | #5824 |
+| #491 | Admin Settings, Sign-in: the "Access groups from provider groups" section (switch, fallback group, ordered rules, hand accounts to the rules) | #5824 |
+| #489 | Tests only: the Admin Users native fixture passes the cancellation token `RowsAsync` gained in #479; the fixture had stopped partway on Beta since then | none |
+
+Each pull request's description holds its head commit, the build and test runs on the D: verification checkout (labels `dec04-*`) and the captures that were opened. When this record was written all three were with the pipeline.
+
+Compared and needing no change:
+
+- Audiobookshelf 2.38 compatibility (#5802) is the server's listener for Audiobookshelf apps. An admin chapter list for an audiobook arrives split per file in the shape the desktop already reads.
+- Arabic subtitle faces (#5822) is a browser font fix. The desktop sets libmpv's subtitle font to Sans, Serif or Monospace, which Windows resolves to system fonts that each carry Arabic letters. This was concluded from source; no Arabic subtitle was rendered.
+- Transcode prefetch (#5763), the keyframe group refactor (#5759) and the batch download tie-break (#5827) are server-only.
+- The translation release `2026.12.03-df4da74` adds only `web.admin.` keys, which the desktop catalog excludes, and changes no existing message, so the catalog was not re-imported. It carries keys the WebUI at `a55887d31` does not use yet (an Issues summary sheet, an MPEG-TS playlist setting, a Taste Picker task).
+
+Seen while comparing, not changed in this pass:
+
+- Metadata locks. Edit Metadata passes lock ids it does not know, such as the series lock (`18`) an Audiobookshelf edit adds, through as numbers. A save that changes locks sends the whole set: the one read when the dialog opened, with the dialog's own changes. Only the tabbed workspace editor reads the set again just before saving. A lock added on the server while a dialog is open is therefore replaced by that save. `a55887d31` has no revision check or per-lock change for this write, so re-reading narrows the gap but cannot close it.
+- Deleting an access group that a provider's mapping uses is refused with 409. Access Groups shows the server's sentence naming the provider when it is at most 300 characters and holds none of the words the desktop filters from server text (a provider id containing `token`, for example). Otherwise it shows the general conflict message, which does not name the provider.
+
+All verification used synthetic server responses; no real server with a group-reporting sign-in provider was run.
+
 # December 3 — Parity pass against official Silo Server `e3047ba46`
 
 Official `Silo-Server/silo-server` main was fetched at `e3047ba465c51950d96a2fd2dfcb872b4b18be64` (December 2). The previous pass was verified against `cf67b46d5` (December 1; PRs #463, #472, #473), so the new range is 43 commits. A read-only audit of the earlier range `c59798116..cf67b46d5` (141 customer-facing commits examined) found 119 present, 5 missing and 2 partly ported; those seven are included below. Every branch was cut from Beta `257848cb216315fd2325a37c5ba2d2bafdffe790` (stable 1.2.2467 merged into beta). Versions are unchanged; no release was made.
