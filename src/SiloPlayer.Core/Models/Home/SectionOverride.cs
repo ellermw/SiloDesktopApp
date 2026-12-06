@@ -39,7 +39,7 @@ public class SaveOverridesRequest
 public sealed class ProfileSectionFlags
 {
     /// <summary>True on every server that accepts <c>listed_ids</c> on a section save (official silo-server #5826).</summary>
-    [JsonPropertyName("scoped_override_replace")] public bool? ScopedOverrideReplace { get; set; }
+    [JsonPropertyName("scoped_override_replace")] public bool ScopedOverrideReplace { get; set; }
 }
 
 public class ProfileSectionOverridesResponse

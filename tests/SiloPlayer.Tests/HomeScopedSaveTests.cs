@@ -197,14 +197,32 @@ public sealed class HomeScopedSaveTests
         Assert.Equal(1, wire.Reads(FlagsPath));
     }
 
-    [Fact]
-    public async Task AFailedFlagReadSavesAsBeforeForThatSaveOnlyAndIsAskedAgainNextTime()
+    [Theory]
+    [InlineData(HttpStatusCode.InternalServerError)]
+    [InlineData(HttpStatusCode.ServiceUnavailable)]
+    [InlineData(HttpStatusCode.TooManyRequests)]
+    public async Task AFailedFlagReadThrowsAndIsAskedAgainNextTime(HttpStatusCode status)
     {
         var up = false;
         var (_, api, wire) = Setup(seen => seen.Path == FlagsPath
-            ? up ? Json(HttpStatusCode.OK, """{"scoped_override_replace":true}""") : Json(HttpStatusCode.InternalServerError, """{"title":"down","status":500}""")
+            ? up ? Json(HttpStatusCode.OK, """{"scoped_override_replace":true}""") : Json(status, """{"title":"down"}""")
             : new(HttpStatusCode.NoContent));
-        Assert.False(await api.SupportsScopedSectionSaveAsync());
+        var error = await Assert.ThrowsAsync<ApiException>(() => api.SupportsScopedSectionSaveAsync());
+        Assert.Equal((int)status, error.StatusCode);
+        up = true;
+        Assert.True(await api.SupportsScopedSectionSaveAsync());
+        Assert.Equal(2, wire.Reads(FlagsPath));
+    }
+
+    [Theory]
+    [InlineData("{")]
+    [InlineData("null")]
+    [InlineData("""{"scoped_override_replace":null}""")]
+    public async Task AMalformedFlagsResponseThrowsAndIsAskedAgainNextTime(string body)
+    {
+        var up = false;
+        var (_, api, wire) = Setup(_ => Json(HttpStatusCode.OK, up ? """{"scoped_override_replace":true}""" : body));
+        await Assert.ThrowsAnyAsync<System.Text.Json.JsonException>(() => api.SupportsScopedSectionSaveAsync());
         up = true;
         Assert.True(await api.SupportsScopedSectionSaveAsync());
         Assert.Equal(2, wire.Reads(FlagsPath));

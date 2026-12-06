@@ -248,13 +248,20 @@ internal static partial class AccountAdvancedNativeFixture
         await EditAsync(); await EditAsync();
         Check(wire.FlagReads == 1 && !wire.HomePayload!.Value.TryGetProperty("listed_ids", out _), "A server without the flags route was sent listed_ids or asked twice");
 
-        // A failed read: this save goes out as before, and the next one asks again.
-        Scenario(scoped: true, HttpStatusCode.InternalServerError);
+        // A transient flags failure on a current server aborts the save; a retry still saves only the shown rows.
+        Scenario(scoped: true, HttpStatusCode.ServiceUnavailable);
+        writes = wire.HomeWrites;
+        var savedHidden = wire.HomeHidden;
         await EditAsync();
-        Check(wire.FlagReads == 1 && !wire.HomePayload!.Value.TryGetProperty("listed_ids", out _), "A failed flag read still sent listed_ids");
+        Check(wire.FlagReads == 1 && wire.HomeWrites == writes, "A failed flag read still sent a Home save");
+        Check(vm.HomeSections.Single().Hidden == savedHidden && vm.ErrorMessage == "Could not save your rows",
+            "A failed flag read did not restore the saved row and show the ordinary save-failed text");
         wire.FlagsStatus = HttpStatusCode.OK;
         await EditAsync();
-        Check(wire.FlagReads == 2 && wire.HomePayload!.Value.TryGetProperty("listed_ids", out _), "A failed flag read was remembered as not supported");
+        Check(wire.FlagReads == 2 && wire.HomeWrites == writes + 1 && wire.HomePayload!.Value.TryGetProperty("listed_ids", out _),
+            "Retrying after a failed flag read did not send a scoped save");
+        Check(wire.SavedHomeOverrides.Select(RowId).SequenceEqual(["ov-off", "ov-private", "ov-gone", "home-fixture"]),
+            "A retry after a failed flag read deleted unseen overrides");
 
         // The new refusals show the ordinary save-failed text, not the server's English detail.
         Scenario(scoped: true, HttpStatusCode.OK);

@@ -528,8 +528,8 @@ public partial class SettingsApi(SiloApiClient client)
     /// <summary>
     /// Whether this server accepts <c>listed_ids</c> on a section save: GET /api/v2/profile/sections/flags says
     /// <c>scoped_override_replace</c> (official #5826). Read once per account and profile and then remembered. A server without the
-    /// route (404, 405, 501) or without the flag reads as not supported, and the caller then saves exactly as before. Any other failure
-    /// also reads as not supported for this save only; it is not remembered, so the next save asks again.
+    /// route (404, 405, 501) or without a true flag reads as not supported, and the caller then saves exactly as before. Other failures
+    /// propagate without being remembered, so the caller can abort the save and try again later.
     /// </summary>
     public async Task<bool> SupportsScopedSectionSaveAsync(CancellationToken ct = default)
     {
@@ -540,10 +540,9 @@ public partial class SettingsApi(SiloApiClient client)
         try
         {
             var flags = await client.SendIdentityBoundRequestAsync<ProfileSectionFlags>(owner, HttpMethod.Get, "/api/v2/profile/sections/flags", null, ct).ConfigureAwait(false);
-            supported = flags?.ScopedOverrideReplace == true;
+            supported = (flags ?? throw new JsonException("Expected a profile section flags object.")).ScopedOverrideReplace;
         }
         catch (ApiException error) when (error.StatusCode is 404 or 405 or 501) { supported = false; }
-        catch (Exception) when (!ct.IsCancellationRequested) { return false; }
         if (client.IsCurrentIdentityContext(owner))
             lock (_scopedSectionSaveGate) _scopedSectionSave = (owner, supported);
         return supported;

@@ -1966,9 +1966,14 @@ public partial class SettingsViewModel : ObservableObject
         string? failure = null;
         try
         {
-            // A server that reports scoped_override_replace takes listed_ids, so a save replaces only the rows the editor covers and
-            // keeps the saved overrides of rows it never showed. An older server, or a failed read of the flag, saves the whole page as before.
-            var scopedSave = await _settingsApi.SupportsScopedSectionSaveAsync();
+            // Only use a whole-page save when the server is known not to support listed_ids.
+            bool scopedSave;
+            try { scopedSave = await _settingsApi.SupportsScopedSectionSaveAsync(); }
+            catch (Exception)
+            {
+                failure = AppStrings.Get("web.home.rows.draft.saveFailed", null, "Could not save your rows");
+                return;
+            }
             while (_pendingHomeRows != null && _settingsApi.IsCurrentContext(context) && GetSectionScope() == savedScope)
             {
                 var snapshot = _pendingHomeRows;
