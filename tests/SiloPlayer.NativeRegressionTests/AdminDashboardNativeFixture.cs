@@ -316,6 +316,7 @@ internal static partial class AdminDashboardNativeFixture
             {
                 await DashboardAsync(window, server, auth, realtime);
                 await CurrentUiAsync(window, server, cache);
+                await HealthStripAsync(window, server, cache);
                 await ConcurrentCorrectionAsync(window, server, authority);
                 await VerifyRetainedUiAsync(window, server, store, clock);
                 await InsightsAsync(window, server, cache);

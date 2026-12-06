@@ -179,13 +179,41 @@ internal sealed class StorageTile(DashboardWidgetContext c) : StatsTile(c)
 }
 
 /// <summary>Version, uptime, Postgres, Redis, nodes and 24h errors in six cells.</summary>
-internal sealed class HealthStripWidget(DashboardWidgetContext c) : DashboardWidgetView(c)
+internal sealed class HealthStripWidget : DashboardWidgetView
 {
+    // Unknown until the card is measured: the first render follows the layout mode alone.
+    private double _cardContentWidth = double.PositiveInfinity;
+    private int _renderedColumns;
+    private bool _renderedPromotes;
+
+    public HealthStripWidget(DashboardWidgetContext c) : base(c)
+    {
+        // The card's own width, not the window's: a strip resized to half the row keeps the
+        // window's layout but not room for six columns (WebUI #5702). The slot width comes
+        // from the grid span, never from the cells, so a re-render cannot feed back.
+        SizeChanged += OnCardResized;
+    }
+
     protected override IEnumerable<string> Keys => [DashboardDataStore.Status, DashboardDataStore.Build, DashboardDataStore.Nodes];
     protected override void UpdateClock() => RenderNow();
 
+    private void OnCardResized(object sender, SizeChangedEventArgs e)
+    {
+        // The container query measures the card's content box, inside its 1px border.
+        _cardContentWidth = Math.Max(0, e.NewSize.Width - 2);
+        var mode = C.Mode();
+        if (_renderedColumns == 0
+            || (DashboardGridPlacement.HealthStripColumns(mode, _cardContentWidth) == _renderedColumns
+                && DashboardGridPlacement.HealthStripPromotesAttention(mode, _cardContentWidth) == _renderedPromotes))
+            return;
+        DispatcherQueue.TryEnqueue(Refresh);
+    }
+
     protected override FrameworkElement Render()
     {
+        var mode = C.Mode();
+        _renderedColumns = DashboardGridPlacement.HealthStripColumns(mode, _cardContentWidth);
+        _renderedPromotes = DashboardGridPlacement.HealthStripPromotesAttention(mode, _cardContentWidth);
         var status = Store.Get(DashboardDataStore.Status);
         var build = Store.Get(DashboardDataStore.Build).As<DashboardBuildInfo>();
         var nodesState = Store.Get(DashboardDataStore.Nodes);
@@ -206,51 +234,71 @@ internal sealed class HealthStripWidget(DashboardWidgetContext c) : DashboardWid
         var nodes = nodesState.As<IReadOnlyList<DashboardNode>>() ?? [];
         var enabled = nodes.Where(n => n.Enabled).ToList();
         var healthy = enabled.Count(n => n.Healthy);
-        var cells = new List<FrameworkElement>
+        var cells = new List<HealthCell>
         {
             Cell("tag", T("web.admin.dashboard.widgets.healthStrip.version"), build is { BuildNumber: > 0 } ? $"{build.BuildNumber} · {version}" : version,
                 build?.Dirty == true ? T("web.admin.dashboard.widgets.healthStrip.dirtyBuild") : null),
             Cell("clock", T("web.admin.dashboard.widgets.healthStrip.uptime"), DashboardFormat.Uptime(data.StartedAt, Now),
-                data.RestartRequired ? T("web.admin.dashboard.widgets.healthStrip.restartRequired") : null, data.RestartRequired ? Amber500 : null),
+                data.RestartRequired ? T("web.admin.dashboard.widgets.healthStrip.restartRequired") : null, data.RestartRequired ? DashboardHealthTone.Warning : DashboardHealthTone.None),
             Dependency("database", "Postgres", health?.Postgres),
             Dependency("zap", "Redis", health?.Redis),
             Cell("server", T("web.admin.dashboard.widgets.healthStrip.nodes"),
                 !nodesReady ? DashboardFormat.Dash : enabled.Count == 0 ? T("web.admin.dashboard.widgets.healthStrip.nodesNone") : $"{healthy}/{enabled.Count}",
                 !nodesReady ? nodesState.Error != null ? T("web.admin.dashboard.widgets.healthStrip.nodesUnavailable") : null
                     : enabled.Count == 0 ? T("web.admin.dashboard.widgets.healthStrip.nodesLocal") : T("web.admin.dashboard.widgets.healthStrip.nodesHealthy"),
-                nodesReady && healthy < enabled.Count ? Amber500 : null),
+                nodesReady && healthy < enabled.Count ? DashboardHealthTone.Warning : DashboardHealthTone.None),
             Cell("triangle-alert", T("web.admin.dashboard.widgets.healthStrip.errors24h"), health != null ? N(health.Errors24h) : DashboardFormat.Dash,
                 health != null ? T("web.admin.dashboard.widgets.healthStrip.warnings", DashboardText.Count(health.Warnings24h)) : null,
-                health is { Errors24h: > 0 } ? Destructive : null, C.Navigate(DashboardDestination.Logs)),
+                health is { Errors24h: > 0 } ? DashboardHealthTone.Error : DashboardHealthTone.None, C.Navigate(DashboardDestination.Logs)),
         };
-        var columns = C.Mode() switch { DashboardGridMode.Twelve => 6, DashboardGridMode.Two => 3, _ => 2 };
+        var columns = _renderedColumns;
+        var order = DashboardGridPlacement.HealthStripOrder(mode, _cardContentWidth, cells.Select(entry => entry.Tone).ToList());
         var grid = new Grid { ColumnSpacing = 12, RowSpacing = 12, VerticalAlignment = VerticalAlignment.Center };
         for (var i = 0; i < columns; i++) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         for (var i = 0; i < (cells.Count + columns - 1) / columns; i++) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         for (var i = 0; i < cells.Count; i++)
         {
-            Grid.SetColumn(cells[i], i % columns);
-            Grid.SetRow(cells[i], i / columns);
-            grid.Children.Add(cells[i]);
+            var cell = cells[order[i]].Element;
+            Grid.SetColumn(cell, i % columns);
+            Grid.SetRow(cell, i / columns);
+            grid.Children.Add(cell);
         }
-        var shell = CardShell(new Border { Padding = new Thickness(24, 0, 24, 0), Child = grid }, new Thickness(0, Fixed ? 0 : 12, 0, Fixed ? 0 : 12));
+        UIElement body = new Border { Padding = new Thickness(24, 0, 24, 0), Child = grid };
+        if (_renderedPromotes)
+        {
+            // A narrow one-row strip scrolls its second line instead of spilling into the widget below.
+            // Safe centring: a short line centres, a taller block starts at the top. The scroller takes
+            // over the card's vertical padding, since a line of cells is a little taller than the row
+            // leaves inside it and would otherwise lose its bottom edge.
+            body = new ScrollViewer
+            {
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                VerticalScrollMode = ScrollMode.Auto,
+                Content = new Border { Padding = new Thickness(24, 12, 24, 12), Child = grid, VerticalAlignment = VerticalAlignment.Center },
+            };
+        }
+        var shell = CardShell(body, new Thickness(0, Fixed ? 0 : 12, 0, Fixed ? 0 : 12));
         shell.VerticalAlignment = Fixed ? VerticalAlignment.Stretch : VerticalAlignment.Top;
         return shell;
     }
 
-    private FrameworkElement Dependency(string icon, string label, DashboardHealthComponent? component)
+    /// <summary>A strip cell and the tone that decides where a narrow strip places it.</summary>
+    private readonly record struct HealthCell(FrameworkElement Element, DashboardHealthTone Tone);
+
+    private HealthCell Dependency(string icon, string label, DashboardHealthComponent? component)
     {
         if (component == null) return Cell(icon, label, DashboardFormat.Dash, null);
         if (!component.Configured) return Cell(icon, label, T("web.admin.dashboard.widgets.healthStrip.notConfigured"), T("web.admin.dashboard.widgets.healthStrip.optional"));
-        if (component.Ok != true) return Cell(icon, label, T("web.admin.dashboard.widgets.healthStrip.unreachable"), null, Destructive);
+        if (component.Ok != true) return Cell(icon, label, T("web.admin.dashboard.widgets.healthStrip.unreachable"), null, DashboardHealthTone.Error);
         return Cell(icon, label, T("web.admin.dashboard.widgets.healthStrip.ok"), component.LatencyMs is { } latency ? DashboardFormat.Latency(latency) : null);
     }
 
-    private static FrameworkElement Cell(string icon, string label, string value, string? detail, Color? tone = null, Action? navigate = null)
+    private static HealthCell Cell(string icon, string label, string value, string? detail, DashboardHealthTone tone = DashboardHealthTone.None, Action? navigate = null)
     {
         var stack = new StackPanel();
         stack.Children.Add(Row(6, Icon(icon, 14, MutedForeground), Text(label, 11, Medium, MutedForeground)));
-        var valueText = Text(value, 15, Bold, tone ?? Foreground, trim: true, lineHeight: 18.75);
+        var valueText = Text(value, 15, Bold, tone switch { DashboardHealthTone.Error => Destructive, DashboardHealthTone.Warning => Amber500, _ => Foreground }, trim: true, lineHeight: 18.75);
         valueText.Margin = new Thickness(0, 4, 0, 0);
         stack.Children.Add(valueText);
         if (detail != null)
@@ -268,7 +316,7 @@ internal sealed class HealthStripWidget(DashboardWidgetContext c) : DashboardWid
             Padding = new Thickness(10),
             Child = stack,
         };
-        if (navigate == null) return cell;
+        if (navigate == null) return new HealthCell(cell, tone);
         var button = new Button { Content = cell, Padding = new Thickness(0), BorderThickness = new Thickness(0), HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch, CornerRadius = new CornerRadius(12) };
         button.Resources["ButtonBackground"] = B(Microsoft.UI.Colors.Transparent);
         button.Resources["ButtonBackgroundPointerOver"] = B(SurfaceHover);
@@ -277,7 +325,7 @@ internal sealed class HealthStripWidget(DashboardWidgetContext c) : DashboardWid
         button.PointerExited += (_, _) => cell.Background = B(Surface);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, label + ": " + value);
         button.Click += (_, _) => navigate();
-        return button;
+        return new HealthCell(button, tone);
     }
 }
 
