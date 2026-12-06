@@ -273,7 +273,8 @@ public sealed class AdminIssuesApiTests
 
         h.Serve(Json("{\"items\":[" + Connection.Replace("\"match_by_email\":true,", "\"match_by_email\":true,\"relay_comments\":true,\"show_tracker_messages\":false,\"relays_messages\":true,\"categories\":[\"video\"],", StringComparison.Ordinal) + "," + Connection + "]}"));
         var connections = await h.Api.ListTrackerConnectionsAsync(h.Owner);
-        Assert.Equal((true, false, true, ["video"]), (connections[0].RelayComments, connections[0].ShowTrackerMessages, connections[0].RelaysMessages, connections[0].Categories.ToArray()));
+        Assert.Equal((true, false, true), (connections[0].RelayComments, connections[0].ShowTrackerMessages, connections[0].RelaysMessages));
+        Assert.Equal(["video"], connections[0].Categories);
         Assert.Equal((false, false, false, 0), (connections[1].RelayComments, connections[1].ShowTrackerMessages, connections[1].RelaysMessages, connections[1].Categories.Count));
 
         h.Serve(Json(Connection, HttpStatusCode.Created, "\"tracker-1\""));

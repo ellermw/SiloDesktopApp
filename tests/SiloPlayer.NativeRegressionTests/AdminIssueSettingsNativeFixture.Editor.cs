@@ -162,7 +162,8 @@ internal static partial class AdminIssueSettingsNativeFixture
         Choose(kind, 2);
         await Until(() => Shown(add, "IssuesEditorRelayComments") && Shown(add, "IssuesEditorShowTrackerMessages"), "the relaying kind shows its two sharing switches");
         Check(HasText(add, "Share comments with the tracker") && HasText(add, "Show the tracker's messages to reporters") &&
-            HasText(add, "Reporters are told where they write.") && HasText(add, "You always see every message.") &&
+            HasText(add, "Also send the tracker reporters' comments, the words of reports that join an issue it already has, and your replies to all reporters. Replies to one reporter stay here. Reporters are told where they write.") &&
+            HasText(add, "Reporters see the messages the tracker wrote for them, as a reply from the administrators. You always see every message.") &&
             HasText(add, "This tracker takes Video, Subtitles issues. Other issues stay on this server.") &&
             !Find<ToggleSwitch>(add, "IssuesEditorRelayComments")!.IsOn,
             "a kind that relays messages shows both switches off, their descriptions and the categories it takes");

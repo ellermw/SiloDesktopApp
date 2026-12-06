@@ -406,7 +406,7 @@ public sealed partial class AdminIssuesPage : Page, IAdminPageSuspension, IAdmin
         if (error) text.Foreground = AdminMonitorUi.Solid(AdminMonitorUi.Destructive);
         return new Border
         {
-            Child = text, CornerRadius = new(10), Padding = new(6, 1, 6, 1),
+            Child = text, CornerRadius = new(6), Padding = new(6, 1, 6, 1),
             BorderBrush = error ? text.Foreground : Brush("BorderBrush"), BorderThickness = new(filled ? 0 : 1),
             Background = filled ? Brush("PrimaryTextBrush") : null, HorizontalAlignment = HorizontalAlignment.Right,
         };
