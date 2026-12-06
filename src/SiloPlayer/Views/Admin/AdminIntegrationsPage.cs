@@ -117,8 +117,10 @@ public sealed partial class AdminIntegrationsPage : Page, IAdminGutterScrollPage
         AddAction(_recovery, "Reload, discard changes", "AdminIntegrationsReloadDiscard", false, () => ReloadAsync(false));
         _alerts.Children.Add(_recovery);
         ContentRoot.Children.Add(AdminSettingsUi.Title(_route switch { AdminRoute.AiSettings => AdminText.T("web.admin.settings.ai.page.title"), AdminRoute.Recommendations => "Recommendations", _ => "Compatibility proxies" }));
+        // The AI load error reads above Retry, which is the recovery row at the end of the alerts.
+        if (_route == AdminRoute.AiSettings) { BuildAiLoading(); ContentRoot.Children.Add(_aiLoadError); }
         ContentRoot.Children.Add(_alerts);
-        if (_route == AdminRoute.AiSettings) { BuildAiLoading(); ContentRoot.Children.Add(_aiLoading); ContentRoot.Children.Add(_aiLoadError); }
+        if (_route == AdminRoute.AiSettings) ContentRoot.Children.Add(_aiLoading);
         ContentRoot.Children.Add(_domain); ContentRoot.Children.Add(_providerEditorHost); ContentRoot.Children.Add(_domainStatus);
         ContentRoot.Children.Add(_settingsHost = BuildSettings());
         if (_route == AdminRoute.AiSettings) ApplyAiView(_controller?.State);
