@@ -196,6 +196,15 @@ internal static class ApiKeysNativeFixture
         await (Task)typeof(SettingsPage).GetMethod("RefreshApiKeysEntryAsync", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(page, null)!;
     }
 
+    /// <summary>Scrolls the overview to the Connections group, where the API Keys card belongs, so a capture shows it or its absence.</summary>
+    private static async Task RevealConnections(SettingsPage page)
+    {
+        var heading = Descendants<TextBlock>((DependencyObject)page.FindName("SettingsOverviewPanel")).First(text => text.Text == "Connections" && text.FontSize >= 20);
+        heading.UpdateLayout();
+        heading.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = 0 });
+        await Task.Delay(400);
+    }
+
     private static async Task EntryGateAsync(SettingsPage page, Wire wire, AuthService auth, int width)
     {
         string Shot(string state) => $"apikeys-entry-{state}-{width}.png";
@@ -214,7 +223,11 @@ internal static class ApiKeysNativeFixture
         Expect(true, "keys on");
         Check(wire.KeyListReads == 0, "keys on reads no key list");
         Invoke(page, "ShowSettingsOverview");
+        await RevealConnections(page);
         await Capture((FrameworkElement)page, Shot("shown-overview"));
+        Invoke(page, "ShowSettingsDetail", page.FindName("PlaybackTab"));
+        await Capture((FrameworkElement)page, Shot("shown-navigation"));
+        Invoke(page, "ShowSettingsOverview");
 
         // Keys off but the profile still holds one: listed so it can be revoked.
         wire.Reset(enabled: false, keys: 1);
@@ -242,6 +255,7 @@ internal static class ApiKeysNativeFixture
         Expect(false, "keys off and no keys");
         Check(wire.KeyListReads == 1, "the key list was read once");
         Invoke(page, "ShowSettingsOverview");
+        await RevealConnections(page);
         await Capture((FrameworkElement)page, Shot("hidden-overview"));
         Check(((FrameworkElement)page.FindName("ConnectionsNavGroup")).Visibility == Visibility.Visible, "the Connections group keeps its other entries");
         Invoke(page, "ShowSettingsDetail", page.FindName("PlaybackTab"));
