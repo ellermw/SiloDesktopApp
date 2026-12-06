@@ -117,6 +117,15 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         posterHost.Children.Add(_artworkFallback);
         _posterReveal.Children.Add(_posterImage);
         posterHost.Children.Add(_posterReveal);
+        // Hover brightens the artwork only (official #5854): under the badges and the watch status.
+        _hoverBrighten = new Border
+        {
+            Background = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(24, 255, 255, 255)),
+            CornerRadius = (CornerRadius)Application.Current.Resources["PosterCornerRadius"],
+            Opacity = 0,
+            IsHitTestVisible = false,
+        };
+        posterHost.Children.Add(_hoverBrighten);
         _posterImage.ImageOpened += (_, _) => RevealPoster();
         _posterImage.ImageFailed += (_, _) =>
         {
@@ -139,14 +148,6 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         posterHost.Children.Add(_overlayLeftEdge);
         posterHost.Children.Add(_overlayRightEdge);
         posterHost.Children.Add(_watchStatus);
-        _hoverBrighten = new Border
-        {
-            Background = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(24, 255, 255, 255)),
-            CornerRadius = (CornerRadius)Application.Current.Resources["PosterCornerRadius"],
-            Opacity = 0,
-            IsHitTestVisible = false,
-        };
-        posterHost.Children.Add(_hoverBrighten);
 
         _posterBackground = new Border
         {
