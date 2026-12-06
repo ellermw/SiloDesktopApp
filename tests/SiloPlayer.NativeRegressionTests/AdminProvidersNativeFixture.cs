@@ -633,7 +633,7 @@ internal static class AdminProvidersNativeFixture
         Check(server.LastBody.Contains("\"api_key\":\"synthetic-subdl-key\"", StringComparison.Ordinal) && server.LastBody.Contains("\"enabled\":true", StringComparison.Ordinal), "connecting SubDL saves the key with the provider on");
     }
 
-    /// <summary>Another tile is not confirmed; opening a second provider leaves it so, and one page Reload press recovers every tile.</summary>
+    /// <summary>Page Reload recovers an unconfirmed tile without discarding edits in a tile already re-armed after Save.</summary>
     private static async Task SubtitlePageReloadAsync(Env env)
     {
         var page = env.Page; var server = env.Server;
@@ -652,10 +652,23 @@ internal static class AdminProvidersNativeFixture
         Check(Find<PasswordBox>(page, "ProvidersSubtitleApiKey_subdl").IsEnabled && !Has(page, "ProvidersSubtitleNotConfirmed_subdl"), "the other tile is untouched and editable");
         Check(Shown(Find<Button>(page, "ProvidersReload")), "the page Reload is reachable while a tile is not confirmed");
 
-        server.SubtitlePut = 200; var writes = server.WriteCount;
+        server.SubtitlePut = 200;
+        await Secret(Find<PasswordBox>(page, "ProvidersSubtitleApiKey_subdl"), "synthetic-saved-key");
+        await Click(page, "ProvidersSubtitleSave_subdl");
+        await Until(() => Has(page, "ProvidersSubtitleSaved_subdl") && Find<Button>(page, "ProvidersSubtitleSave_subdl").IsEnabled,
+            "SubDL is re-armed after its confirmed save and still shows the save result");
+        await Secret(Find<PasswordBox>(page, "ProvidersSubtitleApiKey_subdl"), "synthetic-unsaved-key");
+        Find<ToggleSwitch>(page, "ProvidersSubtitleEnabled_subdl").IsOn = false;
+        const string SubdlPath = "/api/v2/admin/subtitle-providers/subdl";
+        var subdlReads = server.ReadCount(SubdlPath); var writes = server.WriteCount;
+
         await Click(page, "ProvidersReload");
-        await Until(() => !env.Controller.State.SubtitleSaveNotConfirmed("opensubtitles") && !env.Controller.State.Loading, "page Reload recovers the tile");
+        await Until(() => !env.Controller.State.SubtitleSaveNotConfirmed("opensubtitles") && !env.Controller.State.Loading &&
+            env.Controller.State.BusyProvider == null && Has(page, "ProvidersSubtitleApiKey_subdl"), "page Reload recovers the tile");
         Check(server.WriteCount == writes, "the page Reload wrote nothing");
+        Check(server.ReadCount(SubdlPath) == subdlReads && Has(page, "ProvidersSubtitleSaved_subdl"), "page Reload skips the re-armed SubDL editor and keeps its save result");
+        Check(Find<PasswordBox>(page, "ProvidersSubtitleApiKey_subdl").Password == "synthetic-unsaved-key" &&
+            !Find<ToggleSwitch>(page, "ProvidersSubtitleEnabled_subdl").IsOn, "page Reload preserves the new SubDL key and enabled choice");
         await Click(page, "ProvidersSubtitleClose_subdl");
         await Click(page, "ProvidersSubtitleOpen_opensubtitles");
         await Until(() => Has(page, "ProvidersSubtitleSave_opensubtitles"), "OpenSubtitles editor reopened");

@@ -327,7 +327,8 @@ public sealed partial class AdminProvidersPage
 
     /// <summary>
     /// The page Reload (a native addition; the official page has no page-level reload) re-reads the page's lists and then every opened
-    /// subtitle tile that waits for a read: not confirmed, could not be loaded, or saved. A tile is settled only by its own provider read.
+    /// subtitle tile that still waits for a read: the save was not confirmed, the editor could not be loaded, or a save attempt has not
+    /// been followed by a successful editor read. A retained save message alone does not mean the tile needs a read.
     /// The first failed read stays visible on the page even though the next tile's read starts by clearing the page line; each failure also
     /// stays in its own tile.
     /// </summary>
@@ -337,7 +338,8 @@ public sealed partial class AdminProvidersPage
         await controller.ReloadAsync(preserveDraft: true);
         if (!ReferenceEquals(controller, _controller)) return;
         var waiting = controller.State.SubtitleProviders.Select(provider => provider.ProviderName)
-            .Where(id => controller.State.SubtitleSaveNotConfirmed(id) || controller.State.SubtitleLoadFailed(id) || controller.State.SubtitleSaveMessage(id) != null)
+            .Where(id => controller.State.SubtitleSaveNotConfirmed(id) || controller.State.SubtitleLoadFailed(id) ||
+                (_subtitleDrafts.TryGetValue(id, out var draft) && draft.SaveAttempted))
             .Where(id => _subtitleEditors.ContainsKey(id) || _subtitleDrafts.ContainsKey(id) || _expandedTile == "subtitle:" + id)
             .ToArray();
         string? firstFailure = null;
