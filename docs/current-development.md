@@ -1,3 +1,56 @@
+# December 6 — Parity pass against official Silo Server `b21744ba9`
+
+Official `Silo-Server/silo-server` main was fetched at `b21744ba97aabd33569629c2f18dacc4ea77b134` (December 5). The previous pass reviewed `a55887d31`, and #489, #490 and #491 from it have merged, so that is the checkpoint this range starts from: 50 commits. Branches were cut from Beta `e8b184ffe57568f74fca6e7024f7b2cfe743b20a` (stable 1.2.2500 merged into beta); the three that needed the new translation strings or an earlier PR of this pass (#499, #501, #504) were replayed onto the Beta of the moment once that had merged. No version was changed by these PRs and no release was made by this pass; the pipeline stamped Beta 1.2.2506-beta.1 while it ran.
+
+Use `b21744ba9` as the last reviewed official commit for the next pass once #493 to #509 are all part of the desktop baseline chosen for it.
+
+| PR | Change | Official |
+|---|---|---|
+| #493 | Browse paging walks past an empty page that has more while its cursor moves (a collection page whose members the viewer cannot open) | #5889 |
+| #494 | Translation catalog from release `2026.12.05-95a7440` (22 languages, 7,512 messages); "Report an Issue" menu wording and one note under the details field | `b21744ba9`, #5844 |
+| #495 | Allow title and Allow collection dialogs name why the server refused (no limits to except, no library access, not a title, collection not live) | #5885 |
+| #496 | Card hover brightens the artwork only, not the badges, gradient and watched mark over it | #5854 |
+| #497 | Default edition and version follow the server's order; skip timing comes from the file being played | #5835 |
+| #498 | Automatic subtitle choice passes the 15 official conformance cases (5 failed before) | #5835 |
+| #499 | A multi-episode file is one episode row with a range code, an episode-count badge, part tabs and a "Part of" link; previous and next step over whole rows; Watch Together shows the range | #5516 |
+| #500 | Admin Insights: the AI usage tab | #5823 |
+| #501 | Issues: the note that comments also go to the tracker, relay states and tracker replies in the admin timeline, the two relay switches in the tracker editor | #5828 |
+| #502 | Settings lists API Keys only when the server lets profiles create keys or the profile still holds one | #5840 |
+| #503 | A Home layout save sends `listed_ids`, so saved rows the editor never showed are kept; only on a server that reports `scoped_override_replace` | #5826 |
+| #504 | Admin Issues: media files and folders, Copy summary, the reworked queue row and sheet | #5910 |
+| #505 | Admin Dashboard: the Health Strip sizes its columns by its own width; errors and warnings first in a narrow card | #5702 |
+| #506 | Admin AI Services: a failed first load shows the load error and Retry without the form | #5145 |
+| #507 | Admin Providers: a subtitle provider tile shows the saved state and is usable again after a confirmed Save | #5819 |
+| #508 | Home and Library hero: the title's logo in place of the text title | #5818 |
+| #509 | Accent outlines, the focus ring and selected-state rings use the accent lightened to 3:1 when the server accent is dark | #5729 |
+
+Each pull request's description holds its head commit, the build and test runs on the D: verification checkout (labels `dec05-*`) and the captures that were opened. When this record was written #493 to #507 had merged into beta and #508 and #509 were with the pipeline, as were #510 and #511 (two fixes for native checks that failed on unchanged Beta, below; runs labelled `dec06-*`).
+
+Older servers. Two new request members are sent only when the server has shown it accepts them: `tracker_disclosure_shown` on an issue comment (only after the report came back with `comments_shared_with_tracker`) and `listed_ids` on a Home layout save (only after `GET /api/v2/profile/sections/flags` answered `scoped_override_replace: true`). Every new response field is optional. One change has no such guard because the response carries nothing to tell the servers apart: with #497 the desktop opens the first edition the server lists, as the web does, so on a server from before official #5835 (which lists editions by lowest file id) a first visit with no history can open a special cut before the standard one, and a cut without markers of its own shows no skip buttons where it used to borrow the top-level ones.
+
+Compared and needing no change:
+
+- Right-to-left cut titles (#5726): the web added `dir="auto"`; WinUI's `TextBlock.TextReadingOrder` already defaults to `DetectFromContent`.
+- Password error placement (#5453), the device override reset race (#5619), collections order (#5842), the library offline load error (#5363), calendar numbering (#5867), the offline track choice (#5485), CJK ASS rendering in the web player (#5817) and seek 206/ETag handling (#5870) are either browser-only or already behave that way on the desktop.
+- History import mappings and refresh (#5370, #5625) and sign-in group membership detection (#5901) change the server behind requests the desktop already makes.
+- Acting as another profile as an administrator (#5873, #5875, #5876, #5882, #5886, #5898): API additions with no WebUI caller yet at `b21744ba9`.
+- Server-only: intro markers, scanner, backup, request routing, chapter thumbnails, media sampling, performance and shutdown changes.
+
+Seen while comparing, not changed in this pass:
+
+- Accent-coloured text with a dark server accent. #509 covers outlines and rings. Text drawn in the accent (for example the current episode's title under its card) still uses the stored accent and is hard to read with a dark one; the web has a separate text colour (`primary-text`) from an earlier change that the desktop does not have.
+- The "Copied summary" toast in Admin Issues sits over the top right of the issue sheet (its close button and provider chips) while it shows; that is the app's general toast position.
+- The player does not report a failed save of the audio preference; a library that fails to load has no dedicated "Couldn't load" page with Try again; the password confirmation field has no screen-reader help text. None of these came from this range.
+
+Native checks that failed on unchanged Beta during this pass:
+
+- `admin-dashboard` stopped with a WinUI layout cycle when a Viewing hours cell took keyboard focus; an administrator tabbing into the heatmap hits the same code. The review fix of #486 (`4096dc92d`) moved the readout popup from inside `LayoutUpdated`. #510 repositions it after the layout pass. With it the selector passed 711 of 711 twice on Beta `b603f6d42` (`dec06-heat-6`, `dec06-heat-8`). Two runs just before those (`dec06-heat-3`, `dec06-heat-4`) each failed in the first heatmap case, `heatmap-dark-1440`, because the focused cell never showed keyboard focus; that was not seen in 17 earlier runs or the four later ones and its cause was not found.
+- `advanced-overlays` stopped at "Badge Images flyout, one value image: content fits (range 49)": the Adjust popover of #430 needed scrolling with one value image, and behind that failure its pickers ran under the scrollbar with fourteen. #511 fixes both; the selector passed 546 of 546 (`dec06-badge-5`). The merge of #430 fails the same way today, while its branch passed on December 1; what differs between those two was not established.
+- `title-allowances`: "Native title allowance operation did not settle" (`TitleAllowancesNativeFixture.cs:207`, the profile editor's Access section). Seen in this pass and in an earlier unrelated run; not looked into.
+- `admin-monitor`: "a suppressed Admin shell hides both buttons and releases all activity read demand" and "Logs keeps the gutter outside its frame", as in earlier records.
+
+All verification used synthetic server responses; no real server, real multi-episode file, relaying issue tracker or dark-accent server was run, and only English was read in the captures.
+
 # December 4 — Parity pass against official Silo Server `a55887d31`
 
 Official `Silo-Server/silo-server` main was fetched at `a55887d319d5c4b4dbe60ef228cc435ab18deeaa` (December 3). The previous pass was verified against `e3047ba46`, so the new range is 6 commits. The desktop baseline was stable 1.2.2493 (`c7d429a60`); every branch was cut from Beta `f0fb8fead89c5da15792c7696961bb0dffde4cf6` (stable 1.2.2493 merged into beta). Versions are unchanged; no release was made.
