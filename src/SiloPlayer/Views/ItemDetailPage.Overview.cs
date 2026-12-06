@@ -68,8 +68,6 @@ public sealed partial class ItemDetailPage
 
     private void RenderOverview()
     {
-        var text = ViewModel.OverviewDisplaySource?.Overview ?? "";
-        if (OverviewText.Text != text) OverviewText.Text = text;
         ApplyOverviewSpoilers();
     }
 
@@ -77,21 +75,31 @@ public sealed partial class ItemDetailPage
     {
         if (ViewModel.Item is not { } item) return;
         var source = ViewModel.OverviewDisplaySource;
-        if (source == null && OverviewText.Text != "") OverviewText.Text = "";
-        var hidden = IsOverviewHidden(item);
+        var part = _selectedEpisodePart;
+        var text = (part is null ? source?.Overview : part.Overview) ?? "";
+        if (OverviewText.Text != text) OverviewText.Text = text;
+        if (_episodePartsContentId is not null)
+            OverviewText.Opacity = part is null && _translationCts is { IsCancellationRequested: false } ? 0.55 : 1;
+        var hidden = part is null ? IsOverviewHidden(item)
+            : !string.IsNullOrEmpty(text) && AreEpisodePartOverviewsHidden(item);
         // An ebook with no description takes no slot in its body (EbookContent: item.overview &&).
-        OverviewText.Visibility = hidden || _ebookLayout && string.IsNullOrWhiteSpace(OverviewText.Text) ? Visibility.Collapsed : Visibility.Visible;
+        OverviewText.Visibility = hidden || (_ebookLayout || _episodePartsContentId is not null) &&
+            string.IsNullOrWhiteSpace(text) ? Visibility.Collapsed : Visibility.Visible;
         RevealEpisodeOverviewButton.Visibility = hidden ? Visibility.Visible : Visibility.Collapsed;
-        OverviewTranslationLabel.Visibility = !hidden && !string.IsNullOrWhiteSpace(source?.Overview) &&
-            MachineTranslationPresentation.HasField(source?.MachineTranslatedFields) ? Visibility.Visible : Visibility.Collapsed;
-        TranslateOverviewButton.Visibility = !hidden && ViewModel.OverviewSource is { } current &&
+        OverviewTranslationLabel.Visibility = !hidden && !string.IsNullOrWhiteSpace(text) &&
+            MachineTranslationPresentation.HasField(part is null ? source?.MachineTranslatedFields : part.MachineTranslatedFields)
+            ? Visibility.Visible : Visibility.Collapsed;
+        TranslateOverviewButton.Visibility = part is null && !hidden && ViewModel.OverviewSource is { } current &&
             !string.IsNullOrWhiteSpace(current.PendingTranslationLanguage) &&
             (_translateButtonMode || _translationCts is { IsCancellationRequested: false })
             ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private bool IsOverviewHidden(MediaItemDetail owner) =>
-        owner.Type == "episode" && !string.IsNullOrWhiteSpace(owner.Overview) &&
+        !string.IsNullOrWhiteSpace(owner.Overview) && AreEpisodePartOverviewsHidden(owner);
+
+    private bool AreEpisodePartOverviewsHidden(MediaItemDetail owner) =>
+        owner.Type == "episode" &&
         // Protect the hero while preferences are unknown; a failed optional read may use the visible default.
         ((_episodeSpoilerPreferences ??= App.Services.GetService<EpisodeSpoilerPreferences>()) is { } preferences &&
             preferences.ShouldHideOverviews) &&
@@ -155,7 +163,7 @@ public sealed partial class ItemDetailPage
             if (status.OnView.Equals("button", StringComparison.OrdinalIgnoreCase))
             {
                 _translateButtonMode = true;
-                TranslateOverviewButton.Visibility = Visibility.Visible;
+                TranslateOverviewButton.Visibility = _selectedEpisodePart is null ? Visibility.Visible : Visibility.Collapsed;
                 TranslateOverviewButton.IsEnabled = true;
                 SiloPlayer.Controls.MediaItemCardActions.BindText(TranslateOverviewButton, "Content", element => element.Content = SiloPlayer.Core.Localization.AppStrings.Get("web.detail.translation.translate", fallback: "Translate description"));
             }
@@ -230,10 +238,10 @@ public sealed partial class ItemDetailPage
             ReferenceEquals(source, ViewModel.OverviewSource) && api.IsCurrentContext(context) &&
             api.LocalizedReadGeneration == language;
         bool Current() => !ct.IsCancellationRequested && OwnerCurrent();
-        TranslateOverviewButton.Visibility = Visibility.Visible;
+        TranslateOverviewButton.Visibility = _selectedEpisodePart is null ? Visibility.Visible : Visibility.Collapsed;
         TranslateOverviewButton.IsEnabled = false;
         SiloPlayer.Controls.MediaItemCardActions.BindText(TranslateOverviewButton, "Content", element => element.Content = SiloPlayer.Core.Localization.AppStrings.Get("web.detail.translation.translating", fallback: "Translating…"));
-        OverviewText.Opacity = 0.55;
+        if (_selectedEpisodePart is null) OverviewText.Opacity = 0.55;
         try
         {
             if (!Current()) return;

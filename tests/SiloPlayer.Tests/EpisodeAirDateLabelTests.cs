@@ -10,6 +10,15 @@ namespace SiloPlayer.Tests;
 
 public sealed class EpisodeAirDateLabelTests
 {
+    [Theory]
+    [InlineData(null, null, null, "S1 E4")]
+    [InlineData(null, null, 4L, "S1 E4")]
+    [InlineData(null, null, 5L, "S1 E4–E5")]
+    [InlineData("air_date", "2026-11-20", 5L, "Nov 20, 2026")]
+    [InlineData("air_date", null, 5L, "S1 E4–E5")]
+    public void PartySubtitleShowsRangesUnlessTheSeriesHasADateLabel(string? mode, string? date, long? end, string expected)
+        => Assert.Equal(expected, EpisodeLabels.PartySubtitle(mode, date, 1, 4, end));
+
     private static readonly CultureInfo English = CultureInfo.GetCultureInfo("en-US");
 
     [Theory]

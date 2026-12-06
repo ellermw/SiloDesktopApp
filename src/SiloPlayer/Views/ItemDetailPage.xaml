@@ -637,6 +637,10 @@
                                 FontWeight="ExtraBold"
                                 TextWrapping="Wrap" />
 
+                            <HyperlinkButton x:Name="EpisodePartOfLink" Visibility="Collapsed"
+                                             HorizontalAlignment="Left" Padding="0,2"
+                                             Click="EpisodePartOfLink_Click" />
+
                             <TextBlock
                                 x:Name="TaglineText"
                                 Style="{StaticResource SecondaryTextStyle}"
@@ -1039,6 +1043,16 @@
                                         HorizontalSpacing="8" VerticalSpacing="8" />
 
                     <!-- Overview -->
+                    <ScrollViewer x:Name="EpisodePartsHeader" Visibility="Collapsed" MaxWidth="672"
+                                  HorizontalAlignment="Left" HorizontalScrollMode="Enabled"
+                                  HorizontalScrollBarVisibility="Auto" VerticalScrollMode="Disabled"
+                                  VerticalScrollBarVisibility="Disabled" IsTabStop="False"
+                                  Margin="0,8,0,2" loc:Localized.Name="web.detail.episodes.partsHeading">
+                        <StackPanel x:Name="EpisodePartsTabs" Orientation="Horizontal" Spacing="8" />
+                    </ScrollViewer>
+                    <TextBlock x:Name="EpisodePartTitle" Visibility="Collapsed" FontSize="14" FontWeight="SemiBold"
+                               MaxWidth="672" HorizontalAlignment="Left" TextWrapping="Wrap"
+                               TextReadingOrder="DetectFromContent" />
                     <controls:ExpandableDescription
                         x:Name="OverviewText"
                         MaxWidth="672"
