@@ -283,7 +283,10 @@ internal static class AdvancedOverlayNativeFixture
         Check(markers.Count(marker => marker.IsChecked == true) == 1 && popup.IsLoaded, "choosing a new position saves it and keeps Adjust open");
         Check(Descendants(popup).OfType<TextBlock>().Any(text => text.Visibility == Visibility.Visible && text.Text == "Shortcut buttons cover the bottom corners while they show."),
             "bottom position shows the shortcut hint while shortcuts are on");
-        var imageControls = Descendants(popup).OfType<StackPanel>().Single(element => Microsoft.UI.Xaml.Automation.AutomationProperties.GetAutomationId(element) == "BadgeAdjustImages");
+        static StackPanel ImageControls(ScrollViewer viewer) => Descendants(viewer).OfType<StackPanel>()
+            .Single(element => AutomationProperties.GetAutomationId(element) == "BadgeAdjustImages");
+
+        var imageControls = ImageControls(popup);
         var imageChoice = imageControls.Children.OfType<ComboBox>().First(); imageChoice.SelectedIndex = 1;
         Check(((CardOverlayPrefs)Get(page, "_cardOverlayDraft")!).Items["resolution"].Image == service.Images[0].Ref, "actual image-library selector updates the image preference");
         imageControls.Children.OfType<TextBox>().Single().Text = "2160p";
@@ -293,18 +296,25 @@ internal static class AdvancedOverlayNativeFixture
         Invoke(add);
         await Task.Delay(40);
         Check(((CardOverlayPrefs)Get(page, "_cardOverlayDraft")!).Items["resolution"].ValueImages!["2160p"] == service.Images[0].Ref, "actual value-image selector assigns an exact raw key");
-        // Scrollbar gutter: the Images flyout fits one value image with no gutter, and with fourteen it scrolls with its pickers
-        // clear of the bar and its 280px column not cut, at default and Extra Large text.
+        // The full Adjust popover fits one value image without a gutter at Default text.
         await Task.Delay(200);
-        ScrollbarGutterSurfaces.Fits((ScrollViewer)flyout.Content, 0, "Badge Images flyout, one value image");
+        ScrollbarGutterSurfaces.Fits(popup, 0, "Badge Adjust, one value image");
         flyout.Hide(); await Task.Delay(250);
+        await CaptureBadgeFlyoutAsync(adjust, flyout, surface, "default", shortWindow: false,
+            captureName: "badge-adjust-one-value-image-default.png");
         var updateItem = typeof(SettingsPage).GetMethod("UpdateCardOverlayItem", BindingFlags.NonPublic | BindingFlags.Instance)!;
         var single = ((CardOverlayPrefs)Get(page, "_cardOverlayDraft")!).Items["resolution"];
         var many = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var pair in single.ValueImages!) many[pair.Key] = pair.Value;
         foreach (var key in new[] { "480p", "576p", "720p", "1080i", "1080p", "1440p", "4K", "DV", "HDR10", "HDR10+", "HLG", "SDR", "8K" }) many[key] = service.Images[0].Ref;
         updateItem.Invoke(page, ["resolution", single with { ValueImages = many }]);
-        await ScrollbarGutterSurfaces.FlyoutAsync(flyout, async () => { flyout.ShowAt(adjust); await Task.Delay(200); }, surface, "Badge Images flyout, fourteen value images", "gutter-overlay-images");
+        await ScrollbarGutterSurfaces.FlyoutAsync(flyout, async () =>
+        {
+            flyout.ShowAt(adjust);
+            await Task.Delay(200);
+            Check(ImageControls((ScrollViewer)flyout.Content).Children.OfType<ComboBox>().Count() == 16,
+                "Adjust shows fourteen value-image pickers plus the icon and new value pickers");
+        }, surface, "Badge Adjust, fourteen value images", "gutter-overlay-images");
         updateItem.Invoke(page, ["resolution", ((CardOverlayPrefs)Get(page, "_cardOverlayDraft")!).Items["resolution"] with { ValueImages = single.ValueImages }]);
         flyout.Hide();
         var originalWidth = surface.Width;
@@ -357,7 +367,8 @@ internal static class AdvancedOverlayNativeFixture
         surface.Children.Clear();
     }
 
-    private static async Task CaptureBadgeFlyoutAsync(Button adjust, Flyout flyout, StackPanel host, string scale, bool shortWindow)
+    private static async Task CaptureBadgeFlyoutAsync(Button adjust, Flyout flyout, StackPanel host, string scale, bool shortWindow,
+        string? captureName = null)
     {
         flyout.ShowAt(adjust);
         await Task.Delay(200);
@@ -408,7 +419,7 @@ internal static class AdvancedOverlayNativeFixture
                 ScrollbarGutterProbe.Clear(viewer, true, "short Adjust capture (end)");
                 await MediaParityNativeFixture.CaptureAsync(capture, $"badge-adjust-popover-short-scrolled-{scale}.png");
             }
-            else await MediaParityNativeFixture.CaptureAsync(capture, $"badge-adjust-popover-{scale}.png");
+            else await MediaParityNativeFixture.CaptureAsync(capture, captureName ?? $"badge-adjust-popover-{scale}.png");
         }
         finally
         {

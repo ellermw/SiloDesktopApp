@@ -90,7 +90,9 @@ public sealed partial class SettingsPage
                     UpdateCardOverlayItem(id, change(current));
             }
 
-            var body = new StackPanel { Spacing = 16 };
+            var hasImages = _cardOverlayService.AdvancedAvailable
+                && (_cardOverlayService.Images.Count > 0 || config.Image != null || config.ValueImages?.Count > 0);
+            var body = new StackPanel { Spacing = hasImages ? 8 : 16 };
             var title = BadgeAdjustText(badgeLabel, heading: true);
             title.FontWeight = FontWeights.SemiBold;
             body.Children.Add(title);
@@ -117,8 +119,7 @@ public sealed partial class SettingsPage
                 iconRow.Children.Add(toggle);
                 body.Children.Add(iconRow);
             }
-            if (_cardOverlayService.AdvancedAvailable
-                && (_cardOverlayService.Images.Count > 0 || config.Image != null || config.ValueImages?.Count > 0))
+            if (hasImages)
                 body.Children.Add(BuildBadgeImageControls(id, config, owner));
             var popup = ScrollbarGutter.Reserve(new ScrollViewer
             {
