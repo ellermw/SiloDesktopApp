@@ -61,6 +61,7 @@ internal static class IssueUi
             "video" => "film", "audio" => "volume-2", "subtitles" => "subtitles", "metadata" => "image", "version" => "layers", _ => "circle-alert",
         }, 12, label.Foreground);
         icon.Opacity = .75;
+        badge.Child = null; // The label moves under a panel with the icon.
         badge.Child = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Children = { icon, label } };
         AutomationProperties.SetName(badge, label.Text);
         return badge;
