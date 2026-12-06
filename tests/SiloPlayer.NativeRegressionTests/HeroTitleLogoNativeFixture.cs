@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Reflection;
 using System.Text;
@@ -28,6 +29,7 @@ using Windows.Storage.Streams;
 internal static class HeroTitleLogoNativeFixture
 {
     private const string Host = "https://logo-fixture.invalid";
+    private const string EffectiveSettingsPath = "/api/v2/settings/values/effective";
 
     internal static async Task RunAsync(Window window, StackPanel parent)
     {
@@ -67,6 +69,8 @@ internal static class HeroTitleLogoNativeFixture
             }
             try { await OwnershipAsync(window, root, stack, wire); Program.Log("PASS: a late logo answer never lands on another slide."); }
             catch (Exception ex) { failures.Add("ownership: " + ex.Message); Program.Log("FAIL: ownership: " + ex); }
+            try { await CancelledReadsAsync(root, stack, wire, api); Program.Log("PASS: cancelled and retired hero reads settle without advancing the slide."); }
+            catch (Exception ex) { failures.Add("cancelled reads: " + ex.Message); Program.Log("FAIL: cancelled reads: " + ex); }
             Require(!wire.Requests.Any(path => path.Contains("episode-series", StringComparison.Ordinal)), "An episode slide fetched its series' logo.");
             if (failures.Count > 0) throw new InvalidOperationException(string.Join(Environment.NewLine, failures));
             Program.Log("PASS: HERO_TITLE_LOGO logo or text, held box, failed logos, live preference, start alignment and slide ownership.");
@@ -97,7 +101,7 @@ internal static class HeroTitleLogoNativeFixture
         var label = $"hero-logo-{width}";
         wire.TitleArt = true;
         wire.SettingsGate = new TaskCompletionSource();
-        var requestsBefore = wire.Requests.Count(path => path == "/api/v2/settings/values/effective");
+        var requestsBefore = wire.Requests.Count(path => path == EffectiveSettingsPath);
         var hero = new HeroCarousel();
         stack.Children.Clear();
         stack.Children.Add(hero);
@@ -115,7 +119,7 @@ internal static class HeroTitleLogoNativeFixture
         var boxMaxWidth = HomeHeroTitle.LogoBoxMaxWidth(root.ActualWidth);
 
         // The profile's choice is still loading: the box is held with neither text nor image.
-        await Until(() => wire.Requests.Count(path => path == "/api/v2/settings/values/effective") > requestsBefore, "preference requested");
+        await Until(() => wire.Requests.Count(path => path == EffectiveSettingsPath) > requestsBefore, "preference requested");
         Require(box.Visibility == Visibility.Visible && image.Visibility == Visibility.Collapsed && titleHost.Opacity == 0 && titleHost.ActualHeight == 0,
             "While title art loads the box must be held with neither text nor image.");
         Require(Math.Abs(box.ActualHeight - boxHeight) < .5, $"Held box is {box.ActualHeight}, expected {boxHeight}.");
@@ -176,6 +180,34 @@ internal static class HeroTitleLogoNativeFixture
             hero.FlowDirection = FlowDirection.LeftToRight;
             await Settle(root);
         }
+
+        // Settings can change while the cached Home hero is unloaded and not listening.
+        var visibleTitle = title.Text;
+        stack.Children.Remove(hero);
+        await Settle(root);
+        Require(!hero.IsLoaded, "Cached hero must be unloaded before the Settings change.");
+        wire.TitleArt = false;
+        RaiseTitleArtChanged(requireListener: false);
+        var reloadGate = wire.SettingsGate = new TaskCompletionSource();
+        requestsBefore = wire.Requests.Count(path => path == EffectiveSettingsPath);
+        stack.Children.Add(hero);
+        await Until(() => wire.Requests.Count(path => path == EffectiveSettingsPath) > requestsBefore && image.Visibility == Visibility.Visible,
+            "cached hero keeps its logo while refreshing the preference");
+        reloadGate.SetResult();
+        await Until(() => hero.IsLoaded && box.Visibility == Visibility.Collapsed && titleHost.Opacity == 1 && title.Text == visibleTitle,
+            "cached hero shows the text title after title art was turned off while unloaded");
+
+        // A failed refresh is not a new preference and must not overwrite the known 'off'.
+        requestsBefore = wire.Requests.Count(path => path == EffectiveSettingsPath);
+        wire.SettingsUnavailable = true;
+        try
+        {
+            RaiseTitleArtChanged();
+            await Until(() => wire.Requests.Count(path => path == EffectiveSettingsPath) > requestsBefore, "failed preference refresh requested");
+            await Settle(root);
+            Require(box.Visibility == Visibility.Collapsed && titleHost.Opacity == 1, "A failed refresh replaced the known title-art choice.");
+        }
+        finally { wire.SettingsUnavailable = false; }
         Program.Log($"PASS: {label}");
     }
 
@@ -238,6 +270,57 @@ internal static class HeroTitleLogoNativeFixture
         Require(((TextBlock)hero.FindName("HeroTitle")).Text == "Slide C", "The title does not belong to the shown slide.");
     }
 
+    private static async Task CancelledReadsAsync(Grid root, StackPanel stack, Wire wire, SiloApiClient api)
+    {
+        const string logoPath = "/logo/slow.png";
+        var runId = Guid.NewGuid().ToString("N");
+        List<MediaItem> Slide(string id) => [new() { ContentId = $"{id}-{runId}", Type = "movie", Title = id, LogoUrl = Host + logoPath }];
+        int RequestsFor(string path) => wire.Requests.Count(entry => entry == path);
+        var hero = new HeroCarousel();
+        stack.Children.Clear();
+        stack.Children.Add(hero);
+        await Settle(root);
+        var box = (FrameworkElement)hero.FindName("HeroLogoBox");
+        var image = (Image)hero.FindName("HeroLogoImage");
+        var titleHost = (FrameworkElement)hero.FindName("HeroTitleHost");
+        bool ShowsText() => box.Visibility == Visibility.Collapsed && titleHost.Opacity == 1;
+
+        wire.TitleArt = false;
+        var settingsGate = wire.SettingsGate = new TaskCompletionSource();
+        var logoGate = wire.SlowGate = new TaskCompletionSource();
+        var settingsBefore = RequestsFor(EffectiveSettingsPath);
+        var logoBefore = RequestsFor(logoPath);
+        hero.ItemsSource = Slide("cancelled-logo");
+        await Until(() => RequestsFor(EffectiveSettingsPath) > settingsBefore, "initial preference read pending");
+        settingsGate.SetCanceled();
+        await Until(() => RequestsFor(logoPath) > logoBefore, "cancelled first read uses the title-art default");
+        logoGate.SetCanceled();
+        await Until(ShowsText, "cancelled logo restores the single slide's text title");
+
+        api.SetProfile("hero-profile-b");
+        settingsGate = wire.SettingsGate = new TaskCompletionSource();
+        settingsBefore = RequestsFor(EffectiveSettingsPath);
+        hero.ItemsSource = Slide("cancelled-logo");
+        await Until(() => RequestsFor(EffectiveSettingsPath) > settingsBefore, "new profile preference read pending");
+        api.SetProfile("hero-profile-c");
+        wire.TitleArt = true;
+        wire.SettingsGate = wire.SlowGate = null;
+        settingsGate.SetResult();
+        await Until(() => RequestsFor(EffectiveSettingsPath) > settingsBefore + 1 && image.Visibility == Visibility.Visible,
+            "retired preference read restarts for the current profile and retries the previously failed logo");
+
+        logoGate = wire.SlowGate = new TaskCompletionSource();
+        logoBefore = RequestsFor(logoPath);
+        hero.ItemsSource = Slide("retired-logo");
+        await Until(() => RequestsFor(logoPath) > logoBefore, "logo pending before profile switch");
+        settingsBefore = RequestsFor(EffectiveSettingsPath);
+        api.SetProfile("hero-profile-d");
+        wire.TitleArt = false;
+        logoGate.SetResult();
+        await Until(() => RequestsFor(EffectiveSettingsPath) > settingsBefore && ShowsText(),
+            "retired logo restores the text title using the new profile's preference");
+    }
+
     private static async Task<byte[]> LogoPngAsync(StackPanel parent, string text, double fontSize, Windows.UI.Color color)
     {
         var block = new TextBlock
@@ -266,11 +349,11 @@ internal static class HeroTitleLogoNativeFixture
         finally { parent.Children.Remove(host); }
     }
 
-    private static void RaiseTitleArtChanged()
+    private static void RaiseTitleArtChanged(bool requireListener = true)
     {
         var changed = typeof(SiloPlayer.ViewModels.SettingsViewModel).GetField("TitleArtPreferenceChanged", BindingFlags.NonPublic | BindingFlags.Static)?.GetValue(null) as MulticastDelegate;
-        Require(changed is not null, "No hero is listening for title-art changes.");
-        changed!.DynamicInvoke(null, EventArgs.Empty);
+        if (requireListener) Require(changed is not null, "No hero is listening for title-art changes.");
+        changed?.DynamicInvoke(null, EventArgs.Empty);
     }
 
     private static string AccessibleName(UIElement element) => FrameworkElementAutomationPeer.CreatePeerForElement(element).GetName();
@@ -299,8 +382,9 @@ internal static class HeroTitleLogoNativeFixture
     private sealed class Wire : HttpMessageHandler
     {
         private readonly Dictionary<string, byte[]> _logos = [];
-        internal List<string> Requests { get; } = [];
+        internal ConcurrentQueue<string> Requests { get; } = new();
         internal bool TitleArt { get; set; } = true;
+        internal bool SettingsUnavailable { get; set; }
         internal TaskCompletionSource? SettingsGate { get; set; }
         internal TaskCompletionSource? SlowGate { get; set; }
         internal byte[] this[string name] { set => _logos[name] = value; }
@@ -309,20 +393,27 @@ internal static class HeroTitleLogoNativeFixture
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var path = request.RequestUri!.AbsolutePath;
-            Requests.Add(path);
-            if (path == "/api/v2/settings/values/effective")
+            if (path == EffectiveSettingsPath)
             {
-                if (SettingsGate is { } gate) await gate.Task.WaitAsync(ct);
-                return Json(new { items = new[] { new { key = "ui.title_art", value = TitleArt, source = "profile", scope = "profile", constrained = false } }, revision = 16 });
+                var titleArt = TitleArt;
+                var unavailable = SettingsUnavailable;
+                var gate = SettingsGate;
+                Requests.Enqueue(path);
+                if (gate is not null) await gate.Task.WaitAsync(ct);
+                if (unavailable) return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+                return Json(new { items = new[] { new { key = "ui.title_art", value = titleArt, source = "profile", scope = "profile", constrained = false } }, revision = 16 });
             }
             if (path.StartsWith("/logo/", StringComparison.Ordinal))
             {
                 var name = path["/logo/".Length..];
-                if (name == "slow.png" && SlowGate is { } slow) await slow.Task.WaitAsync(ct);
+                var slow = SlowGate;
+                Requests.Enqueue(path);
+                if (name == "slow.png" && slow is not null) await slow.Task.WaitAsync(ct);
                 if (name == "bad.png") return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Encoding.ASCII.GetBytes("this is not an image")) };
                 if (_logos.TryGetValue(name, out var bytes)) return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) };
                 return new HttpResponseMessage(HttpStatusCode.NotFound);
             }
+            Requests.Enqueue(path);
             throw new InvalidOperationException("Hero logo fixture got an unexpected request: " + path);
         }
 

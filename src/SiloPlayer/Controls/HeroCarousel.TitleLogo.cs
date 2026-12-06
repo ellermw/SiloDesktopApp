@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml.Media.Imaging;
 using SiloPlayer.Core.Api;
@@ -14,10 +15,13 @@ namespace SiloPlayer.Controls;
 public sealed partial class HeroCarousel
 {
     private const string TitleArtKey = "ui.title_art";
-    // Null while the profile's choice is still loading.
+    private SiloApiClient? _heroTitleClient;
+    private AuthService? _heroTitleAuth;
+    private ApiRequestContext? _heroTitleContext;
+    // Keep the last confirmed choice separate from the fallback for a failed first read.
     private bool? _showTitleArt;
-    private bool _titleArtReadInFlight;
-    private long _titleArtRevision;
+    private bool _titleArtReadFailed;
+    private CancellationTokenSource? _titleArtRead;
     // Logos that failed to load; their slides keep the text title.
     private readonly HashSet<string> _failedLogos = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Task<BitmapImage?>> _logoTasks = new(StringComparer.Ordinal);
@@ -39,10 +43,15 @@ public sealed partial class HeroCarousel
 
     private void ApplyHeroTitle(MediaItem item)
     {
+        if (_heroTitleClient is not { } client)
+        {
+            ShowTitleText();
+            return;
+        }
+        var authority = UpdateHeroTitleContext(client);
+        var show = _showTitleArt ?? (_titleArtReadFailed ? true : (bool?)null);
         var url = item.LogoUrl;
-        var kind = HomeHeroTitle.Decide(_showTitleArt, item.Type, url, url != null && _failedLogos.Contains(url));
-        if (_showTitleArt is null && UsableLogo(item) is not null)
-            _ = ReadTitleArtPreferenceAsync(force: false);
+        var kind = HomeHeroTitle.Decide(show, item.Type, url, url != null && _failedLogos.Contains(url));
 
         switch (kind)
         {
@@ -53,7 +62,7 @@ public sealed partial class HeroCarousel
                 else
                 {
                     ShowLogo(null);
-                    if (!_logoTasks.ContainsKey(key)) _ = PrepareLogoAsync(key, item.ContentId, url!);
+                    if (!_logoTasks.ContainsKey(key)) _ = PrepareLogoAsync(client, authority, key, item.ContentId, url!);
                 }
                 break;
             case HomeHeroTitleKind.Reserved:
@@ -65,7 +74,9 @@ public sealed partial class HeroCarousel
                 ShowTitleText();
                 break;
         }
-        PrefetchNextLogo();
+        PrefetchNextLogo(client, authority, show);
+        if (kind == HomeHeroTitleKind.Reserved && _titleArtRead is null)
+            _ = ReadTitleArtPreferenceAsync(client, authority);
     }
 
     private void ShowTitleText()
@@ -108,22 +119,22 @@ public sealed partial class HeroCarousel
         => HeroLogoImage.HorizontalAlignment = FlowDirection == FlowDirection.RightToLeft
             ? HorizontalAlignment.Right : HorizontalAlignment.Left;
 
-    private async Task PrepareLogoAsync(string key, string contentId, string url)
+    private async Task PrepareLogoAsync(SiloApiClient client, ApiRequestContext authority, string key, string contentId, string url)
     {
         if (!_logoTasks.TryGetValue(key, out var task))
         {
-            task = FetchLogoAsync(contentId, url, (_logoCts ??= new CancellationTokenSource()).Token);
+            task = FetchLogoAsync(client, authority, contentId, url, (_logoCts ??= new CancellationTokenSource()).Token);
             _logoTasks[key] = task;
         }
-        BitmapImage? bitmap;
-        try { bitmap = await task; }
-        catch (OperationCanceledException)
-        {
-            if (_logoTasks.TryGetValue(key, out var live) && ReferenceEquals(live, task)) _logoTasks.Remove(key);
-            return;
-        }
+        var bitmap = await task;
         // The slide moved on, the carousel was reset or the pool no longer holds this logo.
         if (!_logoTasks.TryGetValue(key, out var current) || !ReferenceEquals(current, task)) return;
+        if (!client.IsCurrentContext(authority))
+        {
+            // Do not store an old result (including a failure) under the new authority.
+            ApplyCurrentHeroTitle();
+            return;
+        }
         if (bitmap is null)
         {
             _logoTasks.Remove(key);
@@ -133,41 +144,37 @@ public sealed partial class HeroCarousel
         if (string.Equals(key, _wantedLogoKey, StringComparison.Ordinal)) ApplyCurrentHeroTitle();
     }
 
-    private static async Task<BitmapImage?> FetchLogoAsync(string contentId, string url, CancellationToken ct)
+    private static async Task<BitmapImage?> FetchLogoAsync(SiloApiClient client, ApiRequestContext authority, string contentId, string url, CancellationToken ct)
     {
-        var client = App.Services.GetRequiredService<SiloApiClient>();
-        var authority = client.CaptureContext();
         try
         {
             var bytes = await App.Services.GetRequiredService<ImageService>().GetImageAsync(
                 contentId, "logo", url, App.Services.GetRequiredService<HttpClient>(), ct);
-            if (ct.IsCancellationRequested || !client.IsCurrentContext(authority)) throw new OperationCanceledException(ct);
-            if (bytes is null) return null;
+            if (bytes is null || ct.IsCancellationRequested || !client.IsCurrentContext(authority)) return null;
             var bitmap = new BitmapImage { DecodePixelWidth = 960, DecodePixelType = DecodePixelType.Logical };
             using var stream = new MemoryStream(bytes);
             await bitmap.SetSourceAsync(stream.AsRandomAccessStream());
-            if (ct.IsCancellationRequested || !client.IsCurrentContext(authority)) throw new OperationCanceledException(ct);
             return bitmap;
         }
-        catch (OperationCanceledException) { throw; }
+        // A timeout is a failed logo. Intentional release removes the task before cancelling it.
         catch { return null; }
     }
 
     // The next slide's logo is fetched and decoded along with its backdrop, so its title is ready when the slide changes.
-    private void PrefetchNextLogo()
+    private void PrefetchNextLogo(SiloApiClient client, ApiRequestContext authority, bool? show)
     {
         var wanted = new HashSet<string>(StringComparer.Ordinal);
-        if (_showTitleArt != false && _items is { Count: > 0 } items && _currentIndex >= 0 && _currentIndex < items.Count)
+        if (show != false && _items is { Count: > 0 } items && _currentIndex >= 0 && _currentIndex < items.Count)
         {
             if (UsableLogo(items[_currentIndex]) is not null) wanted.Add(LogoKey(items[_currentIndex]));
-            if (items.Count > 1 && _showTitleArt == true)
+            if (items.Count > 1 && show == true)
             {
                 var next = items[(_currentIndex + 1) % items.Count];
                 if (UsableLogo(next) is { } nextUrl)
                 {
                     var key = LogoKey(next);
                     wanted.Add(key);
-                    if (!_logoBitmaps.ContainsKey(key) && !_logoTasks.ContainsKey(key)) _ = PrepareLogoAsync(key, next.ContentId, nextUrl);
+                    if (!_logoBitmaps.ContainsKey(key) && !_logoTasks.ContainsKey(key)) _ = PrepareLogoAsync(client, authority, key, next.ContentId, nextUrl);
                 }
             }
         }
@@ -175,54 +182,108 @@ public sealed partial class HeroCarousel
         foreach (var stale in _logoTasks.Keys.Where(key => !wanted.Contains(key)).ToList()) _logoTasks.Remove(stale);
     }
 
-    private async Task ReadTitleArtPreferenceAsync(bool force)
+    private ApiRequestContext UpdateHeroTitleContext(SiloApiClient client)
     {
-        if (_titleArtReadInFlight && !force) return;
-        var revision = ++_titleArtRevision;
-        _titleArtReadInFlight = true;
-        var client = App.Services.GetRequiredService<SiloApiClient>();
         var authority = client.CaptureContext();
-        var show = true;
+        if (_heroTitleContext != authority)
+        {
+            _heroTitleContext = authority;
+            CancelTitleArtRead();
+            _showTitleArt = null;
+            _titleArtReadFailed = false;
+            ReleaseHeroLogoLoads();
+            _logoBitmaps.Clear();
+            _failedLogos.Clear();
+        }
+        return authority;
+    }
+
+    private async Task ReadTitleArtPreferenceAsync(SiloApiClient client, ApiRequestContext authority)
+    {
+        CancelTitleArtRead();
+        using var read = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        _titleArtRead = read;
+        bool? choice = null;
         try
         {
-            var result = await App.Services.GetRequiredService<SettingsApi>().GetEffectiveSettingsAsync([TitleArtKey]);
-            var value = result.Settings.FirstOrDefault(setting => setting.Key == TitleArtKey)?.EffectiveValue;
-            if (bool.TryParse(value, out var choice)) show = choice;
+            var result = await App.Services.GetRequiredService<SettingsApi>()
+                .GetContractEffectiveSettingsAsync(authority, [TitleArtKey], ct: read.Token).WaitAsync(read.Token);
+            choice = result.Settings.FirstOrDefault(setting => setting.Key == TitleArtKey)?.Value.ValueKind switch
+            {
+                JsonValueKind.True => true,
+                JsonValueKind.False => false,
+                _ => null,
+            };
         }
-        catch (OperationCanceledException)
+        catch { /* A failed or timed-out refresh must not replace a confirmed choice. */ }
+        if (!ReferenceEquals(_titleArtRead, read)) return;
+        _titleArtRead = null;
+        if (client.IsCurrentContext(authority))
         {
-            if (revision == _titleArtRevision) _titleArtReadInFlight = false;
-            return;
+            if (choice.HasValue) _showTitleArt = choice;
+            // With no confirmed choice, use the contract default for display only until the next refresh.
+            _titleArtReadFailed = !choice.HasValue;
         }
-        catch { /* A missing or failed read resolves to the published default: title art on. */ }
-        if (revision != _titleArtRevision) return;
-        _titleArtReadInFlight = false;
-        if (!client.IsCurrentContext(authority)) return;
-        _showTitleArt = show;
+        // A retired read must also redraw: reapplying starts the current authority's read.
+        ApplyCurrentHeroTitle();
+    }
+
+    private void CancelTitleArtRead()
+    {
+        var read = _titleArtRead;
+        _titleArtRead = null;
+        try { read?.Cancel(); } catch { }
+    }
+
+    private void RefreshHeroTitleArt()
+    {
+        if (_heroTitleClient is not { } client) return;
+        var authority = UpdateHeroTitleContext(client);
+        if (_showTitleArt is not null || _titleArtReadFailed || _titleArtRead is not null)
+            _ = ReadTitleArtPreferenceAsync(client, authority);
         ApplyCurrentHeroTitle();
     }
 
     private void OnTitleArtPreferenceChanged(object? sender, EventArgs e)
-        => DispatcherQueue.TryEnqueue(() => { if (IsLoaded) _ = ReadTitleArtPreferenceAsync(force: true); });
+        => DispatcherQueue.TryEnqueue(RefreshHeroTitleArt);
+
+    private void OnHeroTitleContextChanged()
+        => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_heroTitleClient is { } client && _heroTitleContext != client.CaptureContext())
+                ApplyCurrentHeroTitle();
+        });
 
     private void AttachHeroTitleLogo()
     {
+        _heroTitleClient = App.Services.GetRequiredService<SiloApiClient>();
+        _heroTitleClient.ContextInvalidated += OnHeroTitleContextChanged;
+        _heroTitleAuth = App.Services.GetService<AuthService>();
+        if (_heroTitleAuth is not null) _heroTitleAuth.ProfileChanged += OnHeroTitleContextChanged;
         SettingsViewModel.TitleArtPreferenceChanged -= OnTitleArtPreferenceChanged;
         SettingsViewModel.TitleArtPreferenceChanged += OnTitleArtPreferenceChanged;
-        ApplyCurrentHeroTitle();
+        // A cached Home hero can miss a change while unloaded. Keep its same-context choice visible during the read.
+        RefreshHeroTitleArt();
     }
 
     private void DetachHeroTitleLogo()
     {
         SettingsViewModel.TitleArtPreferenceChanged -= OnTitleArtPreferenceChanged;
+        if (_heroTitleClient is not null) _heroTitleClient.ContextInvalidated -= OnHeroTitleContextChanged;
+        if (_heroTitleAuth is not null) _heroTitleAuth.ProfileChanged -= OnHeroTitleContextChanged;
+        _heroTitleClient = null;
+        _heroTitleAuth = null;
+        CancelTitleArtRead();
         ReleaseHeroLogoLoads();
     }
 
     private void ReleaseHeroLogoLoads()
     {
-        try { _logoCts?.Cancel(); } catch { }
+        var loads = _logoCts;
         _logoCts = null;
         _logoTasks.Clear();
         _wantedLogoKey = null;
+        try { loads?.Cancel(); } catch { }
+        loads?.Dispose();
     }
 }
