@@ -465,6 +465,7 @@ internal static partial class AdminIssuesNativeFixture
         // The copy confirmation (a toast and a check mark) comes after the captures so it does not cover the heading in them.
         Click(sheet, "AdminIssueCopySummary");
         await Until(() => AutomationProperties.GetItemStatus(Find<Button>(sheet, "AdminIssueCopySummary")!) == "copied", "summary copied to the clipboard");
+        await Until(() => !HasText(host, "Copied summary"), "the copy confirmation to leave");
         Click(sheet, "LogsDetailClose");
         await Until(() => page.Issue == null && FocusManager.GetFocusedElement(host.XamlRoot) is Button button &&
             AutomationProperties.GetAutomationId(button) == "AdminIssueRow_primary", "focus returns to the issue row");
@@ -508,6 +509,7 @@ internal static partial class AdminIssuesNativeFixture
             {
                 Click(sheet, "AdminIssueCopySummary");
                 await Until(() => AutomationProperties.GetItemStatus(Find<Button>(sheet, "AdminIssueCopySummary")!) == "copied", "older-server summary copied");
+                await Until(() => !HasText(host, "Copied summary"), "the copy confirmation to leave");
             }
             Click(sheet, "LogsDetailClose");
             await Until(() => page.Issue == null, "sheet closes after the " + variant + " variant");
