@@ -306,7 +306,11 @@ internal static class Oct24TrackChoicesNativeFixture
 
     private static async Task CaptureVersionPickersAsync(StackPanel parent, params MenuFlyout[] flyouts)
     {
-        var surface = new StackPanel { Padding = new Thickness(12), Spacing = 10 };
+        var surface = new StackPanel
+        {
+            Height = 300, Padding = new Thickness(12), Spacing = 10,
+            Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["PopoverBrush"],
+        };
         foreach (var flyout in flyouts)
         {
             var presenter = new MenuFlyoutPresenter { HorizontalAlignment = HorizontalAlignment.Left };
@@ -319,12 +323,15 @@ internal static class Oct24TrackChoicesNativeFixture
                 });
             surface.Children.Add(presenter);
         }
-        parent.Children.Add(surface);
+        // Keep the capture inside the visible layout slot of the fixture window.
+        parent.Children.Insert(0, surface);
         try
         {
             foreach (var width in new[] { 1440, 460 })
             {
                 surface.Width = width;
+                parent.UpdateLayout();
+                await Task.Delay(200);
                 await MediaParityNativeFixture.CaptureAsync(surface, $"server-order-version-pickers-{width}.png");
             }
         }
