@@ -196,7 +196,7 @@ internal static partial class AdminIssuesNativeFixture
                     issue["files"] = System.Text.Json.Nodes.JsonNode.Parse("""
                         [{"file_id":"51","file_path":"/media/movies/Sample Film (2023)/Sample.Film.2023.2160p.mkv","library_name":"Movies","label":"2160p HDR Â· HEVC","hdr":true,"file_size":10737418240,"present":true},
                          {"file_id":"52","file_path":"/media/movies/Sample Film (2023)/Sample.Film.2023.1080p.mkv","library_name":"Movies","label":"1080p Â· H264","hdr":false,"file_size":4294967296,"present":true},
-                         {"file_id":"53","file_path":"D:\Media\Old\Sample Film.avi","hdr":false,"present":false}]
+                         {"file_id":"53","file_path":"D:\\Media\\Old\\Sample Film.avi","hdr":false,"present":false}]
                         """);
                     issue["episode_provider_ids"] = null;
                     break;
@@ -471,7 +471,7 @@ internal static partial class AdminIssuesNativeFixture
                     await Until(() => Find<Border>(sheet, "AdminIssuePoster") is { Tag: "loaded" }, "variant poster");
                     Check(HasText(sheet, "Sample Film (2023)") && HasText(sheet, "Showing all current versions on disk.") &&
                         HasText(sheet, "Files") && HasText(sheet, "Missing") && HasText(sheet, "10.0 GB") && HasText(sheet, "4.0 GB") &&
-                        HasText(sheet, "D:\Media\Old\Sample Film.avi") && Find<Button>(sheet, "AdminIssueProvider_TVDB") is { } tvdb &&
+                        HasText(sheet, "D:\\Media\\Old\\Sample Film.avi") && Find<Button>(sheet, "AdminIssueProvider_TVDB") is { } tvdb &&
                         AutomationProperties.GetName(tvdb) == "Open TVDB (9001)" &&
                         Find<Button>(sheet, "AdminIssueCopyMore")?.Flyout is MenuFlyout all &&
                         all.Items.OfType<MenuFlyoutItem>().Any(item => item.Text == "Copy file paths"),
