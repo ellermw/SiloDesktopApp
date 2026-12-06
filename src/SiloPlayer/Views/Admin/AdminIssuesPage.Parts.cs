@@ -111,7 +111,8 @@ public sealed partial class AdminIssuesPage
         AutomationProperties.SetName(chip, T("sheet.openExternal", new { provider = link.Provider, id = link.Id }));
         chip.Click += async (_, _) =>
         {
-            try { await Windows.System.Launcher.LaunchUriAsync(new Uri(link.Href)); }
+            if (!ExternalBrowserUrlPolicy.TryGetSafeUri(link.Href, out var uri)) return;
+            try { await Windows.System.Launcher.LaunchUriAsync(uri); }
             catch (Exception) { /* The browser could not be opened; nothing to undo. */ }
         };
         return chip;

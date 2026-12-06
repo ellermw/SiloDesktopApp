@@ -30,6 +30,7 @@ internal static partial class AdminIssuesNativeFixture
     private const string Issues = "/api/v2/admin/issues";
     private const string Settings = "/api/v2/admin/issue-settings";
     private const string ViewerStatus = "/api/v2/issues/status";
+    private const string LongMovieTitle = "Dr. Strangelove or: How I Learned to Stop Worrying and Love the Bomb";
     private static readonly int[] Widths = [1440, 800, 560];
     private static readonly string[] Scales = ["default", "x-large"];
 
@@ -192,7 +193,7 @@ internal static partial class AdminIssuesNativeFixture
             {
                 case "all":
                     issue["version"] = null;
-                    issue["target"] = System.Text.Json.Nodes.JsonNode.Parse("""{"kind":"movie","title":"Sample Film","content_id":"movie","year":2023}""");
+                    issue["target"] = JsonSerializer.SerializeToNode(new { kind = "movie", title = LongMovieTitle, content_id = "movie", year = 1964 });
                     issue["files"] = System.Text.Json.Nodes.JsonNode.Parse("""
                         [{"file_id":"51","file_path":"/media/movies/Sample Film (2023)/Sample.Film.2023.2160p.mkv","library_name":"Movies","label":"2160p HDR · HEVC","hdr":true,"file_size":10737418240,"present":true},
                          {"file_id":"52","file_path":"/media/movies/Sample Film (2023)/Sample.Film.2023.1080p.mkv","library_name":"Movies","label":"1080p · H264","hdr":false,"file_size":4294967296,"present":true},
@@ -480,7 +481,7 @@ internal static partial class AdminIssuesNativeFixture
             {
                 case "all":
                     await Until(() => Find<Border>(sheet, "AdminIssuePoster") is { Tag: "loaded" }, "variant poster");
-                    Check(HasText(sheet, "Sample Film (2023)") && HasText(sheet, "Showing all current versions on disk.") &&
+                    Check(HasText(sheet, LongMovieTitle + " (1964)") && HasText(sheet, "Showing all current versions on disk.") &&
                         HasText(sheet, "Files") && HasText(sheet, "Missing") && HasText(sheet, "10.0 GB") && HasText(sheet, "4.0 GB") &&
                         HasText(sheet, "D:\\Media\\Old\\Sample Film.avi") && Find<Button>(sheet, "AdminIssueProvider_TVDB") is { } tvdb &&
                         AutomationProperties.GetName(tvdb) == "Open TVDB (9001)" &&
@@ -545,6 +546,14 @@ internal static partial class AdminIssuesNativeFixture
                 var bounds = element.TransformToVisual(host).TransformBounds(new(0, 0, element.ActualWidth, element.ActualHeight));
                 Check(bounds.Left >= -1 && bounds.Right <= host.ActualWidth + 1 && bounds.Width > 0,
                     $"{state} at {width} {scale} fits the horizontal viewport");
+                if (state == "sheet-all" && width == 560)
+                {
+                    var title = Visuals(element).OfType<TextBlock>().FirstOrDefault(block => block.Inlines.OfType<Hyperlink>()
+                        .Any(link => link.Inlines.OfType<Run>().Any(run => run.Text == LongMovieTitle + " (1964)")));
+                    Check(title != null && title.ActualHeight > title.LineHeight + 1 &&
+                        TextClipProbe.Bounds(title, element).Right <= element.ActualWidth - 47,
+                        $"the long linked movie title wraps inside the issue sheet at {width} {scale}");
+                }
                 if (state is "queue-loading" or "queue-populated" or "queue-catalog-title")
                     Check(Find<Border>(element, "AdminIssuesTitleFilter") is { Visibility: Visibility.Visible, ActualWidth: > 0, ActualHeight: > 0 },
                         $"{state} at {width} {scale} places the active title filter");

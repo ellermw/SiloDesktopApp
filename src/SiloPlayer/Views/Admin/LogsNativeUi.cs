@@ -597,7 +597,7 @@ internal sealed class LogsDetailSheet : Grid
     private readonly StackPanel _heading;
     private FrameworkElement? _headingActions;
     private Border? _barHost;
-    private readonly Grid _titleHost = new() { ColumnSpacing = 6 };
+    private readonly Grid _titleHost = new() { HorizontalAlignment = HorizontalAlignment.Left };
     private readonly UIElement _titleIcon = LogsNativeUi.Icon("external-link", 14, LogsNativeUi.Brush("SecondaryTextBrush"));
     internal event Action? Closed;
     internal LogsDetailSheet(Control pageBody, double width)
@@ -606,8 +606,10 @@ internal sealed class LogsDetailSheet : Grid
         var dismiss = new Button { Background = new SolidColorBrush(Colors.Transparent), HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch, BorderThickness = new(0) };
         AutomationProperties.SetName(dismiss, LogsNativeUi.T("logs.native.closeDetails")); dismiss.Click += (_, _) => Close(); Children.Add(dismiss);
         var layout = _layout = new Grid { RowSpacing = 16, TabFocusNavigation = KeyboardNavigationMode.Cycle }; layout.RowDefinitions.Add(new() { Height = GridLength.Auto }); layout.RowDefinitions.Add(new() { Height = new(1, GridUnitType.Star) });
-        var heading = _heading = LogsNativeUi.Stack(6); _title.LineHeight = 24; _description.LineHeight = 20; _title.FontWeight = FontWeights.SemiBold; _titleHost.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); _titleHost.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); _titleHost.HorizontalAlignment = HorizontalAlignment.Left;
-        _titleHost.Children.Add(_title); _titleIcon.Opacity = .6; _titleIcon.Visibility = Visibility.Collapsed; Grid.SetColumn((FrameworkElement)_titleIcon, 1); ((FrameworkElement)_titleIcon).VerticalAlignment = VerticalAlignment.Top; ((FrameworkElement)_titleIcon).Margin = new(0, 5, 0, 0); _titleHost.Children.Add(_titleIcon);
+        var heading = _heading = LogsNativeUi.Stack(6); _title.LineHeight = 24; _description.LineHeight = 20; _title.FontWeight = FontWeights.SemiBold;
+        _titleHost.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        _titleHost.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        _titleHost.Children.Add(_title); _titleIcon.Opacity = .6; _titleIcon.Visibility = Visibility.Collapsed; Grid.SetColumn((FrameworkElement)_titleIcon, 1); ((FrameworkElement)_titleIcon).VerticalAlignment = VerticalAlignment.Top; ((FrameworkElement)_titleIcon).Margin = new(6, 5, 0, 0); _titleHost.Children.Add(_titleIcon);
         heading.Children.Add(_titleHost); heading.Children.Add(_description); heading.Margin = new(16, 16, 48, 16);
         _close = LogsNativeUi.Button("", "LogsDetailClose", "GhostButtonStyle", "x"); _close.Width = 32; _close.MinHeight = 32; _close.Padding = new(0); _close.UseSystemFocusVisuals = false; _close.GotFocus += (_, _) => _close.UseSystemFocusVisuals = _close.FocusState == FocusState.Keyboard; _close.HorizontalAlignment = HorizontalAlignment.Right; _close.VerticalAlignment = VerticalAlignment.Top; _close.Margin = new(0, 8, 8, 0); AutomationProperties.SetName(_close, LogsNativeUi.T("logs.native.closeDetails")); _close.Click += (_, _) => Close();
         var header = _header = new Grid();
