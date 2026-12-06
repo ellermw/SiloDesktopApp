@@ -1,3 +1,4 @@
+using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Models.Playback;
 
 namespace SiloPlayer.Core.Services;
@@ -16,9 +17,9 @@ public static class SubtitleAutoSelect
 
     private static readonly Dictionary<string, int> SourcePriority = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["external"] = 0,
-        ["downloaded"] = 1,
-        ["embedded"] = 2,
+        ["embedded"] = 0,
+        ["external"] = 1,
+        ["downloaded"] = 2,
     };
 
     public static string NormalizeSubtitleMode(string? mode) => mode switch
@@ -36,13 +37,24 @@ public static class SubtitleAutoSelect
         return n;
     }
 
-    private static bool SameLanguageCode(string? a, string? b)
+    private static string? CanonicalLanguageTag(string? language)
     {
-        var left = NormalizeConcreteLanguage(a);
-        var right = NormalizeConcreteLanguage(b);
-        if (left == null || right == null) return false;
-        if (left == right) return true;
-        return MediaLanguageCatalog.Normalize(left) == MediaLanguageCatalog.Normalize(right);
+        var tag = AppLanguageMatcher.Canonicalize(NormalizeConcreteLanguage(language));
+        if (tag == null) return null;
+        var separator = tag.IndexOf('-');
+        var primary = MediaLanguageCatalog.Normalize(tag);
+        // Media uses the catalog's Norwegian code for both Norwegian and Bokmål tags.
+        if (primary is "nb" or "nob") primary = "no";
+        return separator < 0 ? primary : primary + tag[separator..];
+    }
+
+    private static int LanguageMatchRank(string? candidate, string? preferredTag)
+    {
+        var tag = CanonicalLanguageTag(candidate);
+        if (tag == null || preferredTag == null) return -1;
+        if (tag == preferredTag) return 0;
+        if (MediaLanguageCatalog.Normalize(tag) != MediaLanguageCatalog.Normalize(preferredTag)) return -1;
+        return tag.Contains('-') ? 2 : 1;
     }
 
     public record SubtitleCandidate(
@@ -52,18 +64,29 @@ public static class SubtitleAutoSelect
         bool Forced,
         string? Codec = null,
         string? Label = null,
-        bool HearingImpaired = false);
+        bool HearingImpaired = false,
+        bool BurnIn = false);
 
     private static bool IsBitmapCodec(string? codec)
-        => Normalize(codec) is "pgs" or "hdmv_pgs_subtitle" or "dvdsub" or
-            "dvd_subtitle" or "vobsub" or "dvbsub" or "dvb_subtitle";
+        => Normalize(codec) is "pgs" or "pgssub" or "hdmv_pgs_subtitle" or "sup" or "dvb_teletext"
+            || NeedsBitmapBurnIn(codec);
+
+    private static bool NeedsBitmapBurnIn(string? codec)
+        => Normalize(codec) is "dvdsub" or "dvd_subtitle" or "vobsub" or "dvbsub" or "dvb_subtitle";
+
+    private static bool CanServerDeliverCodec(string? codec)
+        => Normalize(codec) is "" or "srt" or "subrip" or "vtt" or "webvtt" or "ass" or "ssa"
+            or "mov_text" or "tx3g" or "eia_608" or "eia608" or "cea_608" or "cea608"
+            || IsBitmapCodec(codec);
 
     private static int TrackPriority(SubtitleCandidate track)
     {
-        var source = SourcePriority.TryGetValue(track.Source ?? "embedded", out var priority)
-            ? priority
-            : 2;
-        return source * 2 + (IsBitmapCodec(track.Codec) ? 1 : 0);
+        // Each flag outweighs all subsequent flags and the source priority combined.
+        return (track.BurnIn || NeedsBitmapBurnIn(track.Codec) ? 32 : 0)
+            + (track.Forced ? 16 : 0)
+            + (track.HearingImpaired ? 8 : 0)
+            + (IsBitmapCodec(track.Codec) ? 4 : 0)
+            + SourcePriority.GetValueOrDefault(Normalize(track.Source));
     }
 
     private static bool MatchesSignature(SubtitleCandidate track, SubtitleTrackSignature? signature)
@@ -90,27 +113,12 @@ public static class SubtitleAutoSelect
     }
 
     /// <summary>
-    /// Among candidates matching <paramref name="language"/>, return the one with
-    /// the best source priority (external &gt; downloaded &gt; embedded). Returns
-    /// -1 if nothing matches.
+    /// Prefer the exact language tag, then the bare language, then another variant.
+    /// Track priority resolves ties within a language rank. Returns -1 without a match.
     /// </summary>
     public static int FindPreferredSubtitleIndex(
         IReadOnlyList<SubtitleCandidate> tracks, string language)
-    {
-        var bestIdx = -1;
-        var bestPriority = int.MaxValue;
-        foreach (var t in tracks)
-        {
-            if (!SameLanguageCode(t.Language, language)) continue;
-            var priority = TrackPriority(t);
-            if (priority < bestPriority)
-            {
-                bestPriority = priority;
-                bestIdx = t.OriginalIndex;
-            }
-        }
-        return bestIdx;
-    }
+        => FindPreferredSubtitleIndexWithSignature(tracks, language, null);
 
     private static int? FindForcedSubtitleIndex(
         IReadOnlyList<SubtitleCandidate> tracks, string? language)
@@ -135,22 +143,19 @@ public static class SubtitleAutoSelect
         string language,
         SubtitleTrackSignature? signature)
     {
-        SubtitleCandidate? best = null;
-        var bestScore = -1;
-        var bestPriority = int.MaxValue;
+        var preferredTag = CanonicalLanguageTag(language);
+        var bestIndex = -1;
+        var bestRank = (Language: int.MaxValue, Signature: 0, Track: 0);
         foreach (var track in tracks)
         {
-            if (!SameLanguageCode(track.Language, language)) continue;
-            var score = SignatureFallbackScore(track, signature);
-            var priority = TrackPriority(track);
-            if (best == null || score > bestScore || (score == bestScore && priority < bestPriority))
-            {
-                best = track;
-                bestScore = score;
-                bestPriority = priority;
-            }
+            var languageRank = LanguageMatchRank(track.Language, preferredTag);
+            if (languageRank < 0) continue;
+            var rank = (languageRank, -SignatureFallbackScore(track, signature), TrackPriority(track));
+            if (rank.CompareTo(bestRank) >= 0) continue;
+            bestIndex = track.OriginalIndex;
+            bestRank = rank;
         }
-        return best?.OriginalIndex ?? -1;
+        return bestIndex;
     }
 
     /// <summary>
@@ -161,45 +166,33 @@ public static class SubtitleAutoSelect
     {
         if (options.Tracks.Count == 0) return null;
 
+        var mode = NormalizeSubtitleMode(options.Mode);
         var preferredSubtitleLang = NormalizeConcreteLanguage(options.PreferredLanguage);
         var effectiveAudioLang = NormalizeConcreteLanguage(options.AudioLanguage);
+        int? ForcedForAudio() => options.ShowForcedSubtitles
+            ? FindForcedSubtitleIndex(options.Tracks, effectiveAudioLang)
+            : null;
 
-        switch (NormalizeSubtitleMode(options.Mode))
-        {
-            case "off":
-                return options.ShowForcedSubtitles
-                    ? FindForcedSubtitleIndex(options.Tracks, effectiveAudioLang)
-                    : null;
+        if (mode == "off") return ForcedForAudio();
 
-            case "always":
-                var exact = options.Tracks.FirstOrDefault(t => MatchesSignature(t, options.PreferredTrackSignature));
-                if (exact != null) return exact.OriginalIndex;
-                if (string.IsNullOrEmpty(options.PreferredLanguage)) return null;
-                var matchAlways = FindPreferredSubtitleIndexWithSignature(
-                    options.Tracks, options.PreferredLanguage, options.PreferredTrackSignature);
-                return matchAlways >= 0 ? matchAlways : null;
+        if (options.PreferredTrackSignature is { } signature &&
+            options.Tracks.FirstOrDefault(track => MatchesSignature(track, signature)) is { } exact)
+            return exact.OriginalIndex;
 
-            case "auto":
-                if (options.PreferredLanguage == "") return null;
-                if (preferredSubtitleLang == null || SameLanguageCode(effectiveAudioLang, preferredSubtitleLang))
-                {
-                    return options.ShowForcedSubtitles
-                        ? FindForcedSubtitleIndex(options.Tracks, effectiveAudioLang)
-                        : null;
-                }
-                var matchAuto = FindPreferredSubtitleIndexWithSignature(
-                    options.Tracks, preferredSubtitleLang, options.PreferredTrackSignature);
-                return matchAuto >= 0 ? matchAuto : null;
+        if (options.PreferredLanguage == "") return null;
+        if (mode == "auto" && (preferredSubtitleLang == null ||
+            LanguageMatchRank(effectiveAudioLang, CanonicalLanguageTag(preferredSubtitleLang)) >= 0))
+            return ForcedForAudio();
 
-            default:
-                return null;
-        }
+        var match = preferredSubtitleLang == null ? -1 : FindPreferredSubtitleIndexWithSignature(
+            options.Tracks, preferredSubtitleLang, options.PreferredTrackSignature);
+        return match >= 0 ? match : mode == "auto" ? ForcedForAudio() : null;
     }
 
     /// <summary>
     /// Convenience: build <see cref="SubtitleCandidate"/> list from a version's
-    /// embedded subtitle tracks. <paramref name="fallbackIndex"/> is used when
-    /// the track doesn't carry its own Index (rare, but some older responses).
+    /// watch-detail subtitle tracks. Keep the original positions for older responses
+    /// that omit the index. libmpv may render embedded formats the server cannot deliver.
     /// </summary>
     public static List<SubtitleCandidate> BuildCandidates(IEnumerable<VersionSubtitleTrack>? tracks)
     {
@@ -208,15 +201,16 @@ public static class SubtitleAutoSelect
         var i = 0;
         foreach (var t in tracks)
         {
-            var source = t.External == true ? "external" : "embedded";
-            result.Add(new SubtitleCandidate(
-                OriginalIndex: t.Index ?? i,
-                Language: t.Language,
-                Source: source,
-                Forced: t.Forced == true,
-                Codec: t.Codec,
-                Label: t.Title ?? t.EmbeddedTitle,
-                HearingImpaired: t.HearingImpaired == true));
+            var external = t.External == true;
+            if (!external || CanServerDeliverCodec(t.Codec))
+                result.Add(new SubtitleCandidate(
+                    OriginalIndex: t.Index ?? i,
+                    Language: t.Language,
+                    Source: external ? "external" : "embedded",
+                    Forced: t.Forced == true,
+                    Codec: t.Codec,
+                    Label: t.Title ?? t.EmbeddedTitle,
+                    HearingImpaired: t.HearingImpaired == true));
             i++;
         }
         return result;
@@ -225,13 +219,15 @@ public static class SubtitleAutoSelect
     public static List<SubtitleCandidate> BuildCandidates(IEnumerable<SubtitleTrackInfo>? tracks)
     {
         if (tracks == null) return [];
-        return tracks.Where(t => !t.Unplayable).Select(t => new SubtitleCandidate(
+        return tracks.Where(t => !t.Unplayable && (Normalize(t.Source) is "" or "embedded"
+            || CanServerDeliverCodec(t.Codec) || !string.IsNullOrWhiteSpace(t.Url))).Select(t => new SubtitleCandidate(
             OriginalIndex: t.Index,
             Language: t.Language,
             Source: t.Source,
             Forced: t.Forced,
             Codec: t.Codec,
             Label: t.Label,
-            HearingImpaired: t.HearingImpaired)).ToList();
+            HearingImpaired: t.HearingImpaired,
+            BurnIn: string.Equals(t.Delivery, "burn_in_only", StringComparison.OrdinalIgnoreCase))).ToList();
     }
 }

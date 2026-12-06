@@ -83,6 +83,7 @@ internal static class Oct24TrackChoicesNativeFixture
             detail.EffectiveSubtitleLanguage = "";
             Require(Call(page, "ResolveAutoSubtitle", version.SubtitleTracks) == null, "Explicit empty subtitle language was replaced by profile defaults.");
             detail.EffectiveSubtitleLanguage = "es";
+            await CaptureSubtitleAutoAsync(parent, page, version, detail);
             var signature = new SubtitleTrackSignature { Source = "embedded", Language = "spa", Codec = "srt", Label = "Spanish" };
             await (Task)Call(page, "PersistPrePlaySubtitlePreferenceAsync", signature, 1, "always")!;
             Require(wire.Subtitles.Count == 1 && !wire.Subtitles[0].TryGetProperty("show_forced_subtitles", out _), "Detail subtitle pick pinned inherited forced-subtitle state.");
@@ -301,6 +302,49 @@ internal static class Oct24TrackChoicesNativeFixture
         finally
         {
             ((Flyout)page.FindName("AudioTracksFlyout")).Hide(); parent.Children.Remove(page); slot.SetValue(null, previous);
+        }
+    }
+
+    private static async Task CaptureSubtitleAutoAsync(StackPanel parent, ItemDetailPage page, FileVersion version, WatchDetailResponse detail)
+    {
+        var originalTracks = version.SubtitleTracks;
+        var originalLanguage = detail.EffectiveSubtitleLanguage;
+        var flyout = (Flyout)page.FindName("SubtitlesPopoverFlyout");
+        var content = (UIElement)flyout.Content;
+        var surface = new Border
+        {
+            Height = 320, Padding = new Thickness(8),
+            Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["PopoverBrush"],
+        };
+        try
+        {
+            detail.EffectiveSubtitleLanguage = "de";
+            version.SubtitleTracks = [.. originalTracks!, new() { Index = 2, Language = "en", Codec = "srt", Forced = true }];
+            Call(page, "BuildSubtitlesPopoverFlyout", version, false);
+            Require(((VersionSubtitleTrack?)Call(page, "ResolveAutoSubtitle", version.SubtitleTracks))?.Index == 2,
+                "Auto preview did not find forced subtitles for the active audio after missing the preferred language.");
+            Require(((TextBlock)page.FindName("SubtitlesSummary")).Text.Contains("Forced", StringComparison.Ordinal),
+                "Auto preview did not name the selected forced track.");
+            flyout.Content = null;
+            surface.Child = content;
+            parent.Children.Insert(0, surface);
+            foreach (var width in new[] { 1440, 460 })
+            {
+                surface.Width = width;
+                parent.UpdateLayout();
+                await Task.Delay(200);
+                await MediaParityNativeFixture.CaptureAsync(surface, $"subtitle-auto-forced-{width}.png");
+            }
+            Program.Log("PASS: native Auto preview shows the selected forced audio-language track after a preferred-language miss.");
+        }
+        finally
+        {
+            parent.Children.Remove(surface);
+            surface.Child = null;
+            flyout.Content = content;
+            version.SubtitleTracks = originalTracks;
+            detail.EffectiveSubtitleLanguage = originalLanguage;
+            Call(page, "BuildSubtitlesPopoverFlyout", version, false);
         }
     }
 
