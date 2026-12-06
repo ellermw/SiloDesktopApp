@@ -230,6 +230,13 @@ internal static partial class AdminIssuesNativeFixture
 
     internal static async Task RunAsync(Window window)
     {
+        AppDomain.CurrentDomain.FirstChanceException += RecordPageException;
+        try { await RunCoreAsync(window); }
+        finally { AppDomain.CurrentDomain.FirstChanceException -= RecordPageException; }
+    }
+
+    private static async Task RunCoreAsync(Window window)
+    {
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var server = new Server { QueueGate = gate };
         using var http = new HttpClient(server);
@@ -579,10 +586,21 @@ internal static partial class AdminIssuesNativeFixture
             foreach (var child in Visuals(VisualTreeHelper.GetChild(root, index))) yield return child;
     }
 
+    /// <summary>Exceptions raised inside the page while the fixture runs, so a render that fails shows its cause instead of only a timeout.</summary>
+    private static readonly ConcurrentQueue<string> PageExceptions = new();
+
+    private static void RecordPageException(object? sender, System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs args)
+    {
+        var trace = args.Exception.StackTrace ?? "";
+        if (trace.Contains("AdminIssuesPage", StringComparison.Ordinal) || trace.Contains("IssueUi", StringComparison.Ordinal) || trace.Contains("LogsDetailSheet", StringComparison.Ordinal))
+            PageExceptions.Enqueue(args.Exception.GetType().Name + ": " + args.Exception.Message + " @ " + trace.Split('\n').FirstOrDefault(line => line.Contains("SiloPlayer", StringComparison.Ordinal))?.Trim());
+    }
+
     private static async Task Until(Func<bool> ready, string message)
     {
         for (var elapsed = 0; elapsed < 6000 && !ready(); elapsed += 25) await Task.Delay(25);
-        if (!ready()) throw new InvalidOperationException("Issues fixture timed out waiting for " + message);
+        if (!ready()) throw new InvalidOperationException("Issues fixture timed out waiting for " + message +
+            (PageExceptions.IsEmpty ? "" : "; page exceptions: " + string.Join(" | ", PageExceptions.TakeLast(4))));
     }
 
     private static async Task Capture(FrameworkElement host, string name)
