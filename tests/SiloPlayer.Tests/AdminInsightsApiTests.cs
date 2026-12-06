@@ -67,6 +67,9 @@ public sealed class AdminInsightsApiTests
         // bandwidth: the range and zone only, even when the window carries a scope.
         Assert.Equal(Base + "/bandwidth?range=7d&tz=America%2FNew_York", AdminInsightsApi.BandwidthPath(scoped));
         Assert.Equal(Base + "/bandwidth?range=all&tz=UTC&refresh=true", AdminInsightsApi.BandwidthPath(new() { Range = AdminInsightsRange.All }, refresh: true));
+        // AI usage (cdf344f9) is server-wide like bandwidth: the range and zone only.
+        Assert.Equal(Base + "/ai?range=7d&tz=America%2FNew_York", AdminInsightsApi.AiPath(scoped));
+        Assert.Equal(Base + "/ai?range=all&tz=UTC&refresh=true", AdminInsightsApi.AiPath(new() { Range = AdminInsightsRange.All }, refresh: true));
         Assert.Equal(Base + "/capabilities", AdminInsightsApi.CapabilitiesPath());
     }
 
@@ -83,6 +86,8 @@ public sealed class AdminInsightsApiTests
             AdminInsightsApi.ActivityPath(new() { Range = AdminInsightsRange.Custom, FromDate = " 2026-10-01 ", ToDate = "2026-10-15" }));
         Assert.Equal(Base + "/bandwidth?range=custom&tz=UTC&from_date=2026-10-01&to_date=2026-10-15",
             AdminInsightsApi.BandwidthPath(new() { Range = AdminInsightsRange.Custom, FromDate = "2026-10-01", ToDate = "2026-10-15" }));
+        Assert.Equal(Base + "/ai?range=custom&tz=UTC&from_date=2026-10-01&to_date=2026-10-15",
+            AdminInsightsApi.AiPath(new() { Range = AdminInsightsRange.Custom, FromDate = "2026-10-01", ToDate = "2026-10-15" }));
         Assert.Equal("custom", AdminInsightsRange.Custom.Wire());
         Assert.True(AdminInsightsRanges.TryParse("1y", out var parsed) && parsed == AdminInsightsRange.Year1);
         Assert.False(AdminInsightsRanges.TryParse("1Y", out _));
@@ -109,6 +114,7 @@ public sealed class AdminInsightsApiTests
         // People and Bandwidth ignore a scope they do not take rather than refusing it.
         Assert.StartsWith(Base + "/people?", AdminInsightsApi.PeoplePath(new() { ProfileId = "p1" }));
         Assert.StartsWith(Base + "/bandwidth?", AdminInsightsApi.BandwidthPath(new() { UserId = "abc", LibraryId = "0" }));
+        Assert.StartsWith(Base + "/ai?", AdminInsightsApi.AiPath(new() { UserId = "abc", LibraryId = "0" }));
     }
 
     [Fact]
@@ -125,6 +131,7 @@ public sealed class AdminInsightsApiTests
             Base + "/people" => AdminInsightsWire.People,
             Base + "/devices" => AdminInsightsWire.Devices,
             Base + "/bandwidth" => AdminInsightsWire.Bandwidth,
+            Base + "/ai" => AdminInsightsWire.Ai,
             _ => AdminInsightsWire.Title,
         }));
         using var lease = authority.Capture();
@@ -137,6 +144,7 @@ public sealed class AdminInsightsApiTests
         await api.GetPeopleAsync(lease, window, new AdminInsightsPeopleQuery(Offset: 50));
         await api.GetDevicesAsync(lease, window, 1);
         await api.GetBandwidthAsync(lease, window, refresh: true);
+        await api.GetAiAsync(lease, window, refresh: true);
         Assert.Equal(
         [
             "GET " + AdminInsightsApi.CapabilitiesPath(),
@@ -147,6 +155,7 @@ public sealed class AdminInsightsApiTests
             "GET " + AdminInsightsApi.PeoplePath(window, new AdminInsightsPeopleQuery(Offset: 50)),
             "GET " + AdminInsightsApi.DevicesPath(window, 1),
             "GET " + AdminInsightsApi.BandwidthPath(window, true),
+            "GET " + AdminInsightsApi.AiPath(window, true),
         ], kit.Http.Requests.ToArray());
     }
 
@@ -203,6 +212,8 @@ public sealed class AdminInsightsApiTests
             (AdminInsightsWire.DevicesNulls, typeof(AdminInsightsDevices)),
             (AdminInsightsWire.Bandwidth, typeof(AdminInsightsBandwidth)),
             (AdminInsightsWire.BandwidthNulls, typeof(AdminInsightsBandwidth)),
+            (AdminInsightsWire.Ai, typeof(AdminInsightsAI)),
+            (AdminInsightsWire.AiNulls, typeof(AdminInsightsAI)),
             (AdminInsightsWire.HistoryCapabilities, typeof(AdminPlaybackHistoryCapabilities)),
         })
         {
@@ -351,6 +362,40 @@ public sealed class AdminInsightsApiTests
         body = AdminInsightsWire.BandwidthNulls;
         bandwidth = await api.GetBandwidthAsync(lease, window);
         Assert.Null(bandwidth.OldestMetricAt); Assert.Null(bandwidth.OldestRouteFactsAt); Assert.Null(bandwidth.Summary.PeakEgressAt); Assert.Null(bandwidth.Sources[0].NodeType);
+
+        // The official contract fixture of the AI usage read (cdf344f9).
+        body = AdminInsightsWire.Ai;
+        var ai = await api.GetAiAsync(lease, window);
+        Assert.Equal("2025-11-23", ai.TrackingSince);
+        Assert.Equal((848L, 1_640_000L, 610_000L, 1_280_000L, 2_920_000L, 14_400d),
+            (ai.Summary.Requests, ai.Summary.InputTokens, ai.Summary.CachedInputTokens, ai.Summary.OutputTokens, ai.Summary.TotalTokens, ai.Summary.AudioSeconds));
+        Assert.Equal(new[] { "gpt-5-mini", "whisper-large-v3-turbo" }, ai.Models.Select(model => model.Model).ToArray());
+        Assert.Equal(("openai-1/gpt-5-mini", "openai-1", "OpenAI", "openai"), (ai.Models[0].Key, ai.Models[0].ProviderId, ai.Models[0].ProviderName, ai.Models[0].ProviderType));
+        Assert.Equal(new[] { "subtitle_translation", "transcription" }, ai.Features.Select(feature => feature.Feature).ToArray());
+        Assert.Equal("whisper-large-v3-turbo", Assert.Single(ai.Features[1].Models));
+        var aiPoint = Assert.Single(ai.Points);
+        Assert.Equal(("2026-01-02", 2_920_000L, 2_920_000L), (aiPoint.Date, aiPoint.TokensByModel["openai-1/gpt-5-mini"], aiPoint.TokensByFeature["subtitle_translation"]));
+        body = AdminInsightsWire.AiNulls;
+        ai = await api.GetAiAsync(lease, window);
+        Assert.Null(ai.TrackingSince);
+    }
+
+    [Fact]
+    public async Task TheAiUsageCapabilityIsOptionalSoAnOlderServersCapabilitiesStillParse()
+    {
+        var (kit, authority, api) = Create();
+        using var _k = kit; using var _a = authority;
+        string body = AdminInsightsWire.Capabilities;
+        kit.Http.Respond = (_, _) => Task.FromResult(AdminMonitorKit.Json(body));
+        using var lease = authority.Capture();
+        Assert.True((await api.GetCapabilitiesAsync(lease))!.AiUsage);
+        var older = System.Text.Json.Nodes.JsonNode.Parse(AdminInsightsWire.Capabilities)!.AsObject();
+        Assert.True(older.Remove("ai_usage"));
+        body = older.ToJsonString();
+        var capabilities = await api.GetCapabilitiesAsync(lease);
+        Assert.NotNull(capabilities);
+        Assert.False(capabilities.AiUsage);
+        Assert.True(capabilities.Titles);
     }
 
     [Fact]
@@ -402,6 +447,7 @@ public sealed class AdminInsightsApiTests
         await Assert.ThrowsAsync<InvalidDataException>(() => api.GetActivityAsync(lease, Window()));
         body = "null";
         await Assert.ThrowsAsync<InvalidDataException>(() => api.GetBandwidthAsync(lease, Window()));
+        await Assert.ThrowsAsync<InvalidDataException>(() => api.GetAiAsync(lease, Window()));
     }
 
     // ── Older servers and problems ────────────────────────────
@@ -425,6 +471,8 @@ public sealed class AdminInsightsApiTests
         await Assert.ThrowsAsync<AdminInsightsUnsupportedException>(() => api.GetPeopleAsync(lease, window));
         await Assert.ThrowsAsync<AdminInsightsUnsupportedException>(() => api.GetDevicesAsync(lease, window));
         await Assert.ThrowsAsync<AdminInsightsUnsupportedException>(() => api.GetBandwidthAsync(lease, window));
+        // An older server has no AI usage route: the tab says so and does not retry.
+        Assert.Equal(Base + "/ai", (await Assert.ThrowsAsync<AdminInsightsUnsupportedException>(() => api.GetAiAsync(lease, window))).Path);
         // A title read on an older server has no endpoint either (a 404 that is not the title's own not_found).
         await Assert.ThrowsAsync<AdminInsightsUnsupportedException>(() => api.GetTitleAsync(lease, "movie-1", window));
     }

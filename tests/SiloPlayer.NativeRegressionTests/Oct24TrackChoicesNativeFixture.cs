@@ -83,6 +83,7 @@ internal static class Oct24TrackChoicesNativeFixture
             detail.EffectiveSubtitleLanguage = "";
             Require(Call(page, "ResolveAutoSubtitle", version.SubtitleTracks) == null, "Explicit empty subtitle language was replaced by profile defaults.");
             detail.EffectiveSubtitleLanguage = "es";
+            await CaptureSubtitleAutoAsync(parent, page, version, detail);
             var signature = new SubtitleTrackSignature { Source = "embedded", Language = "spa", Codec = "srt", Label = "Spanish" };
             await (Task)Call(page, "PersistPrePlaySubtitlePreferenceAsync", signature, 1, "always")!;
             Require(wire.Subtitles.Count == 1 && !wire.Subtitles[0].TryGetProperty("show_forced_subtitles", out _), "Detail subtitle pick pinned inherited forced-subtitle state.");
@@ -108,8 +109,12 @@ internal static class Oct24TrackChoicesNativeFixture
             Call(page, "EnsureDetailVersionOwner");
             var selection = Get<DetailVersionSelection>(page, "_detailVersions")!;
             selection.SetQuality("720p", true);
-            Call(page, "ConfigureVersionSelectors", allFiles, variants, version, false);
+            Call(page, "ConfigureVersionSelectors", allFiles, new List<PlaybackVariant> { variants[1], variants[0] }, version, false);
             var editions = (MenuFlyout)page.FindName("EditionFlyout");
+            Require(editions.Items.OfType<MenuFlyoutItem>().Select(item => item.Tag).SequenceEqual(new[] { "extended", "" }),
+                "The Edition picker reordered the server's editions.");
+            await CaptureVersionPickersAsync(parent, editions, versionFlyout);
+            Call(page, "ConfigureVersionSelectors", allFiles, variants, version, false);
             editions.ShowAt(page); await Task.Delay(60);
             ((IInvokeProvider)new MenuFlyoutItemAutomationPeer(editions.Items.OfType<MenuFlyoutItem>().Single(item => item.Tag is string key && key == "extended")).GetPattern(PatternInterface.Invoke)).Invoke();
             Require(!VersionPinned() && Get<FileVersion>(page, "_selectedVersion")?.FileId == 44 && selection.EditionKey == "extended",
@@ -299,6 +304,84 @@ internal static class Oct24TrackChoicesNativeFixture
             ((Flyout)page.FindName("AudioTracksFlyout")).Hide(); parent.Children.Remove(page); slot.SetValue(null, previous);
         }
     }
+
+    private static async Task CaptureSubtitleAutoAsync(StackPanel parent, ItemDetailPage page, FileVersion version, WatchDetailResponse detail)
+    {
+        var originalTracks = version.SubtitleTracks;
+        var originalLanguage = detail.EffectiveSubtitleLanguage;
+        var flyout = (Flyout)page.FindName("SubtitlesPopoverFlyout");
+        var content = (UIElement)flyout.Content;
+        var surface = new Border
+        {
+            Height = 320, Padding = new Thickness(8),
+            Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["PopoverBrush"],
+        };
+        try
+        {
+            detail.EffectiveSubtitleLanguage = "de";
+            version.SubtitleTracks = [.. originalTracks!, new() { Index = 2, Language = "en", Codec = "srt", Forced = true }];
+            Call(page, "BuildSubtitlesPopoverFlyout", version, false);
+            Require(((VersionSubtitleTrack?)Call(page, "ResolveAutoSubtitle", version.SubtitleTracks))?.Index == 2,
+                "Auto preview did not find forced subtitles for the active audio after missing the preferred language.");
+            Require(((TextBlock)page.FindName("SubtitlesSummary")).Text.Contains("Forced", StringComparison.Ordinal),
+                "Auto preview did not name the selected forced track.");
+            flyout.Content = null;
+            surface.Child = content;
+            parent.Children.Insert(0, surface);
+            foreach (var width in new[] { 1440, 460 })
+            {
+                surface.Width = width;
+                parent.UpdateLayout();
+                await Task.Delay(200);
+                await MediaParityNativeFixture.CaptureAsync(surface, $"subtitle-auto-forced-{width}.png");
+            }
+            Program.Log("PASS: native Auto preview shows the selected forced audio-language track after a preferred-language miss.");
+        }
+        finally
+        {
+            parent.Children.Remove(surface);
+            surface.Child = null;
+            flyout.Content = content;
+            version.SubtitleTracks = originalTracks;
+            detail.EffectiveSubtitleLanguage = originalLanguage;
+            Call(page, "BuildSubtitlesPopoverFlyout", version, false);
+        }
+    }
+
+    private static async Task CaptureVersionPickersAsync(StackPanel parent, params MenuFlyout[] flyouts)
+    {
+        var surface = new StackPanel
+        {
+            Height = 300, Padding = new Thickness(12), Spacing = 10,
+            Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["PopoverBrush"],
+        };
+        foreach (var flyout in flyouts)
+        {
+            var presenter = new MenuFlyoutPresenter { HorizontalAlignment = HorizontalAlignment.Left };
+            foreach (var source in flyout.Items)
+                presenter.Items.Add(source switch
+                {
+                    ToggleMenuFlyoutItem toggle => new ToggleMenuFlyoutItem { Text = toggle.Text, IsChecked = toggle.IsChecked },
+                    MenuFlyoutItem item => new MenuFlyoutItem { Text = item.Text, Icon = item.Icon is SymbolIcon icon ? new SymbolIcon(icon.Symbol) : null },
+                    _ => new MenuFlyoutSeparator(),
+                });
+            surface.Children.Add(presenter);
+        }
+        // Keep the capture inside the visible layout slot of the fixture window.
+        parent.Children.Insert(0, surface);
+        try
+        {
+            foreach (var width in new[] { 1440, 460 })
+            {
+                surface.Width = width;
+                parent.UpdateLayout();
+                await Task.Delay(200);
+                await MediaParityNativeFixture.CaptureAsync(surface, $"server-order-version-pickers-{width}.png");
+            }
+        }
+        finally { parent.Children.Remove(surface); }
+    }
+
     private static async Task VerifyQualityReadsAsync(ItemDetailPage page, SiloApiClient api, Wire wire)
     {
         Call(page, "StopObservingVersionSelection");

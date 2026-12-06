@@ -23,6 +23,32 @@ public sealed class TitleAllowancesTests
         Assert.Equal("synthetic-proof", wire.Proof);
     }
 
+    /// <summary>Official #5885: a refused allowance is a 422 whose one field error names the reason.</summary>
+    [Theory]
+    [InlineData("no_maturity_limits", "path.id", "This profile has no rating or age limit to make an exception to.")]
+    [InlineData("no_library_access", "path.item_id", "This profile can't see the library this title is in.")]
+    [InlineData("not_a_title", "path.item_id", "Only movies and series can be allowed.")]
+    [InlineData("collection_not_live", "path.collection_id", "Only a manual collection you created can be allowed as it changes.")]
+    public void ARefusalTheServerExplainsShowsItsReason(string code, string location, string detail)
+    {
+        using var _ = SiloPlayer.Core.Localization.AppStrings.UseForCurrentFlow(
+            new SiloPlayer.Core.Localization.LocaleService().Create(SiloPlayer.Core.Localization.AppLocaleResolution.Resolve("en", [], "en-US")));
+        var refusal = new ApiException("validation_failed", "The request is not valid.", 422)
+        { ProblemType = "validation_failed", FieldErrors = [new ApiFieldError(location, code, detail)] };
+        Assert.Equal(detail, SiloPlayer.Core.Services.TitleAllowanceSession.RefusalText(refusal));
+    }
+
+    [Fact]
+    public void AnyOtherFailureHasNoNamedReason()
+    {
+        Assert.Null(SiloPlayer.Core.Services.TitleAllowanceSession.RefusalText(new HttpRequestException("offline")));
+        Assert.Null(SiloPlayer.Core.Services.TitleAllowanceSession.RefusalText(new ApiException("validation_failed", "The request is not valid.", 422)));
+        Assert.Null(SiloPlayer.Core.Services.TitleAllowanceSession.RefusalText(new ApiException("validation_failed", "The request is not valid.", 422)
+        { FieldErrors = [new ApiFieldError("body.collection_id", "required", "collection_id is required")] }));
+        Assert.Null(SiloPlayer.Core.Services.TitleAllowanceSession.RefusalText(new ApiException("conflict", "Changed elsewhere.", 409)
+        { FieldErrors = [new ApiFieldError("path.id", "no_maturity_limits", "No limit.")] }));
+    }
+
     private sealed class Wire : HttpMessageHandler
     {
         internal string Path = "", Profile = "", Proof = "";

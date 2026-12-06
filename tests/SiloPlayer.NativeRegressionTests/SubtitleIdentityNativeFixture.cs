@@ -1134,6 +1134,28 @@ internal static partial class SubtitleIdentityNativeFixture
                             wire.PreferenceWrites == 0 && mpv.IsPaused,
                             "Pre-play signature lost its native selection, wrote a preference or changed viewer pause.");
                     }
+                    var nativeEnglish = originalInventory.Single(t => t.Index == 2);
+                    session.SubtitleUrls = originalInventory;
+                    automaticWatch.EffectiveSubtitleMode = "auto";
+                    automaticWatch.EffectiveSubtitleTrackSignature = new()
+                    {
+                        Source = nativeEnglish.Source!, Language = nativeEnglish.Language, Codec = nativeEnglish.Codec,
+                        Label = nativeEnglish.Label, Forced = nativeEnglish.Forced, HearingImpaired = nativeEnglish.HearingImpaired,
+                    };
+                    automaticVersion.AudioTracks = [new() { Language = "en" }];
+                    Call(service, "ResolveInitialSubtitleSelection", automaticWatch, automaticVersion, session, null, null, null);
+                    Require((int?)Get(service, "_pendingInitialServerSubtitleIndex") == nativeEnglish.Index,
+                        "Auto startup suppressed the saved native track when the audio was in the subtitle language.");
+                    var savedAutoOwner = new CancellationTokenSource();
+                    Set(service, "_loadedMediaInitCts", savedAutoOwner);
+                    await (Task)Call(service, "InitializeLoadedMediaAsync", Get(service, "_loadedMediaInitGeneration"), savedAutoOwner)!;
+                    Require(service.ActiveSubtitleServerIndex == nativeEnglish.Index && mpv.GetPropertyDouble("sid") == 1,
+                        "Auto startup did not execute the saved native subtitle track.");
+                    Program.Log("PASS: native Auto startup executes the saved exact track even when the audio matches the subtitle language.");
+                    automaticWatch.EffectiveSubtitleMode = "always";
+                    automaticWatch.EffectiveSubtitleTrackSignature = null;
+                    automaticVersion.AudioTracks = [new() { Language = "ja" }];
+
                     foreach (var hasFallback in new[] { true, false })
                     {
                         session.SubtitleUrls = hasFallback

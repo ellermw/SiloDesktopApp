@@ -35,6 +35,7 @@ internal static class MediaInteractionsNativeFixture
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "episode-air-date-start-party")
             {
                 await CheckStartPartyLabelsAsync(parent);
+                await CheckStartPartyRangeAsync();
                 return;
             }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_MEDIA_INTERACTION_CASE") is "recent-unknown")
@@ -182,6 +183,59 @@ internal static class MediaInteractionsNativeFixture
             Program.Log("PASS: actual Start Party episode selection, guest-pause policy, staged payload without autoplay, and stale-context guard.");
         }
         finally { Set(page, "_navigationCts", null); parent.Children.Remove(page); }
+    }
+
+    private static async Task CheckStartPartyRangeAsync()
+    {
+        var host = new StackPanel();
+        var window = new Window { Content = host };
+        try
+        {
+            window.AppWindow.Move(new(-20000, -20000));
+            window.AppWindow.Show(false);
+            await Task.Delay(80);
+            foreach (var width in new[] { 1440, 480 })
+            {
+                var scale = host.XamlRoot.RasterizationScale;
+                window.AppWindow.ResizeClient(new((int)Math.Round(width * scale), (int)Math.Round(720 * scale)));
+                var page = new ItemDetailPage { Width = width, Height = 720 };
+                using var navigation = new CancellationTokenSource();
+                ContentDialog? dialog = null;
+                Task? opening = null;
+                try
+                {
+                    page.ViewModel.Item = new MediaItemDetail
+                    {
+                        ContentId = "range", Type = "episode", Title = "The Observatory", SeasonNumber = 1, EpisodeNumber = 4,
+                    };
+                    Set(page, "_navigationCts", navigation);
+                    Set(page, "_currentContentId", "range");
+                    Set(page, "_playableContentId", "range");
+                    Set(page, "_episodeRangeRow", new Episode
+                    {
+                        ContentId = "range", Title = "The Observatory", SeasonNumber = 1, EpisodeNumber = 4, EpisodeNumberEnd = 5,
+                        SpannedEpisodes = [new() { ContentId = "folded", EpisodeNumber = 5 }],
+                    });
+                    host.Children.Add(page);
+                    await LayoutAsync(page);
+                    opening = (Task)Invoke(page, "ShowStartPartyAsync")!;
+                    await UntilAsync(() => (dialog = OpenDialog(host)) != null);
+                    if (Math.Abs(host.XamlRoot.Size.Width - width) > 2 ||
+                        !Descendants(dialog!).OfType<TextBlock>().Any(text => text.Text == "S1 E4–E5"))
+                        throw new InvalidOperationException("Start Party did not display the video range at the requested width.");
+                    await MediaParityNativeFixture.CaptureAsync(dialog!, $"multi-episode-start-party-{width}.png");
+                }
+                finally
+                {
+                    dialog?.Hide();
+                    if (opening is not null && dialog is not null) await opening;
+                    Set(page, "_navigationCts", null);
+                    host.Children.Remove(page);
+                }
+            }
+            Program.Log("PASS: Start Party displays the current video's range at 1440px and 480px.");
+        }
+        finally { window.Close(); }
     }
 
     private static async Task RecentAndPasteAsync(StackPanel parent, Handler handler, SiloApiClient client, AuthService auth)

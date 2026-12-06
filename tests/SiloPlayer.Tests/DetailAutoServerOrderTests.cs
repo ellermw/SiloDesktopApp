@@ -6,42 +6,59 @@ namespace SiloPlayer.Tests;
 public sealed class DetailAutoServerOrderTests
 {
     [Fact]
-    public void LargerFileWinsWithinCutDespitePrimaryAudioCodec()
+    public void FirstServerFileWinsWithinCutDespiteSizeAndPrimaryAudioCodec()
     {
         var small = File(1); small.FileSize = 10; small.CodecAudio = "truehd";
         var large = File(2); large.FileSize = 20; large.CodecAudio = "aac";
-        Assert.Same(large, DetailVersionRanking.Rank([small, large], "auto"));
+        Assert.Same(small, DetailVersionRanking.Rank([small, large], "auto"));
     }
 
     [Fact]
-    public void FirstVisitComparesCutsWithoutAudioOrFileSize()
+    public void WithoutVariantsTheFirstEditionInTheFileListOpens()
     {
         var special = File(1, "extended"); special.FileSize = 100; special.CodecAudio = "truehd";
         var standard = File(2); standard.FileSize = 10; standard.CodecAudio = "aac";
-        Assert.Same(standard, DetailVersionRanking.Select([special, standard], null, null, "auto"));
-        // Official #4511: the cut is chosen by name before quality, so the standard cut
-        // opens even when a longer cut fits the cap better.
+        Assert.Same(special, DetailVersionRanking.Select([special, standard], null, null, "auto"));
         special.Resolution = "720p";
-        Assert.Same(standard, DetailVersionRanking.Select([special, standard], null, null, "720p"));
+        Assert.Same(special, DetailVersionRanking.Select([special, standard], null, null, "720p"));
     }
 
     [Fact]
-    public void CutsOfTheSameNameClassStillCompeteOnQuality()
+    public void VariantOrderWinsOverEditionClassAndQuality()
     {
         var unrated = File(1, "unrated");
         var extended = File(2, "extended"); extended.Resolution = "720p";
-        Assert.Same(extended, DetailVersionRanking.Select([unrated, extended], null, null, "720p"));
         var theatrical = File(3, "theatrical"); theatrical.Resolution = "480p";
-        Assert.Same(theatrical, DetailVersionRanking.Select([unrated, extended, theatrical], null, null, "auto"));
+        var files = new[] { theatrical, extended, unrated };
+        var variants = new[] { Variant(unrated), Variant(theatrical), Variant(extended) };
+        Assert.Equal(new[] { "unrated", "theatrical", "extended" },
+            DetailVersionRanking.Editions(files, variants).Select(edition => edition.Key));
+        Assert.Same(unrated, DetailVersionRanking.Select(files, variants, null, "720p"));
     }
 
     [Fact]
-    public void MergedPresentationsKeepTopLevelOrderForCompleteTies()
+    public void MergedPresentationsKeepTopLevelOrderForFirstAndLaterParts()
     {
-        var first = File(1); var second = File(2);
+        var first = File(1); var second = File(2); var later = File(3);
+        second.Resolution = "2160p";
         var variants = new[] { Variant(second), Variant(first) };
-        var edition = Assert.Single(DetailVersionRanking.Editions([first, second], variants));
+        variants[0].Parts.Add(new() { PartIndex = 2, Versions = [later] });
+        var edition = Assert.Single(DetailVersionRanking.Editions([first, second, later], variants));
         Assert.Equal(new[] { 1, 2 }, edition.Versions.Select(file => file.FileId));
+        Assert.Equal(new[] { 1, 2, 3 }, edition.AllVersions.Select(file => file.FileId));
+        Assert.Same(first, DetailVersionRanking.Rank(edition.Versions, "auto"));
+    }
+
+    [Fact]
+    public void ClosestAboveCapAndFirstFittingFileKeepServerOrder()
+    {
+        var unknown = File(1); unknown.Resolution = "";
+        var firstHd = File(2);
+        var secondHd = File(3); secondHd.Hdr = true;
+        var uhd = File(4); uhd.Resolution = "2160p";
+        Assert.Same(firstHd, DetailVersionRanking.Rank([unknown, firstHd, uhd], "auto"));
+        Assert.Same(firstHd, DetailVersionRanking.Rank([uhd, firstHd, secondHd], "1080p"));
+        Assert.Same(firstHd, DetailVersionRanking.Rank([uhd, firstHd, secondHd], "720p"));
     }
 
     [Theory]

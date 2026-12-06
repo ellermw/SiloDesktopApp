@@ -87,6 +87,16 @@
                 </Image>
             </Grid>
 
+            <!-- WebUI ItemCard hover brightens the artwork only (official #5854): this sits
+                 under the gradient, the badges and the watch status, so their text keeps its
+                 own colour. No play button, dark veil, or accent outline. -->
+            <Border
+                x:Name="HoverBrighten"
+                CornerRadius="{StaticResource PosterCornerRadius}"
+                Background="#18FFFFFF"
+                Opacity="0"
+                IsHitTestVisible="False" />
+
             <!-- Bottom gradient overlay (from-black/55) -->
             <Border VerticalAlignment="Bottom" Height="96" IsHitTestVisible="False">
                 <Border.Background>
@@ -149,15 +159,6 @@
                 IsHitTestVisible="False">
                 <FontIcon Glyph="&#xE73E;" FontSize="15" Foreground="{StaticResource AccentForegroundBrush}" />
             </Border>
-
-            <!-- WebUI ItemCard hover brightens the poster without adding a
-                 play button, dark veil, or accent outline. -->
-            <Border
-                x:Name="HoverBrighten"
-                CornerRadius="{StaticResource PosterCornerRadius}"
-                Background="#18FFFFFF"
-                Opacity="0"
-                IsHitTestVisible="False" />
 
             <!-- Current WebUI quick actions: watched state for movie/series
                  cards and a favorite heart on poster cards. They reveal with

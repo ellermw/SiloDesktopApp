@@ -95,11 +95,16 @@ public sealed partial class AdminIssueSettingsPage
         private readonly TextBlock _urlLabel = U.Text("", 14);
         private readonly TextBlock _keyLabel = U.Text("", 14);
         private readonly ToggleSwitch _match = Toggle("matchByEmail", "IssuesEditorMatchByEmail");
+        private readonly ToggleSwitch _relay = Toggle("relayComments", "IssuesEditorRelayComments");
+        private readonly ToggleSwitch _showMessages = Toggle("showTrackerMessages", "IssuesEditorShowTrackerMessages");
+        private readonly TextBlock _categoriesNote = WithId(U.Text("", 13, muted: true), "IssuesEditorCategoriesNote");
         private readonly ToggleSwitch _enabled = Toggle("enabled", "IssuesEditorEnabled");
         private readonly StackPanel _requestRow;
         private readonly StackPanel _urlRow;
         private readonly StackPanel _keyRow;
         private readonly StackPanel _matchRow;
+        private readonly StackPanel _relayRow;
+        private readonly StackPanel _showRow;
         private readonly StackPanel _schemaHost = new();
         private readonly TextBlock _formError = Error("IssuesEditorFormError");
         private readonly StackPanel _conflict;
@@ -132,14 +137,18 @@ public sealed partial class AdminIssueSettingsPage
             AutomationProperties.SetName(_name, E("name"));
             _url.Text = draft.BaseUrl;
             _match.IsOn = draft.MatchByEmail;
+            _relay.IsOn = draft.RelayComments;
+            _showMessages.IsOn = draft.ShowTrackerMessages;
             _enabled.IsOn = draft.Enabled;
             _requestRow = Field(U.Text(E("requestServer")), _request, "request_integration_id", E("requestServerDescription"));
             _urlRow = Field(_urlLabel, _url, "base_url");
             _keyRow = Field(_keyLabel, _key, "api_key", draft.ApiKeyStored ? E("apiKeyKeep") : null);
             _matchRow = ToggleRow(_match, "matchByEmail");
+            _relayRow = ToggleRow(_relay, "relayComments", "relay_comments");
+            _showRow = ToggleRow(_showMessages, "showTrackerMessages", "show_tracker_messages");
             foreach (var element in new UIElement[] { _description, _formError, _conflict, Field(U.Text(E("kind")), _kind),
                 _missingKind, Field(U.Text(E("name")), _name, "name"), _requestRow, _urlRow, _keyRow,
-                _matchRow, ToggleRow(_enabled, "enabled"), _schemaHost }) _form.Children.Add(element);
+                _matchRow, _relayRow, _showRow, _categoriesNote, ToggleRow(_enabled, "enabled"), _schemaHost }) _form.Children.Add(element);
 
             _scroll = WithId(new ScrollViewer
             {
@@ -170,6 +179,8 @@ public sealed partial class AdminIssueSettingsPage
             _key.PasswordChanged += (_, _) => { if (!_syncing) { _draft.ApiKey = _key.Password; RenderStatus(); } };
             _enabled.Toggled += (_, _) => { _draft.Enabled = _enabled.IsOn; RenderStatus(); };
             _match.Toggled += (_, _) => { _draft.MatchByEmail = _match.IsOn; RenderStatus(); };
+            _relay.Toggled += (_, _) => { _draft.RelayComments = _relay.IsOn; RenderStatus(); };
+            _showMessages.Toggled += (_, _) => { _draft.ShowTrackerMessages = _showMessages.IsOn; RenderStatus(); };
             _request.SelectionChanged += (_, _) =>
             {
                 if (_syncing || _request.SelectedItem is not ComboBoxItem { Tag: string id }) return;
@@ -247,6 +258,9 @@ public sealed partial class AdminIssueSettingsPage
         {
             _urlRow.Visibility = _keyRow.Visibility = Visible(!_draft.Borrowing);
             _matchRow.Visibility = Visible(_draft.Kind?.MatchesReportersByEmail == true);
+            _relayRow.Visibility = _showRow.Visibility = Visible(_draft.RelaysMessages);
+            _categoriesNote.Text = _draft.CategoriesNote ?? "";
+            _categoriesNote.Visibility = Visible(_categoriesNote.Text.Length > 0);
             RenderStatus();
         }
 
@@ -256,7 +270,7 @@ public sealed partial class AdminIssueSettingsPage
             Dialog.PrimaryButtonText = E(_draft.Saving ? "saving" : "save");
             _conflict.Visibility = Visible(_draft.Conflict);
             _kind.IsEnabled = !_draft.Editing && !_draft.Saving;
-            _name.IsEnabled = _request.IsEnabled = _url.IsEnabled = _key.IsEnabled = _match.IsEnabled = _enabled.IsEnabled = !_draft.Saving;
+            _name.IsEnabled = _request.IsEnabled = _url.IsEnabled = _key.IsEnabled = _match.IsEnabled = _relay.IsEnabled = _showMessages.IsEnabled = _enabled.IsEnabled = !_draft.Saving;
             foreach (var (key, slot) in _errors) ShowError(slot.Error, _draft.FieldErrors.GetValueOrDefault(key));
             _schema?.SetBusy(_draft.Saving);
             const string configPrefix = "config.";
@@ -287,10 +301,16 @@ public sealed partial class AdminIssueSettingsPage
             return row;
         }
 
-        private static StackPanel ToggleRow(ToggleSwitch toggle, string key)
+        private StackPanel ToggleRow(ToggleSwitch toggle, string key, string? errorKey = null)
         {
             var labels = new StackPanel { Spacing = 2, Children = { U.Text(E(key)), U.Text(E(key + "Description"), 13, muted: true) } };
             var row = new StackPanel { Spacing = 4, Children = { labels, toggle } };
+            if (errorKey != null)
+            {
+                var error = Error("IssuesEditorError_" + errorKey);
+                _errors[errorKey] = (row, error);
+                row.Children.Add(error);
+            }
             return row;
         }
 

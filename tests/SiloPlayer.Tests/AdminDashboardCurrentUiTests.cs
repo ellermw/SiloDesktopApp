@@ -167,6 +167,40 @@ public sealed class AdminDashboardNowPlayingTests
         Assert.NotEqual(DashboardGridMode.Twelve, DashboardGridPlacement.ModeFor(800));
         Assert.Equal(2, DashboardGridPlacement.NowPlayingColumns(752));
     }
+
+    [Theory]
+    [InlineData(DashboardGridMode.Twelve, 1440d, 6)]
+    [InlineData(DashboardGridMode.Twelve, 672d, 6)]
+    [InlineData(DashboardGridMode.Twelve, 671.9d, 3)]
+    [InlineData(DashboardGridMode.Twelve, 540d, 3)]
+    [InlineData(DashboardGridMode.Two, 900d, 3)]
+    [InlineData(DashboardGridMode.Single, 900d, 2)]
+    [InlineData(DashboardGridMode.Single, 300d, 2)]
+    public void HealthStripShowsSixColumnsOnlyInTheFixedRowLayoutWithA42RemCard(DashboardGridMode mode, double cardWidth, int columns)
+        => Assert.Equal(columns, DashboardGridPlacement.HealthStripColumns(mode, cardWidth));
+
+    [Fact]
+    public void ANarrowFixedRowHealthStripShowsErrorCellsThenWarningCellsThenTheRest()
+    {
+        // Version, Uptime (restart required), Postgres, Redis (unreachable), Nodes (unhealthy), Errors.
+        DashboardHealthTone[] tones = [DashboardHealthTone.None, DashboardHealthTone.Warning, DashboardHealthTone.None, DashboardHealthTone.Error, DashboardHealthTone.Warning, DashboardHealthTone.Error];
+        Assert.Equal(new[] { 3, 5, 1, 4, 0, 2 }, DashboardGridPlacement.HealthStripOrder(DashboardGridMode.Twelve, 600, tones));
+        Assert.Equal(new[] { 0, 1, 2, 3, 4, 5 }, DashboardGridPlacement.HealthStripOrder(DashboardGridMode.Twelve, 900, tones));
+    }
+
+    [Theory]
+    [InlineData(DashboardGridMode.Two, 600d)]
+    [InlineData(DashboardGridMode.Single, 300d)]
+    public void AHealthStripBelowTheFixedRowLayoutKeepsItsUsualOrder(DashboardGridMode mode, double cardWidth)
+    {
+        DashboardHealthTone[] tones = [DashboardHealthTone.None, DashboardHealthTone.Error, DashboardHealthTone.Warning, DashboardHealthTone.None];
+        Assert.False(DashboardGridPlacement.HealthStripPromotesAttention(mode, cardWidth));
+        Assert.Equal(new[] { 0, 1, 2, 3 }, DashboardGridPlacement.HealthStripOrder(mode, cardWidth, tones));
+    }
+
+    [Fact]
+    public void AHealthStripWithNothingToPromoteKeepsItsUsualOrderAtAnyWidth()
+        => Assert.Equal(new[] { 0, 1, 2, 3, 4, 5 }, DashboardGridPlacement.HealthStripOrder(DashboardGridMode.Twelve, 400, Enumerable.Repeat(DashboardHealthTone.None, 6).ToList()));
 }
 
 /// <summary>

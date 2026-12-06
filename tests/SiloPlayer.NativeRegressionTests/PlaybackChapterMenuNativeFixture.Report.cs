@@ -84,7 +84,7 @@ internal static partial class PlaybackChapterMenuNativeFixture
                 Require(!ReferenceEquals(dialog.XamlRoot, ((FrameworkElement)owner.Content).XamlRoot), "The report did not open in the player's dialog host over the video.");
                 var texts = Texts(dialog);
                 Require(texts.Any(text => text.StartsWith("1883 · S01E02 · Behind Us, a Cliff · at 0:", StringComparison.Ordinal)) &&
-                    texts.Contains("Playback details (version and timestamp) are included for the admins.") &&
+                    texts.Contains("Playback details (version and timestamp) are included. Only you and the admins can see your report.") &&
                     !Descendants<ComboBox>(dialog).Any(box => box.Visibility == Visibility.Visible && box.ActualHeight > 0),
                     "The player's report lacks its subject at the position, the playback line, or shows a version picker: " + string.Join(" | ", texts));
                 ReportIssueDialogNativeFixture.RequireBody(dialog, "player " + suffix);
@@ -205,7 +205,7 @@ internal static partial class PlaybackChapterMenuNativeFixture
                         await Until(() => Math.Abs(scroll.VerticalOffset - scroll.ScrollableHeight) < 1, $"{name}: the body did not scroll to its end.");
                         await Task.Delay(200); dialog.UpdateLayout();
                         ReportIssueDialogNativeFixture.RequireBody(dialog, name + " at the end");
-                        var line = Descendants<TextBlock>(scroll).Single(text => text.Text == "Playback details (version and timestamp) are included for the admins.");
+                        var line = Descendants<TextBlock>(scroll).Single(text => text.Text == "Playback details (version and timestamp) are included. Only you and the admins can see your report.");
                         var bounds = line.TransformToVisual(scroll).TransformBounds(new Windows.Foundation.Rect(0, 0, line.ActualWidth, line.ActualHeight));
                         Require(bounds.Top >= -1 && bounds.Bottom <= scroll.ActualHeight + 1, $"{name}: scrolled to the end, the playback line is still cut.");
                         await CaptureOverPlayerAsync(video.Hwnd, HostHwnd(dialog), name + "-end.png");

@@ -42,7 +42,8 @@ internal sealed class AdminInsightsTable : Grid
 
     private static void ApplyAlignment(Grid row, int column, HorizontalAlignment alignment)
     {
-        if (column >= row.Children.Count || row.Children[column] is not Border { Child: FrameworkElement child }) return;
+        var cell = row.Children.OfType<Border>().FirstOrDefault(border => Grid.GetColumn(border) == column);
+        if (cell is not { Child: FrameworkElement child }) return;
         child.HorizontalAlignment = alignment;
         if (child is TextBlock text) text.TextAlignment = alignment == HorizontalAlignment.Right ? TextAlignment.Right : alignment == HorizontalAlignment.Center ? TextAlignment.Center : TextAlignment.Left;
     }
@@ -62,10 +63,13 @@ internal sealed class AdminInsightsTable : Grid
         _rows.Children.Add(Rule(grid, bottom: true));
     }
 
-    /// <summary>A body row; <paramref name="tinted"/> is the lighter wash a profile row under its account takes.</summary>
-    internal Grid AddRow(IReadOnlyList<UIElement> cells, bool tinted = false, double verticalPadding = 8)
+    /// <summary>
+    /// A body row; <paramref name="tinted"/> is the lighter wash a profile row under its account takes. <paramref name="spans"/> gives how many
+    /// columns each cell covers (a table cell's <c>colSpan</c>); cells are laid out left to right, so a row with spans has fewer cells than columns.
+    /// </summary>
+    internal Grid AddRow(IReadOnlyList<UIElement> cells, bool tinted = false, double verticalPadding = 8, IReadOnlyList<int>? spans = null)
     {
-        var grid = Row(cells);
+        var grid = Row(cells, spans);
         grid.Padding = new Thickness(0, verticalPadding, 0, verticalPadding);
         if (tinted) grid.Background = A.Solid(A.Foreground, 0.04);
         if (_lastRule != null) _lastRule.BorderThickness = new Thickness(0, 0, 0, 1);
@@ -79,11 +83,10 @@ internal sealed class AdminInsightsTable : Grid
     {
         var widths = new double[_columns];
         foreach (var row in _grids)
-            for (var index = 0; index < row.Children.Count; index++)
+            foreach (var cell in row.Children.Cast<FrameworkElement>())
             {
-                var cell = (FrameworkElement)row.Children[index];
                 cell.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-                widths[index] = Math.Max(widths[index], cell.DesiredSize.Width);
+                if (Grid.GetColumnSpan(cell) == 1) widths[Grid.GetColumn(cell)] = Math.Max(widths[Grid.GetColumn(cell)], cell.DesiredSize.Width);
             }
         // A cell trims its text with an ellipsis at exactly its rounded desired width, which a scaled display can leave a fraction short:
         // every column gets a pixel more there, and none at a whole-number scale, where a table that fits exactly must not start to scroll.
@@ -91,6 +94,17 @@ internal sealed class AdminInsightsTable : Grid
         // header read "Data se…", a figure wrapped, a badge lost its last letter), at any scale: every column gets that much more.
         var room = Math.Max(LayoutTolerance.ColumnRoom(XamlRoot?.RasterizationScale ?? 1), ColumnSlack);
         for (var index = 0; index < widths.Length; index++) widths[index] += room;
+        // A cell that spans columns widens them, equally, only as far as the columns it covers are too narrow for it.
+        foreach (var row in _grids)
+            foreach (var cell in row.Children.Cast<FrameworkElement>().Where(cell => Grid.GetColumnSpan(cell) > 1))
+            {
+                var start = Grid.GetColumn(cell);
+                var span = Math.Min(Grid.GetColumnSpan(cell), _columns - start);
+                var covered = 0d;
+                for (var index = start; index < start + span; index++) covered += widths[index];
+                var missing = cell.DesiredSize.Width + room - covered;
+                if (missing > 0) for (var index = start; index < start + span; index++) widths[index] += missing / span;
+            }
         var intrinsic = widths.Sum();
         var width = Math.Max(intrinsic, double.IsFinite(available.Width) ? available.Width : intrinsic);
         var ratio = intrinsic > 0 ? width / intrinsic : 1;
@@ -104,15 +118,19 @@ internal sealed class AdminInsightsTable : Grid
         return base.MeasureOverride(available);
     }
 
-    private Grid Row(IReadOnlyList<UIElement> cells)
+    private Grid Row(IReadOnlyList<UIElement> cells, IReadOnlyList<int>? spans = null)
     {
         var grid = new Grid();
         for (var index = 0; index < _columns; index++) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var nextColumn = 0;
         for (var index = 0; index < cells.Count; index++)
         {
+            var span = Math.Max(1, spans != null && index < spans.Count ? spans[index] : 1);
             var cell = new Border { Child = cells[index], Padding = new Thickness(12, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center };
-            SetColumn(cell, index);
+            SetColumn(cell, nextColumn);
+            if (span > 1) SetColumnSpan(cell, span);
             grid.Children.Add(cell);
+            nextColumn += span;
         }
         _grids.Add(grid);
         foreach (var (column, alignment) in _alignment) ApplyAlignment(grid, column, alignment);
@@ -135,6 +153,17 @@ internal sealed class AdminInsightsTable : Grid
         path.StrokeThickness = 2;
         canvas.Children.Add(path);
         return new Viewbox { Width = size, Height = size, Child = canvas, IsHitTestVisible = false };
+    }
+
+    /// <summary>A share as a 64px track with its fill and the percentage in a 40px column (the official <c>ShareBar</c>, in table cells).</summary>
+    internal static UIElement ShareBar(double fill, string percent)
+    {
+        var bar = new Border { Width = Math.Clamp(fill, 0, 1) * 64, Height = 6, CornerRadius = new CornerRadius(3), Background = A.Solid(A.Primary), HorizontalAlignment = HorizontalAlignment.Left };
+        var track = new Border { Width = 64, Height = 6, CornerRadius = new CornerRadius(3), Background = A.Solid(A.Muted, 0.25), VerticalAlignment = VerticalAlignment.Center, Child = bar };
+        var label = A.Text(percent, 14, A.Foreground, trim: false);
+        label.Width = 40;
+        label.TextAlignment = TextAlignment.Right;
+        return new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right, Children = { track, label } };
     }
 
     /// <summary>A small outlined badge (<c>Badge variant="outline"</c> at 10px): the "3 profiles" and node-type chips.</summary>

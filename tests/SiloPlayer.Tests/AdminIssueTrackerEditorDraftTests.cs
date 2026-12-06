@@ -71,6 +71,47 @@ public sealed class AdminIssueTrackerEditorDraftTests
         Assert.Null(write.ClearSecrets);
     }
 
+    private static readonly AdminIssueTrackerKind Relaying = new("relay", "track", "Relaying", "", true, true, false, null, RelaysMessages: true, Categories: ["video", "subtitles"]);
+
+    [Fact]
+    public void TheRelaySwitchesAreSentOnlyForAKindThatRelaysMessages()
+    {
+        using var draft = new AdminIssueTrackerEditorDraft(null, [Relaying, Other]);
+        Assert.True(draft.RelaysMessages);
+        Assert.Equal("This tracker takes Video, Subtitles issues. Other issues stay on this server.", draft.CategoriesNote);
+        draft.Name = "Tracker";
+        var off = draft.Build();
+        Assert.False(off.RelayComments);
+        Assert.False(off.ShowTrackerMessages);
+        draft.RelayComments = true;
+        draft.ShowTrackerMessages = true;
+        var on = draft.Build();
+        Assert.True(on.RelayComments);
+        Assert.True(on.ShowTrackerMessages);
+
+        Assert.True(draft.SelectKind(Other));
+        Assert.False(draft.RelaysMessages);
+        Assert.Null(draft.CategoriesNote);
+        var older = draft.Build();
+        Assert.Null(older.RelayComments);
+        Assert.Null(older.ShowTrackerMessages);
+    }
+
+    [Fact]
+    public void EditingStartsFromTheSavedRelaySwitchesAndAServerFieldErrorLandsOnTheSwitch()
+    {
+        var source = Source with { PluginId = Relaying.PluginId, CapabilityId = Relaying.CapabilityId, RelayComments = true, ShowTrackerMessages = false, RelaysMessages = true };
+        using var draft = new AdminIssueTrackerEditorDraft(source, [Relaying]);
+        Assert.True(draft.RelayComments);
+        Assert.False(draft.ShowTrackerMessages);
+        var body = draft.Build();
+        Assert.True(body.RelayComments);
+        Assert.False(body.ShowTrackerMessages);
+
+        Assert.Null(new AdminIssueTrackerEditorDraft(null, [Other]).CategoriesNote);
+        Assert.Null(new AdminIssueTrackerEditorDraft(null, [Relaying with { Categories = [] }]).CategoriesNote);
+    }
+
     [Fact]
     public void KindChangeClearsAllConnectionValuesAndPreservesCommonSettings()
     {

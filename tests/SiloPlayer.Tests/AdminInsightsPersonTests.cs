@@ -50,6 +50,9 @@ public sealed class AdminInsightsPersonTests
         Assert.Equal(3, people.LibraryId);
         var bandwidth = Filters(("tab", "bandwidth"), ("library_id", "3")).ForDetail();
         Assert.Null(bandwidth.LibraryId);
+        var ai = Filters(("tab", "ai"), ("library_id", "3"), ("user_id", "9")).ForDetail();
+        Assert.Null(ai.LibraryId);
+        Assert.Null(ai.UserId);
     }
 
     // ── Heading, description and the picker ───────────────────

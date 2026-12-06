@@ -239,6 +239,10 @@ public sealed partial class IssueDetailPage : Page
         var tooLong = IssueDetailViewModel.CommentTooLong(text);
         CommentTooLongText.Visibility = tooLong ? Visibility.Visible : Visibility.Collapsed;
         CommentTooLongText.Text = AppStrings.Get("web.issues.report.noteTooLong", new Dictionary<string, object?> { ["max"] = IssuesApi.DescriptionMax });
+        // "Only you and the admins see comments" stops being true once comments also go to the tracker; the note says where they go instead.
+        var shared = ViewModel.Report is { CommentsSharedWithTracker: true };
+        CommentSharedText.Visibility = shared ? Visibility.Visible : Visibility.Collapsed;
+        CommentBox.PlaceholderText = shared ? "" : AppStrings.Get("web.issues.detail.commentPlaceholder", fallback: "Only you and the admins see comments");
         CommentBox.IsEnabled = !ViewModel.IsActionPending;
         CommentBox.BorderBrush = IssueUi.Resource(tooLong ? "ErrorBrush" : "InputBorderBrush");
         SendCommentButton.IsEnabled = !ViewModel.IsActionPending && IssueDetailViewModel.CanSendComment(text);
