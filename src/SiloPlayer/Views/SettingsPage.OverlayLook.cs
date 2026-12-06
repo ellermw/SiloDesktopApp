@@ -86,7 +86,7 @@ public sealed partial class SettingsPage
 
     private StackPanel BuildBadgeImageControls(string id, OverlayItemConfig config, ApiIdentityContext owner)
     {
-        var contents = new StackPanel { Spacing = 8, MaxWidth = 280 };
+        var contents = new StackPanel { Spacing = 8 };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(contents, "BadgeAdjustImages");
         ComboBox Picker(string label, string none, string? selected, Action<string?> changed)
         {
