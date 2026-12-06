@@ -231,7 +231,7 @@ public sealed partial class SettingsPage
             }
             void Paint(bool active)
             {
-                option.BorderBrush = BadgeAdjustBrush(active ? "AccentBrush" : "BorderBrush");
+                option.BorderBrush = BadgeAdjustBrush(active ? "AccentMarkBrush" : "BorderBrush");
                 if (value != null && option.Content is FrameworkElement check) check.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
                 if (value == null && option.Content is TextBlock pill) pill.Foreground = BadgeAdjustBrush(active ? "PrimaryTextBrush" : "SecondaryTextBrush");
             }

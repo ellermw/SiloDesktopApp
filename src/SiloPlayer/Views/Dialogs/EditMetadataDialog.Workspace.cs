@@ -293,7 +293,7 @@ public sealed partial class EditMetadataDialog
         foreach (var button in _workspaceTabs!.Children.OfType<Button>())
         {
             var selected = Equals(button.Tag, tab);
-            button.BorderBrush = Brush("AccentBrush");
+            button.BorderBrush = Brush("AccentMarkBrush");
             button.BorderThickness = selected ? new Thickness(0, 0, 0, 2) : new Thickness(0);
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetItemStatus(button, selected ? AppStrings.Get("web.item.images.selected", fallback: "Selected") : "");
         }

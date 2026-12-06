@@ -240,7 +240,7 @@ public sealed partial class AdminLogsPage : Page, IAdminGutterScrollPage
     private static void SetFFmpegButton(Button button, bool selected, string alternate)
     {
         var label = T("web.admin.logs.ffmpeg." + (selected ? "showingOnly" : alternate)); var caption = Text(label, 12); caption.FontWeight = Microsoft.UI.Text.FontWeights.Medium; button.Content = caption; button.Padding = new(12, 8, 12, 8); button.MinHeight = alternate == "open" ? 34 : 36; AutomationProperties.SetName(button, label);
-        button.Foreground = Brush(selected ? "AccentBrush" : "SecondaryTextBrush"); button.BorderBrush = Brush(selected ? "AccentBrush" : "BorderBrush"); button.Background = selected ? new Microsoft.UI.Xaml.Media.SolidColorBrush(((Microsoft.UI.Xaml.Media.SolidColorBrush)Brush("AccentBrush")).Color) { Opacity = 0.1 } : Brush("AppBackgroundBrush");
+        button.Foreground = Brush(selected ? "AccentBrush" : "SecondaryTextBrush"); button.BorderBrush = Brush(selected ? "AccentMarkBrush" : "BorderBrush"); button.Background = selected ? new Microsoft.UI.Xaml.Media.SolidColorBrush(((Microsoft.UI.Xaml.Media.SolidColorBrush)Brush("AccentBrush")).Color) { Opacity = 0.1 } : Brush("AppBackgroundBrush");
     }
     private static LogsNativeTable CreateTable(string stream)
     {

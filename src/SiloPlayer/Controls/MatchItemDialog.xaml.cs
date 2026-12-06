@@ -344,7 +344,7 @@ public sealed partial class MatchItemDialog : ContentDialog
         foreach (var state in new[] { "", "PointerOver", "Focused" })
         {
             box.Resources["TextControlBackground" + state] = (Brush)Application.Current.Resources["AppBackgroundBrush"];
-            box.Resources["TextControlBorderBrush" + state] = (Brush)Application.Current.Resources[state == "Focused" ? "AccentBrush" : "BorderBrush"];
+            box.Resources["TextControlBorderBrush" + state] = (Brush)Application.Current.Resources[state == "Focused" ? "AccentMarkBrush" : "BorderBrush"];
         }
     }
 
@@ -1037,7 +1037,7 @@ public sealed partial class MatchItemDialog : ContentDialog
                 }
             }
             rowBtn.Background = (SolidColorBrush)Application.Current.Resources["AccentBackgroundBrush"];
-            rowBtn.BorderBrush = (SolidColorBrush)Application.Current.Resources["AccentBrush"];
+            rowBtn.BorderBrush = (SolidColorBrush)Application.Current.Resources["AccentMarkBrush"];
             _selectedCandidate = capturedCandidate;
             _candidateScope = scope;
             ApplyStatusText.Visibility = Visibility.Collapsed;

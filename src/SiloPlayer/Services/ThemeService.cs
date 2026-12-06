@@ -225,6 +225,10 @@ public class ThemeService
         UpdateColor(res, "RingColor", colors.Ring);
         UpdateBrush(res, "RingBrush", colors.Ring);
 
+        // Marks: borders, selected-state outlines (the server accent overrides it with a 3:1 variant below)
+        UpdateColor(res, "AccentMarkColor", colors.Primary);
+        UpdateBrush(res, "AccentMarkBrush", colors.Primary);
+
         // Chart colors
         UpdateColor(res, "Chart1Color", colors.Chart1);
         UpdateColor(res, "Chart2Color", colors.Chart2);
@@ -276,6 +280,9 @@ public class ThemeService
         {
             SetToken(res, "PrimaryText", ColorFromHex(DestructiveTheme.ContrastBoost));
             SetToken(res, "Ring", ColorFromHex(DestructiveTheme.ContrastBoost));
+            // Marks read on high contrast's lighter surfaces (official #5729).
+            if (_sharedAppearance.Colors.TryGetValue("primary-mark-high-contrast", out var highContrastMark))
+                SetToken(res, "AccentMark", ColorFromHex(highContrastMark));
             SetToken(res, "TertiaryText", ColorFromHex("#B6C0CE"));
             Boost("SecondaryText", .72);
             Boost("Border", .34);
@@ -355,7 +362,7 @@ public class ThemeService
         "Error", "ErrorLabel", "SuccessLabel", // status labels read as text
     ];
     // The destructive fill is a solid button or badge fill: Highlight with HighlightText on it, like the accent.
-    private static readonly string[] SystemHighlightTokens = ["Accent", "Ring", "SidebarPrimary", "SidebarRing", "DestructiveFill"];
+    private static readonly string[] SystemHighlightTokens = ["Accent", "AccentMark", "Ring", "SidebarPrimary", "SidebarRing", "DestructiveFill"];
     private static readonly string[] SystemHighlightTextTokens = ["AccentForeground", "SidebarPrimaryForeground", "DestructiveForeground"];
 
     /// <summary>Whether a Windows contrast theme is on now.</summary>
@@ -501,6 +508,7 @@ public class ThemeService
         ["popover"] = ("PopoverBrush", "PopoverColor"),
         ["popover-foreground"] = ("PopoverForegroundBrush", "PopoverForegroundColor"),
         ["ring"] = ("RingBrush", "RingColor"),
+        ["primary-mark"] = ("AccentMarkBrush", "AccentMarkColor"),
         ["sidebar-accent-foreground"] = ("SidebarAccentForegroundBrush", "SidebarAccentForegroundColor"),
         ["sidebar-foreground"] = ("SidebarForegroundBrush", "SidebarForegroundColor"),
         ["sidebar-primary"] = ("SidebarPrimaryBrush", "SidebarPrimaryColor"),

@@ -1,4 +1,4 @@
-﻿using Microsoft.UI.Text;
+using Microsoft.UI.Text;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Core.Models.Admin;
@@ -157,7 +157,7 @@ public sealed class AutoscanInspector
         var title = Text(label, 12); title.FontWeight = FontWeights.Medium; title.Foreground = Brush(active ? "PrimaryTextBrush" : "SecondaryTextBrush"); content.Children.Add(title);
         var pill = Text(AdminText.FormatNumber(count), 11, true); pill.LineHeight = 14;
         content.Children.Add(new Border { Child = pill, Padding = new(6, 2, 6, 2), CornerRadius = new(4), Background = Tint("MutedBrush", 0.8) });
-        var frame = new Border { Child = content, BorderThickness = new(0, 0, 0, 2), BorderBrush = active ? Brush("AccentBrush") : new SolidColorBrush(Microsoft.UI.Colors.Transparent), Padding = new(4, 6, 4, 6) };
+        var frame = new Border { Child = content, BorderThickness = new(0, 0, 0, 2), BorderBrush = active ? Brush("AccentMarkBrush") : new SolidColorBrush(Microsoft.UI.Colors.Transparent), Padding = new(4, 6, 4, 6) };
         var button = Button("", "AutoscanInspectorTab_" + tab, "GhostButtonStyle"); button.Content = frame; button.Padding = new(0); button.MinHeight = 0; button.CornerRadius = new(0);
         AutomationProperties.SetName(button, label + " " + AdminText.FormatNumber(count));
         if (active) AutomationProperties.SetItemStatus(button, "selected");

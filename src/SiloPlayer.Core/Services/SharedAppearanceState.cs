@@ -68,7 +68,13 @@ public sealed class SharedAppearanceState(SettingsApi api)
         var hex = value[1..].ToUpperInvariant();
         if (hex.Length == 3) hex = string.Concat(hex.Select(c => new string(c, 2)));
         var normalized = "#" + hex;
-        colors["primary"] = colors["ring"] = colors["sidebar-primary"] = normalized;
+        colors["primary"] = colors["sidebar-primary"] = normalized;
+        // Marks (borders, the focus ring, selected-state outlines) use the accent lightened to 3:1 on Cinema Dark's lightest surface (official #5729); fills keep the stored accent.
+        if (AccentMarks.Derive(normalized) is { } marks)
+        {
+            colors["ring"] = colors["primary-mark"] = marks.Mark;
+            colors["primary-mark-high-contrast"] = marks.MarkHighContrast;
+        }
         static double Luminance(int rgb)
         {
             static double Channel(int c) => c / 255d <= .04045 ? c / 255d / 12.92 : Math.Pow((c / 255d + .055) / 1.055, 2.4);

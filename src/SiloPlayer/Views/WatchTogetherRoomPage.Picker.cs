@@ -347,7 +347,7 @@ public sealed partial class WatchTogetherRoomPage
         {
             var picked = _seriesPicked?.ContentId == id; var next = _pickerNextUpId == id;
             row.Background = new SolidColorBrush(Color.FromArgb(picked ? (byte)15 : next ? (byte)13 : (byte)0, 255, 255, 255));
-            row.BorderBrush = picked ? (Brush)Application.Current.Resources["AccentBrush"] : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+            row.BorderBrush = picked ? (Brush)Application.Current.Resources["AccentMarkBrush"] : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
         }
         foreach (var (id, text) in _pickerNextCaptions)
         {

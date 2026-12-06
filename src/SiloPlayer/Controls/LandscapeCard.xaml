@@ -218,7 +218,7 @@
             <Border
                 x:Name="CurrentItemBorder"
                 CornerRadius="12"
-                BorderBrush="{StaticResource AccentBrush}"
+                BorderBrush="{StaticResource AccentMarkBrush}"
                 BorderThickness="2"
                 Visibility="Collapsed"
                 IsHitTestVisible="False" />

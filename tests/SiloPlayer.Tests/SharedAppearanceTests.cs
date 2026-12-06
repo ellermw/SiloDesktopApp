@@ -16,7 +16,12 @@ public sealed class SharedAppearanceTests
         f.Body = JsonSerializer.Serialize(new { accent_color = accent });
         await f.State.RefreshAsync();
         Assert.Equal(expected, f.State.Colors["primary"]);
-        Assert.Equal(expected, f.State.Colors["ring"]);
+        // The focus ring is a mark: the accent lightened to 3:1 on Cinema Dark (official #5729); fills keep the stored accent.
+        var marks = AccentMarks.Derive(accent)!;
+        Assert.Equal(marks.Mark, f.State.Colors["ring"]);
+        Assert.Equal(marks.Mark, f.State.Colors["primary-mark"]);
+        Assert.Equal(marks.MarkHighContrast, f.State.Colors["primary-mark-high-contrast"]);
+        Assert.True(AccentMarks.ContrastRatio(f.State.Colors["ring"], AccentMarks.LightestSurface) >= 3);
         Assert.Equal(expected, f.State.Colors["sidebar-primary"]);
         Assert.Equal(white, f.State.Colors.ContainsKey("primary-foreground"));
         if (white) Assert.Equal("#FFFFFF", f.State.Colors["primary-foreground"]);

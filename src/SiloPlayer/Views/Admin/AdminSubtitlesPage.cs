@@ -319,7 +319,7 @@ public sealed partial class AdminSubtitlesPage : Page, IAdminNavigationGuard, IA
         {
             var selected = (string)pill.Tag == active;
             pill.Background = selected ? Tint("AccentBrush", 0.15) : Tint("MutedBrush", 0.20);
-            pill.BorderBrush = selected ? Tint("AccentBrush", 0.40) : Tint("BorderBrush", 0.60);
+            pill.BorderBrush = selected ? Tint("AccentMarkBrush", 0.40) : Tint("BorderBrush", 0.60);
             pill.Foreground = Brush(selected ? "PrimaryTextBrush" : "SecondaryTextBrush");
             AutomationProperties.SetItemStatus(pill, selected ? "pressed" : "");
         }

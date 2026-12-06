@@ -199,7 +199,7 @@ public sealed class SplitVersionsDialog : ItemScopedDialog
                     }
                     if (_applyUnconfirmed || Busy || _searching || !ScopeOwner || !VerifySearchScope(scope) || revision != _searchRevision || !_scope.IsCurrent(scope)) return;
                     _candidate = candidate; _candidateScope = scope; _changing = true; _unmatched.IsChecked = false; _changing = false;
-                    foreach (var option in _candidates.Children.OfType<Button>()) option.BorderBrush = Brush(option == choice ? "AccentBrush" : "BorderBrush"); PlanChanged();
+                    foreach (var option in _candidates.Children.OfType<Button>()) option.BorderBrush = Brush(option == choice ? "AccentMarkBrush" : "BorderBrush"); PlanChanged();
                 }; _candidates.Children.Add(choice);
             }
         }

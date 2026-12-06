@@ -182,7 +182,7 @@ public sealed partial class EditMetadataDialog
                             ? "Locked: refreshes keep this image. Click to unlock."
                             : "Unlocked: a refresh may replace this image. Click to lock."));
                     preview.IsEnabled = CanBrowseArtwork && !WritePending && _inlineSeasonPicker?.WritePending != true;
-                    preview.BorderBrush = Brush("AccentBrush");
+                    preview.BorderBrush = Brush("AccentMarkBrush");
                     preview.BorderThickness = CanBrowseArtwork && _artworkSeasonTarget == null && slot == _activeArtworkSlot ? new Thickness(1) : new Thickness(0);
                     var source = slot switch
                     {

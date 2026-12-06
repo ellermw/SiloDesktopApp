@@ -94,7 +94,7 @@ internal sealed class AdminUsersAvatarPicker : IDisposable
         foreach (var (style, button) in _styleButtons)
         {
             var on = style == _style;
-            button.BorderBrush = on ? Brush("AccentBrush") : Tint("BorderBrush", 0.8);
+            button.BorderBrush = on ? Brush("AccentMarkBrush") : Tint("BorderBrush", 0.8);
             button.Background = on ? Tint("AccentBrush", 0.08) : null;
             AutomationProperties.SetItemStatus(button, on ? "selected" : "");
         }

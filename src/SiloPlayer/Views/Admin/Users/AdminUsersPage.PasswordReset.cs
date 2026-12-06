@@ -161,7 +161,7 @@ public sealed partial class AdminUsersPage
                 if (radio.IsChecked != true && selected) radio.IsChecked = true;
                 var card = cards[key];
                 ToolTipService.SetToolTip(card, _workspace.ReceiptReview(account, PasswordResetOperation(key)) != null ? verifyReset : null);
-                card.BorderBrush = selected ? Tint("AccentBrush", 0.5) : Tint("BorderBrush", 0.7);
+                card.BorderBrush = selected ? Tint("AccentMarkBrush", 0.5) : Tint("BorderBrush", 0.7);
                 card.Background = selected ? Tint("AccentBrush", 0.06) : null;
                 card.Opacity = available ? 1 : 0.6;
             }
