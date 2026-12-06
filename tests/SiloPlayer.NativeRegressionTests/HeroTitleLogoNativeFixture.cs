@@ -1,0 +1,342 @@
+using System.Net;
+using System.Reflection;
+using System.Text;
+using System.Text.Json;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Automation.Provider;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
+using SiloPlayer.Controls;
+using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Models.Home;
+using SiloPlayer.Core.Services;
+using Windows.Foundation;
+using Windows.Graphics.Imaging;
+using Windows.Storage.Streams;
+
+/// <summary>
+/// The home hero's title logo (official #5818): a slide shows its logo in place of its text title when the profile's
+/// title art is on, the slide has a logo, is not an episode and the logo loads; the box is held empty while the choice
+/// loads; a late logo answer never lands on another slide; the logo sits at the start side. Synthetic logos and a
+/// fixture server, at 1440 and 480 wide. Selector: home-hero-title-logo.
+/// </summary>
+internal static class HeroTitleLogoNativeFixture
+{
+    private const string Host = "https://logo-fixture.invalid";
+
+    internal static async Task RunAsync(Window window, StackPanel parent)
+    {
+        var failures = new List<string>();
+        var previous = window.Content;
+        if (window.AppWindow.Presenter is OverlappedPresenter presenter) presenter.SetBorderAndTitleBar(false, false);
+        var wire = new Wire
+        {
+            ["wide.png"] = await LogoPngAsync(parent, "THE LONG ROAD", 120, Windows.UI.Color.FromArgb(255, 245, 197, 66)),
+            ["stacked.png"] = await LogoPngAsync(parent, "NORTHERN\nLIGHTS", 110, Windows.UI.Color.FromArgb(255, 120, 200, 255)),
+            ["slow.png"] = await LogoPngAsync(parent, "SLOW BURN", 120, Windows.UI.Color.FromArgb(255, 255, 120, 120)),
+            ["episode-series.png"] = await LogoPngAsync(parent, "SERIES LOGO", 120, Windows.UI.Color.FromArgb(255, 255, 255, 255)),
+        };
+        // The ownership run uses logos no earlier run fetched or cached.
+        wire["own-wide.png"] = wire.Logo("wide.png"); wire["own-stacked.png"] = wire.Logo("stacked.png");
+        using var images = new ImageService(Path.Combine(Program.ResultDirectory, "hero-logo-cache"));
+        using var http = new HttpClient(wire);
+        var api = new SiloApiClient(http);
+        api.SetBaseUrl(Host);
+        var settings = new SettingsApi(api);
+        var field = typeof(SiloPlayer.App).GetField("_services", BindingFlags.NonPublic | BindingFlags.Static)!;
+        var original = (IServiceProvider)field.GetValue(null)!;
+        field.SetValue(null, new Services(original, images, http, api, settings));
+        var hero = new HeroCarousel();
+        var stack = new StackPanel();
+        stack.Children.Add(hero);
+        var root = new Grid();
+        root.Children.Add(new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
+        window.Content = root;
+        try
+        {
+            foreach (var (width, height) in new[] { (1440, 900), (480, 900) })
+            {
+                var label = $"{width}";
+                try { await RunWidthAsync(window, root, stack, wire, width, height, failures); }
+                catch (Exception ex) { failures.Add($"{label}: {ex.Message}"); Program.Log("FAIL: " + label + ": " + ex); }
+            }
+            try { await OwnershipAsync(window, root, stack, wire); Program.Log("PASS: a late logo answer never lands on another slide."); }
+            catch (Exception ex) { failures.Add("ownership: " + ex.Message); Program.Log("FAIL: ownership: " + ex); }
+            Require(!wire.Requests.Any(path => path.Contains("episode-series", StringComparison.Ordinal)), "An episode slide fetched its series' logo.");
+            if (failures.Count > 0) throw new InvalidOperationException(string.Join(Environment.NewLine, failures));
+            Program.Log("PASS: HERO_TITLE_LOGO logo or text, held box, failed logos, live preference, start alignment and slide ownership.");
+        }
+        finally
+        {
+            window.Content = previous;
+            field.SetValue(null, original);
+        }
+    }
+
+    private static List<MediaItem> Slides() =>
+    [
+        new() { ContentId = "hero-logo-movie", Type = "movie", Title = "The Long Road", LogoUrl = $"{Host}/logo/wide.png", Year = 2026, Runtime = 123,
+            Genres = ["Adventure", "Drama"], Overview = "A long walk home across a country that has forgotten the way, told in four seasons and one very long road." },
+        new() { ContentId = "hero-logo-episode", Type = "episode", Title = "Pilot", LogoUrl = $"{Host}/logo/episode-series.png", SeasonNumber = 1, EpisodeNumber = 1, Runtime = 44,
+            Genres = ["Drama"], Overview = "The first episode keeps its own title as text, because its logo is its series' logo." },
+        new() { ContentId = "hero-logo-missing", Type = "movie", Title = "A Film With A Missing Logo", LogoUrl = $"{Host}/logo/missing.png", Year = 2025, Runtime = 98,
+            Genres = ["Comedy"], Overview = "The server answers 404 for this logo, so the slide falls back to its text title." },
+        new() { ContentId = "hero-logo-series", Type = "series", Title = "Northern Lights", LogoUrl = $"{Host}/logo/stacked.png", Year = 2024, Genres = ["Documentary"],
+            Overview = "A stacked logo narrower than its box: it must sit at the start side, not centred." },
+        new() { ContentId = "hero-logo-bad", Type = "movie", Title = "A Film With A Broken Logo", LogoUrl = $"{Host}/logo/bad.png", Year = 2023, Runtime = 101,
+            Genres = ["Thriller"], Overview = "The logo bytes are not an image, so the slide falls back to its text title." },
+    ];
+
+    private static async Task RunWidthAsync(Window window, Grid root, StackPanel stack, Wire wire, int width, int height, List<string> failures)
+    {
+        var label = $"hero-logo-{width}";
+        wire.TitleArt = true;
+        wire.SettingsGate = new TaskCompletionSource();
+        var requestsBefore = wire.Requests.Count(path => path == "/api/v2/settings/values/effective");
+        var hero = new HeroCarousel();
+        stack.Children.Clear();
+        stack.Children.Add(hero);
+        window.AppWindow.Resize(new(width, height));
+        await Settle(root);
+        hero.ItemsSource = Slides();
+        await Settle(root);
+        PauseSlideshow(hero);
+        var slides = Slides();
+        var box = (FrameworkElement)hero.FindName("HeroLogoBox");
+        var image = (Image)hero.FindName("HeroLogoImage");
+        var titleHost = (FrameworkElement)hero.FindName("HeroTitleHost");
+        var title = (TextBlock)hero.FindName("HeroTitle");
+        var boxHeight = HomeHeroTitle.LogoBoxHeight(root.ActualWidth);
+        var boxMaxWidth = HomeHeroTitle.LogoBoxMaxWidth(root.ActualWidth);
+
+        // The profile's choice is still loading: the box is held with neither text nor image.
+        await Until(() => wire.Requests.Count(path => path == "/api/v2/settings/values/effective") > requestsBefore, "preference requested");
+        Require(box.Visibility == Visibility.Visible && image.Visibility == Visibility.Collapsed && titleHost.Opacity == 0 && titleHost.ActualHeight == 0,
+            "While title art loads the box must be held with neither text nor image.");
+        Require(Math.Abs(box.ActualHeight - boxHeight) < .5, $"Held box is {box.ActualHeight}, expected {boxHeight}.");
+        await MediaParityNativeFixture.CaptureAsync(hero, $"{label}-held.png");
+        wire.SettingsGate.SetResult();
+        await Until(() => image.Visibility == Visibility.Visible && image.Source is BitmapImage, "movie logo shown");
+
+        // A movie slide with a logo.
+        await Settle(root);
+        CheckLogoLayout(hero, box, image, boxHeight, boxMaxWidth, slides[0], width);
+        Require(titleHost.Opacity == 0 && title.Text == slides[0].Title && AccessibleName(title) == slides[0].Title,
+            "The text title must remain the slide's accessible name while the logo is drawn.");
+        await MediaParityNativeFixture.CaptureAsync(hero, $"{label}-logo-movie.png");
+
+        // An episode slide keeps its title in text.
+        Next(hero); await Settle(root);
+        Require(box.Visibility == Visibility.Collapsed && titleHost.Opacity == 1 && titleHost.ActualHeight > 0 && title.Text == slides[1].Title, "An episode slide must show its own title in text.");
+        await MediaParityNativeFixture.CaptureAsync(hero, $"{label}-episode-text.png");
+
+        // A logo the server cannot find falls back to text.
+        Next(hero);
+        await Until(() => box.Visibility == Visibility.Collapsed && titleHost.Opacity == 1 && title.Text == slides[2].Title, "missing logo falls back to text");
+        await MediaParityNativeFixture.CaptureAsync(hero, $"{label}-logo-missing-text.png");
+
+        // A stacked logo narrower than its box sits at the start side.
+        Next(hero);
+        await Until(() => image.Visibility == Visibility.Visible && image.Source is BitmapImage, "series logo shown");
+        await Settle(root);
+        CheckLogoLayout(hero, box, image, boxHeight, boxMaxWidth, slides[3], width);
+        var imageInBox = Bounds(image, box);
+        Require(imageInBox.Left <= 1 && imageInBox.Width < box.ActualWidth - 20, $"A narrow logo must sit at the start (left) side of its box: {imageInBox}, box width {box.ActualWidth}.");
+        await MediaParityNativeFixture.CaptureAsync(hero, $"{label}-logo-series.png");
+
+        // A logo that does not decode falls back to text.
+        Next(hero);
+        await Until(() => box.Visibility == Visibility.Collapsed && titleHost.Opacity == 1 && title.Text == slides[4].Title, "undecodable logo falls back to text");
+        await MediaParityNativeFixture.CaptureAsync(hero, $"{label}-logo-broken-text.png");
+
+        // Title art off: the logo slide shows its text; on again: its logo.
+        Next(hero);
+        await Until(() => image.Visibility == Visibility.Visible, "wrapped to the movie logo");
+        wire.TitleArt = false; RaiseTitleArtChanged();
+        await Until(() => box.Visibility == Visibility.Collapsed && titleHost.Opacity == 1 && title.Text == slides[0].Title, "title art off shows text");
+        await MediaParityNativeFixture.CaptureAsync(hero, $"{label}-title-art-off.png");
+        wire.TitleArt = true; RaiseTitleArtChanged();
+        await Until(() => image.Visibility == Visibility.Visible && titleHost.Opacity == 0, "title art on shows the logo again");
+
+        if (width == 1440)
+        {
+            // Right-to-left: the logo sits at the start (right) side and is not mirrored.
+            Next(hero); Next(hero); Next(hero);
+            await Until(() => image.Visibility == Visibility.Visible && Equals(title.Text, slides[3].Title), "series logo again");
+            hero.FlowDirection = FlowDirection.RightToLeft;
+            await Settle(root);
+            var rtl = Bounds(image, box);
+            Require(rtl.Right >= box.ActualWidth - 1 && rtl.Left > 20, $"In right-to-left a narrow logo must sit at the start (right) side: {rtl}, box width {box.ActualWidth}.");
+            await MediaParityNativeFixture.CaptureAsync(hero, $"{label}-logo-rtl.png");
+            hero.FlowDirection = FlowDirection.LeftToRight;
+            await Settle(root);
+        }
+        Program.Log($"PASS: {label}");
+    }
+
+    private static void CheckLogoLayout(HeroCarousel hero, FrameworkElement box, Image image, double boxHeight, double boxMaxWidth, MediaItem slide, int width)
+    {
+        var meta = (FrameworkElement)hero.FindName("HeroMetaPillsRow");
+        var play = (FrameworkElement)hero.FindName("PlayButton");
+        var more = (FrameworkElement)hero.FindName("MoreInfoButton");
+        var controls = (FrameworkElement)hero.FindName("SlideControlsPanel");
+        var content = (FrameworkElement)hero.FindName("HeroContent");
+        var boxBounds = Bounds(box, hero);
+        var imageBounds = Bounds(image, hero);
+        Require(box.Visibility == Visibility.Visible && image.Visibility == Visibility.Visible, $"{slide.Title}: the logo is not drawn.");
+        Require(Math.Abs(box.ActualHeight - boxHeight) < .5, $"{slide.Title}: box height {box.ActualHeight}, expected {boxHeight}.");
+        Require(box.ActualWidth <= boxMaxWidth + .5 && box.ActualWidth <= content.ActualWidth + .5, $"{slide.Title}: box width {box.ActualWidth} exceeds {boxMaxWidth} / content {content.ActualWidth}.");
+        Require(imageBounds.Left >= boxBounds.Left - 1 && imageBounds.Right <= boxBounds.Right + 1 && imageBounds.Top >= boxBounds.Top - 1 && imageBounds.Bottom <= boxBounds.Bottom + 1,
+            $"{slide.Title}: the logo escapes its box: image {imageBounds}, box {boxBounds}.");
+        var bitmap = (BitmapImage)image.Source;
+        Require(bitmap.PixelWidth > 0 && bitmap.PixelHeight > 0, $"{slide.Title}: the logo did not decode.");
+        var sourceAspect = (double)bitmap.PixelWidth / bitmap.PixelHeight;
+        Require(Math.Abs(imageBounds.Width / imageBounds.Height - sourceAspect) / sourceAspect < .08 || imageBounds.Width >= boxBounds.Width - 1,
+            $"{slide.Title}: the logo is stretched: drawn {imageBounds.Width:F1}x{imageBounds.Height:F1}, source aspect {sourceAspect:F2}.");
+        Require(boxBounds.Left >= -1 && boxBounds.Right <= hero.ActualWidth + 1 && boxBounds.Top >= -1, $"{slide.Title}: the box is clipped by the hero: {boxBounds}.");
+        if (meta.Visibility == Visibility.Visible)
+            Require(boxBounds.Bottom <= Bounds(meta, hero).Top + 1, $"{slide.Title}: the logo box overlaps the metadata line.");
+        Require(!Intersects(boxBounds, Bounds(play, hero)) && !Intersects(boxBounds, Bounds(more, hero)), $"{slide.Title}: the logo box sits on the buttons.");
+        Require(width >= 640 || !Intersects(boxBounds, Bounds(controls, hero)), $"{slide.Title}: the logo box sits under the slide counter.");
+        Program.Log($"MEASURE {width} {slide.Title}: box={boxBounds} image={imageBounds} source={bitmap.PixelWidth}x{bitmap.PixelHeight}");
+    }
+
+    private static async Task OwnershipAsync(Window window, Grid root, StackPanel stack, Wire wire)
+    {
+        wire.TitleArt = true;
+        wire.SettingsGate = null;
+        wire.SlowGate = new TaskCompletionSource();
+        var hero = new HeroCarousel();
+        stack.Children.Clear();
+        stack.Children.Add(hero);
+        window.AppWindow.Resize(new(1440, 900));
+        await Settle(root);
+        MediaItem Slide(string id, string name, string file) => new() { ContentId = id, Type = "movie", Title = name, LogoUrl = $"{Host}/logo/{file}", Year = 2026 };
+        hero.ItemsSource = new List<MediaItem> { Slide("own-a", "Slide A", "slow.png"), Slide("own-b", "Slide B", "own-wide.png"), Slide("own-c", "Slide C", "own-stacked.png"), Slide("own-d", "Slide D", "own-wide.png") };
+        await Settle(root);
+        PauseSlideshow(hero);
+        var image = (Image)hero.FindName("HeroLogoImage");
+        var box = (FrameworkElement)hero.FindName("HeroLogoBox");
+        await Until(() => wire.Requests.Contains("/logo/slow.png"), "slide A's logo requested");
+        Require(box.Visibility == Visibility.Visible && image.Visibility == Visibility.Collapsed, "Slide A's slow logo must hold the box empty.");
+        Next(hero);
+        await Until(() => image.Visibility == Visibility.Visible && image.Source is BitmapImage, "slide B logo shown");
+        var logoB = image.Source;
+        await Until(() => wire.Requests.Contains("/logo/own-stacked.png"), "slide C's logo prefetched while B is shown");
+        Next(hero);
+        await Until(() => image.Visibility == Visibility.Visible && !ReferenceEquals(image.Source, logoB), "slide C logo shown");
+        var logoC = image.Source;
+        wire.SlowGate.SetResult();
+        await Task.Delay(500); await Settle(root);
+        Require(ReferenceEquals(image.Source, logoC) && image.Visibility == Visibility.Visible,
+            "Slide A's late logo replaced the logo of the slide now shown.");
+        Require(((TextBlock)hero.FindName("HeroTitle")).Text == "Slide C", "The title does not belong to the shown slide.");
+    }
+
+    private static async Task<byte[]> LogoPngAsync(StackPanel parent, string text, double fontSize, Windows.UI.Color color)
+    {
+        var block = new TextBlock
+        {
+            Text = text, FontSize = fontSize, FontWeight = Microsoft.UI.Text.FontWeights.ExtraBold, Foreground = new SolidColorBrush(color),
+            TextAlignment = TextAlignment.Center, CharacterSpacing = 40,
+        };
+        var host = new Border { Padding = new Thickness(12), Child = block, HorizontalAlignment = HorizontalAlignment.Left };
+        parent.Children.Add(host);
+        try
+        {
+            host.UpdateLayout(); await Task.Delay(120); host.UpdateLayout();
+            var bitmap = new RenderTargetBitmap(); await bitmap.RenderAsync(host);
+            var pixels = await bitmap.GetPixelsAsync();
+            using var stream = new InMemoryRandomAccessStream();
+            var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, stream);
+            encoder.SetPixelData(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied, (uint)bitmap.PixelWidth, (uint)bitmap.PixelHeight, 96, 96, pixels.ToArray());
+            await encoder.FlushAsync();
+            stream.Seek(0);
+            var bytes = new byte[stream.Size];
+            using var reader = new DataReader(stream.GetInputStreamAt(0));
+            await reader.LoadAsync((uint)stream.Size);
+            reader.ReadBytes(bytes);
+            return bytes;
+        }
+        finally { parent.Children.Remove(host); }
+    }
+
+    private static void RaiseTitleArtChanged()
+    {
+        var changed = typeof(SiloPlayer.ViewModels.SettingsViewModel).GetField("TitleArtPreferenceChanged", BindingFlags.NonPublic | BindingFlags.Static)?.GetValue(null) as MulticastDelegate;
+        Require(changed is not null, "No hero is listening for title-art changes.");
+        changed!.DynamicInvoke(null, EventArgs.Empty);
+    }
+
+    private static string AccessibleName(UIElement element) => FrameworkElementAutomationPeer.CreatePeerForElement(element).GetName();
+    private static void PauseSlideshow(HeroCarousel hero) => Invoke(hero, "PauseCarouselButton", onlyIf: "Pause slideshow");
+    private static void Next(HeroCarousel hero) => Invoke(hero, "NextButton");
+    private static void Invoke(HeroCarousel hero, string name, string? onlyIf = null)
+    {
+        var button = (Button)hero.FindName(name);
+        if (onlyIf is not null && AutomationProperties.GetName(button) != onlyIf) return;
+        ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)).Invoke();
+    }
+    private static async Task Settle(FrameworkElement root) { root.UpdateLayout(); await Task.Delay(120); root.UpdateLayout(); }
+    private static async Task Until(Func<bool> condition, string what)
+    {
+        for (var i = 0; i < 100; i++)
+        {
+            if (condition()) return;
+            await Task.Delay(50);
+        }
+        throw new InvalidOperationException("Timed out waiting for: " + what);
+    }
+    private static Rect Bounds(FrameworkElement element, UIElement relative) => element.TransformToVisual(relative).TransformBounds(new Rect(0, 0, element.ActualWidth, element.ActualHeight));
+    private static bool Intersects(Rect a, Rect b) => a.Left < b.Right && a.Right > b.Left && a.Top < b.Bottom && a.Bottom > b.Top;
+    private static void Require(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }
+
+    private sealed class Wire : HttpMessageHandler
+    {
+        private readonly Dictionary<string, byte[]> _logos = [];
+        internal List<string> Requests { get; } = [];
+        internal bool TitleArt { get; set; } = true;
+        internal TaskCompletionSource? SettingsGate { get; set; }
+        internal TaskCompletionSource? SlowGate { get; set; }
+        internal byte[] this[string name] { set => _logos[name] = value; }
+        internal byte[] Logo(string name) => _logos[name];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            Requests.Add(path);
+            if (path == "/api/v2/settings/values/effective")
+            {
+                if (SettingsGate is { } gate) await gate.Task.WaitAsync(ct);
+                return Json(new { items = new[] { new { key = "ui.title_art", value = TitleArt, source = "profile", scope = "profile", constrained = false } }, revision = 16 });
+            }
+            if (path.StartsWith("/logo/", StringComparison.Ordinal))
+            {
+                var name = path["/logo/".Length..];
+                if (name == "slow.png" && SlowGate is { } slow) await slow.Task.WaitAsync(ct);
+                if (name == "bad.png") return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Encoding.ASCII.GetBytes("this is not an image")) };
+                if (_logos.TryGetValue(name, out var bytes)) return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) };
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            }
+            throw new InvalidOperationException("Hero logo fixture got an unexpected request: " + path);
+        }
+
+        private static HttpResponseMessage Json(object value) => new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(value), Encoding.UTF8, "application/json") };
+    }
+
+    private sealed class Services(IServiceProvider original, ImageService images, HttpClient http, SiloApiClient api, SettingsApi settings) : IServiceProvider
+    {
+        public object? GetService(Type type)
+        {
+            if (type == typeof(ImageService)) return images;
+            if (type == typeof(HttpClient)) return http;
+            if (type == typeof(SiloApiClient)) return api;
+            if (type == typeof(SettingsApi)) return settings;
+            return original.GetService(type);
+        }
+    }
+}

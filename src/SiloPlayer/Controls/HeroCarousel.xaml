@@ -115,7 +115,7 @@
                  built-in shadow). Offset 1px down/right, pure black, 60%
                  opacity — enough to keep the title readable over bright
                  backdrops without looking like a drop shadow. -->
-            <Grid Margin="0,0,0,16">
+            <Grid x:Name="HeroTitleHost" Margin="0,0,0,16">
                 <TextBlock
                     x:Name="HeroTitleShadow"
                     HorizontalAlignment="Left"
@@ -136,6 +136,22 @@
                     FontWeight="ExtraBold"
                     TextWrapping="Wrap"
                     MaxLines="0" CharacterSpacing="-40" />
+            </Grid>
+
+            <!-- The slide's title logo (official #5818), in place of the text title above when the profile shows
+                 title art and the slide has a logo. A fixed-height box, so the details below do not move while the
+                 logo loads: held empty until the profile's choice and the image are known. The text title stays
+                 mounted (invisible, zero height) as the slide's accessible name. -->
+            <Grid x:Name="HeroLogoBox" Visibility="Collapsed" Height="80" Width="420" Margin="0,0,0,20" HorizontalAlignment="Left">
+                <Image
+                    x:Name="HeroLogoImage"
+                    Stretch="Uniform"
+                    HorizontalAlignment="Left"
+                    VerticalAlignment="Stretch"
+                    FlowDirection="LeftToRight"
+                    AutomationProperties.AccessibilityView="Raw"
+                    IsHitTestVisible="False"
+                    Visibility="Collapsed" />
             </Grid>
 
             <!-- Metadata pills row: year · IMDb badge · first 3 genres.

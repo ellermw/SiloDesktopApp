@@ -102,6 +102,7 @@ public sealed partial class HeroCarousel : UserControl
         MoreInfoIcon.Children.Add(WebUiIcon.Create("info", 16, new SolidColorBrush(Microsoft.UI.Colors.White)));
         CreateProgressRail();
         EffectiveViewportChanged += OnEffectiveViewportChanged;
+        RegisterPropertyChangedCallback(FlowDirectionProperty, (_, _) => UpdateHeroLogoAlignment());
     }
 
     private void OnEffectiveViewportChanged(FrameworkElement sender, EffectiveViewportChangedEventArgs args)
@@ -179,6 +180,7 @@ public sealed partial class HeroCarousel : UserControl
         ResumeCarouselCycleIfAllowed();
         UpdateThemeGradientColors();
         UpdateHeightFromWindow();
+        AttachHeroTitleLogo();
 
         DetachSizeRoot();
         if (XamlRoot?.Content is FrameworkElement root)
@@ -227,6 +229,7 @@ public sealed partial class HeroCarousel : UserControl
             var contentWidth = ActualWidth > 0 ? ActualWidth : width;
             HeroContent.MaxWidth = Math.Min(768, Math.Max(0, contentWidth - (gutter * 2)));
             _titleAvailableWidth = HeroContent.MaxWidth;
+            SizeHeroLogoBox(width);
             BalanceTitle();
             HeroOverview.FontSize = width >= 640 ? 16 : 14;
             HeroOverview.MaxLines = width >= 640 ? 3 : 2;
@@ -313,6 +316,7 @@ public sealed partial class HeroCarousel : UserControl
         CancelHeroTranslation();
         UnsubscribePlayer();
         CancelBackdropLoad(clearImages: false);
+        DetachHeroTitleLogo();
         DetachSizeRoot();
     }
 
@@ -426,6 +430,9 @@ public sealed partial class HeroCarousel : UserControl
         {
             CancelBackdropLoad(clearImages: true);
             CancelHeroTranslation();
+            ReleaseHeroLogoLoads();
+            _logoBitmaps.Clear();
+            ShowTitleText();
             Visibility = Visibility.Collapsed;
             return;
         }
@@ -448,6 +455,7 @@ public sealed partial class HeroCarousel : UserControl
         HeroTitle.Text = item.Title;
         HeroTitleShadow.Text = item.Title;
         BalanceTitle();
+        ApplyHeroTitle(item);
         HeroOverview.Text = item.Overview ?? "";
         HeroTranslationLabel.Visibility = !HideHeroOverview(item) && !string.IsNullOrWhiteSpace(item.Overview) && MachineTranslationPresentation.HasField(item.MachineTranslatedFields)
             ? Visibility.Visible : Visibility.Collapsed;
