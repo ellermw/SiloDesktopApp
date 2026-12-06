@@ -4,7 +4,7 @@ using SiloPlayer.Core.Models.Admin;
 
 namespace SiloPlayer.Core.Services.Admin;
 
-/// <summary>The seven Insights tabs in tab-strip order (official <c>INSIGHTS_TABS</c>).</summary>
+/// <summary>The eight Insights tabs in tab-strip order (official <c>INSIGHTS_TABS</c>).</summary>
 public enum AdminInsightsTab
 {
     /// <summary>Live streams (<c>?tab=activity</c>, the default).</summary>
@@ -15,6 +15,8 @@ public enum AdminInsightsTab
     People,
     Devices,
     Bandwidth,
+    /// <summary>AI provider token and audio usage (<c>?tab=ai</c>, official cdf344f9).</summary>
+    Ai,
 }
 
 /// <summary>Tab names, labels and which toolbar filters each tab shows (<c>AdminInsights.tsx</c>).</summary>
@@ -25,7 +27,7 @@ public static class AdminInsightsTabs
 
     public static IReadOnlyList<AdminInsightsTab> Ordered { get; } =
         [AdminInsightsTab.Activity, AdminInsightsTab.Playback, AdminInsightsTab.Titles, AdminInsightsTab.Library,
-         AdminInsightsTab.People, AdminInsightsTab.Devices, AdminInsightsTab.Bandwidth];
+         AdminInsightsTab.People, AdminInsightsTab.Devices, AdminInsightsTab.Bandwidth, AdminInsightsTab.Ai];
 
     public static string Wire(this AdminInsightsTab tab) => tab switch
     {
@@ -36,6 +38,7 @@ public static class AdminInsightsTabs
         AdminInsightsTab.People => "people",
         AdminInsightsTab.Devices => "devices",
         AdminInsightsTab.Bandwidth => "bandwidth",
+        AdminInsightsTab.Ai => "ai",
         _ => throw new ArgumentOutOfRangeException(nameof(tab), tab, "Unknown Insights tab."),
     };
 
@@ -59,14 +62,17 @@ public static class AdminInsightsTabs
     /// <summary>The shared toolbar (range, library, account, time zone) is hidden on the live tab, which brings its own search and filters.</summary>
     public static bool ShowsToolbar(this AdminInsightsTab tab) => tab != AdminInsightsTab.Activity;
 
-    /// <summary>Everything but Bandwidth, which is server-wide.</summary>
-    public static bool ShowsLibraryFilter(this AdminInsightsTab tab) => tab != AdminInsightsTab.Bandwidth;
+    /// <summary>Everything but Bandwidth and AI usage, which are kept per UTC day for the whole server (official <c>utcServerTab</c>).</summary>
+    public static bool ShowsLibraryFilter(this AdminInsightsTab tab) => !tab.IsUtcServerTab();
 
-    /// <summary>Playback, Titles, Library and Devices; People lists the accounts, Bandwidth is server-wide.</summary>
+    /// <summary>Playback, Titles, Library and Devices; People lists the accounts, Bandwidth and AI usage are server-wide.</summary>
     public static bool ShowsAccountFilter(this AdminInsightsTab tab) =>
         tab is AdminInsightsTab.Playback or AdminInsightsTab.Titles or AdminInsightsTab.Library or AdminInsightsTab.Devices;
 
-    public static bool ShowsTimezoneFilter(this AdminInsightsTab tab) => tab != AdminInsightsTab.Bandwidth;
+    public static bool ShowsTimezoneFilter(this AdminInsightsTab tab) => !tab.IsUtcServerTab();
+
+    /// <summary>Bandwidth and AI usage: server-wide, per UTC day, so only the range applies.</summary>
+    public static bool IsUtcServerTab(this AdminInsightsTab tab) => tab is AdminInsightsTab.Bandwidth or AdminInsightsTab.Ai;
 }
 
 /// <summary>A person (account, and optionally one of its profiles) a detail panel is scoped to (<c>?person=</c>, <c>?profile=</c>).</summary>
@@ -177,7 +183,7 @@ public sealed record AdminInsightsFilterState(
 
     /// <summary>
     /// The filters a detail panel honours: only those the current tab shows (an account chosen on another tab stays in the URL but is
-    /// hidden here), so Bandwidth blanks the library and the tabs without the account filter blank the account.
+    /// hidden here), so Bandwidth and AI usage blank the library and the tabs without the account filter blank the account.
     /// </summary>
     public AdminInsightsFilterState ForDetail() => this with
     {

@@ -104,6 +104,10 @@ public sealed class AdminInsightsApi(SiloApiClient client, TimeSpan? readDeadlin
     public static string BandwidthPath(AdminInsightsWindow window, bool refresh = false)
         => Build("/bandwidth", window, Scope.None, refresh);
 
+    /// <summary>AI usage is server-wide like Bandwidth: the range and time zone only (official <c>useAdminInsightsAI</c>, cdf344f9).</summary>
+    public static string AiPath(AdminInsightsWindow window, bool refresh = false)
+        => Build("/ai", window, Scope.None, refresh);
+
     // ── Reads ────────────────────────────────────────────────
 
     /// <summary>
@@ -156,6 +160,11 @@ public sealed class AdminInsightsApi(SiloApiClient client, TimeSpan? readDeadlin
     public Task<AdminInsightsBandwidth> GetBandwidthAsync(MonitorAuthorityLease lease, AdminInsightsWindow window, bool refresh = false,
         CancellationToken ct = default)
         => ReadAsync<AdminInsightsBandwidth>(lease, BandwidthPath(window, refresh), ct);
+
+    /// <summary>Token and audio usage of the AI providers. A server without the route answers 404, 405 or 501: <see cref="AdminInsightsUnsupportedException"/>.</summary>
+    public Task<AdminInsightsAI> GetAiAsync(MonitorAuthorityLease lease, AdminInsightsWindow window, bool refresh = false,
+        CancellationToken ct = default)
+        => ReadAsync<AdminInsightsAI>(lease, AiPath(window, refresh), ct);
 
     // ── Transport ────────────────────────────────────────────
 

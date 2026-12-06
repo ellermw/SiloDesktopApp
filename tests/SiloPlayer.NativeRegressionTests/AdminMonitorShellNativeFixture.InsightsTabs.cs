@@ -27,6 +27,8 @@ internal static partial class AdminMonitorShellNativeFixture
     private sealed class InsightsTabsState
     {
         public bool Fail, FailTitle, FailNextAccounts, Unsupported, Empty, RejectSaves, FullCoverage, NoRemoteNodes, ServeUsers;
+        /// <summary>AI usage: a server whose other reads work but has no <c>/ai</c> route (404), and a counting day in the middle of the window.</summary>
+        public bool AiAbsent, AiTrackingLate;
         public int AccountCount;
         public string? Layout;
         public string ETag = "\"L0\"";
@@ -115,6 +117,7 @@ internal static partial class AdminMonitorShellNativeFixture
             }
             if (path.EndsWith("/devices", StringComparison.Ordinal)) return Json(InsightsPeopleData.Devices(now, query, state));
             if (path.EndsWith("/bandwidth", StringComparison.Ordinal)) return Json(InsightsPeopleData.Bandwidth(now, query, state));
+            if (path.EndsWith("/ai", StringComparison.Ordinal)) return state.AiAbsent ? Problem(HttpStatusCode.NotFound, "not_found") : Json(InsightsAiData.Ai(now, query, state));
             var title = Regex.Match(path, "/titles/([^/]+)$");
             if (title.Success)
             {

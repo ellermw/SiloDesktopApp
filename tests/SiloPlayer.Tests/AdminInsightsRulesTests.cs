@@ -125,6 +125,7 @@ public sealed class AdminInsightsRulesTests
         // Each default is left out on its own: the live tab, 30d, the browser zone; from and to unless custom.
         Assert.Equal("/admin/insights?range=7d", (defaults with { Range = AdminInsightsRange.Days7, FromDate = "2026-01-01" }).ToQuery("America/New_York").Href);
         Assert.Equal("/admin/insights?tab=bandwidth", (defaults with { Tab = AdminInsightsTab.Bandwidth }).ToQuery("America/New_York").Href);
+        Assert.Equal("/admin/insights?tab=ai", (defaults with { Tab = AdminInsightsTab.Ai }).ToQuery("America/New_York").Href);
         Assert.Equal("/admin/insights?tz=UTC", (defaults with { Tz = "UTC" }).ToQuery("America/New_York").Href);
         Assert.Equal("/admin/insights", (defaults with { Tz = "UTC" }).ToQuery("UTC").Href);
         Assert.Equal("/admin/insights?range=all", (defaults with { Range = AdminInsightsRange.All }).ToQuery("America/New_York").Href);
@@ -213,6 +214,7 @@ public sealed class AdminInsightsRulesTests
         Assert.Equal<(long?, long?)>((4, 12), Scope("titles"));
         Assert.Equal<(long?, long?)>((4, null), Scope("people"));
         Assert.Equal<(long?, long?)>((null, null), Scope("bandwidth"));
+        Assert.Equal<(long?, long?)>((null, null), Scope("ai"));
         Assert.Equal<(long?, long?)>((4, 12), Scope("devices"));
         Assert.Equal<(long?, long?)>((4, 12), Scope("library"));
         Assert.Equal<(long?, long?)>((4, 12), Scope("playback"));
@@ -221,11 +223,18 @@ public sealed class AdminInsightsRulesTests
         Assert.True(AdminInsightsTab.Bandwidth.ShowsToolbar());
         Assert.False(AdminInsightsTab.Bandwidth.ShowsLibraryFilter());
         Assert.False(AdminInsightsTab.Bandwidth.ShowsTimezoneFilter());
+        // AI usage (cdf344f9) is server-wide per UTC day like Bandwidth: only the range applies.
+        Assert.True(AdminInsightsTab.Ai.ShowsToolbar());
+        Assert.False(AdminInsightsTab.Ai.ShowsLibraryFilter());
+        Assert.False(AdminInsightsTab.Ai.ShowsAccountFilter());
+        Assert.False(AdminInsightsTab.Ai.ShowsTimezoneFilter());
         Assert.False(AdminInsightsTab.People.ShowsAccountFilter());
         Assert.True(AdminInsightsTab.People.ShowsLibraryFilter());
-        Assert.Equal(["activity", "playback", "titles", "library", "people", "devices", "bandwidth"], AdminInsightsTabs.Ordered.Select(tab => tab.Wire()));
+        Assert.Equal(["activity", "playback", "titles", "library", "people", "devices", "bandwidth", "ai"], AdminInsightsTabs.Ordered.Select(tab => tab.Wire()));
+        Assert.True(AdminInsightsTabs.TryParse("ai", out var ai) && ai == AdminInsightsTab.Ai);
+        Assert.False(AdminInsightsTabs.TryParse("AI", out _));
         Assert.Equal(["web.admin.activity.page.title", "web.admin.insights.tabs.activity", "web.admin.insights.tabs.titles", "web.admin.insights.tabs.library",
-            "web.admin.insights.tabs.people", "web.admin.insights.tabs.devices", "web.admin.insights.tabs.bandwidth"], AdminInsightsTabs.Ordered.Select(tab => tab.LabelKey()));
+            "web.admin.insights.tabs.people", "web.admin.insights.tabs.devices", "web.admin.insights.tabs.bandwidth", "web.admin.insights.tabs.ai"], AdminInsightsTabs.Ordered.Select(tab => tab.LabelKey()));
     }
 
     [Fact]

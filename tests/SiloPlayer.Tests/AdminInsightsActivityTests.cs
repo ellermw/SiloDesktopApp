@@ -53,6 +53,7 @@ public sealed class AdminInsightsActivityTests
     [InlineData(AdminInsightsTab.People, true, true, false, true)]
     [InlineData(AdminInsightsTab.Devices, true, true, true, true)]
     [InlineData(AdminInsightsTab.Bandwidth, true, false, false, false)]
+    [InlineData(AdminInsightsTab.Ai, true, false, false, false)]
     public void SharedToolbarVisibility(AdminInsightsTab tab, bool toolbar, bool library, bool account, bool zone)
     {
         Assert.Equal((toolbar, library, account, zone), (tab.ShowsToolbar(), tab.ShowsToolbar() && tab.ShowsLibraryFilter(),
