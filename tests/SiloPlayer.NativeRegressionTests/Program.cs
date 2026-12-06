@@ -1763,6 +1763,15 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 Program.Log("PASS: native regression run completed.");
                 return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "home-save")
+            {
+                // The Home row editor's save bodies (listed_ids, official #5826), through the actual Settings page of the account-coverage host.
+                Environment.SetEnvironmentVariable("SILO_ACCOUNT_COVERAGE_CASE", "advanced");
+                Environment.SetEnvironmentVariable("SILO_ACCOUNT_ADVANCED_CASE", "home-save");
+                await AccountCoverageNativeFixture.RunAsync(parent);
+                Program.Log("PASS: native regression run completed.");
+                return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "account-coverage")
             {
                 await AccountCoverageNativeFixture.RunAsync(parent);
