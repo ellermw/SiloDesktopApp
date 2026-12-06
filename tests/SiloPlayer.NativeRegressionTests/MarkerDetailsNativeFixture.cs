@@ -98,7 +98,7 @@ internal static class MarkerDetailsNativeFixture
             using (var payload = JsonDocument.Parse("""{"file_id":8,"intro":{"start":15,"end":40,"provider":null,"confidence":null,"algorithm":null}}"""))
                 Call(player, "ApplyRealtimeMarkersUpdated", payload.RootElement);
             Expect(player.GetMarkerDetailsLabel("intro") == "Edited", "Nested-only multipart file receives its live marker update");
-            await VerifyTimingFallbackAsync(player, manager, detail);
+            await VerifyActiveFileTimingAsync(player, manager, detail);
             Set(player, "_playbackManager", null);
 
             parent.Children.Add(frame);
@@ -150,7 +150,7 @@ internal static class MarkerDetailsNativeFixture
         if (failures.Count > 0) throw new InvalidOperationException(string.Join("; ", failures));
     }
 
-    private static async Task VerifyTimingFallbackAsync(PlayerService player, PlaybackManager manager, WatchDetailResponse detail)
+    private static async Task VerifyActiveFileTimingAsync(PlayerService player, PlaybackManager manager, WatchDetailResponse detail)
     {
         detail.Versions[0].Intro = null;
         detail.Intro = new() { Start = 5, End = 30, Source = "scanner" };
@@ -178,22 +178,22 @@ internal static class MarkerDetailsNativeFixture
         Set(player, "_mpv", mpv);
         try
         {
-            // Both a range-less selected version and an absent inventory entry
-            // must retain legacy watch timing, without inheriting its labels.
+            // Neither a range-less file nor the first inventory file supplies
+            // markers merely because some are present on the watch response.
             foreach (var fileId in new[] { 7, 999 })
             {
                 typeof(PlaybackManager).GetProperty("CurrentSession")!.SetValue(manager, new PlaybackStartResponse { MediaFileId = fileId });
                 Call(player, "SendMarkersToOsc");
                 await Until(() => mpv.GetPropertyDouble("user-data/marker-fallback/file_id") == fileId);
-                foreach (var (kind, start, end) in new[] { ("intro", 5, 30), ("recap", 1, 4), ("credits", 90, 100), ("preview", 70, 75) })
+                foreach (var kind in new[] { "intro", "recap", "credits", "preview" })
                 {
-                    Check(mpv.GetPropertyDouble($"user-data/marker-fallback/{kind}_start") == start &&
-                        mpv.GetPropertyDouble($"user-data/marker-fallback/{kind}_end") == end,
-                        $"OSC lost top-level {kind} timing for file {fileId}");
-                    Check(player.GetMarkerDetailsLabel(kind) is null, "Fallback timing must not inherit primary-file provenance");
+                    Check(mpv.GetPropertyDouble($"user-data/marker-fallback/{kind}_start") == 0 &&
+                        mpv.GetPropertyDouble($"user-data/marker-fallback/{kind}_end") == 0,
+                        $"OSC inherited top-level {kind} timing for file {fileId}");
+                    Check(player.GetMarkerDetailsLabel(kind) is null, "Missing timing must not inherit primary-file provenance");
                 }
-                Check(player.ActiveIntro?.Start == 5 && player.ActiveIntro?.End == 30 && player.ActiveCredits?.Start == 90,
-                    "Native skip timing must retain the same top-level fallback");
+                Check(player.ActiveIntro is null && player.ActiveCredits is null,
+                    "Native skip timing inherited the top-level marker projection");
             }
 
             var nested = (detail.PlaybackVariants ?? []).SelectMany(variant => variant.Parts ?? [])
@@ -207,12 +207,12 @@ internal static class MarkerDetailsNativeFixture
                 mpv.GetPropertyDouble("user-data/marker-fallback/credits_end") == 105);
             Check(ReferenceEquals(detail.Intro, intro) && ReferenceEquals(detail.Recap, recap) && ReferenceEquals(detail.Preview, preview),
                 "A partial nested-file update must preserve unmentioned top-level fallback ranges");
-            Check(player.ActiveIntro?.Start == 5 && player.ActiveIntro?.End == 30 && player.ActiveCredits?.End == 105,
-                "Native timing must retain the fallback intro while applying the live credits");
-            foreach (var (kind, start, end) in new[] { ("intro", 5, 30), ("recap", 1, 4), ("preview", 70, 75) })
-                Check(mpv.GetPropertyDouble($"user-data/marker-fallback/{kind}_start") == start &&
-                    mpv.GetPropertyDouble($"user-data/marker-fallback/{kind}_end") == end,
-                    $"A partial nested-file update lost the OSC {kind} fallback");
+            Check(player.ActiveIntro is null && player.ActiveCredits?.End == 105,
+                "Native timing must apply live credits without inheriting the top-level intro");
+            foreach (var kind in new[] { "intro", "recap", "preview" })
+                Check(mpv.GetPropertyDouble($"user-data/marker-fallback/{kind}_start") == 0 &&
+                    mpv.GetPropertyDouble($"user-data/marker-fallback/{kind}_end") == 0,
+                    $"A partial nested-file update inherited top-level OSC {kind} timing");
             using (var payload = JsonDocument.Parse("""{"file_id":8,"intro":null}"""))
                 Call(player, "ApplyRealtimeMarkersUpdated", payload.RootElement);
             await Until(() => mpv.GetPropertyDouble("user-data/marker-fallback/intro_end") == 0);

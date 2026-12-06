@@ -2,7 +2,7 @@ using SiloPlayer.Core.Models.Playback;
 
 namespace SiloPlayer.Core.Services;
 
-/// <summary>Detail-page Auto intent. Playback/Resume history keeps its separate policy.</summary>
+/// <summary>Detail-page Auto intent and explicit viewer picks.</summary>
 public sealed class DetailVersionSelection
 {
     public string? EditionKey { get; private set; }
@@ -40,11 +40,11 @@ public static class DetailVersionRanking
 {
     public sealed record Edition(string Key, string? Raw, List<FileVersion> Versions, List<FileVersion> AllVersions);
 
-    public static int ResolutionScore(string? value) => value?.ToLowerInvariant() switch
+    public static int ResolutionScore(string? value) => value?.Trim().ToLowerInvariant() switch
     {
         "8k" or "4320p" => 6,
         "360p" => 0,
-        _ => VersionRanking.ResolutionScore(value) is var score && score >= 0 ? score + 1 : -1,
+        _ => VersionRanking.ResolutionScore(value?.Trim()) is var score && score >= 0 ? score + 1 : -1,
     };
 
     public static List<Edition> Editions(IReadOnlyList<FileVersion> files, IReadOnlyList<PlaybackVariant>? variants)
@@ -71,60 +71,61 @@ public static class DetailVersionRanking
             .GroupBy(entry => entry.FileId).ToDictionary(group => group.Key, group => group.First().index);
         foreach (var edition in editions)
         {
-            var sorted = edition.Versions.OrderBy(file => order.GetValueOrDefault(file.FileId, int.MaxValue)).ToList();
-            edition.Versions.Clear(); edition.Versions.AddRange(sorted);
+            RestoreServerOrder(edition.Versions);
+            RestoreServerOrder(edition.AllVersions);
         }
-        return editions.OrderBy(edition => VersionRanking.PlaybackVariantEditionPreference(
-            new PlaybackVariant { EditionKey = edition.Key, EditionRaw = edition.Raw })).ToList();
+        return editions;
+
+        void RestoreServerOrder(List<FileVersion> versions)
+        {
+            var sorted = versions.OrderBy(file => order.GetValueOrDefault(file.FileId, int.MaxValue)).ToList();
+            versions.Clear();
+            versions.AddRange(sorted);
+        }
     }
 
     public static FileVersion? Select(IReadOnlyList<FileVersion> files, IReadOnlyList<PlaybackVariant>? variants,
         WatchUserData? history, string? quality, string? preferredEditionKey = null, string? effectiveEditionKey = null)
     {
         var editions = Editions(files, variants);
-        var edition = (preferredEditionKey == null ? null : editions.FirstOrDefault(e => Same(e.Key, preferredEditionKey)))
-            ?? (effectiveEditionKey == null ? null : editions.FirstOrDefault(e => Same(e.Key, effectiveEditionKey)))
-            ?? (history?.LastEditionKey == null ? null : editions.FirstOrDefault(e => Same(e.Key, history.LastEditionKey)))
-            ?? editions.FirstOrDefault(e => e.AllVersions.Any(file => file.FileId == history?.LastFileId));
-        if (edition != null)
+        var picked = preferredEditionKey == null ? null : editions.FirstOrDefault(e => Same(e.Key, preferredEditionKey));
+        if (picked == null && variants?.FirstOrDefault() is { } recommended)
         {
-            var later = history?.PositionSeconds > 0
-                ? edition.AllVersions.FirstOrDefault(file => file.FileId == history.LastFileId
-                    && edition.Versions.All(first => first.FileId != file.FileId)) : null;
-            return later ?? Rank(edition.Versions, quality);
+            // An explicit file scope can promote a non-head file without reordering its part.
+            foreach (var part in recommended.Parts)
+                if (part.DefaultFileId is int id && part.Versions.FirstOrDefault()?.FileId != id
+                    && part.Versions.FirstOrDefault(file => file.FileId == id) is { } scoped)
+                    return scoped;
         }
-        // The cut is chosen by name first (official #4511): only the cuts in the most
-        // preferred class compete (unnamed or standard, then theatrical, then others), so a
-        // standard cut is never passed over for a longer one in better quality. Among those,
-        // cuts compete without file size: cap fit, resolution, HDR, then server order.
-        static int Preference(Edition edition) => VersionRanking.PlaybackVariantEditionPreference(
-            new PlaybackVariant { EditionKey = edition.Key, EditionRaw = edition.Raw });
-        var bestClass = editions.Count > 0 ? Preference(editions[0]) : 0;
-        var cap = ResolutionScore(quality?.Split('-')[0]);
-        return editions.Where(edition => Preference(edition) == bestClass)
-            .Select(edition => Rank(edition.Versions, quality)).OfType<FileVersion>()
-            .Select(file => new { File = file, Rank = ResolutionScore(file.Resolution) })
-            .Select(entry => new { entry.File, entry.Rank, Fit = entry.Rank < 0 ? 2 : cap < 0 || entry.Rank <= cap ? 0 : 1 })
-            .OrderBy(entry => entry.Fit).ThenBy(entry => entry.Fit == 0 ? -entry.Rank : entry.Rank)
-            .ThenByDescending(entry => entry.File.Hdr).FirstOrDefault()?.File;
+
+        var edition = picked ?? (effectiveEditionKey == null ? null : editions.FirstOrDefault(e => Same(e.Key, effectiveEditionKey)))
+            ?? (history?.LastEditionKey == null ? null : editions.FirstOrDefault(e => Same(e.Key, history.LastEditionKey)))
+            ?? editions.FirstOrDefault(e => e.AllVersions.Any(file => file.FileId == history?.LastFileId))
+            ?? editions.FirstOrDefault();
+        if (edition == null) return null;
+
+        var later = history?.PositionSeconds > 0
+            ? edition.AllVersions.FirstOrDefault(file => file.FileId == history.LastFileId
+                && edition.Versions.All(first => first.FileId != file.FileId)) : null;
+        return later ?? Rank(edition.Versions, quality);
     }
 
     public static FileVersion? Rank(IReadOnlyList<FileVersion> files, string? quality)
     {
-        IEnumerable<FileVersion> candidates = files;
-        var known = files.Where(file => ResolutionScore(file.Resolution) >= 0).ToList();
-        if (known.Count > 0) candidates = known;
         // Native quality tiers (1080p-high, etc.) share the same resolution cap.
         var cap = ResolutionScore(quality?.Split('-')[0]);
-        var aboveCap = false;
-        if (cap >= 0)
+        FileVersion? closest = null;
+        var closestRank = int.MaxValue;
+        foreach (var file in files)
         {
-            var within = candidates.Where(file => ResolutionScore(file.Resolution) is var score && score >= 0 && score <= cap).ToList();
-            aboveCap = within.Count == 0;
-            if (!aboveCap) candidates = within;
+            var rank = ResolutionScore(file.Resolution);
+            if (rank < 0) continue;
+            if (cap < 0 || rank <= cap) return file;
+            if (rank >= closestRank) continue;
+            closest = file;
+            closestRank = rank;
         }
-        return candidates.OrderBy(file => (aboveCap ? 1 : -1) * ResolutionScore(file.Resolution))
-            .ThenByDescending(file => file.Hdr).ThenByDescending(file => file.FileSize).FirstOrDefault();
+        return closest ?? files.FirstOrDefault();
     }
 
     public static FileVersion? StartVersion(FileVersion? selected, IReadOnlyList<PlaybackVariant>? variants, string? quality)

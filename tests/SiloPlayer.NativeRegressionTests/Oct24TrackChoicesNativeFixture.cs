@@ -108,8 +108,12 @@ internal static class Oct24TrackChoicesNativeFixture
             Call(page, "EnsureDetailVersionOwner");
             var selection = Get<DetailVersionSelection>(page, "_detailVersions")!;
             selection.SetQuality("720p", true);
-            Call(page, "ConfigureVersionSelectors", allFiles, variants, version, false);
+            Call(page, "ConfigureVersionSelectors", allFiles, new List<PlaybackVariant> { variants[1], variants[0] }, version, false);
             var editions = (MenuFlyout)page.FindName("EditionFlyout");
+            Require(editions.Items.OfType<MenuFlyoutItem>().Select(item => item.Tag).SequenceEqual(new[] { "extended", "" }),
+                "The Edition picker reordered the server's editions.");
+            await CaptureVersionPickersAsync(parent, editions, versionFlyout);
+            Call(page, "ConfigureVersionSelectors", allFiles, variants, version, false);
             editions.ShowAt(page); await Task.Delay(60);
             ((IInvokeProvider)new MenuFlyoutItemAutomationPeer(editions.Items.OfType<MenuFlyoutItem>().Single(item => item.Tag is string key && key == "extended")).GetPattern(PatternInterface.Invoke)).Invoke();
             Require(!VersionPinned() && Get<FileVersion>(page, "_selectedVersion")?.FileId == 44 && selection.EditionKey == "extended",
@@ -299,6 +303,34 @@ internal static class Oct24TrackChoicesNativeFixture
             ((Flyout)page.FindName("AudioTracksFlyout")).Hide(); parent.Children.Remove(page); slot.SetValue(null, previous);
         }
     }
+
+    private static async Task CaptureVersionPickersAsync(StackPanel parent, params MenuFlyout[] flyouts)
+    {
+        var surface = new StackPanel { Padding = new Thickness(12), Spacing = 10 };
+        foreach (var flyout in flyouts)
+        {
+            var presenter = new MenuFlyoutPresenter { HorizontalAlignment = HorizontalAlignment.Left };
+            foreach (var source in flyout.Items)
+                presenter.Items.Add(source switch
+                {
+                    ToggleMenuFlyoutItem toggle => new ToggleMenuFlyoutItem { Text = toggle.Text, IsChecked = toggle.IsChecked },
+                    MenuFlyoutItem item => new MenuFlyoutItem { Text = item.Text, Icon = item.Icon is SymbolIcon icon ? new SymbolIcon(icon.Symbol) : null },
+                    _ => new MenuFlyoutSeparator(),
+                });
+            surface.Children.Add(presenter);
+        }
+        parent.Children.Add(surface);
+        try
+        {
+            foreach (var width in new[] { 1440, 460 })
+            {
+                surface.Width = width;
+                await MediaParityNativeFixture.CaptureAsync(surface, $"server-order-version-pickers-{width}.png");
+            }
+        }
+        finally { parent.Children.Remove(surface); }
+    }
+
     private static async Task VerifyQualityReadsAsync(ItemDetailPage page, SiloApiClient api, Wire wire)
     {
         Call(page, "StopObservingVersionSelection");
