@@ -71,7 +71,7 @@ public sealed class DetailVersionAutoTests
     [InlineData("4320p")]
     public void EightKIsKnownAndAboveFourK(string resolution)
     {
-        var files = new[] { File(1, "2160p"), File(2, resolution) };
+        var files = new[] { File(2, resolution), File(1, "2160p") };
         Assert.Equal(2, Select(files, null, null, "auto")?.FileId);
         Assert.Equal(1, Select(files, null, null, "2160p")?.FileId);
     }
@@ -125,14 +125,15 @@ public sealed class DetailVersionAutoTests
     [Fact]
     public void ProvisionalSettingsDoNotFixEditionBeforeSuccessfulRetry()
     {
-        // Two cuts of the same name class, so they compete on quality (official #4511).
         var files = new[] { File(1, "1080p", "unrated"), File(2, "2160p", "extended") };
         var state = new DetailVersionSelection();
         state.SetQuality("1080p", settled: false);
         Assert.Equal(1, state.Resolve(files, null, null)?.FileId);
         Assert.Null(state.EditionKey);
         state.SetQuality("auto", settled: true);
-        Assert.Equal(2, state.Resolve(files, null, null)?.FileId);
+        // A newer response can supply a different order until the choice settles.
+        var reordered = files.Reverse().ToArray();
+        Assert.Equal(2, state.Resolve(reordered, null, null)?.FileId);
         Assert.Equal("extended", state.EditionKey);
         state.SetQuality("1080p", settled: true);
         Assert.Equal(2, state.Resolve(files, null, null)?.FileId);
@@ -175,7 +176,7 @@ public sealed class DetailVersionAutoTests
     {
         var state = new DetailVersionSelection();
         state.SetQuality(quality, false);
-        Assert.Equal(expected, state.Resolve([File(1, "480p"), File(2, "720p"), File(3, "1080p")], null, null)?.FileId);
+        Assert.Equal(expected, state.Resolve([File(3, "1080p"), File(2, "720p"), File(1, "480p")], null, null)?.FileId);
         Assert.Null(state.EditionKey);
     }
 
