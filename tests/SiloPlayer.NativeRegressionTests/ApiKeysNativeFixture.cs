@@ -222,12 +222,12 @@ internal static class ApiKeysNativeFixture
         await ReadEntry(page, false);
         Expect(true, "keys on");
         Check(wire.KeyListReads == 0, "keys on reads no key list");
-        Invoke(page, "ShowSettingsOverview");
-        await RevealConnections(page);
-        await Capture((FrameworkElement)page, Shot("shown-overview"));
+        // The navigation list is captured first, with the page still at its top, so the Connections group is in view.
         Invoke(page, "ShowSettingsDetail", page.FindName("PlaybackTab"));
         await Capture((FrameworkElement)page, Shot("shown-navigation"));
         Invoke(page, "ShowSettingsOverview");
+        await RevealConnections(page);
+        await Capture((FrameworkElement)page, Shot("shown-overview"));
 
         // Keys off but the profile still holds one: listed so it can be revoked.
         wire.Reset(enabled: false, keys: 1);
@@ -254,12 +254,12 @@ internal static class ApiKeysNativeFixture
         await ReadEntry(page, true);
         Expect(false, "keys off and no keys");
         Check(wire.KeyListReads == 1, "the key list was read once");
+        Invoke(page, "ShowSettingsDetail", page.FindName("PlaybackTab"));
+        await Capture((FrameworkElement)page, Shot("hidden-navigation"));
+        Check(((FrameworkElement)page.FindName("ConnectionsNavGroup")).Visibility == Visibility.Visible, "the Connections group keeps its other entries");
         Invoke(page, "ShowSettingsOverview");
         await RevealConnections(page);
         await Capture((FrameworkElement)page, Shot("hidden-overview"));
-        Check(((FrameworkElement)page.FindName("ConnectionsNavGroup")).Visibility == Visibility.Visible, "the Connections group keeps its other entries");
-        Invoke(page, "ShowSettingsDetail", page.FindName("PlaybackTab"));
-        await Capture((FrameworkElement)page, Shot("hidden-navigation"));
         // A direct request for the section falls back to the overview, as the other gated entries do.
         Invoke(page, "ShowSettingsDetail", page.FindName("ApiKeysTab"));
         Check(((FrameworkElement)page.FindName("SettingsOverviewPanel")).Visibility == Visibility.Visible && ((FrameworkElement)page.FindName("ApiKeysPanel")).Visibility != Visibility.Visible,
