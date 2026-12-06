@@ -113,6 +113,25 @@ internal static class IssueDetailNativeFixture
                 await Until(() => Visible(page, "ReopenCard"));
                 Program.Log($"PASS: issue detail at {width}px: It's fixed for me thanks the viewer and the page shows the resolved issue.");
 
+                // --- a report whose comments also go to the issue tracker (official #5828) --------------------------------
+                Require(!Visible(page, "CommentSharedText"), "an unshared report keeps the placeholder and has no tracker note");
+                page = await Open(frame, "shared-1");
+                await Until(() => Visible(page, "ReportPanel")); await Task.Delay(200);
+                var sharedBox = (TextBox)page.FindName("CommentBox");
+                Require(Visible(page, "CommentSharedText") && Text(page, "CommentSharedText") == "Comments also go to the issue tracker your server's administrators use.", "the tracker note: " + Text(page, "CommentSharedText"));
+                Require(sharedBox.PlaceholderText == "", "the 'only you and the admins' placeholder is gone: " + sharedBox.PlaceholderText);
+                RequireUnclipped(page, width, "shared report");
+                await ScrollToEnd(page);
+                await Capture(frame, $"issue-detail-shared-comments-{width}.png");
+                sharedBox.Text = "Shared with the tracker.";
+                var sharedSend = (Button)page.FindName("SendCommentButton");
+                await Until(() => sharedSend.IsEnabled);
+                wire.Comments.Clear();
+                Invoke(sharedSend);
+                await Until(() => wire.Comments.Count == 1 && sharedBox.Text.Length == 0);
+                Require(wire.Comments[0] == "{\"body\":\"Shared with the tracker.\",\"tracker_disclosure_shown\":true}", "a shared comment says the viewer was told: " + wire.Comments[0]);
+                Program.Log($"PASS: issue detail at {width}px: a shared report's comment form says comments go to the tracker, and its comment carries tracker_disclosure_shown.");
+
                 // --- closed with a note: Reopen, then a Reopen another issue covers --------------------------------------
                 page = await Open(frame, "closed-1");
                 await Until(() => Visible(page, "ReportPanel"));
@@ -412,6 +431,12 @@ internal static class IssueDetailNativeFixture
                 if (Hold is { } hold) { await hold.Task.WaitAsync(ct); Hold = null; }
                 if (id == "gone") return Problem(HttpStatusCode.NotFound, "not_found", "Issue report not found.");
                 if (id == "flaky" && FlakyFails) return Problem(HttpStatusCode.InternalServerError, "internal", "boom");
+                if (id == "shared-1")
+                {
+                    var shared = JsonSerializer.SerializeToNode(Report(id, "open"))!.AsObject();
+                    shared["comments_shared_with_tracker"] = true;
+                    return Json(shared);
+                }
                 return Json(id == "closed-1" ? Report(id, "resolved") : Report(id, Resolves > 0 && id == "open-1" ? "resolved" : "open"));
             }
             if (request.Method == HttpMethod.Delete) { Withdrawals++; return new HttpResponseMessage(HttpStatusCode.NoContent); }

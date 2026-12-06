@@ -17,6 +17,12 @@ internal static class IssueFixtures
          "revision":"rev-1","shared_with_tracker":true,"state":"available"}
         """;
 
+    /// <summary>A server with the tracker comment relay (official #5828): the new status members are present.</summary>
+    public const string StatusSharedComments = """
+        {"allowed":true,"categories":["video","audio","subtitles","metadata","version","other"],"comments_supported":true,
+         "revision":"rev-3","shared_with_tracker":true,"tracker_categories":["video","audio"],"comments_shared_with_tracker":true,"state":"available"}
+        """;
+
     public const string StatusNotAllowed = """
         {"allowed":false,"categories":["video","audio","subtitles","metadata","version","other"],"comments_supported":true,
          "revision":"rev-2","shared_with_tracker":false,"state":"available"}
@@ -40,6 +46,9 @@ internal static class IssueFixtures
            {"id":"a-3","kind":"status","author":"system","body":"","status_from":"open","status_to":"resolved","created_at":"2026-11-29T12:00:00Z"}
          ]}
         """;
+
+    /// <summary>The episode report on a server that shares its comments with the tracker (official #5828).</summary>
+    public static readonly string EpisodeReportSharedComments = EpisodeReport.Replace("\"playback_attached\":true,", "\"playback_attached\":true,\"comments_shared_with_tracker\":true,");
 
     public const string ResolvedMovieReport = """
         {"id":"rep-2","issue_id":"iss-4","status":"resolved","category":"video","receipt":false,

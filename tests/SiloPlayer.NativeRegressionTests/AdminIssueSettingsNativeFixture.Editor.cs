@@ -19,7 +19,9 @@ internal static partial class AdminIssueSettingsNativeFixture
         "connection_schema":{"key":"tracker","title":"Tracker settings","description":"","required":true,
         "json_schema":"{\"type\":\"object\",\"required\":[\"project\",\"required_secret\"],\"properties\":{\"project\":{\"type\":\"string\",\"title\":\"Project name\"},\"port\":{\"type\":\"integer\",\"title\":\"Port\"},\"required_secret\":{\"type\":\"string\",\"writeOnly\":true,\"title\":\"Required credential\"},\"optional_secret\":{\"type\":\"string\",\"writeOnly\":true,\"title\":\"Optional credential\"}}}"}},
         {"plugin_id":"other-plugin","capability_id":"issue-tracker","display_name":"Secondary kind","description":"",
-        "api_key_optional":true,"base_url_optional":true,"matches_reporters_by_email":false,"connection_schema":null}]}
+        "api_key_optional":true,"base_url_optional":true,"matches_reporters_by_email":false,"connection_schema":null},
+        {"plugin_id":"relay-plugin","capability_id":"issue-tracker","display_name":"Relaying tracker","description":"Exchanges messages",
+        "api_key_optional":true,"base_url_optional":true,"matches_reporters_by_email":false,"relays_messages":true,"categories":["video","subtitles"],"connection_schema":null}]}
         """;
 
     private sealed partial class Server
@@ -155,6 +157,20 @@ internal static partial class AdminIssueSettingsNativeFixture
             "kind switch renders the reset picker, hidden fields and enabled Save");
         Check(true, "changing kind clears URL, key, request choice and plugin fields and retains the name");
         await Capture(add, "kind-change");
+        Check(!Shown(add, "IssuesEditorRelayComments") && !Shown(add, "IssuesEditorShowTrackerMessages") && !HasText(add, "This tracker takes"),
+            "a kind that does not relay messages has no sharing switches and no categories note");
+        Choose(kind, 2);
+        await Until(() => Shown(add, "IssuesEditorRelayComments") && Shown(add, "IssuesEditorShowTrackerMessages"), "the relaying kind shows its two sharing switches");
+        Check(HasText(add, "Share comments with the tracker") && HasText(add, "Show the tracker's messages to reporters") &&
+            HasText(add, "Also send the tracker reporters' comments, the words of reports that join an issue it already has, and your replies to all reporters. Replies to one reporter stay here. Reporters are told where they write.") &&
+            HasText(add, "Reporters see the messages the tracker wrote for them, as a reply from the administrators. You always see every message.") &&
+            HasText(add, "This tracker takes Video, Subtitles issues. Other issues stay on this server.") &&
+            !Find<ToggleSwitch>(add, "IssuesEditorRelayComments")!.IsOn,
+            "a kind that relays messages shows both switches off, their descriptions and the categories it takes");
+        Find<ToggleSwitch>(add, "IssuesEditorRelayComments")!.IsOn = true;
+        await Capture(add, "relays-messages", bottom: true);
+        Choose(kind, 0);
+        await Until(() => !Shown(add, "IssuesEditorRelayComments"), "the sharing switches leave with the kind");
         Choose(kind, 0);
         Choose(request, 1);
         TextField(add, SchemaPrefix + "project").Text = "Native project";

@@ -62,6 +62,8 @@ public sealed record AdminIssueReport
     public string ReporterName { get; init; } = "";
     public string Description { get; init; } = "";
     public long? PositionMs { get; init; }
+    /// <summary>Official #5828: for a report that joined an issue already filed, whether its words reached the tracker; absent when never shared.</summary>
+    public string? RelayState { get; init; }
     public DateTimeOffset CreatedAt { get; init; }
     public AdminIssueClientObservations? ClientObservations { get; init; }
     public AdminIssuePlayback? PlaybackContext { get; init; }
@@ -108,6 +110,8 @@ public sealed record AdminIssueActivity
     public string? ReportId { get; init; }
     public string? StatusFrom { get; init; }
     public string? StatusTo { get; init; }
+    /// <summary>Official #5828: for a comment shared with the tracker, <c>pending</c>, <c>sent</c>, <c>failed</c> or <c>canceled</c>; absent when never shared or on an older server.</summary>
+    public string? RelayState { get; init; }
     public DateTimeOffset CreatedAt { get; init; }
 }
 
@@ -137,7 +141,13 @@ public sealed record AdminIssueSettings(bool Enabled, string? ActiveTrackerConne
 public sealed record AdminIssueSettingsUpdate(bool? Enabled = null, string? ActiveTrackerConnectionId = null);
 
 public sealed record AdminIssueTrackerKind(string PluginId, string CapabilityId, string DisplayName, string Description,
-    bool ApiKeyOptional, bool BaseUrlOptional, bool MatchesReportersByEmail, AdminPluginConfigSchema? ConnectionSchema);
+    bool ApiKeyOptional, bool BaseUrlOptional, bool MatchesReportersByEmail, AdminPluginConfigSchema? ConnectionSchema,
+    bool RelaysMessages = false, IReadOnlyList<string>? Categories = null)
+{
+    /// <summary>Official #5828: the issue categories the tracker takes; empty (or an older server) takes every one.</summary>
+    [JsonIgnore]
+    public IReadOnlyList<string> TrackerCategories => Categories ?? [];
+}
 
 public sealed record AdminIssueTrackerConnection
 {
@@ -151,6 +161,13 @@ public sealed record AdminIssueTrackerConnection
     public IReadOnlyList<string> SecretConfigSet { get; init; } = [];
     public bool Enabled { get; init; }
     public bool MatchByEmail { get; init; }
+    /// <summary>Official #5828: comments are shared with the tracker. False on an older server.</summary>
+    public bool RelayComments { get; init; }
+    /// <summary>Official #5828: reporters see the tracker's messages written for them. False on an older server.</summary>
+    public bool ShowTrackerMessages { get; init; }
+    /// <summary>Official #5828: the tracker's plugin exchanges messages, as it last declared.</summary>
+    public bool RelaysMessages { get; init; }
+    public IReadOnlyList<string> Categories { get; init; } = [];
     public string Namespace { get; init; } = "";
     public string? RequestIntegrationId { get; init; }
     public DateTimeOffset? LastCheckAt { get; init; }
@@ -170,6 +187,10 @@ public class AdminIssueTrackerConnectionWrite
     public IReadOnlyList<string>? ClearSecrets { get; init; }
     public bool? Enabled { get; init; }
     public bool? MatchByEmail { get; init; }
+    /// <summary>Official #5828: sent only for a kind that relays messages; an older server refuses the member.</summary>
+    public bool? RelayComments { get; init; }
+    /// <summary>Official #5828: sent only for a kind that relays messages.</summary>
+    public bool? ShowTrackerMessages { get; init; }
     public string? RequestIntegrationId { get; init; }
 }
 
