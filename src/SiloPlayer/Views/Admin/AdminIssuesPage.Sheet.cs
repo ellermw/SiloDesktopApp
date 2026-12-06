@@ -261,6 +261,18 @@ public sealed partial class AdminIssuesPage
         head.Children.Add(reply);
         head.Children.Add(meta);
         card.Children.Add(head);
+        // The reporter and Reply sit on one baseline: both are centred in the row, but their font sizes differ, so nudge the button.
+        var nudge = new Microsoft.UI.Xaml.Media.TranslateTransform();
+        reply.RenderTransform = nudge;
+        void AlignBaseline()
+        {
+            if (!name.IsLoaded || FindLabel(reply) is not { } label) return;
+            var delta = name.TransformToVisual(head).TransformPoint(new(0, (float)name.BaselineOffset)).Y -
+                label.TransformToVisual(head).TransformPoint(new(0, (float)label.BaselineOffset)).Y;
+            if (Math.Abs(delta) > .25) nudge.Y += delta;
+        }
+        head.SizeChanged += (_, _) => AlignBaseline();
+        reply.Loaded += (_, _) => AlignBaseline();
         var empty = string.IsNullOrEmpty(report.Description);
         var description = IssueUi.Text(empty ? T("sheet.noDescription") : report.Description, muted: empty);
         description.TextReadingOrder = TextReadingOrder.DetectFromContent;
@@ -286,6 +298,14 @@ public sealed partial class AdminIssuesPage
                 Background = Tint("MutedBrush", .25), BorderBrush = Tint("BorderBrush", .6), BorderThickness = new(1), CornerRadius = new(6),
             }, id + report.Id));
         }
+    }
+
+    private static TextBlock? FindLabel(DependencyObject root)
+    {
+        if (root is TextBlock text && text.Text.Length > 0) return text;
+        for (var index = 0; index < Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(root); index++)
+            if (FindLabel(Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(root, index)) is { } found) return found;
+        return null;
     }
 
     /// <summary>The position in the title as a mono chip with a clock (<c>bg-muted rounded px-1.5 py-0.5 font-mono text-[0.6875rem]</c>).</summary>
