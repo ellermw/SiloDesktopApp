@@ -273,6 +273,7 @@ internal static class ApiKeysNativeFixture
         await late;
         Check(!IsListed(page), "a keys-on answer that arrives after a profile switch does not list the entry for the new profile");
         // A listed entry does not carry over to another profile either.
+        Invoke(page, "ResetApiKeysEntryOwner");
         SetListed(page, true);
         Invoke(page, "ResetApiKeysEntryOwner");
         Check(IsListed(page), "the same profile keeps its answer between visits");
