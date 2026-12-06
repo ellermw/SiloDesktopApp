@@ -696,6 +696,8 @@ internal sealed class LogsDetailSheet : Grid
         _titleIcon.Visibility = titleAction != null && titleLinkIcon ? Visibility.Visible : Visibility.Collapsed;
         SetBar(bar);
         _description.Text = description;
+        // With an action bar (the issue sheet) an empty description is screen-reader only, as in the WebUI, and leaves no gap.
+        _description.Visibility = bar != null && description.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         _scroll.Content = body;
         if (!ReferenceEquals(_footer.Content, footer)) _footer.Content = footer;
         if (footer != null && _layout.RowDefinitions.Count == 2)

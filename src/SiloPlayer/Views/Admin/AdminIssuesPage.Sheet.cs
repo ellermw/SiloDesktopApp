@@ -143,13 +143,19 @@ public sealed partial class AdminIssuesPage
                 var item = IssueUi.ActivityItem(AdminIssueSheet.Author(issue, entry), entry.CreatedAt,
                     entry.Kind, entry.StatusTo, entry.Body, heading);
                 // The marker sits on the rule: size-2 circle, bg-border, with a 2px ring in the page colour.
+                var ring = new Microsoft.UI.Xaml.Shapes.Ellipse
+                {
+                    Width = 12, Height = 12, Margin = new(-23, 4, 0, 0), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
+                    Fill = Brush("AppBackgroundBrush"), IsHitTestVisible = false,
+                };
                 var dot = new Microsoft.UI.Xaml.Shapes.Ellipse
                 {
                     Width = 8, Height = 8, Margin = new(-21, 6, 0, 0), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
-                    Fill = Brush("BorderBrush"), Stroke = Brush("AppBackgroundBrush"), StrokeThickness = 2, IsHitTestVisible = false,
+                    Fill = Brush("BorderBrush"), IsHitTestVisible = false,
                 };
+                AutomationProperties.SetAccessibilityView(ring, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
                 AutomationProperties.SetAccessibilityView(dot, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
-                entries.Children.Add(new Grid { Children = { item, dot } });
+                entries.Children.Add(new Grid { Children = { item, ring, dot } });
             }
             timeline.Children.Add(new Border
             {
@@ -219,7 +225,7 @@ public sealed partial class AdminIssuesPage
         avatarText.Foreground = Brush("SecondaryTextBrush");
         var avatar = new Border
         {
-            Width = 28, Height = 28, CornerRadius = new(14), Background = Brush("MutedBrush"), Child = avatarText,
+            Width = 28, Height = 28, CornerRadius = new(14), Background = Brush("SecondaryBackgroundBrush"), Child = avatarText,
             VerticalAlignment = VerticalAlignment.Top, IsHitTestVisible = false,
         };
         AutomationProperties.SetAccessibilityView(avatar, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
@@ -317,7 +323,7 @@ public sealed partial class AdminIssuesPage
         text.Foreground = Brush("PrimaryTextBrush");
         var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Children = { IssueUi.Icon("clock", 10, Brush("PrimaryTextBrush")), text } };
         content.Children[0].Opacity = .7;
-        var chip = new Border { Child = content, CornerRadius = new(4), Padding = new(6, 1, 6, 1), Background = Brush("MutedBrush"), VerticalAlignment = VerticalAlignment.Center };
+        var chip = new Border { Child = content, CornerRadius = new(4), Padding = new(6, 1, 6, 1), Background = Brush("SecondaryBackgroundBrush"), VerticalAlignment = VerticalAlignment.Center };
         AutomationProperties.SetName(chip, position);
         return chip;
     }

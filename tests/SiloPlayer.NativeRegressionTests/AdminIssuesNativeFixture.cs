@@ -185,7 +185,7 @@ internal static partial class AdminIssuesNativeFixture
             issue["provider_ids"] = System.Text.Json.Nodes.JsonNode.Parse("""{"tmdb":"12345","imdb":"tt1234567","tvdb":"9001"}""");
             issue["episode_provider_ids"] = System.Text.Json.Nodes.JsonNode.Parse("""{"tvdb":"9002"}""");
             issue["files"] = System.Text.Json.Nodes.JsonNode.Parse("""
-                [{"file_id":"41","file_path":"/media/tv/Sample Series/Season 02/Sample.Series.S02E03.2160p.HDR.mkv","library_name":"TV Shows","label":"2160p HDR Â· HEVC",
+                [{"file_id":"41","file_path":"/media/tv/Sample Series/Season 02/Sample.Series.S02E03.2160p.HDR.mkv","library_name":"TV Shows","label":"2160p HDR · HEVC",
                   "hdr":true,"resolution":"2160p","video_codec":"hevc","file_size":4831838208,"present":true}]
                 """);
             switch (Variant)
@@ -194,8 +194,8 @@ internal static partial class AdminIssuesNativeFixture
                     issue["version"] = null;
                     issue["target"] = System.Text.Json.Nodes.JsonNode.Parse("""{"kind":"movie","title":"Sample Film","content_id":"movie","year":2023}""");
                     issue["files"] = System.Text.Json.Nodes.JsonNode.Parse("""
-                        [{"file_id":"51","file_path":"/media/movies/Sample Film (2023)/Sample.Film.2023.2160p.mkv","library_name":"Movies","label":"2160p HDR Â· HEVC","hdr":true,"file_size":10737418240,"present":true},
-                         {"file_id":"52","file_path":"/media/movies/Sample Film (2023)/Sample.Film.2023.1080p.mkv","library_name":"Movies","label":"1080p Â· H264","hdr":false,"file_size":4294967296,"present":true},
+                        [{"file_id":"51","file_path":"/media/movies/Sample Film (2023)/Sample.Film.2023.2160p.mkv","library_name":"Movies","label":"2160p HDR · HEVC","hdr":true,"file_size":10737418240,"present":true},
+                         {"file_id":"52","file_path":"/media/movies/Sample Film (2023)/Sample.Film.2023.1080p.mkv","library_name":"Movies","label":"1080p · H264","hdr":false,"file_size":4294967296,"present":true},
                          {"file_id":"53","file_path":"D:\\Media\\Old\\Sample Film.avi","hdr":false,"present":false}]
                         """);
                     issue["episode_provider_ids"] = null;
@@ -447,7 +447,7 @@ internal static partial class AdminIssuesNativeFixture
                 AutomationProperties.GetName(chip) == $"Open {link.Item1} ({link.Item2})" && HasText(chip, $"{link.Item1} {link.Item2}")),
             "the sheet heading shows the year, the season and episode and a link per metadata provider");
         Check(Find<FrameworkElement>(sheet, "AdminIssueFiles") is { } files && HasText(files, "File") &&
-            HasText(files, "2160p HDR Â· HEVC") && HasText(files, "TV Shows") && HasText(files, "4.5 GB") &&
+            HasText(files, "2160p HDR · HEVC") && HasText(files, "TV Shows") && HasText(files, "4.5 GB") &&
             HasText(files, "/media/tv/Sample Series/Season 02/Sample.Series.S02E03.2160p.HDR.mkv") &&
             Find<Button>(files, "AdminIssueCopyPath") != null && !HasText(files, "Showing all current versions"),
             "the files section shows the reported version's file, its library, size and a copy button");
@@ -456,14 +456,15 @@ internal static partial class AdminIssuesNativeFixture
             Find<Button>(bar, "AdminIssueCopyMore")?.Flyout is MenuFlyout menu &&
             menu.Items.OfType<MenuFlyoutItem>().Select(item => item.Text).SequenceEqual(["Copy summary", "Copy issue link", "Copy item link", "Copy file path"]),
             "the action bar has the status actions, the copy split button and its menu");
-        Click(sheet, "AdminIssueCopySummary");
-        await Until(() => AutomationProperties.GetItemStatus(Find<Button>(sheet, "AdminIssueCopySummary")!) == "copied", "summary copied to the clipboard");
         await Captures(window, host, accessibility, "sheet-facts", sheet, offset: 0);
         Find<Expander>(sheet, "AdminIssuePlayback_r1")!.IsExpanded = true;
         Find<Expander>(sheet, "AdminIssueClient_r1")!.IsExpanded = true;
         await Until(() => HasText(sheet, "kbps") && HasText(sheet, "libmpv"), "expanded playback and client details");
         await Captures(window, host, accessibility, "sheet-playback", sheet, offset: 560);
         await Captures(window, host, accessibility, "sheet-timeline", sheet, offset: double.PositiveInfinity);
+        // The copy confirmation (a toast and a check mark) comes after the captures so it does not cover the heading in them.
+        Click(sheet, "AdminIssueCopySummary");
+        await Until(() => AutomationProperties.GetItemStatus(Find<Button>(sheet, "AdminIssueCopySummary")!) == "copied", "summary copied to the clipboard");
         Click(sheet, "LogsDetailClose");
         await Until(() => page.Issue == null && FocusManager.GetFocusedElement(host.XamlRoot) is Button button &&
             AutomationProperties.GetAutomationId(button) == "AdminIssueRow_primary", "focus returns to the issue row");
@@ -500,11 +501,14 @@ internal static partial class AdminIssuesNativeFixture
                         Find<Button>(sheet, "AdminIssueCopyMore")?.Flyout is MenuFlyout older &&
                         older.Items.OfType<MenuFlyoutItem>().Select(item => item.Text).SequenceEqual(["Copy summary", "Copy issue link", "Copy item link"]),
                         "a server without the media fields shows no poster, links or files and still offers the actions and the summary");
-                    Click(sheet, "AdminIssueCopySummary");
-                    await Until(() => AutomationProperties.GetItemStatus(Find<Button>(sheet, "AdminIssueCopySummary")!) == "copied", "older-server summary copied");
                     break;
             }
             await Captures(window, host, accessibility, "sheet-" + variant, sheet, offset: 0);
+            if (variant == "older")
+            {
+                Click(sheet, "AdminIssueCopySummary");
+                await Until(() => AutomationProperties.GetItemStatus(Find<Button>(sheet, "AdminIssueCopySummary")!) == "copied", "older-server summary copied");
+            }
             Click(sheet, "LogsDetailClose");
             await Until(() => page.Issue == null, "sheet closes after the " + variant + " variant");
         }
