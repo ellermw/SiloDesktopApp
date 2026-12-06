@@ -35,6 +35,7 @@ internal static class PartyPickerNativeFixture
 
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "episode-air-date-party")
             {
+                await CheckEpisodeRange(page);
                 await CheckEpisodeDates(page, handler);
                 await CheckGutters(page);
                 return;
@@ -183,6 +184,37 @@ internal static class PartyPickerNativeFixture
         Program.Log("PASS: numbered and dated Watch Together picker rows, confirmation, and English suggestion subtitle.");
     }
 
+    private static async Task CheckEpisodeRange(WatchTogetherRoomPage page)
+    {
+        await Select(page, "multi-episode");
+        var row = Items(page).Single();
+        Invoke(page, "ShowSeriesEpisodePick", row);
+        await (Task)Invoke(page, "LoadCandidateMemberStateAsync", row)!;
+        var number = new TextBlock { Tag = row };
+        Invoke(page, "EpisodeNumber_Loaded", number, new RoutedEventArgs());
+        if (number.Text != "E4–5" || Named<TextBlock>(page, "PickerPickTitle").Text != "S6 E4–E5 “The Observatory”" ||
+            Named<TextBlock>(page, "CandidateMeta").Text != "multi-episode · S6 E4–E5")
+            throw new InvalidOperationException("The Watch Together picker lost the episode range on the row or confirmation.");
+
+        var originalWidth = page.Width;
+        try
+        {
+            foreach (var width in new[] { 1440, 480 })
+            {
+                page.Width = width;
+                page.UpdateLayout();
+                await Task.Delay(150);
+                await MediaParityNativeFixture.CaptureAsync(page, $"multi-episode-party-picker-{width}.png");
+            }
+        }
+        finally
+        {
+            page.Width = originalWidth;
+            page.UpdateLayout();
+        }
+        Program.Log("PASS: Watch Together picker range and confirmation at 1440px and 480px.");
+    }
+
     // Scrollbar gutter: the episode list, the rail's activity list and the narrow People/Activity sheet each fit short content with no
     // gutter and scroll long content with their rows clear of the bar, at default and Extra Large text.
     private static async Task CheckGutters(WatchTogetherRoomPage page)
@@ -303,6 +335,12 @@ internal static class PartyPickerNativeFixture
             if (path.EndsWith("/episodes"))
             {
                 var parts = path.Split('/'); var series = parts[5]; var season = int.Parse(parts[7]); EpisodeRoutes.Add((series, season));
+                if (series == "multi-episode") return Reply(new { items = new[]
+                {
+                    new { content_id = "range", season_number = season, episode_number = 4, episode_number_end = 5,
+                        title = "The Observatory", runtime = 86, files = new[] { new { file_id = 4 } },
+                        spanned_episodes = new[] { new { content_id = "folded", episode_number = 5, title = "A Signal in the Dark" } } },
+                } });
                 if (series == "long-series") return Reply(new { items = Enumerable.Range(1, 30).Select(number => new
                     { content_id = $"long-series-{number}", season_number = season, episode_number = number, title = $"Episode {number}", runtime = 25,
                         overview = "Two lines of episode description for the bounded scrolling fixture.", files = new[] { new { file_id = number } } }).ToArray() });

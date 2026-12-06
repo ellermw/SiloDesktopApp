@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Localization;
@@ -41,6 +42,7 @@ internal static class EpisodeAirDateNativeFixture
                 await CheckCards(host, width);
                 await CheckDetail(host, width, height, "air_date");
                 await CheckDetail(host, width, height, null);
+                await CheckEpisodeRange(host, width, height);
             }
         }
         finally
@@ -146,6 +148,100 @@ internal static class EpisodeAirDateNativeFixture
     private static MediaItem Card(string id, string series, string title, int season, int episode, string? mode)
         => new() { ContentId = id, SeriesId = id + "-series", SeriesTitle = series, Title = title, Type = "episode",
             SeasonNumber = season, EpisodeNumber = episode, EpisodeLabels = mode, AirDate = Date, PositionSeconds = 300, DurationSeconds = 1200 };
+
+    private static async Task CheckEpisodeRange(Grid host, int width, int height)
+    {
+        const string firstTitle = "The Observatory";
+        const string laterTitle = "A Signal in the Dark";
+        const string laterOverview = "An unexpected signal leads the team back to the observatory.";
+        var page = new ItemDetailPage { Width = width, Height = height };
+        host.Children.Add(page);
+        try
+        {
+            var row = new Episode
+            {
+                ContentId = "fixture-range", SeasonNumber = 1, EpisodeNumber = 2, EpisodeNumberEnd = 3,
+                Title = firstTitle, Runtime = 86, Overview = "A new team arrives at a remote observatory.",
+                SpannedEpisodes = [new()
+                {
+                    ContentId = "fixture-folded", EpisodeNumber = 3, Title = laterTitle,
+                    Overview = laterOverview, MachineTranslatedFields = ["overview"],
+                }],
+            };
+            var next = new Episode { ContentId = "fixture-next", SeasonNumber = 1, EpisodeNumber = 4, Title = "Next episode" };
+            page.ViewModel.Item = new MediaItemDetail
+            {
+                Type = "season", ContentId = "fixture-season", SeasonNumber = 1, Title = "Season 1",
+                SeriesTitle = "Night Signals", EpisodeCount = 3,
+            };
+            page.ViewModel.Episodes.Add(row);
+            page.ViewModel.Episodes.Add(next);
+            Call(page, "UpdateUI");
+            Call(page, "BuildEpisodeRows");
+            Call(page, "UpdateResponsiveLayout", (double)width);
+            page.UpdateLayout();
+            var grid = Named<Grid>(page, "EpisodesPanel");
+            var captions = Descendants(grid).OfType<EpisodeCardCaption>().ToArray();
+            Require(captions.Length == 2 && captions[0].TitleText.Text == "S01E02–E03 · " + firstTitle &&
+                AutomationProperties.GetName(captions[0].TitleText) == "Season 1, Episodes 2 to 3, " + firstTitle &&
+                Descendants(captions[0]).OfType<TextBlock>().Any(text => text.Text == "2 episodes") &&
+                !Descendants(captions[1]).OfType<Border>().Any(border => border.Name == "EpisodeRangeBadge"),
+                "Season episode cards did not distinguish the range row from the single episode.");
+            await MediaParityNativeFixture.CaptureAsync(grid, $"multi-episode-season-{width}.png");
+
+            var rows = (List<Episode>)typeof(ItemDetailPage).GetField("_siblingEpisodes",
+                BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(page)!;
+            rows.Add(row);
+            page.ViewModel.Item = new MediaItemDetail
+            {
+                Type = "episode", ContentId = row.ContentId, SeriesId = "fixture-series", SeriesTitle = "Night Signals",
+                SeasonNumber = 1, EpisodeNumber = 2, Title = firstTitle, Overview = row.Overview,
+                UserData = new() { Played = true },
+            };
+            Call(page, "UpdateUI");
+            Call(page, "UpdateEpisodeRangePresentation");
+            var breadcrumb = Named<Panel>(page, "BreadcrumbPanel");
+            Require(breadcrumb.Children.OfType<TextBlock>().Last().Text == "Episodes 2–3",
+                "The range row lost its episode breadcrumb when it was the only season row.");
+            var tabs = Named<StackPanel>(page, "EpisodePartsTabs");
+            var buttons = tabs.Children.OfType<ToggleButton>().ToArray();
+            Require(buttons.Length == 2 && buttons[0].IsTabStop && !buttons[1].IsTabStop,
+                "A differing pair should have two buttons and one tab stop.");
+            var expectedCode = width < 640 ? "E03" : $"E03 · {laterTitle}";
+            Require(((TextBlock)buttons[1].Content).Text == expectedCode, "Responsive episode part label was wrong.");
+            var last = (int)Call(page, "EpisodePartIndexForKey", Windows.System.VirtualKey.End, 0)!;
+            Require(last == 1 && (int)Call(page, "EpisodePartIndexForKey", Windows.System.VirtualKey.Left, 0)! == 1,
+                "Episode part keyboard navigation did not reach the last tab or wrap.");
+            Call(page, "SelectEpisodePart", last);
+            Require(buttons[1].IsTabStop && !buttons[0].IsTabStop &&
+                Named<ExpandableDescription>(page, "OverviewText").Text == laterOverview &&
+                Named<TextBlock>(page, "OverviewTranslationLabel").Visibility == Visibility.Visible,
+                "The selected part did not display its overview and translation label.");
+            page.UpdateLayout();
+            await MediaParityNativeFixture.CaptureAsync(Named<FrameworkElement>(page, "HeroInfoPanel"),
+                $"multi-episode-parts-{width}.png");
+
+            page.ViewModel.Item = new MediaItemDetail
+            {
+                Type = "episode", ContentId = "fixture-folded", SeriesId = "fixture-series", SeriesTitle = "Night Signals",
+                SeasonNumber = 1, EpisodeNumber = 3, Title = laterTitle, Overview = laterOverview,
+            };
+            Call(page, "UpdateUI");
+            Call(page, "UpdateEpisodeRangePresentation");
+            rows.Add(next);
+            var currentIndex = (int)Call(page, "BuildSiblingEpisodeCards")!;
+            var link = Named<HyperlinkButton>(page, "EpisodePartOfLink");
+            Require(currentIndex == 0 && Equals(link.Tag, row.ContentId) &&
+                Descendants(link).OfType<TextBlock>().Any(text => text.Text == "Part of S01E02–E03 · " + firstTitle) &&
+                breadcrumb.Children.OfType<TextBlock>().Last().Text == "Episode 3" && tabs.Children.Count == 0,
+                "The folded episode did not link to and highlight the containing episode row.");
+            page.UpdateLayout();
+            await MediaParityNativeFixture.CaptureAsync(Named<FrameworkElement>(page, "HeroInfoPanel"),
+                $"multi-episode-folded-{width}.png");
+            Program.Log($"PASS: season range card, detail part descriptions and folded-episode link and rail identity at {width}px.");
+        }
+        finally { host.Children.Remove(page); }
+    }
 
     private static T Named<T>(FrameworkElement owner, string name) where T : class
         => (T)owner.FindName(name);

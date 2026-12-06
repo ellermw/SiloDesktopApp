@@ -24,10 +24,12 @@ public static class EpisodeLabels
     public static string WithTitle(string dateLabel, string? title)
         => string.IsNullOrEmpty(title) ? dateLabel : $"{dateLabel} •\u00a0{title}";
 
-    public static string PartySubtitle(string? mode, string? airDate, int season, int episode)
+    public static string PartySubtitle(string? mode, string? airDate, int season, int episode, long? episodeNumberEnd = null)
         => ParseAirDate(mode, airDate) is { } day
             ? day.ToString("MMM d, yyyy", CultureInfo.GetCultureInfo("en-US"))
-            : FormattableString.Invariant($"S{season} E{episode}");
+            : EpisodeRange.End(episode, episodeNumberEnd) is { } end
+                ? FormattableString.Invariant($"S{season} E{episode}–E{end}")
+                : FormattableString.Invariant($"S{season} E{episode}");
 
     private static DateTime? ParseAirDate(string? mode, string? value)
         => UsesAirDate(mode) && DateTime.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture,
