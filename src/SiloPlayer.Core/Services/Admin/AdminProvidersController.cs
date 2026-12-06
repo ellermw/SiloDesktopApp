@@ -323,7 +323,12 @@ public sealed class AdminProvidersController : IDisposable
         }
     }
 
-    public async Task<AdminSubtitleProviderEditor?> GetSubtitleEditorAsync(string provider)
+    /// <summary>
+    /// Reads one provider's editor. The read starts by clearing the tile's feedback, as the official <c>loadEditor()</c> does, except that
+    /// <paramref name="keepSaveMessage"/> keeps the provider's save result on screen: the read the page makes right after a confirmed save
+    /// (#5819) is not the administrator asking again, and the save result is what they need to see.
+    /// </summary>
+    public async Task<AdminSubtitleProviderEditor?> GetSubtitleEditorAsync(string provider, bool keepSaveMessage = false)
     {
         MonitorAuthorityLease action;
         try { action = _lifetime.CaptureAction(); } catch (OperationCanceledException) { return null; }
@@ -336,7 +341,7 @@ public sealed class AdminProvidersController : IDisposable
             {
                 BusyProvider = provider, ReadingProvider = provider, ProviderFeedback = null,
                 SubtitleLoadFailures = WithoutName(_state.SubtitleLoadFailures, provider),
-                SubtitleSaveMessages = WithoutMessage(_state.SubtitleSaveMessages, provider),
+                SubtitleSaveMessages = keepSaveMessage ? _state.SubtitleSaveMessages : WithoutMessage(_state.SubtitleSaveMessages, provider),
             });
             try
             {
@@ -400,10 +405,11 @@ public sealed class AdminProvidersController : IDisposable
             try
             {
                 var saved = await _providers.SaveSubtitleProviderAsync(action, editor, change).ConfigureAwait(false);
-                // The official tile stays open on its success line and stays off until that provider is read again.
+                // The official tile stays open on its success line, shows the stored state at once and is read again right after (#5819).
                 Update(action, () => _state = _state with
                 {
                     ProviderFeedback = null,
+                    SubtitleProviders = Array.AsReadOnly(_state.SubtitleProviders.Select(item => item.ProviderName == editor.Provider ? change.StoredAfter(item) : item).ToArray()),
                     SubtitleSaveMessages = WithMessage(_state.SubtitleSaveMessages, editor.Provider, SubtitleSaveMessageFor(saved)),
                     SubtitleTestProvider = _state.SubtitleTestProvider == editor.Provider ? null : _state.SubtitleTestProvider,
                     SubtitleTest = _state.SubtitleTestProvider == editor.Provider ? null : _state.SubtitleTest,
