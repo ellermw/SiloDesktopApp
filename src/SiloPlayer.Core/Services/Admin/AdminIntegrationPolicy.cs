@@ -2,8 +2,28 @@ using SiloPlayer.Core.Api;
 
 namespace SiloPlayer.Core.Services.Admin;
 
+/// <summary>What the AI Services page shows for its settings read (official #5145).</summary>
+public enum AdminAiPageView
+{
+    /// <summary>The first read has not finished (also while it waits): the skeleton, never a form over unloaded values.</summary>
+    Loading,
+    /// <summary>The first read failed: the page header, the load error and Retry, no form.</summary>
+    LoadFailed,
+    /// <summary>The settings loaded; a failed re-read after that keeps the form and its drafts.</summary>
+    Form,
+}
+
 public static class AdminIntegrationPolicy
 {
+    /// <summary>
+    /// Without loaded settings every field would show an empty or built-in value, so the page shows the error instead of a form;
+    /// until the first read finishes it shows the skeleton.
+    /// </summary>
+    public static AdminAiPageView AiPageView(AdminIntegrationSettingsState state) =>
+        state.Loaded ? AdminAiPageView.Form
+            : state.Error != null && !state.Loading ? AdminAiPageView.LoadFailed
+            : AdminAiPageView.Loading;
+
     public static bool IsProviderEndpoint(string? value) => value is { Length: > 0 and <= 2048 } && Uri.TryCreate(value, UriKind.Absolute, out var url) &&
         url.Scheme is "http" or "https" && url.UserInfo == "" && url.Query == "" && url.Fragment == "";
 
