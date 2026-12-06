@@ -100,7 +100,12 @@ public sealed class AllowCollectionDialog : ContentDialog
             }
         }
         catch (OperationCanceledException) { }
-        catch { failure = "Couldn’t confirm the change. Retry refreshes the state; it does not copy again."; }
+        catch (Exception error)
+        {
+            // A refusal the server explains (official #5885) is a known outcome: nothing was allowed or copied.
+            if (TitleAllowanceSession.RefusalText(error) is { } refusal) { failure = refusal; _uncertainCopies.Remove(profile); }
+            else failure = "Couldn’t confirm the change. Retry refreshes the state; it does not copy again.";
+        }
         finally { _busy = false; }
         if (!Current) return;
         await RefreshAsync();

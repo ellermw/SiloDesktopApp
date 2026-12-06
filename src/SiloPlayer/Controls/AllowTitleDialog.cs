@@ -67,7 +67,8 @@ public sealed class AllowTitleDialog : ContentDialog
                 string? failure = null;
                 try { await _owner.RunAsync((api, owner, ct) => api.SetTitleAsync(owner, profile.ProfileId, _itemId, allowed, ct)); }
                 catch (OperationCanceledException) { }
-                catch { failure = "Couldn’t save the allowance. Retry to refresh before changing it again."; }
+                // A refusal the server explains (official #5885) shows its reason; any other failure leaves the outcome unknown.
+                catch (Exception error) { failure = TitleAllowanceSession.RefusalText(error) ?? "Couldn’t save the allowance. Retry to refresh before changing it again."; }
                 finally { _busy = false; }
                 if (!Current) return;
                 await RefreshAsync();
