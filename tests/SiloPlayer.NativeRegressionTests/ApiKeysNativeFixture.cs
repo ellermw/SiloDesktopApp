@@ -205,6 +205,12 @@ internal static class ApiKeysNativeFixture
         await Task.Delay(400);
     }
 
+    private static async Task ScrollToTop(SettingsPage page)
+    {
+        Descendants<ScrollViewer>(page).First().ChangeView(null, 0, null, true);
+        await Task.Delay(300);
+    }
+
     private static async Task EntryGateAsync(SettingsPage page, Wire wire, AuthService auth, int width)
     {
         string Shot(string state) => $"apikeys-entry-{state}-{width}.png";
@@ -224,6 +230,7 @@ internal static class ApiKeysNativeFixture
         Check(wire.KeyListReads == 0, "keys on reads no key list");
         // The navigation list is captured first, with the page still at its top, so the Connections group is in view.
         Invoke(page, "ShowSettingsDetail", page.FindName("PlaybackTab"));
+        await ScrollToTop(page);
         await Capture((FrameworkElement)page, Shot("shown-navigation"));
         Invoke(page, "ShowSettingsOverview");
         await RevealConnections(page);
@@ -255,6 +262,7 @@ internal static class ApiKeysNativeFixture
         Expect(false, "keys off and no keys");
         Check(wire.KeyListReads == 1, "the key list was read once");
         Invoke(page, "ShowSettingsDetail", page.FindName("PlaybackTab"));
+        await ScrollToTop(page);
         await Capture((FrameworkElement)page, Shot("hidden-navigation"));
         Check(((FrameworkElement)page.FindName("ConnectionsNavGroup")).Visibility == Visibility.Visible, "the Connections group keeps its other entries");
         Invoke(page, "ShowSettingsOverview");
