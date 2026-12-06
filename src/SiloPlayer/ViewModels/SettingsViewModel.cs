@@ -1966,19 +1966,24 @@ public partial class SettingsViewModel : ObservableObject
         string? failure = null;
         try
         {
+            // A server that reports scoped_override_replace takes listed_ids, so a save replaces only the rows the editor covers and
+            // keeps the saved overrides of rows it never showed. An older server, or a failed read of the flag, saves the whole page as before.
+            var scopedSave = await _settingsApi.SupportsScopedSectionSaveAsync();
             while (_pendingHomeRows != null && _settingsApi.IsCurrentContext(context) && GetSectionScope() == savedScope)
             {
                 var snapshot = _pendingHomeRows;
                 var removed = _pendingHomeRemoved;
                 _pendingHomeRows = null;
+                var listed = scopedSave ? HomeSectionWritePolicy.ListedIds(_homeBaseline, snapshot, _homeTouchedIds) : null;
                 var overrides = HomeSectionWritePolicy.Build(snapshot, _rawHomeOverrides, removed, _homeOverrideIds,
-                    baseline: _homeBaseline);
+                    baseline: _homeBaseline, listed: listed?.ToHashSet(StringComparer.Ordinal));
                 try
                 {
                     await _settingsApi.UpdateProfileSectionsAsync(new SaveOverridesRequest
-                    { Scope = savedScope.Scope, LibraryId = savedScope.LibraryId, Overrides = overrides });
+                    { Scope = savedScope.Scope, LibraryId = savedScope.LibraryId, Overrides = overrides, ListedIds = listed });
                     if (!_settingsApi.IsCurrentContext(context)) break;
-                    _rawHomeOverrides = overrides.Select(row => new RawSectionOverride
+                    var kept = listed == null ? new List<RawSectionOverride>() : HomeSectionWritePolicy.KeepUnlisted(_rawHomeOverrides, listed, overrides);
+                    _rawHomeOverrides = kept.Concat(overrides.Select(row => new RawSectionOverride
                     {
                         Id = row.Id ?? "", SectionId = row.SectionId ?? "", Position = row.Position, Hidden = row.Hidden ?? false,
                         Removed = row.Removed ?? false, Title = row.Title ?? "", Featured = row.Featured, ItemLimit = row.ItemLimit,
@@ -1986,11 +1991,12 @@ public partial class SettingsViewModel : ObservableObject
                         SectionType = row.SectionType ?? "", IsUserAdded = row.IsUserAdded ?? false,
                         UserSectionType = row.UserSectionType ?? "", UserTitle = row.UserTitle ?? "",
                         UserConfig = row.UserConfig == null ? "" : System.Text.Json.JsonSerializer.Serialize(row.UserConfig)
-                    }).ToList();
+                    })).ToList();
                     _homeBaseline = snapshot;
                     failure = null;
                     if (savedScope.Scope == "home") WeakReferenceMessenger.Default.Send(new MediaSurfaceChanged(MediaSurfaceChangeKind.HomeLayoutChanged, string.Empty));
                 }
+                catch (Exception ex) when (listed != null && HomeSectionWritePolicy.IsScopedSaveRefusal(ex)) { failure = AppStrings.Get("web.home.rows.draft.saveFailed", null, "Could not save your rows"); }
                 catch (Exception ex) { failure = AppStrings.Get("web.home.rows.draft.saveFailedDetail", new Dictionary<string, object?> { ["detail"] = ex.DisplayMessage() }, $"Could not save your rows: {ex.DisplayMessage()}"); }
             }
         }

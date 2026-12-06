@@ -517,8 +517,36 @@ public partial class SettingsApi(SiloApiClient client)
     {
         var context = client.CaptureContext();
         var body = new Dictionary<string, object?> { ["overrides"] = JsonSerializer.SerializeToElement(request.Overrides, WireOptions) };
+        if (request.ListedIds != null) body["listed_ids"] = request.ListedIds;
         return RunSectionMutationAsync(() => client.SendNoContentRequestAsync(context, HttpMethod.Put,
             $"/api/v2/profile/sections{SectionQuery(request.Scope, request.LibraryId)}", body, ct), ct);
+    }
+
+    private readonly object _scopedSectionSaveGate = new();
+    private (ApiIdentityContext Owner, bool Supported)? _scopedSectionSave;
+
+    /// <summary>
+    /// Whether this server accepts <c>listed_ids</c> on a section save: GET /api/v2/profile/sections/flags says
+    /// <c>scoped_override_replace</c> (official #5826). Read once per account and profile and then remembered. A server without the
+    /// route (404, 405, 501) or without the flag reads as not supported, and the caller then saves exactly as before. Any other failure
+    /// also reads as not supported for this save only; it is not remembered, so the next save asks again.
+    /// </summary>
+    public async Task<bool> SupportsScopedSectionSaveAsync(CancellationToken ct = default)
+    {
+        var owner = client.CaptureIdentityContext();
+        lock (_scopedSectionSaveGate)
+            if (_scopedSectionSave is { } known && known.Owner == owner) return known.Supported;
+        bool supported;
+        try
+        {
+            var flags = await client.SendIdentityBoundRequestAsync<ProfileSectionFlags>(owner, HttpMethod.Get, "/api/v2/profile/sections/flags", null, ct).ConfigureAwait(false);
+            supported = flags?.ScopedOverrideReplace == true;
+        }
+        catch (ApiException error) when (error.StatusCode is 404 or 405 or 501) { supported = false; }
+        catch (Exception) when (!ct.IsCancellationRequested) { return false; }
+        if (client.IsCurrentIdentityContext(owner))
+            lock (_scopedSectionSaveGate) _scopedSectionSave = (owner, supported);
+        return supported;
     }
 
     public Task ResetProfileSectionsAsync(string scope = "home", string? libraryId = null, CancellationToken ct = default)

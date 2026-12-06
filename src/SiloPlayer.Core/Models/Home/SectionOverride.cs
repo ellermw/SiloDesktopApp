@@ -26,6 +26,20 @@ public class SaveOverridesRequest
     public string Scope { get; set; } = "";
     public string? LibraryId { get; set; }
     public List<SectionOverride> Overrides { get; set; } = [];
+    /// <summary>
+    /// The id of every row the editor showed (an admin row's section id, a profile-built row's override id) plus every
+    /// profile-built row it deleted. With it the server replaces only the saved overrides of these rows and of the rows
+    /// <see cref="Overrides"/> names, and keeps every other one. Null: the save replaces the whole page. Sent only to a server
+    /// that reported <see cref="ProfileSectionFlags.ScopedOverrideReplace"/>: an older server refuses the member with 422.
+    /// </summary>
+    public List<string>? ListedIds { get; set; }
+}
+
+/// <summary>GET /api/v2/profile/sections/flags: what this server lets profiles do to their pages. Every member is optional on older servers.</summary>
+public sealed class ProfileSectionFlags
+{
+    /// <summary>True on every server that accepts <c>listed_ids</c> on a section save (official silo-server #5826).</summary>
+    [JsonPropertyName("scoped_override_replace")] public bool? ScopedOverrideReplace { get; set; }
 }
 
 public class ProfileSectionOverridesResponse
