@@ -173,6 +173,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await HomeBadgesHeroHeadingNativeFixture.RunAsync(parent);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "home-hero-title-logo")
+            {
+                await HeroTitleLogoNativeFixture.RunAsync(_window, parent);
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "accent-marks")
             {
                 await AccentMarksNativeFixture.RunAsync(parent);

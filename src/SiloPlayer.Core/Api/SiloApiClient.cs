@@ -94,10 +94,13 @@ public partial class SiloApiClient
     {
         lock (_authStateGate) return new(_authenticationGeneration, _requestContextGeneration, _baseUrl, _profileId) { AccessGeneration = _accessGeneration };
     }
-    // Monitor page ownership survives transport catch-up, but not any other
-    // context change (including profile proofs and device changes). The authority
-    // key is only for comparison; requests must use the unmodified Request value.
     internal (ApiRequestContext Request, ApiRequestContext Authority) CaptureMonitorContext()
+        => CaptureTransportStableContext();
+
+    // State ownership survives transport catch-up, but not any other context
+    // change (including profile proofs and device changes). The authority key is
+    // only for comparison; requests must use the unmodified Request value.
+    internal (ApiRequestContext Request, ApiRequestContext Authority) CaptureTransportStableContext()
     {
         lock (_authStateGate)
         {
