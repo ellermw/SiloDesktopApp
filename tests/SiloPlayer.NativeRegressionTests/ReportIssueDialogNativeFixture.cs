@@ -492,7 +492,7 @@ internal static partial class ReportIssueDialogNativeFixture
 
             wire.Status = "tracker";
             await store.GetFreshAsync();
-            await Until(() => Texts(dialog).Contains(AppStrings.Get("web.issues.report.descriptionTracker")) && Command(dialog, "PrimaryButton").IsEnabled);
+            await Until(() => Texts(dialog).Any(text => text.EndsWith(AppStrings.Get("web.issues.report.descriptionTracker"), StringComparison.Ordinal)) && Command(dialog, "PrimaryButton").IsEnabled);
             Require(note.Text == "Audio drops in the second part." && wire.Created.Count == 0, "the disclosure changes without losing or sending the draft");
 
             wire.Refuse = "quota";
