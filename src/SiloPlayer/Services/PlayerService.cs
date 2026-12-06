@@ -5191,6 +5191,7 @@ public partial class PlayerService : IDisposable
         var versions = watchDetail.Versions ?? new List<FileVersion>();
 
         FileVersion? bestVersion = null;
+        fileId ??= watchDetail.PreparedFileId;
         if (fileId.HasValue)
             bestVersion = versions.FirstOrDefault(v => v.FileId == fileId.Value)
                 ?? watchDetail.PlaybackVariants.SelectMany(variant => variant.Parts).SelectMany(part => part.Versions).FirstOrDefault(version => version.FileId == fileId.Value);
