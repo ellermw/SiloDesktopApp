@@ -263,8 +263,10 @@ internal sealed class HealthStripWidget : DashboardWidgetView
             Grid.SetRow(cell, i / columns);
             grid.Children.Add(cell);
         }
-        UIElement body = new Border { Padding = new Thickness(24, 0, 24, 0), Child = grid };
-        if (_renderedPromotes)
+        UIElement body;
+        if (!_renderedPromotes)
+            body = new Border { Padding = new Thickness(24, 0, 24, 0), Child = grid };
+        else
         {
             // A narrow one-row strip scrolls its second line instead of spilling into the widget below.
             // Safe centring: a short line centres, a taller block starts at the top. The scroller takes
