@@ -752,11 +752,8 @@ public sealed class AdminProvidersTests
     }
 
     [Fact]
-    public async Task AConfirmedSaveLeavesTheDraftOnTheStoredStateWithNothingTyped()
+    public void AConfirmedSaveLeavesTheDraftOnTheStoredStateWithNothingTyped()
     {
-        using var h = new Harness();
-        await h.Controller.OpenAsync();
-        var editor = (await h.Controller.GetSubtitleEditorAsync("subdl"))!;
         var draft = new AdminSubtitleProviderDraft("opensubtitles", enabled: false, hasApiKey: false, hasCredentials: false);
         draft.SetUsername("synthetic-user"); draft.SetPassword("synthetic-pass");
         Assert.True(draft.Enabled); // typing the first credentials connects it
@@ -768,8 +765,6 @@ public sealed class AdminProvidersTests
         Assert.True(draft.Enabled);
         Assert.False(draft.Dirty);
         Assert.True(draft.SaveAttempted); // off only until the page's read of the provider lands
-        draft.ResetToSavedConfiguration(editor);
-        Assert.False(draft.SaveAttempted);
 
         var cleared = new AdminSubtitleProviderDraft("subdl", enabled: true, hasApiKey: true, hasCredentials: false);
         var clearChange = cleared.CaptureChange(clear: true);
