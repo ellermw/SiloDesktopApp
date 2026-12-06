@@ -20,7 +20,7 @@ public sealed partial class EpisodeCardCaption
         var key = episode.SeasonNumber == 0
             ? string.IsNullOrEmpty(title) ? "web.detail.episodes.spokenSpecial" : "web.detail.episodes.spokenSpecialTitled"
             : string.IsNullOrEmpty(title) ? "web.detail.episodes.spoken" : "web.detail.episodes.spokenTitled";
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(TitleText, EpisodeLabels.UsesAirDate(episodeLabels)
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(TitleText, EpisodeLabels.UsesAirDate(episodeLabels) || EpisodeRange.End(episode).HasValue
             ? Presentation.SpokenTitle : AppStrings.Get(key,
                 new Dictionary<string, object?> { ["season"] = episode.SeasonNumber, ["episode"] = episode.EpisodeNumber, ["title"] = title ?? "" }));
         var date = CalendarDateValue.TryParse(episode.AirDate, TimeZoneInfo.Local, out var day)

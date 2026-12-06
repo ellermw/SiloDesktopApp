@@ -10,6 +10,8 @@ public class Episode
     public string ContentId { get; set; } = "";
     public int SeasonNumber { get; set; }
     public int EpisodeNumber { get; set; }
+    public long? EpisodeNumberEnd { get; set; }
+    public List<SpannedEpisode>? SpannedEpisodes { get; set; }
     public string Title { get; set; } = "";
     public List<DisplayRating> Ratings { get; set; } = [];
     public string? PendingTranslationLanguage { get; set; }
@@ -23,6 +25,15 @@ public class Episode
     public EpisodeUserData? UserData { get; set; }
     public List<EpisodeFile> Files { get; set; } = [];
     public SiloPlayer.Core.Models.Home.OverlaySummary? OverlaySummary { get; set; }
+}
+
+public sealed class SpannedEpisode
+{
+    public string ContentId { get; set; } = "";
+    public long EpisodeNumber { get; set; }
+    public string Title { get; set; } = "";
+    public string? Overview { get; set; }
+    public List<string>? MachineTranslatedFields { get; set; }
 }
 
 public class EpisodeUserData

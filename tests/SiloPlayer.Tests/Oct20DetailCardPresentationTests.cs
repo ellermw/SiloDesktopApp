@@ -16,6 +16,23 @@ public sealed class Oct20DetailCardPresentationTests
         var caption = EpisodeCardPresentation.Caption(new() { SeasonNumber = season, EpisodeNumber = number, Title = title }, null, false);
         Assert.Equal(visible, caption.Title);
         Assert.Equal(spoken, caption.SpokenTitle);
+        Assert.Equal(1, caption.EpisodeCount);
+    }
+
+    [Theory]
+    [InlineData("Pilot", "S01E02–E03 · Pilot", "Season 1, Episodes 2 to 3, Pilot")]
+    [InlineData("", "S01E02–E03", "Season 1, Episodes 2 to 3")]
+    public void EpisodeCaptionUsesRangeWithOnlyTheFirstTitle(string title, string visible, string spoken)
+    {
+        var episode = new Episode
+        {
+            SeasonNumber = 1, EpisodeNumber = 2, EpisodeNumberEnd = 3, Title = title,
+            SpannedEpisodes = [new() { EpisodeNumber = 3, Title = "Second title" }],
+        };
+        var caption = EpisodeCardPresentation.Caption(episode, null, false);
+        Assert.Equal(visible, caption.Title);
+        Assert.Equal(spoken, caption.SpokenTitle);
+        Assert.Equal(2, caption.EpisodeCount);
     }
 
     [Theory]

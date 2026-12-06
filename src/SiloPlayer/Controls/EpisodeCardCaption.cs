@@ -49,11 +49,19 @@ public sealed partial class EpisodeCardCaption : StackPanel
         Children.Add(titleRow);
 
         MetadataRow = new Grid { ColumnSpacing = 8 };
+        var metadataColumn = 0;
+        if (Presentation.EpisodeCount > 1)
+        {
+            MetadataRow.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+            MetadataRow.Children.Add(EpisodeRangeBadge.Create(Presentation.EpisodeCount));
+            metadataColumn = 1;
+        }
         MetadataRow.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
         MetadataRow.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         MetadataRow.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         MetadataText = new TextBlock { Text = Presentation.Metadata, FontSize = 12, Foreground = muted,
-            TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1 };
+            TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1, VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(MetadataText, metadataColumn);
         MetadataRow.Children.Add(MetadataText);
         if (Presentation.ShowUnreadable)
         {
@@ -61,14 +69,13 @@ public sealed partial class EpisodeCardCaption : StackPanel
                 Foreground = (Brush)Application.Current.Resources["ErrorBrush"], VerticalAlignment = VerticalAlignment.Center };
             SiloPlayer.Services.Localized.SetToolTip(notice, "web.player.unreadableFile.title");
             SiloPlayer.Services.Localized.SetText(notice, "web.player.unreadableFile.label");
-            Grid.SetColumn(notice, 1); MetadataRow.Children.Add(notice);
+            Grid.SetColumn(notice, metadataColumn + 1); MetadataRow.Children.Add(notice);
         }
         _translationIndicator = WebUiIcon.Create("languages", 14, muted);
         _translationIndicator.Visibility = Presentation.ShowTranslation ? Visibility.Visible : Visibility.Collapsed;
         MediaItemCardActions.Localize(_translationIndicator, toolTip: "web.detail.translation.machineTranslated", name: "web.detail.translation.machineTranslated");
-        Grid.SetColumn(_translationIndicator, 2); MetadataRow.Children.Add(_translationIndicator);
-        MetadataRow.Visibility = compactTv && !EpisodeLabels.UsesAirDate(episodeLabels) || Presentation.Metadata.Length == 0 &&
-            !Presentation.ShowUnreadable && !Presentation.ShowTranslation ? Visibility.Collapsed : Visibility.Visible;
+        Grid.SetColumn(_translationIndicator, metadataColumn + 2); MetadataRow.Children.Add(_translationIndicator);
+        UpdateMetadataVisibility(compactTv, episodeLabels);
         Children.Add(MetadataRow);
         OverviewText = new TextBlock
         {
@@ -91,7 +98,11 @@ public sealed partial class EpisodeCardCaption : StackPanel
         OverviewText.Visibility = compactTv || Presentation.Overview.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         _translationIndicator.Visibility = Presentation.ShowTranslation ? Visibility.Visible : Visibility.Collapsed;
         MediaItemCardActions.BindText(this, "Caption", _ => RefreshDisplay(episode, formattedAirDate, hideOverview, episodeLabels));
-        MetadataRow.Visibility = compactTv && !EpisodeLabels.UsesAirDate(episodeLabels) || Presentation.Metadata.Length == 0 &&
-            !Presentation.ShowUnreadable && !Presentation.ShowTranslation ? Visibility.Collapsed : Visibility.Visible;
+        UpdateMetadataVisibility(compactTv, episodeLabels);
     }
+
+    internal void UpdateMetadataVisibility(bool compactTv, string? episodeLabels)
+        => MetadataRow.Visibility = Presentation.EpisodeCount == 1 &&
+            (compactTv && !EpisodeLabels.UsesAirDate(episodeLabels) || Presentation.Metadata.Length == 0 &&
+                !Presentation.ShowUnreadable && !Presentation.ShowTranslation) ? Visibility.Collapsed : Visibility.Visible;
 }
