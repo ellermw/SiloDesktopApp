@@ -43,6 +43,8 @@ public static class SubtitleAutoSelect
         if (tag == null) return null;
         var separator = tag.IndexOf('-');
         var primary = MediaLanguageCatalog.Normalize(tag);
+        // Media uses the catalog's Norwegian code for both Norwegian and Bokmål tags.
+        if (primary is "nb" or "nob") primary = "no";
         return separator < 0 ? primary : primary + tag[separator..];
     }
 

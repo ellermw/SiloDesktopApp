@@ -57,6 +57,39 @@ public class SubtitleAutoSelectCurrentParityTests
         Assert.Equal(expected, SubtitleAutoSelect.Resolve(new("always", tracks, preference, "ja", null, true)));
     }
 
+    [Theory]
+    [InlineData("always", "nor", 7)]
+    [InlineData("always", "nob", 7)]
+    [InlineData("auto", "nor", 7)]
+    [InlineData("auto", "nob", 7)]
+    [InlineData("always", "nn", null)]
+    public void NorwegianPreferenceMatchesNorwegianAndBokmalTracks(string mode, string language, int? expected)
+    {
+        SubtitleAutoSelect.SubtitleCandidate[] tracks = [new(7, language, "embedded", false, "srt")];
+
+        Assert.Equal(expected, SubtitleAutoSelect.Resolve(new(mode, tracks, "no", "ja", null, false)));
+    }
+
+    [Theory]
+    [InlineData("nor")]
+    [InlineData("nob")]
+    public void AutoSuppressesFullSubtitlesWhenAudioMatchesNorwegianPreference(string audioLanguage)
+    {
+        SubtitleAutoSelect.SubtitleCandidate[] tracks = [new(7, "no", "embedded", false, "srt")];
+
+        Assert.Null(SubtitleAutoSelect.Resolve(new("auto", tracks, "no", audioLanguage, null, false)));
+    }
+
+    [Theory]
+    [InlineData("nor")]
+    [InlineData("nob")]
+    public void ForcedNorwegianSubtitlesMatchAudioAliases(string audioLanguage)
+    {
+        SubtitleAutoSelect.SubtitleCandidate[] tracks = [new(7, "no", "embedded", true, "srt")];
+
+        Assert.Equal(7, SubtitleAutoSelect.Resolve(new("off", tracks, "no", audioLanguage, null, true)));
+    }
+
     [Fact]
     public void PublishedBurnInLosesToAClientRenderedTrack()
     {
