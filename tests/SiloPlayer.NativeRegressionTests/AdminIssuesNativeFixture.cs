@@ -591,9 +591,10 @@ internal static partial class AdminIssuesNativeFixture
 
     private static void RecordPageException(object? sender, System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs args)
     {
-        var trace = args.Exception.StackTrace ?? "";
+        // At first chance the exception carries only its throw site, so read the current stack for the page frames that called it.
+        var trace = Environment.StackTrace;
         if (trace.Contains("AdminIssuesPage", StringComparison.Ordinal) || trace.Contains("IssueUi", StringComparison.Ordinal) || trace.Contains("LogsDetailSheet", StringComparison.Ordinal))
-            PageExceptions.Enqueue(args.Exception.GetType().Name + ": " + args.Exception.Message + " @ " + trace.Split('\n').FirstOrDefault(line => line.Contains("SiloPlayer", StringComparison.Ordinal))?.Trim());
+            PageExceptions.Enqueue(args.Exception.GetType().Name + ": " + args.Exception.Message + " @ " + string.Join(" < ", trace.Split('\n').Where(line => line.Contains("SiloPlayer", StringComparison.Ordinal)).Take(4).Select(line => line.Trim())));
     }
 
     private static async Task Until(Func<bool> ready, string message)
