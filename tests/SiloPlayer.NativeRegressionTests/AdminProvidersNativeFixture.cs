@@ -413,7 +413,14 @@ internal static class AdminProvidersNativeFixture
         {
             env.Window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(width, 900)); await Task.Delay(500); env.Page.UpdateLayout();
             DependencyObject? node = Find<Button>(env.Page, "ProvidersSubtitleSave_" + id); Border? tile = null;
-            while (node != null && tile == null) { node = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(node); if (node is Border { BorderThickness.Left: > 0 } border) tile = border; }
+            var chain = "";
+            while (node != null && tile == null)
+            {
+                node = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(node);
+                if (node is Border border && border.BorderThickness.Left > 0) tile = border;
+                chain += (node?.GetType().Name ?? "null") + ">";
+            }
+            if (tile == null) Program.Log("TRACE tile ancestors: " + chain);
             Check(tile != null, name + " " + suffix + ": the tile card was found");
             if (tile != null) await CaptureAsync(tile, name + "-" + suffix + ".png");
         }
