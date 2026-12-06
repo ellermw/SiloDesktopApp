@@ -53,6 +53,25 @@ public sealed class AdminSubtitleProviderChange
     public string? Username { get; set; }
     public string? Password { get; set; }
     public bool? ClearCredentials { get; set; }
+    /// <summary>
+    /// What the provider's stored state is once this change is acknowledged, as the official tile's saved body (#5819): a cleared provider is
+    /// disabled with no key and no credentials; otherwise the switch follows the change, and a provider that had credentials, or just got
+    /// them, has them (an account needs both a username and a password typed, a key provider a key).
+    /// </summary>
+    public AdminSubtitleProvider StoredAfter(AdminSubtitleProvider current)
+    {
+        ArgumentNullException.ThrowIfNull(current);
+        var clear = ClearCredentials == true;
+        var account = string.Equals(current.ProviderName, "opensubtitles", StringComparison.Ordinal);
+        return new()
+        {
+            ProviderName = current.ProviderName,
+            UpdatedAt = current.UpdatedAt,
+            Enabled = !clear && Enabled,
+            HasApiKey = !clear && (current.HasApiKey || !account && ApiKey != null),
+            HasCredentials = !clear && (current.HasCredentials || account && Username != null && Password != null),
+        };
+    }
     public override string ToString() => nameof(AdminSubtitleProviderChange);
 }
 
@@ -150,16 +169,21 @@ public sealed class AdminSubtitleProviderDraft
         SaveAttempted = false;
     }
     /// <summary>
-    /// A successful save, as the official <c>resetDrafts()</c>: typed credentials are cleared and the enable switch no longer holds an
-    /// unsaved choice. The tile stays off (<see cref="SaveAttempted"/> is kept) until the provider is read again, because the strong ETag
-    /// it holds was spent by that one write. The switch shows the value that was saved.
+    /// A confirmed save, as the official <c>resetDrafts()</c> with the saved body (#5819): typed credentials are cleared, the enable switch no
+    /// longer holds an unsaved choice, and the tile shows the state this save stored (a cleared provider off with no credentials, a provider
+    /// that was just given credentials with them). It stays off (<see cref="SaveAttempted"/> is kept) only until the provider is read again,
+    /// because the strong ETag it holds was spent by that one write; the page reads it at once after a confirmed save.
     /// </summary>
     public void ResetAfterSave(AdminSubtitleProviderChange saved)
     {
         ArgumentNullException.ThrowIfNull(saved);
+        var stored = saved.StoredAfter(new() { ProviderName = Provider, Enabled = Enabled, HasApiKey = HasApiKey, HasCredentials = HasCredentials });
         ApiKey = Username = Password = "";
         _enabledExplicit = false;
-        Enabled = saved.Enabled;
+        Enabled = stored.Enabled;
+        HasApiKey = stored.HasApiKey;
+        HasCredentials = stored.HasCredentials;
+        _initiallyConfigured = Provider == "opensubtitles" ? HasCredentials : HasApiKey;
     }
     public void ClearSecrets() { ApiKey = Username = Password = ""; }
     public override string ToString() => nameof(AdminSubtitleProviderDraft);

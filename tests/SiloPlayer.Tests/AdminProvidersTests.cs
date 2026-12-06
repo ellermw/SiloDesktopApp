@@ -730,6 +730,129 @@ public sealed class AdminProvidersTests
         Assert.False(draft.SaveAttempted);
     }
 
+    /// <summary>Official #5819: a confirmed save shows the stored state at once, before any read of the provider.</summary>
+    [Fact]
+    public void AConfirmedSaveStoresTheOfficialSavedBody()
+    {
+        var account = new AdminSubtitleProvider { ProviderName = "opensubtitles", Enabled = true, HasCredentials = true };
+        var key = new AdminSubtitleProvider { ProviderName = "subdl", Enabled = true, HasApiKey = true };
+        var none = new AdminSubtitleProvider { ProviderName = "subdl" };
+        var noAccount = new AdminSubtitleProvider { ProviderName = "opensubtitles" };
+
+        // A cleared provider: disabled, no key, no credentials.
+        var cleared = new AdminSubtitleProviderChange { Enabled = false, ClearCredentials = true };
+        Assert.All(new[] { cleared.StoredAfter(account), cleared.StoredAfter(key) }, stored => Assert.False(stored.Enabled || stored.HasApiKey || stored.HasCredentials));
+
+        // A key provider: has_api_key when configured or just typed; an account provider needs both a username and a password.
+        Assert.True(new AdminSubtitleProviderChange { Enabled = true, ApiKey = "k" }.StoredAfter(none) is { Enabled: true, HasApiKey: true, HasCredentials: false });
+        Assert.True(new AdminSubtitleProviderChange { Enabled = false }.StoredAfter(key) is { Enabled: false, HasApiKey: true });
+        Assert.True(new AdminSubtitleProviderChange { Enabled = true, Username = "u", Password = "p" }.StoredAfter(noAccount) is { Enabled: true, HasCredentials: true, HasApiKey: false });
+        Assert.False(new AdminSubtitleProviderChange { Enabled = true, Username = "u" }.StoredAfter(noAccount).HasCredentials);
+        Assert.True(new AdminSubtitleProviderChange { Enabled = true }.StoredAfter(account).HasCredentials);
+    }
+
+    [Fact]
+    public async Task AConfirmedSaveLeavesTheDraftOnTheStoredStateWithNothingTyped()
+    {
+        using var h = new Harness();
+        await h.Controller.OpenAsync();
+        var editor = (await h.Controller.GetSubtitleEditorAsync("subdl"))!;
+        var draft = new AdminSubtitleProviderDraft("opensubtitles", enabled: false, hasApiKey: false, hasCredentials: false);
+        draft.SetUsername("synthetic-user"); draft.SetPassword("synthetic-pass");
+        Assert.True(draft.Enabled); // typing the first credentials connects it
+        var change = draft.CaptureChange();
+
+        draft.ResetAfterSave(change);
+
+        Assert.True(draft.HasCredentials);
+        Assert.True(draft.Enabled);
+        Assert.False(draft.Dirty);
+        Assert.True(draft.SaveAttempted); // off only until the page's read of the provider lands
+        draft.ResetToSavedConfiguration(editor);
+        Assert.False(draft.SaveAttempted);
+
+        var cleared = new AdminSubtitleProviderDraft("subdl", enabled: true, hasApiKey: true, hasCredentials: false);
+        var clearChange = cleared.CaptureChange(clear: true);
+        cleared.ResetAfterSave(clearChange);
+        Assert.False(cleared.Enabled); Assert.False(cleared.HasApiKey); Assert.False(cleared.HasCredentials);
+    }
+
+    [Fact]
+    public async Task AConfirmedSaveShowsTheStoredStateInTheListEvenWhenTheListReadFails()
+    {
+        using var h = new Harness();
+        await h.Controller.OpenAsync();
+        var editor = (await h.Controller.GetSubtitleEditorAsync("subdl"))!;
+        h.Write = Ok();
+        h.ListRead = _ => Task.FromResult<HttpResponseMessage>(AdminMonitorKit.Json("{}", HttpStatusCode.ServiceUnavailable));
+        Assert.True(await h.Controller.SaveSubtitleAsync(editor, new AdminSubtitleProviderChange { Enabled = false, ClearCredentials = true }));
+        Assert.True(h.Controller.State.SubtitleProviders.Single(item => item.ProviderName == "subdl") is { Enabled: false, HasApiKey: false, HasCredentials: false });
+    }
+
+    [Fact]
+    public async Task TheReadAfterAConfirmedSaveKeepsTheSaveMessageButAnAskedReadClearsIt()
+    {
+        using var h = new Harness();
+        await h.Controller.OpenAsync();
+        h.Write = Ok("""{"saved_revision":"7","local_apply":"applied","local_applied_revision":"7"}""");
+        var editor = await h.Controller.GetSubtitleEditorAsync("subdl");
+        Assert.True(await h.Controller.SaveSubtitleAsync(editor!, new AdminSubtitleProviderChange { Enabled = true }));
+        var message = h.Controller.State.SubtitleSaveMessage("subdl");
+        Assert.NotNull(message);
+
+        // The page's own read right after the save: a second editor, the save result still up, no write sent.
+        var writes = h.Writes.Length;
+        var reloaded = await h.Controller.GetSubtitleEditorAsync("subdl", keepSaveMessage: true);
+        Assert.NotNull(reloaded);
+        Assert.Equal(message, h.Controller.State.SubtitleSaveMessage("subdl"));
+        Assert.False(h.Controller.State.SubtitleSaveNotConfirmed("subdl"));
+        Assert.Equal(writes, h.Writes.Length);
+
+        // The administrator's Reload starts by clearing the line, as the official loadEditor() does.
+        Assert.NotNull(await h.Controller.GetSubtitleEditorAsync("subdl"));
+        Assert.Null(h.Controller.State.SubtitleSaveMessage("subdl"));
+    }
+
+    [Fact]
+    public async Task AFailedReadAfterAConfirmedSaveKeepsTheSaveMessageBesideItsOwnLoadFailure()
+    {
+        using var h = new Harness();
+        await h.Controller.OpenAsync();
+        h.Write = Ok();
+        var editor = await h.Controller.GetSubtitleEditorAsync("subdl");
+        Assert.True(await h.Controller.SaveSubtitleAsync(editor!, new AdminSubtitleProviderChange { Enabled = true }));
+        h.ProviderRead = _ => Task.FromResult<HttpResponseMessage>(AdminMonitorKit.Json("{}", HttpStatusCode.ServiceUnavailable));
+
+        Assert.Null(await h.Controller.GetSubtitleEditorAsync("subdl", keepSaveMessage: true));
+
+        var state = h.Controller.State;
+        Assert.NotNull(state.SubtitleSaveMessage("subdl")); // the save landed: it stays reported on its own line
+        Assert.True(state.SubtitleLoadFailed("subdl"));
+        Assert.False(state.SubtitleSaveNotConfirmed("subdl")); // and the lost read is not the save failing
+    }
+
+    [Fact]
+    public async Task ARereadAfterAConfirmedSaveAllowsOneMoreWrite()
+    {
+        using var h = new Harness();
+        await h.Controller.OpenAsync();
+        h.Write = Ok();
+        var editor = (await h.Controller.GetSubtitleEditorAsync("subdl"))!;
+        var draft = new AdminSubtitleProviderDraft("subdl", editor.Enabled, editor.HasApiKey, editor.HasCredentials);
+        draft.SetApiKey("first-key");
+        Assert.True(await h.Controller.SaveSubtitleAsync(editor, draft.CaptureChange()));
+        draft.ResetAfterSave(new AdminSubtitleProviderChange { Enabled = true, ApiKey = "first-key" });
+        var writes = h.Writes.Length;
+
+
+        // The read after the save re-arms it: one more write with the new values.
+        var next = (await h.Controller.GetSubtitleEditorAsync("subdl", keepSaveMessage: true))!;
+        draft.ResetToSavedConfiguration(next);
+        draft.SetApiKey("second-key");
+        Assert.True(await h.Controller.SaveSubtitleAsync(next, draft.CaptureChange()));
+        Assert.Equal(writes + 1, h.Writes.Length);
+    }
+
     /// <summary>Finding 9a: an authority change retires every per-provider state with the controller's own state.</summary>
     [Fact]
     public async Task AnAuthorityChangeRetiresEveryPerProviderState()
@@ -814,6 +937,8 @@ public sealed class AdminProvidersTests
         internal Func<HttpRequestMessage, Task<HttpResponseMessage>>? Write;
         /// <summary>Answers a GET of one subtitle provider; null from it means the default answer.</summary>
         internal Func<HttpRequestMessage, Task<HttpResponseMessage>?>? ProviderRead;
+        /// <summary>Answers a GET of the subtitle provider list; null from it means the default answer.</summary>
+        internal Func<HttpRequestMessage, Task<HttpResponseMessage>?>? ListRead;
         /// <summary>Lists "subsource" beside "subdl" in the page's provider list.</summary>
         internal bool ListSubsource;
         internal Harness()
@@ -827,6 +952,7 @@ public sealed class AdminProvidersTests
                 if (request.Method != HttpMethod.Get) return Write?.Invoke(request) ?? Task.FromResult(AdminMonitorKit.Json("{}", HttpStatusCode.InternalServerError));
                 var path = request.RequestUri!.AbsolutePath;
                 if (path.Contains("/subtitle-providers/") && ProviderRead?.Invoke(request) is { } custom) return custom;
+                if (path.EndsWith("/subtitle-providers") && ListRead?.Invoke(request) is { } customList) return customList;
                 HttpResponseMessage response =
                     path.EndsWith("/subtitle-providers") ? AdminMonitorKit.Json(ListSubsource
                         ? """{"providers":[{"provider_name":"subdl","enabled":true,"has_api_key":true,"has_credentials":false},{"provider_name":"subsource","enabled":true,"has_api_key":true,"has_credentials":false}]}"""

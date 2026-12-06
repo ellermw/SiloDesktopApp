@@ -567,32 +567,52 @@ internal static class AdminProvidersNativeFixture
         await DestructiveStyleAsync(Dialog(page)!, "subtitle disconnect");
         Dialog(page)!.Hide(); await Until(() => Dialog(page) == null, "subtitle disconnect cancelled");
         Check(server.Count("PUT") == writes, "cancelling the confirmation writes nothing");
+        var readsBeforeDisconnect = server.ReadCount(Provider);
         await Click(page, "ProvidersSubtitleDisconnect_opensubtitles");
         await Until(() => Dialog(page) is { IsLoaded: true }, "subtitle disconnect confirmation again");
         Confirm(Dialog(page)!);
         await Until(() => server.Count("PUT") == writes + 1, "credentials cleared");
         Check(server.LastBody.Contains("\"clear_credentials\":true", StringComparison.Ordinal) && server.LastBody.Contains("\"enabled\":false", StringComparison.Ordinal), "disconnect saves the provider disabled with credentials cleared");
-        // The official tile stays open on its success line and stays off until Reload re-reads the provider.
+        // Official #5819: the tile stays open on its success line, shows the stored state at once and is read again by itself, so Save, Test
+        // and Disconnect work again without pressing Reload. The success line stays up through that read.
         await Until(() => HasText(page, SavedApplied), "the tile shows the official success line");
+        await Until(() => Find<Button>(page, "ProvidersSubtitleSave_opensubtitles").IsEnabled, "a confirmed save re-arms the tile by itself");
         Check(Has(page, "ProvidersSubtitleClose_opensubtitles") && !Has(page, "ProvidersSubtitleOpen_opensubtitles"), "a successful save leaves the tile open");
         Check(!HasText(page, "Connection successful.") && !Shown(Find<TextBlock>(page, "ProvidersFeedback")), "the save success cleared the test result and shows no page line");
-        Check(!Find<Button>(page, "ProvidersSubtitleSave_opensubtitles").IsEnabled && !Find<Button>(page, "ProvidersSubtitleTest_opensubtitles").IsEnabled &&
-            !Find<TextBox>(page, "ProvidersSubtitleUsername_opensubtitles").IsEnabled && !Find<PasswordBox>(page, "ProvidersSubtitlePassword_opensubtitles").IsEnabled &&
-            !Find<ToggleSwitch>(page, "ProvidersSubtitleEnabled_opensubtitles").IsEnabled, "after a save the fields, Test and Save stay off until Reload");
+        Check(HasText(page, SavedApplied), "the success line stays on screen after the automatic read");
+        Check(server.ReadCount(Provider) == readsBeforeDisconnect + 1 && server.Count("PUT") == writes + 1, "the confirmed save was followed by one read of that provider and no further write");
+        Check(Find<Button>(page, "ProvidersSubtitleTest_opensubtitles").IsEnabled && Find<TextBox>(page, "ProvidersSubtitleUsername_opensubtitles").IsEnabled &&
+            Find<PasswordBox>(page, "ProvidersSubtitlePassword_opensubtitles").IsEnabled && Find<ToggleSwitch>(page, "ProvidersSubtitleEnabled_opensubtitles").IsEnabled, "after a confirmed save the fields, Test and Save are enabled again without Reload");
         Check(Find<TextBox>(page, "ProvidersSubtitleUsername_opensubtitles").Text == "" && Find<PasswordBox>(page, "ProvidersSubtitlePassword_opensubtitles").Password == "" &&
-            !Find<ToggleSwitch>(page, "ProvidersSubtitleEnabled_opensubtitles").IsOn, "the typed credentials were cleared and the switch shows the value that was saved (off)");
-        var readsBeforeReload = server.ReadCount(Provider); var writesBeforeReload = server.WriteCount;
+            !Find<ToggleSwitch>(page, "ProvidersSubtitleEnabled_opensubtitles").IsOn, "the typed credentials were cleared and the switch shows the stored value (off)");
+        Check(!Has(page, "ProvidersSubtitleDisconnect_opensubtitles"), "the cleared provider is no longer offered for Disconnect");
+        // A second Save is sent once more, with the new values.
+        Find<TextBox>(page, "ProvidersSubtitleUsername_opensubtitles").Text = "second-user";
+        await Secret(Find<PasswordBox>(page, "ProvidersSubtitlePassword_opensubtitles"), "second-pass");
+        await Until(() => Find<ToggleSwitch>(page, "ProvidersSubtitleEnabled_opensubtitles").IsOn, "typing the first credentials switches the provider on");
+        await Click(page, "ProvidersSubtitleSave_opensubtitles");
+        await Until(() => server.Count("PUT") == writes + 2, "a second Save after a confirmed save sends one more write");
+        Check(server.LastBody.Contains("second-user", StringComparison.Ordinal) && server.LastBody.Contains("second-pass", StringComparison.Ordinal) && server.LastBody.Contains("\"enabled\":true", StringComparison.Ordinal), "the second write carries the new values");
+        await Until(() => Find<Button>(page, "ProvidersSubtitleSave_opensubtitles").IsEnabled && Has(page, "ProvidersSubtitleDisconnect_opensubtitles"), "the second confirmed save re-arms the tile and the connected provider offers Disconnect");
+        // The read after a confirmed save fails: the save result stays on its own line beside the load failure, and the tile stays off until a read succeeds.
+        Find<TextBox>(page, "ProvidersSubtitleUsername_opensubtitles").Text = "third-user";
+        await Secret(Find<PasswordBox>(page, "ProvidersSubtitlePassword_opensubtitles"), "third-pass");
+        server.FailingReads = ["opensubtitles"];
+        await Click(page, "ProvidersSubtitleSave_opensubtitles");
+        await Until(() => server.Count("PUT") == writes + 3, "a third Save is sent once");
+        await Until(() => Has(page, "ProvidersSubtitleLoadFailed_opensubtitles"), "the read after the save fails");
+        Check(HasText(page, SavedApplied) && HasText(page, LoadFailedText) && !Has(page, "ProvidersSubtitleNotConfirmed_opensubtitles"), "a failed read after a confirmed save shows the save result and the load failure on separate lines, not 'save not confirmed'");
+        Check(!Find<Button>(page, "ProvidersSubtitleSave_opensubtitles").IsEnabled && Find<Button>(page, "ProvidersSubtitleReload_opensubtitles").IsEnabled, "the tile stays off until a read succeeds, and Reload is reachable");
+        server.FailingReads = [];
         await Click(page, "ProvidersSubtitleReload_opensubtitles");
-        await Until(() => Find<Button>(page, "ProvidersSubtitleSave_opensubtitles").IsEnabled, "Reload re-arms the saved tile");
-        Check(!HasText(page, SavedApplied) && server.ReadCount(Provider) == readsBeforeReload + 1 && server.WriteCount == writesBeforeReload, "Reload ended the success line with one read of that provider and no write");
-        Check(!Has(page, "ProvidersSubtitleDisconnect_opensubtitles"), "after Reload the cleared provider is no longer offered for Disconnect");
-
+        await Until(() => Find<Button>(page, "ProvidersSubtitleSave_opensubtitles").IsEnabled, "Reload recovers the tile after the failed read");
+        Check(!HasText(page, LoadFailedText) && server.Count("PUT") == writes + 3, "Reload ended the load failure with no further write");
         await Click(page, "ProvidersSubtitleOpen_subdl");
         await Until(() => Has(page, "ProvidersSubtitleApiKey_subdl"), "SubDL editor");
         await Secret(Find<PasswordBox>(page, "ProvidersSubtitleApiKey_subdl"), "synthetic-subdl-key");
         await Until(() => Find<ToggleSwitch>(page, "ProvidersSubtitleEnabled_subdl").IsOn, "typing the first key switches the provider on");
         await Click(page, "ProvidersSubtitleSave_subdl");
-        await Until(() => server.Count("PUT") == writes + 2, "SubDL saved");
+        await Until(() => server.Count("PUT") == writes + 4, "SubDL saved");
         Check(server.LastBody.Contains("\"api_key\":\"synthetic-subdl-key\"", StringComparison.Ordinal) && server.LastBody.Contains("\"enabled\":true", StringComparison.Ordinal), "connecting SubDL saves the key with the provider on");
     }
 
@@ -661,8 +681,9 @@ internal static class AdminProvidersNativeFixture
         Check(server.Count("PUT") == before + 1 && server.Count(ProviderPath + "opensubtitles") == openSubtitlesPuts, prefix + "exactly one PUT was sent, to SubDL, and OpenSubtitles was not sent again");
         Check(server.LastBody.Contains("\"api_key\":\"synthetic-subdl-key\"", StringComparison.Ordinal) && server.LastBody.Contains("\"enabled\":true", StringComparison.Ordinal), prefix + "the SubDL write carries its key and the provider on");
         Check(!HasText(page, "Connection successful."), prefix + "the successful save cleared the SubDL test result");
-        Check(Has(page, "ProvidersSubtitleClose_subdl") && !Find<Button>(page, "ProvidersSubtitleSave_subdl").IsEnabled && !Find<PasswordBox>(page, "ProvidersSubtitleApiKey_subdl").IsEnabled,
-            prefix + "SubDL stays open and off until Reload");
+        await Until(() => Find<Button>(page, "ProvidersSubtitleSave_subdl").IsEnabled, prefix + "SubDL is read again by itself and Save is armed");
+        Check(Has(page, "ProvidersSubtitleClose_subdl") && Find<PasswordBox>(page, "ProvidersSubtitleApiKey_subdl").IsEnabled && HasText(page, SavedApplied),
+            prefix + "SubDL stays open on its success line and is usable again without Reload");
         Check(env.Controller.State.SubtitleSaveNotConfirmed("opensubtitles") && !env.Controller.State.SubtitleSaveNotConfirmed("subdl"), prefix + "OpenSubtitles is still not confirmed and SubDL is not");
 
         // C: SubSource is configured; its Disconnect works through its own control and confirmation.
