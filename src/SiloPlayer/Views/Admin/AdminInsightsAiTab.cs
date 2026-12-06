@@ -93,7 +93,7 @@ internal sealed class AdminInsightsAiTab(AdminInsightsPage page) : AdminInsights
             foreach (var row in P.ModelRows(data))
             {
                 var name = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-                var model = A.Text(row.Model, 12, A.Foreground, FontWeights.Medium, trim: true);
+                var model = A.Text(row.Model, 12, A.Foreground, FontWeights.Medium, trim: false);
                 model.FontFamily = A.Mono;
                 name.Children.Add(model);
                 name.Children.Add(AdminInsightsTable.OutlineBadge(row.Provider));
@@ -121,9 +121,9 @@ internal sealed class AdminInsightsAiTab(AdminInsightsPage page) : AdminInsights
                 Right(I("web.admin.insights.ai.column.requests")), Right(I("web.admin.insights.ai.column.usage")), Right(I("web.admin.insights.ai.column.share"))]);
             foreach (var row in P.FeatureRows(data))
             {
-                var models = A.Text(row.Models, 12, A.Muted, trim: true);
+                var models = A.Text(row.Models, 12, A.Muted, trim: false);
                 models.FontFamily = A.Mono;
-                table.AddRow([A.Text(row.Feature, 14, A.Foreground, FontWeights.Medium, trim: true), models, Value(row.Requests, A.Foreground),
+                table.AddRow([A.Text(row.Feature, 14, A.Foreground, FontWeights.Medium, trim: false), models, Value(row.Requests, A.Foreground),
                     Value(row.Usage, A.Foreground, FontWeights.SemiBold),
                     row.SharePercent == null ? Value(DashboardFormat.Dash, A.Foreground) : AdminInsightsTable.ShareBar(row.ShareFill, row.SharePercent)]);
             }
