@@ -17,6 +17,10 @@ public record AdminIssue
     public string? ResolvedByUserId { get; init; }
     public string? Numbering { get; init; }
     public AdminIssueTracker Tracker { get; init; } = new();
+    /// <summary>Official #5910: a card-size poster as a signed server-relative path, when the title is in the library and has one. Absent on older servers.</summary>
+    public string? PosterUrl { get; init; }
+    /// <summary>Official #5910: the newest non-empty reporter description, for the queue row's one-line preview. Absent on older servers.</summary>
+    public string? LatestDescription { get; init; }
     public DateTimeOffset CreatedAt { get; init; }
     public DateTimeOffset UpdatedAt { get; init; }
     [JsonPropertyName("etag")]
@@ -27,6 +31,35 @@ public sealed record AdminIssueDetail : AdminIssue
 {
     public IReadOnlyList<AdminIssueReport> Reports { get; init; } = [];
     public IReadOnlyList<AdminIssueActivity> Activity { get; init; } = [];
+    /// <summary>Official #5910: external metadata ids snapshotted when reported (tmdb, imdb, tvdb). Absent on older servers.</summary>
+    public IReadOnlyDictionary<string, string>? ProviderIds { get; init; }
+    /// <summary>Official #5910: external metadata ids of the season or episode, when reported.</summary>
+    public IReadOnlyDictionary<string, string>? EpisodeProviderIds { get; init; }
+    /// <summary>Official #5910: the reported version's file, or up to 50 current files of a movie or episode reported for all versions.</summary>
+    public IReadOnlyList<AdminIssueFile>? Files { get; init; }
+    /// <summary>Official #5910: up to 20 distinct folder paths on disk for a series or season issue.</summary>
+    public IReadOnlyList<string>? FolderPaths { get; init; }
+}
+
+/// <summary>Official #5910 <c>AdminIssueFile</c>: one media file behind an issue.</summary>
+public sealed record AdminIssueFile
+{
+    public string FileId { get; init; } = "";
+    /// <summary>The path as the scanning server stores it.</summary>
+    public string FilePath { get; init; } = "";
+    public string? LibraryName { get; init; }
+    /// <summary>English version label, such as "Director's Cut · 2160p HDR · HEVC".</summary>
+    public string? Label { get; init; }
+    public string? Edition { get; init; }
+    public string? Resolution { get; init; }
+    public bool Hdr { get; init; }
+    public string? VideoCodec { get; init; }
+    public string? AudioCodec { get; init; }
+    public string? Container { get; init; }
+    /// <summary>Bytes.</summary>
+    public long? FileSize { get; init; }
+    /// <summary>True while the file is still present in the library.</summary>
+    public bool Present { get; init; }
 }
 
 public sealed record AdminIssueTarget

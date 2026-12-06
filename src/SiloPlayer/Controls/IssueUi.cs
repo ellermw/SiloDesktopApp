@@ -4,6 +4,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Media;
+using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Helpers;
@@ -45,6 +46,27 @@ internal static class IssueUi
         return badge;
     }
 
+    /// <summary>
+    /// <c>IssueCategoryBadge</c>: a secondary badge with the category's icon (size-3, opacity-75) before its name, so types scan quickly.
+    /// Video is a film, audio a speaker, subtitles captions, metadata an image, version layers and anything else an alert circle.
+    /// </summary>
+    internal static Border CategoryBadge(string? category)
+    {
+        var known = IssuesApi.KnownCategory(category);
+        var badge = Badge(IssueText.CategoryLabel(category));
+        ApplySecondaryBadge(badge, (TextBlock)badge.Child);
+        var label = (TextBlock)badge.Child;
+        var icon = Icon(known switch
+        {
+            "video" => "film", "audio" => "volume-2", "subtitles" => "subtitles", "metadata" => "image", "version" => "layers", _ => "circle-alert",
+        }, 12, label.Foreground);
+        icon.Opacity = .75;
+        badge.Child = null; // The label moves under a panel with the icon.
+        badge.Child = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Children = { icon, label } };
+        AutomationProperties.SetName(badge, label.Text);
+        return badge;
+    }
+
     private static Border Badge(string label)
     {
         var text = new TextBlock
@@ -54,7 +76,7 @@ internal static class IssueUi
         };
         return new Border
         {
-            Child = text, CornerRadius = new CornerRadius(10), Padding = new Thickness(8, 2, 8, 2), BorderThickness = new Thickness(1),
+            Child = text, CornerRadius = new CornerRadius(6), Padding = new Thickness(8, 2, 8, 2), BorderThickness = new Thickness(1),
             HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center,
         };
     }
@@ -82,6 +104,30 @@ internal static class IssueUi
         badge.Background = Resource("SecondaryBackgroundBrush");
         badge.BorderBrush = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
         text.Foreground = Resource("SecondaryForegroundBrush");
+    }
+
+    /// <summary>
+    /// A Lucide icon at the given size: the issue sheet's own strokes first, then the shared ones (film, tv, volume-2, circle-alert,
+    /// check and the SVG set: copy, clock, chevrons, external-link).
+    /// </summary>
+    internal static FrameworkElement Icon(string name, double size = 16, Brush? foreground = null)
+    {
+        var data = name switch
+        {
+            "link-2" => "M9 17H7A5 5 0 0 1 7 7h2 M15 7h2a5 5 0 1 1 0 10h-2 M8 12h8",
+            "file-text" => "M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z M14 2v5a1 1 0 0 0 1 1h5 M10 9H8 M16 13H8 M16 17H8",
+            "folder-open" => "m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2",
+            "layers" => "M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12 M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17",
+            "subtitles" => "M7 13h4 M15 13h2 M7 9h2 M13 9h4 M4 3h16a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z",
+            "image" => "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z M9 8a1 1 0 1 1-2 0 1 1 0 0 1 2 0 M21 15l-3.086-3.086a2 2 0 0 0-2.828 0L6 21",
+            _ => null,
+        };
+        if (data == null) return WebUiIcon.Create(name, size, foreground);
+        var path = WebUiIcon.CreatePath(data);
+        path.Stroke = foreground ?? Resource("PrimaryTextBrush");
+        var canvas = new Canvas { Width = 24, Height = 24 };
+        canvas.Children.Add(path);
+        return new Viewbox { Width = size, Height = size, Child = canvas, IsHitTestVisible = false };
     }
 
     internal static string MediumDateTime(DateTimeOffset date) =>

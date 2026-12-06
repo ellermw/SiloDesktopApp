@@ -352,39 +352,87 @@ public sealed partial class AdminIssuesPage : Page, IAdminPageSuspension, IAdmin
         _accessibility?.ApplySaved(_results);
     }
 
+    /// <summary>
+    /// <c>QueueRow</c> (official #5910): a poster, the title with its year and season or episode, the newest report's first line,
+    /// version, report count and relative time; the category and tracker badges sit to the right once the row is wide enough and
+    /// under the line when it is not. There is no status badge: the tabs already filter by status.
+    /// </summary>
     private Button QueueRow(AdminIssue row)
     {
         var target = AdminIssueQueue.ViewerTarget(row.Target);
-        var body = Stack(3);
-        var title = Text(IssueText.TargetTitle(target));
-        title.FontWeight = FontWeights.Medium;
-        body.Children.Add(title);
-        if (IssueText.TargetDetail(target) is { } detail) body.Children.Add(Text(detail, 12, true));
-        var meta = new LogsWrapPanel { Spacing = 12, RowSpacing = 2 };
-        var category = Text(IssueText.CategoryLabel(row.Category), 12);
-        category.FontWeight = FontWeights.Medium;
-        meta.Children.Add(category);
+        var body = Stack(4);
+        var heading = new LogsWrapPanel { Spacing = 8, RowSpacing = 0 };
+        var title = Text(AdminIssueSummary.TitleWithYear(row.Target));
+        title.FontWeight = FontWeights.SemiBold;
+        title.TextReadingOrder = TextReadingOrder.DetectFromContent;
+        heading.Children.Add(title);
+        if (IssueText.TargetDetail(target) is { } detail)
+        {
+            var line = Text(detail, 12, true);
+            line.TextReadingOrder = TextReadingOrder.DetectFromContent;
+            heading.Children.Add(line);
+        }
+        body.Children.Add(heading);
+        if (row.LatestDescription?.Trim() is { Length: > 0 } words)
+        {
+            var preview = Text(string.Join(' ', words.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)), 12, true);
+            preview.TextWrapping = TextWrapping.NoWrap;
+            preview.TextTrimming = TextTrimming.CharacterEllipsis;
+            preview.TextReadingOrder = TextReadingOrder.DetectFromContent;
+            preview.LineHeight = 16;
+            body.Children.Add(WithId(preview, "AdminIssuePreview_" + row.Id));
+        }
+        var meta = new LogsWrapPanel { Spacing = 10, RowSpacing = 4, CenterItemsVertically = true };
+        var inlineBadges = new LogsWrapPanel { Spacing = 8, RowSpacing = 4, CenterItemsVertically = true };
+        inlineBadges.Children.Add(IssueUi.CategoryBadge(row.Category));
+        if (TrackerPill(row.Tracker.State) is { } inlineTracker) inlineBadges.Children.Add(inlineTracker);
+        meta.Children.Add(inlineBadges);
         if (AdminIssueQueue.HasVersion(row)) meta.Children.Add(Text(AdminIssueQueue.VersionLabel(row.Version), 12, true));
         meta.Children.Add(Text(T("queue.reportCount", new { count = row.ReportCount }), 12, true));
-        if (DashboardFormat.RelativeTime(row.UpdatedAt, DateTimeOffset.UtcNow) is { } time) meta.Children.Add(Text(time, 12, true));
+        if (DashboardFormat.RelativeTime(row.UpdatedAt, DateTimeOffset.UtcNow) is { } time)
+        {
+            var when = Text(time, 12, true);
+            ToolTipService.SetToolTip(when, IssueUi.MediumDateTime(row.UpdatedAt));
+            meta.Children.Add(when);
+        }
         body.Children.Add(meta);
         var badges = Stack(4);
         badges.HorizontalAlignment = HorizontalAlignment.Right;
-        var status = IssueUi.StatusBadge(row.Status);
-        status.HorizontalAlignment = HorizontalAlignment.Right;
-        badges.Children.Add(status);
+        badges.VerticalAlignment = VerticalAlignment.Center;
+        var category = IssueUi.CategoryBadge(row.Category);
+        category.HorizontalAlignment = HorizontalAlignment.Right;
+        badges.Children.Add(category);
         if (TrackerPill(row.Tracker.State) is { } tracker) badges.Children.Add(tracker);
-        var grid = new Grid { ColumnSpacing = 12 };
+        var chevron = IssueUi.Icon("chevron-right", 16, Brush("SecondaryTextBrush"));
+        chevron.Opacity = .6;
+        chevron.VerticalAlignment = VerticalAlignment.Center;
+        var grid = new Grid { ColumnSpacing = 14 };
+        grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        grid.SizeChanged += (_, e) => badges.MaxWidth = Math.Max(100, e.NewSize.Width * .35);
+        grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        var poster = IssuePoster(row.PosterUrl, row.Target.Kind, 40);
+        poster.VerticalAlignment = VerticalAlignment.Center;
+        grid.Children.Add(poster);
+        Grid.SetColumn(body, 1);
         grid.Children.Add(body);
-        Grid.SetColumn(badges, 1);
+        Grid.SetColumn(badges, 2);
         grid.Children.Add(badges);
+        Grid.SetColumn(chevron, 3);
+        grid.Children.Add(chevron);
+        void Layout(double width)
+        {
+            var wide = width >= 560 * (_accessibility?.TextScaleFactor ?? 1);
+            badges.Visibility = Visible(wide);
+            inlineBadges.Visibility = Visible(!wide);
+            badges.MaxWidth = Math.Max(100, width * .35);
+        }
+        Layout(0);
+        grid.SizeChanged += (_, e) => Layout(e.NewSize.Width);
         var button = Button("", "AdminIssueRow_" + row.Id, "GhostButtonStyle");
         button.Content = grid;
         button.HorizontalAlignment = button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-        button.Padding = new(16, 10, 16, 10);
+        button.Padding = new(16, 12, 16, 12);
         button.BorderThickness = new(0, 0, 0, 1);
         button.BorderBrush = Brush("BorderBrush");
         AutomationProperties.SetName(button, IssueText.TargetName(target));
@@ -430,6 +478,7 @@ public sealed partial class AdminIssuesPage : Page, IAdminPageSuspension, IAdmin
         _lifetime?.Dispose();
         _lifetime = null;
         _catalogTitle = null;
+        _posters.Clear();
         _refreshing = false;
         _refresh.IsEnabled = true;
         _results.Children.Clear();

@@ -167,6 +167,62 @@ public sealed class AdminIssuesApiTests
     }
 
     [Fact]
+    public async Task MediaFilesProviderIdsAndTheQueuePreviewAreOptionalAndReadWhenSent()
+    {
+        using var h = new Harness();
+        var json = JsonNode.Parse(Issue)!.AsObject();
+        json["reports"] = JsonNode.Parse(Reports);
+        json["activity"] = new JsonArray(JsonNode.Parse(Activity));
+        h.Serve(Json(json.ToJsonString(), tag: "\"issue-1\""));
+        var older = await h.Api.GetIssueAsync(h.Owner, "i1");
+        Assert.Null(older.PosterUrl);
+        Assert.Null(older.LatestDescription);
+        Assert.Null(older.ProviderIds);
+        Assert.Null(older.EpisodeProviderIds);
+        Assert.Null(older.Files);
+        Assert.Null(older.FolderPaths);
+
+        json["poster_url"] = "/api/v2/images/p?sig=1";
+        json["latest_description"] = "Subtitle delayed";
+        json["provider_ids"] = JsonNode.Parse("""{"tmdb":"95396","imdb":"tt1"}""");
+        json["episode_provider_ids"] = JsonNode.Parse("""{"tvdb":"9001"}""");
+        json["folder_paths"] = JsonNode.Parse("""["/media/tv/Series"]""");
+        json["files"] = JsonNode.Parse("""
+            [{"file_id":"42","file_path":"/media/tv/Series/S02E05.mkv","library_name":"TV","label":"2160p HDR","edition":"Extended","resolution":"2160p",
+              "hdr":true,"video_codec":"hevc","audio_codec":"eac3","container":"mkv","file_size":4294967296,"present":true},
+             {"file_id":"43","file_path":"/media/tv/Series/gone.mkv","hdr":false,"present":false}]
+            """);
+        h.Serve(Json(json.ToJsonString(), tag: "\"issue-1\""));
+        var detail = await h.Api.GetIssueAsync(h.Owner, "i1");
+        Assert.Equal(("/api/v2/images/p?sig=1", "Subtitle delayed"), (detail.PosterUrl, detail.LatestDescription));
+        Assert.Equal("95396", detail.ProviderIds!["tmdb"]);
+        Assert.Equal("9001", detail.EpisodeProviderIds!["tvdb"]);
+        Assert.Equal("/media/tv/Series", Assert.Single(detail.FolderPaths!));
+        Assert.Equal(2, detail.Files!.Count);
+        Assert.Equal(new AdminIssueFile
+        {
+            FileId = "42", FilePath = "/media/tv/Series/S02E05.mkv", LibraryName = "TV", Label = "2160p HDR", Edition = "Extended",
+            Resolution = "2160p", Hdr = true, VideoCodec = "hevc", AudioCodec = "eac3", Container = "mkv", FileSize = 4294967296, Present = true,
+        }, detail.Files[0]);
+        Assert.Equal((false, null, null), (detail.Files[1].Present, detail.Files[1].FileSize, detail.Files[1].LibraryName));
+    }
+
+    [Fact]
+    public async Task PosterBytesAreReadFromTheSignedServerPathAndAnUnusablePosterFails()
+    {
+        using var h = new Harness();
+        h.Kit.Http.Respond = (request, _) =>
+        {
+            Assert.Equal("/api/v2/images/p", request.RequestUri!.AbsolutePath);
+            Assert.Equal("?sig=abc", request.RequestUri.Query);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([1, 2, 3]) });
+        };
+        Assert.Equal(new byte[] { 1, 2, 3 }, await h.Api.PosterBytesAsync(h.Owner, "/api/v2/images/p?sig=abc"));
+        h.Kit.Http.Respond = (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+        await Assert.ThrowsAnyAsync<Exception>(() => h.Api.PosterBytesAsync(h.Owner, "/api/v2/images/p?sig=abc"));
+    }
+
+    [Fact]
     public async Task IssueActionsSendOnlyTheirContractMembersAndUseTheCapturedValidator()
     {
         using var h = new Harness();
