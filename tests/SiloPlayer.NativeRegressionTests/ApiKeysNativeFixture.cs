@@ -199,7 +199,7 @@ internal static class ApiKeysNativeFixture
     /// <summary>Scrolls the overview to the Connections group, where the API Keys card belongs, so a capture shows it or its absence.</summary>
     private static async Task RevealConnections(SettingsPage page)
     {
-        var heading = Descendants<TextBlock>((DependencyObject)page.FindName("SettingsOverviewPanel")).First(text => text.Text == "Connections");
+        var heading = Descendants<TextBlock>((DependencyObject)page.FindName("SettingsOverviewPanel")).First(text => string.Equals(text.Text, "Connections", StringComparison.OrdinalIgnoreCase));
         heading.UpdateLayout();
         heading.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = 0 });
         await Task.Delay(400);
