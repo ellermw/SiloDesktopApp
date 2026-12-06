@@ -430,7 +430,9 @@ internal static partial class AdminIssuesNativeFixture
         await Captures(window, host, accessibility, "sheet-loading", sheet);
         server.SheetGate.TrySetResult();
         server.SheetGate = null;
-        await Until(() => HasText(sheet, "TRACK-18") && Find<Expander>(sheet, "AdminIssuePlayback_r1") is { IsLoaded: true }, "sheet facts and reports");
+        await Until(() => HasText(sheet, "TRACK-18") && Find<Expander>(sheet, "AdminIssuePlayback_r1") is { IsLoaded: true }, "sheet facts and reports",
+            () => $"error={page.Issue?.Error}; detail={page.Issue?.Detail != null}; expander={Find<Expander>(sheet, "AdminIssuePlayback_r1") != null}; texts=" +
+                string.Join(" / ", Visuals(sheet).OfType<TextBlock>().Select(text => text.Text).Where(text => text.Length > 0).Take(40)));
         await Until(() => FocusManager.GetFocusedElement(host.XamlRoot) is DependencyObject focus &&
             Visuals(sheet).Contains(focus), "focus stays inside the open issue sheet");
         Check(HasText(sheet, "We are checking") && HasText(sheet, "Avery") && HasText(sheet, "No description") &&
@@ -597,11 +599,11 @@ internal static partial class AdminIssuesNativeFixture
             PageExceptions.Enqueue(args.Exception.GetType().Name + ": " + args.Exception.Message + " @ " + string.Join(" < ", trace.Split('\n').Where(line => line.Contains("SiloPlayer", StringComparison.Ordinal)).Take(4).Select(line => line.Trim())));
     }
 
-    private static async Task Until(Func<bool> ready, string message)
+    private static async Task Until(Func<bool> ready, string message, Func<string>? describe = null)
     {
         for (var elapsed = 0; elapsed < 6000 && !ready(); elapsed += 25) await Task.Delay(25);
         if (!ready()) throw new InvalidOperationException("Issues fixture timed out waiting for " + message +
-            (PageExceptions.IsEmpty ? "" : "; page exceptions: " + string.Join(" | ", PageExceptions.TakeLast(4))));
+            (PageExceptions.IsEmpty ? "" : "; page exceptions: " + string.Join(" | ", PageExceptions.TakeLast(4))) + (describe == null ? "" : "; state: " + describe()));
     }
 
     private static async Task Capture(FrameworkElement host, string name)
