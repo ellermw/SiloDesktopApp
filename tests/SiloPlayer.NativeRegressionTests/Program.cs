@@ -1394,7 +1394,7 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await ScrollSmoothnessNativeFixture.RunAsync(_window, scrollSelector == "scroll-smoothness" ? "all" : scrollSelector["scroll-smoothness-".Length..]);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
-            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "admin-dashboard")
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") is "admin-dashboard" or "admin-dashboard-health-strip")
             {
                 await AdminDashboardNativeFixture.RunAsync(_window);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
