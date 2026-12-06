@@ -122,9 +122,11 @@ internal static partial class AdminIssuesNativeFixture
                  {"id":"r2","reporter_name":"Jordan","description":"","created_at":"2026-11-29T11:30:00Z"}]
                 """);
             issue["activity"] = System.Text.Json.Nodes.JsonNode.Parse("""
-                [{"id":"a1","kind":"comment","audience":"report","author":"reporter","report_id":"r1","body":"Also happens after seeking.","created_at":"2026-11-30T09:00:00Z"},
-                 {"id":"a2","kind":"comment","audience":"reporters","author":"admin","body":"Thanks for the report.","created_at":"2026-11-30T10:00:00Z"},
-                 {"id":"a3","kind":"status","audience":"admins","author":"tracker","status_to":"open","body":"","created_at":"2026-11-30T11:00:00Z"}]
+                [{"id":"a1","kind":"comment","audience":"report","author":"reporter","report_id":"r1","body":"Also happens after seeking.","relay_state":"sent","created_at":"2026-11-30T09:00:00Z"},
+                 {"id":"a2","kind":"comment","audience":"reporters","author":"admin","body":"Thanks for the report.","relay_state":"pending","created_at":"2026-11-30T10:00:00Z"},
+                 {"id":"a3","kind":"status","audience":"admins","author":"tracker","author_name":"Jira Cloud","status_to":"open","body":"","created_at":"2026-11-30T11:00:00Z"},
+                 {"id":"a4","kind":"comment","audience":"report","author":"reporter","report_id":"r2","body":"Same here.","relay_state":"failed","created_at":"2026-11-30T11:30:00Z"},
+                 {"id":"a5","kind":"comment","audience":"reporters","author":"admin","body":"We are still looking.","relay_state":"canceled","created_at":"2026-11-30T12:00:00Z"}]
                 """);
             UpdateDetail(issue);
             return issue.ToJsonString();
@@ -339,6 +341,8 @@ internal static partial class AdminIssuesNativeFixture
         Check(HasText(sheet, "We are checking") && HasText(sheet, "Avery") && HasText(sheet, "No description") &&
             HasText(sheet, "Only Avery") && HasText(sheet, "All reporters") && HasText(sheet, "Admins only"),
             "sheet includes note, reporters and audience badges");
+        Check(HasText(sheet, "Sent to tracker") && HasText(sheet, "Sending to tracker") && HasText(sheet, "Not confirmed by tracker") && HasText(sheet, "Not sent to tracker") && HasText(sheet, "Jira Cloud"),
+            "the timeline shows each relay state and the tracker connection as the author");
         await Captures(window, host, accessibility, "sheet-facts", sheet, offset: 0);
         Find<Expander>(sheet, "AdminIssuePlayback_r1")!.IsExpanded = true;
         Find<Expander>(sheet, "AdminIssueClient_r1")!.IsExpanded = true;
