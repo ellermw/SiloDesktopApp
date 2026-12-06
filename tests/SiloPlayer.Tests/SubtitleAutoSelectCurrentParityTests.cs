@@ -42,6 +42,47 @@ public class SubtitleAutoSelectCurrentParityTests
         Assert.Equal(7, selected);
     }
 
+    [Theory]
+    [InlineData("por_BR", 9)]
+    [InlineData("pt-AO", 7)]
+    public void ExactTagThenBareLanguageOutweighTrackPriority(string preference, int expected)
+    {
+        SubtitleAutoSelect.SubtitleCandidate[] tracks =
+        [
+            new(3, "pt-PT", "embedded", false, "srt"),
+            new(7, "pt", "external", true, "srt"),
+            new(9, "pt-BR", "downloaded", true, "srt", HearingImpaired: true),
+        ];
+
+        Assert.Equal(expected, SubtitleAutoSelect.Resolve(new("always", tracks, preference, "ja", null, true)));
+    }
+
+    [Fact]
+    public void PublishedBurnInLosesToAClientRenderedTrack()
+    {
+        var tracks = SubtitleAutoSelect.BuildCandidates(
+        [
+            new SubtitleTrackInfo { Index = 3, Language = "en", Source = "embedded", Codec = "ass", Delivery = "burn_in_only" },
+            new SubtitleTrackInfo { Index = 7, Language = "en", Source = "external", Codec = "srt", Forced = true },
+        ]);
+
+        Assert.Equal(7, SubtitleAutoSelect.Resolve(new("always", tracks, "en", "ja", null, false)));
+    }
+
+    [Fact]
+    public void WatchPreviewKeepsNativeCodecsAndSkipsUnavailableExternalFormats()
+    {
+        var tracks = SubtitleAutoSelect.BuildCandidates(
+        [
+            new VersionSubtitleTrack { Language = "en", External = true, Codec = "arib_caption" },
+            new VersionSubtitleTrack { Language = "en", Codec = "arib_caption" },
+            new VersionSubtitleTrack { Language = "en", External = true, Codec = "srt" },
+        ]);
+
+        Assert.Equal(new[] { 1, 2 }, tracks.Select(track => track.OriginalIndex));
+        Assert.Equal(1, SubtitleAutoSelect.Resolve(new("always", tracks, "en", "ja", null, false)));
+    }
+
     [Fact]
     public void SessionSubtitlePayloadBuildsFullParityCandidates()
     {

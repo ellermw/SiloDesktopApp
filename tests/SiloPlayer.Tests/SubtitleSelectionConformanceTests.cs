@@ -25,7 +25,7 @@ public sealed class SubtitleSelectionConformanceTests
             Forced = track.Forced,
             HearingImpaired = track.HearingImpaired,
             Unplayable = track.Unplayable,
-            Delivery = track.BurnIn ? "burn_in" : null,
+            Delivery = track.BurnIn ? "burn_in_only" : null,
         });
 
         var actual = SubtitleAutoSelect.Resolve(new(test.Mode, SubtitleAutoSelect.BuildCandidates(playbackTracks),
