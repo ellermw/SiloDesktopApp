@@ -18,6 +18,14 @@ public sealed class AdminIssuesApi(SiloApiClient client)
     /// <summary>Invalidates viewer reporting status after the server accepts issue settings.</summary>
     public event Action? ReportingSettingsChanged;
 
+    /// <summary>
+    /// Official #5910: the card-size poster at an issue's <c>poster_url</c>, a signed path on this server. The bytes are read
+    /// under the admin lease with the signed address and no extra credentials; an unusable poster is an exception the caller
+    /// answers with its fallback tile.
+    /// </summary>
+    public Task<byte[]> PosterBytesAsync(MonitorAuthorityLease owner, string posterUrl, CancellationToken ct = default) =>
+        client.AdminCollectionImageAsync(owner, posterUrl, ct);
+
     public async Task<AdminCursorPage<AdminIssue>> ListQueueAsync(MonitorAuthorityLease owner, AdminIssueFilter filter,
         string? cursor = null, CancellationToken ct = default)
     {

@@ -38,6 +38,8 @@ internal static partial class AdminIssuesNativeFixture
         public readonly ConcurrentQueue<string> Gets = new();
         public bool Enabled, FirstError, MoreError;
         public int SheetStatus, SettingsStatus, QueueStatus;
+        /// <summary>Which sheet the detail read answers with: files (default), all (every current version), folders, or older (a server without the #5910 fields).</summary>
+        public string Variant = "files";
         public TaskCompletionSource? QueueGate, SearchGate, SheetGate;
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -91,13 +93,65 @@ internal static partial class AdminIssuesNativeFixture
                 if (SheetStatus != 0) return Problem(SheetStatus, "Issue read refused.");
                 return Json(DetailJson());
             }
+            if (path == "/api/v2/images/issue-poster")
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(PosterPng()) { Headers = { ContentType = new("image/png") } } };
             return Json("{}");
+        }
+
+        /// <summary>An 80x120 gradient, so a loaded poster is visible in the captures.</summary>
+        private static byte[] PosterPng()
+        {
+            const int width = 80, height = 120;
+            var raw = new byte[height * (1 + width * 3)];
+            for (var y = 0; y < height; y++)
+            {
+                var row = y * (1 + width * 3);
+                for (var x = 0; x < width; x++)
+                {
+                    raw[row + 1 + x * 3] = (byte)(40 + y);
+                    raw[row + 2 + x * 3] = (byte)(90 + x);
+                    raw[row + 3 + x * 3] = (byte)(200 - y);
+                }
+            }
+            using var deflated = new MemoryStream();
+            using (var zlib = new System.IO.Compression.ZLibStream(deflated, System.IO.Compression.CompressionLevel.Fastest, leaveOpen: true)) zlib.Write(raw);
+            using var png = new MemoryStream();
+            png.Write([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+            void Chunk(string type, byte[] data)
+            {
+                var length = new byte[4];
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(length, (uint)data.Length);
+                png.Write(length);
+                var body = new byte[4 + data.Length];
+                Encoding.ASCII.GetBytes(type, body);
+                data.CopyTo(body, 4);
+                png.Write(body);
+                var crc = 0xFFFFFFFFu;
+                foreach (var value in body)
+                {
+                    crc ^= value;
+                    for (var bit = 0; bit < 8; bit++) crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xEDB88320u : crc >> 1;
+                }
+                var checksum = new byte[4];
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(checksum, ~crc);
+                png.Write(checksum);
+            }
+            var header = new byte[13];
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(header, width);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(header.AsSpan(4), height);
+            header[8] = 8;
+            header[9] = 2;
+            Chunk("IHDR", header);
+            Chunk("IDAT", deflated.ToArray());
+            Chunk("IEND", []);
+            return png.ToArray();
         }
 
         private static object Row(string id, string status = "open", string category = "subtitles") => new
         {
             id, status, category, report_count = 2, etag = "\"reviewed\"",
-            target = new { kind = "episode", title = "Sample Series", episode_title = "First Flight", season_number = 2, episode_number = 3, content_id = "episode", series_id = "series" },
+            target = new { kind = "episode", title = "Sample Series", episode_title = "First Flight", season_number = 2, episode_number = 3, content_id = "episode", series_id = "series", year = 2024 },
+            poster_url = "/api/v2/images/issue-poster?sig=fixture", latest_description = "Subtitles lag during the opening scene.\nHappens every time.",
             version = new { label = "2160p HDR · HEVC" },
             tracker = new { state = "failed", last_error = "Tracker unavailable." },
             created_at = "2026-11-29T10:30:00Z", updated_at = "2026-11-30T11:30:00Z",
@@ -128,6 +182,34 @@ internal static partial class AdminIssuesNativeFixture
                  {"id":"a4","kind":"comment","audience":"report","author":"reporter","report_id":"r2","body":"Same here.","relay_state":"failed","created_at":"2026-11-30T11:30:00Z"},
                  {"id":"a5","kind":"comment","audience":"reporters","author":"admin","body":"We are still looking.","relay_state":"canceled","created_at":"2026-11-30T12:00:00Z"}]
                 """);
+            issue["provider_ids"] = System.Text.Json.Nodes.JsonNode.Parse("""{"tmdb":"12345","imdb":"tt1234567","tvdb":"9001"}""");
+            issue["episode_provider_ids"] = System.Text.Json.Nodes.JsonNode.Parse("""{"tvdb":"9002"}""");
+            issue["files"] = System.Text.Json.Nodes.JsonNode.Parse("""
+                [{"file_id":"41","file_path":"/media/tv/Sample Series/Season 02/Sample.Series.S02E03.2160p.HDR.mkv","library_name":"TV Shows","label":"2160p HDR Â· HEVC",
+                  "hdr":true,"resolution":"2160p","video_codec":"hevc","file_size":4831838208,"present":true}]
+                """);
+            switch (Variant)
+            {
+                case "all":
+                    issue["version"] = null;
+                    issue["target"] = System.Text.Json.Nodes.JsonNode.Parse("""{"kind":"movie","title":"Sample Film","content_id":"movie","year":2023}""");
+                    issue["files"] = System.Text.Json.Nodes.JsonNode.Parse("""
+                        [{"file_id":"51","file_path":"/media/movies/Sample Film (2023)/Sample.Film.2023.2160p.mkv","library_name":"Movies","label":"2160p HDR Â· HEVC","hdr":true,"file_size":10737418240,"present":true},
+                         {"file_id":"52","file_path":"/media/movies/Sample Film (2023)/Sample.Film.2023.1080p.mkv","library_name":"Movies","label":"1080p Â· H264","hdr":false,"file_size":4294967296,"present":true},
+                         {"file_id":"53","file_path":"D:\Media\Old\Sample Film.avi","hdr":false,"present":false}]
+                        """);
+                    issue["episode_provider_ids"] = null;
+                    break;
+                case "folders":
+                    issue["version"] = null;
+                    issue["target"] = System.Text.Json.Nodes.JsonNode.Parse("""{"kind":"series","title":"Sample Series","content_id":"series","year":2024}""");
+                    issue.Remove("files");
+                    issue["folder_paths"] = System.Text.Json.Nodes.JsonNode.Parse("""["/media/tv/Sample Series (2024)","/media/anime/Sample Series (2024)"]""");
+                    break;
+                case "older":
+                    foreach (var name in new[] { "poster_url", "latest_description", "provider_ids", "episode_provider_ids", "files", "folder_paths" }) issue.Remove(name);
+                    break;
+            }
             UpdateDetail(issue);
             return issue.ToJsonString();
         }
@@ -198,11 +280,17 @@ internal static partial class AdminIssuesNativeFixture
                 "sidebar badge and status tabs show their respective counts");
             Check(HasText(page, "S02E03") && HasText(page, "2160p HDR") && HasText(page, "2 reports") && HasText(page, "Tracker failed"),
                 "queue row shows target, category context and tracker state");
-            var secondary = (SolidColorBrush)Application.Current.Resources["SecondaryBackgroundBrush"];
+            // Official #5910: the tabs already filter by status, so a row carries no status badge; it carries the title with its year,
+            // the newest report's first line, and a category badge with its icon.
+            await Until(() => Find<Button>(page, "AdminIssueRow_primary") is { } loaded && Visuals(loaded).OfType<Border>()
+                .Any(tile => AutomationProperties.GetAutomationId(tile) == "AdminIssuePoster" && tile.Tag is "loaded"), "queue row poster loaded");
             Check(Find<Button>(page, "AdminIssueRow_primary") is { } row &&
-                Visuals(row).OfType<Border>().Any(badge => badge.Child is TextBlock { Text: "Resolved", FontSize: 12 } &&
-                    badge.Background is SolidColorBrush background && background.Color.Equals(secondary.Color)),
-                "resolved row uses the shared viewer status badge");
+                !Visuals(row).OfType<TextBlock>().Any(text => text.Text is "Resolved" or "Open" or "Dismissed") &&
+                HasText(row, "Sample Series (2024)") && HasText(row, "S02E03") &&
+                Find<TextBlock>(row, "AdminIssuePreview_primary")?.Text == "Subtitles lag during the opening scene. Happens every time." &&
+                Visuals(row).OfType<Border>().Any(badge => badge.Child is StackPanel { Children.Count: 2 } parts &&
+                    parts.Children[1] is TextBlock label && label.Text == IssueText.CategoryLabel("subtitles") && parts.Children[0] is Viewbox),
+                "queue row has a poster, the title with its year, the report preview and a category badge with an icon, and no status badge");
             await Captures(window, host, accessibility, "queue-populated", Find<FrameworkElement>(page, "AdminIssuesBody")!);
 
             Click(page, "AdminIssuesClearTitle");
@@ -343,16 +431,75 @@ internal static partial class AdminIssuesNativeFixture
             "sheet includes note, reporters and audience badges");
         Check(HasText(sheet, "Sent to tracker") && HasText(sheet, "Sending to tracker") && HasText(sheet, "Not confirmed by tracker") && HasText(sheet, "Not sent to tracker") && HasText(sheet, "Jira Cloud"),
             "the timeline shows each relay state and the tracker connection as the author");
+        await Until(() => Find<Border>(sheet, "AdminIssuePoster") is { Tag: "loaded" }, "sheet poster loaded");
+        Check(HasText(sheet, "Sample Series (2024)") && HasText(sheet, "S02E03") &&
+            new[] { ("TMDB", "12345"), ("IMDb", "tt1234567"), ("TVDB", "9002") }.All(link =>
+                Find<Button>(sheet, "AdminIssueProvider_" + link.Item1) is { } chip &&
+                AutomationProperties.GetName(chip) == $"Open {link.Item1} ({link.Item2})" && HasText(chip, $"{link.Item1} {link.Item2}")),
+            "the sheet heading shows the year, the season and episode and a link per metadata provider");
+        Check(Find<FrameworkElement>(sheet, "AdminIssueFiles") is { } files && HasText(files, "File") &&
+            HasText(files, "2160p HDR Â· HEVC") && HasText(files, "TV Shows") && HasText(files, "4.5 GB") &&
+            HasText(files, "/media/tv/Sample Series/Season 02/Sample.Series.S02E03.2160p.HDR.mkv") &&
+            Find<Button>(files, "AdminIssueCopyPath") != null && !HasText(files, "Showing all current versions"),
+            "the files section shows the reported version's file, its library, size and a copy button");
+        Check(Find<FrameworkElement>(sheet, "AdminIssueCommands") is { } bar && Find<Button>(bar, "AdminIssueResolve") != null &&
+            Find<Button>(bar, "AdminIssueDismiss") != null && Find<Button>(bar, "AdminIssueCopySummary") != null &&
+            Find<Button>(bar, "AdminIssueCopyMore")?.Flyout is MenuFlyout menu &&
+            menu.Items.OfType<MenuFlyoutItem>().Select(item => item.Text).SequenceEqual(["Copy summary", "Copy issue link", "Copy item link", "Copy file path"]),
+            "the action bar has the status actions, the copy split button and its menu");
+        Click(sheet, "AdminIssueCopySummary");
+        await Until(() => AutomationProperties.GetItemStatus(Find<Button>(sheet, "AdminIssueCopySummary")!) == "copied", "summary copied to the clipboard");
         await Captures(window, host, accessibility, "sheet-facts", sheet, offset: 0);
         Find<Expander>(sheet, "AdminIssuePlayback_r1")!.IsExpanded = true;
         Find<Expander>(sheet, "AdminIssueClient_r1")!.IsExpanded = true;
         await Until(() => HasText(sheet, "kbps") && HasText(sheet, "libmpv"), "expanded playback and client details");
-        await Captures(window, host, accessibility, "sheet-playback", sheet, offset: 490);
+        await Captures(window, host, accessibility, "sheet-playback", sheet, offset: 560);
         await Captures(window, host, accessibility, "sheet-timeline", sheet, offset: double.PositiveInfinity);
         Click(sheet, "LogsDetailClose");
         await Until(() => page.Issue == null && FocusManager.GetFocusedElement(host.XamlRoot) is Button button &&
             AutomationProperties.GetAutomationId(button) == "AdminIssueRow_primary", "focus returns to the issue row");
         Check(true, "closing the sheet returns focus to its row");
+
+        foreach (var variant in new[] { "all", "folders", "older" })
+        {
+            server.Variant = variant;
+            Click(page, "AdminIssueRow_primary");
+            await Until(() => Find<FrameworkElement>(sheet, "AdminIssueSheetBody") is { IsLoaded: true }, "sheet for the " + variant + " variant");
+            switch (variant)
+            {
+                case "all":
+                    await Until(() => Find<Border>(sheet, "AdminIssuePoster") is { Tag: "loaded" }, "variant poster");
+                    Check(HasText(sheet, "Sample Film (2023)") && HasText(sheet, "Showing all current versions on disk.") &&
+                        HasText(sheet, "Files") && HasText(sheet, "Missing") && HasText(sheet, "10.0 GB") && HasText(sheet, "4.0 GB") &&
+                        HasText(sheet, "D:\Media\Old\Sample Film.avi") && Find<Button>(sheet, "AdminIssueProvider_TVDB") is { } tvdb &&
+                        AutomationProperties.GetName(tvdb) == "Open TVDB (9001)" &&
+                        Find<Button>(sheet, "AdminIssueCopyMore")?.Flyout is MenuFlyout all &&
+                        all.Items.OfType<MenuFlyoutItem>().Any(item => item.Text == "Copy file paths"),
+                        "an issue for every version lists each current file, the missing one flagged, with the all-versions note");
+                    break;
+                case "folders":
+                    Check(HasText(sheet, "Folders") && HasText(sheet, "/media/tv/Sample Series (2024)") && HasText(sheet, "/media/anime/Sample Series (2024)") &&
+                        !HasText(sheet, "Missing") && Find<Button>(sheet, "AdminIssueCopyMore")?.Flyout is MenuFlyout folders &&
+                        folders.Items.OfType<MenuFlyoutItem>().Any(item => item.Text == "Copy folder paths"),
+                        "a series issue lists its folders");
+                    break;
+                default:
+                    Check(Find<Border>(sheet, "AdminIssuePoster") is { Tag: null } &&
+                        Find<Button>(sheet, "AdminIssueProvider_TMDB") == null && Find<FrameworkElement>(sheet, "AdminIssueFiles") == null &&
+                        Find<FrameworkElement>(sheet, "AdminIssueFolders") == null && HasText(sheet, "Subtitles lag during the opening scene.") &&
+                        Find<Button>(sheet, "AdminIssueCopySummary") != null && Find<Button>(sheet, "AdminIssueResolve") != null &&
+                        Find<Button>(sheet, "AdminIssueCopyMore")?.Flyout is MenuFlyout older &&
+                        older.Items.OfType<MenuFlyoutItem>().Select(item => item.Text).SequenceEqual(["Copy summary", "Copy issue link", "Copy item link"]),
+                        "a server without the media fields shows no poster, links or files and still offers the actions and the summary");
+                    Click(sheet, "AdminIssueCopySummary");
+                    await Until(() => AutomationProperties.GetItemStatus(Find<Button>(sheet, "AdminIssueCopySummary")!) == "copied", "older-server summary copied");
+                    break;
+            }
+            await Captures(window, host, accessibility, "sheet-" + variant, sheet, offset: 0);
+            Click(sheet, "LogsDetailClose");
+            await Until(() => page.Issue == null, "sheet closes after the " + variant + " variant");
+        }
+        server.Variant = "files";
 
         foreach (var code in new[] { 404, 503 })
         {

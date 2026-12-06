@@ -23,7 +23,7 @@ public sealed partial class AdminIssuesPage
 
     partial void InitializeIssueSheet(Grid root)
     {
-        _sheet = WithId(new LogsDetailSheet(_scroll, 576), "AdminIssueSheet");
+        _sheet = WithId(new LogsDetailSheet(_scroll, 672), "AdminIssueSheet");
         _sheet.Closed += RetireIssue;
         root.Children.Add(_sheet);
     }
@@ -72,16 +72,17 @@ public sealed partial class AdminIssuesPage
         if (issue.Detail is { } detail)
         {
             var target = AdminIssueQueue.ViewerTarget(detail.Target);
-            var badges = new LogsWrapPanel { Spacing = 8, RowSpacing = 4 };
-            badges.Children.Add(IssueUi.StatusBadge(detail.Status));
-            badges.Children.Add(IssueUi.SecondaryBadge(IssueText.CategoryLabel(detail.Category)));
-            var body = IssueBody(detail);
+            var badges = IssueBadges(detail);
+            var lead = IssuePoster(detail.PosterUrl, detail.Target.Kind, _sheet.ActualWidth is > 0 and < 560 ? 48 : 56);
+            var bar = IssueActionBar(issue, detail);
+            var body = IssueBody(issue, detail);
             Action? openTitle = target.ContentId.Length == 0 ? null : () =>
                 App.Services.GetService<NavigationService>()?.Navigate<ItemDetailPage>(target.ContentId);
-            _sheet.Update(IssueText.TargetTitle(target), IssueText.TargetDetail(target) ?? "", body, IssueFooter(issue, detail),
-                headingSupplement: badges, titleAction: openTitle);
+            _sheet.Update(AdminIssueSummary.TitleWithYear(detail.Target), IssueText.TargetDetail(target) ?? "", body, IssueFooter(issue, detail),
+                headingLead: lead, headingSupplement: badges, titleAction: openTitle, bar: bar, titleLinkIcon: openTitle != null);
             AutomationProperties.SetHelpText(_sheet, IssueText.TargetDetail(target) == null ? IssueText.CategoryLabel(detail.Category) : "");
             _accessibility?.ApplySaved(badges);
+            _accessibility?.ApplySaved(bar);
             _accessibility?.ApplySaved(body);
         }
         else
@@ -100,45 +101,60 @@ public sealed partial class AdminIssuesPage
         return WithId(skeleton, "AdminIssueSheetLoading");
     }
 
-    private StackPanel IssueBody(AdminIssueDetail issue)
+    private StackPanel IssueBody(AdminIssueSheet model, AdminIssueDetail issue)
     {
-        var body = WithId(Stack(18), "AdminIssueSheetBody");
+        var body = WithId(Stack(24), "AdminIssueSheetBody");
+        body.Padding = new(0, 0, 0, 8);
+        if (FilesSection(issue) is { } files) body.Children.Add(files);
+        var reports = Section("sheet.reportsHeading");
+        var cards = Stack(12);
+        foreach (var report in issue.Reports) cards.Children.Add(ReportCard(report));
+        reports.Children.Add(cards);
+        body.Children.Add(reports);
+
         var facts = new List<FrameworkElement>();
         if (AdminIssueQueue.HasVersion(issue)) facts.Add(IssueUi.Fact(T("sheet.version"), AdminIssueQueue.VersionLabel(issue.Version)));
         facts.Add(IssueUi.Fact(T("sheet.reports"), AdminText.FormatNumber(issue.ReportCount)));
         facts.Add(IssueUi.Fact(T("sheet.created"), IssueUi.MediumDateTime(issue.CreatedAt)));
         facts.Add(IssueUi.Fact(T("sheet.updated"), IssueUi.MediumDateTime(issue.UpdatedAt)));
-        body.Children.Add(Facts(facts));
+        body.Children.Add(Tile(Facts(facts), .25));
         if (!string.IsNullOrEmpty(issue.ResolutionNote))
-            body.Children.Add(new Border
-            {
-                Child = IssueUi.Fact(T("sheet.note"), issue.ResolutionNote),
-                Background = IssueUi.MutedHalf(),
-                CornerRadius = new(8),
-                Padding = new(12),
-            });
-        if (issue.Tracker.State is not ("" or "none")) body.Children.Add(TrackerSection(issue));
-        var reports = Section("sheet.reportsHeading");
-        foreach (var report in issue.Reports) reports.Children.Add(ReportCard(report));
-        body.Children.Add(reports);
+        {
+            var note = Stack(4);
+            note.Children.Add(IssueUi.Text(T("sheet.note"), 12, muted: true, weight: FontWeights.Medium));
+            var text = IssueUi.Text(issue.ResolutionNote);
+            text.TextReadingOrder = TextReadingOrder.DetectFromContent;
+            text.IsTextSelectionEnabled = true;
+            note.Children.Add(text);
+            body.Children.Add(Tile(note, .4));
+        }
+        if (issue.Tracker.State is not ("" or "none")) body.Children.Add(TrackerSection(model, issue));
         var timeline = Section("sheet.timeline");
-        if (issue.Activity.Count == 0) timeline.Children.Add(Text(T("sheet.noActivity"), 14, true));
+        if (issue.Activity.Count == 0) timeline.Children.Add(Text(T("sheet.noActivity"), 12, true));
         else
         {
             var entries = Stack(16);
             foreach (var entry in issue.Activity)
             {
-                var heading = new LogsWrapPanel { Spacing = 8, RowSpacing = 4 };
+                var heading = new LogsWrapPanel { Spacing = 8, RowSpacing = 4, CenterItemsVertically = true };
                 heading.Children.Add(Pill(AdminIssueSheet.Audience(issue, entry)));
                 if (AdminIssueSheet.RelayStateLabel(entry) is { } relay)
                     heading.Children.Add(WithId(IssueUi.SmallSecondaryBadge(relay), "AdminIssueRelay_" + entry.Id));
-                entries.Children.Add(IssueUi.ActivityItem(AdminIssueSheet.Author(issue, entry), entry.CreatedAt,
-                    entry.Kind, entry.StatusTo, entry.Body, heading));
+                var item = IssueUi.ActivityItem(AdminIssueSheet.Author(issue, entry), entry.CreatedAt,
+                    entry.Kind, entry.StatusTo, entry.Body, heading);
+                // The marker sits on the rule: size-2 circle, bg-border, with a 2px ring in the page colour.
+                var dot = new Microsoft.UI.Xaml.Shapes.Ellipse
+                {
+                    Width = 8, Height = 8, Margin = new(-21, 6, 0, 0), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
+                    Fill = Brush("BorderBrush"), Stroke = Brush("AppBackgroundBrush"), StrokeThickness = 2, IsHitTestVisible = false,
+                };
+                AutomationProperties.SetAccessibilityView(dot, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
+                entries.Children.Add(new Grid { Children = { item, dot } });
             }
             timeline.Children.Add(new Border
             {
                 Child = entries,
-                BorderBrush = Brush("BorderBrush"),
+                BorderBrush = Tint("BorderBrush", .8),
                 BorderThickness = new(1, 0, 0, 0),
                 Padding = new(16, 0, 0, 0),
             });
@@ -147,7 +163,14 @@ public sealed partial class AdminIssuesPage
         return body;
     }
 
-    private FrameworkElement TrackerSection(AdminIssueDetail issue)
+    /// <summary><c>border border-border/60 bg-muted/25 rounded-lg p-3.5</c>.</summary>
+    private static Border Tile(UIElement child, double muted) => new()
+    {
+        Child = child, Padding = new(14), CornerRadius = new(12), BorderThickness = new(1),
+        BorderBrush = Tint("BorderBrush", .6), Background = Tint("MutedBrush", muted),
+    };
+
+    private FrameworkElement TrackerSection(AdminIssueSheet model, AdminIssueDetail issue)
     {
         var tracker = issue.Tracker;
         var section = Section("sheet.tracker");
@@ -161,54 +184,117 @@ public sealed partial class AdminIssuesPage
                 var text = (TextBlock)trackerId.Children[1];
                 text.Text = "";
                 text.Inlines.Add(new Hyperlink { NavigateUri = link, Inlines = { new Run { Text = tracker.ExternalId } } });
+                text.Inlines.Add(new Run { Text = " " });
+                text.Inlines.Add(new InlineUIContainer { Child = IssueUi.Icon("external-link", 12, Brush("PrimaryTextBrush")) });
             }
             facts.Add(trackerId);
         }
         section.Children.Add(Facts(facts));
         if (!string.IsNullOrEmpty(tracker.LastError))
             section.Children.Add(ErrorText(T("sheet.trackerError", new { error = tracker.LastError })));
+        if (AdminIssueSheet.CanForward(issue))
+        {
+            var forward = Small(Command("sheet.forward", "AdminIssueForward", () => RunIssueActionAsync(model, issue, AdminIssueCommand.Forward), icon: "send"));
+            forward.HorizontalAlignment = HorizontalAlignment.Left;
+            section.Children.Add(forward);
+        }
         return section;
     }
 
+    /// <summary>One report: an initial avatar, the reporter, when and where in the title, Reply, the words and the collapsible details.</summary>
     private Border ReportCard(AdminIssueReport report)
     {
-        var card = Stack(8);
+        var card = Stack(10);
+        var initial = report.ReporterName.Trim() is { Length: > 0 } trimmed
+            ? System.Globalization.StringInfo.GetNextTextElement(trimmed).ToUpperInvariant() : "?";
+        var avatarText = Text(initial, 12);
+        avatarText.FontWeight = FontWeights.SemiBold;
+        avatarText.HorizontalAlignment = HorizontalAlignment.Center;
+        avatarText.VerticalAlignment = VerticalAlignment.Center;
+        avatarText.Foreground = Brush("SecondaryTextBrush");
+        var avatar = new Border
+        {
+            Width = 28, Height = 28, CornerRadius = new(14), Background = Brush("MutedBrush"), Child = avatarText,
+            VerticalAlignment = VerticalAlignment.Top, IsHitTestVisible = false,
+        };
+        AutomationProperties.SetAccessibilityView(avatar, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
         var name = WithId(Text(report.ReporterName), "AdminIssueReporter_" + report.Id);
         name.LineHeight = 0;
         name.FontWeight = FontWeights.Medium;
-        var head = new LogsWrapPanel { Spacing = 10, RowSpacing = 4, CenterItemsVertically = true };
-        head.Children.Add(name);
+        name.TextTrimming = TextTrimming.CharacterEllipsis;
+        name.TextWrapping = TextWrapping.NoWrap;
+        name.TextReadingOrder = TextReadingOrder.DetectFromContent;
+        name.VerticalAlignment = VerticalAlignment.Center;
         var reply = Command("sheet.replyToReport", "AdminIssueReplyTo_" + report.Id, () =>
         {
             if (_replyPicker != null) SetSelected(_replyPicker, report.Id);
             _replyInput?.Focus(FocusState.Keyboard);
             return Task.CompletedTask;
         }, style: "GhostButtonStyle");
+        reply.MinHeight = 28;
+        reply.Height = 28;
+        reply.Padding = new(8, 0, 8, 0);
+        reply.FontSize = 12;
+        reply.VerticalAlignment = VerticalAlignment.Center;
+        var meta = new LogsWrapPanel { Spacing = 6, RowSpacing = 2, CenterItemsVertically = true };
+        meta.Children.Add(Text(IssueUi.MediumDateTime(report.CreatedAt), 12, true));
+        if (report.PositionMs is { } position) meta.Children.Add(PositionChip(IssueText.Position(position)));
+        var head = new Grid { ColumnSpacing = 10, RowSpacing = 0 };
+        head.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        head.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        head.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        head.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        head.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        Grid.SetRowSpan(avatar, 2);
+        Grid.SetColumn(name, 1);
+        Grid.SetColumn(reply, 2);
+        Grid.SetColumn(meta, 1);
+        Grid.SetRow(meta, 1);
+        Grid.SetColumnSpan(meta, 2);
+        head.Children.Add(avatar);
+        head.Children.Add(name);
         head.Children.Add(reply);
+        head.Children.Add(meta);
         card.Children.Add(head);
-        var date = IssueUi.MediumDateTime(report.CreatedAt);
-        card.Children.Add(Text(report.PositionMs is { } ms
-            ? T("sheet.reportedAtPosition", new { date, position = IssueText.Position(ms) }) : date, 12, true));
         var empty = string.IsNullOrEmpty(report.Description);
         var description = IssueUi.Text(empty ? T("sheet.noDescription") : report.Description, muted: empty);
         description.TextReadingOrder = TextReadingOrder.DetectFromContent;
+        description.LineHeight = 22;
+        description.IsTextSelectionEnabled = !empty;
         if (empty) description.FontStyle = Windows.UI.Text.FontStyle.Italic;
         card.Children.Add(description);
         if (report.PlaybackContext is { } playback)
             AddFacts(playback.Ended ? "sheet.playbackEnded" : "sheet.playback", "AdminIssuePlayback_", AdminIssueSheet.PlaybackFacts(playback));
         if (report.ClientObservations is { } client)
             AddFacts("sheet.observations", "AdminIssueClient_", AdminIssueSheet.ClientFacts(client));
-        return Panel(card, 8, 12, border: true);
+        return IssueUi.Card(card, new(14));
 
         void AddFacts(string label, string id, IReadOnlyList<(string Label, string Value)> values)
         {
             if (values.Count == 0) return;
+            var title = Text(T(label), 12, true);
+            title.FontWeight = FontWeights.Medium;
             card.Children.Add(WithId(new Expander
             {
-                Header = Text(T(label), 12, true), Content = Facts(values.Select(pair => IssueUi.Fact(pair.Label, pair.Value))),
+                Header = title, Content = Facts(values.Select(pair => IssueUi.Fact(pair.Label, pair.Value))),
                 HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                Background = Tint("MutedBrush", .25), BorderBrush = Tint("BorderBrush", .6), BorderThickness = new(1), CornerRadius = new(6),
             }, id + report.Id));
         }
+    }
+
+    /// <summary>The position in the title as a mono chip with a clock (<c>bg-muted rounded px-1.5 py-0.5 font-mono text-[0.6875rem]</c>).</summary>
+    private static Border PositionChip(string position)
+    {
+        var text = Text(position, 11, mono: true);
+        text.LineHeight = 16;
+        text.FlowDirection = FlowDirection.LeftToRight;
+        text.Foreground = Brush("PrimaryTextBrush");
+        var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Children = { IssueUi.Icon("clock", 10, Brush("PrimaryTextBrush")), text } };
+        content.Children[0].Opacity = .7;
+        var chip = new Border { Child = content, CornerRadius = new(4), Padding = new(6, 1, 6, 1), Background = Brush("MutedBrush"), VerticalAlignment = VerticalAlignment.Center };
+        AutomationProperties.SetName(chip, position);
+        return chip;
     }
 
     private Grid Facts(IEnumerable<FrameworkElement> facts)
@@ -225,10 +311,10 @@ public sealed partial class AdminIssuesPage
         return grid;
     }
 
-    private static StackPanel Section(string key)
+    private static StackPanel Section(string key, object? values = null)
     {
         var section = Stack(8);
-        var title = Text(T(key), 12, true);
+        var title = Text(T(key, values), 12, true);
         title.FontWeight = FontWeights.SemiBold;
         AutomationProperties.SetHeadingLevel(title, AutomationHeadingLevel.Level2);
         section.Children.Add(title);

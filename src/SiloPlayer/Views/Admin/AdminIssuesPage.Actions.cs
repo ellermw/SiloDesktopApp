@@ -24,26 +24,11 @@ public sealed partial class AdminIssuesPage
     private ContentDialog? _issueActionDialog;
     public bool IssueActionDialogOpen => _issueActionDialog != null;
 
+    /// <summary>The reply editor, kept below the scroll; the commands live in the bar under the heading (official #5910).</summary>
     private FrameworkElement IssueFooter(AdminIssueSheet model, AdminIssueDetail detail)
     {
-        var footer = WithId(Stack(8), "AdminIssueCommands");
-        footer.Padding = new(16, 8, 16, 12);
-        var actions = new LogsWrapPanel { Spacing = 8, RowSpacing = 4 };
-        if (detail.Status == "open")
-        {
-            actions.Children.Add(Command("sheet.resolve", "AdminIssueResolve",
-                () => ShowIssuePromptAsync(model, detail, AdminIssueCommand.Resolve), style: "AccentButtonStyle"));
-            actions.Children.Add(Command("sheet.dismiss", "AdminIssueDismiss", () => ShowIssuePromptAsync(model, detail, AdminIssueCommand.Dismiss)));
-        }
-        else if (detail.Status is "resolved" or "dismissed")
-            actions.Children.Add(Command("sheet.reopen", "AdminIssueReopen", () => RunIssueActionAsync(model, detail, AdminIssueCommand.Reopen)));
-        if (AdminIssueSheet.CanForward(detail))
-            actions.Children.Add(Command("sheet.forward", "AdminIssueForward",
-                () => RunIssueActionAsync(model, detail, AdminIssueCommand.Forward), icon: "send"));
-        var delete = Command("sheet.delete", "AdminIssueDelete", () => ShowIssuePromptAsync(model, detail, AdminIssueCommand.Delete), style: "GhostButtonStyle");
-        delete.Foreground = ErrorText("").Foreground;
-        actions.Children.Add(delete);
-        footer.Children.Add(actions);
+        var footer = WithId(Stack(8), "AdminIssueReplyFooter");
+        footer.Padding = new(16, 12, 16, 12);
         footer.Children.Add(ReplyEditor(model, detail));
         return new Border { BorderBrush = Brush("BorderBrush"), BorderThickness = new(0, 1, 0, 0), Child = footer };
     }

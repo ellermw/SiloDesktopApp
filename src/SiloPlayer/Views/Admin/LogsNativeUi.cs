@@ -596,6 +596,7 @@ internal sealed class LogsDetailSheet : Grid
     private readonly Grid _header;
     private readonly StackPanel _heading;
     private FrameworkElement? _headingActions;
+    private Border? _barHost;
     internal event Action? Closed;
     internal LogsDetailSheet(Control pageBody, double width)
     {
@@ -634,7 +635,8 @@ internal sealed class LogsDetailSheet : Grid
         _header.Children.Add(rule);
     }
     internal void Show(string title, string description, UIElement content,
-        FrameworkElement? footer = null, FrameworkElement? headingLead = null, Control? opener = null, FrameworkElement? headingSupplement = null)
+        FrameworkElement? footer = null, FrameworkElement? headingLead = null, Control? opener = null, FrameworkElement? headingSupplement = null,
+        FrameworkElement? bar = null)
     {
         _previousFocus = opener ?? FocusManager.GetFocusedElement(XamlRoot) as Control;
         if (_homeParent == null && Parent is Panel home)
@@ -647,16 +649,17 @@ internal sealed class LogsDetailSheet : Grid
                     shell.MonitorOverlayRoot.Children.Add(this); break;
                 }
         }
-        SetContent(title, description, content, footer, headingLead, headingSupplement);
+        SetContent(title, description, content, footer, headingLead, headingSupplement, bar: bar);
         Visibility = Visibility.Visible; _pageBody.IsEnabled = false; _close.Focus(FocusState.Programmatic);
     }
     internal void Update(string title, string description, UIElement content, FrameworkElement? footer = null,
-        FrameworkElement? headingLead = null, FrameworkElement? headingSupplement = null, Action? titleAction = null)
+        FrameworkElement? headingLead = null, FrameworkElement? headingSupplement = null, Action? titleAction = null,
+        FrameworkElement? bar = null, bool titleLinkIcon = false)
     {
         var focus = FocusManager.GetFocusedElement(XamlRoot) as Control;
         var focusId = focus == null ? "" : AutomationProperties.GetAutomationId(focus) ?? "";
         var offset = _scroll.VerticalOffset;
-        SetContent(title, description, content, footer, headingLead, headingSupplement, titleAction);
+        SetContent(title, description, content, footer, headingLead, headingSupplement, titleAction, bar, titleLinkIcon);
         DispatcherQueue.TryEnqueue(() =>
         {
             if (Visibility != Visibility.Visible || !ReferenceEquals(_scroll.Content, content)) return;
@@ -674,7 +677,7 @@ internal sealed class LogsDetailSheet : Grid
         });
     }
     private void SetContent(string title, string description, UIElement? body, FrameworkElement? footer,
-        FrameworkElement? lead, FrameworkElement? supplement, Action? titleAction = null)
+        FrameworkElement? lead, FrameworkElement? supplement, Action? titleAction = null, FrameworkElement? bar = null, bool titleLinkIcon = false)
     {
         if (titleAction == null) _title.Text = title;
         else
@@ -684,7 +687,16 @@ internal sealed class LogsDetailSheet : Grid
             titleLink.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = title });
             titleLink.Click += (_, _) => titleAction();
             _title.Inlines.Add(titleLink);
+            // The WebUI title link carries a muted external-link icon (size-3.5, opacity-60).
+            if (titleLinkIcon)
+            {
+                var icon = LogsNativeUi.Icon("external-link", 14, LogsNativeUi.Brush("SecondaryTextBrush"));
+                icon.Opacity = .6;
+                _title.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = " " });
+                _title.Inlines.Add(new Microsoft.UI.Xaml.Documents.InlineUIContainer { Child = new Border { Child = icon, Margin = new(0, 0, 0, -2) } });
+            }
         }
+        SetBar(bar);
         _description.Text = description;
         _scroll.Content = body;
         if (!ReferenceEquals(_footer.Content, footer)) _footer.Content = footer;
@@ -705,6 +717,34 @@ internal sealed class LogsDetailSheet : Grid
         _headingLead.Visibility = lead == null ? Visibility.Collapsed : Visibility.Visible;
         _headingSupplement.Content = supplement;
         _headingSupplement.Visibility = supplement == null ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    /// <summary>A full-width row of actions under the heading, with a rule above and below (WebUI <c>border-b bg-muted/20 px-5 py-2.5</c>).</summary>
+    private void SetBar(FrameworkElement? bar)
+    {
+        if (bar == null)
+        {
+            if (_barHost == null) return;
+            _header.Children.Remove(_barHost);
+            _barHost = null;
+            _header.RowDefinitions.Clear();
+            return;
+        }
+        if (_barHost == null)
+        {
+            _header.RowDefinitions.Clear();
+            _header.RowDefinitions.Add(new() { Height = GridLength.Auto });
+            _header.RowDefinitions.Add(new() { Height = GridLength.Auto });
+            _barHost = new Border
+            {
+                BorderBrush = LogsNativeUi.Tint("BorderBrush", 0.7), BorderThickness = new(0, 1, 0, 1),
+                Background = LogsNativeUi.Tint("MutedBrush", 0.2), Padding = new(16, 10, 16, 10),
+            };
+            Grid.SetRow(_barHost, 1);
+            Grid.SetColumnSpan(_barHost, 3);
+            _header.Children.Add(_barHost);
+        }
+        if (!ReferenceEquals(_barHost.Child, bar)) _barHost.Child = bar;
     }
 
     internal void Close(bool restoreFocus = true)
