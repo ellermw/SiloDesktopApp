@@ -49,6 +49,7 @@ public sealed partial class ItemDetailPage
         EpisodePartOfLink.Visibility = Visibility.Collapsed;
         EpisodePartOfLink.Tag = null;
         EpisodePartOfLink.Content = null;
+        AutomationProperties.SetLabeledBy(EpisodePartOfLink, null);
         if (row is not null && row.ContentId != item?.ContentId)
         {
             var label = MediaItemCardActions.BindText(new TextBlock
@@ -65,6 +66,7 @@ public sealed partial class ItemDetailPage
             content.Children.Add(label);
             EpisodePartOfLink.Content = content;
             EpisodePartOfLink.Tag = row.ContentId;
+            AutomationProperties.SetLabeledBy(EpisodePartOfLink, label);
             EpisodePartOfLink.Visibility = Visibility.Visible;
         }
 
@@ -130,11 +132,16 @@ public sealed partial class ItemDetailPage
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
         };
         var resources = Application.Current.Resources;
+        var transparent = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
         foreach (var state in new[] { "Checked", "CheckedPointerOver", "CheckedPressed" })
         {
             tab.Resources[$"ToggleButtonBackground{state}"] = resources["PrimaryTextBrush"];
             tab.Resources[$"ToggleButtonForeground{state}"] = resources["AppBackgroundBrush"];
+            tab.Resources[$"ToggleButtonBorderBrush{state}"] = transparent;
         }
+        tab.Resources["ToggleButtonBackgroundPointerOver"] = resources["SurfaceBrush"];
+        tab.Resources["ToggleButtonBackgroundPressed"] = resources["SurfaceRaisedBrush"];
+        tab.Resources["ToggleButtonForegroundPointerOver"] = resources["PrimaryTextBrush"];
         MediaItemCardActions.BindText(tab, "Name", element => AutomationProperties.SetName(element,
             AppStrings.Get(season == 0 ? "web.detail.episodes.spokenSpecialTitled" : "web.detail.episodes.spokenTitled",
                 new Dictionary<string, object?>
@@ -174,12 +181,16 @@ public sealed partial class ItemDetailPage
     {
         var selected = (ToggleButton)EpisodePartsTabs.Children[index];
         _selectedEpisodePart = index == 0 ? null : (SpannedEpisode)selected.Tag;
+        var resources = Application.Current.Resources;
+        var transparent = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
         foreach (var tab in EpisodePartsTabs.Children.OfType<ToggleButton>())
         {
             var active = ReferenceEquals(tab, selected);
             tab.IsChecked = active;
             tab.IsTabStop = active;
-            tab.Foreground = (Brush)Application.Current.Resources[active ? "AppBackgroundBrush" : "SecondaryTextBrush"];
+            tab.Background = active ? (Brush)resources["PrimaryTextBrush"] : transparent;
+            tab.BorderBrush = active ? transparent : (Brush)resources["BorderBrush"];
+            tab.Foreground = (Brush)resources[active ? "AppBackgroundBrush" : "SecondaryTextBrush"];
         }
         AutomationProperties.SetLabeledBy(OverviewText, selected);
         UpdateEpisodePartTitles();

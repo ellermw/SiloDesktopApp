@@ -88,6 +88,35 @@ internal static class EpisodeOverviewNativeFixture
                 "Series machine-translation label follows the overview source");
             Program.Log("PASS: episode blank overview displays scoped series source and translation label under spoilers.");
 
+            firstSiblings.Add(new Episode
+            {
+                ContentId = "episode", SeasonNumber = 1, EpisodeNumber = 2, EpisodeNumberEnd = 3,
+                Title = "The first part",
+                SpannedEpisodes = [new()
+                {
+                    ContentId = "folded", EpisodeNumber = 3, Title = "The later part",
+                    Overview = "A later episode spoiler.", MachineTranslatedFields = ["overview"],
+                }],
+            });
+            Call(page, "UpdateEpisodeRangePresentation");
+            Check(overview.Text == Wire.SeriesText && overview.Visibility == Visibility.Visible,
+                "The first range tab should display its resolved series overview under spoiler protection");
+            Call(page, "SelectEpisodePart", 1);
+            var revealPart = (Button)page.FindName("RevealEpisodeOverviewButton");
+            var translationLabel = (TextBlock)page.FindName("OverviewTranslationLabel");
+            Check(overview.Visibility == Visibility.Collapsed && revealPart.Visibility == Visibility.Visible &&
+                translationLabel.Visibility == Visibility.Collapsed,
+                "An unwatched later part should protect its plot even when the first part has no plot");
+            Call(page, "RevealEpisodeOverviewButton_Click", revealPart, new RoutedEventArgs());
+            Check(overview.Text == "A later episode spoiler." && overview.Visibility == Visibility.Visible &&
+                translationLabel.Visibility == Visibility.Visible,
+                "Revealing the later part should display its own overview and AI attribution");
+            firstSiblings.Clear();
+            Set(page, "_revealedEpisodeOverviewId", null);
+            Call(page, "UpdateEpisodeRangePresentation");
+            Call(page, "BuildSiblingEpisodeCards");
+            Program.Log("PASS: later episode part protects spoilers independently of the first tab's series fallback and shows its own AI label after reveal.");
+
             await vm.ReloadAsync("episode"); Call(page, "UpdateUI");
             await Until(() => overview.Text == Wire.SeriesText);
             Check(((FrameworkElement)page.FindName("OverviewTranslationLabel")).Visibility == Visibility.Visible,

@@ -3090,6 +3090,17 @@ public sealed partial class ItemDetailPage : Page
                 episodeMembership = seasonEpisodes.Select(episode => (episode.ContentId, episode.EpisodeNumber)).ToArray();
             var panel = new StackPanel { Spacing = 14, Width = Math.Min(400, Math.Max(240, XamlRoot.Size.Width - 100)) };
             panel.Children.Add(new TextBlock { Text = item.Title, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
+            var detailRange = _episodeRangeRow?.ContentId == target ? _episodeRangeRow : null;
+            if (detailRange is not null)
+            {
+                panel.Children.Add(MediaItemCardActions.BindText(new TextBlock
+                {
+                    FontSize = 12,
+                    Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"],
+                    TextWrapping = TextWrapping.Wrap,
+                }, "Text", element => element.Text = DateTimeDisplay.EpisodeAirDate(item.EpisodeLabels, item.AirDate)
+                    ?? PartyEpisodeSubtitle(item, detailRange) ?? ""));
+            }
             var targetChoice = SiloPlayer.Controls.MediaItemCardActions.Localize(new ComboBox { Header = "Episode", HorizontalAlignment = HorizontalAlignment.Stretch }, header: "web.watchTogether.startSheet.episode");
             ComboBoxItem? defaultChoice = null;
             var defaultTarget = target;
@@ -3225,7 +3236,7 @@ public sealed partial class ItemDetailPage : Page
                             if (mode.SelectedIndex == 0) await api.StageWatchTogetherRoomItemAsync(response.Room.RoomId, target, item.Type is "movie" or "episode" ? _selectedVersion?.FileId : null);
                             else
                             {
-                                var partyEpisode = pickedEpisode ?? _episodeRangeRow;
+                                var partyEpisode = pickedEpisode ?? detailRange;
                                 var subtitle = PartyEpisodeSubtitle(item, partyEpisode);
                                 await api.CreateWatchTogetherSuggestionAsync(response.Room.RoomId, response.RoomAccessToken,
                                     target, item.Type == "movie" ? "movie" : "episode",
@@ -7083,7 +7094,7 @@ public sealed partial class ItemDetailPage : Page
             }
 
             _siblingEpisodes.Clear();
-            _siblingEpisodes.AddRange(response.Episodes);
+            _siblingEpisodes.AddRange(response.Episodes ?? []);
             UpdateEpisodeRangePresentation();
 
             if (_siblingEpisodes.Count <= 1)
@@ -8161,10 +8172,12 @@ public sealed partial class ItemDetailPage : Page
         }
 
         // Populate.
+        var hasRange = ViewModel.Episodes.Any(episode => EpisodeRange.Count(episode) > 1);
         int i = 0;
         foreach (var episode in ViewModel.Episodes)
         {
             var card = CreateEpisodeCard(episode);
+            if (hasRange) card.VerticalAlignment = VerticalAlignment.Top;
             int row = i / cols;
             int col = i % cols;
             Grid.SetRow(card, row);

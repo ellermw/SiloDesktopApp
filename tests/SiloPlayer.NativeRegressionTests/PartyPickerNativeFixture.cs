@@ -204,6 +204,7 @@ internal static class PartyPickerNativeFixture
                 page.Width = width;
                 page.UpdateLayout();
                 await Task.Delay(150);
+                Named<Button>(page, "PickerConfirmButton").StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
                 await MediaParityNativeFixture.CaptureAsync(page, $"multi-episode-party-picker-{width}.png");
             }
         }

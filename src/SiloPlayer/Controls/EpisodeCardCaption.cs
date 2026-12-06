@@ -60,7 +60,8 @@ public sealed partial class EpisodeCardCaption : StackPanel
         MetadataRow.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         MetadataRow.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         MetadataText = new TextBlock { Text = Presentation.Metadata, FontSize = 12, Foreground = muted,
-            TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1, VerticalAlignment = VerticalAlignment.Center };
+            TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1 };
+        if (Presentation.EpisodeCount > 1) MetadataText.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(MetadataText, metadataColumn);
         MetadataRow.Children.Add(MetadataText);
         if (Presentation.ShowUnreadable)

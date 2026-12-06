@@ -18,6 +18,7 @@ public sealed partial class ItemDetailPage
     {
         SiblingEpisodesPanel.Children.Clear();
         var currentIndex = EpisodeRange.IndexOfRow(_siblingEpisodes, ViewModel.Item?.ContentId);
+        var hasRange = _siblingEpisodes.Any(row => EpisodeRange.Count(row) > 1);
         for (var index = 0; index < _siblingEpisodes.Count; index++)
         {
             var episode = _siblingEpisodes[index];
@@ -26,6 +27,7 @@ public sealed partial class ItemDetailPage
                 episode.UserData = new() { Played = data.Played, PositionSeconds = data.PositionSeconds,
                     DurationSeconds = data.DurationSeconds, IsInProgress = data.IsInProgress };
             var card = CreateEpisodeCard(episode, current);
+            if (hasRange) card.VerticalAlignment = VerticalAlignment.Top;
             card.Width = SiblingEpisodeCardWidth();
             SiblingEpisodesPanel.Children.Add(card);
         }
