@@ -211,6 +211,13 @@ internal static class AdminIntegrationsNativeFixture
             Check(!Shown("AdminAiLoading"), "the skeleton is gone once the first read failed");
             Check(Descendants(page).OfType<TextBlock>().Count(text => text.Text == "Could not load settings. Try again." && IsVisibleInTree(text)) == 0, "the form's own alert wording is not shown beside it");
             await CaptureBoth(window, outer, "integrations-ai-load-error");
+            // Retiring the authority reopens this same page; the new controller's first read still fails.
+            var failedController = Field(page, "_controller");
+            authority.Retire();
+            await Until(() => Field(page, "_controller") is AdminIntegrationSettingsController reopened && !ReferenceEquals(reopened, failedController), "AI Services reopens under the new authority");
+            await Idle(page);
+            var reopenedError = Find<TextBlock>(page, "AdminAiLoadError");
+            Check(reopenedError.Text == "AI settings could not be loaded. Retry before editing." && IsVisibleInTree(reopenedError), "a failed first read after reopening the same page still shows the AI load error text");
             // Retry reads again: the skeleton while it runs, then the form.
             handler.ReadGate = null; handler.FailSettingsRead = false;
             Invoke(Find<Button>(page, "AdminIntegrationsRetry")); await Idle(page);

@@ -27,7 +27,7 @@ public sealed partial class AdminIntegrationsPage : Page, IAdminGutterScrollPage
     private readonly StackPanel _domain = new() { Spacing = 16 };
     // AI Services only (official #5145): the skeleton until the first settings read ends, and the load error when it failed.
     private readonly StackPanel _aiLoading = new() { Spacing = 24 };
-    private readonly TextBlock _aiLoadError = AdminSettingsUi.Text(AdminText.T("web.admin.settings.ai.page.loadError"), 14);
+    private readonly TextBlock _aiLoadError = AdminSettingsUi.Text("", 14);
     private FrameworkElement? _settingsHost;
     private readonly StackPanel _providerEditorHost = new() { Spacing = 12 };
     private readonly TextBlock _domainStatus = AdminSettingsUi.Text("", 13, true);
@@ -133,6 +133,7 @@ public sealed partial class AdminIntegrationsPage : Page, IAdminGutterScrollPage
         AutomationProperties.SetAutomationId(_aiLoading, "AdminAiLoading");
         AutomationProperties.SetLiveSetting(_aiLoading, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
         _aiLoading.Children.Add(AdminSettingsUi.Skeleton(48)); _aiLoading.Children.Add(AdminSettingsUi.Skeleton(160)); _aiLoading.Children.Add(AdminSettingsUi.Skeleton(256));
+        _aiLoadError.Text = AdminText.T("web.admin.settings.ai.page.loadError");
         AutomationProperties.SetAutomationId(_aiLoadError, "AdminAiLoadError");
         AutomationProperties.SetLiveSetting(_aiLoadError, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Assertive);
     }
