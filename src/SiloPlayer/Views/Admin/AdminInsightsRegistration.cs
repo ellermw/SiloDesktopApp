@@ -19,6 +19,7 @@ public static class AdminInsightsRegistration
         services.AddSingleton(new AdminInsightsTabRegistration(AdminInsightsTab.People, page => new AdminInsightsPeopleTab(page)));
         services.AddSingleton(new AdminInsightsTabRegistration(AdminInsightsTab.Devices, page => new AdminInsightsDevicesTab(page)));
         services.AddSingleton(new AdminInsightsTabRegistration(AdminInsightsTab.Bandwidth, page => new AdminInsightsBandwidthTab(page)));
+        services.AddSingleton(new AdminInsightsTabRegistration(AdminInsightsTab.Ai, page => new AdminInsightsAiTab(page)));
         services.AddSingleton(new AdminInsightsPanelRegistration(AdminInsightsPanelKind.Title, page => new AdminInsightsTitlePanel(page)));
         services.AddSingleton(new AdminInsightsPanelRegistration(AdminInsightsPanelKind.Person, page => new AdminInsightsPersonPanel(page)));
         return services;

@@ -119,13 +119,5 @@ internal sealed class AdminInsightsBandwidthTab(AdminInsightsPage page) : AdminI
     }
 
     /// <summary>A 64px track with the node's share filled in, and the percentage in a 40px column.</summary>
-    private static UIElement Share(B.NodeRow row)
-    {
-        var fill = new Border { Width = row.ShareFill * 64, Height = 6, CornerRadius = new CornerRadius(3), Background = A.Solid(A.Primary), HorizontalAlignment = HorizontalAlignment.Left };
-        var track = new Border { Width = 64, Height = 6, CornerRadius = new CornerRadius(3), Background = A.Solid(A.Muted, 0.25), VerticalAlignment = VerticalAlignment.Center, Child = fill };
-        var percent = A.Text(row.SharePercent, 14, A.Foreground, trim: false);
-        percent.Width = 40;
-        percent.TextAlignment = TextAlignment.Right;
-        return new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right, Children = { track, percent } };
-    }
+    private static UIElement Share(B.NodeRow row) => AdminInsightsTable.ShareBar(row.ShareFill, row.SharePercent);
 }
