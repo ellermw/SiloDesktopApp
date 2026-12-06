@@ -6331,7 +6331,7 @@ public sealed partial class ItemDetailPage : Page
             MediaItemCardActions.BindText(EditionSummaryText, "Text", element => element.Text = LocalizedLabel(active));
             foreach (var edition in editions)
             {
-                var picked = DetailVersionRanking.Rank(edition.Versions, _detailVersions.Quality);
+                var picked = DetailVersionRanking.Rank(edition.Versions, quality: null);
                 var option = new MenuFlyoutItem
                 {
                     Text = Label(edition) + (picked == null ? "" : "  —  " + BuildQualitySummary(picked)),
