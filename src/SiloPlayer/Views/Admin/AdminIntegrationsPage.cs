@@ -25,6 +25,10 @@ public sealed partial class AdminIntegrationsPage : Page, IAdminGutterScrollPage
     private readonly StackPanel _alerts = new() { Spacing = 8 };
     private readonly StackPanel _recovery = new() { Orientation = Orientation.Horizontal, Spacing = 8 };
     private readonly StackPanel _domain = new() { Spacing = 16 };
+    // AI Services only (official #5145): the skeleton until the first settings read ends, and the load error when it failed.
+    private readonly StackPanel _aiLoading = new() { Spacing = 24 };
+    private readonly TextBlock _aiLoadError = AdminSettingsUi.Text("", 14);
+    private FrameworkElement? _settingsHost;
     private readonly StackPanel _providerEditorHost = new() { Spacing = 12 };
     private readonly TextBlock _domainStatus = AdminSettingsUi.Text("", 13, true);
     private readonly DispatcherQueueTimer _poll;
@@ -112,9 +116,46 @@ public sealed partial class AdminIntegrationsPage : Page, IAdminGutterScrollPage
         AddAction(_recovery, "Reload, keep changes", "AdminIntegrationsReloadKeep", false, () => ReloadAsync(true));
         AddAction(_recovery, "Reload, discard changes", "AdminIntegrationsReloadDiscard", false, () => ReloadAsync(false));
         _alerts.Children.Add(_recovery);
-        ContentRoot.Children.Add(AdminSettingsUi.Title(_route switch { AdminRoute.AiSettings => "AI", AdminRoute.Recommendations => "Recommendations", _ => "Compatibility proxies" }));
-        ContentRoot.Children.Add(_alerts); ContentRoot.Children.Add(_domain); ContentRoot.Children.Add(_providerEditorHost); ContentRoot.Children.Add(_domainStatus);
-        ContentRoot.Children.Add(BuildSettings());
+        ContentRoot.Children.Add(AdminSettingsUi.Title(_route switch { AdminRoute.AiSettings => AdminText.T("web.admin.settings.ai.page.title"), AdminRoute.Recommendations => "Recommendations", _ => "Compatibility proxies" }));
+        // The AI load error reads above Retry, which is the recovery row at the end of the alerts.
+        if (_route == AdminRoute.AiSettings) { BuildAiLoading(); ContentRoot.Children.Add(_aiLoadError); }
+        ContentRoot.Children.Add(_alerts);
+        if (_route == AdminRoute.AiSettings) ContentRoot.Children.Add(_aiLoading);
+        ContentRoot.Children.Add(_domain); ContentRoot.Children.Add(_providerEditorHost); ContentRoot.Children.Add(_domainStatus);
+        ContentRoot.Children.Add(_settingsHost = BuildSettings());
+        if (_route == AdminRoute.AiSettings) ApplyAiView(_controller?.State);
+    }
+
+    private void BuildAiLoading()
+    {
+        _aiLoading.Children.Clear();
+        AutomationProperties.SetName(_aiLoading, AdminText.T("web.admin.settings.ai.page.loading"));
+        AutomationProperties.SetAutomationId(_aiLoading, "AdminAiLoading");
+        AutomationProperties.SetLiveSetting(_aiLoading, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
+        _aiLoading.Children.Add(AdminSettingsUi.Skeleton(48)); _aiLoading.Children.Add(AdminSettingsUi.Skeleton(160)); _aiLoading.Children.Add(AdminSettingsUi.Skeleton(256));
+        _aiLoadError.Text = AdminText.T("web.admin.settings.ai.page.loadError");
+        AutomationProperties.SetAutomationId(_aiLoadError, "AdminAiLoadError");
+        AutomationProperties.SetLiveSetting(_aiLoadError, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Assertive);
+    }
+
+    /// <summary>
+    /// The AI Services page without loaded settings shows the header and the skeleton, or after a failed first read the header, the
+    /// load error and Retry: never a form over unloaded values. A failed re-read after a load keeps the form and its drafts.
+    /// </summary>
+    private AdminAiPageView ApplyAiView(AdminIntegrationSettingsState? state)
+    {
+        if (_route != AdminRoute.AiSettings) return AdminAiPageView.Form;
+        var view = state == null ? AdminAiPageView.Loading : AdminIntegrationPolicy.AiPageView(state);
+        var form = view == AdminAiPageView.Form ? Visibility.Visible : Visibility.Collapsed;
+        _aiLoading.Visibility = view == AdminAiPageView.Loading ? Visibility.Visible : Visibility.Collapsed;
+        _aiLoadError.Visibility = view == AdminAiPageView.LoadFailed ? Visibility.Visible : Visibility.Collapsed;
+        _domain.Visibility = _providerEditorHost.Visibility = _domainStatus.Visibility = form;
+        if (_settingsHost != null) _settingsHost.Visibility = form;
+        // Only Retry belongs under the load error: there is no draft to keep or discard.
+        foreach (var action in _recovery.Children.OfType<Button>())
+            action.Visibility = view != AdminAiPageView.Form && AutomationProperties.GetAutomationId(action) != "AdminIntegrationsRetry" ? Visibility.Collapsed : Visibility.Visible;
+        _recovery.Visibility = view == AdminAiPageView.Loading ? Visibility.Collapsed : Visibility.Visible;
+        return view;
     }
 
     private Task RefreshDomainAsync() => ReadDomainAsync(quiet: false);
@@ -337,10 +378,14 @@ public sealed partial class AdminIntegrationsPage : Page, IAdminGutterScrollPage
         // Only the alerts above the recovery row are replaced; the row itself stays the last child.
         while (_alerts.Children.Count > 1) _alerts.Children.RemoveAt(0);
         var alerts = new List<string>();
-        if (state.Error != null) alerts.Add(state.Error);
-        if (_domainError != null) alerts.Add(_domainError);
-        else if (_commandUnknown) alerts.Add("The earlier command outcome is still unknown. Reload and review before trying again.");
-        if (state.RestartRequired || _jellyfinWeb?.RestartRequired == true) alerts.Add("A server restart is required for some saved settings.");
+        // Under the AI load error or skeleton the page shows its own error text, not the form's alerts.
+        if (ApplyAiView(state) == AdminAiPageView.Form)
+        {
+            if (state.Error != null) alerts.Add(state.Error);
+            if (_domainError != null) alerts.Add(_domainError);
+            else if (_commandUnknown) alerts.Add("The earlier command outcome is still unknown. Reload and review before trying again.");
+            if (state.RestartRequired || _jellyfinWeb?.RestartRequired == true) alerts.Add("A server restart is required for some saved settings.");
+        }
         for (var index = 0; index < alerts.Count; index++) _alerts.Children.Insert(index, AdminSettingsUi.Alert(alerts[index]));
         foreach (var action in _recovery.Children.OfType<Button>()) action.IsEnabled = !_busy && !DomainHeld && !state.Loading && !state.Saving;
         // Recommendations saves a field as focus leaves it. Holding the inputs for that save would disable the one focus has just moved to.
