@@ -187,6 +187,7 @@ internal static class DashboardViewingHeatmap
         private readonly Popup _popup = new() { IsHitTestVisible = false, IsLightDismissEnabled = false };
         private readonly List<ScrollViewer> _scrollHosts = [];
         private ContentControl? _owner;
+        private bool _placementQueued;
 
         public void Show(ContentControl cell, string title, IEnumerable<(Windows.UI.Color? Swatch, string Label, string Value)> rows)
         {
@@ -213,12 +214,24 @@ internal static class DashboardViewingHeatmap
         private void OnViewChanged(object? sender, ScrollViewerViewChangedEventArgs e)
         {
             // Focus navigation itself can scroll either viewer. Keep tracking that cell instead of dismissing it.
-            if (_owner?.FocusState == FocusState.Keyboard) Place();
+            if (_owner?.FocusState == FocusState.Keyboard) QueuePlacement();
             else Close();
         }
 
-        private void OnLayoutUpdated(object? sender, object e) => Place();
-        private void OnCardSizeChanged(object sender, SizeChangedEventArgs e) => Place();
+        private void OnLayoutUpdated(object? sender, object e) => QueuePlacement();
+        private void OnCardSizeChanged(object sender, SizeChangedEventArgs e) => QueuePlacement();
+
+        private void QueuePlacement()
+        {
+            if (_placementQueued || _owner is not { } cell) return;
+
+            // Popup changes can invalidate layout. Apply them after the current layout pass finishes.
+            _placementQueued = cell.DispatcherQueue.TryEnqueue(() =>
+            {
+                _placementQueued = false;
+                Place();
+            });
+        }
 
         private void Place()
         {
@@ -231,16 +244,17 @@ internal static class DashboardViewingHeatmap
             if (visible.IsEmpty || visible.Width <= 0 || visible.Height <= 0)
             {
                 // Focus can arrive before the cell is brought into view. Hide the card, but keep its anchor.
-                _popup.IsOpen = false;
+                if (_popup.IsOpen) _popup.IsOpen = false;
                 return;
             }
             var width = card.ActualWidth > 0 ? card.ActualWidth : card.DesiredSize.Width;
             var height = card.ActualHeight > 0 ? card.ActualHeight : card.DesiredSize.Height;
             var x = Math.Clamp(bounds.Left + (bounds.Width - width) / 2, Edge, Math.Max(Edge, root.Size.Width - Edge - width));
             var above = bounds.Top - Gap - height;
-            _popup.HorizontalOffset = x;
-            _popup.VerticalOffset = above >= Edge ? above : bounds.Bottom + Gap;
-            _popup.IsOpen = true;
+            var y = above >= Edge ? above : bounds.Bottom + Gap;
+            if (_popup.HorizontalOffset != x) _popup.HorizontalOffset = x;
+            if (_popup.VerticalOffset != y) _popup.VerticalOffset = y;
+            if (!_popup.IsOpen) _popup.IsOpen = true;
         }
 
         /// <summary>Closes the readout when it belongs to <paramref name="cell"/> (a later cell may already have taken it over).</summary>
