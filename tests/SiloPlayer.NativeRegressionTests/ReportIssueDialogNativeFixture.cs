@@ -132,7 +132,7 @@ internal static partial class ReportIssueDialogNativeFixture
         await store.GetFreshAsync();
         await Until(() => Entry() != null);
         var entry = Entry()!;
-        Require(entry.Text == "Report an issue" && entry.Icon is ImageIcon, "the entry reads Report an issue with the flag");
+        Require(entry.Text == "Report an Issue" && entry.Icon is ImageIcon, "the entry reads Report an Issue with the flag");
         var top = flyout.Items.ToList();
         var at = top.IndexOf(entry);
         Require(at >= 2 && top[at - 1] is MenuFlyoutItem mediaInfo && mediaInfo.Text == "Media Info" && top[at - 2] is MenuFlyoutSeparator,
@@ -252,7 +252,7 @@ internal static partial class ReportIssueDialogNativeFixture
         var menu = flyout.Items.Where(item => item.Visibility == Visibility.Visible).ToList();
         var index = menu.IndexOf(mediaInfo);
         Require(index >= 2 && index + 2 == menu.Count && menu[index - 1] is MenuFlyoutSeparator &&
-            Localized.GetText(menu[index - 2]) == "web.detail.actions.startWatchParty" && menu[index + 1] is MenuFlyoutItem { Text: "Report an issue" },
+            Localized.GetText(menu[index - 2]) == "web.detail.actions.startWatchParty" && menu[index + 1] is MenuFlyoutItem { Text: "Report an Issue" },
             "the viewer's info group follows the party group and ends with Report an issue");
 
         var suffix = extraLarge ? "extra-large" : "default";
@@ -308,7 +308,7 @@ internal static partial class ReportIssueDialogNativeFixture
         try
         {
             Require(Texts(dialog).Contains("Report an issue") && Texts(dialog).Contains("1917") &&
-                Texts(dialog).Contains("Let the admins know what's wrong. Other people on this server don't see it.") && Texts(dialog).Contains("What's wrong?"), "the dialog's heading: " + string.Join(" | ", Texts(dialog)));
+                Texts(dialog).Contains("Details about this title are included. Only you and the admins can see your report.") && Texts(dialog).Contains("What's wrong?"), "the dialog's heading and its note: " + string.Join(" | ", Texts(dialog)));
             Require(Pills(dialog).Select(pill => Label(pill)).SequenceEqual(new[] { "Video", "Audio", "Subtitles", "Details or artwork", "Wrong version or edition", "Other" }), "categories in the server's order");
             Require(Pills(dialog).All(pill => !Pressed(pill)), "nothing is chosen at first");
             var picker = Descendants(dialog).OfType<ComboBox>().Single();
@@ -463,7 +463,7 @@ internal static partial class ReportIssueDialogNativeFixture
             wire.Status = "tracker";
             Invoke(retry);
             await Until(() => dialog.Model.StatusState == ReportIssueStatusState.Ready && Command(dialog, "PrimaryButton").IsEnabled);
-            Require(Texts(dialog).Contains("Let the admins know what's wrong. Other people on this server don't see it. It's also sent, with your name, to the issue tracker the admins use."), "the tracker notice");
+            Require(Texts(dialog).Contains("Details about this title are included. Only you and the admins can see your report in Silo. It's also sent, with your name, to the issue tracker the admins use."), "the tracker notice");
             await RequireLayout(frame, dialog, width, "tracker");
             await Capture(dialog, $"report-issue-tracker-{width}.png");
             Invoke(Command(dialog, "CloseButton")); await showing;
