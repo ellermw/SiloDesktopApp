@@ -184,8 +184,13 @@ public sealed partial class AdminIssuesPage
                 var text = (TextBlock)trackerId.Children[1];
                 text.Text = "";
                 text.Inlines.Add(new Hyperlink { NavigateUri = link, Inlines = { new Run { Text = tracker.ExternalId } } });
-                text.Inlines.Add(new Run { Text = " " });
-                text.Inlines.Add(new InlineUIContainer { Child = IssueUi.Icon("external-link", 12, Brush("PrimaryTextBrush")) });
+                // The id link ends in an external-link icon (size-3, inline-flex gap-1).
+                var icon = IssueUi.Icon("external-link", 12, Brush("PrimaryTextBrush"));
+                icon.VerticalAlignment = VerticalAlignment.Center;
+                var margin = text.Margin;
+                text.Margin = new(0);
+                trackerId.Children.Remove(text);
+                trackerId.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Margin = margin, Children = { text, icon } });
             }
             facts.Add(trackerId);
         }
