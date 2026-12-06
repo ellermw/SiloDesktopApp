@@ -284,6 +284,7 @@ public sealed class AdminIssuesApiTests
         });
         Request(h, "POST /api/v2/admin/issue-trackers",
             """{"plugin_id":"plugin-1","capability_id":"tracker","name":"Tracker","relay_comments":true,"show_tracker_messages":false}""");
+        h.Serve(Json(Connection, HttpStatusCode.Created, "\"tracker-1\""));
         await h.Api.CreateTrackerConnectionAsync(h.Owner, new() { PluginId = "plugin-1", CapabilityId = "tracker", Name = "Tracker" });
         Request(h, "POST /api/v2/admin/issue-trackers", """{"plugin_id":"plugin-1","capability_id":"tracker","name":"Tracker"}""");
     }
