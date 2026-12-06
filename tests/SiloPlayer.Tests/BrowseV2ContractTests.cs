@@ -151,7 +151,28 @@ public sealed class BrowseV2ContractTests
     {
         using var fixture = new Fixture("list_favorites_ok", "{\"items\":[],\"page\":{\"has_more\":true,\"next_cursor\":\"repeat\"}}");
         await Assert.ThrowsAsync<InvalidOperationException>(() => new CatalogApi(fixture.Client).GetFavoritesAsync(1, 2));
-        Assert.Equal(2, fixture.Requests.Count);
+        // The repeated cursor ends the walk: the fixture cursor, "repeat", then "repeat" again.
+        Assert.Equal(3, fixture.Requests.Count);
+    }
+
+    [Fact]
+    public async Task AnEmptyPageThatHasMoreIsWalkedPastWhileItsCursorMoves()
+    {
+        // Official #5889: a collection page whose members the viewer cannot open answers no items, has_more and a cursor that moves on.
+        const string empty = "{\"items\":[],\"page\":{\"has_more\":true,\"next_cursor\":\"after-hidden\"}}";
+        const string last = "{\"items\":[{\"content_id\":\"movie:shown\"}],\"page\":{\"has_more\":false}}";
+        using (var window = new Fixture("list_favorites_ok", empty, last))
+        {
+            var page = await new CatalogApi(window.Client).GetFavoritesAsync(1, 1);
+            Assert.Equal("movie:shown", Assert.Single(page.Items).ContentId);
+            Assert.False(page.HasMore);
+            Assert.Equal(3, window.Requests.Count);
+            Assert.Equal("after-hidden", QueryHelpers.ParseQuery(window.Requests[2].Query)["cursor"].ToString());
+        }
+        using var all = new Fixture("list_favorites_ok", empty, last);
+        var items = await new CatalogApi(all.Client).GetLibraryCollectionItemsAsync(1, "collection:one");
+        Assert.Equal("movie:shown", items.Items[^1].ContentId);
+        Assert.Equal(3, all.Requests.Count);
     }
 
     [Fact]
@@ -167,11 +188,13 @@ public sealed class BrowseV2ContractTests
     {
         private readonly string _first;
         private readonly string? _next;
+        private readonly string? _last;
         private readonly HttpClient _http;
         public List<Uri> Requests { get; } = [];
         public SiloApiClient Client { get; }
-        public Fixture(string name, string? next = null)
+        public Fixture(string name, string? next = null, string? last = null)
         {
+            _last = last;
             var root = new DirectoryInfo(AppContext.BaseDirectory);
             while (root != null && !Directory.Exists(Path.Combine(root.FullName, "tests", "SiloPlayer.Tests", "Fixtures", "BrowseV2"))) root = root.Parent;
             _first = File.ReadAllText(Path.Combine(root!.FullName, "tests", "SiloPlayer.Tests", "Fixtures", "BrowseV2", name + ".json"));
@@ -184,7 +207,7 @@ public sealed class BrowseV2ContractTests
         {
             Requests.Add(request.RequestUri!);
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-            { Content = new StringContent(Requests.Count > 1 && _next != null ? _next : _first) });
+            { Content = new StringContent(Requests.Count > 2 && _last != null ? _last : Requests.Count > 1 && _next != null ? _next : _first) });
         }
         protected override void Dispose(bool disposing)
         {

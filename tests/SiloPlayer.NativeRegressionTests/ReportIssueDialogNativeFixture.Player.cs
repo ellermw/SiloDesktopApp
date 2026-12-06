@@ -26,7 +26,7 @@ internal static partial class ReportIssueDialogNativeFixture
             await Until(() => model.StatusState == ReportIssueStatusState.Ready && dialog.IsLoaded);
             await Task.Delay(250); dialog.UpdateLayout();
             Require(Texts(dialog).Contains("1883 · S01E02 · Behind Us, a Cliff · at 12:34") &&
-                Texts(dialog).Contains("Playback details (version and timestamp) are included for the admins."),
+                Texts(dialog).Contains("Playback details (version and timestamp) are included. Only you and the admins can see your report."),
                 "the player's subject and playback line: " + string.Join(" | ", Texts(dialog)));
             Require(!Descendants(dialog).OfType<ComboBox>().Any(Shown), "the player's report has no version picker");
             await RequireLayout(frame, dialog, width, "player" + suffix);

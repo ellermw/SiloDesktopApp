@@ -47,7 +47,6 @@ public sealed class ReportIssueDialog : ContentDialog
     private readonly StackPanel _form = new() { Spacing = 16 };
     private readonly StackPanel _sent = new() { Spacing = 8 };
     private readonly TextBlock _subject = Text("", 14, weight: FontWeights.Medium);
-    private readonly TextBlock _description = Text("", 14, muted: true);
     private readonly TextBlock _categoryLabel = Text("", 14, weight: FontWeights.Medium);
     private readonly WrapPanel _categories = new() { HorizontalSpacing = 8, VerticalSpacing = 8 };
     private readonly StackPanel _versionPanel = new() { Spacing = 8 };
@@ -57,7 +56,8 @@ public sealed class ReportIssueDialog : ContentDialog
     private readonly TextBox _note;
     private readonly TextBlock _noteTooLong = Text("", 12, brush: "ErrorBrush");
     private readonly TextBlock _noteHint = Text("", 12, muted: true);
-    private readonly TextBlock _playback = Text("", 12, muted: true);
+    // What goes with the report, then who can read it: one 12px note under the details field (official #5844).
+    private readonly TextBlock _disclosure = Text("", 12, muted: true);
     private readonly TextBlock _error = Text("", 14, brush: "ErrorBrush");
     private readonly WrapPanel _statusError = new() { HorizontalSpacing = 8, VerticalSpacing = 8 };
     private readonly TextBlock _statusErrorText = Text("", 14, brush: "ErrorBrush");
@@ -79,7 +79,7 @@ public sealed class ReportIssueDialog : ContentDialog
         _token = _lifetime.Token;
         EditorDialogPresentation.Configure(this, MaxDialogWidth, DialogPadding);
         _cornerClose = EditorDialogPresentation.CornerClose(this);
-        // DialogHeader gap-2: the title, the subject and the description sit 8px apart; the form's sections 16px (grid gap-4).
+        // DialogHeader gap-2: the title and the subject sit 8px apart; the form's sections 16px (grid gap-4).
         Resources["ContentDialogTitleMargin"] = new Thickness(0, 0, 0, 8);
 
         _titleRow.Children.Add(_titleIcon);
@@ -88,9 +88,7 @@ public sealed class ReportIssueDialog : ContentDialog
         Title = _header;
 
         _subject.TextReadingOrder = TextReadingOrder.DetectFromContent;
-        AutomationProperties.SetLiveSetting(_description, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
-        var heading = new StackPanel { Spacing = 8, Children = { _subject, _description } };
-        _form.Children.Add(heading);
+        _form.Children.Add(_subject);
 
         // <fieldset> with its legend: a group named "What's wrong?" of pressed / not pressed pills.
         var categoryGroup = new StackPanel { Spacing = 8, Children = { _categoryLabel, _categories } };
@@ -108,7 +106,8 @@ public sealed class ReportIssueDialog : ContentDialog
         };
         AutomationProperties.SetLabeledBy(_note, _noteLabel);
         _form.Children.Add(new StackPanel { Spacing = 8, Children = { _noteLabel, _note, _noteTooLong, _noteHint } });
-        _form.Children.Add(_playback);
+        AutomationProperties.SetLiveSetting(_disclosure, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
+        _form.Children.Add(_disclosure);
         AutomationProperties.SetLiveSetting(_error, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Assertive);
         _form.Children.Add(_error);
 
@@ -362,10 +361,6 @@ public sealed class ReportIssueDialog : ContentDialog
             _subject.Text = _model.SubjectText ?? "";
             _subject.Visibility = _model.SubjectText == null ? Visibility.Collapsed : Visibility.Visible;
             var status = _model.StatusState;
-            _description.Text = status == ReportIssueStatusState.Unavailable ? "" : _model.DescriptionKey is { } disclosure
-                ? AppStrings.Get(disclosure) : status == ReportIssueStatusState.Loading
-                    ? AppStrings.Get("web.item.menu.loading", fallback: "Loading…") : "";
-            _description.Visibility = _description.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             _categoryLabel.Text = AppStrings.Get("web.issues.report.categoryLabel");
             AutomationProperties.SetName(_categories, _categoryLabel.Text);
             foreach (var pill in _categories.Children.OfType<PillButton>())
@@ -393,8 +388,12 @@ public sealed class ReportIssueDialog : ContentDialog
             _noteHint.Text = AppStrings.Get("web.issues.report.noteRequiredHint");
             _noteHint.Visibility = !_model.TooLong && _model.NeedsDescription ? Visibility.Visible : Visibility.Collapsed;
             AutomationProperties.SetHelpText(_note, _noteHint.Visibility == Visibility.Visible ? _noteHint.Text : "");
-            _playback.Text = AppStrings.Get("web.issues.report.playbackIncluded");
-            _playback.Visibility = _model.Playback != null ? Visibility.Visible : Visibility.Collapsed;
+            // Who can read the report is said only once the status read has answered; until then the note says what is included.
+            var included = AppStrings.Get(_model.Playback != null ? "web.issues.report.playbackIncluded" : "web.issues.report.titleIncluded");
+            var readers = status == ReportIssueStatusState.Unavailable ? null : _model.DescriptionKey is { } disclosure
+                ? AppStrings.Get(disclosure) : status == ReportIssueStatusState.Loading
+                    ? AppStrings.Get("web.item.menu.loading", fallback: "Loading…") : null;
+            _disclosure.Text = readers == null ? included : included + " " + readers;
             _error.Text = _model.Error ?? "";
             _error.Visibility = _error.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             _statusError.Visibility = status is ReportIssueStatusState.Failed or ReportIssueStatusState.Unavailable ? Visibility.Visible : Visibility.Collapsed;

@@ -33,6 +33,13 @@ public sealed class TitleAllowanceSession
         "no_library_access" => (false, false, "No library access"),
         _ => (false, false, ""),
     };
+    /// <summary>
+    /// Why the server refused an allowance, in the interface language, when it names the reason (official #5885: a 422
+    /// with one field error whose code is the reason). Null for any other failure, whose outcome is not known.
+    /// </summary>
+    public static string? RefusalText(Exception error)
+        => error is ApiException { StatusCode: 422, FieldErrors: [{ Code: "no_maturity_limits" or "no_library_access" or "not_a_title" or "collection_not_live" } reason, ..] }
+            && Localization.ApiProblemText.FieldDetail(reason) is { Length: > 0 } text ? text : null;
     public static string DescribeLimit(string rating, int? age)
         => string.Join(" · ", new[] { rating, age > 0 ? $"Age {age}+" : "" }.Where(part => !string.IsNullOrWhiteSpace(part)));
     public void EnsureCurrent()

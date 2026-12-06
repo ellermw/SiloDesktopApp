@@ -27,6 +27,8 @@
                         </Image.RenderTransform>
                     </Image>
                     <controls:DefaultArtwork x:Name="ArtworkFallback" />
+                    <!-- Hover brightens the cover only (official #5854), not the progress bar over it. -->
+                    <Border x:Name="HoverBrighten" CornerRadius="12" Background="#18FFFFFF" Opacity="0" IsHitTestVisible="False" />
                 </Grid>
             </Border>
             <Border VerticalAlignment="Bottom" Height="5" Margin="8"
@@ -34,8 +36,6 @@
                 <Border x:Name="ProgressFill" HorizontalAlignment="Left" Height="5"
                         CornerRadius="3" Background="{StaticResource AccentBrush}" />
             </Border>
-            <Border x:Name="HoverBrighten" CornerRadius="12" Background="#18FFFFFF"
-                    Opacity="0" IsHitTestVisible="False" />
             <Button x:Name="MoreButton" Width="32" Height="32" Padding="0" Margin="8"
                     HorizontalAlignment="Right" VerticalAlignment="Bottom"
                     CornerRadius="6" Background="#AA000000" BorderBrush="#30FFFFFF"
