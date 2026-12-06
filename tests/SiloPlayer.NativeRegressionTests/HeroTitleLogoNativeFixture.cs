@@ -69,7 +69,7 @@ internal static class HeroTitleLogoNativeFixture
             }
             try { await OwnershipAsync(window, root, stack, wire); Program.Log("PASS: a late logo answer never lands on another slide."); }
             catch (Exception ex) { failures.Add("ownership: " + ex.Message); Program.Log("FAIL: ownership: " + ex); }
-            try { await CancelledReadsAsync(root, stack, wire, api); Program.Log("PASS: cancelled and retired hero reads settle without advancing the slide."); }
+            try { await CancelledReadsAsync(root, stack, wire, api); Program.Log("PASS: hero reads settle across cancellation, profile changes and reconnect catch-up."); }
             catch (Exception ex) { failures.Add("cancelled reads: " + ex.Message); Program.Log("FAIL: cancelled reads: " + ex); }
             Require(!wire.Requests.Any(path => path.Contains("episode-series", StringComparison.Ordinal)), "An episode slide fetched its series' logo.");
             if (failures.Count > 0) throw new InvalidOperationException(string.Join(Environment.NewLine, failures));
@@ -319,6 +319,37 @@ internal static class HeroTitleLogoNativeFixture
         logoGate.SetResult();
         await Until(() => RequestsFor(EffectiveSettingsPath) > settingsBefore && ShowsText(),
             "retired logo restores the text title using the new profile's preference");
+
+        // Check after the failed refresh has been applied, not just after the response is released.
+        var activeRead = typeof(HeroCarousel).GetField("_titleArtRead", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        async Task CheckCatchUpAsync(Func<bool> titleUnchanged, string expected)
+        {
+            var before = RequestsFor(EffectiveSettingsPath);
+            var gate = wire.SettingsGate = new TaskCompletionSource();
+            wire.SettingsUnavailable = true;
+            try
+            {
+                Require(api.TryInvalidateAccessContext(api.CaptureContext(), out _, transportCatchUp: true), "Reconnect catch-up did not invalidate the read context.");
+                await Until(() => RequestsFor(EffectiveSettingsPath) > before, "reconnect preference refresh pending");
+                Require(titleUnchanged(), $"Reconnect hid the {expected} while refreshing title art.");
+                gate.SetResult();
+                await Until(() => activeRead.GetValue(hero) is null, "failed reconnect preference refresh settled");
+                Require(titleUnchanged(), $"Failed reconnect refresh replaced the {expected}.");
+            }
+            finally
+            {
+                gate.TrySetResult();
+                wire.SettingsGate = null;
+                wire.SettingsUnavailable = false;
+            }
+        }
+
+        await CheckCatchUpAsync(ShowsText, "text title");
+        wire.TitleArt = true;
+        RaiseTitleArtChanged();
+        await Until(() => image.Visibility == Visibility.Visible && image.Source is BitmapImage, "logo shown after title art is enabled");
+        var shownLogo = image.Source;
+        await CheckCatchUpAsync(() => image.Visibility == Visibility.Visible && ReferenceEquals(image.Source, shownLogo), "decoded logo");
     }
 
     private static async Task<byte[]> LogoPngAsync(StackPanel parent, string text, double fontSize, Windows.UI.Color color)
