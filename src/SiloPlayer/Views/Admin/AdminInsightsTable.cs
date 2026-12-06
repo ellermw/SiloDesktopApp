@@ -122,15 +122,15 @@ internal sealed class AdminInsightsTable : Grid
     {
         var grid = new Grid();
         for (var index = 0; index < _columns; index++) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var column = 0;
+        var nextColumn = 0;
         for (var index = 0; index < cells.Count; index++)
         {
             var span = Math.Max(1, spans != null && index < spans.Count ? spans[index] : 1);
             var cell = new Border { Child = cells[index], Padding = new Thickness(12, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center };
-            SetColumn(cell, column);
+            SetColumn(cell, nextColumn);
             if (span > 1) SetColumnSpan(cell, span);
             grid.Children.Add(cell);
-            column += span;
+            nextColumn += span;
         }
         _grids.Add(grid);
         foreach (var (column, alignment) in _alignment) ApplyAlignment(grid, column, alignment);
