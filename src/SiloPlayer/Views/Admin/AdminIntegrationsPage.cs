@@ -129,10 +129,10 @@ public sealed partial class AdminIntegrationsPage : Page, IAdminGutterScrollPage
         _aiLoading.Children.Clear();
         AutomationProperties.SetName(_aiLoading, AdminText.T("web.admin.settings.ai.page.loading"));
         AutomationProperties.SetAutomationId(_aiLoading, "AdminAiLoading");
-        AutomationProperties.SetLiveSetting(_aiLoading, AutomationLiveSetting.Polite);
+        AutomationProperties.SetLiveSetting(_aiLoading, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
         _aiLoading.Children.Add(AdminSettingsUi.Skeleton(48)); _aiLoading.Children.Add(AdminSettingsUi.Skeleton(160)); _aiLoading.Children.Add(AdminSettingsUi.Skeleton(256));
         AutomationProperties.SetAutomationId(_aiLoadError, "AdminAiLoadError");
-        AutomationProperties.SetLiveSetting(_aiLoadError, AutomationLiveSetting.Assertive);
+        AutomationProperties.SetLiveSetting(_aiLoadError, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Assertive);
     }
 
     /// <summary>
