@@ -39,8 +39,10 @@ internal static class BrowseV2
             if (!client.IsCurrentContext(context)) throw new OperationCanceledException("Browse context changed.", ct);
             result.AddRange(page.Items);
             if (page.Page?.HasMore != true) return result;
+            // An empty page that has more is a valid answer (a collection page whose members the viewer cannot open,
+            // official #5889): keep walking while the cursor moves. A cursor seen before ends the walk.
             cursor = page.Page.NextCursor;
-            if (page.Items.Count == 0 || string.IsNullOrEmpty(cursor) || !seen.Add(cursor))
+            if (string.IsNullOrEmpty(cursor) || !seen.Add(cursor))
                 throw new InvalidOperationException("The server returned a non-advancing browse cursor.");
         } while (true);
     }
@@ -75,7 +77,7 @@ internal static class BrowseV2
                     Page = new() { HasMore = available > take || page.Page?.HasMore == true }
                 };
             cursor = page.Page.NextCursor;
-            if (page.Items.Count == 0 || string.IsNullOrEmpty(cursor) || !seen.Add(cursor))
+            if (string.IsNullOrEmpty(cursor) || !seen.Add(cursor))
                 throw new InvalidOperationException("The server returned a non-advancing browse cursor.");
         }
     }
