@@ -47,8 +47,9 @@ internal static class AccentMarksNativeFixture
             .AddSingleton(new UICustomizationService(api)).AddSingleton(new ToastService())
             .BuildServiceProvider();
         var field = typeof(SiloPlayer.App).GetField("_services", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var original = field.GetValue(null);
-        field.SetValue(null, services);
+        var original = (IServiceProvider)field.GetValue(null)!;
+        // The isolated services first; whatever else the controls ask for (menus, APIs) comes from the shared fixture host.
+        field.SetValue(null, new Overlay(services, original));
         var failures = new List<string>();
         try
         {
@@ -145,7 +146,7 @@ internal static class AccentMarksNativeFixture
                 if (current is Border { Background: not null, ActualHeight: > 100 } border) { card = border; break; }
             await MediaParityNativeFixture.CaptureAsync(card, $"accent-marks-swatches-{label}-{width}.png");
         }
-        finally { parent.Children.Remove(page); }
+        finally { parent.Children.Remove(page); await Task.Delay(100); /* deliver Unloaded before the services go */ }
     }
 
     /// <summary>The current episode of an episode carousel: a 2px ring in the mark colour.</summary>
@@ -174,7 +175,7 @@ internal static class AccentMarksNativeFixture
             Require(ReferenceEquals(border.BorderBrush, Application.Current.Resources["AccentMarkBrush"]), "The current episode's ring must be the mark brush.");
             await MediaParityNativeFixture.CaptureAsync(strip, $"accent-marks-current-episode-{label}-{width}.png");
         }
-        finally { parent.Children.Remove(strip); }
+        finally { parent.Children.Remove(strip); await Task.Delay(100); }
     }
 
     private static void Invoke(object target, string method, params object[] arguments)
@@ -189,6 +190,11 @@ internal static class AccentMarksNativeFixture
     }
 
     private static void Require(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }
+
+    private sealed class Overlay(IServiceProvider primary, IServiceProvider fallback) : IServiceProvider
+    {
+        public object? GetService(Type type) => primary.GetService(type) ?? fallback.GetService(type);
+    }
 
     private sealed class BrandingHandler : HttpMessageHandler
     {
