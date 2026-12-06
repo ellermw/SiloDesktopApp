@@ -3054,10 +3054,10 @@ _webhookPlexAuthCts?.Cancel();
     {
         foreach (var child in host.Children)
         {
-            if (child is Button { Tag: string hex, Content: Border ring } button)
+            if (child is Button { Tag: string hex, Content: Border border } button)
             {
                 var isSelected = hex.Equals(selected, StringComparison.OrdinalIgnoreCase);
-                ring.BorderBrush = isSelected
+                border.BorderBrush = isSelected
                     ? (Brush)Application.Current.Resources["AccentMarkBrush"]
                     : new SolidColorBrush(Colors.Transparent);
                 AutomationProperties.SetHelpText(button, isSelected ? "Selected" : "Not selected");
