@@ -85,15 +85,16 @@ internal static class AccentMarksNativeFixture
         Program.Log($"MEASURE {accent}: raw accent {AccentMarks.ContrastRatio(raw, Page):F2}:1 on the page and {AccentMarks.ContrastRatio(raw, Surface):F2}:1 on the lightest surface; " +
             $"mark {marks.Mark} {AccentMarks.ContrastRatio(marks.Mark, Page):F2}:1 and {AccentMarks.ContrastRatio(marks.Mark, Surface):F2}:1");
 
-        // A real keyboard-focused control draws its focus visual with the ring colour.
-        var focus = new Button { Content = "Focus sample" };
+        // A real keyboard-focused control whose style names the ring draws its focus visual with the ring brush (the mark colour).
+        var focus = new Button { Content = "Focus sample", Style = (Style)Application.Current.Resources["PosterHitTargetButtonStyle"] };
         parent.Children.Add(focus);
         try
         {
             focus.UpdateLayout(); await Task.Delay(60);
             Require(focus.Focus(FocusState.Keyboard), "A sample button must take keyboard focus.");
             await Task.Delay(120);
-            Require(focus.FocusVisualPrimaryBrush is SolidColorBrush ring && Hex(ring.Color) == marks.Mark, $"The focus ring must use the mark colour {marks.Mark}.");
+            Require(ReferenceEquals(focus.FocusVisualPrimaryBrush, Application.Current.Resources["RingBrush"]) && Hex(((SolidColorBrush)focus.FocusVisualPrimaryBrush).Color) == marks.Mark,
+                $"The focus ring must be the ring brush in the mark colour {marks.Mark}.");
         }
         finally { parent.Children.Remove(focus); }
 
