@@ -406,6 +406,20 @@ internal static class AdminProvidersNativeFixture
         env.Window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1280, 820)); await Task.Delay(200);
     }
 
+    /// <summary>The provider's tile card, at the wide and the narrow window width.</summary>
+    private static async Task CaptureTileAsync(Env env, string id, string name)
+    {
+        foreach (var (width, suffix) in new[] { (1280, "wide"), (560, "narrow") })
+        {
+            env.Window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(width, 900)); await Task.Delay(500); env.Page.UpdateLayout();
+            DependencyObject? node = Find<Button>(env.Page, "ProvidersSubtitleSave_" + id); Border? tile = null;
+            while (node != null && tile == null) { node = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(node); if (node is Border { BorderThickness.Left: > 0 } border) tile = border; }
+            Check(tile != null, name + " " + suffix + ": the tile card was found");
+            if (tile != null) await CaptureAsync(tile, name + "-" + suffix + ".png");
+        }
+        env.Window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1280, 820)); await Task.Delay(300);
+    }
+
     private static async Task CaptureAsync(FrameworkElement root, string name)
     {
         root.UpdateLayout(); var bitmap = new Microsoft.UI.Xaml.Media.Imaging.RenderTargetBitmap(); await bitmap.RenderAsync(root);
@@ -586,6 +600,7 @@ internal static class AdminProvidersNativeFixture
         Check(Find<TextBox>(page, "ProvidersSubtitleUsername_opensubtitles").Text == "" && Find<PasswordBox>(page, "ProvidersSubtitlePassword_opensubtitles").Password == "" &&
             !Find<ToggleSwitch>(page, "ProvidersSubtitleEnabled_opensubtitles").IsOn, "the typed credentials were cleared and the switch shows the stored value (off)");
         Check(!Has(page, "ProvidersSubtitleDisconnect_opensubtitles"), "the cleared provider is no longer offered for Disconnect");
+        await CaptureTileAsync(env, "opensubtitles", "providers-subtitle-after-confirmed-save");
         // A second Save is sent once more, with the new values.
         Find<TextBox>(page, "ProvidersSubtitleUsername_opensubtitles").Text = "second-user";
         await Secret(Find<PasswordBox>(page, "ProvidersSubtitlePassword_opensubtitles"), "second-pass");
@@ -603,6 +618,7 @@ internal static class AdminProvidersNativeFixture
         await Until(() => Has(page, "ProvidersSubtitleLoadFailed_opensubtitles"), "the read after the save fails");
         Check(HasText(page, SavedApplied) && HasText(page, LoadFailedText) && !Has(page, "ProvidersSubtitleNotConfirmed_opensubtitles"), "a failed read after a confirmed save shows the save result and the load failure on separate lines, not 'save not confirmed'");
         Check(!Find<Button>(page, "ProvidersSubtitleSave_opensubtitles").IsEnabled && Find<Button>(page, "ProvidersSubtitleReload_opensubtitles").IsEnabled, "the tile stays off until a read succeeds, and Reload is reachable");
+        await CaptureTileAsync(env, "opensubtitles", "providers-subtitle-save-then-load-failed");
         server.FailingReads = [];
         await Click(page, "ProvidersSubtitleReload_opensubtitles");
         await Until(() => Find<Button>(page, "ProvidersSubtitleSave_opensubtitles").IsEnabled, "Reload recovers the tile after the failed read");
