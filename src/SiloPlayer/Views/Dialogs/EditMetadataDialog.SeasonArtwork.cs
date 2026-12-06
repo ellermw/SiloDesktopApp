@@ -228,7 +228,7 @@ public sealed partial class EditMetadataDialog
             state.Visibility = preview != null || string.IsNullOrEmpty(source) ? Visibility.Visible : Visibility.Collapsed;
             var selected = _artworkSeasonTarget == (season.ContentId, slot);
             var locked = RefreshNestedArtworkLock(toggle, child, season.ContentId, field);
-            card.BorderBrush = Brush(selected ? "AccentBrush" : locked ? "WarningBrush" : "BorderBrush");
+            card.BorderBrush = Brush(selected ? "AccentMarkBrush" : locked ? "WarningBrush" : "BorderBrush");
             if (preview != null)
             {
                 preview.IsEnabled = CurrentOwner && !WritePending && _inlineSeasonPicker?.WritePending != true;

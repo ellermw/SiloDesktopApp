@@ -50,7 +50,7 @@ public sealed partial class CollectionEditorPage
                 if (point.Position.Y < top || point.Position.Y >= top + dropRow.ActualHeight) continue;
                 pointerTarget = rowIndex;
                 if (highlighted != null) highlighted.BorderBrush = CurrentBrush("BorderBrush");
-                highlighted = dropRow; highlighted.BorderBrush = CurrentBrush("AccentBrush");
+                highlighted = dropRow; highlighted.BorderBrush = CurrentBrush("AccentMarkBrush");
                 AutomationProperties.SetHelpText(handle, $"Position {pointerTarget + 1}. Release to drop.");
                 break;
             }

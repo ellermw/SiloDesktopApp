@@ -40,8 +40,10 @@ internal static class SharedAppearanceNativeFixture
         await theme.SyncFromServerAsync();
         ColorIs("AccentBrush", "#FF4F46E5");
         ColorIs("HyperlinkButtonForeground", "#FF4F46E5");
-        ColorIs("RingBrush", "#FF4F46E5");
-        ColorIs("FocusVisualPrimaryBrush", "#FF4F46E5");
+        // The focus ring and borders are marks: the accent lightened to 3:1 on Cinema Dark (official #5729); fills keep the stored accent.
+        ColorIs("RingBrush", MarkArgb("#4F46E5", highContrast: false));
+        ColorIs("FocusVisualPrimaryBrush", MarkArgb("#4F46E5", highContrast: false));
+        ColorIs("AccentMarkBrush", MarkArgb("#4F46E5", highContrast: false));
         ColorIs("SidebarPrimaryBrush", "#FF4F46E5");
         ColorIs("PrimaryTextBrush", "#FFE8E8EC");
         if (!ReferenceEquals(originalBrush, Application.Current.Resources["AccentBrush"]))
@@ -64,6 +66,7 @@ internal static class SharedAppearanceNativeFixture
         ColorIs("AccentBackgroundBrush", "#FF424246");
         ColorIs("AccentBrush", "#FF4F46E5");
         ColorIs("FocusVisualPrimaryBrush", "#FFFFFFFF");
+        ColorIs("AccentMarkBrush", MarkArgb("#4F46E5", highContrast: true));
         ColorIs("AccentForegroundBrush", "#FFFFFFFF");
         if (settings.Load().UiDateFormat != "YYYY-MM-DD" || settings.Load().UiTimeFormat != "24h")
             throw new InvalidOperationException("Shared theme refresh changed the date/time preferences.");
@@ -200,6 +203,9 @@ internal static class SharedAppearanceNativeFixture
             if (parent.Children.Contains(page)) parent.Children.Remove(page);
         }
     }
+
+    private static string MarkArgb(string accent, bool highContrast)
+        => "#FF" + (highContrast ? AccentMarks.Derive(accent)!.MarkHighContrast : AccentMarks.Derive(accent)!.Mark)[1..].ToUpperInvariant();
 
     private static void ColorIs(string name, string expected)
     {

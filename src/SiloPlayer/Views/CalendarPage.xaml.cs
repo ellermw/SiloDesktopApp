@@ -331,7 +331,7 @@ public sealed partial class CalendarPage : Page
             {
                 // Highlight today with a subtle accent background (web: bg-primary/15 ring)
                 cellSurface.Background = new SolidColorBrush(((SolidColorBrush)Application.Current.Resources["AccentBrush"]).Color) { Opacity = .15 };
-                cellSurface.BorderBrush = (Brush)Application.Current.Resources["AccentBrush"];
+                cellSurface.BorderBrush = (Brush)Application.Current.Resources["AccentMarkBrush"];
             }
 
             var stack = new StackPanel
@@ -517,7 +517,7 @@ public sealed partial class CalendarPage : Page
 
         var pills = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
         foreach (var existing in headingGrid.Children.OfType<Border>().ToArray()) { headingGrid.Children.Remove(existing); pills.Children.Add(existing); }
-        var focused = new Border { Height = 21, Padding = new Thickness(8, 2, 8, 2), CornerRadius = new CornerRadius(10), BorderThickness = new Thickness(1), BorderBrush = new SolidColorBrush(((SolidColorBrush)Application.Current.Resources["AccentBrush"]).Color) { Opacity = .4 }, Visibility = day.Date == _selectedDay ? Visibility.Visible : Visibility.Collapsed, Child = SiloPlayer.Controls.MediaItemCardActions.Localize(new TextBlock { Text = "FOCUSED", FontSize = 10, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = (Brush)Application.Current.Resources["AccentBrush"], VerticalAlignment = VerticalAlignment.Center }, text: "web.calendar.focused", uppercase: true) };
+        var focused = new Border { Height = 21, Padding = new Thickness(8, 2, 8, 2), CornerRadius = new CornerRadius(10), BorderThickness = new Thickness(1), BorderBrush = new SolidColorBrush(((SolidColorBrush)Application.Current.Resources["AccentMarkBrush"]).Color) { Opacity = .4 }, Visibility = day.Date == _selectedDay ? Visibility.Visible : Visibility.Collapsed, Child = SiloPlayer.Controls.MediaItemCardActions.Localize(new TextBlock { Text = "FOCUSED", FontSize = 10, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = (Brush)Application.Current.Resources["AccentBrush"], VerticalAlignment = VerticalAlignment.Center }, text: "web.calendar.focused", uppercase: true) };
         pills.Children.Add(focused); _focusedPills[day.Date] = focused; Grid.SetColumn(pills, 1); headingGrid.Children.Add(pills);
         Grid.SetRow(headingGrid, 0);
         container.Children.Add(headingGrid);

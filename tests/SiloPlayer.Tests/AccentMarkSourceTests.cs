@@ -1,0 +1,36 @@
+namespace SiloPlayer.Tests;
+
+/// <summary>Official #5729: borders, rings and selected-state outlines draw the accent's mark variant; filled surfaces keep the accent.</summary>
+public sealed class AccentMarkSourceTests
+{
+    private static string Source(params string[] path) => File.ReadAllText(Path.Combine(new[] { TestRepository.Root, "src", "SiloPlayer" }.Concat(path).ToArray()));
+
+    [Fact]
+    public void The_theme_defines_the_mark_resource_and_the_focus_ring_follows_the_ring_token()
+    {
+        var theme = Source("Themes", "DarkTheme.xaml");
+        Assert.Contains("x:Key=\"AccentMarkColor\"", theme);
+        Assert.Contains("x:Key=\"AccentMarkBrush\"", theme);
+        Assert.Contains("<Setter Property=\"FocusVisualPrimaryBrush\" Value=\"{StaticResource RingBrush}\" />", theme);
+
+        var service = Source("Services", "ThemeService.cs");
+        Assert.Contains("[\"primary-mark\"] = (\"AccentMarkBrush\", \"AccentMarkColor\")", service);
+        Assert.Contains("primary-mark-high-contrast", service);
+        Assert.Contains("[\"Accent\", \"AccentMark\", \"Ring\"", service);
+    }
+
+    [Theory]
+    [InlineData("Controls/LandscapeCard.xaml", "BorderBrush=\"{StaticResource AccentMarkBrush}\"")]
+    [InlineData("Controls/MatchItemDialog.xaml.cs", "rowBtn.BorderBrush = (SolidColorBrush)Application.Current.Resources[\"AccentMarkBrush\"]")]
+    [InlineData("Views/SettingsPage.xaml.cs", "? (Brush)Application.Current.Resources[\"AccentMarkBrush\"]")]
+    [InlineData("Views/Dialogs/ProfileEditorDialog.cs", "BorderBrush = selected ? Brush(\"AccentMarkBrush\")")]
+    [InlineData("Views/HistoryPage.xaml.cs", "card.BorderBrush = (Brush)Application.Current.Resources[selected ? \"AccentMarkBrush\"")]
+    [InlineData("Views/Dialogs/EditMetadataDialog.cs", "button.BorderBrush = Brush(\"AccentMarkBrush\")")]
+    [InlineData("Views/WatchTogetherRoomPage.Picker.cs", "row.BorderBrush = picked ? (Brush)Application.Current.Resources[\"AccentMarkBrush\"]")]
+    public void A_selected_state_outline_uses_the_mark(string file, string snippet)
+        => Assert.Contains(snippet, Source(file.Split('/')).ReplaceLineEndings("\n"));
+
+    [Fact]
+    public void Filled_accent_surfaces_keep_the_stored_accent()
+        => Assert.Contains("Background=\"{StaticResource AccentBrush}\"", Source("MainWindow.xaml"));
+}

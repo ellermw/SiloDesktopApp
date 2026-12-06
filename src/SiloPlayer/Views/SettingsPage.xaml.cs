@@ -2325,7 +2325,7 @@ _webhookPlexAuthCts?.Cancel();
                 Background = active
                     ? (Brush)Application.Current.Resources["AccentBackgroundBrush"]
                     : new SolidColorBrush(Colors.Transparent),
-                BorderBrush = (Brush)Application.Current.Resources[active ? "AccentBrush" : "BorderBrush"],
+                BorderBrush = (Brush)Application.Current.Resources[active ? "AccentMarkBrush" : "BorderBrush"],
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(12),
                 Content = content,
@@ -3001,16 +3001,29 @@ _webhookPlexAuthCts?.Cancel();
                 BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(0x40, 255, 255, 255)),
                 BorderThickness = new Thickness(1),
             };
+            // The selected mark is a ring in the accent's mark colour past a 2px gap on the page, so it stays visible
+            // whatever the swatch's own colour is (official #5729). The button's -2 margin keeps the row's spacing.
+            var ring = new Border
+            {
+                Width = 36,
+                Height = 36,
+                CornerRadius = new CornerRadius(18),
+                BorderThickness = new Thickness(2),
+                BorderBrush = new SolidColorBrush(Colors.Transparent),
+                Padding = new Thickness(2),
+                Child = swatch,
+            };
             var button = new Button
             {
-                Width = 32,
-                Height = 32,
-                Padding = new Thickness(2),
+                Width = 36,
+                Height = 36,
+                Margin = new Thickness(-2),
+                Padding = new Thickness(0),
                 Background = new SolidColorBrush(Colors.Transparent),
                 BorderThickness = new Thickness(0),
-                CornerRadius = new CornerRadius(16),
+                CornerRadius = new CornerRadius(18),
                 Tag = hex,
-                Content = swatch,
+                Content = ring,
             };
             AutomationProperties.SetName(button, label);
             ToolTipService.SetToolTip(button, label);
@@ -3035,13 +3048,12 @@ _webhookPlexAuthCts?.Cancel();
     {
         foreach (var child in host.Children)
         {
-            if (child is Button { Tag: string hex, Content: Border border } button)
+            if (child is Button { Tag: string hex, Content: Border ring } button)
             {
                 var isSelected = hex.Equals(selected, StringComparison.OrdinalIgnoreCase);
-                border.BorderThickness = new Thickness(isSelected ? 3 : 1);
-                border.BorderBrush = isSelected
-                    ? (Brush)Application.Current.Resources["AccentBrush"]
-                    : new SolidColorBrush(Windows.UI.Color.FromArgb(0x40, 255, 255, 255));
+                ring.BorderBrush = isSelected
+                    ? (Brush)Application.Current.Resources["AccentMarkBrush"]
+                    : new SolidColorBrush(Colors.Transparent);
                 AutomationProperties.SetHelpText(button, isSelected ? "Selected" : "Not selected");
             }
         }
@@ -3780,7 +3792,7 @@ _webhookPlexAuthCts?.Cancel();
         var card = new Border
         {
             Background = (Brush)Application.Current.Resources["SurfaceBrush"],
-            BorderBrush = (Brush)Application.Current.Resources[isActive ? "AccentBrush" : "BorderBrush"],
+            BorderBrush = (Brush)Application.Current.Resources[isActive ? "AccentMarkBrush" : "BorderBrush"],
             BorderThickness = new Thickness(isActive ? 2 : 1),
             CornerRadius = new CornerRadius(10),
             Padding = new Thickness(14, 12, 14, 12),

@@ -230,7 +230,7 @@ public sealed partial class ProfileSelectPage : Page
         {
             button.RenderTransform = new TranslateTransform { Y = -4 };
             var cardBorder = FindDescendant<Border>(button, "ProfileCardBorder") ?? FindDescendant<Border>(button, "AddProfileCardBorder");
-            if (cardBorder != null) cardBorder.BorderBrush = (Brush)Application.Current.Resources["AccentBrush"];
+            if (cardBorder != null) cardBorder.BorderBrush = (Brush)Application.Current.Resources["AccentMarkBrush"];
         }
     }
 

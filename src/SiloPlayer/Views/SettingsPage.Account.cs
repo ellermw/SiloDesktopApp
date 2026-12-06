@@ -211,7 +211,7 @@ public sealed partial class SettingsPage
                             HorizontalContentAlignment = HorizontalAlignment.Left,
                             Padding = new Thickness(10),
                             BorderBrush = DeviceSelection.Key(device) == DeviceSelection.Key(selected!)
-                                ? (Brush)Application.Current.Resources["AccentBrush"] : (Brush)Application.Current.Resources["BorderBrush"],
+                                ? (Brush)Application.Current.Resources["AccentMarkBrush"] : (Brush)Application.Current.Resources["BorderBrush"],
                             BorderThickness = new Thickness(1),
                             Content = new StackPanel
                             {

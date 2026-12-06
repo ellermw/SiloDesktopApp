@@ -662,7 +662,7 @@ public sealed partial class ItemDetailPage
             CornerRadius = new CornerRadius(8),
             Background = (Brush)Application.Current.Resources["SurfaceBrush"],
             BorderThickness = new Thickness(highlight ? 2 : 0),
-            BorderBrush = highlight ? (Brush)Application.Current.Resources["AccentBrush"] : null,
+            BorderBrush = highlight ? (Brush)Application.Current.Resources["AccentMarkBrush"] : null,
             Child = coverGrid,
         };
         var content = new StackPanel { Width = width };

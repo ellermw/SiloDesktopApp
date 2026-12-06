@@ -65,7 +65,7 @@ internal static class AdminUsersFormKit
     /// <summary>The border of a choice card follows whether its radio button is picked.</summary>
     internal static void PaintChoice(Border card, bool picked)
     {
-        card.BorderBrush = picked ? Tint("AccentBrush", 0.5) : Tint("BorderBrush", 0.7);
+        card.BorderBrush = picked ? Tint("AccentMarkBrush", 0.5) : Tint("BorderBrush", 0.7);
         card.Background = picked ? Tint("AccentBrush", 0.06) : null;
     }
 

@@ -134,7 +134,7 @@ internal sealed partial class EpisodeOrderDialog
                 MinWidth = 0, Padding = new Thickness(6, 4, 7, 4), HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Stretch, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8),
                 IsEnabled = !_saving,
-                BorderBrush = season.Number == selected.Number ? Tinted("AccentBrush", .45) : Tinted("BorderBrush", 0),
+                BorderBrush = season.Number == selected.Number ? Tinted("AccentMarkBrush", .45) : Tinted("BorderBrush", 0),
                 Background = season.Number == selected.Number ? Tinted("AccentBrush", .12) : Tinted("SurfaceBrush", 0),
             };
             AutomationProperties.SetAutomationId(choice, target);
