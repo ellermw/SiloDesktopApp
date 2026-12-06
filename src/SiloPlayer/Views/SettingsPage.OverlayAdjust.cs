@@ -90,7 +90,9 @@ public sealed partial class SettingsPage
                     UpdateCardOverlayItem(id, change(current));
             }
 
-            var body = new StackPanel { Spacing = 16 };
+            var hasImages = _cardOverlayService.AdvancedAvailable
+                && (_cardOverlayService.Images.Count > 0 || config.Image != null || config.ValueImages?.Count > 0);
+            var body = new StackPanel { Spacing = hasImages ? 8 : 16, HorizontalAlignment = HorizontalAlignment.Left };
             var title = BadgeAdjustText(badgeLabel, heading: true);
             title.FontWeight = FontWeights.SemiBold;
             body.Children.Add(title);
@@ -117,8 +119,7 @@ public sealed partial class SettingsPage
                 iconRow.Children.Add(toggle);
                 body.Children.Add(iconRow);
             }
-            if (_cardOverlayService.AdvancedAvailable
-                && (_cardOverlayService.Images.Count > 0 || config.Image != null || config.ValueImages?.Count > 0))
+            if (hasImages)
                 body.Children.Add(BuildBadgeImageControls(id, config, owner));
             var popup = ScrollbarGutter.Reserve(new ScrollViewer
             {
@@ -127,6 +128,11 @@ public sealed partial class SettingsPage
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             });
             SizeBadgeAdjust(popup, adjust.XamlRoot);
+            // WinUI's overlay scrollbar can cover the body despite the viewer's gutter padding.
+            void FitBesideGutter() => body.Width = Math.Max(0, popup.Width - popup.Padding.Left - popup.Padding.Right);
+            popup.RegisterPropertyChangedCallback(WidthProperty, (_, _) => FitBesideGutter());
+            popup.RegisterPropertyChangedCallback(PaddingProperty, (_, _) => FitBesideGutter());
+            FitBesideGutter();
             popup.Loaded += (_, _) => App.Services.GetService<AccessibilityService>()?.ApplySaved(popup);
             flyout.Content = popup;
         };
