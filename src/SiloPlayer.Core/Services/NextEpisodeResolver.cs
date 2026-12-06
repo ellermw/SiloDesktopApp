@@ -16,17 +16,7 @@ public static class NextEpisodeResolver
             .ThenBy(ep => ep.EpisodeNumber)
             .ToList();
 
-        if (ordered.Count == 0)
-            return null;
-
-        var currentIndex = -1;
-        if (!string.IsNullOrWhiteSpace(currentContentId))
-            currentIndex = ordered.FindIndex(ep => ep.ContentId == currentContentId);
-
-        if (currentIndex < 0)
-            currentIndex = ordered.FindIndex(ep =>
-                ep.SeasonNumber == currentSeason &&
-                ep.EpisodeNumber == currentEpisode);
+        var currentIndex = EpisodeRange.IndexOfRow(ordered, currentContentId, currentSeason, currentEpisode);
 
         if (currentIndex < 0 || currentIndex >= ordered.Count - 1)
             return null;

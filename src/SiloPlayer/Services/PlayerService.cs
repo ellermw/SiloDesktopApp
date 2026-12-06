@@ -4654,8 +4654,7 @@ public partial class PlayerService : IDisposable
             if (allEpisodes.Count == 0) return;
 
             var orderedEpisodes = allEpisodes.OrderBy(ep => ep.SeasonNumber).ThenBy(ep => ep.EpisodeNumber).ToList();
-            var currentIndex = orderedEpisodes.FindIndex(ep => ep.ContentId == wd.ContentId ||
-                (ep.SeasonNumber == wd.SeasonNumber.Value && ep.EpisodeNumber == wd.EpisodeNumber.Value));
+            var currentIndex = EpisodeRange.IndexOfRow(orderedEpisodes, wd.ContentId, wd.SeasonNumber, wd.EpisodeNumber);
             var previousContentId = currentIndex > 0 ? orderedEpisodes[currentIndex - 1].ContentId : null;
 
             int currentNumber = wd.EpisodeNumber.Value;
