@@ -49,7 +49,7 @@ internal static class ApiKeysNativeFixture
         var theme = new ThemeService(settings, api);
         var vm = new SettingsViewModel(api, new CatalogApi(client), authApi, new HistoryImportApi(client), new WatchProvidersApi(client), auth, theme, settings, new AccessibilityService(settings, theme));
         using var services = new ServiceCollection().AddSingleton(client).AddSingleton(auth).AddSingleton(api).AddSingleton(settings)
-            .AddSingleton(authApi).AddSingleton(new ApiKeysApi(client)).AddSingleton(vm).AddSingleton(new NavigationService()).AddSingleton(new ToastService())
+            .AddSingleton(authApi).AddSingleton(new ApiKeysApi(client)).AddSingleton<PlaybackApi>().AddSingleton(vm).AddSingleton(new NavigationService()).AddSingleton(new ToastService())
             .AddSingleton<LoginViewModel>().AddSingleton<SignupViewModel>()
             .AddSingleton(new CardOverlayService(api)).AddSingleton(new UICustomizationService(api)).BuildServiceProvider();
         field.SetValue(null, services);
