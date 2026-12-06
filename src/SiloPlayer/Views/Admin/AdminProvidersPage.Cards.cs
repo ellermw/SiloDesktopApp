@@ -196,6 +196,8 @@ public sealed partial class AdminProvidersPage
         var reading = state.ReadingProvider == id;
         var loadFailed = state.SubtitleLoadFailed(id);
         _subtitleEditors.TryGetValue(id, out var editor); _subtitleDrafts.TryGetValue(id, out var draft);
+        // Right after a confirmed save the tile is read again while its save result stays up (official #5819): the result first, then the read's own line.
+        if (reading && state.SubtitleSaveMessage(id) is { } keptLine) body.Children.Add(SubtitleNotice(keptLine, "ProvidersSubtitleSaved_" + SafeId(id)));
         if (reading) body.Children.Add(SubtitleNotice(LoadingEditorText, "ProvidersSubtitleLoading_" + SafeId(id)));
         if (draft == null)
         {
@@ -212,10 +214,15 @@ public sealed partial class AdminProvidersPage
         // Save stay off until Reload has read this provider. A tile that was saved stays off the same way.
         var notConfirmed = state.SubtitleSaveNotConfirmed(id);
         var canEdit = editor != null && !draft.SaveAttempted && state.BusyProvider == null && !notConfirmed && !loadFailed;
-        // One line at a time, as the official tile's single feedback string: a failed read replaces the rest.
+        // A failed read replaces a "save not confirmed" line, as the official tile's single feedback string does. The reload after a confirmed
+        // save is the exception: a save that landed stays reported on its own line, and losing the read after it must not read as the save failing.
         if (!reading)
         {
-            if (loadFailed) body.Children.Add(SubtitleNotice(LoadFailedText, "ProvidersSubtitleLoadFailed_" + SafeId(id)));
+            if (loadFailed)
+            {
+                if (state.SubtitleSaveMessage(id) is { } landedLine) body.Children.Add(SubtitleNotice(landedLine, "ProvidersSubtitleSaved_" + SafeId(id)));
+                body.Children.Add(SubtitleNotice(LoadFailedText, "ProvidersSubtitleLoadFailed_" + SafeId(id)));
+            }
             else if (notConfirmed) body.Children.Add(SubtitleNotice(SaveNotConfirmedText, "ProvidersSubtitleNotConfirmed_" + SafeId(id)));
             else if (state.SubtitleSaveMessage(id) is { } savedLine) body.Children.Add(SubtitleNotice(savedLine, "ProvidersSubtitleSaved_" + SafeId(id)));
         }
@@ -300,10 +307,10 @@ public sealed partial class AdminProvidersPage
     /// A read that fails drops the editor, as the official <c>loadEditor()</c> does (<c>setEditor(null)</c>): the tile is off and says it
     /// could not be loaded. The official tile keeps its typed values on a failed read (only a successful one resets them), and so does this one.
     /// </summary>
-    private async Task ReloadSubtitleEditorAsync(string id)
+    private async Task ReloadSubtitleEditorAsync(string id, bool keepSaveMessage = false)
     {
         var controller = _controller; if (controller == null) return;
-        var loaded = await controller.GetSubtitleEditorAsync(id);
+        var loaded = await controller.GetSubtitleEditorAsync(id, keepSaveMessage);
         if (!ReferenceEquals(controller, _controller)) return;
         if (loaded == null)
         {
@@ -320,7 +327,8 @@ public sealed partial class AdminProvidersPage
 
     /// <summary>
     /// The page Reload (a native addition; the official page has no page-level reload) re-reads the page's lists and then every opened
-    /// subtitle tile that waits for a read: not confirmed, could not be loaded, or saved. A tile is settled only by its own provider read.
+    /// subtitle tile that still waits for a read: the save was not confirmed, the editor could not be loaded, or a save attempt has not
+    /// been followed by a successful editor read. A retained save message alone does not mean the tile needs a read.
     /// The first failed read stays visible on the page even though the next tile's read starts by clearing the page line; each failure also
     /// stays in its own tile.
     /// </summary>
@@ -330,7 +338,8 @@ public sealed partial class AdminProvidersPage
         await controller.ReloadAsync(preserveDraft: true);
         if (!ReferenceEquals(controller, _controller)) return;
         var waiting = controller.State.SubtitleProviders.Select(provider => provider.ProviderName)
-            .Where(id => controller.State.SubtitleSaveNotConfirmed(id) || controller.State.SubtitleLoadFailed(id) || controller.State.SubtitleSaveMessage(id) != null)
+            .Where(id => controller.State.SubtitleSaveNotConfirmed(id) || controller.State.SubtitleLoadFailed(id) ||
+                (_subtitleDrafts.TryGetValue(id, out var draft) && draft.SaveAttempted))
             .Where(id => _subtitleEditors.ContainsKey(id) || _subtitleDrafts.ContainsKey(id) || _expandedTile == "subtitle:" + id)
             .ToArray();
         string? firstFailure = null;
@@ -361,9 +370,12 @@ public sealed partial class AdminProvidersPage
         var saved = await controller.SaveSubtitleAsync(editor, change);
         // A page closed while the request was pending already discarded its controller and drafts.
         if (!ReferenceEquals(controller, _controller)) return;
-        // The official tile resets its drafts and stays open on its success line, off until Reload; the editor's ETag was spent.
+        // Official #5819: a confirmed save resets the drafts, shows the stored state at once and reads the provider again with its success line
+        // kept, so Save, Test and Disconnect work again without a manual Reload. The tile stays off only until that read lands (the editor's
+        // ETag was spent). A save that was not confirmed never reaches this: that tile stays off until the administrator's own Reload.
         if (saved) draft.ResetAfterSave(change);
         Render(controller.State);
+        if (saved) await ReloadSubtitleEditorAsync(editor.Provider, keepSaveMessage: true);
     }
 
     private async Task SaveMarkerAsync(string provider)

@@ -1199,13 +1199,14 @@ public sealed partial class WatchTogetherRoomPage : Page
             var response = await catalogApi.GetEpisodesAsync(_drillDownSeriesId, seasonNumber, ct);
             if (revision != _browseRevision || ct.IsCancellationRequested || !HasCurrentBrowseState()) return;
             _drillDownEpisodes = SiloPlayer.Core.Services.WatchPartyPickerPolicy.PlayableEpisodes(response.Episodes);
-            var items = _drillDownEpisodes.Select(ep => new SiloPlayer.Core.Models.Home.MediaItem
+            var items = _drillDownEpisodes.Select(ep => new PickerEpisodeItem
             {
                 ContentId = ep.ContentId, Title = ep.Title, Type = "episode", Overview = ep.Overview ?? "", PosterUrl = ep.StillUrl, PosterThumbhash = ep.StillThumbhash,
                 PosterIsEpisodeStill = ep.StillIsEpisodeStill, BackdropIsEpisodeStill = ep.StillIsEpisodeStill,
                 UserState = new() { Played = ep.UserData?.Played == true, IsInProgress = ep.UserData?.IsInProgress == true }, PositionSeconds = ep.UserData?.PositionSeconds,
                 BackdropUrl = ep.StillUrl, BackdropThumbhash = ep.StillThumbhash, SeriesId = _drillDownSeriesId, SeriesTitle = _drillDownSeries?.Title,
                 SeasonNumber = seasonNumber, EpisodeNumber = ep.EpisodeNumber, Runtime = ep.Runtime,
+                EpisodeNumberEnd = EpisodeRange.End(ep), EpisodeCount = EpisodeRange.Count(ep),
                 EpisodeLabels = _pickerEpisodeLabels, AirDate = ep.AirDate,
                 Year = DateTime.TryParse(ep.AirDate, out var airDate) ? airDate.Year : 0
             }).ToList();
@@ -1361,9 +1362,10 @@ public sealed partial class WatchTogetherRoomPage : Page
             if (suggesting)
             {
                 var contentType = candidate.Type == "episode" ? "episode" : "movie";
-                var subtitle = candidate.Type == "episode" && EpisodeLabels.UsesAirDate(candidate.EpisodeLabels)
+                var subtitle = candidate.Type == "episode" &&
+                    (EpisodeLabels.UsesAirDate(candidate.EpisodeLabels) || PickerEpisodeRangeEnd(candidate).HasValue)
                     && candidate.SeasonNumber is { } season && candidate.EpisodeNumber is { } episode
-                    ? $"{candidate.SeriesTitle} · {EpisodeLabels.PartySubtitle(candidate.EpisodeLabels, candidate.AirDate, season, episode)}"
+                    ? $"{candidate.SeriesTitle} · {EpisodeLabels.PartySubtitle(candidate.EpisodeLabels, candidate.AirDate, season, episode, PickerEpisodeRangeEnd(candidate))}"
                     : CandidateMeta.Text;
                 var result = await playbackApi.CreateWatchTogetherSuggestionAsync(roomId, roomToken!, contentId, contentType, CandidateTitle.Text, subtitle, candidate.PosterUrl);
                 if (!Current()) return;

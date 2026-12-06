@@ -71,6 +71,7 @@ internal static partial class PlaybackHudCompletionNativeFixture
             wire.Dates = mode == "episode-air-date";
             if (wire.Dates) local.UiDateFormat = "YYYY-MM-DD";
             wire.HasEpisodes=mode=="metadata";
+            wire.HasEpisodeRange = mode == "episode-air-date";
             wire.HasSeries = !wire.LiveSettings && !mode.StartsWith("mini-prepare", StringComparison.Ordinal) && mode != "mini-home-return";
             if(mode.StartsWith("finished-",StringComparison.Ordinal)) await PrepareFinishedPreview(wire,mode);
             var playingId = mode == "mini-home-return" ? "title4" : "episode-1";
@@ -289,6 +290,11 @@ internal static partial class PlaybackHudCompletionNativeFixture
     private static async Task VerifyEpisodeAirDates(PlayerService service, MainWindow window, FrameworkElement root)
     {
         const string date = "2026-11-20";
+        await (Task)Call(service, "AutoDetectNextEpisodeAsync", CancellationToken.None)!;
+        var navigation = ((EpisodeNavigationState)Field(service, "_episodeNavigation")!).Snapshot;
+        Check(navigation.PreviousContentId == "previous-video" && navigation.Next?.ContentId == "next-video",
+            "A folded current episode did not navigate to the previous and next playable rows.");
+        Program.Log("PASS: playback navigation resolves a folded episode to its video's previous and next rows.");
         var mini = (SiloPlayer.Controls.MiniPlayerBar)root.FindName("MiniPlayerBarControl");
         // Activate the real mini player control for both watch response shapes.
         var numbered = new SiloPlayer.Core.Models.Playback.WatchDetailResponse
@@ -414,7 +420,7 @@ internal static partial class PlaybackHudCompletionNativeFixture
         internal double PlaybackSpeed = 1;
         internal string BufferingMode = "always";
         internal int Stops, Starts, Advances;
-        internal bool FailStart, FailAdvance, HoldAdvance, HasEpisodes;
+        internal bool FailStart, FailAdvance, HoldAdvance, HasEpisodes, HasEpisodeRange;
         internal bool HideImages=true, HoldStill;
         internal bool AutoPlayProfile=true;
         internal bool FailAutoPlayRead;
@@ -551,7 +557,16 @@ internal static partial class PlaybackHudCompletionNativeFixture
                         episode_labels=Dates ? "air_date" : null, air_date=Dates ? "2026-11-20" : null,
                         release_date=Dates ? "2026-11-21" : null}});
             }
-            if(HasEpisodes && path.EndsWith("/series/series/seasons")) return Json(new {items=new[]{new {season_number=1}}});
+            if ((HasEpisodes || HasEpisodeRange) && path.EndsWith("/series/series/seasons"))
+                return Json(new { items = new[] { new { season_number = 1 } } });
+            if (HasEpisodeRange && path.EndsWith("/series/series/seasons/1/episodes"))
+                return Json(new { items = new object[]
+                {
+                    new { content_id = "previous-video", season_number = 1, episode_number = 1, title = "Previous video" },
+                    new { content_id = "range-video", season_number = 1, episode_number = 2, title = "Range video", episode_number_end = 3,
+                        spanned_episodes = new[] { new { content_id = "episode-1", episode_number = 3, title = "Finishing episode" } } },
+                    new { content_id = "next-video", season_number = 1, episode_number = 4, title = "Next video" },
+                } });
             if(HasEpisodes && path.EndsWith("/series/series/seasons/1/episodes")) return Json(new {items=new[]{
                 new{content_id="episode-1",season_number=1,episode_number=1,title="Finishing episode"},
                 new{content_id="episode-2",season_number=1,episode_number=2,title="Raw episode title"}}});
@@ -577,7 +592,7 @@ internal static partial class PlaybackHudCompletionNativeFixture
                     preparation.Entered.TrySetResult();
                     await preparation.Release.Task;
                 }
-                return Json(new { content_id=id,type=HasSeries ? "episode" : "movie",title="Finishing episode",series_id=HasSeries ? "series" : null,series_title="Synthetic Show",season_number=1,episode_number=1,
+                return Json(new { content_id=id,type=HasSeries ? "episode" : "movie",title="Finishing episode",series_id=HasSeries ? "series" : null,series_title="Synthetic Show",season_number=1,episode_number=HasEpisodeRange ? 3 : 1,
                     backdrop_url=BackdropFor.GetValueOrDefault(id), episode_labels=Dates ? "air_date" : null, air_date=Dates ? "2026-11-20" : null,
                     versions=new[] {new {file_id=42,duration=30,container="y4m",codec_video="rawvideo",
                         credits=LiveSettings ? new { start_seconds=20, end_seconds=28, source="manual" } : null}} });

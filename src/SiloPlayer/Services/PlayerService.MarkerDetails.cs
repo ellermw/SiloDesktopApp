@@ -84,17 +84,17 @@ public partial class PlayerService
     private FileVersion? CurrentMarkerVersion => MarkerVersions().FirstOrDefault(version =>
         version.FileId == (_playbackManager?.CurrentSession?.MediaFileId ?? 0));
 
-    // Playback retains the legacy top-level timing fallback. Provenance below
-    // is deliberately stricter so another file's details never label that range.
+    // A file's missing marker is authoritative. The WebUI uses the first
+    // inventory version only when it cannot resolve the active file at all.
     private TimeRange? MarkerTimingFor(string kind)
     {
-        var version = CurrentMarkerVersion;
+        var version = CurrentMarkerVersion ?? MarkerVersions().FirstOrDefault();
         return kind switch
         {
-            "intro" => version?.Intro ?? WatchDetail?.Intro,
-            "recap" => version?.Recap ?? WatchDetail?.Recap,
-            "credits" => version?.Credits ?? WatchDetail?.Credits,
-            "preview" => version?.Preview ?? WatchDetail?.Preview,
+            "intro" => version?.Intro,
+            "recap" => version?.Recap,
+            "credits" => version?.Credits,
+            "preview" => version?.Preview,
             _ => null,
         };
     }

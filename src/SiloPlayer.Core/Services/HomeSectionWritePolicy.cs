@@ -15,7 +15,7 @@ public static class HomeSectionWritePolicy
     private static Dictionary<string, object>? Config(string json) => string.IsNullOrWhiteSpace(json) ? null : JsonSerializer.Deserialize<Dictionary<string, object>>(json);
     public static List<SectionOverride> Build(IEnumerable<SettingsSectionEntry> source, IEnumerable<RawSectionOverride> stored,
         IEnumerable<string> removedIds, Dictionary<string, string> stableIds,
-        IEnumerable<SettingsSectionEntry>? baseline = null)
+        IEnumerable<SettingsSectionEntry>? baseline = null, IReadOnlySet<string>? listed = null)
     {
         var sections = source.ToList(); var raw = stored.ToList();
         var savedRows = raw.Where(row => !string.IsNullOrEmpty(row.SectionId))
@@ -44,6 +44,8 @@ public static class HomeSectionWritePolicy
             var original = raw.LastOrDefault(row => row.SectionId == section.Id || (string.IsNullOrEmpty(row.SectionId) && row.Id == section.Id));
             var row = original == null ? new SectionOverride() : FromRaw(original);
             row.Id = section.IsCustom ? section.Id : Id(section.Id); row.SectionId = section.IsCustom ? null : section.Id;
+            // A scoped save refuses a profile-built row with no id (the server would mint one and a replay would add a second row).
+            if (listed != null && section.IsCustom && string.IsNullOrEmpty(row.Id)) row.Id = Guid.NewGuid().ToString();
             var listPosition = position++;
             row.Position = ordered ? listPosition : section.IsCustom ? section.Position : null;
             row.Hidden = section.Hidden; row.Title = section.Title; row.Featured = section.Featured;
@@ -64,9 +66,56 @@ public static class HomeSectionWritePolicy
             }
             result.Add(row);
         }
-        foreach (var id in removedIds.Distinct()) result.Add(new() { Id = Id(id), SectionId = id, Removed = true });
+        // A scoped save sends a removal marker only for a row it lists: a saved marker for a row the editor never read stays as stored.
+        foreach (var id in removedIds.Distinct())
+            if (listed == null || listed.Contains(id)) result.Add(new() { Id = Id(id), SectionId = id, Removed = true });
         return result;
     }
+
+    /// <summary>
+    /// The rows a scoped save covers (official #5826, web useProfileHomeRows): the page the editor started from, the rows it now holds
+    /// (a row it added is covered too) and every row it touched, so a profile-built row it created and deleted is dropped as well.
+    /// The server keeps the saved override of every other row, such as an admin row that is off or a row of a library this profile
+    /// cannot see. Ids are distinct and keep first-seen order.
+    /// </summary>
+    public static List<string> ListedIds(IEnumerable<SettingsSectionEntry> baseline, IEnumerable<SettingsSectionEntry> current, IEnumerable<string> touched)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var ids = new List<string>();
+        foreach (var id in baseline.Select(row => row.Id).Concat(current.Select(row => row.Id)).Concat(touched))
+            if (!string.IsNullOrEmpty(id) && seen.Add(id)) ids.Add(id);
+        return ids;
+    }
+
+    /// <summary>
+    /// What the server holds for the page after a scoped save: the stored overrides that were neither listed nor named by a write, in
+    /// stored order, then the writes (userstore.MergeSectionOverrides). An admin entry (one with a section id) matches by its section id
+    /// when listed holds it or an admin write names it; a profile-built entry matches by its id when listed holds it or a
+    /// profile-built write names it.
+    /// </summary>
+    public static List<RawSectionOverride> KeepUnlisted(IEnumerable<RawSectionOverride> stored, IReadOnlyCollection<string> listed, IEnumerable<SectionOverride> writes)
+    {
+        var listedKeys = listed.ToHashSet(StringComparer.Ordinal);
+        var written = writes.ToList();
+        var namedSections = written.Where(write => !string.IsNullOrEmpty(write.SectionId)).Select(write => write.SectionId!).ToHashSet(StringComparer.Ordinal);
+        var namedIds = written.Where(write => string.IsNullOrEmpty(write.SectionId) && !string.IsNullOrEmpty(write.Id)).Select(write => write.Id!).ToHashSet(StringComparer.Ordinal);
+        return stored.Where(row =>
+        {
+            var admin = !string.IsNullOrEmpty(row.SectionId);
+            var key = admin ? row.SectionId : row.Id;
+            return !(listedKeys.Contains(key) || (admin ? namedSections : namedIds).Contains(key));
+        }).ToList();
+    }
+
+    /// <summary>
+    /// The server refused a scoped save for one of the reasons only an API caller can cause or a concurrent save can produce
+    /// (422 validation_failed, field code duplicate, out_of_range or required at the overrides or the listed ids). The web shows its
+    /// ordinary save-failed text for these, not the server's English detail.
+    /// </summary>
+    public static bool IsScopedSaveRefusal(Exception error)
+        => error is SiloPlayer.Core.Api.ApiException { StatusCode: 422 } api && api.FieldErrors.Any(field =>
+            field.Code is "duplicate" or "out_of_range" or "required"
+            && (field.Location?.Contains("overrides", StringComparison.Ordinal) == true || field.Location?.Contains("listed_ids", StringComparison.Ordinal) == true));
 
     public static SettingsSectionEntry Snapshot(SettingsSectionEntry row) => new()
     {

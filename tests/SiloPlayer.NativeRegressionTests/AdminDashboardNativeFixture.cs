@@ -282,7 +282,9 @@ internal static partial class AdminDashboardNativeFixture
     internal static async Task RunAsync(Window window)
     {
         Failures.Clear();
-        await CaptureHeatmapPaletteAsync(window);
+        // `admin-dashboard-health-strip` runs only the Health Strip's width cases (WebUI #5702).
+        var healthStripOnly = Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "admin-dashboard-health-strip";
+        if (!healthStripOnly) await CaptureHeatmapPaletteAsync(window);
         var server = new Server();
         using var http = new HttpClient(server);
         var client = new SiloApiClient(http);
@@ -312,10 +314,13 @@ internal static partial class AdminDashboardNativeFixture
         {
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_ADMIN_CASE") == "concurrent-correction")
                 await ConcurrentCorrectionAsync(window, server, authority);
+            else if (healthStripOnly)
+                await HealthStripAsync(window, server, cache);
             else
             {
                 await DashboardAsync(window, server, auth, realtime);
                 await CurrentUiAsync(window, server, cache);
+                await HealthStripAsync(window, server, cache);
                 await ConcurrentCorrectionAsync(window, server, authority);
                 await VerifyRetainedUiAsync(window, server, store, clock);
                 await InsightsAsync(window, server, cache);

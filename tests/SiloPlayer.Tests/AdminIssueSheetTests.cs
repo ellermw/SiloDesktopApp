@@ -82,6 +82,23 @@ public sealed class AdminIssueSheetTests
         Assert.Equal("Admins only", AdminIssueSheet.Audience(issue, entry with { Audience = "admins" }));
     }
 
+    [Fact]
+    public void ATrackerEntryIsByItsConnectionAndEachRelayStateHasItsOwnBadge()
+    {
+        var issue = new AdminIssueDetail();
+        var entry = new AdminIssueActivity { Author = "tracker", Audience = "admins", AuthorName = "Jira" };
+        Assert.Equal("Jira", AdminIssueSheet.Author(issue, entry));
+        Assert.Equal("Issue tracker", AdminIssueSheet.Author(issue, entry with { AuthorName = "" }));
+        Assert.Equal("Issue tracker", AdminIssueSheet.Author(issue, entry with { AuthorName = null }));
+
+        Assert.Null(AdminIssueSheet.RelayStateLabel(entry));
+        Assert.Equal("Sending to tracker", AdminIssueSheet.RelayStateLabel(entry with { RelayState = "pending" }));
+        Assert.Equal("Sent to tracker", AdminIssueSheet.RelayStateLabel(entry with { RelayState = "sent" }));
+        Assert.Equal("Not confirmed by tracker", AdminIssueSheet.RelayStateLabel(entry with { RelayState = "failed" }));
+        Assert.Equal("Not sent to tracker", AdminIssueSheet.RelayStateLabel(entry with { RelayState = "canceled" }));
+        Assert.Null(AdminIssueSheet.RelayStateLabel(entry with { RelayState = "somethingNew" }));
+    }
+
     [Theory]
     [InlineData("https://tracker.invalid/issue/1", true)]
     [InlineData("http://tracker.invalid/issue/1", true)]

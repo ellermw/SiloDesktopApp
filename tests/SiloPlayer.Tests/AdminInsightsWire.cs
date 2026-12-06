@@ -9,11 +9,11 @@ namespace SiloPlayer.Tests;
 internal static class AdminInsightsWire
 {
     public const string Capabilities = """
-        {"allowed":true,"available":true,"breakdowns":true,"library":true,"node_egress_daily":true,"profile_filter":true,"revision":"rev-1","state":"available","titles":true}
+        {"ai_usage":true,"allowed":true,"available":true,"breakdowns":true,"library":true,"node_egress_daily":true,"profile_filter":true,"revision":"rev-1","state":"available","titles":true}
         """;
 
     public const string CapabilitiesNulls = """
-        {"allowed":false,"available":false,"breakdowns":false,"library":false,"node_egress_daily":false,"profile_filter":false,"revision":"rev-1","state":"available","titles":false}
+        {"ai_usage":false,"allowed":false,"available":false,"breakdowns":false,"library":false,"node_egress_daily":false,"profile_filter":false,"revision":"rev-1","state":"available","titles":false}
         """;
 
     public const string Activity = """
@@ -70,6 +70,16 @@ internal static class AdminInsightsWire
 
     public const string BandwidthNulls = """
         {"from":"2026-11-20T10:30:00.000Z","has_remote_nodes":false,"oldest_metric_at":null,"oldest_route_facts_at":null,"points":[{"api_egress_bytes":12,"bytes_by_source":{"api":100,"node:3":50},"date":"2026-11-20","download_egress_bytes":12,"egress_bytes":12,"peak_download_kbps":12,"peak_egress_kbps":12,"peak_kbps_by_source":{"api":100,"node:3":50},"playback_egress_bytes":12}],"sources":[{"egress_bytes":12,"key":"key sample","kind":"api","name":"name sample","node_id":"7","node_type":null,"peak_egress_kbps":12,"share_of_total":0.75}],"summary":{"active_days":12,"api_egress_bytes":12,"avg_daily_bytes":12,"download_egress_bytes":12,"local_sessions":12,"node_egress_bytes":12,"peak_download_kbps":12,"peak_egress_at":null,"peak_egress_kbps":12,"playback_egress_bytes":12,"remote_sessions":12,"total_egress_bytes":12,"unknown_location_sessions":12},"to":"2026-11-20T10:30:00.000Z","tz":"America/New_York"}
+        """;
+
+    /// <summary>The official contract fixture <c>get_admin_insights_ai_ok.json</c> (cdf344f9), compacted.</summary>
+    public const string Ai = """
+        {"from":"2025-12-04T00:00:00.000Z","to":"2026-01-02T03:04:05.678Z","tracking_since":"2025-11-23","summary":{"requests":848,"input_tokens":1640000,"cached_input_tokens":610000,"output_tokens":1280000,"total_tokens":2920000,"audio_seconds":14400},"models":[{"requests":812,"input_tokens":1640000,"cached_input_tokens":610000,"output_tokens":1280000,"total_tokens":2920000,"audio_seconds":0,"key":"openai-1/gpt-5-mini","provider_id":"openai-1","provider_name":"OpenAI","provider_type":"openai","model":"gpt-5-mini"},{"requests":36,"input_tokens":0,"cached_input_tokens":0,"output_tokens":0,"total_tokens":0,"audio_seconds":14400,"key":"groq-1/whisper-large-v3-turbo","provider_id":"groq-1","provider_name":"Groq","provider_type":"groq","model":"whisper-large-v3-turbo"}],"features":[{"requests":812,"input_tokens":1640000,"cached_input_tokens":610000,"output_tokens":1280000,"total_tokens":2920000,"audio_seconds":0,"feature":"subtitle_translation","models":["gpt-5-mini"]},{"requests":36,"input_tokens":0,"cached_input_tokens":0,"output_tokens":0,"total_tokens":0,"audio_seconds":14400,"feature":"transcription","models":["whisper-large-v3-turbo"]}],"points":[{"date":"2026-01-02","input_tokens":1640000,"output_tokens":1280000,"tokens_by_model":{"openai-1/gpt-5-mini":2920000},"tokens_by_feature":{"subtitle_translation":2920000}}]}
+        """;
+
+    /// <summary>The same read with the tracking day unknown (<c>tracking_since</c> is null).</summary>
+    public const string AiNulls = """
+        {"from":"2025-12-04T00:00:00.000Z","to":"2026-01-02T03:04:05.678Z","tracking_since":null,"summary":{"requests":848,"input_tokens":1640000,"cached_input_tokens":610000,"output_tokens":1280000,"total_tokens":2920000,"audio_seconds":14400},"models":[{"requests":812,"input_tokens":1640000,"cached_input_tokens":610000,"output_tokens":1280000,"total_tokens":2920000,"audio_seconds":0,"key":"openai-1/gpt-5-mini","provider_id":"openai-1","provider_name":"OpenAI","provider_type":"openai","model":"gpt-5-mini"},{"requests":36,"input_tokens":0,"cached_input_tokens":0,"output_tokens":0,"total_tokens":0,"audio_seconds":14400,"key":"groq-1/whisper-large-v3-turbo","provider_id":"groq-1","provider_name":"Groq","provider_type":"groq","model":"whisper-large-v3-turbo"}],"features":[{"requests":812,"input_tokens":1640000,"cached_input_tokens":610000,"output_tokens":1280000,"total_tokens":2920000,"audio_seconds":0,"feature":"subtitle_translation","models":["gpt-5-mini"]},{"requests":36,"input_tokens":0,"cached_input_tokens":0,"output_tokens":0,"total_tokens":0,"audio_seconds":14400,"feature":"transcription","models":["whisper-large-v3-turbo"]}],"points":[{"date":"2026-01-02","input_tokens":1640000,"output_tokens":1280000,"tokens_by_model":{"openai-1/gpt-5-mini":2920000},"tokens_by_feature":{"subtitle_translation":2920000}}]}
         """;
 
     public const string HistoryEntry = """

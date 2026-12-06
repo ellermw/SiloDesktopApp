@@ -38,6 +38,8 @@
 
     <!-- ===== Accent Colors ===== -->
     <Color x:Key="AccentColor">#E8E8EC</Color>
+    <!-- The accent as borders, rings and selected-state outlines draw it (official #5729): lightened to 3:1 on Cinema Dark when a server accent is set. -->
+    <Color x:Key="AccentMarkColor">#E8E8EC</Color>
     <Color x:Key="AmbientColor">#E8E8EC</Color>
     <Color x:Key="AccentHoverColor">#D3D3D7</Color>
     <Color x:Key="AccentPressedColor">#D3D3D7</Color>
@@ -100,6 +102,7 @@
 
     <!-- ===== Brushes: Accent ===== -->
     <SolidColorBrush x:Key="AccentBrush" Color="{StaticResource AccentColor}" />
+    <SolidColorBrush x:Key="AccentMarkBrush" Color="{StaticResource AccentMarkColor}" />
     <SolidColorBrush x:Key="AmbientBrush" Color="{StaticResource AmbientColor}" />
     <SolidColorBrush x:Key="AccentForegroundBrush" Color="{StaticResource AccentForegroundColor}" />
 
@@ -596,7 +599,7 @@
         <Setter Property="CornerRadius" Value="8" />
         <Setter Property="Padding" Value="0" />
         <Setter Property="UseSystemFocusVisuals" Value="True" />
-        <Setter Property="FocusVisualPrimaryBrush" Value="{StaticResource AccentBrush}" />
+        <Setter Property="FocusVisualPrimaryBrush" Value="{StaticResource RingBrush}" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="Button">

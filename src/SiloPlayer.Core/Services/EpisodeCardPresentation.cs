@@ -3,7 +3,10 @@ using SiloPlayer.Core.Models.Catalog;
 namespace SiloPlayer.Core.Services;
 
 public sealed record EpisodeCaptionPresentation(string Title, string SpokenTitle, string Metadata,
-    string Overview, bool ShowTranslation, bool ShowUnreadable);
+    string Overview, bool ShowTranslation, bool ShowUnreadable)
+{
+    public int EpisodeCount { get; init; } = 1;
+}
 
 public readonly record struct EpisodeCardPresentationState(
     bool ShowWatchedIndicator,
@@ -19,18 +22,23 @@ public static class EpisodeCardPresentation
     {
         var overview = hideOverview ? "" : episode.Overview?.Trim() ?? "";
         var title = episode.Title?.Trim();
-        var code = $"S{episode.SeasonNumber:D2}E{episode.EpisodeNumber:D2}";
+        var end = EpisodeRange.End(episode);
+        var code = end.HasValue ? EpisodeRange.Code(episode) : $"S{episode.SeasonNumber:D2}E{episode.EpisodeNumber:D2}";
         var season = episode.SeasonNumber == 0 ? "Specials" : $"Season {episode.SeasonNumber}";
         var spoken = $"{season}, Episode {episode.EpisodeNumber}";
         var runtime = episode.Runtime <= 0 ? "" : episode.Runtime >= 60
             ? $"{episode.Runtime / 60}h {episode.Runtime % 60}m" : $"{episode.Runtime}m";
         var dateMode = EpisodeLabels.UsesAirDate(episodeLabels);
         var heading = string.IsNullOrEmpty(title) ? airDateLabel ?? code : dateMode ? title : $"{code} · {title}";
-        var spokenTitle = dateMode ? heading : string.IsNullOrEmpty(title) ? spoken : $"{spoken}, {title}";
+        var spokenTitle = dateMode ? heading : end is { } last ? EpisodeRange.SpokenTitle(episode, last, title)
+            : string.IsNullOrEmpty(title) ? spoken : $"{spoken}, {title}";
         return new(heading, spokenTitle,
             string.Join("\u00a0\u00a0·\u00a0\u00a0", new[] { airDateLabel ?? formattedAirDate ?? "", runtime }.Where(value => value.Length > 0)),
             overview, overview.Length > 0 && MachineTranslationPresentation.HasField(episode.MachineTranslatedFields),
-            episode.Files is { Count: > 0 } && episode.Files.All(file => file.Unreadable == true));
+            episode.Files is { Count: > 0 } && episode.Files.All(file => file.Unreadable == true))
+        {
+            EpisodeCount = EpisodeRange.Count(episode),
+        };
     }
 
     public static EpisodeCardPresentationState Create(

@@ -153,6 +153,76 @@ public sealed class AdminIssuesApiTests
     }
 
     [Fact]
+    public async Task ARelayStateRidesOnTheTimelineEntryAndOnAJoinedReport()
+    {
+        using var h = new Harness();
+        var json = JsonNode.Parse(Issue)!.AsObject();
+        json["reports"] = JsonNode.Parse(Reports);
+        json["reports"]![1]!["relay_state"] = "failed";
+        json["activity"] = new JsonArray(JsonNode.Parse(Activity.Replace("\"author\":\"admin\"", "\"relay_state\":\"sent\",\"author\":\"tracker\"", StringComparison.Ordinal)), JsonNode.Parse(Activity));
+        h.Serve(Json(json.ToJsonString(), tag: "\"issue-1\""));
+        var detail = await h.Api.GetIssueAsync(h.Owner, "i1");
+        Assert.Equal(["sent", null], detail.Activity.Select(entry => entry.RelayState));
+        Assert.Equal((null, "failed", null), (detail.Reports[0].RelayState, detail.Reports[1].RelayState, detail.Reports[2].RelayState));
+    }
+
+    [Fact]
+    public async Task MediaFilesProviderIdsAndTheQueuePreviewAreOptionalAndReadWhenSent()
+    {
+        using var h = new Harness();
+        var json = JsonNode.Parse(Issue)!.AsObject();
+        json["reports"] = JsonNode.Parse(Reports);
+        json["activity"] = new JsonArray(JsonNode.Parse(Activity));
+        h.Serve(Json(json.ToJsonString(), tag: "\"issue-1\""));
+        var older = await h.Api.GetIssueAsync(h.Owner, "i1");
+        Assert.Null(older.PosterUrl);
+        Assert.Null(older.LatestDescription);
+        Assert.Null(older.ProviderIds);
+        Assert.Null(older.EpisodeProviderIds);
+        Assert.Null(older.Files);
+        Assert.Null(older.FolderPaths);
+
+        json["poster_url"] = "/api/v2/images/p?sig=1";
+        json["latest_description"] = "Subtitle delayed";
+        json["provider_ids"] = JsonNode.Parse("""{"tmdb":"95396","imdb":"tt1"}""");
+        json["episode_provider_ids"] = JsonNode.Parse("""{"tvdb":"9001"}""");
+        json["folder_paths"] = JsonNode.Parse("""["/media/tv/Series"]""");
+        json["files"] = JsonNode.Parse("""
+            [{"file_id":"42","file_path":"/media/tv/Series/S02E05.mkv","library_name":"TV","label":"2160p HDR","edition":"Extended","resolution":"2160p",
+              "hdr":true,"video_codec":"hevc","audio_codec":"eac3","container":"mkv","file_size":4294967296,"present":true},
+             {"file_id":"43","file_path":"/media/tv/Series/gone.mkv","hdr":false,"present":false}]
+            """);
+        h.Serve(Json(json.ToJsonString(), tag: "\"issue-1\""));
+        var detail = await h.Api.GetIssueAsync(h.Owner, "i1");
+        Assert.Equal(("/api/v2/images/p?sig=1", "Subtitle delayed"), (detail.PosterUrl, detail.LatestDescription));
+        Assert.Equal("95396", detail.ProviderIds!["tmdb"]);
+        Assert.Equal("9001", detail.EpisodeProviderIds!["tvdb"]);
+        Assert.Equal("/media/tv/Series", Assert.Single(detail.FolderPaths!));
+        Assert.Equal(2, detail.Files!.Count);
+        Assert.Equal(new AdminIssueFile
+        {
+            FileId = "42", FilePath = "/media/tv/Series/S02E05.mkv", LibraryName = "TV", Label = "2160p HDR", Edition = "Extended",
+            Resolution = "2160p", Hdr = true, VideoCodec = "hevc", AudioCodec = "eac3", Container = "mkv", FileSize = 4294967296, Present = true,
+        }, detail.Files[0]);
+        Assert.Equal((false, null, null), (detail.Files[1].Present, detail.Files[1].FileSize, detail.Files[1].LibraryName));
+    }
+
+    [Fact]
+    public async Task PosterBytesAreReadFromTheSignedServerPathAndAnUnusablePosterFails()
+    {
+        using var h = new Harness();
+        h.Kit.Http.Respond = (request, _) =>
+        {
+            Assert.Equal("/api/v2/images/p", request.RequestUri!.AbsolutePath);
+            Assert.Equal("?sig=abc", request.RequestUri.Query);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([1, 2, 3]) });
+        };
+        Assert.Equal(new byte[] { 1, 2, 3 }, await h.Api.PosterBytesAsync(h.Owner, "/api/v2/images/p?sig=abc"));
+        h.Kit.Http.Respond = (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+        await Assert.ThrowsAnyAsync<Exception>(() => h.Api.PosterBytesAsync(h.Owner, "/api/v2/images/p?sig=abc"));
+    }
+
+    [Fact]
     public async Task IssueActionsSendOnlyTheirContractMembersAndUseTheCapturedValidator()
     {
         using var h = new Harness();
@@ -244,6 +314,35 @@ public sealed class AdminIssuesApiTests
         Assert.Null(detail.LastCheckOk);
         Assert.Null(detail.LastCheckAt);
         Assert.Equal("\"tracker-1\"", detail.ETag);
+    }
+
+    [Fact]
+    public async Task TheTrackerCommentRelayMembersAreReadAndSentOnlyWhenSet()
+    {
+        using var h = new Harness();
+        h.Serve(Json("{\"items\":[" + Kind.Replace("\"matches_reporters_by_email\":true,", "\"matches_reporters_by_email\":true,\"relays_messages\":true,\"categories\":[\"video\",\"audio\"],", StringComparison.Ordinal) + "," + Kind + "]}"));
+        var kinds = await h.Api.ListAvailableTrackersAsync(h.Owner);
+        Assert.True(kinds[0].RelaysMessages);
+        Assert.Equal(["video", "audio"], kinds[0].TrackerCategories);
+        Assert.False(kinds[1].RelaysMessages);
+        Assert.Empty(kinds[1].TrackerCategories);
+
+        h.Serve(Json("{\"items\":[" + Connection.Replace("\"match_by_email\":true,", "\"match_by_email\":true,\"relay_comments\":true,\"show_tracker_messages\":false,\"relays_messages\":true,\"categories\":[\"video\"],", StringComparison.Ordinal) + "," + Connection + "]}"));
+        var connections = await h.Api.ListTrackerConnectionsAsync(h.Owner);
+        Assert.Equal((true, false, true), (connections[0].RelayComments, connections[0].ShowTrackerMessages, connections[0].RelaysMessages));
+        Assert.Equal(["video"], connections[0].Categories);
+        Assert.Equal((false, false, false, 0), (connections[1].RelayComments, connections[1].ShowTrackerMessages, connections[1].RelaysMessages, connections[1].Categories.Count));
+
+        h.Serve(Json(Connection, HttpStatusCode.Created, "\"tracker-1\""));
+        await h.Api.CreateTrackerConnectionAsync(h.Owner, new()
+        {
+            PluginId = "plugin-1", CapabilityId = "tracker", Name = "Tracker", RelayComments = true, ShowTrackerMessages = false,
+        });
+        Request(h, "POST /api/v2/admin/issue-trackers",
+            """{"plugin_id":"plugin-1","capability_id":"tracker","name":"Tracker","relay_comments":true,"show_tracker_messages":false}""");
+        h.Serve(Json(Connection, HttpStatusCode.Created, "\"tracker-1\""));
+        await h.Api.CreateTrackerConnectionAsync(h.Owner, new() { PluginId = "plugin-1", CapabilityId = "tracker", Name = "Tracker" });
+        Request(h, "POST /api/v2/admin/issue-trackers", """{"plugin_id":"plugin-1","capability_id":"tracker","name":"Tracker"}""");
     }
 
     [Fact]

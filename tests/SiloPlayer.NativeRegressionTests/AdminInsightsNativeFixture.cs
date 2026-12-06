@@ -89,7 +89,7 @@ internal static partial class AdminMonitorShellNativeFixture
         Check(activity.Layout == AdminActivityLayout.Cards, "three loaded streams default to Cards even after an initial load failure");
         Check(HasFilter("timezone") == false && Find<Border>(insights, "AdminInsightsFilters") == null, "Activity uses its own toolbar");
         Check(AdminInsightsTabs.Ordered.Select(tab => AutomationProperties.GetName(Tab(tab.Wire()))).SequenceEqual(
-            ["Activity", "Playback", "Titles", "Library", "People", "Devices & Quality", "Bandwidth"]), "Insights shows seven official tabs in order");
+            ["Activity", "Playback", "Titles", "Library", "People", "Devices & Quality", "Bandwidth", "AI usage"]), "Insights shows eight official tabs in order");
         var paused = Find<Grid>(table, "AdminActivityCard:synthetic-2") ??
             throw new InvalidOperationException("The paused activity card was missing.");
         await Until(() => Descendants(paused).OfType<Border>().Count(border => border.Background is ImageBrush { ImageSource: not null }) >= 2);

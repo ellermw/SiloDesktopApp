@@ -81,7 +81,7 @@ internal sealed class AdminUsersCreateForm
         var strip = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
         foreach (var (key, label) in new[] { ("account", "web.admin.users.list.create.tab.account"), ("access", "web.admin.users.list.create.tab.access"), ("limits", "web.admin.users.list.create.tab.limits") })
         {
-            var line = new Border { Height = 2, Margin = new(8, 0, 8, 0), Background = Brush("AccentBrush"), Visibility = Visibility.Collapsed };
+            var line = new Border { Height = 2, Margin = new(8, 0, 8, 0), Background = Brush("AccentMarkBrush"), Visibility = Visibility.Collapsed };
             var button = new Button { Content = Text(T(label), 14), Padding = new(8, 6, 8, 6), MinHeight = 36, CornerRadius = new(8), Style = (Style)Application.Current.Resources["GhostButtonStyle"] };
             AutomationProperties.SetAutomationId(button, "CreateUserTab_" + key);
             AutomationProperties.SetName(button, T(label));

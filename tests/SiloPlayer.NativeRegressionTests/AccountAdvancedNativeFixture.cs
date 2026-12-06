@@ -170,6 +170,8 @@ internal static partial class AccountAdvancedNativeFixture
         Click(Buttons(sheet).Single(button => Equals(button.Content, "Save"))); await editing;
         Check(wire.HomeWrites == 1 && vm.HomeSections.Single().Title == "Saved Home fixture" && vm.ErrorMessage?.Contains("Fixture Home rejection") == true,
             "Rejected Home section edit did not restore server-confirmed state with a visible error");
+        Check(wire.HomePayload is { } oldServerBody && !oldServerBody.TryGetProperty("listed_ids", out _) && oldServerBody.TryGetProperty("overrides", out _),
+            "A server without scoped_override_replace was sent listed_ids");
         wire.HomeStatus = HttpStatusCode.OK; editing = (Task)Invoke(page, "EditHomeSectionAsync", vm.HomeSections.Single())!;
         await Until(() => Popups(frame).Any(node => All<TextBlock>(node).Any(text => text.Text == "Edit row")));
         sheet = Popups(frame).Single(node => All<TextBlock>(node).Any(text => text.Text == "Edit row"));
@@ -189,6 +191,90 @@ internal static partial class AccountAdvancedNativeFixture
         Check(wire.HomeWrites == 4 && vm.HomeSections.Single().Hidden && vm.HomeSections.Single().Featured,
             "Queued Home row save lost a newer toggle or refetched a stale optimistic draft");
         Program.Log("PASS actual Home section editor422 rollback/reopen/retry wire");
+        await HomeScopedSaveAsync(vm, wire);
+    }
+    private static void ResetScopedFlag()
+        => typeof(SettingsApi).GetField("_scopedSectionSave", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(App.Services.GetRequiredService<SettingsApi>(), null);
+    private static string RowId(JsonElement row) => row.GetProperty("id").GetString()!;
+
+    // The Home layout save on a server that takes listed_ids, and on one that does not (official #5826): the exact bodies sent, and what the server keeps.
+    private static async Task HomeScopedSaveAsync(SettingsViewModel vm, State wire)
+    {
+        static JsonElement Row(string json) => JsonSerializer.Deserialize<JsonElement>(json);
+        // Saved overrides of rows this profile's editor never shows: an admin row that is off, a built row of a library it cannot see, a removal marker.
+        List<JsonElement> Saved() =>
+        [
+            Row("""{"id":"home-fixture","hidden":false}"""),
+            Row("""{"id":"ov-off","section_id":"off","hidden":true,"title":"Kept rename"}"""),
+            Row("""{"id":"ov-private","is_user_added":true,"user_section_type":"collection","user_title":"Private library row","position":5}"""),
+            Row("""{"id":"ov-gone","section_id":"gone","removed":true}"""),
+        ];
+        async Task EditAsync()
+        {
+            await vm.LoadHomeSectionsCommand.ExecuteAsync(null);
+            await Until(() => vm.CanEditHomeSections && vm.HomeSections.Count == 1);
+            var row = vm.HomeSections.Single(); vm.ToggleSectionVisibility(row);
+            await vm.SaveHomeSectionsCommand.ExecuteAsync(row.Id);
+            await Until(() => !vm.IsSavingHomeSections && vm.CanEditHomeSections);
+        }
+        void Scenario(bool scoped, HttpStatusCode flags)
+        {
+            wire.ScopedFlag = scoped; wire.FlagsStatus = flags; wire.FlagReads = 0; wire.HomeProblem = null; wire.HomeStatus = HttpStatusCode.OK;
+            wire.SavedHomeOverrides = Saved(); ResetScopedFlag();
+        }
+
+        // A current server: listed_ids names the one row the editor showed, no removal marker for the row it never read, and the unseen rows survive.
+        Scenario(scoped: true, HttpStatusCode.OK);
+        var writes = wire.HomeWrites;
+        await EditAsync();
+        Check(wire.HomeWrites == writes + 1 && wire.FlagReads == 1, "A current server's Home save did not read the flag once and write once");
+        var body = wire.HomePayload!.Value;
+        Check(body.GetProperty("listed_ids").EnumerateArray().Select(id => id.GetString()).SequenceEqual(["home-fixture"]),
+            "A scoped Home save listed " + body.GetProperty("listed_ids").GetRawText() + " instead of the one row the editor showed");
+        Check(body.GetProperty("overrides").EnumerateArray().Select(RowId).SequenceEqual(["home-fixture"]), "A scoped Home save sent rows beyond the one the editor showed: " + body.GetProperty("overrides").GetRawText());
+        Check(wire.SavedHomeOverrides.Select(RowId).SequenceEqual(["ov-off", "ov-private", "ov-gone", "home-fixture"]),
+            "A scoped Home save deleted saved overrides of rows the editor never showed: " + string.Join(",", wire.SavedHomeOverrides.Select(RowId)));
+        await EditAsync();
+        Check(wire.FlagReads == 1 && wire.HomePayload!.Value.TryGetProperty("listed_ids", out _), "The capability was read again for the same account and profile");
+
+        // A server that answers the flags but not the member: the whole page, as before.
+        Scenario(scoped: false, HttpStatusCode.OK);
+        await EditAsync();
+        Check(wire.FlagReads == 1 && !wire.HomePayload!.Value.TryGetProperty("listed_ids", out _) && wire.HomePayload!.Value.TryGetProperty("overrides", out _),
+            "A server without scoped_override_replace was sent listed_ids");
+
+        // A server without the route (404): the same, and not asked again.
+        Scenario(scoped: true, HttpStatusCode.NotFound);
+        await EditAsync(); await EditAsync();
+        Check(wire.FlagReads == 1 && !wire.HomePayload!.Value.TryGetProperty("listed_ids", out _), "A server without the flags route was sent listed_ids or asked twice");
+
+        // A transient flags failure on a current server aborts the save; a retry still saves only the shown rows.
+        Scenario(scoped: true, HttpStatusCode.ServiceUnavailable);
+        writes = wire.HomeWrites;
+        var savedHidden = wire.HomeHidden;
+        await EditAsync();
+        Check(wire.FlagReads == 1 && wire.HomeWrites == writes, "A failed flag read still sent a Home save");
+        Check(vm.HomeSections.Single().Hidden == savedHidden && vm.ErrorMessage == "Could not save your rows",
+            "A failed flag read did not restore the saved row and show the ordinary save-failed text");
+        wire.FlagsStatus = HttpStatusCode.OK;
+        await EditAsync();
+        Check(wire.FlagReads == 2 && wire.HomeWrites == writes + 1 && wire.HomePayload!.Value.TryGetProperty("listed_ids", out _),
+            "Retrying after a failed flag read did not send a scoped save");
+        Check(wire.SavedHomeOverrides.Select(RowId).SequenceEqual(["ov-off", "ov-private", "ov-gone", "home-fixture"]),
+            "A retry after a failed flag read deleted unseen overrides");
+
+        // The new refusals show the ordinary save-failed text, not the server's English detail.
+        Scenario(scoped: true, HttpStatusCode.OK);
+        wire.HomeProblem = new { type = "https://fixture.invalid/docs/api/v2/problems/validation_failed", title = "Validation failed", status = 422,
+            detail = "The request did not pass validation; see errors.", errors = new[] { new { location = "body.overrides", code = "duplicate", detail = "A write reuses the id of a saved row." } } };
+        await vm.LoadHomeSectionsCommand.ExecuteAsync(null);
+        await Until(() => vm.CanEditHomeSections && vm.HomeSections.Count == 1);
+        vm.ToggleSectionVisibility(vm.HomeSections.Single());
+        await vm.SaveHomeSectionsCommand.ExecuteAsync(vm.HomeSections.Single().Id);
+        await Until(() => !vm.IsSavingHomeSections);
+        Check(vm.ErrorMessage == "Could not save your rows", "A scoped-save refusal showed '" + vm.ErrorMessage + "' instead of the ordinary save-failed text");
+        wire.HomeProblem = null; wire.ScopedFlag = false; wire.FlagsStatus = HttpStatusCode.OK; ResetScopedFlag();
+        Program.Log("PASS actual Home save sends listed_ids only to a server that reports scoped_override_replace, keeps unseen rows, and shows the ordinary save-failed text for the new refusals");
     }
     private static async Task LanguagesAsync(SettingsViewModel vm, State wire)
     {
@@ -465,6 +551,11 @@ internal static partial class AccountAdvancedNativeFixture
         internal string HomeTitle = "Saved Home fixture";
         internal bool HomeHidden, HomeFeatured;
         internal List<JsonElement> SavedHomeOverrides = [];
+        // Home layout save (official #5826): whether the server reports scoped_override_replace, what the flags route answers, and a 422 problem for a write.
+        internal bool ScopedFlag;
+        internal HttpStatusCode FlagsStatus = HttpStatusCode.OK;
+        internal int FlagReads;
+        internal object? HomeProblem;
         internal HttpStatusCode MetadataStatus = HttpStatusCode.OK;
         internal TaskCompletionSource<HttpResponseMessage>? MetadataGate;
         internal TaskCompletionSource<HttpResponseMessage>? DeviceGate, ProfileGate, TourGate;
@@ -476,7 +567,13 @@ internal static partial class AccountAdvancedNativeFixture
             var path = request.RequestUri!.AbsolutePath; var method = request.Method.Method;
             if (HandleLayoutBaseline(path) is { } baseline) return baseline;
             if (path == "/api/v2/system/identity") return Task.FromResult(Reply(new { server_id = "fixture-server" }));
-            if (path == "/api/v2/profile/sections/flags") return Task.FromResult(Reply(new { allow_profile_custom_sections = true }));
+            if (path == "/api/v2/profile/sections/flags")
+            {
+                FlagReads++;
+                if (FlagsStatus != HttpStatusCode.OK) return Task.FromResult(Reply(new { title = "Fixture flags refusal", status = (int)FlagsStatus }, FlagsStatus));
+                // An older server answers only the first member; a current one also says it takes listed_ids.
+                return Task.FromResult(Reply(ScopedFlag ? new { allow_profile_custom_sections = true, home_layout_baseline = true, scoped_override_replace = true } : (object)new { allow_profile_custom_sections = true }));
+            }
             if (path == "/api/v2/sections/recipes") return Task.FromResult(Reply(new { categories = new[] { new { category = "Browse", recipes = new[] { new { type = "recently_added", name = "Recently added", admin_only = false } } } } }));
             if (path == "/api/v2/profile/sections/settings") return Task.FromResult(Reply(new { items = new[] { new { id = "home-fixture", section_type = "recently_added", title = HomeTitle, hidden = HomeHidden, featured = HomeFeatured, item_limit = 20, is_custom = true, position = 0, config = new { } } } }));
             if (path == "/api/v2/profile/sections" && method == "PUT") return HomeWrite(request, ct);
@@ -531,10 +628,25 @@ internal static partial class AccountAdvancedNativeFixture
         private async Task<HttpResponseMessage> HomeWrite(HttpRequestMessage request, CancellationToken ct)
         {
             var payload = JsonSerializer.Deserialize<JsonElement>(await request.Content!.ReadAsStringAsync(ct)); HomePayload = payload; HomeWrites++;
-            var response = HomeGate != null ? await HomeGate.Task.WaitAsync(ct) : Reply(new { error = "validation_failed", message = "Fixture Home rejection" }, HomeStatus);
+            var response = HomeProblem != null ? Reply(HomeProblem, HttpStatusCode.UnprocessableEntity)
+                : HomeGate != null ? await HomeGate.Task.WaitAsync(ct) : Reply(new { error = "validation_failed", message = "Fixture Home rejection" }, HomeStatus);
             if (response.IsSuccessStatusCode)
             {
-                SavedHomeOverrides = payload.GetProperty("overrides").EnumerateArray().Select(row => row.Clone()).ToList();
+                var writes = payload.GetProperty("overrides").EnumerateArray().Select(row => row.Clone()).ToList();
+                // userstore.MergeSectionOverrides: with listed_ids only the listed and named rows are replaced; without it the body is the page.
+                if (payload.TryGetProperty("listed_ids", out var listed))
+                {
+                    string? Text(JsonElement row, string name) => row.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String && value.GetString() is { Length: > 0 } text ? text : null;
+                    var listedKeys = listed.EnumerateArray().Select(id => id.GetString()!).ToHashSet();
+                    var namedSections = writes.Select(row => Text(row, "section_id")).Where(id => id != null).ToHashSet();
+                    var namedIds = writes.Where(row => Text(row, "section_id") == null).Select(row => Text(row, "id")).Where(id => id != null).ToHashSet();
+                    writes = SavedHomeOverrides.Where(row =>
+                    {
+                        var section = Text(row, "section_id"); var key = section ?? Text(row, "id");
+                        return !(listedKeys.Contains(key!) || (section != null ? namedSections : namedIds).Contains(key));
+                    }).Concat(writes).ToList();
+                }
+                SavedHomeOverrides = writes;
                 foreach (var row in SavedHomeOverrides.Where(row => row.TryGetProperty("id", out var id) && id.GetString() == "home-fixture"))
                 {
                     if (row.TryGetProperty("title", out var title)) HomeTitle = title.GetString()!;

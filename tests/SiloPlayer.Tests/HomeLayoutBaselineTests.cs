@@ -125,6 +125,8 @@ public sealed class HomeLayoutBaselineTests
         public Dictionary<string, string> Stored = [];
         public HashSet<string> FailBaseline = [];
         public bool FailAllBaselines, FailSaveOn;
+        /// <summary>A server that takes listed_ids: the import must still save the whole page and never ask.</summary>
+        public int FlagReads;
         /// <summary>The baseline request ends the way an HttpClient timeout does: canceled, without the caller's token being canceled.</summary>
         public bool TimeOutBaselines;
         /// <summary>Canceled by the caller while the baseline request is in flight.</summary>
@@ -148,6 +150,7 @@ public sealed class HomeLayoutBaselineTests
             if (path == "/api/v2/system/identity") return Ok($$"""{"server_id":"{{ServerId}}"}""");
             if (path == "/api/v2/user/libraries") return Ok("""{"items":[{"id":1,"name":"Movies","type":"movie"}]}""");
             if (path == "/api/v2/collections") return Ok(JsonSerializer.Serialize(new { items = PersonalCollections.Select(id => new { id, title = id }) }));
+            if (path == "/api/v2/profile/sections/flags") { FlagReads++; return Ok("""{"scoped_override_replace":true}"""); }
             if (path == "/api/v2/profile/sections/baseline")
             {
                 var key = PageKey(request); BaselineReads.Add(key);
@@ -230,6 +233,8 @@ public sealed class HomeLayoutBaselineTests
         await service.ApplyAsync(plan);
         var (page, body) = Assert.Single(wire.Saved);
         Assert.Equal("home:", page);
+        // The import replaces the whole page (official #5826): no listed_ids, and the capability is never read.
+        Assert.False(body.TryGetProperty("listed_ids", out _)); Assert.Equal(0, wire.FlagReads);
         var row = Assert.Single(Overrides(body));
         Assert.Equal("s-collections", row.GetProperty("section_id").GetString()); Assert.True(row.GetProperty("hidden").GetBoolean()); Assert.True(row.TryGetProperty("id", out _));
     }

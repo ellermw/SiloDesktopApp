@@ -43,6 +43,32 @@ public sealed partial class SettingsPage
 
     private async Task LoadApiKeysAsync() => await ApiKeysModel().LoadAsync(ApiKeysViewer());
 
+    // Whether Settings lists API Keys for the signed-in account and profile (official #5840): unknown counts as not listed, and
+    // an answer that belongs to another account or profile is dropped, as the Requests entry does.
+    private bool _apiKeysListed;
+    private ApiIdentityContext? _apiKeysListedOwner;
+
+    private void ResetApiKeysEntryOwner()
+    {
+        var owner = App.Services.GetService<SiloApiClient>()?.CaptureIdentityContext();
+        if (_apiKeysListedOwner != owner) _apiKeysListed = false;
+        _apiKeysListedOwner = owner;
+    }
+
+    private async Task RefreshApiKeysEntryAsync()
+    {
+        var client = App.Services.GetService<SiloApiClient>();
+        var api = App.Services.GetService<ApiKeysApi>();
+        if (client == null || api == null) return;
+        var owner = client.CaptureIdentityContext();
+        bool listed;
+        try { listed = await new ApiKeysEntryProbe(api).ReadListedAsync(owner); }
+        catch (Exception) { return; }
+        if (!client.IsCurrentIdentityContext(owner) || _apiKeysListedOwner != owner || listed == _apiKeysListed) return;
+        _apiKeysListed = listed;
+        BuildSettingsOverview();
+    }
+
     private void DeactivateApiKeys()
     {
         _apiKeys?.Deactivate();

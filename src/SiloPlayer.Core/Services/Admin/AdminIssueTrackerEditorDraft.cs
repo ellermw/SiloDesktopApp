@@ -23,6 +23,8 @@ public sealed class AdminIssueTrackerEditorDraft : IDisposable
         BaseUrl = source?.BaseUrl ?? "";
         RequestServerId = source?.RequestIntegrationId ?? "";
         MatchByEmail = source?.MatchByEmail ?? false;
+        RelayComments = source?.RelayComments ?? false;
+        ShowTrackerMessages = source?.ShowTrackerMessages ?? false;
         Enabled = source?.Enabled ?? true;
         Config = CreateConfig(Kind, source);
     }
@@ -40,6 +42,20 @@ public sealed class AdminIssueTrackerEditorDraft : IDisposable
     public string RequestServerId { get; set; }
     public bool Borrowing => RequestServerId.Length > 0;
     public bool MatchByEmail { get; set; }
+    /// <summary>Official #5828: share comments with the tracker. Only sent for a kind that relays messages.</summary>
+    public bool RelayComments { get; set; }
+    /// <summary>Official #5828: show reporters the tracker's messages. Only sent for a kind that relays messages.</summary>
+    public bool ShowTrackerMessages { get; set; }
+    /// <summary>The two switches show only for a kind whose plugin relays messages.</summary>
+    public bool RelaysMessages => Kind is { RelaysMessages: true };
+
+    /// <summary>
+    /// WebUI <c>categoriesNote</c>: which issue categories the chosen tracker takes, listed the way <c>joinList</c> does (unit list: "Video, Audio"),
+    /// or null when it takes every category.
+    /// </summary>
+    public string? CategoriesNote => Kind is { TrackerCategories.Count: > 0 } kind
+        ? AdminIssuesText.T("web.admin.issues.trackers.editor.categoriesNote", new { categories = string.Join(", ", kind.TrackerCategories.Select(IssueText.CategoryLabel)) })
+        : null;
     public bool Enabled { get; set; }
     public bool Saving { get; private set; }
     public bool Conflict { get; private set; }
@@ -105,6 +121,9 @@ public sealed class AdminIssueTrackerEditorDraft : IDisposable
             ClearSecrets = Editing && Config is { ClearSecrets.Count: > 0 } config ? config.ClearSecrets : null,
             Enabled = Enabled,
             MatchByEmail = Kind == null ? null : Kind.MatchesReportersByEmail && MatchByEmail,
+            // An older server refuses a member it does not know (422): the two switches go only when the kind says it relays messages.
+            RelayComments = Kind is { RelaysMessages: true } ? RelayComments : null,
+            ShowTrackerMessages = Kind is { RelaysMessages: true } ? ShowTrackerMessages : null,
             RequestIntegrationId = Borrowing ? RequestServerId : string.IsNullOrEmpty(_source?.RequestIntegrationId) ? null : "",
         };
     }

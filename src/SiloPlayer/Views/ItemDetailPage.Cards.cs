@@ -17,19 +17,17 @@ public sealed partial class ItemDetailPage
     private int BuildSiblingEpisodeCards()
     {
         SiblingEpisodesPanel.Children.Clear();
-        var currentIndex = -1;
+        var currentIndex = EpisodeRange.IndexOfRow(_siblingEpisodes, ViewModel.Item?.ContentId);
+        var hasRange = _siblingEpisodes.Any(row => EpisodeRange.Count(row) > 1);
         for (var index = 0; index < _siblingEpisodes.Count; index++)
         {
             var episode = _siblingEpisodes[index];
-            var current = episode.ContentId == ViewModel.Item?.ContentId;
-            if (current)
-            {
-                currentIndex = index;
-                if (ViewModel.Item?.UserData is { } data)
-                    episode.UserData = new() { Played = data.Played, PositionSeconds = data.PositionSeconds,
-                        DurationSeconds = data.DurationSeconds, IsInProgress = data.IsInProgress };
-            }
+            var current = index == currentIndex;
+            if (current && ViewModel.Item is { UserData: { } data } item && episode.ContentId == item.ContentId)
+                episode.UserData = new() { Played = data.Played, PositionSeconds = data.PositionSeconds,
+                    DurationSeconds = data.DurationSeconds, IsInProgress = data.IsInProgress };
             var card = CreateEpisodeCard(episode, current);
+            if (hasRange) card.VerticalAlignment = VerticalAlignment.Top;
             card.Width = SiblingEpisodeCardWidth();
             SiblingEpisodesPanel.Children.Add(card);
         }
@@ -44,8 +42,7 @@ public sealed partial class ItemDetailPage
             foreach (var caption in DescendantCaptions(card))
             {
                 var compact = _tvViewport != null && ActualWidth < 1024;
-                caption.MetadataRow.Visibility = compact && !EpisodeLabels.UsesAirDate(ViewModel.Item?.EpisodeLabels) || caption.Presentation.Metadata.Length == 0 &&
-                    !caption.Presentation.ShowTranslation && !caption.Presentation.ShowUnreadable ? Visibility.Collapsed : Visibility.Visible;
+                caption.UpdateMetadataVisibility(compact, ViewModel.Item?.EpisodeLabels);
                 caption.OverviewText.Visibility = compact || caption.Presentation.Overview.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             }
         }

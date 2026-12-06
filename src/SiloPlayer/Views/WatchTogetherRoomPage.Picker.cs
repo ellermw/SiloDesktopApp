@@ -8,6 +8,7 @@ using Microsoft.UI.Xaml.Automation;
 using Windows.UI;
 using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Media.Imaging;
+using SiloPlayer.Controls;
 using SiloPlayer.Helpers;
 using System.Runtime.InteropServices.WindowsRuntime;
 
@@ -15,6 +16,18 @@ namespace SiloPlayer.Views;
 
 public sealed partial class WatchTogetherRoomPage
 {
+    private sealed class PickerEpisodeItem : MediaItem
+    {
+        public long? EpisodeNumberEnd { get; init; }
+        public int EpisodeCount { get; init; }
+    }
+
+    private static long? PickerEpisodeRangeEnd(MediaItem? item) => (item as PickerEpisodeItem)?.EpisodeNumberEnd;
+
+    private static object PickerEpisodeNumber(MediaItem? item) => PickerEpisodeRangeEnd(item) is { } end
+        ? EpisodeRange.Number(item?.EpisodeNumber ?? 0, end)
+        : item?.EpisodeNumber ?? 0;
+
     private EpisodeSpoilerPreferences? _pickerSpoilers;
     private int _pickerSpoilerRenderRevision;
     private readonly Dictionary<string, TextBlock> _pickerOverviews = [];
@@ -220,7 +233,10 @@ public sealed partial class WatchTogetherRoomPage
 
     private static string PickerEpisodeMeta(MediaItem item)
     {
-        var label = DateTimeDisplay.EpisodeAirDate(item.EpisodeLabels, item.AirDate) ?? $"S{item.SeasonNumber} E{item.EpisodeNumber}";
+        var label = DateTimeDisplay.EpisodeAirDate(item.EpisodeLabels, item.AirDate)
+            ?? (PickerEpisodeRangeEnd(item) is { } end && item.SeasonNumber is { } season && item.EpisodeNumber is { } start
+                ? EpisodeLabels.PartySubtitle(null, null, season, start, end)
+                : $"S{item.SeasonNumber} E{item.EpisodeNumber}");
         return $"{item.SeriesTitle} · {label}";
     }
 
@@ -234,7 +250,12 @@ public sealed partial class WatchTogetherRoomPage
         LocalizeText(PickerPickTitle, () => DateTimeDisplay.EpisodeAirDate(item.EpisodeLabels, item.AirDate) is { } dateLabel
             ? EpisodeLabels.WithTitle(dateLabel, item.Title)
             : T("web.watchTogether.series.pickedEpisode", $"S{item.SeasonNumber} E{item.EpisodeNumber} “{item.Title}”",
-                new Dictionary<string, object?> { ["season"] = item.SeasonNumber ?? 0, ["episode"] = item.EpisodeNumber ?? 0, ["title"] = item.Title }));
+                new Dictionary<string, object?>
+                {
+                    ["season"] = item.SeasonNumber ?? 0,
+                    ["episode"] = PickerEpisodeRangeEnd(item) is { } end ? $"{item.EpisodeNumber}–E{end}" : item.EpisodeNumber ?? 0,
+                    ["title"] = item.Title,
+                }));
         PickerConfirmation.Visibility = Visibility.Visible;
         _ = LoadCandidateMemberStateAsync(item);
         UpdatePickerRows(); UpdateSeriesPickerLayout(DrillDownPanel.ActualWidth);
@@ -326,7 +347,7 @@ public sealed partial class WatchTogetherRoomPage
         {
             var picked = _seriesPicked?.ContentId == id; var next = _pickerNextUpId == id;
             row.Background = new SolidColorBrush(Color.FromArgb(picked ? (byte)15 : next ? (byte)13 : (byte)0, 255, 255, 255));
-            row.BorderBrush = picked ? (Brush)Application.Current.Resources["AccentBrush"] : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+            row.BorderBrush = picked ? (Brush)Application.Current.Resources["AccentMarkBrush"] : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
         }
         foreach (var (id, text) in _pickerNextCaptions)
         {
@@ -350,7 +371,7 @@ public sealed partial class WatchTogetherRoomPage
             var item = button.Tag as MediaItem;
             var dateLabel = DateTimeDisplay.EpisodeAirDate(item?.EpisodeLabels, item?.AirDate);
             AutomationProperties.SetName(button, dateLabel is not null ? $"{label} {dateLabel}" : T("web.watchTogether.series.pickLabel", $"{label} S{_pickerSeasonNumber} E{item?.EpisodeNumber}",
-                new Dictionary<string, object?> { ["action"] = label, ["season"] = _pickerSeasonNumber ?? 0, ["episode"] = item?.EpisodeNumber ?? 0 }));
+                new Dictionary<string, object?> { ["action"] = label, ["season"] = _pickerSeasonNumber ?? 0, ["episode"] = PickerEpisodeNumber(item) }));
         }
         TryScrollPickerNextUp();
     }
@@ -448,8 +469,23 @@ public sealed partial class WatchTogetherRoomPage
     {
         if (sender is not TextBlock { Tag: MediaItem item } text) return;
         LocalizeText(text, () => item.Type == "episode" ? DateTimeDisplay.EpisodeAirDate(item.EpisodeLabels, item.AirDate)
-            ?? T("web.watchTogether.common.episodeNumber", $"E{item.EpisodeNumber}", new Dictionary<string, object?> { ["number"] = item.EpisodeNumber ?? 0 }) : "", "episodes");
+            ?? T("web.watchTogether.common.episodeNumber", $"E{item.EpisodeNumber}", new Dictionary<string, object?> { ["number"] = PickerEpisodeNumber(item) }) : "", "episodes");
         text.Visibility = item.Type == "episode" ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void EpisodeRangeBadge_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Border badge) return;
+        if (badge.Tag is PickerEpisodeItem { EpisodeCount: > 1 } episode)
+        {
+            badge.Child = EpisodeRangeBadge.Create(episode.EpisodeCount);
+            badge.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            badge.Child = null;
+            badge.Visibility = Visibility.Collapsed;
+        }
     }
 
     private void EpisodeRuntime_Loaded(object sender, RoutedEventArgs e)

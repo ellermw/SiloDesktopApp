@@ -111,7 +111,7 @@ public sealed class WatchTogetherCurrentParityTests
         Assert.True(episodeRead >= 0);
         var staleCheck = setup.IndexOf("if (!Current()) return;", episodeRead, StringComparison.Ordinal);
         // Population now goes through the shared chooser helper; its call must still follow the stale-read guard.
-        var populate = setup.IndexOf("AddPartyEpisode(ep, $\"S{season.SeasonNumber} E{ep.EpisodeNumber}\");", episodeRead, StringComparison.Ordinal);
+        var populate = setup.IndexOf("AddPartyEpisode(ep, $\"S{season.SeasonNumber} E{EpisodeRange.Number(ep)}\");", episodeRead, StringComparison.Ordinal);
         Assert.True(episodeRead < staleCheck && staleCheck < populate);
         var addPartyEpisode = setup.IndexOf("void AddPartyEpisode(Episode episode, string numberedLabel)", StringComparison.Ordinal);
         Assert.InRange(addPartyEpisode, 0, episodeRead - 1);

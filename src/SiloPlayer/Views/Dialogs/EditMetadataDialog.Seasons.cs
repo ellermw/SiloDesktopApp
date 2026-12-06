@@ -172,7 +172,7 @@ public sealed partial class EditMetadataDialog
             {
                 Tag = season.ContentId, Padding = new Thickness(4), Width = 112, VerticalAlignment = VerticalAlignment.Top,
                 Style = (Style)Application.Current.Resources["GhostButtonStyle"],
-                BorderBrush = Brush("AccentBrush"), BorderThickness = season == _selectedSeason ? new Thickness(1) : new Thickness(0),
+                BorderBrush = Brush("AccentMarkBrush"), BorderThickness = season == _selectedSeason ? new Thickness(1) : new Thickness(0),
                 Content = new StackPanel { Width = 100, Spacing = 4, Children = { new Border { Child = poster, Background = Brush("MutedBrush"), CornerRadius = new CornerRadius(5) }, title, count } },
             };
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(card, season.Title);

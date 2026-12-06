@@ -612,7 +612,7 @@ public sealed partial class ProfileEditorDialog
                 Padding = new Thickness(16, 12, 16, 12),
                 CornerRadius = new CornerRadius(20),
                 BorderThickness = new Thickness(1),
-                BorderBrush = selected ? Brush("AccentBrush") : Brush("BorderBrush"),
+                BorderBrush = selected ? Brush("AccentMarkBrush") : Brush("BorderBrush"),
                 Background = AvatarSelectionBackground(selected, 0.08),
             };
             button.Click += (_, _) =>
@@ -672,7 +672,7 @@ public sealed partial class ProfileEditorDialog
                 CornerRadius = new CornerRadius(20),
                 HorizontalAlignment = HorizontalAlignment.Center,
                 BorderThickness = new Thickness(1),
-                BorderBrush = preset == _selectedAvatarPreset ? Brush("AccentBrush") : Brush("BorderBrush"),
+                BorderBrush = preset == _selectedAvatarPreset ? Brush("AccentMarkBrush") : Brush("BorderBrush"),
                 Background = AvatarSelectionBackground(preset == _selectedAvatarPreset, 0.05),
             };
             ToolTipService.SetToolTip(button, AvatarPresetLabel(seed));

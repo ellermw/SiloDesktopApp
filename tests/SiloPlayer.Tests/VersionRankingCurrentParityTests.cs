@@ -6,7 +6,7 @@ namespace SiloPlayer.Tests;
 public sealed class VersionRankingCurrentParityTests
 {
     [Fact]
-    public void PlaybackVariantsPreferStandardBeforeTheatricalAndSpecialEditions()
+    public void DirectPlaybackOpensTheFirstServerVariant()
     {
         var standard = Variant("standard", 1, Version(1, "1080p", "standard"));
         var theatrical = Variant("theatrical", 2, Version(2, "2160p", "theatrical"));
@@ -19,7 +19,7 @@ public sealed class VersionRankingCurrentParityTests
             userData: null,
             qualityPreference: null);
 
-        Assert.Equal(1, selected?.FileId);
+        Assert.Equal(3, selected?.FileId);
     }
 
     [Fact]
@@ -40,7 +40,7 @@ public sealed class VersionRankingCurrentParityTests
     }
 
     [Fact]
-    public void LastFileIsRestoredOnlyInsideTheSelectedEdition()
+    public void LastFileRecallsEditionButAutoUsesTheCap()
     {
         var standard = Variant("standard", 1, Version(1, "1080p", "standard"));
         var imax = Variant("imax", 7, Version(7, "2160p", "imax"), Version(8, "1080p", "imax"));
@@ -52,7 +52,30 @@ public sealed class VersionRankingCurrentParityTests
             new WatchUserData { LastFileId = 8, LastEditionKey = "imax" },
             qualityPreference: null);
 
-        Assert.Equal(8, selected?.FileId);
+        Assert.Equal(7, selected?.FileId);
+        Assert.Equal(8, VersionRanking.SelectDefaultPlaybackVariantVersion(versions,
+            [standard, imax], new() { LastFileId = 8 }, "1080p")?.FileId);
+    }
+
+    [Fact]
+    public void MissingEffectiveEditionFallsBackToRememberedUnnamedEdition()
+    {
+        var standard = Version(1, "2160p", "standard");
+        var unnamed = Version(2, "1080p", "");
+        var variants = new[] { Variant("standard", 1, standard), Variant("", 2, unnamed) };
+        Assert.Same(unnamed, VersionRanking.SelectDefaultPlaybackVariantVersion([standard, unnamed], variants,
+            new() { LastEditionKey = "", LastFileId = 1 }, "auto", "missing"));
+    }
+
+    [Fact]
+    public void ScopedPartDefaultBeatsTheCapAndTheRememberedEdition()
+    {
+        var standard = Version(1, "1080p", "standard");
+        var scoped = Version(2, "2160p", "theatrical");
+        var fitting = Version(3, "1080p", "theatrical");
+        var variants = new[] { Variant("theatrical", 2, fitting, scoped), Variant("standard", 1, standard) };
+        Assert.Same(scoped, VersionRanking.SelectDefaultPlaybackVariantVersion([standard, fitting, scoped], variants,
+            new() { LastEditionKey = "standard" }, "1080p"));
     }
 
     [Fact]

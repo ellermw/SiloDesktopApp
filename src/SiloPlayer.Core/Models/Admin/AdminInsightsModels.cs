@@ -21,6 +21,8 @@ namespace SiloPlayer.Core.Models.Admin;
 public sealed class AdminInsightsCapabilities
 {
     [JsonRequired, JsonPropertyName("allowed")] public bool Allowed { get; set; }
+    /// <summary>The AI usage read is served (official cdf344f9). Absent on an older server, which reads as false; not required.</summary>
+    [JsonPropertyName("ai_usage")] public bool AiUsage { get; set; }
     [JsonRequired, JsonPropertyName("available")] public bool Available { get; set; }
     /// <summary>Activity per-bucket accounts/profiles and end_reasons; Titles least_finished; Devices client_versions, protocol_buckets, subtitles, audio; People top_profiles.</summary>
     [JsonRequired, JsonPropertyName("breakdowns")] public bool Breakdowns { get; set; }
@@ -620,4 +622,73 @@ public sealed class AdminInsightsEgressSource
     [JsonRequired, JsonPropertyName("peak_egress_kbps")] public long PeakEgressKbps { get; set; }
     /// <summary>Fraction of the total served by this source, 0..1.</summary>
     [JsonRequired, JsonPropertyName("share_of_total")] public double ShareOfTotal { get; set; }
+}
+
+// ── AI usage ─────────────────────────────────────────────────
+
+/// <summary>
+/// GET /admin/insights/ai (official cdf344f9, PR #5823): AI provider token and audio usage per model, feature and UTC day.
+/// Server-wide, so only the range applies. Daily points are UTC days even when <c>tz</c> differs; days without usage are omitted.
+/// </summary>
+public sealed class AdminInsightsAI
+{
+    /// <summary>Start of the first UTC day read.</summary>
+    [JsonRequired, JsonPropertyName("from")] public string From { get; set; } = "";
+    /// <summary>End of the window: now, or for a custom range the exclusive end of the last UTC day read.</summary>
+    [JsonRequired, JsonPropertyName("to")] public string To { get; set; } = "";
+    /// <summary>First UTC day (<c>YYYY-MM-DD</c>) Silo counted AI usage, or null when unknown. Earlier requests were not recorded.</summary>
+    [JsonRequired, JsonPropertyName("tracking_since")] public string? TrackingSince { get; set; }
+    [JsonRequired, JsonPropertyName("summary")] public AdminInsightsAIUsage Summary { get; set; } = new();
+    /// <summary>Per-model totals, most tokens first, then most audio.</summary>
+    [JsonRequired, JsonPropertyName("models")] public List<AdminInsightsAIModel> Models { get; set; } = [];
+    /// <summary>Per-feature totals, most tokens first, then most audio.</summary>
+    [JsonRequired, JsonPropertyName("features")] public List<AdminInsightsAIFeature> Features { get; set; } = [];
+    /// <summary>Daily UTC usage in ascending date order; days without usage are omitted.</summary>
+    [JsonRequired, JsonPropertyName("points")] public List<AdminInsightsAIPoint> Points { get; set; } = [];
+}
+
+/// <summary>Request, token and audio totals shared by the summary, a model and a feature.</summary>
+public class AdminInsightsAIUsage
+{
+    [JsonRequired, JsonPropertyName("requests")] public long Requests { get; set; }
+    /// <summary>Input tokens, cached input included.</summary>
+    [JsonRequired, JsonPropertyName("input_tokens")] public long InputTokens { get; set; }
+    [JsonRequired, JsonPropertyName("cached_input_tokens")] public long CachedInputTokens { get; set; }
+    /// <summary>Output tokens, reasoning tokens included.</summary>
+    [JsonRequired, JsonPropertyName("output_tokens")] public long OutputTokens { get; set; }
+    [JsonRequired, JsonPropertyName("total_tokens")] public long TotalTokens { get; set; }
+    /// <summary>Seconds of audio transcribed; speech models report audio instead of tokens.</summary>
+    [JsonRequired, JsonPropertyName("audio_seconds")] public double AudioSeconds { get; set; }
+}
+
+public sealed class AdminInsightsAIModel : AdminInsightsAIUsage
+{
+    /// <summary>Identifies the provider's model in <c>points[].tokens_by_model</c>.</summary>
+    [JsonRequired, JsonPropertyName("key")] public string Key { get; set; } = "";
+    [JsonRequired, JsonPropertyName("provider_id")] public string ProviderId { get; set; } = "";
+    /// <summary>The provider's current name; empty once the provider is removed.</summary>
+    [JsonRequired, JsonPropertyName("provider_name")] public string ProviderName { get; set; } = "";
+    /// <summary>The provider's type, such as <c>openai</c> or <c>ollama</c>; empty once the provider is removed.</summary>
+    [JsonRequired, JsonPropertyName("provider_type")] public string ProviderType { get; set; } = "";
+    [JsonRequired, JsonPropertyName("model")] public string Model { get; set; } = "";
+}
+
+public sealed class AdminInsightsAIFeature : AdminInsightsAIUsage
+{
+    /// <summary><c>subtitle_translation</c>, <c>metadata_translation</c>, <c>transcription</c>, <c>embeddings</c> or <c>other</c>; a newer server may add more.</summary>
+    [JsonRequired, JsonPropertyName("feature")] public string Feature { get; set; } = "";
+    /// <summary>Models that served the feature, most tokens first.</summary>
+    [JsonRequired, JsonPropertyName("models")] public List<string> Models { get; set; } = [];
+}
+
+public sealed class AdminInsightsAIPoint
+{
+    /// <summary>UTC calendar day (YYYY-MM-DD).</summary>
+    [JsonRequired, JsonPropertyName("date")] public string Date { get; set; } = "";
+    [JsonRequired, JsonPropertyName("input_tokens")] public long InputTokens { get; set; }
+    [JsonRequired, JsonPropertyName("output_tokens")] public long OutputTokens { get; set; }
+    /// <summary>Input plus output tokens keyed by <c>models[].key</c>.</summary>
+    [JsonRequired, JsonPropertyName("tokens_by_model")] public Dictionary<string, long> TokensByModel { get; set; } = new(StringComparer.Ordinal);
+    /// <summary>Input plus output tokens keyed by <c>features[].feature</c>.</summary>
+    [JsonRequired, JsonPropertyName("tokens_by_feature")] public Dictionary<string, long> TokensByFeature { get; set; } = new(StringComparer.Ordinal);
 }

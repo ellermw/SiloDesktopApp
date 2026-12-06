@@ -377,7 +377,7 @@ public sealed partial class EditMetadataDialog : ContentDialog
             var selected = _sections[(string)button.Tag].Visibility == Visibility.Visible;
             button.Foreground = Brush(selected ? "PrimaryTextBrush" : "SecondaryTextBrush");
             button.Background = selected ? TranslucentBrush("AccentBrush", .08) : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-            button.BorderBrush = Brush("AccentBrush");
+            button.BorderBrush = Brush("AccentMarkBrush");
             button.BorderThickness = selected ? narrow ? new Thickness(0, 0, 0, 2) : new Thickness(0, 0, 2, 0) : new Thickness(0);
         }
     }
@@ -785,7 +785,7 @@ public sealed partial class EditMetadataDialog : ContentDialog
                 var selected = selection.ValueKind == JsonValueKind.Object && String(selection, "original_url") == original
                     && String(selection, "provider_id") == String((JsonElement)card.DataContext, "provider_id");
                 var isCurrent = IsCurrentImage(original);
-                card.BorderBrush = selected ? Brush("AccentBrush") : isCurrent ? TranslucentBrush("AccentBrush", .5) : Brush("BorderBrush");
+                card.BorderBrush = selected ? Brush("AccentMarkBrush") : isCurrent ? TranslucentBrush("AccentMarkBrush", .5) : Brush("BorderBrush");
                 badge.Visibility = selected && !isCurrent ? Visibility.Visible : Visibility.Collapsed;
             }
             _hasArtworkDraft = selection.ValueKind == JsonValueKind.Object && !IsCurrentImage(String(selection, "original_url"));

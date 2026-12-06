@@ -56,6 +56,40 @@ public static class DashboardGridPlacement
     /// <summary>Now Playing card columns for a measured content width (inclusive threshold), independent of the viewport and grid mode.</summary>
     public static int NowPlayingColumns(double contentWidth) => contentWidth >= NowPlayingTwoColumnMinWidth ? 2 : 1;
 
+    /// <summary>
+    /// The Health Strip shows six columns only when its card is at least this wide:
+    /// Tailwind v4 <c>@2xl</c> on the card's <c>@container/health</c> is
+    /// <c>@container (width >= 42rem)</c> (WebUI #5702). Like <see cref="NowPlayingTwoColumnMinWidth"/>
+    /// the rem is read as 16px, which is what the pinned app.css keeps the root at.
+    /// </summary>
+    public const double HealthStripSixColumnMinWidth = 672;
+
+    /// <summary>
+    /// Six columns need the fixed-row layout (<c>lg:min-[1024px]</c>) and a card at least
+    /// 42rem wide; the card's width is its content box, so a strip resized to half the row
+    /// no longer keeps six columns of 40-75px. Anything else wraps to three (two on the narrowest layout).
+    /// </summary>
+    public static int HealthStripColumns(DashboardGridMode mode, double cardContentWidth)
+        => mode == DashboardGridMode.Twelve && cardContentWidth >= HealthStripSixColumnMinWidth ? 6
+            : mode == DashboardGridMode.Single ? 2 : 3;
+
+    /// <summary>
+    /// The fixed-row layout with a card narrower than 42rem: a one-row strip scrolls its
+    /// second line of cells out of view, so cells with an error come first, then warnings.
+    /// Content-sized rows and the six-column strip show every cell and keep the fixed order.
+    /// </summary>
+    public static bool HealthStripPromotesAttention(DashboardGridMode mode, double cardContentWidth)
+        => mode == DashboardGridMode.Twelve && cardContentWidth < HealthStripSixColumnMinWidth;
+
+    /// <summary>The cells' display order as indexes into the cells' usual order: errors, warnings, then the rest, each in their usual order.</summary>
+    public static IReadOnlyList<int> HealthStripOrder(DashboardGridMode mode, double cardContentWidth, IReadOnlyList<DashboardHealthTone> tones)
+    {
+        var usual = Enumerable.Range(0, tones.Count);
+        return HealthStripPromotesAttention(mode, cardContentWidth)
+            ? usual.OrderBy(index => tones[index] switch { DashboardHealthTone.Error => 0, DashboardHealthTone.Warning => 1, _ => 2 }).ToList()
+            : usual.ToList();
+    }
+
     /// <summary>`.admin-widget-wide`: span 6 or more keeps the full row on tablets.</summary>
     public static bool IsWide(int span) => span >= 6;
 
@@ -151,4 +185,12 @@ public static class DashboardDragAutoScroll
         if (bottomDistance < effective) return Ramp(bottomDistance);
         return 0;
     }
+}
+
+/// <summary>A Health Strip cell's tone: its value reads as healthy, a warning or an error.</summary>
+public enum DashboardHealthTone
+{
+    None,
+    Warning,
+    Error,
 }

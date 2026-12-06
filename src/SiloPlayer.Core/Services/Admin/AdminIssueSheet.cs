@@ -100,8 +100,19 @@ public sealed partial class AdminIssueSheet : IDisposable
     {
         "reporter" => AdminIssueQueue.NonEmpty(entry.AuthorName) ?? ReporterName(issue, entry.ReportId),
         "admin" => IssueText.AuthorLabel(entry.Author, entry.AuthorName),
-        "tracker" => T("activity.tracker"),
+        // Official #5828: a tracker message is by the connection that relayed it; entries without a name keep the generic text.
+        "tracker" => AdminIssueQueue.NonEmpty(entry.AuthorName) ?? T("activity.tracker"),
         _ => IssueText.AuthorLabel("system", null),
+    };
+
+    /// <summary>
+    /// Official #5828 <c>RELAY_STATE_LABELS</c>: whether a comment shared with the tracker reached it. Null when it was never shared, or for a state
+    /// this client does not know.
+    /// </summary>
+    public static string? RelayStateLabel(AdminIssueActivity entry) => entry.RelayState switch
+    {
+        "pending" or "sent" or "failed" or "canceled" => T("relay." + entry.RelayState),
+        _ => null,
     };
 
     public static string Audience(AdminIssueDetail issue, AdminIssueActivity entry) => entry.Audience switch

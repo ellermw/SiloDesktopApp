@@ -907,6 +907,9 @@ public static class AdminText
         ["web.admin.settings.fields.connectionCheckFailed"] = "Connection check failed.",
         ["web.admin.settings.fields.groupUnsavedChanges"] = "Unsaved changes in this group",
         ["web.admin.settings.fields.loadingSettings"] = "Loading settings",
+        ["web.admin.settings.ai.page.loadError"] = "AI settings could not be loaded. Retry before editing.",
+        ["web.admin.settings.ai.page.loading"] = "Loading AI Services settings",
+        ["web.admin.settings.ai.page.title"] = "AI Services",
         // Official f465d2d9af29862f3f76a0ea4e7b1d7d03eb41d0 en.json: the note under a setting the server's environment sets.
         ["web.admin.settings.fields.managedByEnv"] = "Set by {env} in the server’s environment.",
         ["web.admin.settings.fields.passwordConfigured"] = "configured",

@@ -814,6 +814,11 @@ public sealed partial class ItemDetailPage : Page
     private void UpdateResponsiveLayout(double width)
     {
         if (width <= 0) return;
+        if (_compactEpisodeParts != (width < 640))
+        {
+            _compactEpisodeParts = width < 640;
+            UpdateEpisodePartTitles();
+        }
 
         var heroGutter = width >= 1280 ? 48d : width >= 1024 ? 40d : width >= 640 ? 24d : 16d;
         var contentGutter = width >= 1024 ? 40d : width >= 640 ? 24d : 16d;
@@ -947,6 +952,8 @@ public sealed partial class ItemDetailPage : Page
 
         MoveIntoHero(HeroMetadataRow);
         MoveIntoHero(ScoresPanel);
+        MoveIntoHero(EpisodePartsHeader);
+        MoveIntoHero(EpisodePartTitle);
         MoveIntoHero(OverviewText);
         MoveIntoHero(RevealEpisodeOverviewButton);
         MoveIntoHero(OverviewTranslationLabel);
@@ -1275,6 +1282,7 @@ public sealed partial class ItemDetailPage : Page
         _trackSelectionFileId = null; _trackSelectionOwner = null;
         ++_versionQualityRevision;
         _siblingEpisodes.Clear();
+        UpdateEpisodeRangePresentation();
         _selectedVersion = null;
         _selectedVersionWasExplicit = false;
         _selectedVersionOwner = null;
@@ -1511,16 +1519,15 @@ public sealed partial class ItemDetailPage : Page
         // 3. Episode (terminal, not clickable)
         if (episodeNum.HasValue)
         {
-            string EpisodeLabel() => DateTimeDisplay.EpisodeAirDate(item.EpisodeLabels, item.AirDate)
-                ?? AppStrings.Get("web.detail.episodes.numbered", new Dictionary<string, object?> { ["episode"] = episodeNum.Value });
             BreadcrumbPanel.Children.Add(MakeBreadcrumbSeparator());
-            BreadcrumbPanel.Children.Add(SiloPlayer.Controls.MediaItemCardActions.BindText(new TextBlock
+            _episodeBreadcrumb = new TextBlock
             {
-                Text = EpisodeLabel(),
                 FontSize = 13,
                 VerticalAlignment = VerticalAlignment.Center,
                 Foreground = (SolidColorBrush)Application.Current.Resources["PrimaryTextBrush"],
-            }, "Text", element => element.Text = EpisodeLabel()));
+            };
+            BreadcrumbPanel.Children.Add(SiloPlayer.Controls.MediaItemCardActions.BindText(
+                _episodeBreadcrumb, "Text", element => element.Text = EpisodeBreadcrumbLabel(item, episodeNum.Value)));
         }
 
         BreadcrumbPanel.Visibility = Visibility.Visible;
@@ -1753,6 +1760,7 @@ public sealed partial class ItemDetailPage : Page
 
         // Reset breadcrumb visibility by default; episode case repopulates it
         BreadcrumbPanel.Children.Clear();
+        _episodeBreadcrumb = null;
         BreadcrumbPanel.Visibility = Visibility.Collapsed;
         EpisodeContextText.Visibility = Visibility.Collapsed;
         HeroContextText.Visibility = Visibility.Collapsed;
@@ -3026,19 +3034,23 @@ public sealed partial class ItemDetailPage : Page
                 room.Room = (await api.StageWatchTogetherRoomItemAsync(room.RoomId, contentId, _selectedVersion?.FileId)).Room;
             else
             {
-                var episode = ViewModel.Episodes.FirstOrDefault(entry => entry.ContentId == contentId);
-                var dateSubtitle = PartyAirDateSubtitle(item, episode);
+                var episodes = ViewModel.Episodes.ToArray();
+                var index = EpisodeRange.IndexOfRow(episodes, contentId);
+                var episode = index >= 0 ? episodes[index] : _episodeRangeRow;
+                var subtitle = PartyEpisodeSubtitle(item, episode);
                 await api.CreateWatchTogetherSuggestionAsync(room.RoomId, room.RoomToken, contentId,
                     item.Type == "movie" ? "movie" : "episode",
-                    dateSubtitle is not null && episode is not null ? episode.Title : item.Title, dateSubtitle, item.PosterUrl);
+                    subtitle is not null && episode is not null ? episode.Title : item.Title, subtitle, item.PosterUrl);
             }
             App.Services.GetRequiredService<NavigationService>().Navigate<WatchTogetherRoomPage>(new WatchTogetherRoomNavigationArgs { RoomId = room.RoomId, RoomAccessToken = room.RoomToken });
         }
         catch (Exception ex) { App.Services.GetRequiredService<ToastService>().Error(ex, SiloPlayer.Controls.MediaItemCardActions.Problem(ex, $"Could not queue this title: {ex.Message}")); }
     }
 
-    private static string? PartyAirDateSubtitle(MediaItemDetail item, Episode? episode)
+    private static string? PartyEpisodeSubtitle(MediaItemDetail item, Episode? episode)
     {
+        if (episode is not null && EpisodeRange.End(episode) is { } end)
+            return EpisodeLabels.PartySubtitle(item.EpisodeLabels, episode.AirDate, episode.SeasonNumber, episode.EpisodeNumber, end);
         if (!EpisodeLabels.UsesAirDate(item.EpisodeLabels)) return null;
         if (episode is not null)
             return EpisodeLabels.PartySubtitle(item.EpisodeLabels, episode.AirDate, episode.SeasonNumber, episode.EpisodeNumber);
@@ -3078,14 +3090,44 @@ public sealed partial class ItemDetailPage : Page
                 episodeMembership = seasonEpisodes.Select(episode => (episode.ContentId, episode.EpisodeNumber)).ToArray();
             var panel = new StackPanel { Spacing = 14, Width = Math.Min(400, Math.Max(240, XamlRoot.Size.Width - 100)) };
             panel.Children.Add(new TextBlock { Text = item.Title, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
+            var detailRange = _episodeRangeRow?.ContentId == target ? _episodeRangeRow : null;
+            if (detailRange is not null)
+            {
+                panel.Children.Add(MediaItemCardActions.BindText(new TextBlock
+                {
+                    FontSize = 12,
+                    Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"],
+                    TextWrapping = TextWrapping.Wrap,
+                }, "Text", element => element.Text = DateTimeDisplay.EpisodeAirDate(item.EpisodeLabels, item.AirDate)
+                    ?? PartyEpisodeSubtitle(item, detailRange) ?? ""));
+            }
             var targetChoice = SiloPlayer.Controls.MediaItemCardActions.Localize(new ComboBox { Header = "Episode", HorizontalAlignment = HorizontalAlignment.Stretch }, header: "web.watchTogether.startSheet.episode");
+            ComboBoxItem? defaultChoice = null;
+            var defaultTarget = target;
             void AddPartyEpisode(Episode episode, string numberedLabel)
             {
                 var dateLabel = DateTimeDisplay.EpisodeAirDate(item.EpisodeLabels, episode.AirDate);
+                object content = dateLabel is not null
+                    ? EpisodeLabels.WithTitle(dateLabel, episode.Title) : $"{numberedLabel} · {episode.Title}";
+                if (EpisodeRange.Count(episode) > 1)
+                {
+                    var label = new TextBlock
+                    {
+                        Text = (string)content, TextTrimming = TextTrimming.CharacterEllipsis,
+                        VerticalAlignment = VerticalAlignment.Center,
+                    };
+                    var choice = new Grid { ColumnSpacing = 8 };
+                    choice.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+                    choice.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+                    var badge = EpisodeRangeBadge.Create(EpisodeRange.Count(episode));
+                    Grid.SetColumn(badge, 1);
+                    choice.Children.Add(label);
+                    choice.Children.Add(badge);
+                    content = choice;
+                }
                 targetChoice.Items.Add(new ComboBoxItem
                 {
-                    Content = dateLabel is not null
-                        ? EpisodeLabels.WithTitle(dateLabel, episode.Title) : $"{numberedLabel} · {episode.Title}",
+                    Content = content,
                     Tag = episode,
                 });
             }
@@ -3098,14 +3140,15 @@ public sealed partial class ItemDetailPage : Page
                         var episodes = await App.Services.GetRequiredService<CatalogApi>().GetEpisodesAsync(item.ContentId, season.SeasonNumber, libraryId);
                         if (!Current()) return;
                         foreach (var ep in episodes.Episodes)
-                            AddPartyEpisode(ep, $"S{season.SeasonNumber} E{ep.EpisodeNumber}");
+                            AddPartyEpisode(ep, $"S{season.SeasonNumber} E{EpisodeRange.Number(ep)}");
                     }
                 }
                 else
-                    foreach (var ep in seasonEpisodes) AddPartyEpisode(ep, $"E{ep.EpisodeNumber}");
-                var choices = targetChoice.Items.Cast<ComboBoxItem>();
-                targetChoice.SelectedItem = choices.FirstOrDefault(choice => (choice.Tag as Episode)?.ContentId == target)
-                    ?? choices.FirstOrDefault();
+                    foreach (var ep in seasonEpisodes) AddPartyEpisode(ep, $"E{EpisodeRange.Number(ep)}");
+                var choices = targetChoice.Items.Cast<ComboBoxItem>().ToArray();
+                var index = EpisodeRange.IndexOfRow(choices.Select(choice => (Episode)choice.Tag).ToArray(), target);
+                defaultChoice = index >= 0 ? choices[index] : null;
+                targetChoice.SelectedItem = defaultChoice ?? choices.FirstOrDefault();
                 panel.Children.Add(targetChoice);
             }
             var mode = new ComboBox { Header = "How to pick", HorizontalAlignment = HorizontalAlignment.Stretch };
@@ -3155,8 +3198,10 @@ public sealed partial class ItemDetailPage : Page
                         error.Visibility = Visibility.Visible;
                         return;
                     }
-                    var pickedEpisode = (targetChoice.SelectedItem as ComboBoxItem)?.Tag as Episode;
-                    target = pickedEpisode?.ContentId ?? target;
+                    var pickedChoice = targetChoice.SelectedItem as ComboBoxItem;
+                    var pickedEpisode = pickedChoice?.Tag as Episode;
+                    target = defaultChoice is not null && ReferenceEquals(pickedChoice, defaultChoice)
+                        ? defaultTarget : pickedEpisode?.ContentId ?? defaultTarget;
                     var response = await api.CreateWatchTogetherRoomAsync(mode.SelectedIndex == 1 ? "vote" : "host_pick");
                     if (!client.IsCurrentContext(authority) || response.RoomAccessToken == null) return;
                     var policy = pause.IsOn ? "guest_play_pause" : "host_only";
@@ -3191,11 +3236,12 @@ public sealed partial class ItemDetailPage : Page
                             if (mode.SelectedIndex == 0) await api.StageWatchTogetherRoomItemAsync(response.Room.RoomId, target, item.Type is "movie" or "episode" ? _selectedVersion?.FileId : null);
                             else
                             {
-                                var dateSubtitle = PartyAirDateSubtitle(item, pickedEpisode);
+                                var partyEpisode = pickedEpisode ?? detailRange;
+                                var subtitle = PartyEpisodeSubtitle(item, partyEpisode);
                                 await api.CreateWatchTogetherSuggestionAsync(response.Room.RoomId, response.RoomAccessToken,
                                     target, item.Type == "movie" ? "movie" : "episode",
-                                    dateSubtitle is not null && pickedEpisode is not null ? pickedEpisode.Title : item.Title,
-                                    dateSubtitle, item.PosterUrl);
+                                    subtitle is not null && partyEpisode is not null ? partyEpisode.Title : item.Title,
+                                    subtitle, item.PosterUrl);
                             }
                     }
                     catch { App.Services.GetRequiredService<ToastService>().Error("Room created. This title could not be queued; choose it from the room."); }
@@ -4949,27 +4995,24 @@ public sealed partial class ItemDetailPage : Page
     /// </summary>
     private void SetNextEpisodeHintIfApplicable(Services.PlayerService playerService, string currentContentId)
     {
-        if (!ViewModel.IsSeries || ViewModel.Episodes.Count == 0) return;
+        var item = ViewModel.Item;
+        IReadOnlyList<Episode> episodes;
+        if (ViewModel.IsSeries) episodes = ViewModel.Episodes.ToArray();
+        else if (item?.Type == "episode" && _siblingEpisodes.Any(row => EpisodeRange.Count(row) > 1))
+            episodes = _siblingEpisodes;
+        else return;
 
-        int currentIdx = -1;
-        for (int i = 0; i < ViewModel.Episodes.Count; i++)
-        {
-            if (ViewModel.Episodes[i].ContentId == currentContentId)
-            {
-                currentIdx = i;
-                break;
-            }
-        }
-        if (currentIdx < 0 || currentIdx >= ViewModel.Episodes.Count - 1) return;
+        var currentIdx = EpisodeRange.IndexOfRow(episodes, currentContentId);
+        if (currentIdx < 0 || currentIdx >= episodes.Count - 1) return;
 
-        var next = ViewModel.Episodes[currentIdx + 1];
+        var next = episodes[currentIdx + 1];
         // Match the current WebUI post-roll episode label.
         var label = $"S{next.SeasonNumber}:E{next.EpisodeNumber}";
         playerService.SetNextEpisodeHint(
             currentContentId,
             next.ContentId,
             string.IsNullOrEmpty(next.Title) ? label : $"{label} \u2014 {next.Title}",
-            ViewModel.Item?.Title,
+            item?.Type == "episode" ? item.SeriesTitle : item?.Title,
             next.StillUrl,
             next.Overview,
             next.AirDate,
@@ -6331,7 +6374,7 @@ public sealed partial class ItemDetailPage : Page
             MediaItemCardActions.BindText(EditionSummaryText, "Text", element => element.Text = LocalizedLabel(active));
             foreach (var edition in editions)
             {
-                var picked = DetailVersionRanking.Rank(edition.Versions, _detailVersions.Quality);
+                var picked = DetailVersionRanking.Rank(edition.Versions, quality: null);
                 var option = new MenuFlyoutItem
                 {
                     Text = Label(edition) + (picked == null ? "" : "  —  " + BuildQualitySummary(picked)),
@@ -7050,9 +7093,14 @@ public sealed partial class ItemDetailPage : Page
                 if (revision == ViewModel.WatchedStateRevision) break;
             }
 
-            if (response?.Episodes == null || response.Episodes.Count <= 1)
+            _siblingEpisodes.Clear();
+            _siblingEpisodes.AddRange(response.Episodes ?? []);
+            UpdateEpisodeRangePresentation();
+
+            if (_siblingEpisodes.Count <= 1)
             {
-                HideSiblingEpisodes();
+                if (_siblingEpisodes.All(row => EpisodeRange.Count(row) == 1)) _siblingEpisodes.Clear();
+                HideSiblingEpisodeRail();
                 return;
             }
 
@@ -7063,8 +7111,6 @@ public sealed partial class ItemDetailPage : Page
             SiloPlayer.Controls.MediaItemCardActions.BindText(SiblingEpisodesTitle, "Text", element => element.Text = SiloPlayer.Core.Localization.AppStrings.Get("web.detail.episodes.moreEpisodes", fallback: "More Episodes"));
             SiblingEpisodesPanel.Children.Clear();
 
-            _siblingEpisodes.Clear();
-            _siblingEpisodes.AddRange(response.Episodes);
             var currentEpisodeIndex = BuildSiblingEpisodeCards();
             if (SiblingEpisodesPanel.Children.Count == 0)
             {
@@ -7088,8 +7134,14 @@ public sealed partial class ItemDetailPage : Page
 
     private void HideSiblingEpisodes()
     {
-        RetireSiblingEpisodeScrollRequest();
         _siblingEpisodes.Clear();
+        UpdateEpisodeRangePresentation();
+        HideSiblingEpisodeRail();
+    }
+
+    private void HideSiblingEpisodeRail()
+    {
+        RetireSiblingEpisodeScrollRequest();
         SiblingEpisodesSection.Visibility = Visibility.Collapsed;
         SiblingEpisodesLoadingSkeleton.Visibility = Visibility.Collapsed;
         SiblingEpisodesScrollViewer.Visibility = Visibility.Collapsed;
@@ -8120,10 +8172,12 @@ public sealed partial class ItemDetailPage : Page
         }
 
         // Populate.
+        var hasRange = ViewModel.Episodes.Any(episode => EpisodeRange.Count(episode) > 1);
         int i = 0;
         foreach (var episode in ViewModel.Episodes)
         {
             var card = CreateEpisodeCard(episode);
+            if (hasRange) card.VerticalAlignment = VerticalAlignment.Top;
             int row = i / cols;
             int col = i % cols;
             Grid.SetRow(card, row);
@@ -8415,7 +8469,7 @@ public sealed partial class ItemDetailPage : Page
                     }
                     else
                         await playback.CreateWatchTogetherSuggestionAsync(room.RoomId, room.RoomToken, contentId, "episode", episode.Title,
-                            subtitle: ownerItem is null ? null : PartyAirDateSubtitle(ownerItem, episode),
+                            subtitle: ownerItem is null ? null : PartyEpisodeSubtitle(ownerItem, episode),
                             posterUrl: episode.StillUrl, ct: acceptedToken);
                     if (IsCurrentOwner() && ReferenceEquals(coordinator.ActiveRoom, room))
                         App.Services.GetRequiredService<NavigationService>().Navigate<WatchTogetherRoomPage>(new WatchTogetherRoomNavigationArgs

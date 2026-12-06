@@ -28,6 +28,8 @@ internal static class AdminIntegrationsNativeFixture
         internal readonly Dictionary<string, string> Values = AdminIntegrationsSettings.AllKeys.ToDictionary(key => key, _ => "");
         internal readonly List<string> Writes = [];
         internal TaskCompletionSource? ReadGate, WriteGate;
+        /// <summary>The settings read (<c>/settings/effective</c>) answers 503; the other reads stay as they are.</summary>
+        internal bool FailSettingsRead;
         internal bool Conflict, FailRead, FailProviderAction, EnvironmentOwnedWeb, EnvironmentOwnedApi, StaleWebRead, LostWebOperation, FailedWebInstallation;
         /// <summary>False models an older server that sends the managed list but no managed_by_env_vars map.</summary>
         internal bool NamedVariables = true;
@@ -109,6 +111,7 @@ internal static class AdminIntegrationsNativeFixture
                 if (request.Method == HttpMethod.Delete) return new(HttpStatusCode.NoContent);
                 return Json(new { status = "started", embeddings = 11, taste_profiles = 12, taste_clusters = 13, cached_rows = 14 });
             }
+            if (FailSettingsRead && path == "/api/v2/admin/settings/effective") return Json(new { }, HttpStatusCode.ServiceUnavailable);
             object bodyValue = path switch
             {
                 "/api/v2/admin/settings/effective" => Values,
@@ -194,6 +197,44 @@ internal static class AdminIntegrationsNativeFixture
             servicesField.SetValue(null, services); window.Content = outer; navigation.Frame = outer;
             window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1440, 900));
             new ThemeService(new SettingsService(Program.ResultDirectory), new SettingsApi(client)).ApplyTheme("midnight-cinema");
+            // Official #5145: a first settings read that fails shows the header, the load error and Retry, never a form.
+            handler.FailSettingsRead = true;
+            page = await Open(outer, "/admin/settings/ai"); await Idle(page);
+            bool Shown(string id) => Descendants(page).OfType<FrameworkElement>().Any(element => AutomationProperties.GetAutomationId(element) == id && IsVisibleInTree(element));
+            string[] formIds = ["AdminIntegration-ai.text_provider_id", "AdminIntegration-ai.chat_model", "AdminAiProviderAdd", "AdminIntegrationsSave", "AdminIntegrationsDiscard", "AdminAiTextCheck"];
+            var heading = Descendants(page).OfType<TextBlock>().First(text => AutomationProperties.GetHeadingLevel(text) == Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level1);
+            Check(heading.Text == "AI Services", "AI Services page header reads AI Services");
+            Check(Descendants(page).OfType<TextBlock>().Any(text => text.Text == "AI settings could not be loaded. Retry before editing." && IsVisibleInTree(text)), "a failed first settings read shows the AI load error");
+            Check(Find<Button>(page, "AdminIntegrationsRetry") is { IsEnabled: true } retry && IsVisibleInTree(retry), "the load error offers an enabled Retry");
+            Check(!Shown("AdminIntegrationsReloadKeep") && !Shown("AdminIntegrationsReloadDiscard"), "the load error offers no Reload keep/discard (there is no draft)");
+            Check(formIds.All(id => !Shown(id)), "a failed first settings read draws no form");
+            Check(!Shown("AdminAiLoading"), "the skeleton is gone once the first read failed");
+            Check(Descendants(page).OfType<TextBlock>().Count(text => text.Text == "Could not load settings. Try again." && IsVisibleInTree(text)) == 0, "the form's own alert wording is not shown beside it");
+            await CaptureBoth(window, outer, "integrations-ai-load-error");
+            // Retiring the authority reopens this same page; the new controller's first read still fails.
+            var failedController = Field(page, "_controller");
+            authority.Retire();
+            await Until(() => Field(page, "_controller") is AdminIntegrationSettingsController reopened && !ReferenceEquals(reopened, failedController), "AI Services reopens under the new authority");
+            await Idle(page);
+            var reopenedError = Find<TextBlock>(page, "AdminAiLoadError");
+            Check(reopenedError.Text == "AI settings could not be loaded. Retry before editing." && IsVisibleInTree(reopenedError), "a failed first read after reopening the same page still shows the AI load error text");
+            // Retry reads again: the skeleton while it runs, then the form.
+            handler.ReadGate = null; handler.FailSettingsRead = false;
+            Invoke(Find<Button>(page, "AdminIntegrationsRetry")); await Idle(page);
+            await Until(() => Enabled(page, "AdminAiProviderAdd"), "provider load after Retry");
+            Check(!Shown("AdminAiLoadError") && formIds.All(Shown), "Retry succeeds: the form replaces the load error");
+            Check(Shown("AdminIntegrationsReloadKeep") && Shown("AdminIntegrationsReloadDiscard"), "the loaded form keeps its Reload recovery actions");
+            // A later failed re-read keeps the form and its drafts.
+            var loadedController = (AdminIntegrationSettingsController)Field(page, "_controller")!;
+            loadedController.Set("ai.chat_model", "drafted-model"); await Idle(page);
+            handler.FailSettingsRead = true;
+            Invoke(Find<Button>(page, "AdminIntegrationsReloadKeep")); await Idle(page);
+            Check(!Shown("AdminAiLoadError") && formIds.All(Shown), "a failed re-read after a load keeps the form");
+            Check(Find<TextBox>(page, "AdminIntegration-ai.chat_model").Text == "drafted-model", "a failed re-read keeps the draft in the form");
+            Check(Descendants(page).OfType<TextBlock>().Any(text => text.Text == "Could not load settings. Try again." && IsVisibleInTree(text)), "a failed re-read still says so above the form");
+            await CaptureBoth(window, outer, "integrations-ai-reread-failed");
+            handler.FailSettingsRead = false;
+            await Unload(outer, page);
             page = await Open(outer, "/admin/settings/ai");
             await Until(() => Enabled(page, "AdminAiProviderAdd"), "provider load");
             var suggestions = Find<ComboBox>(page, "AdminIntegration-ai.chat_model-Models");
