@@ -67,13 +67,14 @@ internal static class ApiKeysNativeFixture
             var navigation = (StackPanel)page.FindName("ConnectionsNavGroup");
             var order = navigation.Children.OfType<Button>().Select(button => button.Tag as string).ToList();
             Check(order.IndexOf("ApiKeys") == order.IndexOf("ConnectApps") + 1, "API Keys follows Connect Apps in the Connections group");
-            Check(Descendants<Button>(page).Any(button => button.Tag is "ApiKeys" && AutomationProperties.GetName(button).StartsWith("API Keys.", StringComparison.Ordinal)),
-                "the settings directory has an API Keys card");
+
 
             foreach (var width in new[] { 1440, 800 })
             {
                 await Resize(window, width);
                 string Name(string state) => $"apikeys-{state}-{width}.png";
+
+                await EntryGateAsync(page, wire, auth, width);
 
                 // ── Listed, with a second page ──
                 wire.Reset(enabled: true, keys: 3, pageSize: 2);
@@ -183,6 +184,107 @@ internal static class ApiKeysNativeFixture
         }
     }
 
+    // â”€â”€ The entry in Settings (official #5840): listed while keys are on or the profile holds keys â”€â”€
+    private static FieldInfo ListedField => typeof(SettingsPage).GetField("_apiKeysListed", BindingFlags.NonPublic | BindingFlags.Instance)!;
+    private static void SetListed(SettingsPage page, bool listed) => ListedField.SetValue(page, listed);
+    private static bool IsListed(SettingsPage page) => (bool)ListedField.GetValue(page)!;
+
+    private static async Task ReadEntry(SettingsPage page, bool startListed)
+    {
+        Invoke(page, "ResetApiKeysEntryOwner");
+        SetListed(page, startListed);
+        await (Task)typeof(SettingsPage).GetMethod("RefreshApiKeysEntryAsync", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(page, null)!;
+    }
+
+    private static async Task EntryGateAsync(SettingsPage page, Wire wire, AuthService auth, int width)
+    {
+        string Shot(string state) => $"apikeys-entry-{state}-{width}.png";
+        var overview = (DependencyObject)page.FindName("SettingsOverviewPanel");
+        var tab = (Button)page.FindName("ApiKeysTab");
+        var search = (TextBox)page.FindName("SettingsSearchBox");
+        bool Card() => Descendants<Button>(overview).Any(button => Equals(button.Tag, "ApiKeys") && AutomationProperties.GetName(button).StartsWith("API Keys.", StringComparison.Ordinal));
+        bool InSidebar() => page.SidebarEntries.Any(entry => entry.Section == "ApiKeys");
+        void Expect(bool listed, string state)
+            => Check(IsListed(page) == listed && Card() == listed && InSidebar() == listed && (tab.Visibility == Visibility.Visible) == listed,
+                $"{state}: the entry {(listed ? "is" : "is not")} in the directory card, the navigation list and the sidebar entries (state {IsListed(page)}, card {Card()}, sidebar {InSidebar()}, tab {tab.Visibility})");
+
+        // Keys on: listed, and the key list is not even read.
+        wire.Reset(enabled: true, keys: 0);
+        await ReadEntry(page, false);
+        Expect(true, "keys on");
+        Check(wire.KeyListReads == 0, "keys on reads no key list");
+        Invoke(page, "ShowSettingsOverview");
+        await Capture((FrameworkElement)page, Shot("shown-overview"));
+
+        // Keys off but the profile still holds one: listed so it can be revoked.
+        wire.Reset(enabled: false, keys: 1);
+        await ReadEntry(page, false);
+        Expect(true, "keys off and a key held");
+        Check(wire.KeyListReads == 1, "keys off reads the key list once");
+
+        // A server without the scopes route: a key holder keeps the entry, a profile with no keys loses it.
+        wire.Reset(enabled: true, keys: 1); wire.NoScopesRoute = true;
+        await ReadEntry(page, false);
+        Expect(true, "scopes route missing and a key held");
+        wire.Reset(enabled: true, keys: 0); wire.NoScopesRoute = true;
+        await ReadEntry(page, true);
+        Expect(false, "scopes route missing and no keys");
+
+        // Keys unavailable: hidden, and the key list is never read.
+        wire.Reset(enabled: false, keys: 2); wire.Unavailable = true;
+        await ReadEntry(page, true);
+        Expect(false, "keys unavailable");
+        Check(wire.KeyListReads == 0, "unavailable keys read no key list");
+
+        // Keys off and nothing held: hidden. The page was showing it a moment ago, so this is the entry going away.
+        wire.Reset(enabled: false, keys: 0);
+        await ReadEntry(page, true);
+        Expect(false, "keys off and no keys");
+        Check(wire.KeyListReads == 1, "the key list was read once");
+        Invoke(page, "ShowSettingsOverview");
+        await Capture((FrameworkElement)page, Shot("hidden-overview"));
+        Check(((FrameworkElement)page.FindName("ConnectionsNavGroup")).Visibility == Visibility.Visible, "the Connections group keeps its other entries");
+        Invoke(page, "ShowSettingsDetail", page.FindName("PlaybackTab"));
+        await Capture((FrameworkElement)page, Shot("hidden-navigation"));
+        // A direct request for the section falls back to the overview, as the other gated entries do.
+        Invoke(page, "ShowSettingsDetail", page.FindName("ApiKeysTab"));
+        Check(((FrameworkElement)page.FindName("SettingsOverviewPanel")).Visibility == Visibility.Visible && ((FrameworkElement)page.FindName("ApiKeysPanel")).Visibility != Visibility.Visible,
+            "opening the API Keys section while it is not listed shows the overview");
+        // Search does not bring it back, in the overview or beside a section.
+        search.Text = "api keys"; await Task.Delay(150);
+        Check(!Card() || Descendants<Button>(overview).Where(button => Equals(button.Tag, "ApiKeys")).All(button => button.Visibility != Visibility.Visible), "search in the overview does not offer the entry");
+        search.Text = "";
+        Invoke(page, "ShowSettingsDetail", page.FindName("PlaybackTab"));
+        search.Text = "api keys"; await Task.Delay(150);
+        Check(tab.Visibility == Visibility.Collapsed, "search beside a section does not offer the entry");
+        search.Text = ""; await Task.Delay(150);
+        Check(tab.Visibility == Visibility.Collapsed, "clearing the search leaves the entry hidden");
+        Invoke(page, "ShowSettingsOverview");
+
+        // A late answer for a profile the user has left changes nothing for the new one.
+        wire.Reset(enabled: true, keys: 0);
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        wire.HoldScopes = hold;
+        Invoke(page, "ResetApiKeysEntryOwner"); SetListed(page, false);
+        var late = (Task)typeof(SettingsPage).GetMethod("RefreshApiKeysEntryAsync", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(page, null)!;
+        await Until(() => wire.ScopesWaiting);
+        auth.SelectProfile("p2", profile: new() { Id = "p2", Name = "Kids", IsPrimary = false });
+        hold.SetResult();
+        await late;
+        Check(!IsListed(page), "a keys-on answer that arrives after a profile switch does not list the entry for the new profile");
+        // A listed entry does not carry over to another profile either.
+        SetListed(page, true);
+        Invoke(page, "ResetApiKeysEntryOwner");
+        Check(IsListed(page), "the same profile keeps its answer between visits");
+        auth.SelectProfile("p1", profile: new() { Id = "p1", Name = "Primary", IsPrimary = true });
+        Invoke(page, "ResetApiKeysEntryOwner");
+        Check(!IsListed(page), "another profile starts with the entry hidden until its own answer arrives");
+        wire.Reset(enabled: true, keys: 0);
+        await ReadEntry(page, false);
+        Expect(true, "back on the first profile");
+        Invoke(page, "ShowSettingsOverview");
+    }
+
     private static ContentDialog? ApiKeyDialog(SettingsPage page) => (ContentDialog?)typeof(SettingsPage).GetField("_apiKeyDialog", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(page);
 
     private static async Task<ContentDialog> NextDialog(SettingsPage page)
@@ -193,6 +295,8 @@ internal static class ApiKeysNativeFixture
 
     private static async Task Open(SettingsPage page)
     {
+        // These cases are about the panel itself; the entry's gate has its own cases below.
+        SetListed(page, true);
         Invoke(page, "ShowSettingsOverview");
         Invoke(page, "ShowSettingsDetail", page.FindName("ApiKeysTab"));
         var header = (FrameworkElement)page.FindName("ApiKeysHeader");
@@ -276,12 +380,16 @@ internal static class ApiKeysNativeFixture
         private bool _enabled = true;
         private int _max = 5, _pageSize = 50, _next = 100;
         internal bool FailReads;
+        internal bool NoScopesRoute, Unavailable;
+        internal int KeyListReads;
+        internal TaskCompletionSource? HoldScopes;
+        internal bool ScopesWaiting;
         internal readonly List<JsonElement> Posts = [];
         internal readonly List<string> Deletes = [];
 
         internal void Reset(bool enabled, int keys, int max = 5, int pageSize = 50)
         {
-            _keys.Clear(); Posts.Clear(); Deletes.Clear(); FailReads = false;
+            _keys.Clear(); Posts.Clear(); Deletes.Clear(); FailReads = false; NoScopesRoute = false; Unavailable = false; KeyListReads = 0; HoldScopes = null; ScopesWaiting = false;
             _enabled = enabled; _max = max; _pageSize = pageSize;
             var seed = new (string Label, string? Profile, string? Used, string[] Scopes)[]
             {
@@ -300,11 +408,13 @@ internal static class ApiKeysNativeFixture
             var path = request.RequestUri!.AbsolutePath;
             if (path == "/api/v2/profiles")
                 return Json(new { items = new object[] { new { id = "p1", name = "Primary", is_primary = true }, new { id = "p2", name = "Kids", is_child = true } }, max_profiles = 5 });
+            if (path == "/api/v2/api-keys/scopes" && HoldScopes is { } hold) { ScopesWaiting = true; await hold.Task; }
+            if (path == "/api/v2/api-keys/scopes" && NoScopesRoute) return Json(new { title = "Not Found", status = 404 }, HttpStatusCode.NotFound);
             if (path == "/api/v2/api-keys/scopes")
                 return FailReads ? Json(new { title = "Server error", status = 500 }, HttpStatusCode.InternalServerError)
                     : Json(new
                     {
-                        available = true, user_keys_enabled = _enabled, max_user_keys = _max,
+                        available = !Unavailable, user_keys_enabled = _enabled, max_user_keys = _max,
                         scopes = new object[]
                         {
                             new { name = "catalog:read", description = "Browse the catalog", audience = "user" },
@@ -314,6 +424,7 @@ internal static class ApiKeysNativeFixture
                     });
             if (path == "/api/v2/api-keys" && request.Method == HttpMethod.Get)
             {
+                KeyListReads++;
                 if (FailReads) return Json(new { title = "Server error", status = 500 }, HttpStatusCode.InternalServerError);
                 var query = request.RequestUri.Query;
                 var offset = query.Contains("cursor=o") ? int.Parse(query[(query.IndexOf("cursor=o", StringComparison.Ordinal) + 8)..].Split('&')[0]) : 0;

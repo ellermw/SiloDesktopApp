@@ -515,6 +515,7 @@ public sealed partial class SettingsPage : Page
         var requestOwner = requests?.CaptureIdentityContext();
         if (_requestAvailabilityOwner != requestOwner) _requestsAvailable = false;
         _requestAvailabilityOwner = requestOwner;
+        ResetApiKeysEntryOwner();
         _ = ViewModel.OpenMarkerDetailsSettingsAsync();
         var receiver = App.Services.GetRequiredService<SiloPlayer.Services.SiloCast.SiloCastReceiverService>();
         receiver.StatusChanged -= OnSiloCastStatusChanged;
@@ -539,6 +540,7 @@ public sealed partial class SettingsPage : Page
         }
         finally { _selectingInitialSettingsSection = false; }
 
+        _ = RefreshApiKeysEntryAsync();
         var homePreferenceTask = ViewModel.ReloadNewEpisodesPreferenceCommand.ExecuteAsync(null);
         var stale = !_pageInitialized || DateTime.UtcNow - _loadedAtUtc > TimeSpan.FromMinutes(2);
         if (stale)
@@ -1055,6 +1057,7 @@ _webhookPlexAuthCts?.Cancel();
         WebhookSyncTab.Visibility = WebhookAvailable ? Visibility.Visible : Visibility.Collapsed;
         ProfilesTab.Visibility = AccountPasswordTab.Visibility = _canManageProfiles ? Visibility.Visible : Visibility.Collapsed;
         RequestsTab.Visibility = _requestsAvailable ? Visibility.Visible : Visibility.Collapsed;
+        ApiKeysTab.Visibility = _apiKeysListed ? Visibility.Visible : Visibility.Collapsed;
         var groups = new (string Label, (string Tag, string Label, string Description, string Glyph, string Search)[] Items)[]
         {
             (L("web.settings.nav.group.playback", "Playback"),
@@ -1096,7 +1099,7 @@ _webhookPlexAuthCts?.Cancel();
         };
 
         SidebarEntries = groups.SelectMany(group => group.Items
-            .Where(entry => !((entry.Tag is "Profiles" or "Account" or "Sessions") && !_canManageProfiles) && !(entry.Tag == "Requests" && !_requestsAvailable) && !(entry.Tag == "WebhookSync" && !WebhookAvailable))
+            .Where(entry => !((entry.Tag is "Profiles" or "Account" or "Sessions") && !_canManageProfiles) && !(entry.Tag == "Requests" && !_requestsAvailable) && !(entry.Tag == "ApiKeys" && !_apiKeysListed) && !(entry.Tag == "WebhookSync" && !WebhookAvailable))
             .Select(entry => new SettingsNavigationEntry(group.Label, entry.Tag, entry.Label, SettingsSearchText(entry.Tag, entry.Label, entry.Description, entry.Search)))).ToArray();
         SidebarEntriesChanged?.Invoke();
         foreach (var group in groups)
@@ -1115,6 +1118,7 @@ _webhookPlexAuthCts?.Cancel();
             {
                 if ((entry.Tag is "Profiles" or "Account" or "Sessions") && !_canManageProfiles || entry.Tag == "Requests" && !_requestsAvailable) continue;
                 if (entry.Tag == "WebhookSync" && !WebhookAvailable) continue;
+                if (entry.Tag == "ApiKeys" && !_apiKeysListed) continue;
                 var card = BuildSettingsOverviewCard(entry.Tag, entry.Label, entry.Description);
                 cards.Children.Add(card);
                 _settingsOverviewCards.Add(new SettingsOverviewCard(
@@ -1253,6 +1257,7 @@ _webhookPlexAuthCts?.Cancel();
     private void ShowSettingsDetail(Button button)
     {
         if (button.Tag is "WebhookSync" && !WebhookAvailable) { ShowSettingsOverview(); return; }
+        if (button.Tag is "ApiKeys" && !_apiKeysListed) { ShowSettingsOverview(); return; }
         if ((button.Tag is "Account" or "Profiles" or "Sessions") && !_canManageProfiles || button.Tag is "Requests" && !_requestsAvailable) { ShowSettingsOverview(); return; }
         _showingSettingsOverview = false;
         SettingsHeaderSubtitle.Text = AppStrings.Get("web.settings.layout.subtitle");
@@ -1333,6 +1338,7 @@ _webhookPlexAuthCts?.Cancel();
         foreach (var entry in entries)
         {
             if (ReferenceEquals(entry.Button, WebhookSyncTab) && !WebhookAvailable) { entry.Button.Visibility = Visibility.Collapsed; continue; }
+            if (ReferenceEquals(entry.Button, ApiKeysTab) && !_apiKeysListed) { entry.Button.Visibility = Visibility.Collapsed; continue; }
             if ((ReferenceEquals(entry.Button, ProfilesTab) || ReferenceEquals(entry.Button, AccountPasswordTab) || ReferenceEquals(entry.Button, SessionsTab)) && !_canManageProfiles || ReferenceEquals(entry.Button, RequestsTab) && !_requestsAvailable)
             {
                 entry.Button.Visibility = Visibility.Collapsed;
