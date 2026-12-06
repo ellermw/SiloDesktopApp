@@ -132,9 +132,20 @@ public class IssuesApi(SiloApiClient client)
     }
 
     /// <summary><c>POST /api/v2/issues/{id}/comments</c>. The answer is the new entry; read the report again for its timeline.</summary>
-    public Task<IssueActivityEntry> CommentAsync(string id, string body, ApiIdentityContext? owner = null, CancellationToken ct = default)
+    public Task<IssueActivityEntry> CommentAsync(string id, string body, ApiIdentityContext? owner = null, CancellationToken ct = default, bool trackerDisclosureShown = false)
         => ActAsync(id, null, () => client.SendIdentityBoundRequestAsync<IssueActivityEntry>(owner ?? CaptureIdentityContext(),
-            HttpMethod.Post, ReportPath(id) + "/comments", new Dictionary<string, object?> { ["body"] = body }, ct));
+            HttpMethod.Post, ReportPath(id) + "/comments", CommentBody(body, trackerDisclosureShown), ct));
+
+    /// <summary>
+    /// The comment body. <c>tracker_disclosure_shown</c> (official #5828) is sent only with <c>true</c>, which the caller gives only when the
+    /// report says its comments are shared with the tracker: a server without the member refuses an unknown one with 422.
+    /// </summary>
+    private static Dictionary<string, object?> CommentBody(string body, bool trackerDisclosureShown)
+    {
+        var content = new Dictionary<string, object?> { ["body"] = body };
+        if (trackerDisclosureShown) content["tracker_disclosure_shown"] = true;
+        return content;
+    }
 
     /// <summary><c>POST /api/v2/issues/{id}/resolve</c> ("It's fixed for me"): the answer reads the same whether it resolved or left a note.</summary>
     public Task<IssueReport> ResolveAsync(string id, ApiIdentityContext? owner = null, CancellationToken ct = default)

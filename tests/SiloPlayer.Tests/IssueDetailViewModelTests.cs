@@ -122,6 +122,21 @@ public sealed class IssueDetailViewModelTests
     }
 
     [Fact]
+    public async Task ACommentOnAReportSharedWithTheTrackerCarriesTheDisclosureFlag()
+    {
+        using var s = Create(request => request.Method == HttpMethod.Post
+            ? IssueWire.Json(IssueFixtures.CommentEntry, HttpStatusCode.Created) : IssueWire.Json(IssueFixtures.EpisodeReportSharedComments));
+        await s.Model.LoadAsync("rep-1");
+        Assert.True(s.Model.Report!.CommentsSharedWithTracker);
+
+        var outcome = await s.Model.CommentAsync("Still happens.");
+        await s.Model.PendingRefresh;
+
+        Assert.True(outcome.Succeeded);
+        Assert.Equal("""{"body":"Still happens.","tracker_disclosure_shown":true}""", s.Harness.Wire.Calls.Single(call => call.Method == HttpMethod.Post).Body);
+    }
+
+    [Fact]
     public async Task ARefusedCommentToastsTheServersWordsAndStillRereads()
     {
         using var s = Create(request => request.Method == HttpMethod.Post

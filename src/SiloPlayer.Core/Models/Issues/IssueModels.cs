@@ -17,6 +17,10 @@ public sealed class IssueFeatureStatus
     public bool CommentsSupported { get; set; }
     public string Revision { get; set; } = "";
     public bool SharedWithTracker { get; set; }
+    /// <summary>Official #5828: the categories that go to the tracker while <see cref="SharedWithTracker"/> is true; empty means every category. Absent on older servers.</summary>
+    public List<string> TrackerCategories { get; set; } = [];
+    /// <summary>Official #5828: comments on new issues also go to the tracker. Absent (false) on older servers.</summary>
+    public bool CommentsSharedWithTracker { get; set; }
     public string State { get; set; } = "";
 
     /// <summary>WebUI <c>canReportIssues</c>: the feature is available and this viewer may use it.</summary>
@@ -31,12 +35,13 @@ public sealed class IssueFeatureStatus
     {
         var copy = (IssueFeatureStatus)MemberwiseClone();
         copy.Categories = [.. Categories];
+        copy.TrackerCategories = [.. TrackerCategories];
         return copy;
     }
 
     internal bool SameAs(IssueFeatureStatus other) =>
-        Allowed == other.Allowed && CommentsSupported == other.CommentsSupported && SharedWithTracker == other.SharedWithTracker &&
-        State == other.State && Revision == other.Revision && Categories.SequenceEqual(other.Categories);
+        Allowed == other.Allowed && CommentsSupported == other.CommentsSupported && SharedWithTracker == other.SharedWithTracker && CommentsSharedWithTracker == other.CommentsSharedWithTracker &&
+        State == other.State && Revision == other.Revision && Categories.SequenceEqual(other.Categories) && TrackerCategories.SequenceEqual(other.TrackerCategories);
 }
 
 /// <summary><c>IssueTargetRef</c>: what a new report is about.</summary>
@@ -141,6 +146,8 @@ public sealed class IssueReport
     public long? PositionMs { get; set; }
     public string? ResolutionNote { get; set; }
     public bool PlaybackAttached { get; set; }
+    /// <summary>Official #5828: comments on this report also go to the server's outside issue tracker; say so where the viewer writes one. Absent (false) on older servers.</summary>
+    public bool CommentsSharedWithTracker { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
     public DateTimeOffset? ResolvedAt { get; set; }

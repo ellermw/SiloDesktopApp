@@ -125,10 +125,12 @@
                     <TextBlock x:Name="CommentLabel" Text="Add a comment" loc:Localized.Text="web.issues.detail.commentLabel" FontSize="14" LineHeight="14"
                                LineStackingStrategy="BlockLineHeight" FontWeight="Medium" />
                     <TextBox x:Name="CommentBox" Style="{StaticResource DarkTextBoxStyle}" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="64" Padding="12,8"
-                             Background="Transparent" PlaceholderText="Only you and the admins see comments" loc:Localized.Placeholder="web.issues.detail.commentPlaceholder"
+                             Background="Transparent"
                              TextChanged="CommentBox_TextChanged" />
                     <TextBlock x:Name="CommentTooLongText" FontSize="12" LineHeight="16" LineStackingStrategy="BlockLineHeight" TextWrapping="Wrap"
                                Foreground="{StaticResource ErrorBrush}" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite" />
+                    <TextBlock x:Name="CommentSharedText" Text="Comments also go to the issue tracker your server's administrators use." loc:Localized.Text="web.issues.detail.commentSharedWithTracker"
+                               FontSize="12" LineHeight="16" LineStackingStrategy="BlockLineHeight" TextWrapping="Wrap" Foreground="{StaticResource SecondaryTextBrush}" Visibility="Collapsed" />
                     <Button x:Name="SendCommentButton" Click="SendComment_Click" Style="{StaticResource AccentButtonStyle}" MinHeight="32" Padding="12,6"
                             HorizontalAlignment="Left" IsEnabled="False" Content="Send comment" loc:Localized.Content="web.issues.detail.commentSend" />
                 </StackPanel>

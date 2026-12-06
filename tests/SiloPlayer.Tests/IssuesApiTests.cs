@@ -38,6 +38,22 @@ public sealed class IssuesApiTests
         Assert.True(status.CanReport);
     }
 
+    [Fact]
+    public async Task TheTrackerCommentRelayMembersOfTheStatusAreReadAndAbsentOnOlderServers()
+    {
+        using var h = new IssueHarness();
+        h.Wire.Respond = _ => IssueWire.Json(IssueFixtures.StatusSharedComments);
+        var shared = (await h.Api.GetStatusAsync(h.Api.CaptureContext())).Value!;
+        Assert.True(shared.CommentsSharedWithTracker);
+        Assert.Equal(["video", "audio"], shared.TrackerCategories);
+        Assert.False(shared.SameAs(new IssueFeatureStatus { Allowed = true, CommentsSupported = true, SharedWithTracker = true, State = "available", Revision = "rev-3", Categories = [.. shared.Categories] }));
+
+        h.Wire.Respond = _ => IssueWire.Json(IssueFixtures.StatusAvailable);
+        var older = (await h.Api.GetStatusAsync(h.Api.CaptureContext())).Value!;
+        Assert.False(older.CommentsSharedWithTracker);
+        Assert.Empty(older.TrackerCategories);
+    }
+
     [Theory]
     [InlineData("available", true, true)]
     [InlineData("available", false, false)]
@@ -362,6 +378,18 @@ public sealed class IssuesApiTests
         Assert.Equal("""{"body":"Still happens."}""", call.Body);
         Assert.Equal(("a-9", "comment", "you", "Still happens."), (entry.Id, entry.Kind, entry.Author, entry.Body));
         Assert.Equal([new IssueReportsChange("rep-1", null, false)], changes);
+    }
+
+    [Fact]
+    public async Task ACommentSaysTheViewerWasToldItIsSharedOnlyWhenTheCallerSaysSo()
+    {
+        using var h = new IssueHarness();
+        h.Wire.Respond = _ => IssueWire.Json(IssueFixtures.CommentEntry, HttpStatusCode.Created);
+
+        await h.Api.CommentAsync("rep-1", "Shared.", trackerDisclosureShown: true);
+        await h.Api.CommentAsync("rep-1", "Plain.", trackerDisclosureShown: false);
+
+        Assert.Equal(["""{"body":"Shared.","tracker_disclosure_shown":true}""", """{"body":"Plain."}"""], h.Wire.Calls.Select(call => call.Body));
     }
 
     [Theory]

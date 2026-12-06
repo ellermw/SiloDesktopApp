@@ -130,6 +130,8 @@ public sealed partial class AdminIssuesPage
             {
                 var heading = new LogsWrapPanel { Spacing = 8, RowSpacing = 4 };
                 heading.Children.Add(Pill(AdminIssueSheet.Audience(issue, entry)));
+                if (AdminIssueSheet.RelayStateLabel(entry) is { } relay)
+                    heading.Children.Add(WithId(IssueUi.SmallSecondaryBadge(relay), "AdminIssueRelay_" + entry.Id));
                 entries.Children.Add(IssueUi.ActivityItem(AdminIssueSheet.Author(issue, entry), entry.CreatedAt,
                     entry.Kind, entry.StatusTo, entry.Body, heading));
             }

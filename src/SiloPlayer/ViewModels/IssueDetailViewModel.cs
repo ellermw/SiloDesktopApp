@@ -90,8 +90,15 @@ public sealed partial class IssueDetailViewModel : ObservableObject
         _visit?.Cancel();
     }
 
-    public Task<IssueActionOutcome> CommentAsync(string text) =>
-        ActAsync(id => _api.CommentAsync(id, text.Trim()), success: null, reopen: false);
+    /// <summary>
+    /// Adds a comment. When the report says its comments go to the tracker (<c>comments_shared_with_tracker</c>) the form told the viewer so,
+    /// and the comment says it was shown (<c>tracker_disclosure_shown</c>); without that the comment stays on the server.
+    /// </summary>
+    public Task<IssueActionOutcome> CommentAsync(string text)
+    {
+        var sharingShown = Report is { CommentsSharedWithTracker: true };
+        return ActAsync(id => _api.CommentAsync(id, text.Trim(), trackerDisclosureShown: sharingShown), success: null, reopen: false);
+    }
 
     /// <summary>"It's fixed for me".</summary>
     public Task<IssueActionOutcome> ResolveAsync() =>

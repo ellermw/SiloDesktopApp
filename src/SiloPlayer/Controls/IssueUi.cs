@@ -34,6 +34,17 @@ internal static class IssueUi
         return badge;
     }
 
+    /// <summary>A secondary badge at <c>text-[0.625rem]</c> (10px): the timeline's "Sent to tracker" states (rounded-md).</summary>
+    internal static Border SmallSecondaryBadge(string label)
+    {
+        var badge = SecondaryBadge(label);
+        var text = (TextBlock)badge.Child;
+        text.FontSize = 10;
+        text.LineHeight = 14;
+        badge.CornerRadius = new CornerRadius(6);
+        return badge;
+    }
+
     private static Border Badge(string label)
     {
         var text = new TextBlock
