@@ -364,6 +364,8 @@ func TestGatewayHeaders(t *testing.T) {
 		"X-Silo-Device-Id: dev",
 		"X-Silo-Device-Id: dev2",
 		"Silo-Playback-Session: s1",
+		"X-Profile-Id: p1",
+		"X-Profile-Token: profile-token",
 		"Accept-Encoding: gzip, br",
 		"X-Custom: one",
 		"Cookie: session=1",
@@ -399,6 +401,8 @@ func TestGatewayHeaders(t *testing.T) {
 		"User-Agent":            {"SiloPlayer/1.0"},
 		"X-Silo-Device-Id":      {"dev", "dev2"},
 		"Silo-Playback-Session": {"s1"},
+		"X-Profile-Id":          {"p1"},
+		"X-Profile-Token":       {"profile-token"},
 		"Accept-Encoding":       {"identity"},
 	}
 	if len(r.Header) != len(want) {

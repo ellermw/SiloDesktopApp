@@ -48,6 +48,10 @@ var forwardedHeaders = map[string]bool{
 	"Accept-Language":     true,
 	"Authorization":       true,
 	"User-Agent":          true,
+	// The app's profile identity. Some media routes (subtitle reads) are
+	// authorized by it, on the regular path and on this one alike.
+	"X-Profile-Id":    true,
+	"X-Profile-Token": true,
 }
 
 // hopByHop lists the hop-by-hop response headers of RFC 9110, section 7.6.1,
