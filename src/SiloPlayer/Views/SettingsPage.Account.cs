@@ -520,7 +520,7 @@ public sealed partial class SettingsPage
         {
             if (generation != _deviceDetailGeneration) return;
             host.Children.Clear();
-            host.Children.Add(ErrorText($"Device settings could not be loaded: {ex.DisplayMessage()}"));
+            host.Children.Add(DeviceSettingsLoadError(ex, generation, reload));
         }
     }
 
@@ -975,6 +975,10 @@ public sealed partial class SettingsPage
                 AddDevicePanelButton(group, api, device, values, definition.Key, definition.Label, definition.Description,
                     L("web.settings.deviceSettingGroups.changeAppearance", "Change how they look"), changeWrites);
                 if (((StackPanel)group.Child).Children.LastOrDefault() is Grid panelRow) SetSettingsEnabled(panelRow, writable);
+                return;
+            case "panel" when definition.Key == SubtitlePreferences.BrightnessKey:
+                AddDeviceBrightnessButton(group, api, device, values, definition, changeWrites);
+                if (((StackPanel)group.Child).Children.LastOrDefault() is Grid brightnessRow) SetSettingsEnabled(brightnessRow, writable);
                 return;
             default:
                 var text = new TextBox { Text = current, MinWidth = 180, MaxWidth = 280 };

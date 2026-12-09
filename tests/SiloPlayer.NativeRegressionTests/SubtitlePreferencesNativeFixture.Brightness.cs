@@ -5,6 +5,7 @@ using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Controls;
@@ -36,7 +37,9 @@ internal static partial class SubtitlePreferencesNativeFixture
             }
             finally { dialog.Hide(); await showing; }
             Require(server.Seen.All(row => !row.Contains("subtitle_brightness")), "revision 31 is never asked for or sent subtitle brightness");
-            Program.Log("PASS: subtitle brightness revision 31: no controls, no reads, no writes.");
+            await CheckDeviceBrightnessAbsentAsync(page);
+            Require(server.Seen.All(row => !row.Contains("subtitle_brightness")), "revision 31 device settings never ask for or send subtitle brightness");
+            Program.Log("PASS: subtitle brightness revision 31: no controls, no reads, no writes (Settings, player panel, Your Devices).");
         });
 
         await RunBrightnessCaseAsync(parent, services, 32, async (page, vm, player, server) =>
@@ -97,6 +100,7 @@ internal static partial class SubtitlePreferencesNativeFixture
             server.Profile = new(50, 40, 20); server.Device = null;
             await CheckBrightnessPanelAsync(parent, player, server);
             await CheckBrightnessPlayerAsync(player, server);
+            await CheckDeviceBrightnessAsync(page, server);
             Program.Log("PASS: subtitle brightness revision 32: Settings section, preview range, device row edit, reset, panel and mpv properties per range.");
         });
     }
@@ -225,6 +229,7 @@ internal static partial class SubtitlePreferencesNativeFixture
     private sealed class BrightnessServer(int revision) : HttpMessageHandler
     {
         public SubtitleBrightness? Profile, Device;
+        public bool FailDeviceEffective;
         public List<string> Writes { get; } = [];
         public List<string> Seen { get; } = [];
 
@@ -233,9 +238,11 @@ internal static partial class SubtitlePreferencesNativeFixture
             var uri = request.RequestUri!;
             Seen.Add(request.Method + " " + Uri.UnescapeDataString(uri.PathAndQuery));
             if (uri.AbsolutePath.EndsWith("/contract/capabilities"))
-                return Json(JsonSerializer.Serialize(new { api_version = 1, manifest_revision = revision, supports_batched_effective = true }));
+                return Json(JsonSerializer.Serialize(new { api_version = 1, manifest_revision = revision, supports_batched_effective = true, supports_idempotent_writes = true }));
             if (uri.AbsolutePath.EndsWith("/values/effective"))
             {
+                if (FailDeviceEffective && uri.Query.Contains("device_id="))
+                    return new HttpResponseMessage(HttpStatusCode.InternalServerError) { Content = new StringContent("{}") };
                 var items = new JsonArray
                 {
                     new JsonObject { ["key"] = SubtitlePreferences.AppearanceKey, ["source"] = "default", ["value"] = new JsonObject() },
@@ -244,7 +251,7 @@ internal static partial class SubtitlePreferencesNativeFixture
                 if (uri.Query.Contains("subtitle_brightness"))
                 {
                     var (value, source) = Device is { } device ? (device, "profile_device") : Profile is { } profile ? (profile, "profile") : (SubtitleBrightness.Default, "default");
-                    items.Add(new JsonObject { ["key"] = SubtitlePreferences.BrightnessKey, ["source"] = source, ["value"] = JsonNode.Parse(value.ToJson()) });
+                    items.Add(new JsonObject { ["key"] = SubtitlePreferences.BrightnessKey, ["source"] = source, ["scope"] = source == "default" ? null : source, ["value"] = JsonNode.Parse(value.ToJson()) });
                 }
                 return Json(new JsonObject { ["items"] = items }.ToJsonString());
             }
