@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.DirectConnections;
+using SiloPlayer.Core.Models.Playback;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.DirectConnections;
 using static SiloPlayer.Tests.DirectConnectionSamples;

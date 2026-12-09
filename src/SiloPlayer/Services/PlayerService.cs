@@ -5885,8 +5885,12 @@ public partial class PlayerService : IDisposable
         double ResumeAfterLoadSeconds,
         double TimelineOffsetSeconds,
         double? DurationSeconds,
-        bool CanSeekAnywhere,
-        DirectMediaSessionTransport? DirectTransport = null);
+        bool CanSeekAnywhere)
+    {
+        // Not a constructor parameter: the native regression fixtures build this record by reflection with the seven
+        // positional values above.
+        public DirectMediaSessionTransport? DirectTransport { get; init; }
+    }
 
     /// <summary>
     /// Converts the semantic playback decision returned by /playback/start into
@@ -5924,8 +5928,10 @@ public partial class PlayerService : IDisposable
             ResumeAfterLoadSeconds: 0,
             TimelineOffsetSeconds: Math.Max(0, session.TimelineOffsetSeconds),
             DurationSeconds: knownDuration,
-            CanSeekAnywhere: session.CanSeekAnywhere,
-            DirectTransport: directTransport));
+            CanSeekAnywhere: session.CanSeekAnywhere)
+        {
+            DirectTransport = directTransport,
+        });
     }
 
     private static double? GetKnownDuration(PlaybackStartResponse session, FileVersion version)
