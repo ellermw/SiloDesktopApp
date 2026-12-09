@@ -112,6 +112,22 @@ public sealed class AdminUserResourceRulesTests
     }
 
     [Fact]
+    public void AdminAccountsHaveUnlimitedQuotaWhateverLayersSay()
+    {
+        var account = new AdminRequestSource("account");
+        var group = new AdminRequestSource("group", "Kids");
+        var serverOnly = AdminRequestAccess.Resolve([], Server, "admin");
+        Assert.True(serverOnly.Quota.Unlimited); Assert.Equal("server", serverOnly.QuotaSource.Kind); Assert.False(serverOnly.AutoApprove);
+        var withCustom = AdminRequestAccess.Resolve(
+            [(account, new AdminRequestLayer("custom", 1, 1, "auto")), (group, new AdminRequestLayer("custom", 2, 7, "manual"))],
+            Server, "admin");
+        Assert.True(withCustom.Quota.Unlimited); Assert.Equal("server", withCustom.QuotaSource.Kind);
+        Assert.True(withCustom.AutoApprove); Assert.Equal(account, withCustom.ApprovalSource);
+        var normal = AdminRequestAccess.Resolve([(account, new AdminRequestLayer("custom", 1, 1, "auto"))], Server, "user");
+        Assert.False(normal.Quota.Unlimited); Assert.Equal(1, normal.Quota.Max); Assert.Equal(account, normal.QuotaSource);
+    }
+
+    [Fact]
     public void RequestTermsChangesReportOnlyWhatMembersSee()
     {
         var strict = new AdminRequestLayer("custom", 1, 1, "manual"); var open = new AdminRequestLayer("unlimited", null, null, "auto");

@@ -227,6 +227,8 @@ public sealed class AdminUserAccountEditTests
         Assert.Equal((10L, 7L), (passes.Max, passes.Days));
         Assert.Null(AdminRequestTermsResolver.Inherited(User(), null, settings));
         var admin = User(); admin["role"] = "admin";
-        Assert.Equal(10L, AdminRequestTermsResolver.Inherited(admin, null, settings)!.Max);
+        var adminTerms = AdminRequestTermsResolver.Inherited(admin, null, settings)!;
+        Assert.True(adminTerms.Unlimited); Assert.False(adminTerms.QuotaFromGroup);
+        Assert.False(adminTerms.ApprovalFromGroup); Assert.False(adminTerms.AutoApprove);
     }
 }

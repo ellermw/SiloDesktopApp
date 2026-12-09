@@ -7,7 +7,8 @@ public static class AdminUserRequestTerms
     public static string Describe(JsonObject user, JsonObject? account, JsonObject? group, JsonObject? defaults, bool inherited = false)
     {
         if (defaults == null || account == null) return "Request terms unavailable; no defaults were assumed.";
-        var grouped = user.Text("role") != "admin" && user.Text("access_group_id").Length > 0;
+        var admin = user.Text("role") == "admin";
+        var grouped = !admin && user.Text("access_group_id").Length > 0;
         if (grouped && group == null) return "Group request terms unavailable; no server fallback was assumed.";
         var layers = new List<(string Source, JsonObject Layer)>();
         if (!inherited) layers.Add(("Account", account));
@@ -31,6 +32,7 @@ public static class AdminUserRequestTerms
                 if (limit.Layer.Count("window_days") > 0) window = limit.Layer.Count("window_days");
             }
         }
+        if (admin) { maximum = -1; quotaSource = "Server default"; }
         var approval = layers.FirstOrDefault(row => row.Layer.Text("approval_mode") is "manual" or "auto");
         var automatic = approval.Layer == null ? defaults.Flag("global_auto_approval_enabled") : approval.Layer.Text("approval_mode") == "auto";
         var quota = maximum < 0 ? "Unlimited" : maximum == 0 ? "No new requests (0 per " + window + " days; not an account block)" : maximum + " per " + window + " days";

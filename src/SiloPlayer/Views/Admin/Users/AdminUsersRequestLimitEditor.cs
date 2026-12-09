@@ -18,17 +18,20 @@ internal sealed class RequestLimitEditor : AdminUsersCardEditor
 {
     private readonly InheritedRequestTerms? _inherited;
     private readonly string? _groupName;
-    private ComboBox _approval = null!, _limit = null!;
-    private TextBox _max = null!, _window = null!;
-    private TextBlock _approvalHint = null!, _limitHint = null!, _zeroHint = null!, _maxProblem = null!, _windowProblem = null!;
-    private StackPanel _customRow = null!;
+    private readonly bool _showLimit;
+    private ComboBox _approval = null!;
+    private ComboBox? _limit;
+    private TextBox? _max, _window;
+    private TextBlock _approvalHint = null!;
+    private TextBlock? _limitHint, _zeroHint, _maxProblem, _windowProblem;
+    private StackPanel? _customRow;
     private AdminRequestLimitDraft _draft = new("inherit", "inherit", "", "");
     private string _seedMax = "", _seedWindow = "";
     private bool _syncing, _legacy;
 
-    internal RequestLimitEditor(JsonObject saved, AccessEditorContext context, InheritedRequestTerms? inherited, string? groupName, string seedMax, string seedWindow) : base(saved, context)
+    internal RequestLimitEditor(JsonObject saved, AccessEditorContext context, InheritedRequestTerms? inherited, string? groupName, string seedMax, string seedWindow, bool showLimit = true) : base(saved, context)
     {
-        _inherited = inherited; _groupName = groupName; _seedMax = seedMax; _seedWindow = seedWindow;
+        _inherited = inherited; _groupName = groupName; _seedMax = seedMax; _seedWindow = seedWindow; _showLimit = showLimit;
         Labels["approval_mode"] = T("web.admin.common.requestLimits.approval");
         Labels["limit_mode"] = T("web.admin.common.requestLimits.limit"); Labels["max_requests"] = Labels["limit_mode"]; Labels["window_days"] = Labels["limit_mode"];
         Start();
@@ -63,44 +66,51 @@ internal sealed class RequestLimitEditor : AdminUsersCardEditor
         _approvalHint = Text("", 12, true);
         grid.Children.Add(Field(Labels["approval_mode"], _approval, _approvalHint));
 
-        _limit = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
-        AutomationProperties.SetAutomationId(_limit, "RequestLimit"); AutomationProperties.SetName(_limit, Labels["limit_mode"]);
-        _limit.Items.Add(new ComboBoxItem { Content = InheritLabel, Tag = "inherit" });
-        _limit.Items.Add(new ComboBoxItem { Content = T("web.admin.common.requestLimits.limitCustom"), Tag = "custom" });
-        _limit.Items.Add(new ComboBoxItem { Content = T("web.admin.common.requestLimits.limitNone"), Tag = "unlimited" });
-        _max = new TextBox { Width = 80, InputScope = new InputScope { Names = { new InputScopeName(InputScopeNameValue.Number) } } };
-        _window = new TextBox { Width = 80, InputScope = new InputScope { Names = { new InputScopeName(InputScopeNameValue.Number) } } };
-        AutomationProperties.SetName(_max, T("web.admin.common.requestLimits.maxRequestsLabel")); AutomationProperties.SetAutomationId(_max, "RequestLimitMax");
-        AutomationProperties.SetName(_window, T("web.admin.common.requestLimits.windowDaysLabel")); AutomationProperties.SetAutomationId(_window, "RequestLimitWindow");
-        _customRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        _customRow.Children.Add(_max);
-        _customRow.Children.Add(new TextBlock { Text = "requests per", VerticalAlignment = VerticalAlignment.Center, Foreground = Brush("SecondaryTextBrush"), FontSize = 14 });
-        _customRow.Children.Add(_window);
-        _customRow.Children.Add(new TextBlock { Text = "days", VerticalAlignment = VerticalAlignment.Center, Foreground = Brush("SecondaryTextBrush"), FontSize = 14 });
-        _limitHint = Text("", 12, true); _zeroHint = Text(T("web.admin.common.requestLimits.zeroHint", ("subject", "account")), 12, true);
-        _maxProblem = Problem(); _windowProblem = Problem();
-        _maxProblem.HorizontalAlignment = _windowProblem.HorizontalAlignment = HorizontalAlignment.Left; _maxProblem.TextAlignment = _windowProblem.TextAlignment = TextAlignment.Left;
-        var limit = Field(Labels["limit_mode"], _limit, _customRow, _limitHint, _zeroHint, _maxProblem, _windowProblem);
-        Grid.SetColumn(limit, 1);
-        grid.Children.Add(limit);
+        if (_showLimit)
+        {
+            _limit = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
+            AutomationProperties.SetAutomationId(_limit, "RequestLimit"); AutomationProperties.SetName(_limit, Labels["limit_mode"]);
+            _limit.Items.Add(new ComboBoxItem { Content = InheritLabel, Tag = "inherit" });
+            _limit.Items.Add(new ComboBoxItem { Content = T("web.admin.common.requestLimits.limitCustom"), Tag = "custom" });
+            _limit.Items.Add(new ComboBoxItem { Content = T("web.admin.common.requestLimits.limitNone"), Tag = "unlimited" });
+            _max = new TextBox { Width = 80, InputScope = new InputScope { Names = { new InputScopeName(InputScopeNameValue.Number) } } };
+            _window = new TextBox { Width = 80, InputScope = new InputScope { Names = { new InputScopeName(InputScopeNameValue.Number) } } };
+            AutomationProperties.SetName(_max, T("web.admin.common.requestLimits.maxRequestsLabel")); AutomationProperties.SetAutomationId(_max, "RequestLimitMax");
+            AutomationProperties.SetName(_window, T("web.admin.common.requestLimits.windowDaysLabel")); AutomationProperties.SetAutomationId(_window, "RequestLimitWindow");
+            _customRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            _customRow.Children.Add(_max);
+            _customRow.Children.Add(new TextBlock { Text = "requests per", VerticalAlignment = VerticalAlignment.Center, Foreground = Brush("SecondaryTextBrush"), FontSize = 14 });
+            _customRow.Children.Add(_window);
+            _customRow.Children.Add(new TextBlock { Text = "days", VerticalAlignment = VerticalAlignment.Center, Foreground = Brush("SecondaryTextBrush"), FontSize = 14 });
+            _limitHint = Text("", 12, true); _zeroHint = Text(T("web.admin.common.requestLimits.zeroHint", ("subject", "account")), 12, true);
+            _maxProblem = Problem(); _windowProblem = Problem();
+            _maxProblem.HorizontalAlignment = _windowProblem.HorizontalAlignment = HorizontalAlignment.Left; _maxProblem.TextAlignment = _windowProblem.TextAlignment = TextAlignment.Left;
+            var limit = Field(Labels["limit_mode"], _limit, _customRow, _limitHint, _zeroHint, _maxProblem, _windowProblem);
+            Grid.SetColumn(limit, 1);
+            grid.Children.Add(limit);
+        }
         AdaptiveColumns(grid);
         Root.Children.Add(grid);
 
         _syncing = true;
-        Select(_approval, _draft.Approval); Select(_limit, _draft.Limit); _max.Text = _draft.MaxRequests; _window.Text = _draft.WindowDays;
+        Select(_approval, _draft.Approval);
+        if (_showLimit) { Select(_limit!, _draft.Limit); _max!.Text = _draft.MaxRequests; _window!.Text = _draft.WindowDays; }
         _syncing = false;
         _approval.SelectionChanged += (_, _) => { if (!_syncing && _approval.SelectedItem is ComboBoxItem { Tag: string tag }) { _draft = _draft with { Approval = tag }; Update(); } };
-        _limit.SelectionChanged += (_, _) =>
+        if (_showLimit)
         {
-            if (_syncing || _limit.SelectedItem is not ComboBoxItem { Tag: string tag }) return;
-            // Custom with nothing typed starts from the inherited limit, else the server's own.
-            _draft = tag == "custom" && _draft.MaxRequests.Length == 0 && _draft.WindowDays.Length == 0
-                ? _draft with { Limit = tag, MaxRequests = _seedMax, WindowDays = _seedWindow } : _draft with { Limit = tag };
-            _syncing = true; _max.Text = _draft.MaxRequests; _window.Text = _draft.WindowDays; _syncing = false;
-            Update();
-        };
-        _max.TextChanged += (_, _) => { if (!_syncing) { _draft = _draft with { MaxRequests = _max.Text }; Update(); } };
-        _window.TextChanged += (_, _) => { if (!_syncing) { _draft = _draft with { WindowDays = _window.Text }; Update(); } };
+            _limit!.SelectionChanged += (_, _) =>
+            {
+                if (_syncing || _limit.SelectedItem is not ComboBoxItem { Tag: string tag }) return;
+                // Custom with nothing typed starts from the inherited limit, else the server's own.
+                _draft = tag == "custom" && _draft.MaxRequests.Length == 0 && _draft.WindowDays.Length == 0
+                    ? _draft with { Limit = tag, MaxRequests = _seedMax, WindowDays = _seedWindow } : _draft with { Limit = tag };
+                _syncing = true; _max!.Text = _draft.MaxRequests; _window!.Text = _draft.WindowDays; _syncing = false;
+                Update();
+            };
+            _max!.TextChanged += (_, _) => { if (!_syncing) { _draft = _draft with { MaxRequests = _max.Text }; Update(); } };
+            _window!.TextChanged += (_, _) => { if (!_syncing) { _draft = _draft with { WindowDays = _window.Text }; Update(); } };
+        }
         Describe();
     }
 
@@ -125,12 +135,14 @@ internal sealed class RequestLimitEditor : AdminUsersCardEditor
     {
         var approvalHint = _draft.Approval == "inherit" && _inherited != null
             ? Group(_inherited.ApprovalFromGroup, _inherited.AutoApprove ? T("web.admin.common.requestAccess.approvedAutomatically") : T("web.admin.common.requestAccess.adminApproves")) : "";
+        Say(_approvalHint, approvalHint, false);
+        if (!_showLimit) return;
         var limitHint = _draft.Limit == "inherit" && _inherited != null ? Group(_inherited.QuotaFromGroup, Quota(_inherited)) : "";
-        Say(_approvalHint, approvalHint, false); Say(_limitHint, limitHint, false);
-        _customRow.Visibility = _draft.Custom ? Visibility.Visible : Visibility.Collapsed;
-        _zeroHint.Visibility = _draft.IsZero ? Visibility.Visible : Visibility.Collapsed;
-        Say(_maxProblem, _draft.Custom && !_draft.MaxOk ? T("web.admin.common.requestAccess.errorMaxRequests") : null);
-        Say(_windowProblem, _draft.Custom && !_draft.WindowOk ? T("web.admin.common.requestAccess.errorWindowDays") : null);
+        Say(_limitHint!, limitHint, false);
+        _customRow!.Visibility = _draft.Custom ? Visibility.Visible : Visibility.Collapsed;
+        _zeroHint!.Visibility = _draft.IsZero ? Visibility.Visible : Visibility.Collapsed;
+        Say(_maxProblem!, _draft.Custom && !_draft.MaxOk ? T("web.admin.common.requestAccess.errorMaxRequests") : null);
+        Say(_windowProblem!, _draft.Custom && !_draft.WindowOk ? T("web.admin.common.requestAccess.errorWindowDays") : null);
     }
 
     private static void Say(TextBlock block, string text, bool _) { block.Text = text; block.Visibility = text.Length == 0 ? Visibility.Collapsed : Visibility.Visible; }

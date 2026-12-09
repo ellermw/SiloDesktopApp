@@ -122,6 +122,9 @@ internal static class AdminUsersNativeFixture
                 return MoreUsers ? Json("{\"items\":[" + everyone + "],\"page\":{\"has_more\":true,\"next_cursor\":\"c2\"}}") : Items(everyone);
             }
             if (path == "/api/v2/admin/users/2") return Json(RichTarget().ToJsonString(), "\"account-" + Version + "\"");
+            if (path == "/api/v2/admin/users/5") return Json("{\"id\":\"5\",\"username\":\"Carol Admin\",\"email\":\"carol@example.test\",\"role\":\"admin\",\"is_owner\":false,\"enabled\":true,\"password_login\":true,\"password_change_required\":false,\"break_glass\":false,\"access_group_id\":null,\"max_profiles\":null,\"created_at\":\"2026-02-11T19:45:00Z\",\"updated_at\":\"" + RichUpdated + "\",\"last_active_at\":\"" + RichActive + "\",\"effective_policy\":{\"max_profiles\":3,\"max_streams\":0,\"max_transcodes\":0,\"transcode_allowed\":true,\"audio_transcode_allowed\":true,\"max_playback_quality\":\"any\",\"max_remote_stream_bitrate_kbps\":0,\"max_local_stream_bitrate_kbps\":0,\"download_allowed\":true,\"download_transcode_allowed\":true,\"requests_allowed\":true,\"permissions\":[],\"library_ids\":null}}", "\"admin-5\"");
+            if (path == "/api/v2/admin/request-users/5/limit") return Json("""{"user_id":"5","limit_mode":"custom","max_requests":2,"window_days":7,"approval_mode":"inherit"}""", "\"quota-5\"");
+            if (path == "/api/v2/admin/request-users/5/usage") return Json("""{"requests_enabled":true,"allowed":true,"unlimited":true,"used":0,"max_requests":0,"window_days":7}""");
             if (path == "/api/v2/libraries") return Items("{\"id\":\"l1\",\"name\":\"Movies\",\"type\":\"movie\",\"enabled\":true},{\"id\":\"l2\",\"name\":\"TV Shows\",\"type\":\"series\",\"enabled\":true},{\"id\":\"l3\",\"name\":\"Music\",\"type\":\"music\",\"enabled\":false}");
             if (path == "/api/v2/admin/access-groups") return Items("{\"id\":\"g1\",\"name\":\"Family\"},{\"id\":\"g2\",\"name\":\"Guests\"}");
             if (path == "/api/v2/admin/invitations") return Items(InvitationText());
@@ -1292,6 +1295,32 @@ internal static class AdminUsersNativeFixture
                 server.GroupCapability = null; server.ResetGroup();
                 readerField.SetValue(users, new AdminUsersGroupManagementReader());
             }
+            // Normal user vs admin account Requests card and Edit limit dialog (official #5926).
+            await Show("2", "access");
+            var userRequestsCard = Descendants(body).OfType<FrameworkElement>().First(element => AutomationProperties.GetAutomationId(element) == "UsersAccessRequests");
+            var userRequestsText = string.Join(" | ", Descendants(userRequestsCard).OfType<TextBlock>().Select(block => block.Text));
+            Check(userRequestsText.Contains("10 per 7 days", StringComparison.Ordinal) && !userRequestsText.Contains("Unlimited", StringComparison.Ordinal),
+                "a normal account's Requests card keeps the server limit");
+            await Shot("users-access-user", 1440, 900); await Shot("users-access-user", 560, 900);
+            await Show("5", "access");
+            var adminRequestsCard = Descendants(body).OfType<FrameworkElement>().First(element => AutomationProperties.GetAutomationId(element) == "UsersAccessRequests");
+            var adminRequestsText = string.Join(" | ", Descendants(adminRequestsCard).OfType<TextBlock>().Select(block => block.Text));
+            Check(adminRequestsText.Contains("Unlimited · Server default", StringComparison.Ordinal) && !adminRequestsText.Contains("2 per 7 days", StringComparison.Ordinal) && !adminRequestsText.Contains("10 per 7 days", StringComparison.Ordinal),
+                "an admin account's Requests card shows Unlimited whatever its stored or server limit says");
+            await Shot("users-access-admin", 1440, 900); await Shot("users-access-admin", 560, 900);
+            Resize(window, 1440, 900);
+            await SettledAsync(() => Math.Abs((window.Content.XamlRoot?.Size.Width ?? 0) - 1440) < 2);
+            await Task.Delay(600);
+            await InvokeAsync(FindButton(users, "Edit limit"));
+            await SettledAsync(() => Field(users, "_dialog") is ContentDialog);
+            var adminQuotaDialog = (ContentDialog)Field(users, "_dialog")!;
+            await Task.Delay(400);
+            var adminQuotaIds = Descendants(adminQuotaDialog).OfType<FrameworkElement>().Select(AutomationProperties.GetAutomationId).Where(id => id.Length > 0).ToHashSet();
+            Check(adminQuotaIds.Contains("RequestApproval") && !adminQuotaIds.Contains("RequestLimit") && !adminQuotaIds.Contains("RequestLimitMax") && !adminQuotaIds.Contains("RequestLimitWindow"),
+                "editing an admin account's request terms keeps Approval and hides the limit field");
+            await CapturePasswordDialogAsync(window, adminQuotaDialog, "rich-access-quota-admin");
+            adminQuotaDialog.Hide();
+            await SettledAsync(() => Field(users, "_dialog") == null && !(bool)Field(users, "_actionBusy")!);
             // The Access card forms over the rich account (a group, overrides, libraries), captured wide and narrow.
             await Show("2", "access");
             foreach (var (button, capture) in new[] { ("Edit Sign-in & role", "rich-access-signin"), ("Edit Library access", "rich-access-library"), ("Edit Playback & streaming", "rich-access-playback"),

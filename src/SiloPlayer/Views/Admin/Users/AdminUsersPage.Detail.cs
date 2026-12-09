@@ -677,7 +677,7 @@ public sealed partial class AdminUsersPage
         rows.Add(KeyValueRow(T("web.admin.users.detail.access.requests.limit"), null, terms));
         if (after != terms) rows.Add(KeyValueRow(T("web.admin.users.detail.access.requests.approval"), null, after));
         var usage = Document("usage");
-        if (usage != null && usage.Flag("requests_enabled") && !usage.Flag("unlimited"))
+        if (usage != null && usage.Flag("requests_enabled") && !usage.Flag("unlimited") && !admin)
             rows.Add(KeyValueRow(T("web.admin.users.detail.overview.stats.requests"), null, usage.Count("used").ToString(CultureInfo.CurrentCulture) + " / " + usage.Count("max_requests").ToString(CultureInfo.CurrentCulture),
                 T("web.admin.users.detail.access.requests.used", ("used", usage.Count("used")))));
         var footer = new LogsWrapPanel { Spacing = 8, RowSpacing = 8 };
