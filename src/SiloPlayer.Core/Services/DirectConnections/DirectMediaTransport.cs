@@ -83,7 +83,7 @@ public static class DirectMediaRoute
     private static readonly string[] ControlPrefixes =
     [
         "/api/v2/auth", "/api/v2/direct-connections", "/api/v2/capabilities", "/api/v2/system", "/api/v2/admin",
-        "/api/v2/users", "/api/v2/profiles", "/api/v2/settings", "/api/v1/", "/auth/",
+        "/api/v2/users", "/api/v2/profiles", "/api/v2/settings", "/auth/",
     ];
 
     /// <summary>The origin-form target sent to the gateway (base path removed), or null when the request is not routed.</summary>

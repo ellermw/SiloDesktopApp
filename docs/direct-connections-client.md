@@ -164,7 +164,7 @@ When an accepted plan answers `direct`, `PlaybackStartResponse.DirectTransport` 
 - the method is `GET` or `HEAD`;
 - the URL is `https` with the saved base URL's host and port, and has no user information or fragment;
 - the path is inside the saved base URL's path prefix;
-- the path is not a control route (`/api/v2/auth`, `direct-connections`, `capabilities`, `system`, `admin`, `users`, `profiles`, `settings`, `/api/v1/`, `/auth/`).
+- the path is not a control route (`/api/v2/auth`, `direct-connections`, `capabilities`, `system`, `admin`, `users`, `profiles`, `settings`, `/auth/`).
 
 Every other request goes to the fetcher's own handler, unchanged.
 

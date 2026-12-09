@@ -172,7 +172,7 @@ public sealed class DirectConnectionMediaHandlerTests
     [InlineData("GET", "https://silo.example/base/api/v2/auth/refresh")]
     [InlineData("GET", "https://silo.example/base/api/v2/direct-connections/enroll")]
     [InlineData("GET", "https://silo.example/base/api/v2/capabilities")]
-    [InlineData("GET", "https://silo.example/base/api/v1/items")]
+    [InlineData("GET", "https://silo.example/base/api/v2/system/identity")]
     [InlineData("POST", "https://silo.example/base/api/v2/stream/1")]
     [InlineData("PUT", "https://silo.example/base/api/v2/stream/1")]
     public async Task DirectConnectionRequestsOutsideTheMediaRouteUseTheRegularHandler(string method, string url)
