@@ -1836,7 +1836,15 @@ public partial class SettingsViewModel : ObservableObject
         IsSavingSubtitlePreferences = true;
         try
         {
-            await _settingsApi.Subtitles.SaveAppearanceAsync(state, BuildSubtitleAppearanceDraft());
+            var brightness = HasSubtitleBrightnessChanges ? new Dictionary<Core.Models.Settings.SubtitleDynamicRange, int>(_subtitleBrightnessPatch) : null;
+            // Official #5994: a brightness-only change does not store the appearance as a profile row.
+            if (brightness == null || SubtitleAppearanceDraftChanged())
+                await _settingsApi.Subtitles.SaveAppearanceAsync(state, BuildSubtitleAppearanceDraft());
+            if (brightness != null)
+            {
+                await _settingsApi.Subtitles.SaveBrightnessAsync(state, brightness);
+                if (_settingsApi.IsCurrentContext(state.Context)) ClearSubtitleBrightnessDraft();
+            }
             if (!_settingsApi.IsCurrentContext(state.Context)) return;
             await ReloadSubtitlePreferencesAsync();
             if (_settingsApi.IsCurrentContext(state.Context)) ShowStatus("Subtitle appearance saved for this profile");
@@ -1847,17 +1855,24 @@ public partial class SettingsViewModel : ObservableObject
     }
 
     [RelayCommand]
-    private void DiscardSubtitleAppearance() => ApplySubtitleAppearanceDraft(_savedSubtitleAppearance, remember: false);
+    private void DiscardSubtitleAppearance()
+    {
+        ApplySubtitleAppearanceDraft(_savedSubtitleAppearance, remember: false);
+        ClearSubtitleBrightnessDraft();
+    }
 
     [RelayCommand]
     private async Task ResetSubtitleAppearanceAsync()
     {
-        if (IsSavingSubtitlePreferences || _subtitlePreferences is not { } state) return;
+        if (IsSavingSubtitlePreferences || _subtitlePreferences is not { } state || !CanResetSubtitlePreferences) return;
         IsSavingSubtitlePreferences = true;
         try
         {
-            await _settingsApi.Subtitles.ResetAppearanceAsync(state);
+            // Official #5994: each part is cleared only where it is customized; an older server resets as before.
+            if (!state.SupportsBrightness || state.IsAppearanceCustomized) await _settingsApi.Subtitles.ResetAppearanceAsync(state);
+            if (state.IsBrightnessCustomized) await _settingsApi.Subtitles.ResetBrightnessAsync(state);
             if (!_settingsApi.IsCurrentContext(state.Context)) return;
+            ClearSubtitleBrightnessDraft();
             await ReloadSubtitlePreferencesAsync();
             if (_settingsApi.IsCurrentContext(state.Context)) ShowStatus(AppStrings.Get("web.settings.subtitleAppearance.resetDone"));
         }

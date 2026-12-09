@@ -137,6 +137,7 @@ public sealed partial class MpvPlayer : IDisposable
         mpv_observe_property(_mpvHandle, UD_TRACK_LIST, "track-list", MPV_FORMAT_NONE);
         mpv_observe_property(_mpvHandle, UD_VOLUME, "volume", MPV_FORMAT_DOUBLE);
         mpv_observe_property(_mpvHandle, UD_SPEED, "speed", MPV_FORMAT_DOUBLE);
+        ObserveVideoDynamicRange();
     }
 
     // ── Initialization ───────────────────────────────────────────────────
@@ -1131,6 +1132,10 @@ public sealed partial class MpvPlayer : IDisposable
         {
             case UD_TRACK_LIST:
                 Interlocked.Increment(ref _trackListRevision);
+                break;
+            case UdVideoTransfer:
+            case UdTargetTransfer:
+                HandleVideoDynamicRangeChange();
                 break;
             case UD_VOLUME:
             case UD_SPEED:

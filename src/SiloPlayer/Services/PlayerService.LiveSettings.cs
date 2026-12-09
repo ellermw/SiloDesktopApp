@@ -109,7 +109,7 @@ public partial class PlayerService
             _watchDetailPrefetches.Clear();
             return;
         }
-        if (!BaseLiveSettingKeys.Contains(key) && key is not (IntroSkipModeKey or BufferingQualityModeKey) &&
+        if (!BaseLiveSettingKeys.Contains(key) && key is not (IntroSkipModeKey or BufferingQualityModeKey or SubtitlePreferences.BrightnessKey) &&
             !SeekPreferences.Keys.Contains(key) && !MarkerDetailsPreferences.Keys.Contains(key)) return;
 
         var manager = _playbackManager;
@@ -152,6 +152,7 @@ public partial class PlayerService
                 if (capability.Revision >= 7) requestedKeys.Add(IntroSkipModeKey);
                 if (capability.Revision >= 9) requestedKeys.AddRange(SeekPreferences.Keys);
                 if (capability.Revision >= 23) requestedKeys.Add(BufferingQualityModeKey);
+                if (SubtitlePreferences.SupportsBrightness(capability)) requestedKeys.Add(SubtitlePreferences.BrightnessKey);
                 if (MarkerDetailsPreferences.Supports(capability)) requestedKeys.AddRange(MarkerDetailsPreferences.Keys);
                 return await PlaybackSettingsRefresh.ReadAvailableAsync(requestedKeys.ToArray(),
                     keys => api.GetContractEffectiveSettingsAsync(identity, keys, ct), ct).ConfigureAwait(false);
@@ -181,7 +182,8 @@ public partial class PlayerService
                     ApplyLiveSeekPreferences(authority, context, settings);
                 if (!IsAudiobook)
                 {
-                    ApplyLiveSubtitlePreferences(authority, context, settings, _liveSettingsContract is { Capabilities.Revision: >= 19 });
+                    ApplyLiveSubtitlePreferences(authority, context, settings, _liveSettingsContract is { Capabilities.Revision: >= 19 },
+                        SubtitlePreferences.SupportsBrightness(_liveSettingsContract?.Capabilities));
                     if (Value(VideoPlaybackRatePreferences.Key) is { ValueKind: JsonValueKind.Number } rate &&
                         rate.TryGetDouble(out var multiplier) && speedIntent is long intent)
                         speed?.ApplyRefresh(intent, multiplier);

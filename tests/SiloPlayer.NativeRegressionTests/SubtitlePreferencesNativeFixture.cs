@@ -18,7 +18,7 @@ using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Graphics.Imaging;
 using Windows.Storage;
 
-internal static class SubtitlePreferencesNativeFixture
+internal static partial class SubtitlePreferencesNativeFixture
 {
     internal static async Task RunAsync(StackPanel parent)
     {
@@ -112,10 +112,17 @@ internal static class SubtitlePreferencesNativeFixture
                         await CaptureAsync(timing, $"timing-{revision}-{width}.png");
                         Require(((Button)page.FindName("SubtitleLaterButton")).ActualWidth > 0, "visible timing controls");
                     }
+                    Require(((FrameworkElement)page.FindName("SubtitleBrightnessGroup")).Visibility == Visibility.Collapsed
+                        && ((FrameworkElement)page.FindName("SubtitlePreviewRangeGroup")).Visibility == Visibility.Collapsed
+                        && (string)((Button)page.FindName("SubtitleSaveButton")).Content == "Save Appearance", "an older server shows no brightness controls");
+                    Require(handler.Seen.All(row => !row.Contains("subtitle_brightness")), "an older server is never asked for or sent subtitle brightness");
                     Program.Log($"PASS: subtitle preferences revision {revision}: actual Settings/profile appearance + timing, player dialog, explicit device callbacks.");
                 }
                 finally { parent.Children.Remove(page); await Task.Delay(150); }
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_SUBTITLE_FINAL_CASE") is not { Length: > 0 }
+                && Environment.GetEnvironmentVariable("SILO_NATIVE_SUBTITLE_DURABILITY_CASE") is not { Length: > 0 })
+                await CheckBrightnessAsync(parent, field);
         }
         finally { field.SetValue(null, original); }
     }
@@ -359,6 +366,7 @@ internal static class SubtitlePreferencesNativeFixture
         public string? TimeoutPath;
         public bool HoldTimeout;
         public List<string> Writes { get; } = [];
+        public List<string> Seen { get; } = [];
         public int Offset = 450;
         private bool _profileOffset;
         public bool FailWrites;
@@ -369,6 +377,7 @@ internal static class SubtitlePreferencesNativeFixture
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var path = request.RequestUri!.AbsolutePath;
+            Seen.Add(request.Method + " " + Uri.UnescapeDataString(request.RequestUri.PathAndQuery));
             if (TimeoutPath != null && path.EndsWith(TimeoutPath))
             {
                 if (HoldTimeout) { OffsetEntered.TrySetResult(); await OffsetRelease.Task; }

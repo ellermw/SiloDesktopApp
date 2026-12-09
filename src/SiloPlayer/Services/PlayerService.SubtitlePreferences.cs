@@ -26,14 +26,14 @@ public partial class PlayerService
     public event Action? SubtitlePreferencesChanged;
 
     private void ApplyLiveSubtitlePreferences(PlaybackAuthorityScope authority, ApiRequestContext context,
-        ContractEffectiveSettingsResponse settings, bool supportsProfileTiming)
+        ContractEffectiveSettingsResponse settings, bool supportsProfileTiming, bool supportsBrightness = false)
     {
         if (!settings.Settings.Any(entry => entry.Key == SubtitlePreferences.AppearanceKey) ||
             !settings.Settings.Any(entry => entry.Key == SubtitlePreferences.OffsetKey)) return;
         lock (_subtitlePreferenceStateGate)
         {
             ++_subtitlePreferenceReadRevision;
-            AcceptSubtitlePreferences(authority, SubtitlePreferences.Read(context, settings, supportsProfileTiming));
+            AcceptSubtitlePreferences(authority, SubtitlePreferences.Read(context, settings, supportsProfileTiming, supportsBrightness));
             PushResolvedSubtitlePreferences();
         }
     }
@@ -43,6 +43,7 @@ public partial class PlayerService
         _subtitlePreferences = state;
         _subtitlePreferenceAuthority = authority;
         _subtitleAppearance = state.Appearance.Clone();
+        _subtitleBrightness = state.EffectiveBrightness;
         if (_subtitleOffsetDraft == null && !_subtitleOffsetSessionOverride) _subtitleOffsetMs = state.OffsetMs;
         if (_subtitleOffsetDraft == null) SubtitlePreferenceError = null;
     }
@@ -62,6 +63,7 @@ public partial class PlayerService
         _subtitleOffsetSessionOverride = false;
         _subtitleOffsetMs = draft ?? 0;
         _subtitleAppearance = null;
+        _subtitleBrightness = Core.Models.Settings.SubtitleBrightness.Default;
         if (_mpv != null)
         {
             PushSubtitleAppearanceToMpv(new());
