@@ -29,9 +29,9 @@
         <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
 
         <!-- Version -->
-    <Version>1.2.2588</Version>
-    <FileVersion>1.2.2588.0</FileVersion>
-    <AssemblyVersion>1.2.2588.0</AssemblyVersion>
+    <Version>1.2.2590-beta.1</Version>
+    <FileVersion>1.2.2589.1</FileVersion>
+    <AssemblyVersion>1.2.2589.1</AssemblyVersion>
 
         <!-- App Options -->
         <ApplicationIcon>Assets\app.ico</ApplicationIcon>
