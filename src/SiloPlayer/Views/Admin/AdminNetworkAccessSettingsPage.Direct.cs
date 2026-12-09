@@ -216,7 +216,7 @@ internal sealed class NetworkAccessDirectSection : StackPanel
         _search = new TextBox
         {
             PlaceholderText = T.T(DirectKey + "connected.searchLabel"), MaxLength = 200, MinHeight = 36, Height = 36, MinWidth = 0, FontSize = 14,
-            Padding = new(12, 4, 12, 4), CornerRadius = new(10), Background = U.Brush("AppBackgroundBrush"), HorizontalAlignment = HorizontalAlignment.Stretch,
+            Padding = new(12, 4, 12, 4), VerticalContentAlignment = VerticalAlignment.Center, CornerRadius = new(10), Background = U.Brush("AppBackgroundBrush"), HorizontalAlignment = HorizontalAlignment.Stretch,
             BorderBrush = AdminMonitorUi.Solid(AdminMonitorUi.Muted, .25), Visibility = Visibility.Collapsed, FlowDirection = FlowDirection.LeftToRight,
         };
         _search.Resources["TextControlBorderBrushPointerOver"] = AdminMonitorUi.Solid(AdminMonitorUi.Muted, .25);

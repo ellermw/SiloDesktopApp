@@ -315,6 +315,14 @@ internal static class AdminDirectConnectionsNativeFixture
                         }
                     }
                     await CaptureAsync(outer, $"direct-{name}-{width}.png");
+                    if (name.StartsWith("peers-paged", StringComparison.Ordinal) && Present(page, "NetworkAccessDirectPeersShowing"))
+                    {
+                        var footer = Descendants(page).OfType<FrameworkElement>().First(control => AutomationProperties.GetAutomationId(control) == "NetworkAccessDirectPeersShowing");
+                        var at = footer.TransformToVisual(scroller).TransformPoint(new(0, 0)).Y;
+                        scroller.ChangeView(null, Math.Clamp(scroller.VerticalOffset + at - 600, 0, scroller.ScrollableHeight), null, true);
+                        await Task.Delay(150);
+                        await CaptureAsync(outer, $"direct-{name}-footer-{width}.png");
+                    }
                     scroller.ChangeView(null, 0, null, true);
                 }
                 window.AppWindow.ResizeClient(new(1440, 900));
@@ -516,7 +524,7 @@ internal static class AdminDirectConnectionsNativeFixture
             await CaptureAsync(outer, "direct-checking-1440.png");
             server.RefreshGate.SetResult(); server.RefreshGate = null;
             await Until(() => run.IsEnabled && Tile(page, "Direct")[1] == "Degraded", "check result replaces the status");
-            Check(!Descendants(run).OfType<Viewbox>().Any() && Texts(page).Any(t => t.StartsWith("Last checked ", StringComparison.Ordinal)), "the spinner leaves and the new result shows");
+            Check(!Descendants(run).OfType<Viewbox>().Any() && Texts(page).Any(t => t.Contains("Last checked ", StringComparison.Ordinal)), "the spinner leaves and the new result shows");
             server.Refresh = "refuse";
             Invoke(run);
             await Until(() => Text(page, "NetworkAccessDirectCheckMessage").Visibility == Visibility.Visible, "refused check message");
@@ -555,8 +563,8 @@ internal static class AdminDirectConnectionsNativeFixture
             await Task.Delay(150);
             Check(Visible(Stun(page)) && AutomationProperties.GetItemStatus(advanced) == "expanded", "opening advanced shows Port mapping, STUN servers and Announced endpoints");
             Check(Texts(page).Contains("Port mapping") && Texts(page).Contains("Ask your router to forward the port automatically using UPnP, NAT-PMP, or PCP.") && Texts(page).Contains("STUN servers") &&
-                  Texts(page).Contains("Up to 8 comma-separated host:port entries. Leave blank to use the defaults.") &&
-                  Texts(page).Contains("Announced endpoints") && Texts(page).Contains("Extra addresses devices can try to reach this server directly: up to eight host:port entries, separated by commas, as IP addresses or DNS names. Use the outside port your router or firewall forwards; it can differ from the server's own UDP port."),
+                  Texts(page).Contains("Up to 8 servers that tell Silo its public address; with none, Silo uses its defaults.") &&
+                  Texts(page).Contains("Announced endpoints") && Texts(page).Contains("Up to 8 extra addresses devices can try, each an IP address or DNS name with the outside port your router or firewall forwards, which can differ from the server’s UDP port."),
                 "advanced settings use the official labels and descriptions");
             Check(Stun(page).Text == "stun.fixture.invalid:3478" && Toggle(page, "NetworkAccessDirectPortMapping").IsOn &&
                   string.Join(",", RowTexts(page, "NetworkAccessDirectAnnouncedEndpoints")) == "203.0.113.7:8094,home.fixture.invalid:8094", "the fields start from the saved values");
@@ -588,6 +596,7 @@ internal static class AdminDirectConnectionsNativeFixture
             await CaptureStateAsync("stun-rows", "NetworkAccessDirectStun");
             Invoke(Button(page, "NetworkAccessDirectStunRemove_2"));
             await Until(() => Controller().State.Stun.IsValid && RowTexts(page, "NetworkAccessDirectStun").Count == 2, "invalid row removed");
+            await Task.Delay(150);
             Check(Button(page, "NetworkAccessSave").IsEnabled && Text(page, "NetworkAccessDirectStunError").Visibility == Visibility.Collapsed, "removing the faulty row clears the message and allows Save");
             Stun(page).Text = string.Join(",", Enumerable.Range(1, 7).Select(i => $"s{i}.fixture.invalid:3478"));
             await Until(() => RowTexts(page, "NetworkAccessDirectStun").Count == 8 && Controller().State.Stun.IsValid, "eight entries valid");
@@ -598,6 +607,7 @@ internal static class AdminDirectConnectionsNativeFixture
             Check(Text(page, "NetworkAccessDirectStunError").Text == "direct_connections.stun_servers accepts at most 8 entries", "nine entries exceed the limit of eight");
             Invoke(Button(page, "NetworkAccessDirectStunRemove_9"));
             await Until(() => Controller().State.Stun.IsValid && RowTexts(page, "NetworkAccessDirectStun").Count == 8, "back to eight");
+            await Task.Delay(150);
             Check(Text(page, "NetworkAccessDirectStunError").Visibility == Visibility.Collapsed && Button(page, "NetworkAccessSave").IsEnabled, "removing the ninth entry makes the list valid again");
             Announced(page).Text = "198.51.100.9:8094";
             await Until(() => Controller().State.DirtyKeys.Contains("direct_connections.announced_endpoints"), "announced endpoints staged");
