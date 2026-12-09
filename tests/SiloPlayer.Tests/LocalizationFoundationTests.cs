@@ -18,8 +18,8 @@ public sealed class LocalizationCatalogTests
     public void ManifestPinsTheAuthoritativeReleaseAndShipsOnlyImportedLanguages()
     {
         var manifest = MessageCatalog.Manifest;
-        Assert.Equal("2026.12.05-95a7440", manifest.Release);
-        Assert.Equal("b21744ba97aabd33569629c2f18dacc4ea77b134", manifest.SourceCommit);
+        Assert.Equal("2026.12.08-bd3a486", manifest.Release);
+        Assert.Equal("82d2a3b4265292df4242058ffd04a97eb7f43ed6", manifest.SourceCommit);
         Assert.Equal(Shipped, MessageCatalog.ShippedLanguages.Select(language => language.Tag));
         Assert.Equal(["ar"], MessageCatalog.ShippedLanguages.Where(language => language.IsRightToLeft).Select(language => language.Tag));
         Assert.Equal("العربية", MessageCatalog.ShippedLanguages.Single(language => language.Tag == "ar").Endonym);
@@ -49,9 +49,9 @@ public sealed class LocalizationCatalogTests
     {
         var directory = Path.Combine(TestRepository.Root, "src", "SiloPlayer.Core", "Localization", "Generated");
         using var manifest = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(directory, "catalog-manifest.json")));
-        Assert.Equal("23d4c6836d55d337939d391d9e07fd667e7a7294117f95d2cfd7fce2df11ad9d",
+        Assert.Equal("eff7ec019288b69cfdeed0109cbc5004fc60f58735639ed4e87294b532d33b42",
             manifest.RootElement.GetProperty("catalog_release_tarball_sha256").GetString());
-        Assert.Equal("9304ef5f0e4a822537ac8b6ea4fa4a68c708cbec1457ad62dcc2cb3b2f3f23ea",
+        Assert.Equal("b7917280e33f6c8b1983eb98eebfceb869ed4cc04aa5c39c2f06245c6285257c",
             manifest.RootElement.GetProperty("source_keys_sha256").GetString());
         var listed = new HashSet<string>(StringComparer.Ordinal) { "catalog-manifest.json" };
         Assert.Equal("web.admin.", manifest.RootElement.GetProperty("excluded_key_prefixes")[0].GetString());
