@@ -4045,9 +4045,9 @@ _webhookPlexAuthCts?.Cancel();
             metricsGrid.Children.Add(box);
         }
         var appliedColumns = 0;
-        void LayoutMetrics(double width)
+        void LayoutMetrics()
         {
-            var columns = width > 0 && width < 640 ? 2 : 3;
+            var columns = ActualWidth > 0 && ActualWidth < 640 ? 2 : 3;
             if (columns == appliedColumns) return;
             appliedColumns = columns;
             metricsGrid.ColumnDefinitions.Clear();
@@ -4061,8 +4061,8 @@ _webhookPlexAuthCts?.Cancel();
                 Grid.SetRow(cards[i], i / columns);
             }
         }
-        LayoutMetrics(ActualWidth);
-        metricsGrid.SizeChanged += (_, e) => LayoutMetrics(e.NewSize.Width);
+        LayoutMetrics();
+        metricsGrid.SizeChanged += (_, _) => LayoutMetrics();
         RunSummaryContainer.Children.Add(metricsGrid);
 
         // Error box
