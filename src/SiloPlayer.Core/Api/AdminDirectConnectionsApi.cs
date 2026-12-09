@@ -38,18 +38,37 @@ public sealed class AdminDirectConnectionsApi(SiloApiClient client)
         return Validate(body);
     }
 
-    public async Task<IReadOnlyList<AdminDirectConnectionPeer>> GetPeersAsync(MonitorAuthorityLease lease, CancellationToken ct = default)
+    /// <summary>The peers page size (official <c>PEERS_PAGE_SIZE</c>); the server's own default, so a first read of the live list sends no query.</summary>
+    public const int PeersPageSize = 50;
+    /// <summary>The server's largest page, and the most rows a paged answer may carry.</summary>
+    public const int MaxPeersPage = 200;
+    public const int MaxCursorLength = 8192;
+    /// <summary>The server refuses a longer search.</summary>
+    public const int MaxSearchLength = 200;
+    public const int MaxEndpointCandidates = 64;
+
+    /// <summary>
+    /// Reads one page of the connected devices. A first read of the live list (no search, no cursor) sends no query at all: a server from before
+    /// paging refuses a query parameter it does not know with 422, and only an answer that shows the paged shape (<c>page</c>, <c>total</c> or
+    /// <c>engine_running</c>) licenses <c>limit</c>, <c>cursor</c> and <c>q</c>. An answer without them is the whole list of an older server.
+    /// </summary>
+    public async Task<AdminDirectConnectionPeerPage> GetPeerPageAsync(MonitorAuthorityLease lease, string? search = null, string? cursor = null, CancellationToken ct = default)
     {
         lease.ThrowIfRetired();
         using var timeout = Timeout(lease, ct, ReadDeadline);
         PeersWire body;
         try
         {
-            body = (await client.MonitorLogsSendAsync<PeersWire>(lease, HttpMethod.Get, PeersPath, null, ct: timeout.Token,
+            body = (await client.MonitorLogsSendAsync<PeersWire>(lease, HttpMethod.Get, PeersPath + PeersQuery(search, cursor), null, ct: timeout.Token,
                 maxBytes: MaxResponseBytes).ConfigureAwait(false)).Body;
         }
         catch (ApiException error) { throw Sanitize(error, keepDetail: true); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested || !lease.IsCurrent) { throw; }
+        // Out of time while the owner is still current: a transport failure, not a user cancellation.
+        catch (OperationCanceledException) { throw new OperationCanceledException("The direct connection peer list read timed out.", new TimeoutException()); }
         if (body.Items is not { } items) throw new InvalidDataException("Invalid direct connections peer list.");
+        var paged = body.Page != null || body.Total != null || body.EngineRunning != null;
+        if (paged && items.Length > MaxPeersPage) throw new InvalidDataException("Invalid direct connections peer page.");
         var peers = new List<AdminDirectConnectionPeer>(items.Length);
         var seen = new HashSet<(string UserId, string DeviceId)>();
         foreach (var peer in items)
@@ -70,9 +89,22 @@ public sealed class AdminDirectConnectionsApi(SiloApiClient client)
                 Host = new(hostId, Bound(peer.Host.Role, MaxLabelLength) ?? "", Bound(peer.Host.Name, MaxLabelLength) ?? ""),
             });
         }
-        return peers.AsReadOnly();
+        if (!paged) return new(peers.AsReadOnly(), null, peers.Count, EngineRunning: true, Paged: false);
+        if (body.Total is < 0) throw new InvalidDataException("Invalid direct connections peer count.");
+        var next = body.Page?.NextCursor;
+        if (next is { Length: > MaxCursorLength }) throw new InvalidDataException("Invalid direct connections peer cursor.");
+        return new(peers.AsReadOnly(), string.IsNullOrEmpty(next) ? null : next, body.Total ?? peers.Count, body.EngineRunning == true);
     }
 
+    private static string PeersQuery(string? search, string? cursor)
+    {
+        var text = search?.Trim() ?? "";
+        if (text.Length == 0 && string.IsNullOrEmpty(cursor)) return "";
+        var query = new List<string> { "limit=" + PeersPageSize };
+        if (text.Length > 0) query.Add("q=" + Uri.EscapeDataString(text));
+        if (!string.IsNullOrEmpty(cursor)) query.Add("cursor=" + Uri.EscapeDataString(cursor));
+        return "?" + string.Join('&', query);
+    }
     /// <summary>
     /// Runs one check (<c>?refresh=true</c>). A 4xx answer other than 408 is a refusal and keeps the server's problem detail
     /// (bounded and redacted). A timeout, 408, 5xx, transport failure or unusable answer is an unknown outcome.
@@ -106,10 +138,12 @@ public sealed class AdminDirectConnectionsApi(SiloApiClient client)
             if (host.Features.Length > MaxFeatures) throw new AdminNetworkAccessLimitException(MaxFeatures);
             if (listeners.Length > MaxListeners) throw new AdminNetworkAccessLimitException(MaxListeners);
             if (host.Knobs.Length > MaxKnobs) throw new AdminNetworkAccessLimitException(MaxKnobs);
+            if (host.EndpointCandidates is { Items.Length: > MaxEndpointCandidates }) throw new AdminNetworkAccessLimitException(MaxEndpointCandidates);
             hosts.Add(new(id, host.Host.Role ?? "", Bound(host.Host.Name, MaxLabelLength) ?? "", checkedAt,
                 Array.AsReadOnly(host.Features.Select(Feature).ToArray()),
                 Array.AsReadOnly(listeners.Select(Listener).ToArray()),
-                Array.AsReadOnly(host.Knobs.Select(Knob).ToArray())));
+                Array.AsReadOnly(host.Knobs.Select(Knob).ToArray()),
+                host.EndpointCandidates is { Items: { } candidates } ? Array.AsReadOnly(candidates.Select(Candidate).ToArray()) : null));
         }
         return new(body.Enabled.Value, hosts.AsReadOnly());
     }
@@ -118,7 +152,13 @@ public sealed class AdminDirectConnectionsApi(SiloApiClient client)
     {
         if (wire?.Feature is not { Length: > 0 } feature || wire.State is not { Length: > 0 }) throw new InvalidDataException("Invalid direct connection feature.");
         return new(Bound(feature, MaxLabelLength)!, Bound(wire.State, MaxLabelLength)!, Bound(wire.Reason, MaxLabelLength), Bound(Text(wire.Requested), MaxLabelLength),
-            Bound(Text(wire.Granted), MaxLabelLength), Bound(wire.Detail, MaxDetailLength), wire.ObservedAt);
+            Bound(Text(wire.Granted), MaxLabelLength), Bound(wire.Detail, MaxDetailLength), wire.ObservedAt, Bound(wire.Kind, MaxLabelLength));
+    }
+
+    private static AdminDirectConnectionsEndpointCandidate Candidate(CandidateWire? wire)
+    {
+        if (wire?.Endpoint is not { Length: > 0 } endpoint || wire.Source is not { Length: > 0 } source) throw new InvalidDataException("Invalid direct connection address.");
+        return new(Bound(endpoint, MaxLabelLength)!, Bound(source, MaxLabelLength)!);
     }
 
     private static AdminDirectConnectionsListener Listener(ListenerWire? wire)
@@ -177,7 +217,10 @@ public sealed class AdminDirectConnectionsApi(SiloApiClient client)
     }
 
     private sealed record StatusWire { public bool? Enabled { get; init; } public HostWire?[]? Hosts { get; init; } }
-    private sealed record PeersWire { public AdminDirectConnectionPeer?[]? Items { get; init; } }
+    private sealed record PageWire { public string? NextCursor { get; init; } }
+    private sealed record PeersWire { public AdminDirectConnectionPeer?[]? Items { get; init; } public PageWire? Page { get; init; } public long? Total { get; init; } public bool? EngineRunning { get; init; } }
+    private sealed record CandidateWire { public string? Endpoint { get; init; } public string? Source { get; init; } }
+    private sealed record CandidatesWire { public CandidateWire?[]? Items { get; init; } }
     private sealed record HostRefWire { public string? Id { get; init; } public string? Role { get; init; } public string? Name { get; init; } }
     private sealed record HostWire
     {
@@ -186,6 +229,7 @@ public sealed class AdminDirectConnectionsApi(SiloApiClient client)
         public FeatureWire?[]? Features { get; init; }
         public ListenerWire?[]? Listeners { get; init; }
         public KnobWire?[]? Knobs { get; init; }
+        public CandidatesWire? EndpointCandidates { get; init; }
     }
     private sealed record FeatureWire
     {
@@ -196,6 +240,7 @@ public sealed class AdminDirectConnectionsApi(SiloApiClient client)
         public JsonElement? Granted { get; init; }
         public string? Detail { get; init; }
         public DateTimeOffset? ObservedAt { get; init; }
+        public string? Kind { get; init; }
     }
     private sealed record SendBufferWire { public string? State { get; init; } public string? Reason { get; init; } public long? Requested { get; init; } public long? Granted { get; init; } public string? Errno { get; init; } }
     private sealed record ListenerWire
