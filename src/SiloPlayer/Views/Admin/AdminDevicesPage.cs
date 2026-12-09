@@ -62,7 +62,7 @@ public sealed partial class AdminDevicesPage : Page, IAdminPageSuspension
     {
         _deviceCountObservation?.Dispose();
         _deviceCountObservation = null;
-        _detailRevision++; _subtitleDialog?.Hide(); _subtitleDialog = null; _fleet = []; _values = []; _anomalies = new Dictionary<string, AdminDeviceAnomaly>(); _device = default;
+        _detailRevision++; _subtitleDialog?.Hide(); _subtitleDialog = null; _fleet = []; _values = []; _contractRevision = null; _anomalies = new Dictionary<string, AdminDeviceAnomaly>(); _device = default;
         _search = _saved = ""; _platforms.Clear(); _ranges.Clear(); _recency.Clear(); _groupOpen.Clear(); _overridesOnly = false; _visibleDevices = 100;
         _list.Children.Clear(); _detail.Children.Clear(); _rail.Children.Clear(); _panes = null; _pulse = null;
     }
@@ -119,7 +119,7 @@ public sealed partial class AdminDevicesPage : Page, IAdminPageSuspension
             overrideRevision != _overrideRevision || Session.Busy || Session.NeedsReview || _subtitleBusy ||
             HasSliderGesture(_rowsHost) || updated.ValueKind != JsonValueKind.Object || values == null) return;
         _device = updated;
-        _values = values.Items;
+        _values = values.Items; _contractRevision = values.Revision;
         RenderDetailBody();
     }
 

@@ -15,6 +15,9 @@ namespace SiloPlayer.Views.Admin;
 public sealed partial class AdminDevicesPage
 {
     private IReadOnlyList<JsonElement> _values = [];
+    /// <summary>The settings contract revision the values were read at; rows and editors follow it (official #5994).</summary>
+    private int? _contractRevision;
+    private bool Supports(string key) => _contractRevision is { } revision && AdminDevicePresentation.Supported(key, revision);
     private JsonElement _device;
     private string _profile = "";
     private bool _showAll = true;
@@ -50,7 +53,7 @@ public sealed partial class AdminDevicesPage
         var values = await ReadDeviceValuesAsync(pageOwner, user, revision);
         if (!Session.IsCurrent(pageOwner) || revision != _detailRevision) return;
         if (values == null) { ShowDetailProblem("loadError"); return; }
-        _device = detail; _values = values.Items;
+        _device = detail; _values = values.Items; _contractRevision = values.Revision;
         var tabs = Tabs(); if (tabs.Count > 0 && tabs.All(x => x.Id != _profile)) _profile = tabs[0].Id;
         RenderDetailBody();
     }
@@ -94,6 +97,8 @@ public sealed partial class AdminDevicesPage
 
     private sealed record ProfileTab(string Id, string Name, IReadOnlyList<JsonElement> Overrides);
     private IReadOnlyList<JsonElement> DeviceOverrides => _values.Where(x => x.Text("scope") == "profile_device" && x.Text("device_id") == _device.Text("device_id")).ToArray();
+    /// <summary>The overrides this server's settings contract has (official #5994): what the detail counts, lists and resets.</summary>
+    private IReadOnlyList<JsonElement> SupportedOverrides => DeviceOverrides.Where(x => Supports(x.Text("key"))).ToArray();
     /// <summary>Registered profiles first, so one that has used the device but overridden nothing still gets a tab, then any override profile the device list does not know.</summary>
     private IReadOnlyList<ProfileTab> Tabs()
     {
@@ -103,7 +108,8 @@ public sealed partial class AdminDevicesPage
             var id = profile.Text("profile_id") is { Length: > 0 } profileId ? profileId : UnknownProfile;
             if (!rows.ContainsKey(id)) { names.Add((id, profile.Text("profile_name") is { Length: > 0 } name ? name : id)); rows[id] = []; }
         }
-        foreach (var row in DeviceOverrides)
+        // An override for a key newer than the server's settings contract is not shown or edited (official #5994).
+        foreach (var row in SupportedOverrides)
         {
             var id = row.Text("profile_id") is { Length: > 0 } profileId ? profileId : UnknownProfile;
             if (!rows.TryGetValue(id, out var list)) { names.Add((id, id)); rows[id] = list = []; }
@@ -122,7 +128,7 @@ public sealed partial class AdminDevicesPage
         if (reuse) { while (_detail.Children.Count > 2) _detail.Children.RemoveAt(0); } else { _detail.Children.Clear(); _rowsScroll = null; }
         var slot = 0; void Put(UIElement element) => _detail.Children.Insert(slot++, element);
         if (_device.ValueKind != JsonValueKind.Object) return;
-        var tabs = Tabs(); var overrides = DeviceOverrides; var kind = AdminDevicePresentation.Platform(_device.Text("device_platform")); var anomaly = DeviceAnomaly;
+        var tabs = Tabs(); var overrides = SupportedOverrides; var kind = AdminDevicePresentation.Platform(_device.Text("device_platform")); var anomaly = DeviceAnomaly;
         // Official: the header wraps, so the actions move under the device when both do not fit on one line.
         var header = new Grid { ColumnSpacing = 16, RowSpacing = 0, Margin = new(24, 16, 24, 16) }; header.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); header.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); header.RowDefinitions.Add(new() { Height = GridLength.Auto }); header.RowDefinitions.Add(new() { Height = GridLength.Auto });
         var identity = Stack(4); var titleRow = new WrapPanel { HorizontalSpacing = 8, VerticalSpacing = 4 };
@@ -154,7 +160,7 @@ public sealed partial class AdminDevicesPage
         var identityRow = new Grid { ColumnSpacing = 12 }; identityRow.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); identityRow.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
         Grid.SetColumn(identity, 1); identityRow.Children.Add(tile); identityRow.Children.Add(identity); header.Children.Add(identityRow);
         var actions = Inline(8); var forceAll = overrides.Count == 0; var effectiveAll = forceAll || _showAll;
-        var totalSettings = AdminDevicePresentation.ForPlatform(_device.Text("device_platform"), overrides.Select(x => x.Text("key"))).Count;
+        var totalSettings = AdminDevicePresentation.ForPlatform(_device.Text("device_platform"), overrides.Select(x => x.Text("key")), _contractRevision).Count;
         var scope = Segmented(D("settingsScope.allSettings"), [("all", D("settingsScope.allSettings") + "  " + totalSettings), ("overrides", D("settingsScope.overrides") + "  " + overrides.Count)], effectiveAll ? "all" : "overrides",
             value => { if (forceAll || tabs.Count == 0) { RenderDetailBody(); return; } _showAll = value == "all"; RenderDetailBody(); }, "DeviceSettingsScope");
         foreach (var button in scope.Children.OfType<Microsoft.UI.Xaml.Controls.Primitives.ToggleButton>())
@@ -334,8 +340,8 @@ public sealed partial class AdminDevicesPage
         _tabsHost.Children.Add(tabScroll);
 
         var overrides = active.Overrides.GroupBy(x => x.Text("key")).ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
-        var forceAll = DeviceOverrides.Count == 0; var showAll = forceAll || _showAll;
-        var offered = AdminDevicePresentation.ForPlatform(_device.Text("device_platform")).Select(x => x.Key).ToList();
+        var forceAll = SupportedOverrides.Count == 0; var showAll = forceAll || _showAll;
+        var offered = AdminDevicePresentation.ForPlatform(_device.Text("device_platform"), revision: _contractRevision).Select(x => x.Key).ToList();
         var keys = overrides.Keys.ToList(); if (showAll) keys.AddRange(offered.Where(key => !overrides.ContainsKey(key)));
         keys = keys.OrderBy(AdminDevicePresentation.Order).ThenBy(key => key, StringComparer.Ordinal).ToList();
         var conflicts = AdminDevicePresentation.Conflicts(overrides.ToDictionary(x => x.Key, x => AdminDevicePresentation.ValueString(x.Value.Member("value")), StringComparer.Ordinal));
@@ -526,9 +532,10 @@ public sealed partial class AdminDevicesPage
         }
         if (definition == null || AdminDevicePresentation.IsStructured(definition))
         {
-            var edit = DetailButton(key == "playback.subtitle_appearance" ? T("web.admin.common.deviceOverrides.edit.customize") : T("web.admin.common.deviceOverrides.edit.json"), "DeviceEdit_" + key, profile,
-                () => _ = key == SubtitleAppearanceKey ? EditSubtitlesAsync(profile) : EditJsonAsync(profile, key, value));
-            if (key == SubtitleAppearanceKey) { _subtitleButtons.Add((edit, enabled)); ShowSubtitleButton(edit, enabled); } else edit.IsEnabled = enabled;
+            var edit = DetailButton(key == SubtitleBrightnessKey ? T("web.settings.device.changeBrightness")
+                    : key == "playback.subtitle_appearance" ? T("web.admin.common.deviceOverrides.edit.customize") : T("web.admin.common.deviceOverrides.edit.json"), "DeviceEdit_" + key, profile,
+                () => _ = key == SubtitleAppearanceKey ? EditSubtitlesAsync(profile) : key == SubtitleBrightnessKey ? EditBrightnessAsync(profile) : EditJsonAsync(profile, key, value));
+            if (key is SubtitleAppearanceKey or SubtitleBrightnessKey) { _subtitleButtons.Add((edit, enabled)); ShowSubtitleButton(edit, enabled); } else edit.IsEnabled = enabled;
             return edit;
         }
         var kind = AdminDevicePresentation.ControlKind(definition);
@@ -629,7 +636,7 @@ public sealed partial class AdminDevicesPage
         var values = await ReadDeviceValuesAsync(owner, user, revision);
         if (!Session.IsCurrent(owner) || revision != _detailRevision) return;
         if (detail.ValueKind != JsonValueKind.Object || values == null) { RenderTabsAndRowsIfShown(); rendered?.Invoke(); return; }
-        _device = detail; _values = values.Items; RenderDetailBody(); rendered?.Invoke();
+        _device = detail; _values = values.Items; _contractRevision = values.Revision; RenderDetailBody(); rendered?.Invoke();
         var fleet = await Session.ReadAsync("fleet", lease => _api.ListAllDevicesAsync(lease));
         if (!Session.IsCurrent(owner) || fleet == null) return;
         _fleet = fleet; _anomalies = AdminDevicePresentation.Anomalies(fleet, DateTimeOffset.UtcNow); RenderPulse(); RenderFilters(); RenderList();

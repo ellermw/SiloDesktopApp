@@ -41,12 +41,20 @@ public static class AdminDevicePresentation
     public static DeviceSettingDefinition? Definition(string key) => All.FirstOrDefault(x => x.Key == key);
     /// <summary>Manifest position, so rows keep a stable order as overrides come and go. Unknown keys sort last.</summary>
     public static int Order(string key) { for (var i = 0; i < All.Count; i++) if (All[i].Key == key) return i; return int.MaxValue; }
-    /// <summary>Settings the platform reads, plus any already stored so a stale override can still be seen and reset.</summary>
-    public static IReadOnlyList<DeviceSettingDefinition> ForPlatform(string platform, IEnumerable<string>? stored = null)
+    /// <summary>
+    /// Settings the platform reads, plus any already stored so a stale override can still be seen and reset. With the server's settings
+    /// contract revision, only keys that revision has (official #5994 <c>deviceSettingKeysForPlatform</c>): an older server neither shows
+    /// nor accepts a newer key such as <c>playback.subtitle_brightness</c>.
+    /// </summary>
+    public static IReadOnlyList<DeviceSettingDefinition> ForPlatform(string platform, IEnumerable<string>? stored = null, int? revision = null)
     {
         var keys = (stored ?? []).ToHashSet(StringComparer.Ordinal);
-        return All.Where(x => keys.Contains(x.Key) || x.AppliesTo(platform)).ToArray();
+        return All.Where(x => (revision is not { } current || Supported(x, current)) && (keys.Contains(x.Key) || x.AppliesTo(platform))).ToArray();
     }
+    /// <summary>Official <c>supportsSetting</c>: a key this client does not define is left to the server; a defined one needs its revision.</summary>
+    public static bool Supported(DeviceSettingDefinition? definition, int revision) =>
+        definition == null || (!definition.Data.TryGetProperty("introduced_in", out var introduced) || introduced.GetInt32() <= revision);
+    public static bool Supported(string key, int revision) => Supported(Definition(key), revision);
 
     public static string Platform(string value)
     {

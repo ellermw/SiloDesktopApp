@@ -33,6 +33,8 @@ internal sealed class AdminUserResourcesFakeServer : HttpMessageHandler
     private readonly Dictionary<string, int> _etags = new(StringComparer.Ordinal);
     private int _runPolls, _runSeq;
     internal bool EmptyFleet, EmptyGroups, NoToken;
+    /// <summary>The settings contract revision the values route reports (29 after <see cref="Reset"/>).</summary>
+    internal int Revision { get => _revision; set => _revision = value; }
 
     internal AdminUserResourcesFakeServer() => Reset();
 
