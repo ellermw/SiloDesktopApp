@@ -822,6 +822,12 @@ internal static class AdminUsersNativeFixture
             Control<ComboBox>(requestsDialog, "AccessRequestsValue").SelectedIndex = 1;
             await SaveCardAsync();
             Check(server.AccountBodies.TryDequeue(out var requestsBody) && requestsBody.Count == 1 && !requestsBody["requests_allowed"]!.GetValue<bool>(), "Requests sends the one switch it set");
+            var adminQuota = await OpenCardAsync("Edit limit");
+            await CheckAccessFormAsync(window, adminQuota, "Admin request quota", "access-quota-admin", "Approval");
+            Check(Descendants((DependencyObject)adminQuota.Content).OfType<FrameworkElement>().All(element => AutomationProperties.GetAutomationId(element) != "RequestLimit"),
+                "an admin account's Edit limit form hides the Limit field");
+            await CloseDialogAsync(users, "Admin request quota");
+            server.Target["role"] = "user"; server.Version++;
             var quotaDialog = await OpenCardAsync("Edit limit");
             await CheckAccessFormAsync(window, quotaDialog, "Request quota", "access-quota", "Approval", "Limit");
             Control<ComboBox>(quotaDialog, "RequestApproval").SelectedIndex = 2;
@@ -830,6 +836,7 @@ internal static class AdminUsersNativeFixture
             await SaveCardAsync();
             Check(server.QuotaBodies.TryDequeue(out var quotaBody) && quotaBody.Text("approval_mode") == "auto" && quotaBody.Text("limit_mode") == "custom" && quotaBody.Count("max_requests") == 5 && quotaBody.Count("window_days") == 14 && quotaBody.Count == 4,
                 "Request quota sends the four fields of the record under its own validator");
+            server.Target["role"] = "admin"; server.Version++;
             Check(server.Writes == cardWrites + 5, "each card Save was exactly one synthetic mutation");
             server.Target["max_playback_quality"] = "720p"; server.Version++;
             playbackDialog = await OpenCardAsync("Edit Playback & streaming");
