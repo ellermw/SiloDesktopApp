@@ -71,6 +71,9 @@ public class AppSettings
     /// <summary>Client-local `player.passout_threshold`: automatic episode advances
     /// before Silo waits for the viewer. Null uses the default; 0 never asks.</summary>
     public int? StillWatchingThreshold { get; set; }
+    /// <summary>Client-local `playback.connection_path`: `automatic` (null, the default) or `direct_only`.
+    /// Read through <see cref="DirectConnections.DirectConnectionValues.NormalizeConnectionPath"/>.</summary>
+    public string? PlaybackConnectionPath { get; set; }
     /// <summary>Admin sidebar topics the admin opened or closed (WebUI `silo.admin-nav.open-topics`).</summary>
     public Dictionary<string, bool> AdminNavOpenTopics { get; set; } = [];
 }
