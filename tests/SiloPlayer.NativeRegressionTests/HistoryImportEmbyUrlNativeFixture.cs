@@ -167,7 +167,38 @@ internal static class HistoryImportEmbyUrlNativeFixture
             await Capture(page, "emby-url-fallback-1440.png");
             vm.EmbyConnectUsername = "alice"; ((PasswordBox)page.FindName("EmbyConnectPasswordBox")).Password = "pw"; await Task.Delay(150);
             Check(find.IsEnabled, "Find Servers is available once both are typed");
-            Program.Log("History import Server URL: capability, modes, form, request, error scope, cleared password and fallback passed.");
+
+            // Official #5953/#5954: Settings > History Import shows Ratings right after Favorites when present and hides it when omitted by an older server.
+            handler.RunsResponse = """{"items":[{"id":"run-ratings","source_type":"plex","status":"completed","fetched":24,"matched":20,"unmatched":4,"progress_updated":5,"history_created":12,"watchlist_added":3,"favorites_imported":4,"ratings_imported":7,"skipped":2,"warnings":[],"unmatched_samples":[],"created_at":"2026-12-08T10:00:00Z"}],"page":{"has_more":false}}""";
+            await Reload(vm);
+            Invoke(page, "RebuildRunSummaryCard");
+            var summary = (StackPanel)page.FindName("RunSummaryContainer");
+            var summaryCard = (FrameworkElement)((FrameworkElement)summary.Parent).Parent;
+            await Until(() => Descendants(summary).OfType<TextBlock>().Any(t => t.Text == "Ratings"));
+            var metricTexts = Descendants(summary).OfType<TextBlock>().Select(t => t.Text).ToList();
+            var favIdx = metricTexts.IndexOf("Favorites");
+            var rateIdx = metricTexts.IndexOf("Ratings");
+            var skipIdx = metricTexts.IndexOf("Skipped");
+            Check(favIdx >= 0 && rateIdx > favIdx && skipIdx > rateIdx && metricTexts[rateIdx + 1] == "7",
+                "Settings History Import shows Ratings (7) right after Favorites and before Skipped");
+            summaryCard.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = 0.2 });
+            await Task.Delay(150);
+            await Capture(summaryCard, "settings-history-import-ratings-1440.png");
+            page.Width = 560; page.UpdateLayout(); await Task.Delay(150);
+            summaryCard.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = 0.2 });
+            await Task.Delay(150);
+            await Capture(summaryCard, "settings-history-import-ratings-560.png");
+            page.Width = 1440; page.UpdateLayout();
+
+            handler.RunsResponse = """{"items":[{"id":"run-older","source_type":"jellyfin","status":"completed","fetched":10,"matched":8,"unmatched":2,"progress_updated":1,"history_created":5,"watchlist_added":0,"favorites_imported":2,"skipped":1,"warnings":[],"unmatched_samples":[],"created_at":"2026-12-07T10:00:00Z"}],"page":{"has_more":false}}""";
+            await Reload(vm);
+            Invoke(page, "RebuildRunSummaryCard");
+            await Until(() => Descendants(summary).OfType<TextBlock>().Any(t => t.Text == "Favorites"));
+            var olderTexts = Descendants(summary).OfType<TextBlock>().Select(t => t.Text).ToList();
+            Check(olderTexts.Contains("Favorites") && olderTexts.Contains("Skipped") && !olderTexts.Contains("Ratings"),
+                "an older-server run without ratings_imported hides the Ratings metric card");
+
+            Program.Log("History import Server URL: capability, modes, form, request, error scope, cleared password, fallback and ratings count passed.");
         }
         finally
         {
@@ -287,6 +318,7 @@ internal static class HistoryImportEmbyUrlNativeFixture
     private sealed class ImportHandler : HttpMessageHandler
     {
         public string Capability = "{}";
+        public string RunsResponse = """{"items":[],"page":{"has_more":false}}""";
         public HttpStatusCode RunStatus = HttpStatusCode.Created;
         public string RunDetail = "";
         public string? RunBody;
@@ -298,7 +330,7 @@ internal static class HistoryImportEmbyUrlNativeFixture
             if (path == "/api/v2/history-imports/sources")
                 return Json("""{"items":[{"id":1,"name":"Home Emby","source_type":"emby","enabled":true}],"page":{"has_more":false}}""");
             if (path == "/api/v2/history-imports/runs" && request.Method == HttpMethod.Get)
-                return Json("""{"items":[],"page":{"has_more":false}}""");
+                return Json(RunsResponse);
             if (path == "/api/v2/history-imports/runs" && request.Method == HttpMethod.Post)
             {
                 RunBody = await request.Content!.ReadAsStringAsync(ct);

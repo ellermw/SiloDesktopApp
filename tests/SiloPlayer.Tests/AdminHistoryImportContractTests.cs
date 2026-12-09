@@ -93,4 +93,16 @@ public sealed class AdminHistoryImportContractTests
         kit.Http.Respond = (_, _) => Task.FromResult(Reply(kit.Http.Requests.Count == 1 ? """{"revision":28,"items":[],"page":{"has_more":true,"next_cursor":"next"}}""" : """{"revision":29,"items":[],"page":{"has_more":false}}"""));
         await Assert.ThrowsAsync<InvalidDataException>(() => api.GetDeviceValuesAsync(owner, "7")); Assert.Equal(2, kit.Http.Requests.Count);
     }
+    [Fact]
+    public async Task HistoryImportRatingsTextAndOptionalRunFieldSupportNewAndOlderServers()
+    {
+        Assert.Equal("Ratings", AdminUserResourceText.T("web.admin.historyImport.runs.stat.ratings"));
+        Assert.Equal("Ratings", AdminUserResourceText.T("web.admin.historyImport.plexLimits.ratings"));
+        using var kit = AdminMonitorKit.Create(); using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth); using var owner = authority.Capture(); var api = new AdminUserResourcesApi(kit.Client);
+        kit.Http.Respond = (_, _) => Task.FromResult(Reply("""{"items":[{"id":"r1","favorites_imported":2,"ratings_imported":5},{"id":"r0","favorites_imported":1}],"page":{"has_more":false}}"""));
+        var page = await api.ListImportRunsAsync(owner, "3");
+        Assert.Equal(5, page.Items[0].Number("ratings_imported"));
+        Assert.NotNull(page.Items[0].Member("ratings_imported"));
+        Assert.Null(page.Items[1].Member("ratings_imported"));
+    }
 }

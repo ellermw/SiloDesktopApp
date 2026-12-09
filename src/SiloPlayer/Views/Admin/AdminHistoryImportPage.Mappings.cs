@@ -217,8 +217,9 @@ public sealed partial class AdminHistoryImportPage
         var details = Stack(8); details.Margin = new(36, 0, 0, 0);
         if (run.Text("error_message") is { Length: > 0 } error) { var box = Text(SafeDiagnostic(error), 13); box.Foreground = Brush("ErrorBrush"); details.Children.Add(box); }
         var stats = new WrapPanel { HorizontalSpacing = 24, VerticalSpacing = 8 };
-        foreach (var (key, label) in new[] { ("fetched", "fetched"), ("matched", "matched"), ("unmatched", "unmatched"), ("progress_updated", "updated"), ("history_created", "history"), ("favorites_imported", "favorites"), ("watchlist_added", "watchlist"), ("skipped", "skipped") })
+        foreach (var (key, label) in new[] { ("fetched", "fetched"), ("matched", "matched"), ("unmatched", "unmatched"), ("progress_updated", "updated"), ("history_created", "history"), ("favorites_imported", "favorites"), ("ratings_imported", "ratings"), ("watchlist_added", "watchlist"), ("skipped", "skipped") })
         {
+            if (key == "ratings_imported" && run.Member(key) == null) continue;
             var cell = Stack(0); cell.Children.Add(Text(H("runs.stat." + label), 11, true)); cell.Children.Add(Text(run.Number(key).ToString("N0", CultureInfo.CurrentCulture), 13)); stats.Children.Add(cell);
         }
         details.Children.Add(stats);

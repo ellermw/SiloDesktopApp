@@ -3997,14 +3997,24 @@ _webhookPlexAuthCts?.Cancel();
             });
         }
 
-        // Current WebUI uses seven columns at desktop widths. The eighth
-        // (Skipped) metric wraps to the next row exactly as its responsive
-        // grid does, while preserving all additive import counters.
+        var metrics = new List<(string Label, int Value, string? AccentColor)>
+        {
+            (L("web.settings.historyImport.metric.fetched", "Fetched"), run.Fetched, null),
+            (L("web.settings.historyImport.metric.matched", "Matched"), run.Matched, "#4ADE80"),
+            (L("web.settings.historyImport.metric.unmatched", "Unmatched"), run.Unmatched, "#FBBF24"),
+            (L("web.settings.historyImport.metric.progress", "Progress"), run.ProgressUpdated, "#4ADE80"),
+            (L("web.settings.historyImport.metric.history", "History"), run.HistoryCreated, "#4ADE80"),
+            (L("web.settings.historyImport.metric.watchlist", "Watchlist"), run.WatchlistAdded, "#4ADE80"),
+            (L("web.settings.historyImport.metric.favorites", "Favorites"), run.FavoritesImported, "#4ADE80"),
+        };
+        if (run.RatingsImported is { } ratingsImported)
+            metrics.Add((L("web.settings.historyImport.metric.ratings", "Ratings"), ratingsImported, "#4ADE80"));
+        metrics.Add((L("web.settings.historyImport.metric.skipped", "Skipped"), run.Skipped, null));
+
+        // Official HistoryImportSettings.tsx (#5953): grid-cols-2 sm:grid-cols-3.
         var metricsGrid = new Grid { ColumnSpacing = 10, RowSpacing = 10 };
-        for (int i = 0; i < 7; i++) metricsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        metricsGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        metricsGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        void AddMetric(int index, string label, int value, string? accentColor = null)
+        var cards = new List<Border>(metrics.Count);
+        foreach (var (label, value, accentColor) in metrics)
         {
             var box = new Border
             {
@@ -4031,18 +4041,28 @@ _webhookPlexAuthCts?.Cancel();
                     : (Brush)Application.Current.Resources["PrimaryTextBrush"],
             });
             box.Child = sp;
-            Grid.SetColumn(box, index % 7);
-            Grid.SetRow(box, index / 7);
+            cards.Add(box);
             metricsGrid.Children.Add(box);
         }
-        AddMetric(0, L("web.settings.historyImport.metric.fetched", "Fetched"),  run.Fetched);
-        AddMetric(1, L("web.settings.historyImport.metric.matched", "Matched"),  run.Matched,         "#4ADE80");
-        AddMetric(2, L("web.settings.historyImport.metric.unmatched", "Unmatched"), run.Unmatched,       "#FBBF24");
-        AddMetric(3, L("web.settings.historyImport.metric.progress", "Progress"), run.ProgressUpdated, "#4ADE80");
-        AddMetric(4, L("web.settings.historyImport.metric.history", "History"),  run.HistoryCreated,  "#4ADE80");
-        AddMetric(5, L("web.settings.historyImport.metric.watchlist", "Watchlist"), run.WatchlistAdded,   "#4ADE80");
-        AddMetric(6, L("web.settings.historyImport.metric.favorites", "Favorites"), run.FavoritesImported, "#4ADE80");
-        AddMetric(7, L("web.settings.historyImport.metric.skipped", "Skipped"),   run.Skipped);
+        var appliedColumns = 0;
+        void LayoutMetrics(double width)
+        {
+            var columns = width > 0 && width < 640 ? 2 : 3;
+            if (columns == appliedColumns) return;
+            appliedColumns = columns;
+            metricsGrid.ColumnDefinitions.Clear();
+            metricsGrid.RowDefinitions.Clear();
+            for (int c = 0; c < columns; c++) metricsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var rows = (cards.Count + columns - 1) / columns;
+            for (int r = 0; r < rows; r++) metricsGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            for (int i = 0; i < cards.Count; i++)
+            {
+                Grid.SetColumn(cards[i], i % columns);
+                Grid.SetRow(cards[i], i / columns);
+            }
+        }
+        LayoutMetrics(ActualWidth);
+        metricsGrid.SizeChanged += (_, e) => LayoutMetrics(e.NewSize.Width);
         RunSummaryContainer.Children.Add(metricsGrid);
 
         // Error box
