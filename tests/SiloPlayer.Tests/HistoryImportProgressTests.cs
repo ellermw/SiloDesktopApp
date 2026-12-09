@@ -43,6 +43,27 @@ public sealed class HistoryImportProgressTests
         Assert.Equal(consumes ? session : null, consumed);
     }
 
+    [Fact]
+    public async Task RatingsImportedDeserializesWhenPresentAndStaysNullWhenOmitted()
+    {
+        var client = new SiloApiClient(new HttpClient(new RunsHandler()));
+        client.SetBaseUrl("https://silo.example");
+        var runs = await new HistoryImportApi(client).GetImportRunsAsync();
+        Assert.Equal(3, runs.Count);
+        Assert.Equal(12, runs[0].RatingsImported);
+        Assert.Equal(0, runs[1].RatingsImported);
+        Assert.Null(runs[2].RatingsImported);
+    }
+
+    private sealed class RunsHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+            => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"items":[{"id":"r1","favorites_imported":3,"ratings_imported":12,"skipped":1},{"id":"r2","favorites_imported":0,"ratings_imported":0,"skipped":0},{"id":"r3","favorites_imported":2,"skipped":0}],"page":{"has_more":false}}""")
+            });
+    }
+
     private sealed class Handler(bool success) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)

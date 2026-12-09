@@ -46,7 +46,7 @@ public sealed partial class CollectionEditorPage
         body.Children.Add(_manualSearchStatus);
         _manualSearchStatus.Foreground = CurrentBrush("SecondaryTextBrush");
         _manualSearchProblem.Children.Add(CollectionText.Keyed(new TextBlock { Text = "The search didn't work.", FontSize = 13, VerticalAlignment = VerticalAlignment.Center }, "web.collections.manual.searchFailed"));
-        var retry = CollectionText.KeyedContent(new Button { Content = "Try again", Style = (Style)Application.Current.Resources["OutlineButtonStyle"], Height = 32, MinHeight = 0 }, "common.tryAgain");
+        var retry = CollectionText.KeyedContent(new Button { Content = "Try again", Style = (Style)Application.Current.Resources["OutlineButtonStyle"], Height = 32, MinHeight = 0, Padding = new(12, 0, 12, 0) }, "common.tryAgain");
         retry.Click += async (_, _) => await ViewModel.SearchItemsCommand.ExecuteAsync(SearchBox.Text);
         _manualSearchProblem.Children.Add(retry); body.Children.Add(_manualSearchProblem);
         body.Children.Add(_manualSearchResults); body.Children.Add(ManualItemsPanel);

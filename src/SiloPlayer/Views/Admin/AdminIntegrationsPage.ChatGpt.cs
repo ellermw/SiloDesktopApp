@@ -16,15 +16,17 @@ public sealed partial class AdminIntegrationsPage
     private Button? _completeLogin;
     private TextBlock? _callbackError;
     private bool _callbackSubmitted;
+    private bool _chatGptSetupOpen;
     private const string LoginReadFailed = "Could not check this sign-in with the server. Still retrying.";
 
-    private void BuildChatGptAccounts()
+    private void BuildChatGptAccounts(bool showRow)
     {
         if (_capabilities?.ChatGptSignIn != true)
         {
             if (Value("ai.auth_mode") == "chatgpt") _domainParts.Add(AdminSettingsUi.Alert("ChatGPT sign-in is not available on this server. Choose an API provider or retry capabilities."));
             return;
         }
+        if (!showRow && !_chatGptSetupOpen) return;
         var panel = new StackPanel { Spacing = 10 };
         if (_accountModelsError != null) panel.Children.Add(AdminSettingsUi.Alert(_accountModelsError));
         var accounts = _connection?.Accounts ?? [];
@@ -63,8 +65,23 @@ public sealed partial class AdminIntegrationsPage
         }
         if (_connection?.Active is { UsageLimited: true }) panel.Children.Add(AdminSettingsUi.Alert("ChatGPT usage is paused. Test the text model to recheck usage, or choose another provider."));
         if (_connection?.Active is { PlanIneligible: true }) panel.Children.Add(AdminSettingsUi.Alert("This account's plan is not eligible. Choose another connected account."));
-        _domainParts.Add(Group("ChatGPT plan", "Sign-in runs in your own browser. Paste the final callback URL yourself; the player never reads browser cookies or account credentials.", panel));
+        // Under a listed "ChatGPT plan" row this is that row's sign-in, so it takes the official account heading instead of repeating the row's name.
+        var group = Group(showRow ? "ChatGPT account" : "ChatGPT plan", "Sign-in runs in your own browser. Paste the final callback URL yourself; the player never reads browser cookies or account credentials.", panel);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(group, ChatGptSignInId);
+        _domainParts.Add(group);
     }
+    private const string ChatGptSignInId = "AdminChatGptSignIn";
+    /// <summary>
+    /// The plan's sign-in sits below the provider list. Manage, Connect and the Add provider choice bring it into view, as the web
+    /// opens the tile that holds it; without this the button changes nothing the admin can see when the sign-in is already open.
+    /// </summary>
+    private void ShowChatGptSignIn() => DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+    {
+        if (!_active) return;
+        var group = _domain.Children.SelectMany(part => DomainNodes(part)).OfType<FrameworkElement>()
+            .FirstOrDefault(node => Microsoft.UI.Xaml.Automation.AutomationProperties.GetAutomationId(node) == ChatGptSignInId);
+        group?.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = 0 });
+    });
     private static string AccountState(AdminChatGptAccount account) => account.PlanIneligible ? "Plan ineligible" : account.NeedsLogin ? "Sign-in required" : account.UsageLimited ? "Usage paused" : account.Connected ? "Connected" : "Disconnected";
 
     private async Task BeginLoginAsync(string? accountId)

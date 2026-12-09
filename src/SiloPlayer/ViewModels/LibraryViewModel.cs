@@ -295,6 +295,7 @@ public partial class LibraryViewModel : ObservableObject
             ItemCount = collection.ItemCount,
             Featured = collection.Featured,
             IsUserCollection = isUserCollection,
+            CreatorProfileId = isUserCollection ? collection.CreatorProfileId : null,
             TypeLabel = isUserCollection ? "USER" : collection.Featured ? "FEATURED" : "COLLECTION",
         };
     }
@@ -1560,5 +1561,7 @@ public sealed class LibraryTabCollectionDisplay
     public int ItemCount { get; init; }
     public bool Featured { get; init; }
     public bool IsUserCollection { get; init; }
+    /// <summary>The profile that made a personal collection (the tab's <c>creator_profile_id</c>); null for a server collection.</summary>
+    public string? CreatorProfileId { get; init; }
     public string TypeLabel { get; init; } = "COLLECTION";
 }

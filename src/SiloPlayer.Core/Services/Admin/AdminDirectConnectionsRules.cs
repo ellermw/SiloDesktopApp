@@ -6,8 +6,8 @@ namespace SiloPlayer.Core.Services.Admin;
 
 public enum AdminStunProblem { None, TooMany, HostPort, Port, Host }
 
-/// <summary>The result of checking a STUN list: <see cref="Problem"/> None, or the server's message for the first fault.</summary>
-public sealed record AdminStunCheck(AdminStunProblem Problem, string Message)
+/// <summary>The result of checking a STUN list: <see cref="Problem"/> None, or the server's message for the first fault. <see cref="EntryIndex"/> is the position of the entry at fault (-1 for the whole list).</summary>
+public sealed record AdminStunCheck(AdminStunProblem Problem, string Message, int EntryIndex = -1)
 {
     public static AdminStunCheck Valid { get; } = new(AdminStunProblem.None, "");
     public bool IsValid => Problem == AdminStunProblem.None;
@@ -60,15 +60,15 @@ public static class AdminDirectConnectionsRules
         if (text.Length == 0) return AdminStunCheck.Valid;
         var entries = text.Split(',');
         if (entries.Length > MaxStunServers) return new(AdminStunProblem.TooMany, AdminDirectConnectionsText.T("configure.native.direct.stun.tooMany"));
-        foreach (var raw in entries)
+        for (var index = 0; index < entries.Length; index++)
         {
-            var entry = raw.Trim().ToLowerInvariant();
+            var entry = entries[index].Trim().ToLowerInvariant();
             if (!TrySplitHostPort(entry, out var host, out var port, out var why))
-                return new(AdminStunProblem.HostPort, AdminDirectConnectionsText.T("configure.native.direct.stun.hostPort", new { reason = entry.Length > 0 ? $"address {entry}: {why}" : why }));
+                return new(AdminStunProblem.HostPort, AdminDirectConnectionsText.T("configure.native.direct.stun.hostPort", new { reason = entry.Length > 0 ? $"address {entry}: {why}" : why }), index);
             if (!ushort.TryParse(port, NumberStyles.None, CultureInfo.InvariantCulture, out var number) || number == 0 || port.Any(c => c is < '0' or > '9'))
-                return new(AdminStunProblem.Port, AdminDirectConnectionsText.T("configure.native.direct.stun.port"));
+                return new(AdminStunProblem.Port, AdminDirectConnectionsText.T("configure.native.direct.stun.port"), index);
             if (!IsIpLiteral(host) && !IsDnsName(host))
-                return new(AdminStunProblem.Host, AdminDirectConnectionsText.T("configure.native.direct.stun.host"));
+                return new(AdminStunProblem.Host, AdminDirectConnectionsText.T("configure.native.direct.stun.host"), index);
         }
         return AdminStunCheck.Valid;
     }

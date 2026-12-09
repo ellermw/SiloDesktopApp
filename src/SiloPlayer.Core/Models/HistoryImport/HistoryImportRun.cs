@@ -15,6 +15,7 @@ public class HistoryImportRun
     public int ProgressUpdated { get; set; }
     public int HistoryCreated { get; set; }
     public int FavoritesImported { get; set; }
+    public int? RatingsImported { get; set; }
     public int WatchlistAdded { get; set; }
     public int Skipped { get; set; }
     // Skipped is a subset of matched, not additional processed input.

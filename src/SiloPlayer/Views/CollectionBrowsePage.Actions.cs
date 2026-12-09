@@ -28,15 +28,41 @@ public sealed partial class CollectionBrowsePage
         => ReferenceEquals(_hero, scope) && _isNavigated && scope.Generation == _navigationGeneration && _currentArgs == scope.Args
            && !scope.Header.IsCancellationRequested && _apiClient.IsCurrentContext(scope.Context);
 
+    private CollectionAllowance? _heroAllowance;
+    private HeroScope? _heroAllowanceScope;
+
+    /// <summary>
+    /// Official #5951: the allowance answer of the header's visit, for a server collection only (the web's AddToMyHomeActions
+    /// <c>collection.source === "library"</c>). A personal collection's page keeps its own entries.
+    /// </summary>
+    private CollectionAllowance? HeroAllowance(HeroScope? scope)
+    {
+        if (scope == null || scope.Args.IsUserCollection) return null;
+        if (ReferenceEquals(_heroAllowanceScope, scope)) return _heroAllowance;
+        ClearHeroAllowance();
+        var allowance = new CollectionAllowance(this, () => HeroCurrent(scope));
+        allowance.Changed += () => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (!_isNavigated || !ReferenceEquals(_hero, scope)) return;
+            if (!allowance.OffersServer) CollectionMoreButton.Flyout?.Hide();
+            UpdateMoreMenu(_header.Access);
+        });
+        _heroAllowanceScope = scope; _heroAllowance = allowance;
+        allowance.Request();
+        return allowance;
+    }
+
     private void UpdateMoreMenu(CollectionPageAccess access)
     {
         var scope = _hero;
         var plan = scope == null ? CollectionHeroMenu.Empty : CollectionHeroActions.Menu(access);
-        CollectionMoreButton.Flyout = plan.HasEntries && scope != null ? BuildMoreMenu(plan, access, scope) : null;
+        var allowance = HeroAllowance(scope);
+        var allow = allowance is { OffersServer: true };
+        CollectionMoreButton.Flyout = (plan.HasEntries || allow) && scope != null ? BuildMoreMenu(plan, access, scope, allow ? allowance : null) : null;
         CollectionMoreButton.Visibility = CollectionMoreButton.Flyout == null ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    private MenuFlyout BuildMoreMenu(CollectionHeroMenu plan, CollectionPageAccess access, HeroScope scope)
+    private MenuFlyout BuildMoreMenu(CollectionHeroMenu plan, CollectionPageAccess access, HeroScope scope, CollectionAllowance? allowance = null)
     {
         var menu = CollectionText.Direct(new MenuFlyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedRight });
         CollectionActionMenuPresentation.Configure(menu);
@@ -65,6 +91,14 @@ public sealed partial class CollectionBrowsePage
                 group.Items.Add(item);
             }
             menu.Items.Add(group);
+        }
+        if (allowance != null)
+        {
+            // Allow for… follows Add to my library page after a divider, as the WebUI's menu lists it.
+            if (menu.Items.Count > 0) menu.Items.Add(new MenuFlyoutSeparator());
+            var allow = CollectionAllowance.MenuEntry();
+            allow.Click += async (_, _) => await allowance.RunAsync(() => allowance.OpenServerAsync(scope.Args.CollectionId, scope.Args.Title));
+            menu.Items.Add(allow);
         }
         if (plan.ShowDelete && access.Personal is { } own)
         {
@@ -151,9 +185,16 @@ public sealed partial class CollectionBrowsePage
         CollectionActionStatus.Visibility = string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
     }
 
+    private void ClearHeroAllowance()
+    {
+        _heroAllowance?.Dispose();
+        _heroAllowance = null; _heroAllowanceScope = null;
+    }
+
     private void ClearHeroActions()
     {
         _hero = null;
+        ClearHeroAllowance();
         CollectionMoreButton.Flyout?.Hide();
         CollectionMoreButton.Flyout = null;
         CollectionMoreButton.Visibility = Visibility.Collapsed;

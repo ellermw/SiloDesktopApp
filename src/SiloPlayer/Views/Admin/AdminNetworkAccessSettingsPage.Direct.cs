@@ -3,7 +3,6 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Markup;
 using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Models.Admin;
@@ -11,6 +10,8 @@ using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin;
 using SiloPlayer.Helpers;
 using Windows.Foundation;
+using P = SiloPlayer.Core.Services.Admin.AdminDirectConnectionsPeerRules;
+using Presentation = SiloPlayer.Core.Services.Admin.AdminDirectConnectionsPresentation;
 using R = SiloPlayer.Core.Services.Admin.AdminDirectConnectionsRules;
 using T = SiloPlayer.Core.Services.Admin.AdminDirectConnectionsText;
 using U = SiloPlayer.Controls.AdminSettingsUi;
@@ -18,9 +19,11 @@ using U = SiloPlayer.Controls.AdminSettingsUi;
 namespace SiloPlayer.Views.Admin;
 
 /// <summary>
-/// The Direct connections section of Network access (official <c>DirectConnectionsSection.tsx</c>): the enable switch, the
-/// readiness diagnostics with Run check, connected devices when supported, and the advanced Port mapping, STUN servers and Announced endpoints
-/// settings. The page-wide save bar and leave guard cover its three settings. Every server string is shown as plain text, left to right.
+/// The Direct connections section of Network access (official <c>DirectConnectionsSection.tsx</c>, #5927): the enable switch, the summary (Run check,
+/// the devices count and the UDP port, direct state and reachability tiles), the addresses this server offers devices, the feature rows, the host
+/// tuning and listeners fold, the paged and searchable connected devices, and the advanced Port mapping, STUN servers and Announced endpoints
+/// settings, the last two edited one entry per row. The page-wide save bar and leave guard cover its three settings. Every server string is shown
+/// as plain text, left to right.
 /// </summary>
 internal sealed class NetworkAccessDirectSection : StackPanel
 {
@@ -28,7 +31,6 @@ internal sealed class NetworkAccessDirectSection : StackPanel
     private const int PeersTableWidth = 600;
     private static string Description => T.T(DirectKey + "udpDescription", new { variable = "SILO_NET_DIRECT_UDP_PORT" });
     private readonly Func<AdminDirectConnectionsController?> _controller;
-    private readonly Func<LoggingDisclosurePreferences?> _preferences;
     private readonly StackPanel _loadAlert = new() { Spacing = 8, Padding = new(0, 14, 0, 14), Visibility = Visibility.Collapsed };
     private readonly TextBlock _loadText = U.Text("", 14);
     private readonly Button _loadReload = U.Action(T.T("common.retry"), "NetworkAccessDirectLoadReload");
@@ -38,48 +40,90 @@ internal sealed class NetworkAccessDirectSection : StackPanel
     private readonly Button _saveReload = U.Action(T.T("configure.native.direct.reload"), "NetworkAccessDirectSaveReload");
     private readonly ToggleSwitch _enabled = new() { OffContent = "", OnContent = "", MinWidth = 0 };
     private readonly AdminSettingsRow _enabledRow;
-    private readonly StackPanel _diagnostics = new() { Spacing = 16, Padding = new(0, 16, 0, 16) };
+    // Summary.
+    private readonly Border _summary;
     private readonly DirectBetweenLine _top;
     private readonly (Button Button, Border Icon, TextBlock Label) _run;
     private readonly TextBlock _checkMessage = U.Text("", 14);
     private readonly StackPanel _statusAlert = new() { Spacing = 8, Visibility = Visibility.Collapsed };
     private readonly TextBlock _statusText = U.Text("", 14);
     private readonly Button _retry = U.Action(AdminDirectConnectionsText.T("configure.native.network.retry"), "NetworkAccessDirectRetry");
-    private readonly StackPanel _skeleton = new() { Spacing = 12, Visibility = Visibility.Collapsed };
-    private readonly StackPanel _hosts = new() { Spacing = 0 };
-    private readonly StackPanel _peers = new() { Spacing = 8, Padding = new(0, 16, 0, 16) };
+    private readonly TextBlock _checkLine = U.Text("", 12, true);
+    private readonly TextBlock _count = U.Text("", 14);
+    private readonly Border _countSkeleton = U.Skeleton(20, 180);
+    private readonly DirectTileGrid _tileSkeleton = new() { Visibility = Visibility.Collapsed };
+    private readonly DirectTileGrid _tiles = new() { Visibility = Visibility.Collapsed };
+    // Addresses, features and the fold.
+    private readonly Border _addressesSection;
+    private readonly StackPanel _addresses = new() { Spacing = 12 };
+    private readonly Border _networkSection, _thisServerSection, _foldSection;
+    private readonly TextBlock _networkHeading = U.Text("", 16), _thisServerHeading = U.Text("", 16);
+    private readonly StackPanel _networkRows = new(), _thisServerRows = new();
+    private readonly DirectDisclosure _fold;
+    private readonly TextBlock _listenersHeading = U.Text("", 16), _tuningHeading = U.Text("", 16);
+    private readonly StackPanel _listenerRows = new(), _knobRows = new();
+    private readonly StackPanel _listenersBlock = new() { Spacing = 8, Padding = new(0, 0, 0, 12) };
+    // Connected devices.
+    private readonly Border _peersSection;
+    private readonly TextBox _search;
+    private readonly DispatcherTimer _searchTimer = new() { Interval = P.SearchDebounce };
     private readonly ContentControl _peersBody = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, IsTabStop = false };
+    private readonly StackPanel _footer = new() { Spacing = 8, Visibility = Visibility.Collapsed };
+    private readonly TextBlock _showing = U.Text("", 13, true);
+    private readonly Button _loadMore = U.Action(T.T("web.common.ui.loadMore.button"), "NetworkAccessDirectPeersMore");
+    private readonly TextBlock _moreError = U.Text("", 13);
     private bool _peersWide;
-    private readonly StackPanel _advanced = new();
-    private readonly Button _disclosure;
-    private readonly Border _rail;
+    // Advanced.
+    private readonly DirectDisclosure _advanced;
     private readonly ToggleSwitch _portMapping = new() { OffContent = "", OnContent = "", MinWidth = 0 };
     private readonly AdminSettingsRow _portRow;
-    private readonly TextBox _stun = U.Input(T.T("web.admin.settings.network.direct.stunServers.label"), "NetworkAccessDirectStun");
-    private readonly AdminSettingsRow _stunRow;
+    private readonly DirectAddressListRow _stun;
     private readonly TextBlock _stunError = U.Text("", 13);
-    private readonly TextBox _announced = U.Input(T.T("web.admin.settings.network.direct.announcedEndpoints.label"), "NetworkAccessDirectAnnouncedEndpoints");
-    private readonly AdminSettingsRow _announcedRow;
-    private readonly Dictionary<string, DirectHostBlock> _blocks = new(StringComparer.Ordinal);
-    private bool _syncing, _checking, _disclosureHover, _persistedOpen, _forced, _advancedOpen, _preferencesRead;
-    private bool? _override;
-    private string _hostSignature = "";
+    private readonly DirectAddressListRow _announced;
+    private bool _syncing, _checking;
+    private string _statusSignature = "";
     private AdminDirectConnectionsState _last = new();
 
     internal AdminSettingsGroup Group => _group;
     internal ToggleSwitch EnabledSwitch => _enabled;
     internal ToggleSwitch PortMappingSwitch => _portMapping;
-    internal TextBox StunBox => _stun;
-    internal TextBox AnnouncedEndpointsBox => _announced;
+    internal DirectAddressListRow StunList => _stun;
+    internal DirectAddressListRow AnnouncedList => _announced;
+    internal TextBlock StunError => _stunError;
     internal Button RunCheckButton => _run.Button;
     internal Button RetryButton => _retry;
-    internal Button Disclosure => _disclosure;
-    internal bool AdvancedOpen => _advancedOpen;
-    internal IReadOnlyCollection<DirectHostBlock> Blocks => _blocks.Values;
+    internal Button Disclosure => _advanced.Button;
+    internal Button TuningDisclosure => _fold.Button;
+    internal bool AdvancedOpen => _advanced.IsOpen;
+    internal bool TuningOpen => _fold.IsOpen;
+    internal DirectTileGrid Tiles => _tiles;
+    internal TextBlock CountText => _count;
+    internal TextBox SearchBox => _search;
+    internal Button LoadMoreButton => _loadMore;
+    internal TextBlock ShowingText => _showing;
+    internal TextBlock MoreError => _moreError;
+    internal StackPanel Addresses => _addresses;
+    internal StackPanel NetworkRows => _networkRows;
+    internal StackPanel ThisServerRows => _thisServerRows;
+    internal StackPanel ListenerRows => _listenerRows;
+    internal StackPanel KnobRows => _knobRows;
+    internal IEnumerable<DirectDiagnosticRow> DiagnosticRows =>
+        _networkRows.Children.Concat(_thisServerRows.Children).Concat(_listenerRows.Children).Concat(_knobRows.Children).OfType<DirectDiagnosticRow>();
+
+    private static Border Section(UIElement content) => new()
+    {
+        Child = content, Padding = new(0, 16, 0, 16), BorderBrush = AdminMonitorUi.Solid(AdminMonitorUi.Border, .6), BorderThickness = new(0, 0, 0, 1),
+    };
+
+    private static void Heading(TextBlock heading, AutomationHeadingLevel level)
+    {
+        heading.FontWeight = FontWeights.Medium; heading.LineHeight = 24;
+        AutomationProperties.SetHeadingLevel(heading, level);
+    }
 
     internal NetworkAccessDirectSection(Func<AdminDirectConnectionsController?> controller, Func<LoggingDisclosurePreferences?> preferences)
     {
-        _controller = controller; _preferences = preferences;
+        _controller = controller;
         AutomationProperties.SetAutomationId(_group, "NetworkAccessDirectGroup");
         // Keep the group visible and offer Retry if the settings could not be read.
         AutomationProperties.SetAutomationId(_loadText, "NetworkAccessDirectLoadError");
@@ -105,38 +149,93 @@ internal sealed class NetworkAccessDirectSection : StackPanel
         _enabled.Toggled += (_, _) => { if (!_syncing) _controller()?.SetEnabled(_enabled.IsOn); };
         _group.Add(_enabledRow);
 
-        // Diagnostics: the note and Run check on one line (space between, wrapping), the check message, then the status area.
+        // Summary: the note and Run check on one line (space between, wrapping), the check message, the status failure, the count line and the tiles.
+        var summary = new StackPanel { Spacing = 16 };
         var note = U.Text(T.T("web.admin.settings.network.direct.readinessNote"), 14, true);
         _run = NetworkAccessUi.SmallButton(T.T("web.admin.settings.network.direct.runCheck"), "NetworkAccessDirectRunCheck", filled: false);
         _run.Button.Click += async (_, _) => { if (_controller() is { } controller) await controller.RunCheckAsync(); };
         _top = new DirectBetweenLine(note, _run.Button);
-        _diagnostics.Children.Add(_top);
+        summary.Children.Add(_top);
+        AutomationProperties.SetAutomationId(_checkLine, "NetworkAccessDirectCheckLine");
+        _checkLine.FlowDirection = FlowDirection.LeftToRight; _checkLine.Visibility = Visibility.Collapsed;
+        summary.Children.Add(_checkLine);
         AutomationProperties.SetAutomationId(_checkMessage, "NetworkAccessDirectCheckMessage");
         _checkMessage.FlowDirection = FlowDirection.LeftToRight; _checkMessage.Visibility = Visibility.Collapsed;
         AutomationProperties.SetLiveSetting(_checkMessage, AutomationLiveSetting.Assertive);
-        _diagnostics.Children.Add(_checkMessage);
-        AutomationProperties.SetName(_skeleton, T.T("configure.native.direct.loadingStatus"));
-        AutomationProperties.SetLiveSetting(_skeleton, AutomationLiveSetting.Polite);
-        _skeleton.Children.Add(NetworkAccessUi.FractionSkeleton(20, 2d / 3));
-        _skeleton.Children.Add(U.Skeleton(80));
-        _diagnostics.Children.Add(_skeleton);
+        summary.Children.Add(_checkMessage);
         AutomationProperties.SetAutomationId(_statusText, "NetworkAccessDirectStatusError");
         _statusText.Foreground = U.Brush("ErrorBrush");
         AutomationProperties.SetLiveSetting(_statusText, AutomationLiveSetting.Assertive);
         _retry.HorizontalAlignment = HorizontalAlignment.Left;
         _retry.Click += (_, _) => _controller()?.RetryStatus();
         _statusAlert.Children.Add(_statusText); _statusAlert.Children.Add(_retry);
-        _diagnostics.Children.Add(_statusAlert);
-        AutomationProperties.SetAutomationId(_hosts, "NetworkAccessDirectHosts");
-        _diagnostics.Children.Add(_hosts);
-        _group.Fields.Children.Add(_diagnostics);
+        summary.Children.Add(_statusAlert);
+        AutomationProperties.SetAutomationId(_count, "NetworkAccessDirectCount");
+        _count.Visibility = Visibility.Collapsed; _countSkeleton.Visibility = Visibility.Collapsed;
+        summary.Children.Add(_count); summary.Children.Add(_countSkeleton);
+        AutomationProperties.SetAutomationId(_tileSkeleton, "NetworkAccessDirectTilesLoading");
+        AutomationProperties.SetName(_tileSkeleton, T.T("configure.native.direct.loadingStatus"));
+        AutomationProperties.SetLiveSetting(_tileSkeleton, AutomationLiveSetting.Polite);
+        for (var index = 0; index < 3; index++) _tileSkeleton.Children.Add(U.Skeleton(44));
+        summary.Children.Add(_tileSkeleton);
+        AutomationProperties.SetAutomationId(_tiles, "NetworkAccessDirectTiles");
+        summary.Children.Add(_tiles);
+        _summary = Section(summary);
+        _group.Fields.Children.Add(_summary);
 
+        // The addresses this server offers devices.
+        var addressesHeading = U.Text(T.T(DirectKey + "addresses.title"), 16);
+        Heading(addressesHeading, AutomationHeadingLevel.Level3);
+        var addressesBody = new StackPanel { Spacing = 12 };
+        var addressesHead = new StackPanel { Spacing = 4 };
+        addressesHead.Children.Add(addressesHeading);
+        addressesHead.Children.Add(U.Text(T.T(DirectKey + "addresses.description"), 13, true));
+        addressesBody.Children.Add(addressesHead); addressesBody.Children.Add(_addresses);
+        AutomationProperties.SetAutomationId(_addresses, "NetworkAccessDirectAddresses");
+        _addressesSection = Section(addressesBody);
+        _group.Fields.Children.Add(_addressesSection);
+
+        // The feature lists and the host tuning and listeners fold.
+        _networkSection = FeatureSection(_networkHeading, _networkRows, "NetworkAccessDirectNetwork");
+        _thisServerSection = FeatureSection(_thisServerHeading, _thisServerRows, "NetworkAccessDirectThisServer");
+        _group.Fields.Children.Add(_networkSection); _group.Fields.Children.Add(_thisServerSection);
+        _fold = new DirectDisclosure("NetworkAccessDirectTuning", "network.direct.tuning", T.T(DirectKey + "hostTuningAndListeners"), preferences);
+        foreach (var heading in new[] { _listenersHeading, _tuningHeading }) Heading(heading, AutomationHeadingLevel.Level4);
+        _listenersBlock.Children.Add(_listenersHeading); _listenersBlock.Children.Add(_listenerRows);
+        var tuning = new StackPanel { Spacing = 8 };
+        tuning.Children.Add(_tuningHeading); tuning.Children.Add(_knobRows);
+        _fold.Body.Children.Add(_listenersBlock); _fold.Body.Children.Add(tuning);
+        _foldSection = new Border { Child = _fold, BorderBrush = AdminMonitorUi.Solid(AdminMonitorUi.Border, .6), BorderThickness = new(0, 0, 0, 1) };
+        _group.Fields.Children.Add(_foldSection);
+
+        // Connected devices: the heading with the search field, the list and the Load more line.
+        var peers = new StackPanel { Spacing = 8 };
         var peersHeading = U.Text(T.T(DirectKey + "connected.title"));
-        peersHeading.FontWeight = FontWeights.Medium;
+        peersHeading.FontWeight = FontWeights.Medium; peersHeading.VerticalAlignment = VerticalAlignment.Center;
         AutomationProperties.SetHeadingLevel(peersHeading, AutomationHeadingLevel.Level3);
-        AutomationProperties.SetAutomationId(_peers, "NetworkAccessDirectPeers");
-        _peers.Children.Add(peersHeading);
-        _peers.Children.Add(_peersBody);
+        _search = new TextBox
+        {
+            PlaceholderText = T.T(DirectKey + "connected.searchLabel"), MaxLength = 200, MinHeight = 36, Height = 36, MinWidth = 0, FontSize = 14,
+            Padding = new(12, 7, 12, 4), CornerRadius = new(10), Background = U.Brush("AppBackgroundBrush"), HorizontalAlignment = HorizontalAlignment.Stretch,
+            BorderBrush = AdminMonitorUi.Solid(AdminMonitorUi.Muted, .25), Visibility = Visibility.Collapsed, FlowDirection = FlowDirection.LeftToRight,
+        };
+        _search.Resources["TextControlBorderBrushPointerOver"] = AdminMonitorUi.Solid(AdminMonitorUi.Muted, .25);
+        AutomationProperties.SetAutomationId(_search, "NetworkAccessDirectPeersSearch");
+        AutomationProperties.SetName(_search, T.T(DirectKey + "connected.searchLabel"));
+        _searchTimer.Tick += (_, _) => { _searchTimer.Stop(); if (!_syncing) _controller()?.SetPeerSearch(_search.Text); };
+        _search.TextChanged += (_, _) => { if (_syncing) return; _searchTimer.Stop(); _searchTimer.Start(); };
+        _search.Width = 240;
+        peers.Children.Add(new DirectBetweenLine(peersHeading, _search, 12, 8));
+        peers.Children.Add(_peersBody);
+        AutomationProperties.SetAutomationId(_showing, "NetworkAccessDirectPeersShowing");
+        _showing.VerticalAlignment = VerticalAlignment.Center;
+        _loadMore.Click += (_, _) => _controller()?.LoadMorePeers();
+        AutomationProperties.SetAutomationId(_moreError, "NetworkAccessDirectPeersMoreError");
+        _moreError.Foreground = U.Brush("ErrorBrush"); _moreError.Visibility = Visibility.Collapsed;
+        AutomationProperties.SetLiveSetting(_moreError, AutomationLiveSetting.Assertive);
+        _footer.Children.Add(new DirectBetweenLine(_showing, _loadMore)); _footer.Children.Add(_moreError);
+        peers.Children.Add(_footer);
+        AutomationProperties.SetAutomationId(peers, "NetworkAccessDirectPeers");
         _peersBody.SizeChanged += (_, args) =>
         {
             var wide = args.NewSize.Width >= PeersTableWidth;
@@ -144,39 +243,38 @@ internal sealed class NetworkAccessDirectSection : StackPanel
             _peersWide = wide;
             if (_last.PeersVisible && _last.Peers is { Count: > 0 }) RenderPeers(_last);
         };
-        _group.Fields.Children.Add(_peers);
+        _peersSection = Section(peers);
+        _group.Fields.Children.Add(_peersSection);
 
         // Advanced: Port mapping, STUN servers and Announced endpoints.
-        _disclosure = NewDisclosure();
-        _rail = new Border
-        {
-            Child = new StackPanel(), BorderThickness = new(2, 0, 0, 0), Margin = new(6, 0, 0, 0), Padding = new(15, 0, 0, 0),
-            BorderBrush = AdminMonitorUi.Solid(Windows.UI.Color.FromArgb(255, 167, 139, 250), .32), Visibility = Visibility.Collapsed,
-        };
-        _disclosure.Click += (_, _) => ToggleAdvanced();
-        var rail = (StackPanel)_rail.Child;
+        _advanced = new DirectDisclosure("NetworkAccessDirectAdvanced", "network.direct", AdminText.T("web.settings.advancedSection.title"), preferences);
         _portRow = new AdminSettingsRow(T.T("web.admin.settings.network.direct.portMapping.label"), T.T("web.admin.settings.network.direct.portMapping.description"), _portMapping);
         AutomationProperties.SetAutomationId(_portMapping, "NetworkAccessDirectPortMapping");
         _portMapping.Toggled += (_, _) => { if (!_syncing) _controller()?.SetPortMapping(_portMapping.IsOn); };
-        rail.Children.Add(_portRow);
-        _stunRow = new AdminSettingsRow(T.T("web.admin.settings.network.direct.stunServers.label"), T.T("web.admin.settings.network.direct.stunServers.description"), _stun);
-        _stun.FlowDirection = FlowDirection.LeftToRight;
-        _stun.TextChanged += (_, _) => { if (!_syncing) _controller()?.SetStunServers(_stun.Text); };
+        _advanced.Body.Children.Add(_portRow);
+        _stun = new DirectAddressListRow(T.T(DirectKey + "stunServers.label"), T.T(DirectKey + "stunServers.description"), T.T(DirectKey + "stunServers.add"),
+            "NetworkAccessDirectStun", value => { if (!_syncing) _controller()?.SetStunServers(value); });
         AutomationProperties.SetAutomationId(_stunError, "NetworkAccessDirectStunError");
         _stunError.Foreground = U.Brush("ErrorBrush"); _stunError.FlowDirection = FlowDirection.LeftToRight; _stunError.Visibility = Visibility.Collapsed;
         AutomationProperties.SetLiveSetting(_stunError, AutomationLiveSetting.Polite);
-        _stunRow.AddStatus(_stunError);
-        rail.Children.Add(_stunRow);
-        _announcedRow = new AdminSettingsRow(T.T("web.admin.settings.network.direct.announcedEndpoints.label"), T.T("web.admin.settings.network.direct.announcedEndpoints.description"), _announced);
-        _announced.FlowDirection = FlowDirection.LeftToRight;
-        _announced.TextChanged += (_, _) => { if (!_syncing) _controller()?.SetAnnouncedEndpoints(_announced.Text); };
-        _announcedRow.BorderThickness = new(0); // the last row of the list: official last:border-b-0
-        rail.Children.Add(_announcedRow);
-        _advanced.Children.Add(_disclosure); _advanced.Children.Add(_rail);
+        _stun.Row.AddStatus(_stunError);
+        _advanced.Body.Children.Add(_stun.Row);
+        _announced = new DirectAddressListRow(T.T(DirectKey + "announcedEndpoints.label"), T.T(DirectKey + "announcedEndpoints.description"),
+            T.T(DirectKey + "announcedEndpoints.add"), "NetworkAccessDirectAnnouncedEndpoints", value => { if (!_syncing) _controller()?.SetAnnouncedEndpoints(value); });
+        _announced.Row.BorderThickness = new(0); // the last row of the list: official last:border-b-0
+        _advanced.Body.Children.Add(_announced.Row);
         _group.Fields.Children.Add(_advanced);
         Children.Add(_group);
         _group.Visibility = Visibility.Collapsed;
-        RenderDisclosure();
+    }
+
+    private static Border FeatureSection(TextBlock heading, StackPanel rows, string id)
+    {
+        Heading(heading, AutomationHeadingLevel.Level3);
+        var body = new StackPanel { Spacing = 8 };
+        body.Children.Add(heading); body.Children.Add(rows);
+        AutomationProperties.SetAutomationId(body, id);
+        return Section(body);
     }
 
     /// <summary>The message the last refused or unknown save is showing, or null; the page also raises it as a toast, as the official save does.</summary>
@@ -184,23 +282,24 @@ internal sealed class NetworkAccessDirectSection : StackPanel
 
     internal bool HasContent => _group.Visibility == Visibility.Visible || _loadAlert.Visibility == Visibility.Visible;
 
-    /// <summary>Reads the persisted disclosure choice once per page visit.</summary>
-    /// <summary>The STUN box must take the form's value on the next loaded render even while it has focus (the owner changed under it).</summary>
-    private bool _resyncStun;
-    /// <summary>The same for the announced endpoints box.</summary>
-    private bool _resyncAnnounced;
-
     internal void Reset()
     {
-        // Typed text belongs to the owner it was typed for. The box is not cleared here (TextChanged is raised later and would stage the empty
-        // text): it is disabled while the next owner's form loads, and takes that form's value on the first loaded render, focused or not.
-        _resyncStun = true; _resyncAnnounced = true;
-        _preferencesRead = false; _override = null; _forced = false;
-        foreach (var block in _blocks.Values) block.Clear();
-        _blocks.Clear(); _hosts.Children.Clear(); _hostSignature = "";
+        // Typed text belongs to the owner it was typed for: the next owner's form replaces the rows on its first loaded render.
+        _stun.Reset(); _announced.Reset(); _fold.Reset(); _advanced.Reset();
+        ClearStatusArea();
         _peersBody.Content = null;
+        ClearSearch();
         _last = new();
         _group.Visibility = Visibility.Collapsed; _loadAlert.Visibility = Visibility.Collapsed;
+    }
+
+    private void ClearSearch()
+    {
+        _searchTimer.Stop();
+        if (_search.Text.Length == 0) { _search.Visibility = Visibility.Collapsed; return; }
+        _syncing = true;
+        try { _search.Text = ""; _search.Visibility = Visibility.Collapsed; }
+        finally { _syncing = false; }
     }
 
     internal void Render(AdminDirectConnectionsState state)
@@ -208,11 +307,6 @@ internal sealed class NetworkAccessDirectSection : StackPanel
         var previous = _last;
         _last = state;
         var current = state.Owner?.IsCurrent == true;
-        if (!_preferencesRead)
-        {
-            _preferencesRead = true;
-            try { _persistedOpen = _preferences()?.Read("network.direct") ?? false; } catch { _persistedOpen = false; }
-        }
         var visible = current && state.SectionVisible;
         var loadFailed = visible && state.LoadFailure != null;
         _loadAlert.Visibility = loadFailed ? Visibility.Visible : Visibility.Collapsed;
@@ -222,7 +316,7 @@ internal sealed class NetworkAccessDirectSection : StackPanel
                 : T.T(DirectKey + "loadError"));
         _loadReload.IsEnabled = !state.Loading;
         _group.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
-        if (!visible) { SaveMessage = null; ClearHosts(); _peersBody.Content = null; return; }
+        if (!visible) { SaveMessage = null; ClearStatusArea(); _peersBody.Content = null; ClearSearch(); return; }
 
         _syncing = true;
         try
@@ -239,38 +333,36 @@ internal sealed class NetworkAccessDirectSection : StackPanel
             _portMapping.IsEnabled = Editable(R.PortMapping);
             _portRow.State(dirty.Contains(R.PortMapping), false);
             _portRow.SetEnvironmentNote(state.EnvManaged.Note(R.PortMapping));
-            var stun = state.Values.GetValueOrDefault(R.StunServers) ?? "";
-            // A focused box keeps the admin's typing; the draft already holds it. After the owner changed, the box takes the new form's value
-            // once it has loaded, focused or not.
-            if (_stun.Text != stun && (_stun.FocusState == FocusState.Unfocused || (_resyncStun && state.Loaded))) _stun.Text = stun;
-            if (state.Loaded) _resyncStun = false;
-            _stun.IsEnabled = Editable(R.StunServers);
-            _stunRow.State(dirty.Contains(R.StunServers), false);
-            _stunRow.SetEnvironmentNote(state.EnvManaged.Note(R.StunServers));
+            _stun.Sync(state.Values.GetValueOrDefault(R.StunServers) ?? "", Editable(R.StunServers), state.Stun.IsValid ? -1 : state.Stun.EntryIndex, state.Loaded);
+            _stun.Row.State(dirty.Contains(R.StunServers), false);
+            _stun.Row.SetEnvironmentNote(state.EnvManaged.Note(R.StunServers));
             var stunMessage = state.Stun.IsValid ? "" : state.Stun.Message;
             U.UpdateLiveText(_stunError, stunMessage);
             _stunError.Visibility = stunMessage.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-            AutomationProperties.SetHelpText(_stun, _stunRow.HelpText);
-            var announced = state.Values.GetValueOrDefault(R.AnnouncedEndpoints) ?? "";
-            if (_announced.Text != announced && (_announced.FocusState == FocusState.Unfocused || (_resyncAnnounced && state.Loaded))) _announced.Text = announced;
-            if (state.Loaded) _resyncAnnounced = false;
-            _announced.IsEnabled = Editable(R.AnnouncedEndpoints);
-            _announcedRow.State(dirty.Contains(R.AnnouncedEndpoints), false);
-            _announcedRow.SetEnvironmentNote(state.EnvManaged.Note(R.AnnouncedEndpoints));
-            AutomationProperties.SetHelpText(_announced, _announcedRow.HelpText);
+            _announced.Sync(state.Values.GetValueOrDefault(R.AnnouncedEndpoints) ?? "", Editable(R.AnnouncedEndpoints), -1, state.Loaded);
+            _announced.Row.State(dirty.Contains(R.AnnouncedEndpoints), false);
+            _announced.Row.SetEnvironmentNote(state.EnvManaged.Note(R.AnnouncedEndpoints));
             var advancedDirty = R.AdvancedForcedOpen(dirty);
-            _advanced.Visibility = state.DiagnosticsVisible || advancedDirty ? Visibility.Visible : Visibility.Collapsed;
-            UpdateAdvanced(advancedDirty);
+            _advanced.Visibility = state.Loaded || advancedDirty ? Visibility.Visible : Visibility.Collapsed;
+            _advanced.Update(advancedDirty, R.AdvancedKeys.Count);
         }
         finally { _syncing = false; }
-        RenderDiagnostics(state);
-        _diagnostics.Visibility = state.DiagnosticsVisible ? Visibility.Visible : Visibility.Collapsed;
-        _peers.Visibility = state.PeersVisible ? Visibility.Visible : Visibility.Collapsed;
+        RenderSummary(state);
+        _peersSection.Visibility = state.PeersVisible ? Visibility.Visible : Visibility.Collapsed;
+        RenderSearch(state);
         if (previous.PeersVisible != state.PeersVisible || previous.PeersLoading != state.PeersLoading ||
             previous.PeersFailure != state.PeersFailure || previous.PeersErrorDetail != state.PeersErrorDetail ||
+            previous.PeersSearch != state.PeersSearch || previous.PeersRetrying != state.PeersRetrying ||
             !ReferenceEquals(previous.Peers, state.Peers))
             RenderPeers(state);
+        RenderFooter(state);
         _group.RefreshRules();
+    }
+
+    private void RenderSearch(AdminDirectConnectionsState state)
+    {
+        if (state.PeersVisible && state.PeersSearchVisible) _search.Visibility = Visibility.Visible;
+        else ClearSearch();
     }
 
     private void RenderPeers(AdminDirectConnectionsState state)
@@ -285,16 +377,21 @@ internal sealed class NetworkAccessDirectSection : StackPanel
         }
         if (state.PeersFailure is { } failure)
         {
-            var error = U.Text(state.PeersErrorDetail ?? SettingsMessage(failure) ?? T.T("configure.native.network.transport"));
+            var box = new StackPanel { Spacing = 8 };
+            var error = U.Text(state.PeersErrorDetail ?? SettingsMessage(failure) ?? T.T("web.common.ui.loadError.generic"));
             error.Foreground = U.Brush("ErrorBrush");
             AutomationProperties.SetAutomationId(error, "NetworkAccessDirectPeersError");
             AutomationProperties.SetLiveSetting(error, AutomationLiveSetting.Assertive);
-            _peersBody.Content = error;
+            var retry = U.Action(AdminDirectConnectionsText.T("configure.native.network.retry"), "NetworkAccessDirectPeersRetry");
+            retry.HorizontalAlignment = HorizontalAlignment.Left; retry.IsEnabled = !state.PeersRetrying;
+            retry.Click += (_, _) => _controller()?.RetryPeers();
+            box.Children.Add(error); box.Children.Add(retry);
+            _peersBody.Content = box;
             return;
         }
         if (state.Peers is not { Count: > 0 } peers)
         {
-            var empty = U.Text(T.T(DirectKey + "connected.emptyOnThisServer"), muted: true);
+            var empty = U.Text(Presentation.EmptyList(state.PeersSearch), muted: true);
             AutomationProperties.SetAutomationId(empty, "NetworkAccessDirectPeersEmpty");
             _peersBody.Content = empty;
             return;
@@ -307,7 +404,7 @@ internal sealed class NetworkAccessDirectSection : StackPanel
         var now = DateTimeOffset.UtcNow;
         foreach (var peer in peers)
         {
-            var (device, account, remoteAddress, since) = AdminDirectConnectionsPresentation.PresentPeer(peer, now, at => DateTimeDisplay.FormatDate(at, medium: true));
+            var (device, account, remoteAddress, since) = Presentation.PresentPeer(peer, now, at => DateTimeDisplay.FormatDate(at, medium: true));
             var endpoint = U.Text(remoteAddress, 12);
             endpoint.FontFamily = new FontFamily("Consolas");
             endpoint.FlowDirection = FlowDirection.LeftToRight;
@@ -315,6 +412,24 @@ internal sealed class NetworkAccessDirectSection : StackPanel
             rows.Children.Add(PeerBorder(_peersWide ? PeerTableRow(cells) : PeerCard(headers, cells), _peersWide));
         }
         _peersBody.Content = rows;
+    }
+
+    /// <summary>The line under the list: how many devices show of how many, Load more, and the failure of the last Load more. The rows stay when it fails.</summary>
+    private void RenderFooter(AdminDirectConnectionsState state)
+    {
+        var shown = state.PeersVisible && state.Peers is { Count: > 0 };
+        var more = shown && (state.PeersHasMore || state.PeersLoadingMore || state.PeersLoadMoreFailure != null);
+        _footer.Visibility = more ? Visibility.Visible : Visibility.Collapsed;
+        if (!more) return;
+        U.UpdateLiveText(_showing, Presentation.Showing(state.PeersTotal ?? state.Peers!.Count, state.Peers!.Count));
+        var label = state.PeersLoadingMore ? T.T("web.common.ui.loadMore.loading") : T.T("web.common.ui.loadMore.button");
+        _loadMore.Content = label;
+        AutomationProperties.SetName(_loadMore, label);
+        _loadMore.IsEnabled = !state.PeersLoadingMore;
+        _loadMore.Visibility = state.PeersHasMore || state.PeersLoadingMore || state.PeersLoadMoreFailure != null ? Visibility.Visible : Visibility.Collapsed;
+        var failed = state.PeersLoadMoreFailure != null && !state.PeersLoadingMore;
+        _moreError.Visibility = failed ? Visibility.Visible : Visibility.Collapsed;
+        if (failed) U.UpdateLiveText(_moreError, state.PeersLoadMoreDetail ?? SettingsMessage(state.PeersLoadMoreFailure) ?? T.T("web.common.ui.loadError.generic"));
     }
 
     private static Grid PeerTableRow(IReadOnlyList<TextBlock> cells)
@@ -371,51 +486,136 @@ internal sealed class NetworkAccessDirectSection : StackPanel
         _saveReload.IsEnabled = !state.Loading && !state.Saving;
     }
 
-    private void RenderDiagnostics(AdminDirectConnectionsState state)
+    // ── Summary, addresses, features and the fold ───────────────────────────────────
+
+    private void RenderSummary(AdminDirectConnectionsState state)
     {
         SetChecking(state.Checking);
+        _top.Visibility = state.DiagnosticsVisible ? Visibility.Visible : Visibility.Collapsed;
         string? message = null;
-        if (state.CheckOutcome == AdminDirectConnectionsCheckOutcome.Unknown) message = T.T("configure.native.direct.checkUnknown");
-        else if (state.CheckOutcome == AdminDirectConnectionsCheckOutcome.Refused)
-            message = !string.IsNullOrEmpty(state.CheckDetail) ? state.CheckDetail : SettingsMessage(state.CheckFailure) ?? T.T("configure.native.direct.checkRefused");
+        if (state.DiagnosticsVisible)
+        {
+            if (state.CheckOutcome == AdminDirectConnectionsCheckOutcome.Unknown) message = T.T("configure.native.direct.checkUnknown");
+            else if (state.CheckOutcome == AdminDirectConnectionsCheckOutcome.Refused)
+                message = !string.IsNullOrEmpty(state.CheckDetail) ? state.CheckDetail : SettingsMessage(state.CheckFailure) ?? T.T("configure.native.direct.checkRefused");
+        }
         _checkMessage.Visibility = message != null ? Visibility.Visible : Visibility.Collapsed;
         _checkMessage.Foreground = U.Brush(state.CheckOutcome == AdminDirectConnectionsCheckOutcome.Unknown ? "WarningBrush" : "ErrorBrush");
         if (message != null) U.UpdateLiveText(_checkMessage, message);
-        _skeleton.Visibility = state.StatusLoading ? Visibility.Visible : Visibility.Collapsed;
         // A failed read keeps the last status on screen with the failure above it and keeps polling.
         var failed = state.StatusFailure != null;
         _statusAlert.Visibility = failed ? Visibility.Visible : Visibility.Collapsed;
         if (failed) U.UpdateLiveText(_statusText, StatusMessage(state));
-        if (state.Status == null) { ClearHosts(); return; }
-        var views = state.Status.Hosts.Select(host => AdminDirectConnectionsPresentation.Present(host, FormatChecked)).ToArray();
-        var signature = string.Join("\u001e", views.Select(Signature));
-        if (signature == _hostSignature && _blocks.Count == views.Length) return;
-        _hostSignature = signature;
-        foreach (var gone in _blocks.Keys.Where(id => views.All(view => view.Id != id)).ToArray()) { _hosts.Children.Remove(_blocks[gone]); _blocks.Remove(gone); }
-        for (var index = 0; index < views.Length; index++)
+        // The count line: a skeleton while the first read of the list is pending; nothing until a replica that runs the engine answers.
+        var counting = state.DiagnosticsVisible && state.PeersCountLoading;
+        var counted = state.DiagnosticsVisible && !counting && state.PeersCount != null;
+        _countSkeleton.Visibility = counting ? Visibility.Visible : Visibility.Collapsed;
+        _count.Visibility = counted ? Visibility.Visible : Visibility.Collapsed;
+        if (counted) U.UpdateLiveText(_count, Presentation.DevicesConnected(state.PeersCount!.Value));
+        _tileSkeleton.Visibility = state.StatusLoading ? Visibility.Visible : Visibility.Collapsed;
+        var status = state.Status;
+        var live = state.StatusVisible;
+        _summary.Visibility = Visibility.Visible;
+        _addressesSection.Visibility = live && status != null ? Visibility.Visible : Visibility.Collapsed;
+        if (!live || status == null) { _checkLine.Visibility = Visibility.Collapsed; ClearStatusArea(); return; }
+        var host = status.Hosts.FirstOrDefault();
+        var tiles = new[] { Presentation.PortTile(host), Presentation.DirectTile(host), Presentation.ReachabilityTile(host, FormatChecked) };
+        var groups = Presentation.AddressGroups(host);
+        var view = host == null ? null : Presentation.Present(host, FormatChecked);
+        // The line under Run check: the host and when it was last checked.
+        _checkLine.Visibility = state.DiagnosticsVisible && view != null ? Visibility.Visible : Visibility.Collapsed;
+        if (view != null) _checkLine.Text = view.CheckLine;
+        var signature = Signature(tiles, groups, view);
+        if (signature == _statusSignature) return;
+        _statusSignature = signature;
+        _tiles.Children.Clear();
+        string[] ids = ["Port", "Direct", "Reachability"];
+        for (var index = 0; index < tiles.Length; index++) _tiles.Children.Add(new DirectTile(tiles[index], "NetworkAccessDirectTile_" + ids[index]));
+        _tiles.Visibility = Visibility.Visible;
+        FillAddresses(groups);
+        FillFeatures(view);
+    }
+
+    private void FillAddresses(IReadOnlyList<AdminDirectConnectionsAddressGroupView> groups)
+    {
+        _addresses.Children.Clear();
+        if (groups.Count == 0)
         {
-            var view = views[index];
-            if (!_blocks.TryGetValue(view.Id, out var block)) { block = new DirectHostBlock(view.Id); _blocks[view.Id] = block; }
-            var existing = _hosts.Children.IndexOf(block);
-            if (existing != index)
+            var none = U.Text(T.T(DirectKey + "reason.not_available"), 14, true);
+            AutomationProperties.SetAutomationId(none, "NetworkAccessDirectAddressesNone");
+            _addresses.Children.Add(none);
+            return;
+        }
+        foreach (var group in groups)
+        {
+            var list = new StackPanel { Spacing = 8 };
+            AutomationProperties.SetAutomationId(list, "NetworkAccessDirectAddressGroup_" + group.Group);
+            var heading = U.Text(group.Heading, 13, true); heading.FontWeight = FontWeights.Medium; heading.FlowDirection = FlowDirection.LeftToRight;
+            list.Children.Add(heading);
+            for (var index = 0; index < group.Rows.Count; index++)
             {
-                if (existing >= 0) _hosts.Children.RemoveAt(existing);
-                _hosts.Children.Insert(Math.Min(index, _hosts.Children.Count), block);
+                var row = group.Rows[index];
+                var endpoint = U.Text(row.Endpoint, 13);
+                endpoint.FontFamily = new FontFamily("Consolas"); endpoint.FlowDirection = FlowDirection.LeftToRight; endpoint.IsTextSelectionEnabled = true;
+                var tone = row.Tone switch { "info" => ActivityTone.Info, "warning" => ActivityTone.Warning, _ => ActivityTone.Muted };
+                var badge = AdminMonitorUi.Badge(row.Source, AdminMonitorUi.ToneColor(tone), 11, radius: 10, foreground: AdminMonitorUi.LabelColor(tone));
+                badge.HorizontalAlignment = HorizontalAlignment.Left; badge.FlowDirection = FlowDirection.LeftToRight;
+                var line = new DirectBetweenLine(endpoint, badge, 16, 4);
+                AutomationProperties.SetAutomationId(line, "NetworkAccessDirectAddress_" + group.Group + "_" + (index + 1));
+                AutomationProperties.SetName(line, row.Endpoint + " " + row.Source);
+                list.Children.Add(line);
             }
-            block.Padding = new(0, index == 0 ? 0 : 16, 0, index == views.Length - 1 ? 0 : 16);
-            block.Render(view);
+            _addresses.Children.Add(list);
         }
     }
 
-    private void ClearHosts()
+    private void FillFeatures(AdminDirectConnectionsHostView? view)
     {
-        if (_blocks.Count == 0 && _hosts.Children.Count == 0) { _hostSignature = ""; return; }
-        foreach (var block in _blocks.Values) block.Clear();
-        _blocks.Clear(); _hosts.Children.Clear(); _hostSignature = "";
+        _networkSection.Visibility = view is { NetworkFeatures.Count: > 0 } ? Visibility.Visible : Visibility.Collapsed;
+        _thisServerSection.Visibility = view is { LocalFeatures.Count: > 0 } ? Visibility.Visible : Visibility.Collapsed;
+        _foldSection.Visibility = view is { FoldCount: > 0 } ? Visibility.Visible : Visibility.Collapsed;
+        if (view == null) { _networkRows.Children.Clear(); _thisServerRows.Children.Clear(); _listenerRows.Children.Clear(); _knobRows.Children.Clear(); return; }
+        _networkHeading.Text = view.NetworkTitle; AutomationProperties.SetName(_networkHeading, view.NetworkTitle);
+        Fill(_networkRows, view.NetworkFeatures, "NetworkAccessDirectFeature_", false);
+        _thisServerHeading.Text = view.ThisServerTitle; AutomationProperties.SetName(_thisServerHeading, view.ThisServerTitle);
+        Fill(_thisServerRows, view.LocalFeatures, "NetworkAccessDirectFeature_", false);
+        _listenersBlock.Visibility = view.ListenersHeading != null ? Visibility.Visible : Visibility.Collapsed;
+        _listenersHeading.Text = view.ListenersHeading ?? ""; AutomationProperties.SetName(_listenersHeading, view.ListenersHeading ?? "");
+        Fill(_listenerRows, view.Listeners, "NetworkAccessDirectListener_", false);
+        _tuningHeading.Text = view.TuningHeading; AutomationProperties.SetName(_tuningHeading, view.TuningHeading);
+        Fill(_knobRows, view.Knobs, "NetworkAccessDirectKnob_", true);
+        _fold.Update(false, view.FoldCount);
     }
 
-    private static string Signature(AdminDirectConnectionsHostView view) => string.Join("\u001f", new[] { view.Id, view.Heading, view.LastChecked, view.ListenersHeading ?? "", view.TuningHeading }
-        .Concat(view.Features.Concat(view.Listeners).Concat(view.Knobs).Select(row => row.Key + "\u001d" + row.Label + "\u001d" + row.Variable + "\u001d" + row.Value + "\u001d" + string.Join("\u001c", row.Details))));
+    /// <summary>Rows are rebuilt from the view: their hairlines (divide-y) belong to the list, not the row.</summary>
+    private static void Fill(StackPanel list, IReadOnlyList<AdminDirectConnectionsRowView> rows, string idPrefix, bool tuning)
+    {
+        list.Children.Clear();
+        for (var index = 0; index < rows.Count; index++)
+            list.Children.Add(new DirectDiagnosticRow(rows[index], idPrefix + rows[index].Key, tuning, first: index == 0));
+    }
+
+    private void ClearStatusArea()
+    {
+        _statusSignature = "";
+        _tiles.Children.Clear(); _tiles.Visibility = Visibility.Collapsed;
+        _addresses.Children.Clear();
+        _networkRows.Children.Clear(); _thisServerRows.Children.Clear(); _listenerRows.Children.Clear(); _knobRows.Children.Clear();
+        _networkSection.Visibility = Visibility.Collapsed; _thisServerSection.Visibility = Visibility.Collapsed; _foldSection.Visibility = Visibility.Collapsed;
+        _addressesSection.Visibility = Visibility.Collapsed;
+    }
+
+    private static string Signature(IReadOnlyList<AdminDirectConnectionsTileView> tiles, IReadOnlyList<AdminDirectConnectionsAddressGroupView> groups, AdminDirectConnectionsHostView? view)
+    {
+        static string Rows(IEnumerable<AdminDirectConnectionsRowView> rows) =>
+            string.Join("\u001e", rows.Select(row => string.Join("\u001d", new[] { row.Key, row.Label, row.Variable ?? "", row.Value }.Concat(row.Details))));
+        var parts = new List<string>();
+        parts.AddRange(tiles.Select(tile => string.Join("\u001d", new[] { tile.Label, tile.Value, tile.Dot?.ToString() ?? "" }.Concat(tile.Details))));
+        parts.AddRange(groups.Select(group => group.Group + "\u001d" + group.Heading + "\u001d" + string.Join("\u001c", group.Rows.Select(row => row.Endpoint + "|" + row.Source + "|" + row.Tone))));
+        if (view != null)
+            parts.AddRange([view.NetworkTitle, Rows(view.NetworkFeatures), view.ThisServerTitle, Rows(view.LocalFeatures), view.ListenersHeading ?? "", Rows(view.Listeners), view.TuningHeading, Rows(view.Knobs), view.FoldCount.ToString()]);
+        return string.Join("\u001f", parts);
+    }
 
     /// <summary>Official formatDateTime(value, { seconds: false }): "date, time" under the display preferences.</summary>
     private static string FormatChecked(DateTimeOffset at) => $"{DateTimeDisplay.FormatDate(at)}, {DateTimeDisplay.FormatTime(at)}";
@@ -436,76 +636,7 @@ internal sealed class NetworkAccessDirectSection : StackPanel
     {
         if (state.StatusLimit is { } limit) return T.T("configure.native.network.limit", new { limit });
         if (SettingsMessage(state.StatusFailure) is { } message && state.StatusFailure is not (AdminFailureKind.InvalidResponse or AdminFailureKind.Transport)) return message;
-        return T.T(state.Status != null ? "configure.native.direct.refreshFailed" : "configure.native.direct.statusFailed");
-    }
-
-    // ── Advanced disclosure (official AdvancedSection) ───────────────────────────
-
-    private void ToggleAdvanced()
-    {
-        var next = !_advancedOpen;
-        _override = next; _persistedOpen = next; _advancedOpen = next;
-        try { _preferences()?.Write("network.direct", next); } catch { /* the disclosure still works this session */ }
-        RenderDisclosure();
-    }
-
-    /// <summary>A reason to force the section open (a dirty field inside) outranks an older manual collapse.</summary>
-    private void UpdateAdvanced(bool forced)
-    {
-        if (forced != _forced) { _forced = forced; if (forced) _override = null; }
-        var open = _override ?? (_persistedOpen || forced);
-        if (open == _advancedOpen && _disclosure.Content != null) return;
-        _advancedOpen = open;
-        RenderDisclosure();
-    }
-
-    private Button NewDisclosure()
-    {
-        var template = (ControlTemplate)XamlReader.Load("""
-            <ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" TargetType="Button">
-              <Border x:Name="DisclosureRoot" Background="Transparent" Padding="{TemplateBinding Padding}"
-                xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-                <ContentPresenter Content="{TemplateBinding Content}" HorizontalContentAlignment="Stretch" VerticalAlignment="Center"/>
-              </Border>
-            </ControlTemplate>
-            """);
-        var button = new Button
-        {
-            Template = template, MinWidth = 0, MinHeight = 0, Padding = new(0, 12, 0, 12), HorizontalAlignment = HorizontalAlignment.Stretch,
-            HorizontalContentAlignment = HorizontalAlignment.Stretch, UseSystemFocusVisuals = true,
-            FocusVisualPrimaryBrush = AdminMonitorUi.Solid(AdminMonitorUi.ColorOf("FocusVisualPrimaryBrush", Microsoft.UI.Colors.White), .5),
-            FocusVisualPrimaryThickness = new(3), FocusVisualSecondaryBrush = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
-            CornerRadius = new(6),
-        };
-        AutomationProperties.SetAutomationId(button, "NetworkAccessDirectAdvanced");
-        button.PointerEntered += (_, _) => { _disclosureHover = true; RenderDisclosure(); };
-        button.PointerExited += (_, _) => { _disclosureHover = false; RenderDisclosure(); };
-        button.GotFocus += (_, _) => RenderDisclosure();
-        return button;
-    }
-
-    private void RenderDisclosure()
-    {
-        var open = _advancedOpen;
-        var count = R.AdvancedKeys.Count;
-        var title = AdminText.T("web.settings.advancedSection.title");
-        var foreground = open || _disclosureHover ? U.Brush("PrimaryTextBrush") : U.Brush("SecondaryTextBrush");
-        var content = new Grid { ColumnSpacing = 10 };
-        content.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        content.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
-        content.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        var chevron = AdminMonitorUi.Icon(open ? "chevron-down" : "chevron-right", 14, open ? U.Accent : U.Brush("SecondaryTextBrush"));
-        chevron.VerticalAlignment = VerticalAlignment.Center;
-        content.Children.Add(chevron);
-        var label = U.Text(title, 13); label.FontWeight = FontWeights.Medium; label.Foreground = foreground; label.TextWrapping = TextWrapping.NoWrap;
-        Grid.SetColumn(label, 1); content.Children.Add(label);
-        var number = U.Text(AdminText.FormatNumber(count), 12, true); number.TextWrapping = TextWrapping.NoWrap;
-        Grid.SetColumn(number, 2); content.Children.Add(number);
-        _disclosure.Content = content;
-        AutomationProperties.SetName(_disclosure, AdminText.T("web.settings.advancedSection.accessibleLabel",
-            new Dictionary<string, object?> { ["title"] = title, ["count"] = (long)count, ["count_text"] = AdminText.FormatNumber(count) }));
-        AutomationProperties.SetItemStatus(_disclosure, open ? "expanded" : "collapsed");
-        _rail.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        return T.T("configure.native.direct.statusFailed");
     }
 }
 
@@ -515,10 +646,16 @@ internal sealed class NetworkAccessDirectSection : StackPanel
 /// </summary>
 internal sealed class DirectBetweenLine : Panel
 {
-    private const double Gap = 12;
+    private readonly double _gap, _wrapGap;
     private readonly FrameworkElement _note, _action;
     private bool _wrap;
-    internal DirectBetweenLine(FrameworkElement note, FrameworkElement action) { _note = note; _action = action; Children.Add(note); Children.Add(action); }
+    /// <param name="gap">The space between the two on one line (12).</param>
+    /// <param name="wrapGap">The space between them once the second wraps below (the same as gap).</param>
+    internal DirectBetweenLine(FrameworkElement note, FrameworkElement action, double gap = 12, double wrapGap = -1)
+    {
+        _note = note; _action = action; _gap = gap; _wrapGap = wrapGap < 0 ? gap : wrapGap;
+        Children.Add(note); Children.Add(action);
+    }
 
     protected override Size MeasureOverride(Size available)
     {
@@ -527,13 +664,13 @@ internal sealed class DirectBetweenLine : Panel
         _note.Measure(new(width, double.PositiveInfinity));
         var action = _action.DesiredSize;
         var note = _note.DesiredSize;
-        _wrap = note.Width + Gap + action.Width > width + 1;
+        _wrap = note.Width + _gap + action.Width > width + 1;
         if (_wrap) _note.Measure(new(width, double.PositiveInfinity));
         // Never ask the note for exactly its own desired width again: a fractional scale could then wrap it.
-        else _note.Measure(new(Math.Max(width - Gap - action.Width, note.Width + 1), double.PositiveInfinity));
+        else _note.Measure(new(Math.Max(width - _gap - action.Width, note.Width + 1), double.PositiveInfinity));
         note = _note.DesiredSize;
-        var height = _wrap ? note.Height + Gap + action.Height : Math.Max(note.Height, action.Height);
-        return new(double.IsInfinity(available.Width) ? note.Width + Gap + action.Width : width, height);
+        var height = _wrap ? note.Height + _wrapGap + action.Height : Math.Max(note.Height, action.Height);
+        return new(double.IsInfinity(available.Width) ? note.Width + _gap + action.Width : width, height);
     }
 
     protected override Size ArrangeOverride(Size final)
@@ -542,7 +679,7 @@ internal sealed class DirectBetweenLine : Panel
         if (_wrap)
         {
             _note.Arrange(new(0, 0, Math.Min(final.Width, note.Width), note.Height));
-            _action.Arrange(new(0, note.Height + Gap, Math.Min(final.Width, action.Width), action.Height));
+            _action.Arrange(new(0, note.Height + _wrapGap, Math.Min(final.Width, action.Width), action.Height));
         }
         else
         {
@@ -552,69 +689,6 @@ internal sealed class DirectBetweenLine : Panel
         }
         return final;
     }
-}
-
-/// <summary>One host: its heading and checked time, the feature list, the listeners (only when there are any) and the host tuning list.</summary>
-internal sealed class DirectHostBlock : StackPanel
-{
-    private readonly TextBlock _heading = U.Text("", 16);
-    private readonly TextBlock _checked = U.Text("", 12, true);
-    private readonly StackPanel _features = new();
-    private readonly TextBlock _listenersHeading = U.Text("", 16);
-    private readonly StackPanel _listeners = new();
-    private readonly TextBlock _tuningHeading = U.Text("", 16);
-    private readonly StackPanel _knobs = new();
-    private readonly StackPanel _listenersBlock = new() { Spacing = 8 };
-    internal IEnumerable<DirectDiagnosticRow> Rows => _features.Children.Concat(_listeners.Children).Concat(_knobs.Children).OfType<DirectDiagnosticRow>();
-    internal TextBlock Heading => _heading;
-    internal TextBlock Checked => _checked;
-    internal TextBlock ListenersHeading => _listenersHeading;
-    internal TextBlock TuningHeading => _tuningHeading;
-
-    internal DirectHostBlock(string id)
-    {
-        Spacing = 12;
-        AutomationProperties.SetAutomationId(this, "NetworkAccessDirectHost_" + id);
-        _heading.FontWeight = FontWeights.Medium; _heading.LineHeight = 24;
-        AutomationProperties.SetHeadingLevel(_heading, AutomationHeadingLevel.Level3);
-        _checked.LineHeight = 16;
-        _checked.FlowDirection = FlowDirection.LeftToRight;
-        var head = new StackPanel { Spacing = 6 };
-        head.Children.Add(_heading); head.Children.Add(_checked);
-        Children.Add(head);
-        Children.Add(_features);
-        foreach (var heading in new[] { _listenersHeading, _tuningHeading }) { heading.FontWeight = FontWeights.Medium; heading.LineHeight = 24; AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level4); }
-        _listenersBlock.Children.Add(_listenersHeading); _listenersBlock.Children.Add(_listeners);
-        Children.Add(_listenersBlock);
-        var tuning = new StackPanel { Spacing = 8 };
-        tuning.Children.Add(_tuningHeading); tuning.Children.Add(_knobs);
-        Children.Add(tuning);
-    }
-
-    internal void Render(AdminDirectConnectionsHostView view)
-    {
-        _heading.Text = view.Heading;
-        AutomationProperties.SetName(_heading, view.Heading);
-        _checked.Text = view.LastChecked;
-        Fill(_features, view.Features, "NetworkAccessDirectFeature_", false);
-        _listenersBlock.Visibility = view.ListenersHeading != null ? Visibility.Visible : Visibility.Collapsed;
-        _listenersHeading.Text = view.ListenersHeading ?? "";
-        AutomationProperties.SetName(_listenersHeading, view.ListenersHeading ?? "");
-        Fill(_listeners, view.Listeners, "NetworkAccessDirectListener_", false);
-        _tuningHeading.Text = view.TuningHeading;
-        AutomationProperties.SetName(_tuningHeading, view.TuningHeading);
-        Fill(_knobs, view.Knobs, "NetworkAccessDirectKnob_", true);
-    }
-
-    /// <summary>Rows are rebuilt from the view: their hairlines (divide-y) belong to the list, not the row.</summary>
-    private static void Fill(StackPanel list, IReadOnlyList<AdminDirectConnectionsRowView> rows, string idPrefix, bool tuning)
-    {
-        list.Children.Clear();
-        for (var index = 0; index < rows.Count; index++)
-            list.Children.Add(new DirectDiagnosticRow(rows[index], idPrefix + rows[index].Key, tuning, first: index == 0));
-    }
-
-    internal void Clear() { _features.Children.Clear(); _listeners.Children.Clear(); _knobs.Children.Clear(); }
 }
 
 /// <summary>

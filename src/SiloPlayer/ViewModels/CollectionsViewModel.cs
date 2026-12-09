@@ -789,7 +789,7 @@ public partial class CollectionsViewModel : ObservableObject
                         PosterUrl = request.PosterUrl,
                         DisplayQueryDefinition = request.DisplayQueryDefinition,
                         SortConfig = request.SortConfig,
-                        Url = CollectionImportPolicy.CleanMDBListLink(mdblistUrl)
+                        Url = MDBListOrder.WithOrder(CollectionImportPolicy.CleanMDBListLink(mdblistUrl), draft.MdbListOrder)
                     });
                     break;
 
@@ -886,6 +886,7 @@ public sealed class TemplateImportDraft
     public bool IsShared { get; set; }
     public List<int> LibraryIds { get; set; } = [];
     public string? MDBListUrl { get; set; }
+    public MDBListFeedOrder MdbListOrder { get; set; } = MDBListFeedOrder.Rank;
     public string? TMDBListUrl { get; set; }
     public string? PosterUrl { get; set; }
     public DisplayQueryDefinition? DisplayQueryDefinition { get; set; }

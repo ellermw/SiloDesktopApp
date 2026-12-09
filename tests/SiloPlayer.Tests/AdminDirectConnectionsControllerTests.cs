@@ -38,6 +38,8 @@ public sealed class AdminDirectConnectionsControllerTests
         internal HttpStatusCode SettingsStatus = HttpStatusCode.OK;
         internal Func<HttpRequestMessage, Task<HttpResponseMessage>>? Status, Put;
         internal Func<HttpResponseMessage>? Peers;
+        /// <summary>Answers a peers request from what it asked (the query), ahead of <see cref="Peers"/>.</summary>
+        internal Func<HttpRequestMessage, HttpResponseMessage>? PeersFor;
         internal bool Defer;
         internal readonly List<string> Puts = [];
 
@@ -51,7 +53,8 @@ public sealed class AdminDirectConnectionsControllerTests
             {
                 var path = request.RequestUri!.AbsolutePath;
                 if (path.EndsWith("/direct-connections/status")) return Status != null ? await Status(request) : AdminMonitorKit.Json(StatusJson());
-                if (path.EndsWith("/direct-connections/peers")) return Peers?.Invoke() ?? AdminMonitorKit.Json("""{"items":[]}""");
+                if (path.EndsWith("/direct-connections/peers"))
+                    return PeersFor?.Invoke(request) ?? Peers?.Invoke() ?? AdminMonitorKit.Json("""{"items":[]}""");
                 if (request.Method == HttpMethod.Put)
                 {
                     var body = await request.Content!.ReadAsStringAsync();
@@ -69,6 +72,8 @@ public sealed class AdminDirectConnectionsControllerTests
         }
 
         internal int Count(string request) => Kit.Http.Requests.Count(r => r == request);
+        /// <summary>Every peers request so far, with its query, in the order it was made.</summary>
+        internal string[] PeerRequests => Kit.Http.Requests.Where(r => r.StartsWith(PeersRead, StringComparison.Ordinal)).ToArray();
         internal int Writes => Puts.Count;
         public void Dispose() { Controller.Dispose(); Store.Dispose(); Authority.Dispose(); Kit.Dispose(); }
     }
@@ -104,19 +109,25 @@ public sealed class AdminDirectConnectionsControllerTests
     // ── when the section exists ──────────────────────────
 
     [Fact]
-    public async Task ASectionSavedOffStaysVisibleWithoutDiagnosticsOrPolling()
+    public async Task ASectionSavedOffReadsAndPollsTheStatusButNeverTheDevicesOrRunCheck()
     {
         using var h = await OpenedAsync(configure: h => h.Enabled = "false");
         Assert.True(h.Controller.State.Loaded);
         Assert.True(h.Controller.State.SectionVisible);
+        Assert.True(h.Controller.State.StatusVisible, "the UDP port tile and the addresses read the status whether or not it is on");
         Assert.False(h.Controller.State.DiagnosticsVisible);
-        Assert.False(h.Controller.State.StatusLoading);
-        Assert.False(h.Controller.IsPolling);
-        h.Time.Advance(TimeSpan.FromSeconds(45));
-        await Task.Delay(50);
-        Assert.Equal(0, h.Count(StatusRead));
+        Assert.False(h.Controller.State.PeersVisible);
+        Assert.True(h.Controller.IsPolling);
+        await Until(() => h.Controller.State.Status != null, "status read while saved off");
+        Assert.Equal(1, h.Count(StatusRead));
+        h.Time.Advance(TimeSpan.FromSeconds(15));
+        await Until(() => h.Count(StatusRead) == 2, "status poll while saved off");
         Assert.Equal(0, h.Count(StatusRefresh));
-        Assert.Equal(0, h.Count(PeersRead));
+        Assert.Empty(h.PeerRequests);
+        Assert.Null(h.Controller.State.Peers);
+        Assert.Null(h.Controller.State.PeersCount);
+        await h.Controller.RunCheckAsync();
+        Assert.Equal(0, h.Count(StatusRefresh));
     }
 
     [Fact]
@@ -139,7 +150,7 @@ public sealed class AdminDirectConnectionsControllerTests
     }
 
     [Fact]
-    public async Task StagedSettingsKeepTheirDraftButDoNotStartDiagnosticsWhileSavedOff()
+    public async Task StagedSettingsKeepTheirDraftButDoNotStartTheDevicesOrChecksWhileSavedOff()
     {
         using var h = await OpenedAsync(configure: h => h.Enabled = "false");
         Assert.True(h.Controller.SetPortMapping(false));
@@ -150,11 +161,10 @@ public sealed class AdminDirectConnectionsControllerTests
         h.Controller.Discard();
         Assert.True(h.Controller.State.SectionVisible);
         Assert.Empty(h.Controller.State.DirtyKeys);
-        Assert.Null(h.Controller.State.Status);
         h.Time.Advance(TimeSpan.FromSeconds(30));
         await Task.Delay(50);
-        Assert.Equal(0, h.Count(StatusRead));
         Assert.Equal(0, h.Count(PeersRead));
+        Assert.Equal(0, h.Count(StatusRefresh));
     }
 
     [Fact]
@@ -172,7 +182,7 @@ public sealed class AdminDirectConnectionsControllerTests
     }
 
     [Fact]
-    public async Task SavingOffKeepsTheSectionAndStopsBothReads()
+    public async Task SavingOffKeepsTheSectionAndTheStatusButStopsTheDevicesAndTheCheck()
     {
         using var h = await OpenedAsync();
         await Until(() => h.Controller.State.Status != null && h.Controller.State.Peers != null, "status and peers read");
@@ -182,14 +192,15 @@ public sealed class AdminDirectConnectionsControllerTests
         Assert.Equal(["{\"values\":{\"direct_connections.enabled\":\"false\"}} | If-Match \"one\""], h.Puts);
         Assert.True(h.Controller.State.SectionVisible);
         Assert.False(h.Controller.State.DiagnosticsVisible);
-        Assert.False(h.Controller.IsPolling);
-        Assert.Null(h.Controller.State.Status);
+        Assert.True(h.Controller.State.StatusVisible);
+        Assert.True(h.Controller.IsPolling);
+        Assert.NotNull(h.Controller.State.Status);
         Assert.Null(h.Controller.State.Peers);
+        Assert.Null(h.Controller.State.PeersCount);
         var reads = h.Count(StatusRead);
         var peerReads = h.Count(PeersRead);
-        h.Time.Advance(TimeSpan.FromSeconds(45));
-        await Task.Delay(50);
-        Assert.Equal(reads, h.Count(StatusRead));
+        h.Time.Advance(TimeSpan.FromSeconds(15));
+        await Until(() => h.Count(StatusRead) > reads, "the status keeps polling");
         Assert.Equal(peerReads, h.Count(PeersRead));
     }
 
@@ -488,7 +499,7 @@ public sealed class AdminDirectConnectionsControllerTests
         await run;
         Assert.True(h.Controller.State.SectionVisible);
         Assert.False(h.Controller.State.DiagnosticsVisible);
-        Assert.Null(h.Controller.State.Status);
+        Assert.NotEqual("capped", h.Controller.State.Status?.Hosts.Single().Features.Single().State);
         Assert.False(h.Controller.State.Checking);
     }
 
@@ -672,5 +683,297 @@ public sealed class AdminDirectConnectionsControllerTests
         await h.Controller.OpenAsync();
         Assert.Empty(h.Controller.State.DirtyKeys);
         await Until(() => h.Controller.State.Status != null, "read after reopening");
+    }
+
+    // ── connected devices: paging, search and old servers (official useAdminDirectConnectionPeers and its tests) ──
+
+    private const int ServerPage = 50;
+    private static string DeviceName(int number) => $"Device {number}";
+    private static int[] Matching(int total, string? query) =>
+        [.. Enumerable.Range(1, total).Where(number => string.IsNullOrEmpty(query) || DeviceName(number).Contains(query, StringComparison.OrdinalIgnoreCase))];
+
+    private static string PeerJson(int number) => $$"""
+        {"host":{"id":"api","role":"api","name":"API"},"user_id":"u{{number}}","username":"user{{number}}","device_id":"d{{number}}","device_name":"{{DeviceName(number)}}",
+         "class":"direct","address_family":"ipv4","peer_endpoint":"192.0.2.{{number % 250}}:41641","local_port":8094,"connected_at":"2026-11-22T09:00:00Z"}
+        """;
+
+    private static HttpResponseMessage PeerPage(IEnumerable<int> devices, string? next, long total, bool engine = true)
+    {
+        var items = string.Join(",", devices.Select(PeerJson));
+        var cursor = next == null ? "null" : "\"" + next + "\"";
+        return AdminMonitorKit.Json("{\"items\":[" + items + "],\"page\":{\"next_cursor\":" + cursor + "},\"total\":" + total + ",\"engine_running\":" + (engine ? "true" : "false") + "}");
+    }
+
+    /// <summary>A server that pages <paramref name="total"/> devices 50 at a time (cursor "pN") and searches their names.</summary>
+    private static Func<HttpRequestMessage, HttpResponseMessage> PagedServer(int total) => request =>
+    {
+        var query = System.Web.HttpUtility.ParseQueryString(request.RequestUri!.Query);
+        var matching = Matching(total, query["q"]);
+        var cursor = query["cursor"];
+        var page = cursor is { Length: > 1 } && cursor[0] == 'p' ? int.Parse(cursor[1..]) : 1;
+        return PeerPage(matching.Skip((page - 1) * ServerPage).Take(ServerPage), page * ServerPage < matching.Length ? "p" + (page + 1) : null, matching.Length);
+    };
+
+    private static string[] SearchRequests(Harness h) => [.. h.PeerRequests.Where(request => request.Contains("q=", StringComparison.Ordinal))];
+
+    private static async Task<Harness> OpenedWithDevicesAsync(int total)
+    {
+        var h = await OpenedAsync(configure: h => h.PeersFor = PagedServer(total));
+        await Until(() => h.Controller.State.Peers != null, "first page of devices");
+        return h;
+    }
+
+    [Fact]
+    public async Task TheFirstPageIsReadWithNoQueryAndGivesTheCountTheRowsAndTheSearchField()
+    {
+        using var h = await OpenedWithDevicesAsync(120);
+        var state = h.Controller.State;
+        Assert.Equal([PeersRead], h.PeerRequests);
+        Assert.Equal(50, state.Peers!.Count);
+        Assert.Equal(120, state.PeersTotal);
+        Assert.Equal(120, state.PeersCount);
+        Assert.False(state.PeersCountLoading);
+        Assert.True(state.PeersHasMore);
+        Assert.True(state.PeersSearchVisible);
+        Assert.Equal("", state.PeersSearch);
+    }
+
+    [Fact]
+    public async Task AListThatFitsOnePageHasNeitherLoadMoreNorSearch()
+    {
+        using var h = await OpenedWithDevicesAsync(30);
+        Assert.Equal(30, h.Controller.State.Peers!.Count);
+        Assert.False(h.Controller.State.PeersHasMore);
+        Assert.False(h.Controller.State.PeersSearchVisible);
+        Assert.Equal(30, h.Controller.State.PeersCount);
+    }
+
+    [Fact]
+    public async Task LoadMoreAddsTheNextPageWithItsCursorAndNeverReadsTheFirstPageAgain()
+    {
+        using var h = await OpenedWithDevicesAsync(120);
+        h.Controller.LoadMorePeers();
+        await Until(() => h.Controller.State.Peers!.Count == 100, "second page");
+        Assert.Equal([PeersRead, PeersRead + "?limit=50&cursor=p2"], h.PeerRequests);
+        Assert.True(h.Controller.State.PeersHasMore);
+        Assert.Equal(["Device 1", "Device 51"], new[] { 0, 50 }.Select(index => h.Controller.State.Peers![index].DeviceName));
+        h.Controller.LoadMorePeers();
+        await Until(() => h.Controller.State.Peers!.Count == 120, "last page");
+        Assert.False(h.Controller.State.PeersHasMore);
+        Assert.Equal(PeersRead + "?limit=50&cursor=p3", h.PeerRequests.Last());
+        // Load more is not offered at the end of the list, and asking anyway reads nothing.
+        h.Controller.LoadMorePeers();
+        await Task.Delay(50);
+        Assert.Equal(3, h.PeerRequests.Length);
+    }
+
+    [Fact]
+    public async Task ThePollReadsEveryLoadedPageInOrderAndStopsWhereTheListNowEnds()
+    {
+        using var h = await OpenedWithDevicesAsync(120);
+        h.Controller.LoadMorePeers();
+        await Until(() => h.Controller.State.Peers!.Count == 100, "second page");
+        h.Time.Advance(TimeSpan.FromSeconds(15));
+        await Until(() => h.PeerRequests.Length == 4, "a poll of both loaded pages");
+        Assert.Equal([PeersRead, PeersRead + "?limit=50&cursor=p2"], h.PeerRequests[2..]);
+        await Task.Delay(50);
+        Assert.Equal(4, h.PeerRequests.Length);
+        // A device left: the list now ends after the first page, and the poll stops there.
+        h.PeersFor = PagedServer(40);
+        h.Time.Advance(TimeSpan.FromSeconds(15));
+        await Until(() => h.Controller.State.Peers!.Count == 40, "the list that shrank");
+        Assert.False(h.Controller.State.PeersHasMore);
+        Assert.Equal(5, h.PeerRequests.Length);
+    }
+
+    [Fact]
+    public async Task AReplicaWithoutTheEngineNeverReplacesTheRowsOrEndsTheList()
+    {
+        using var h = await OpenedWithDevicesAsync(120);
+        h.PeersFor = _ => PeerPage([], null, 0, engine: false);
+        h.Time.Advance(TimeSpan.FromSeconds(15));
+        await Until(() => h.PeerRequests.Length == 2, "poll answered without the engine");
+        await Task.Delay(50);
+        Assert.Equal(50, h.Controller.State.Peers!.Count);
+        Assert.True(h.Controller.State.PeersHasMore);
+        Assert.Equal(120, h.Controller.State.PeersCount);
+        // Load more answered that way adds nothing and keeps the button.
+        h.Controller.LoadMorePeers();
+        await Until(() => h.PeerRequests.Length == 3, "load more answered without the engine");
+        await Task.Delay(50);
+        Assert.Equal(50, h.Controller.State.Peers!.Count);
+        Assert.True(h.Controller.State.PeersHasMore);
+        Assert.False(h.Controller.State.PeersLoadingMore);
+    }
+
+    [Fact]
+    public async Task ASearchReadsItsOwnFirstPageAndShowsTheMatchesWhileTheCountLineStaysTheLiveOne()
+    {
+        using var h = await OpenedWithDevicesAsync(120);
+        h.Controller.SetPeerSearch("  Device 7 ");
+        await Until(() => h.Controller.State.PeersSearch == "Device 7" && h.Controller.State.Peers?.Count == Matching(120, "Device 7").Length, "search results");
+        Assert.Equal([PeersRead + "?limit=50&q=Device%207"], SearchRequests(h));
+        Assert.Equal(Matching(120, "Device 7").Length, h.Controller.State.PeersTotal);
+        Assert.Equal(120, h.Controller.State.PeersCount);
+        Assert.True(h.Controller.State.PeersSearchVisible);
+        // A search does not poll; the live list does, and the search is left alone.
+        h.Time.Advance(TimeSpan.FromSeconds(15));
+        await Until(() => h.PeerRequests.Length == 3, "live poll");
+        await Task.Delay(50);
+        Assert.Single(SearchRequests(h));
+        // An empty search returns to the live list at once, with no read of it.
+        h.Controller.SetPeerSearch("");
+        Assert.Equal("", h.Controller.State.PeersSearch);
+        Assert.Equal(50, h.Controller.State.Peers!.Count);
+        Assert.Equal(3, h.PeerRequests.Length);
+    }
+
+    [Fact]
+    public async Task ASearchedListPagesWithItsOwnCursorAndTheSearchStaysWhileTheListShrinks()
+    {
+        using var h = await OpenedWithDevicesAsync(400);
+        h.Controller.SetPeerSearch("Device");
+        await Until(() => h.Controller.State.PeersSearch == "Device" && h.Controller.State.Peers?.Count == 50, "first search page");
+        Assert.True(h.Controller.State.PeersHasMore);
+        h.Controller.LoadMorePeers();
+        await Until(() => h.Controller.State.Peers!.Count == 100, "second search page");
+        Assert.Equal(PeersRead + "?limit=50&q=Device&cursor=p2", h.PeerRequests.Last());
+        // The search field stays once shown, even when the live list has shrunk to one page.
+        h.PeersFor = PagedServer(10);
+        h.Time.Advance(TimeSpan.FromSeconds(15));
+        await Until(() => h.Controller.State.PeersCount == 10, "live list shrank");
+        Assert.True(h.Controller.State.PeersSearchVisible);
+    }
+
+    [Fact]
+    public async Task ASearchWithNoMatchIsAnEmptyListNotAnError()
+    {
+        using var h = await OpenedWithDevicesAsync(120);
+        h.Controller.SetPeerSearch("zzzz");
+        await Until(() => h.Controller.State.PeersSearch == "zzzz" && h.Controller.State.Peers != null, "empty search result");
+        Assert.Empty(h.Controller.State.Peers!);
+        Assert.Equal(0, h.Controller.State.PeersTotal);
+        Assert.False(h.Controller.State.PeersHasMore);
+        Assert.Null(h.Controller.State.PeersFailure);
+        Assert.Equal(120, h.Controller.State.PeersCount);
+    }
+
+    [Fact]
+    public async Task ALeftSearchIsDroppedSoTypingItAgainReadsAFreshFirstPage()
+    {
+        using var h = await OpenedWithDevicesAsync(120);
+        h.Controller.SetPeerSearch("Device 9");
+        await Until(() => h.Controller.State.PeersSearch == "Device 9" && h.Controller.State.Peers != null, "first search");
+        h.Controller.SetPeerSearch("");
+        h.Controller.SetPeerSearch("Device 9");
+        await Until(() => SearchRequests(h).Length == 2, "second read of the same search");
+        Assert.Equal(SearchRequests(h)[0], SearchRequests(h)[1]);
+    }
+
+    [Fact]
+    public async Task ASearchAnsweredByAReplicaWithoutTheEngineIsAskedAgainAfterOneThenTwoSecondsThenFails()
+    {
+        using var h = await OpenedWithDevicesAsync(120);
+        h.PeersFor = request => request.RequestUri!.Query.Contains("q=") ? PeerPage([], null, 0, engine: false) : PagedServer(120)(request);
+        h.Controller.SetPeerSearch("Device 7");
+        await Until(() => SearchRequests(h).Length == 1, "first search read");
+        Assert.True(h.Controller.State.PeersLoading);
+        // The retries wait on the clock the controller was given: one second, then two.
+        for (var step = 0; step < 12 && SearchRequests(h).Length < 2; step++) { h.Time.Advance(TimeSpan.FromSeconds(1)); await Task.Delay(15); }
+        Assert.Equal(2, SearchRequests(h).Length);
+        for (var step = 0; step < 12 && SearchRequests(h).Length < 3; step++) { h.Time.Advance(TimeSpan.FromSeconds(1)); await Task.Delay(15); }
+        Assert.Equal(3, SearchRequests(h).Length);
+        await Until(() => h.Controller.State.PeersFailure != null, "the generic error");
+        Assert.Equal(AdminDirectConnectionsText.T("web.common.ui.loadError.generic"), h.Controller.State.PeersErrorDetail);
+        Assert.Null(h.Controller.State.Peers);
+        await Task.Delay(50);
+        Assert.Equal(3, SearchRequests(h).Length);
+        // The retry rule's third read answers with the matches.
+        h.PeersFor = PagedServer(120);
+        h.Controller.RetryPeers();
+        await Until(() => h.Controller.State.Peers != null, "Try again");
+        Assert.Null(h.Controller.State.PeersFailure);
+        Assert.Equal(4, SearchRequests(h).Length);
+    }
+
+    [Fact]
+    public async Task AFailedSearchIsNotAskedAgainOnItsOwnAndTryAgainReadsItFromTheFirstPage()
+    {
+        using var h = await OpenedWithDevicesAsync(120);
+        h.PeersFor = request => request.RequestUri!.Query.Contains("q=")
+            ? Problem(HttpStatusCode.ServiceUnavailable, "dependency_unavailable", "The direct connections service is temporarily unavailable.") : PagedServer(120)(request);
+        h.Controller.SetPeerSearch("Device 7");
+        await Until(() => h.Controller.State.PeersFailure != null, "search failure");
+        Assert.Equal("The direct connections service is temporarily unavailable.", h.Controller.State.PeersErrorDetail);
+        h.Time.Advance(TimeSpan.FromSeconds(40));
+        await Task.Delay(60);
+        Assert.Single(SearchRequests(h));
+        h.PeersFor = PagedServer(120);
+        h.Controller.RetryPeers();
+        await Until(() => h.Controller.State.Peers != null && h.Controller.State.PeersFailure == null, "Try again");
+        Assert.Equal(2, SearchRequests(h).Length);
+    }
+
+    [Fact]
+    public async Task ALoadMoreThatFailsKeepsTheRowsAndTheButtonAndAnotherTryAppends()
+    {
+        using var h = await OpenedWithDevicesAsync(120);
+        h.PeersFor = request => request.RequestUri!.Query.Contains("cursor=")
+            ? Problem(HttpStatusCode.UnprocessableEntity, "invalid_cursor", "The cursor is no longer valid.") : PagedServer(120)(request);
+        h.Controller.LoadMorePeers();
+        await Until(() => h.Controller.State.PeersLoadMoreFailure != null, "load more failure");
+        var state = h.Controller.State;
+        Assert.Equal(50, state.Peers!.Count);
+        Assert.True(state.PeersHasMore);
+        Assert.False(state.PeersLoadingMore);
+        Assert.Null(state.PeersFailure);
+        Assert.Equal("The cursor is no longer valid.", state.PeersLoadMoreDetail);
+        h.PeersFor = PagedServer(120);
+        h.Controller.LoadMorePeers();
+        await Until(() => h.Controller.State.Peers!.Count == 100, "load more after the failure");
+        Assert.Null(h.Controller.State.PeersLoadMoreFailure);
+    }
+
+    private static Func<HttpRequestMessage, HttpResponseMessage> UnpagedServer(int total) => request =>
+        request.RequestUri!.Query.Length == 0
+            ? AdminMonitorKit.Json("{\"items\":[" + string.Join(",", Enumerable.Range(1, total).Select(PeerJson)) + "]}")
+            : Problem(HttpStatusCode.UnprocessableEntity, "validation_failed");
+
+    [Theory]
+    [InlineData(3)]
+    [InlineData(ServerPage + 1)]
+    public async Task AnOldServersAnswerIsReadWithNoQueryShowsTheWholeListAndOffersNeitherSearchNorLoadMore(int total)
+    {
+        using var h = await OpenedAsync(configure: h => h.PeersFor = UnpagedServer(total));
+        await Until(() => h.Controller.State.Peers != null, "the whole list");
+        h.Controller.SetPeerSearch("Device");
+        h.Controller.LoadMorePeers();
+        Assert.Equal("", h.Controller.State.PeersSearch);
+        h.Time.Advance(TimeSpan.FromSeconds(15));
+        await Until(() => h.PeerRequests.Length == 2, "poll");
+        await Task.Delay(50);
+        Assert.Equal([PeersRead, PeersRead], h.PeerRequests);
+        var state = h.Controller.State;
+        Assert.Equal(total, state.Peers!.Count);
+        Assert.False(state.PeersHasMore);
+        Assert.False(state.PeersSearchVisible);
+        Assert.Null(state.PeersCount);
+        Assert.False(state.PeersCountLoading);
+    }
+
+    [Fact]
+    public async Task AnUnpagedLivePollDropsTheActiveSearchAndRestoresTheWholeList()
+    {
+        using var h = await OpenedWithDevicesAsync(120);
+        h.Controller.SetPeerSearch("Device");
+        await Until(() => h.Controller.State.PeersSearch == "Device" && h.Controller.State.PeersHasMore, "paged search results");
+        h.PeersFor = UnpagedServer(60);
+        h.Time.Advance(TimeSpan.FromSeconds(15));
+        await Until(() => h.Controller.State.Peers?.Count == 60, "unpaged live list");
+        var state = h.Controller.State;
+        Assert.Equal("", state.PeersSearch);
+        Assert.False(state.PeersSearchVisible);
+        Assert.False(state.PeersHasMore);
+        Assert.Equal([PeersRead, PeersRead + "?limit=50&q=Device", PeersRead], h.PeerRequests);
     }
 }

@@ -312,9 +312,12 @@ public sealed class CurrentSettingsParitySourceTests
 
         Assert.Contains("run.WatchlistAdded", page);
         Assert.Contains("run.FavoritesImported", page);
+        Assert.Contains("run.RatingsImported", page);
         Assert.Contains("\"Watchlist\"", page);
         Assert.Contains("\"Favorites\"", page);
+        Assert.Contains("\"Ratings\"", page);
         Assert.Contains("FavoritesImported", model);
+        Assert.Contains("RatingsImported", model);
     }
 
     [Fact]

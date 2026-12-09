@@ -7,10 +7,26 @@ namespace SiloPlayer.Core.Services.Admin;
 /// <summary>One row of a host's lists: the label (and, for a tuning variable, the variable name under it), the value on the label line and the detail lines under it.</summary>
 public sealed record AdminDirectConnectionsRowView(string Key, string Label, string? Variable, string Value, IReadOnlyList<string> Details);
 
-/// <summary>A host block as the section shows it. Every string is plain text.</summary>
-public sealed record AdminDirectConnectionsHostView(string Id, string Heading, string LastChecked,
-    IReadOnlyList<AdminDirectConnectionsRowView> Features, string? ListenersHeading, IReadOnlyList<AdminDirectConnectionsRowView> Listeners,
-    string TuningHeading, IReadOnlyList<AdminDirectConnectionsRowView> Knobs);
+/// <summary>The dot beside a tile's state: green when it works, amber when it works in part, grey otherwise.</summary>
+public enum AdminDirectConnectionsDot { Green, Amber, Muted }
+
+/// <summary>One tile of the summary: a small label over a value (with a dot when it is a state) and detail lines under it.</summary>
+public sealed record AdminDirectConnectionsTileView(string Label, string Value, AdminDirectConnectionsDot? Dot, IReadOnlyList<string> Details);
+
+/// <summary>One address the server offers and the badge of the source that found it. <c>Tone</c> is "", "info" or "warning".</summary>
+public sealed record AdminDirectConnectionsAddressView(string Endpoint, string Source, string Tone);
+
+/// <summary>One of the three groups of addresses (announced, derived, detected) with its heading.</summary>
+public sealed record AdminDirectConnectionsAddressGroupView(string Group, string Heading, IReadOnlyList<AdminDirectConnectionsAddressView> Rows);
+
+/// <summary>
+/// A host as the section shows it: the line under Run check, the feature rows under Network and This server, and the host tuning and listeners
+/// fold. Every string is plain text.
+/// </summary>
+public sealed record AdminDirectConnectionsHostView(string Id, string Heading, string LastChecked, string CheckLine,
+    string NetworkTitle, IReadOnlyList<AdminDirectConnectionsRowView> NetworkFeatures, string ThisServerTitle, IReadOnlyList<AdminDirectConnectionsRowView> LocalFeatures,
+    string? ListenersHeading, IReadOnlyList<AdminDirectConnectionsRowView> Listeners, string TuningHeading, IReadOnlyList<AdminDirectConnectionsRowView> Knobs,
+    string FoldTitle, int FoldCount);
 
 /// <summary>
 /// State, reason, size and tuning wording of the Direct connections section (official <c>DirectConnectionsSection.tsx</c>):
@@ -26,7 +42,13 @@ public static class AdminDirectConnectionsPresentation
     private const string EnvDirectBbrLoss = "SILO_NET_DIRECT_BBR_LOSS";
     private const string EnvDirectReceiveWindow = "SILO_NET_DIRECT_RECEIVE_WINDOW";
     private const string EnvDirectAckDecimation = "SILO_NET_DIRECT_ACK_DECIMATION";
+    /// <summary>Decorative separator between the host's name and its last check; not text, so not translated.</summary>
+    private const string Separator = " · ";
     private const string NotNeededReason = "not_needed";
+    /// <summary>The probe rows that show the public IP address the probe saw, without its port.</summary>
+    private static readonly string[] PublicIpFeatures = ["nat_mapping", "ipv4", "ipv6"];
+    /// <summary>The list a row belongs to when an older server sent no kind (the server's own assignment).</summary>
+    private static readonly string[] NetworkFeaturesWithoutKind = ["nat_mapping", "nat_hairpin", "ipv4", "ipv6", "port_mapping", "reachability"];
     private const string ListenerNetAdminReason = "no_net_admin";
     private static readonly string[] NetAdminReasons = ["no_cap_net_admin", "net_admin_dropped"];
 
@@ -124,24 +146,137 @@ public static class AdminDirectConnectionsPresentation
     /// <summary>A plain list in the interface language's separator ("A, B").</summary>
     public static string JoinList(IEnumerable<string> items) => string.Join(", ", items);
 
+    private static string Unavailable => T.T(Prefix + "reason.not_available");
+
+    /// <summary>The list a feature row belongs to: "network" or "local". An older server that sent no kind gets the server's own assignment.</summary>
+    public static string FeatureKind(AdminDirectConnectionsFeature feature) =>
+        feature.Kind is "network" or "local" ? feature.Kind : Array.IndexOf(NetworkFeaturesWithoutKind, feature.Feature) >= 0 ? "network" : "local";
+
+    /// <summary>The IP address of a host:port entry, with no port and no brackets.</summary>
+    public static string IpOnly(string entry)
+    {
+        if (entry.StartsWith('['))
+        {
+            var end = entry.IndexOf(']');
+            return end == -1 ? entry : entry[1..end];
+        }
+        var colon = entry.IndexOf(':');
+        return colon != -1 && colon == entry.LastIndexOf(':') ? entry[..colon] : entry;
+    }
+
+    public static AdminDirectConnectionsDot DotOf(string state) => state switch
+    {
+        "on" => AdminDirectConnectionsDot.Green,
+        "degraded" or "fallback" or "capped" => AdminDirectConnectionsDot.Amber,
+        _ => AdminDirectConnectionsDot.Muted,
+    };
+
+    // ── The summary tiles (official DirectConnectionsSummary) ─────────────────────
+
+    /// <summary>The UDP port: the effective port, or the invalid-port wording with what was requested. Not available without a host or the variable.</summary>
+    public static AdminDirectConnectionsTileView PortTile(AdminDirectConnectionsHost? host)
+    {
+        var label = T.T(Prefix + "knob.directUdpPort");
+        var knob = host?.Knobs.FirstOrDefault(entry => entry.Env == EnvDirectUdpPort);
+        if (knob == null) return new(label, Unavailable, null, []);
+        if (knob.Reason == "invalid")
+            return new(label, T.T(Prefix + "reason.udp_port_invalid"), null, knob.Requested != null ? [T.T(Prefix + "requested", new { value = knob.Requested })] : []);
+        return new(label, knob.Effective, null, []);
+    }
+
+    private static AdminDirectConnectionsTileView StateTile(string label, AdminDirectConnectionsFeature? feature, AdminDirectConnectionsHost host, params string[] extra)
+    {
+        if (feature == null) return new(label, Unavailable, null, []);
+        var (state, reason) = FeatureDisplay(feature, host);
+        var details = new List<string>();
+        if (reason != null) details.Add(ReasonLabel(reason));
+        details.AddRange(extra);
+        return new(label, state, DotOf(feature.State), details);
+    }
+
+    /// <summary>The direct connections state with its reason. Not available without a host or the row.</summary>
+    public static AdminDirectConnectionsTileView DirectTile(AdminDirectConnectionsHost? host) =>
+        host == null ? new(T.T(Prefix + "title"), Unavailable, null, [])
+            : StateTile(T.T(Prefix + "title"), host.Features.FirstOrDefault(feature => feature.Feature == "direct"), host);
+
+    /// <summary>Reachability: its state and reason, when the last outside direct connection was seen and the public address the STUN servers saw.</summary>
+    public static AdminDirectConnectionsTileView ReachabilityTile(AdminDirectConnectionsHost? host, Func<DateTimeOffset, string> formatTime)
+    {
+        var label = T.T(Prefix + "feature.reachability");
+        if (host == null) return new(label, Unavailable, null, []);
+        var feature = host.Features.FirstOrDefault(row => row.Feature == "reachability");
+        if (feature == null) return new(label, Unavailable, null, []);
+        var extra = new List<string>();
+        if (feature.ObservedAt is { } observedAt) extra.Add(T.T(Prefix + "outsideObservedAt", new { time = formatTime(observedAt) }));
+        if (!string.IsNullOrEmpty(feature.Detail)) extra.Add(T.T(Prefix + "observedAddress", new { address = JoinList(feature.Detail.Split(',')) }));
+        return StateTile(label, feature, host, [.. extra]);
+    }
+
+    // ── The addresses this server offers (official EndpointCandidateGroups) ───────
+
+    private static (string Group, string Label, string Tone) SourceLook(string source) => source switch
+    {
+        "announced" => ("announced", T.T(Prefix + "addresses.source.announced"), ""),
+        "port_mapping" => ("derived", T.T(Prefix + "addresses.source.portMapping"), "info"),
+        "stun" => ("derived", T.T(Prefix + "addresses.source.stun"), "info"),
+        "stun_local_port" => ("derived", T.T(Prefix + "addresses.source.stunLocalPort"), "warning"),
+        "local" => ("detected", T.T(Prefix + "addresses.source.local"), ""),
+        _ => ("detected", T.T(Prefix + "state.unknown"), ""),
+    };
+
+    /// <summary>
+    /// The addresses in three groups: the administrator's announced endpoints, those derived from the UDP port, and those found on this server. Rows
+    /// keep the engine's order inside a group, an empty group is left out, and an address that shows twice shows once per occurrence. No candidates,
+    /// or none sent, gives no groups.
+    /// </summary>
+    public static IReadOnlyList<AdminDirectConnectionsAddressGroupView> AddressGroups(AdminDirectConnectionsHost? host)
+    {
+        var items = host?.EndpointCandidates ?? [];
+        if (items.Count == 0) return [];
+        var port = host!.Knobs.FirstOrDefault(knob => knob.Env == EnvDirectUdpPort)?.Effective ?? "";
+        (string Group, string Heading)[] groups =
+        [
+            ("announced", T.T(Prefix + "addresses.group.announced")),
+            ("derived", T.T(Prefix + "addresses.group.derived", new { port })),
+            ("detected", T.T(Prefix + "addresses.group.detected")),
+        ];
+        return groups
+            .Select(group => new AdminDirectConnectionsAddressGroupView(group.Group, group.Heading, items
+                .Select(candidate => (candidate, look: SourceLook(candidate.Source)))
+                .Where(pair => pair.look.Group == group.Group)
+                .Select(pair => new AdminDirectConnectionsAddressView(pair.candidate.Endpoint, pair.look.Label, pair.look.Tone)).ToArray()))
+            .Where(group => group.Rows.Count > 0).ToArray();
+    }
+
+    // ── Feature rows, host tuning and listeners (official HostDiagnostics) ────────
+
+    private static AdminDirectConnectionsRowView FeatureRow(AdminDirectConnectionsFeature feature, AdminDirectConnectionsHost host, Func<DateTimeOffset, string> formatTime)
+    {
+        var unknown = T.T(Prefix + "state.unknown");
+        var (state, reason) = FeatureDisplay(feature, host);
+        var details = new List<string>();
+        if (reason != null) details.Add(ReasonLabel(reason));
+        if (feature.Requested != null || feature.Granted != null)
+            details.Add(T.T(Prefix + "requestedGranted", new { requested = Size(feature.Requested, unknown), granted = Size(feature.Granted, unknown) }));
+        if (!string.IsNullOrEmpty(feature.Detail))
+        {
+            var entries = feature.Detail.Split(',');
+            details.Add(Array.IndexOf(PublicIpFeatures, feature.Feature) >= 0 ? T.T(Prefix + "publicIp", new { address = JoinList(entries.Select(IpOnly)) })
+                : feature.Feature == "port_mapping" ? JoinList(entries.Select(protocol => PortMappingLabels.TryGetValue(protocol, out var label) ? label : protocol.ToUpperInvariant()))
+                : feature.Detail);
+        }
+        if (feature.ObservedAt is { } observedAt) details.Add(T.T(Prefix + "outsideObservedAt", new { time = formatTime(observedAt) }));
+        return new AdminDirectConnectionsRowView(feature.Feature, FeatureLabel(feature.Feature), null, state, details);
+    }
+
+    /// <summary>The rows of one kind ("network" or "local"). <c>direct</c> and <c>reachability</c> are in the summary, so they leave both lists.</summary>
+    private static AdminDirectConnectionsRowView[] FeatureRows(AdminDirectConnectionsHost host, string kind, Func<DateTimeOffset, string> formatTime) =>
+        host.Features.Where(feature => FeatureKind(feature) == kind && feature.Feature is not ("direct" or "reachability"))
+            .Select(feature => FeatureRow(feature, host, formatTime)).ToArray();
+
     public static AdminDirectConnectionsHostView Present(AdminDirectConnectionsHost host, Func<DateTimeOffset, string> formatTime)
     {
         var unknown = T.T(Prefix + "state.unknown");
-        var features = host.Features.Select(feature =>
-        {
-            var (state, reason) = FeatureDisplay(feature, host);
-            var details = new List<string>();
-            if (reason != null) details.Add(ReasonLabel(reason));
-            if (feature.Requested != null || feature.Granted != null)
-                details.Add(T.T(Prefix + "requestedGranted", new { requested = Size(feature.Requested, unknown), granted = Size(feature.Granted, unknown) }));
-            if (!string.IsNullOrEmpty(feature.Detail))
-                details.Add(feature.Feature is "reachability" or "nat_mapping" ? T.T(Prefix + "observedAddress", new { address = JoinList(feature.Detail.Split(',')) })
-                    : feature.Feature == "port_mapping" ? JoinList(feature.Detail.Split(',').Select(protocol => PortMappingLabels.TryGetValue(protocol, out var label) ? label : protocol.ToUpperInvariant()))
-                    : feature.Detail);
-            if (feature.ObservedAt is { } observedAt) details.Add(T.T(Prefix + "outsideObservedAt", new { time = formatTime(observedAt) }));
-            return new AdminDirectConnectionsRowView(feature.Feature, FeatureLabel(feature.Feature), null, state, details);
-        }).ToArray();
-
         var listeners = host.Listeners.Select(listener =>
         {
             var details = new List<string>();
@@ -173,7 +308,21 @@ public static class AdminDirectConnectionsPresentation
             return new AdminDirectConnectionsRowView(knob.Env, label, knob.Env, T.T(Prefix + "effective", new { value = KnobValue(knob, knob.Effective) }), details);
         }).ToArray();
 
-        return new(host.Id, HostHeading(), T.T(Prefix + "lastChecked", new { time = formatTime(host.CheckedAt) }), features,
-            listeners.Length > 0 ? T.T(Prefix + "listeners") : null, listeners, T.T(Prefix + "hostTuning"), knobs);
+        var lastChecked = T.T(Prefix + "lastChecked", new { time = formatTime(host.CheckedAt) });
+        return new(host.Id, HostHeading(), lastChecked, string.Join(Separator, new[] { HostHeading(), lastChecked }),
+            T.T(Prefix + "group.network"), FeatureRows(host, "network", formatTime), T.T(Prefix + "group.thisServer"), FeatureRows(host, "local", formatTime),
+            listeners.Length > 0 ? T.T(Prefix + "listeners") : null, listeners, T.T(Prefix + "hostTuning"), knobs,
+            T.T(Prefix + "hostTuningAndListeners"), knobs.Length + listeners.Length);
     }
+
+    // ── The connected devices (official ConnectedDevices, DirectConnectionsSummary) ─
+
+    /// <summary>The count line of the summary: "{n} devices connected directly".</summary>
+    public static string DevicesConnected(long count) => T.T(Prefix + "summary.devicesConnected", new { count, shown = count });
+
+    /// <summary>The line left of Load more: "Showing {shown} of {total} devices".</summary>
+    public static string Showing(long total, int shown) => T.T(Prefix + "connected.showing", new { count = total, shown, count_text = total });
+
+    /// <summary>What an empty list says: no match for the search, or that no device is connected directly.</summary>
+    public static string EmptyList(string search) => search.Length > 0 ? T.T(Prefix + "connected.noMatch", new { query = search }) : T.T(Prefix + "connected.emptyOnThisServer");
 }

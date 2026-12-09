@@ -38,6 +38,17 @@ public sealed class TitleAllowancesApi(SiloApiClient client)
     public Task<ApiCollectionPage<AllowedCollection>> GetAllowedCollectionsAsync(ApiRequestContext owner, string profileId, CancellationToken ct = default)
         => ReadAsync<ApiCollectionPage<AllowedCollection>>(owner, ProfilePath(profileId) + "/allowed-collections", ct);
 
+    /// <summary>
+    /// Official #5951. Only read when the capability reports <c>server_collections</c>; a server that answers 404, 405 or 501
+    /// does not have the route, which reads as an empty list.
+    /// </summary>
+    public async Task<ApiCollectionPage<AllowedCollection>> GetAllowedServerCollectionsAsync(ApiRequestContext owner, string profileId, CancellationToken ct = default)
+    {
+        try { return await ReadAsync<ApiCollectionPage<AllowedCollection>>(owner, ProfilePath(profileId) + "/allowed-server-collections", ct); }
+        catch (ApiException error) when (error.StatusCode is 404 or 405 or 501)
+        { EnsureCurrent(owner, ct); return new(); }
+    }
+
     public async Task SetTitleAsync(ApiRequestContext owner, string profileId, string itemId, bool allowed, CancellationToken ct = default)
     {
         await client.SendNoContentRequestAsync(owner, allowed ? HttpMethod.Put : HttpMethod.Delete,
@@ -49,6 +60,17 @@ public sealed class TitleAllowancesApi(SiloApiClient client)
     {
         await client.SendNoContentRequestAsync(owner, allowed ? HttpMethod.Put : HttpMethod.Delete,
             ProfilePath(profileId) + "/allowed-collections/" + Id(collectionId), null, ct).ConfigureAwait(false);
+        EnsureCurrent(owner, ct);
+    }
+
+    /// <summary>
+    /// Allow (PUT) or stop allowing (DELETE) a visible server collection live. Bodiless like the neighbouring allowances.
+    /// A 404/405/501 means this server does not offer server collection allowances.
+    /// </summary>
+    public async Task SetServerCollectionAsync(ApiRequestContext owner, string profileId, string collectionId, bool allowed, CancellationToken ct = default)
+    {
+        await client.SendNoContentRequestAsync(owner, allowed ? HttpMethod.Put : HttpMethod.Delete,
+            ProfilePath(profileId) + "/allowed-server-collections/" + Id(collectionId), null, ct).ConfigureAwait(false);
         EnsureCurrent(owner, ct);
     }
 

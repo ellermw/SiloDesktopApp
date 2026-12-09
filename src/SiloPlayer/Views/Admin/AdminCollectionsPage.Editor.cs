@@ -1,12 +1,15 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Collections;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin;
+using SiloPlayer.Helpers;
 
 namespace SiloPlayer.Views.Admin;
 
@@ -321,21 +324,44 @@ public sealed partial class AdminCollectionsPage
             {
                 draft["collection_type"] = value == "mdblist" ? "mdblist" : "tmdb";
                 draft["source_config"] = new JsonObject { ["mode"] = value == "tmdb_list" ? "tmdb_list" : value == "mdblist" ? "mdblist_json" : "tmdb_preset" };
+                Controller.ResetMdbListState();
                 RenderEditor(); return Task.CompletedTask;
             }));
         }
         else _contents.Children.Add(Text(source switch { "mdblist" => "MDBList", "tmdb_list" => "TMDB list", "tmdb_collection" => "TMDB franchise", "tmdb_discover" => "TMDB Discover", _ => "TMDB chart" }, 15));
+        TextBox? sourceJsonBox = null;
+        var syncingSourceJson = false;
+        void SyncSourceJson()
+        {
+            if (sourceJsonBox == null) return;
+            syncingSourceJson = true;
+            try { sourceJsonBox.Text = (draft["source_config"] as JsonObject ?? new JsonObject()).ToJsonString(); }
+            finally { syncingSourceJson = false; }
+        }
         if (source is "mdblist" or "tmdb_list")
         {
             if (source == "mdblist" && id == null) RenderMdbListPicker(draft, config);
-            var url = config["url"]?.ToString() ?? draft["source_url"]?.ToString() ?? "";
-            // What is typed is cleaned the way the official editor sends it, whether the list is new or saved; the box keeps the text as typed.
-            Input(_contents, source == "mdblist" ? "MDBList URL" : "TMDB list URL or ID", "CollectionListUrl", url, value => { var link = AdminCollectionsApi.CleanListLink(source, value); config["url"] = link; draft["source_url"] = link; config["mode"] = source == "mdblist" ? "mdblist_json" : "tmdb_list"; }).FlowDirection = FlowDirection.LeftToRight;
             if (source == "mdblist")
             {
+                Action? syncOrderUi = null;
+                Input(_contents, "MDBList URL", "CollectionListUrl", Controller.MdbListTypedLink, value =>
+                {
+                    Controller.SetMdbListLink(value);
+                    syncOrderUi?.Invoke();
+                    SyncSourceJson();
+                }).FlowDirection = FlowDirection.LeftToRight;
                 // A private list syncs through the server's MDBList key, the same one the account lists come from.
-                var privateHelp = Text(SiloPlayer.Helpers.CollectionText.Get("web.collections.templateGallery.pasteLinkPrivateServer", "Private lists work too if the server's MDBList API key belongs to the account that owns them."), 13, true);
-                Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(privateHelp, "CollectionListUrlHelp"); _contents.Children.Add(privateHelp);
+                var privateHelp = Text(CollectionText.Get("web.collections.templateGallery.pasteLinkPrivateServer", "Private lists work too if the server's MDBList API key belongs to the account that owns them."), 13, true);
+                AutomationProperties.SetAutomationId(privateHelp, "CollectionListUrlHelp"); _contents.Children.Add(privateHelp);
+                var (orderField, refreshOrder) = BuildAdminMdbListOrderField(id != null, SyncSourceJson);
+                syncOrderUi = refreshOrder;
+                _contents.Children.Add(orderField);
+            }
+            else
+            {
+                var url = config["url"]?.ToString() ?? draft["source_url"]?.ToString() ?? "";
+                // What is typed is cleaned the way the official editor sends it, whether the list is new or saved; the box keeps the text as typed.
+                Input(_contents, "TMDB list URL or ID", "CollectionListUrl", url, value => { var link = AdminCollectionsApi.CleanListLink(source, value); config["url"] = link; draft["source_url"] = link; config["mode"] = "tmdb_list"; }).FlowDirection = FlowDirection.LeftToRight;
             }
         }
         else if (source == "tmdb")
@@ -399,12 +425,125 @@ public sealed partial class AdminCollectionsPage
             _contents.Children.Add(_preview);
         }
         var advanced = Stack();
-        Input(advanced, "Saved source", "CollectionSourceJson", config.ToJsonString(), value =>
+        sourceJsonBox = Input(advanced, "Saved source", "CollectionSourceJson", (draft["source_config"] as JsonObject ?? config).ToJsonString(), value =>
         {
+            if (syncingSourceJson) return;
             try { config = JsonNode.Parse(value, documentOptions: new() { MaxDepth = 32 })!.AsObject(); draft["source_config"] = config; _invalidRules = false; }
             catch (Exception error) when (error is JsonException or InvalidOperationException) { _invalidRules = true; }
         }, true);
         _contents.Children.Add(new Expander { Header = "Source settings", Content = advanced, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch });
+    }
+
+    /// <summary>
+    /// Official <c>MDBListOrderField</c> (silo-server #5933): MDBList ranking (default) or Custom order,
+    /// shown for every saved MDBList collection and for a new one once it follows a valid MDBList link.
+    /// </summary>
+    private (StackPanel Panel, Action Refresh) BuildAdminMdbListOrderField(bool isSaved, Action onOrderChanged)
+    {
+        var label = CollectionText.Get("web.collections.syncedList.listOrder", "MDBList order");
+        var rankLabel = CollectionText.Get("web.collections.syncedList.listOrderRank", "MDBList ranking");
+        var customLabel = CollectionText.Get("web.collections.syncedList.listOrderCustom", "Custom order");
+        var helpText = CollectionText.Get(
+            "web.collections.syncedList.listOrderHelp",
+            "Custom order follows the order set by hand with Custom Order on the list's MDBList page. Keep MDBList ranking for lists nobody reordered. Private lists always come in MDBList ranking. To show titles in this order, keep Order set to List order.");
+        var groupName = "admin-mdblist-order-" + GetHashCode();
+        var updating = false;
+
+        RadioButton Segment(string text, string automationId, MDBListFeedOrder value)
+        {
+            var selected = Controller.MdbListOrder == value;
+            var button = new RadioButton
+            {
+                Content = text,
+                GroupName = groupName,
+                IsChecked = selected,
+                MinWidth = 0,
+                MinHeight = 36,
+                Height = 36,
+                Padding = new(14, 0, 14, 0),
+                FontSize = 13.5,
+                FontWeight = selected ? FontWeights.SemiBold : FontWeights.Medium,
+                Foreground = AdminMonitorUi.Solid(selected ? AdminMonitorUi.Foreground : AdminMonitorUi.Muted),
+                Background = AdminMonitorUi.Solid(AdminMonitorUi.Surface),
+                BorderBrush = AdminMonitorUi.Solid(AdminMonitorUi.Border),
+            };
+            button.Template = (ControlTemplate)Microsoft.UI.Xaml.Markup.XamlReader.Load("""
+                <ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" TargetType="RadioButton">
+                  <Grid>
+                    <VisualStateManager.VisualStateGroups>
+                      <VisualStateGroup x:Name="CheckStates">
+                        <VisualState x:Name="Unchecked" />
+                        <VisualState x:Name="Checked"><VisualState.Setters><Setter Target="Selection.Opacity" Value="1" /></VisualState.Setters></VisualState>
+                      </VisualStateGroup>
+                    </VisualStateManager.VisualStateGroups>
+                    <Border Background="Transparent" />
+                    <Border x:Name="Selection" CornerRadius="8" Background="{TemplateBinding Background}" BorderThickness="1" BorderBrush="{TemplateBinding BorderBrush}" Opacity="0" />
+                    <ContentPresenter Content="{TemplateBinding Content}" Padding="{TemplateBinding Padding}" VerticalContentAlignment="Center" HorizontalContentAlignment="Center" />
+                  </Grid>
+                </ControlTemplate>
+                """);
+            Identify(button, automationId, text);
+            button.Checked += (_, _) =>
+            {
+                button.FontWeight = FontWeights.SemiBold;
+                button.Foreground = AdminMonitorUi.Solid(AdminMonitorUi.Foreground);
+                if (updating) return;
+                Controller.SetMdbListOrder(value);
+                onOrderChanged();
+            };
+            button.Unchecked += (_, _) =>
+            {
+                button.FontWeight = FontWeights.Medium;
+                button.Foreground = AdminMonitorUi.Solid(AdminMonitorUi.Muted);
+            };
+            return button;
+        }
+
+        var rank = Segment(rankLabel, "CollectionMdbListOrderRank", MDBListFeedOrder.Rank);
+        var custom = Segment(customLabel, "CollectionMdbListOrderCustom", MDBListFeedOrder.Custom);
+        var row = new SiloPlayer.Controls.WrapPanel { HorizontalSpacing = 4, VerticalSpacing = 4 };
+        row.Children.Add(rank);
+        row.Children.Add(custom);
+        var segmented = new Border
+        {
+            Child = row,
+            Padding = new(4),
+            CornerRadius = new(12),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Background = AdminMonitorUi.Solid(AdminMonitorUi.Border, .45),
+        };
+        Identify(segmented, "CollectionMdbListOrder", label);
+
+        var heading = Text(label, 14);
+        heading.FontWeight = FontWeights.SemiBold;
+        var help = Text(helpText, 12.5, true);
+        AutomationProperties.SetAutomationId(help, "CollectionMdbListOrderHelp");
+
+        var panel = new StackPanel
+        {
+            Spacing = 6,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Children =
+            {
+                new StackPanel { Spacing = 8, Children = { heading, segmented } },
+                help,
+            },
+        };
+        void Refresh()
+        {
+            panel.Visibility = isSaved || CollectionImportPolicy.IsMDBListUrl(Controller.MdbListTypedLink)
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+            updating = true;
+            try
+            {
+                rank.IsChecked = Controller.MdbListOrder == MDBListFeedOrder.Rank;
+                custom.IsChecked = Controller.MdbListOrder == MDBListFeedOrder.Custom;
+            }
+            finally { updating = false; }
+        }
+        Refresh();
+        return (panel, Refresh);
     }
     private static readonly (string Value, string Label)[] SyncedSorts =
     [
@@ -462,7 +601,7 @@ public sealed partial class AdminCollectionsPage
                     var detail = $"by {list.UserName}" + (list.MediaType is "movie" or "show" ? $" · {list.MediaType}" : "") + $" · {list.Items:N0} titles" + (list.Likes > 0 ? $" · ♥ {list.Likes:N0}" : "");
                     var choose = ActionButton(list.Name, "CollectionMdbListPick_" + list.Id, () =>
                     {
-                        config["url"] = feed; config["mode"] = "mdblist_json"; draft["source_url"] = feed; _mdbListPickId = "mdblist:" + list.Id;
+                        Controller.SetMdbListLink(feed); _mdbListPickId = "mdblist:" + list.Id;
                         // A pick fills the name and description only where nothing was typed.
                         if (string.IsNullOrWhiteSpace(draft["title"]?.ToString())) draft["title"] = list.Name;
                         if (string.IsNullOrWhiteSpace(draft["description"]?.ToString())) draft["description"] = list.Description;

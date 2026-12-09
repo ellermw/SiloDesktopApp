@@ -3,7 +3,7 @@ namespace SiloPlayer.Core.Services.Admin;
 /// <summary>
 /// Display text for Configure › Network access › Direct connections. The <c>web.admin.settings.network.direct.*</c> entries are
 /// the English patterns of the official catalog (<c>web/src/locales/en.json</c> at Silo Server
-/// c90e406db71ee468bffdfa5733cd97d1d50b4019, compiled message ASTs rendered back to ICU), keys kept verbatim. The
+/// 82d2a3b4265292df4242058ffd04a97eb7f43ed6, compiled message ASTs rendered back to ICU), keys kept verbatim. The
 /// <c>configure.native.direct.*</c> entries are native wording for states the WebUI shows from a server message. Any other key is
 /// the shared admin catalog.
 /// </summary>
@@ -11,17 +11,33 @@ public static class AdminDirectConnectionsText
 {
     private static readonly IReadOnlyDictionary<string, string> English = new Dictionary<string, string>(StringComparer.Ordinal)
     {
+        ["web.admin.settings.network.direct.addressList.entryLabel"] = "{list}, entry {index}",
+        ["web.admin.settings.network.direct.addressList.remove"] = "Remove",
+        ["web.admin.settings.network.direct.addresses.description"] = "Each address is listed under the source that found it first, so one of your entries can show in another group, and a changed address can show twice for about five minutes.",
+        ["web.admin.settings.network.direct.addresses.group.announced"] = "Your announced endpoints",
+        ["web.admin.settings.network.direct.addresses.group.derived"] = "Derived from UDP port {port}",
+        ["web.admin.settings.network.direct.addresses.group.detected"] = "Detected on this server",
+        ["web.admin.settings.network.direct.addresses.source.announced"] = "Your entry",
+        ["web.admin.settings.network.direct.addresses.source.local"] = "Host address",
+        ["web.admin.settings.network.direct.addresses.source.portMapping"] = "Router port mapping",
+        ["web.admin.settings.network.direct.addresses.source.stun"] = "Public address via STUN",
+        ["web.admin.settings.network.direct.addresses.source.stunLocalPort"] = "Guessed from STUN and the port",
+        ["web.admin.settings.network.direct.addresses.title"] = "Addresses this server offers devices",
         ["web.admin.settings.network.direct.algorithm"] = "Algorithm: {algorithm}",
         ["web.admin.settings.network.direct.algorithmRequestedActive"] = "requested {requested}; active {active}",
         ["web.admin.settings.network.direct.allowed"] = "Allowed: {values}",
-        ["web.admin.settings.network.direct.announcedEndpoints.description"] = "Extra addresses devices can try to reach this server directly: up to eight host:port entries, separated by commas, as IP addresses or DNS names. Use the outside port your router or firewall forwards; it can differ from the server's own UDP port.",
+        ["web.admin.settings.network.direct.announcedEndpoints.add"] = "Add address",
+        ["web.admin.settings.network.direct.announcedEndpoints.description"] = "Up to 8 extra addresses devices can try, each an IP address or DNS name with the outside port your router or firewall forwards, which can differ from the server’s UDP port.",
         ["web.admin.settings.network.direct.announcedEndpoints.label"] = "Announced endpoints",
         ["web.admin.settings.network.direct.congestionControl"] = "Congestion control: {state}",
         ["web.admin.settings.network.direct.connected.account"] = "Account",
         ["web.admin.settings.network.direct.connected.connectedSince"] = "Direct since",
         ["web.admin.settings.network.direct.connected.device"] = "Device",
         ["web.admin.settings.network.direct.connected.emptyOnThisServer"] = "No device is connected directly to this server.",
+        ["web.admin.settings.network.direct.connected.noMatch"] = "No device matches “{query}”.",
         ["web.admin.settings.network.direct.connected.peerEndpoint"] = "Remote address",
+        ["web.admin.settings.network.direct.connected.searchLabel"] = "Search by device or account",
+        ["web.admin.settings.network.direct.connected.showing"] = "{count, plural, one {Showing {shown} of {count_text} device} other {Showing {shown} of {count_text} devices}}",
         ["web.admin.settings.network.direct.connected.title"] = "Connected devices",
         ["web.admin.settings.network.direct.connected.toPort"] = "to port {port}",
         ["web.admin.settings.network.direct.defaultValue"] = "Default: {value}",
@@ -36,7 +52,10 @@ public static class AdminDirectConnectionsText
         ["web.admin.settings.network.direct.feature.reachability"] = "Reachability",
         ["web.admin.settings.network.direct.feature.socket_receive_buffer"] = "Socket receive buffer",
         ["web.admin.settings.network.direct.feature.socket_send_buffer"] = "Socket send buffer",
+        ["web.admin.settings.network.direct.group.network"] = "Network",
+        ["web.admin.settings.network.direct.group.thisServer"] = "This server",
         ["web.admin.settings.network.direct.hostTuning"] = "Host tuning",
+        ["web.admin.settings.network.direct.hostTuningAndListeners"] = "Host tuning and listeners",
         ["web.admin.settings.network.direct.knob.directAckDecimation"] = "ACK decimation",
         ["web.admin.settings.network.direct.knob.directBbrLoss"] = "BBR loss policy",
         ["web.admin.settings.network.direct.knob.directGso"] = "UDP segmentation offload",
@@ -52,7 +71,8 @@ public static class AdminDirectConnectionsText
         ["web.admin.settings.network.direct.outsideObservedAt"] = "Last direct connection from outside: {time}",
         ["web.admin.settings.network.direct.portMapping.description"] = "Ask your router to forward the port automatically using UPnP, NAT-PMP, or PCP.",
         ["web.admin.settings.network.direct.portMapping.label"] = "Port mapping",
-        ["web.admin.settings.network.direct.readinessNote"] = "Turning this on opens a UDP port for direct connections and asks your router to forward it when Port mapping is on. Run check only inspects current status.",
+        ["web.admin.settings.network.direct.readinessNote"] = "Run check asks the STUN servers for this server’s public address and, when Port mapping is on, looks for a router that can map ports, without changing anything.",
+        ["web.admin.settings.network.direct.publicIp"] = "Public IP: {address}",
         ["web.admin.settings.network.direct.range"] = "Range: {min} to {max}",
         ["web.admin.settings.network.direct.reason.clamped"] = "Adjusted to the allowed range",
         ["web.admin.settings.network.direct.reason.engine_start_failed"] = "The direct connection engine stopped or could not start",
@@ -102,15 +122,20 @@ public static class AdminDirectConnectionsText
         ["web.admin.settings.network.direct.state.off"] = "Off",
         ["web.admin.settings.network.direct.state.on"] = "On",
         ["web.admin.settings.network.direct.state.unknown"] = "Unknown",
-        ["web.admin.settings.network.direct.stunServers.description"] = "Up to 8 comma-separated host:port entries. Leave blank to use the defaults.",
+        ["web.admin.settings.network.direct.stunServers.add"] = "Add server",
+        ["web.admin.settings.network.direct.stunServers.description"] = "Up to 8 servers that tell Silo its public address; with none, Silo uses its defaults.",
         ["web.admin.settings.network.direct.stunServers.label"] = "STUN servers",
+        ["web.admin.settings.network.direct.summary.devicesConnected"] = "{count, plural, one {{shown} device connected directly} other {{shown} devices connected directly}}",
         ["web.admin.settings.network.direct.title"] = "Direct connections",
         ["web.admin.settings.network.direct.udpDescription"] = "Let devices connect directly to this server over UDP. The UDP port is set by {variable} and can’t be changed here.",
 
+        // The shared list wording of the connected devices (official web.common.ui.*), which the admin catalog does not carry.
+        ["web.common.ui.loadError.generic"] = "Something went wrong while loading it. Try again in a moment.",
+        ["web.common.ui.loadMore.button"] = "Load more",
+        ["web.common.ui.loadMore.loading"] = "Loading more",
         // Native wording: the WebUI shows the server's own message for these.
         ["configure.native.direct.loadingStatus"] = "Loading direct connection status",
         ["configure.native.direct.statusFailed"] = "Could not read direct connection status.",
-        ["configure.native.direct.refreshFailed"] = "Could not refresh direct connection status. The last result is shown.",
         ["configure.native.direct.checkRefused"] = "The server did not run the check.",
         ["configure.native.direct.checkUnknown"] = "The check request did not finish, so the check may or may not have run. The server’s latest result is being read; run the check again if it is out of date.",
         ["configure.native.direct.checking"] = "Checking",

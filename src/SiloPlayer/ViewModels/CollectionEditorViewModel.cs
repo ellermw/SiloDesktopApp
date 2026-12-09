@@ -103,9 +103,24 @@ public partial class CollectionEditorViewModel : ObservableObject
 
     [ObservableProperty]
     private string? _sourceUrl;
+    [ObservableProperty]
+    private MDBListFeedOrder _mdbListOrder = MDBListFeedOrder.Rank;
+    private string _storedMdbListLink = "";
+    private string _initialMdbListLink = "";
+    private string _previousMdbListLink = "";
+    private MDBListFeedOrder _initialMdbListOrder = MDBListFeedOrder.Rank;
+    private bool _loadingExisting;
     public string SourceKind { get; private set; } = "";
     public bool HasEditableSourceUrl => SourceKind is "mdblist" or "tmdb_list";
     public bool CanEditSavedSyncSchedule => IsImportedCollection && Capabilities?.SyncScheduleEditable == true;
+
+    partial void OnSourceUrlChanged(string? value)
+    {
+        if (_loadingExisting || !IsEditing || SourceKind != "mdblist") return;
+        var next = value ?? "";
+        MdbListOrder = MDBListOrder.AfterLinkChange(_previousMdbListLink, next, MdbListOrder, _storedMdbListLink);
+        _previousMdbListLink = next;
+    }
 
     [ObservableProperty]
     private string? _maxItemsText;
@@ -269,7 +284,31 @@ public partial class CollectionEditorViewModel : ObservableObject
                 "tmdb_list" => "tmdb_list", "tmdb_discover" => "tmdb_discover", _ => "tmdb"
             } : CollectionType;
             IsShared = collection.IsShared;
-            SourceUrl = collection.SourceUrl;
+            _loadingExisting = true;
+            try
+            {
+                if (SourceKind == "mdblist")
+                {
+                    var followed = MDBListOrder.FollowedLink(ReadSourceConfigValue(collection.SourceConfig, "url"), collection.SourceUrl);
+                    _storedMdbListLink = followed.Trim();
+                    _initialMdbListOrder = MDBListOrder.Of(followed);
+                    MdbListOrder = _initialMdbListOrder;
+                    var displayLink = MDBListOrder.WithOrder(followed, MDBListFeedOrder.Rank);
+                    _initialMdbListLink = displayLink;
+                    _previousMdbListLink = displayLink;
+                    SourceUrl = displayLink;
+                }
+                else
+                {
+                    _storedMdbListLink = "";
+                    _initialMdbListLink = "";
+                    _previousMdbListLink = "";
+                    _initialMdbListOrder = MDBListFeedOrder.Rank;
+                    MdbListOrder = MDBListFeedOrder.Rank;
+                    SourceUrl = collection.SourceUrl;
+                }
+            }
+            finally { _loadingExisting = false; }
             MaxItemsText = ReadSourceConfigValue(collection.SourceConfig, "max_items")
                 ?? ReadSourceConfigValue(collection.SourceConfig, "limit");
             SyncSchedule = FormatSyncSchedule(collection.SyncCadence ?? collection.SyncSchedule);
@@ -398,7 +437,18 @@ public partial class CollectionEditorViewModel : ObservableObject
                     if (SourceKind == "mdblist" && !SiloPlayer.Core.Services.CollectionImportPolicy.IsMDBListUrl(SourceUrl))
                     { ErrorMessage = LocalText("web.collections.copy.mdblistLinkInvalid", "Enter a valid MDBList list link."); return; }
                     if (HasEditableSourceUrl)
-                        request.SourceUrl = SourceKind == "mdblist" ? SiloPlayer.Core.Services.CollectionImportPolicy.CleanMDBListLink(SourceUrl) : SourceUrl?.Trim();
+                    {
+                        if (SourceKind == "mdblist")
+                        {
+                            var linkChanged = !string.Equals(_initialMdbListLink, SourceUrl ?? "", StringComparison.Ordinal);
+                            if (linkChanged || MdbListOrder != _initialMdbListOrder)
+                                request.SourceUrl = MDBListOrder.SentSavedLink(SourceUrl, MdbListOrder, _initialMdbListLink, _initialMdbListOrder, _storedMdbListLink);
+                        }
+                        else
+                        {
+                            request.SourceUrl = SourceUrl?.Trim();
+                        }
+                    }
                     if (CanEditSavedSyncSchedule && SyncSchedule != _initialSyncSchedule && SyncSchedule is "" or "daily" or "weekly" or "monthly")
                         request.SyncSchedule = SyncSchedule;
 

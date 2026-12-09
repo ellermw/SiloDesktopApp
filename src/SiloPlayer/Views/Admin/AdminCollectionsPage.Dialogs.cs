@@ -339,6 +339,7 @@ public sealed partial class AdminCollectionsPage
             draft["collection_type"] = source == "mdblist" ? "mdblist" : "tmdb";
             var config = (chosen[source] as JsonObject)?.DeepClone() as JsonObject ?? new(); config["mode"] = source == "mdblist" ? "mdblist_json" : source == "tmdb_list" ? "tmdb_list" : "tmdb_preset";
             draft["source_config"] = config;
+            if (source == "mdblist") Controller.SetMdbListLink(config["url"]?.ToString() ?? "");
             // The template's poster is sent with the import unless a poster is staged.
             if (chosen["poster_path"] is JsonValue poster && poster.TryGetValue<string>(out var posterPath) && !string.IsNullOrWhiteSpace(posterPath)) draft["poster_url"] = posterPath;
             if (chosen["default_limit"] is { } limit) config["limit"] = limit.DeepClone();

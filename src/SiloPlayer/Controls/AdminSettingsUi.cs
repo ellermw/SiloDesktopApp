@@ -378,7 +378,7 @@ internal sealed class AdminSettingsRow : Grid
     private readonly FrameworkElement _editor;
     private readonly FrameworkElement? _unit;
     private readonly double _editorWidth;
-    private readonly bool _nameEditor;
+    private readonly bool _nameEditor, _stacked;
     private readonly TextBlock _environmentNote = AdminSettingsUi.Text("", 13, true);
     internal TextBlock Description { get; }
     /// <summary>The note under the description for a setting the server's environment sets; collapsed when it does not.</summary>
@@ -391,10 +391,11 @@ internal sealed class AdminSettingsRow : Grid
 
     /// <param name="unit">Text for the reserved 64px unit slot (official SettingFieldRow <c>unit</c>).</param>
     /// <param name="nameEditor">False for a composite editor whose inner controls carry their own names.</param>
-    internal AdminSettingsRow(string label, string description, FrameworkElement editor, string? unit = null, bool nameEditor = true)
+    /// <param name="stacked">True keeps the editor under the label at every width (a list editor of full-width rows).</param>
+    internal AdminSettingsRow(string label, string description, FrameworkElement editor, string? unit = null, bool nameEditor = true, bool stacked = false)
     {
         _editor = editor;
-        _nameEditor = nameEditor;
+        _nameEditor = nameEditor; _stacked = stacked;
         _editorWidth = editor.Width;
         Padding = new(0, 14, 0, 14);
         BorderBrush = AdminMonitorUi.Solid(AdminMonitorUi.Border, .6);
@@ -474,7 +475,7 @@ internal sealed class AdminSettingsRow : Grid
 
     private void Reflow()
     {
-        var wide = (XamlRoot?.Size.Width ?? ActualWidth) >= 640 && ActualWidth >= 520;
+        var wide = !_stacked && (XamlRoot?.Size.Width ?? ActualWidth) >= 640 && ActualWidth >= 520;
         Grid.SetColumn(_editor, wide ? 1 : 0);
         Grid.SetRow(_editor, wide ? 0 : 1);
         Grid.SetColumnSpan(_editor, wide ? 1 : 3);

@@ -119,11 +119,11 @@ public sealed partial class AdminHistoryImportPage : Page, IAdminPageSuspension,
         _mappingPanel = Stack(12); _runPanel = Stack(8);
         elements.Add(_mappingPanel); elements.Add(_runPanel); SetContent([.. elements]); RenderMappings(); RenderRuns(); UpdateActions();
     }
-    /// <summary>What an admin-token Plex import cannot read: resume points, titles marked watched and watchlists need the user's own sign-in.</summary>
+    /// <summary>What an admin-token Plex import cannot read: resume points, titles marked watched, watchlists and ratings need the user's own sign-in.</summary>
     private static FrameworkElement PlexLimits()
     {
         var note = Stack(4); note.Children.Add(Text(H("plexLimits.title"), 14)); note.Children.Add(Text(H("plexLimits.intro"), 12));
-        foreach (var key in new[] { "resumePoints", "markedWatched", "watchlists" }) note.Children.Add(Text("• " + H("plexLimits." + key), 12));
+        foreach (var key in new[] { "resumePoints", "markedWatched", "watchlists", "ratings" }) note.Children.Add(Text("• " + H("plexLimits." + key), 12));
         note.Children.Add(Text(H("plexLimits.outro"), 12));
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(note, H("plexLimits.title"));
         return new Border { Child = note, Padding = new(16), CornerRadius = new(12), BorderThickness = new(1), BorderBrush = Brush("WarningBrush"), MaxWidth = 760, HorizontalAlignment = HorizontalAlignment.Left };

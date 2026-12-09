@@ -51,9 +51,17 @@ internal static class AdminDirectConnectionsNativeFixture
         internal bool SettingsFail, StatusFails;
         internal string[] Managed = [];
         internal string Put = "ok", Refresh = "ok", Marker = "first";
+        /// <summary>"populated" (two devices, paged shape), "old" (two devices, the older server's items-only shape), "empty", "paged" (120 devices), "error".</summary>
         internal string Peers = "populated";
+        /// <summary>"all" (the three groups), "announced" (one group), "none" (an empty list) or "absent" (the member is not sent).</summary>
+        internal string Candidates = "all";
+        internal const int PagedDevices = 120;
+        internal const int PageSize = 50;
+        /// <summary>The query string of every peers request, in order ("" for none).</summary>
+        internal readonly ConcurrentQueue<string> PeerQueries = new();
         internal TaskCompletionSource? StatusGate, RefreshGate;
         internal int Count(string request) => Requests.Count(r => r == request);
+        internal static string DeviceName(int number) => $"Device {number}";
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -109,17 +117,37 @@ internal static class AdminDirectConnectionsNativeFixture
                     if (StatusGate is { } statusGate) await statusGate.Task.WaitAsync(cancellationToken);
                     return StatusFails ? Json(new { title = "Unavailable", status = 503 }, HttpStatusCode.ServiceUnavailable) : Json(Status(Marker));
                 case "/api/v2/admin/direct-connections/peers":
+                {
+                    PeerQueries.Enqueue(request.RequestUri.Query);
                     if (Peers == "error") return Problem(HttpStatusCode.ServiceUnavailable, "dependency_unavailable", "The direct connections service is temporarily unavailable.");
-                    if (Peers == "empty") return Json(new { items = Array.Empty<object>() });
                     var host = new { id = "api", role = "api", name = "API" };
                     var now = DateTimeOffset.UtcNow;
-                    return Json(new { items = new object[]
+                    if (Peers == "empty") return Json(new { items = Array.Empty<object>(), page = new { next_cursor = (string?)null }, total = 0, engine_running = true });
+                    if (Peers == "paged")
+                    {
+                        var query = System.Web.HttpUtility.ParseQueryString(request.RequestUri.Query);
+                        var search = query["q"] ?? "";
+                        var matching = Enumerable.Range(1, PagedDevices).Where(number => DeviceName(number).Contains(search, StringComparison.OrdinalIgnoreCase)).ToArray();
+                        var cursor = query["cursor"];
+                        var pageNumber = cursor is { Length: > 1 } && cursor[0] == 'p' ? int.Parse(cursor[1..]) : 1;
+                        var rows = matching.Skip((pageNumber - 1) * PageSize).Take(PageSize).Select(number => (object)new
+                        {
+                            host, device_id = "device-" + number, device_name = DeviceName(number), user_id = "u" + number, username = "Account " + number,
+                            peer_endpoint = $"192.0.2.{number % 250}:41641", local_port = 8094, connected_at = now.AddMinutes(-number), address_family = "ipv4", @class = "direct",
+                        }).ToArray();
+                        return Json(new { items = rows, page = new { next_cursor = pageNumber * PageSize < matching.Length ? "p" + (pageNumber + 1) : null }, total = matching.Length, engine_running = true });
+                    }
+                    var two = new object[]
                     {
                         new { host, device_id = "living-room", device_name = "Living room television", user_id = "7", username = "Viewer",
                             peer_endpoint = "192.0.2.10:41641", local_port = 8094, connected_at = now.AddMinutes(-5), address_family = "ipv4", @class = "direct" },
                         new { host, device_id = "travel-tablet", user_id = "8", username = "", peer_endpoint = "[2001:db8:ffff:ffff:ffff:ffff:ffff:ffff]:41642",
                             local_port = 8094, connected_at = now.AddHours(-2), address_family = "ipv6", @class = "direct" },
-                    } });
+                    };
+                    // An older server answers the items alone and refuses a query it does not know.
+                    if (Peers == "old") return request.RequestUri.Query.Length > 0 ? Problem(HttpStatusCode.UnprocessableEntity, "validation_failed", "unknown query parameter") : Json(new { items = two });
+                    return Json(new { items = two, page = new { next_cursor = (string?)null }, total = 2, engine_running = true });
+                }
                 case "/api/v2/admin/server/status": return Json(new { restart_required = false, restart_mark_count = 0, restart_requested = false });
                 case "/api/v2/admin/system/build": return Json(new { display = "synthetic", available = true, build_number = 1 });
                 default: return Json(new { });
@@ -127,11 +155,27 @@ internal static class AdminDirectConnectionsNativeFixture
         }
 
         /// <summary>Every state the section words: features, listeners and tuning, with text that must wrap at the narrowest width.</summary>
-        private static object Status(string marker)
+        private object Status(string marker)
         {
+            string[] network = ["nat_mapping", "nat_hairpin", "ipv4", "ipv6", "port_mapping", "reachability"];
             object F(string feature, string state, string? reason = null, string? requested = null, string? granted = null, string? detail = null, string? observedAt = null) => new Dictionary<string, object?>
             {
-                ["feature"] = feature, ["kind"] = "local", ["state"] = state, ["reason"] = reason, ["requested"] = requested, ["granted"] = granted, ["detail"] = detail, ["observed_at"] = observedAt,
+                ["feature"] = feature, ["kind"] = network.Contains(feature) ? "network" : "local", ["state"] = state, ["reason"] = reason, ["requested"] = requested, ["granted"] = granted, ["detail"] = detail, ["observed_at"] = observedAt,
+            };
+            object C(string endpoint, string source) => new { endpoint, source };
+            object? candidates = Candidates switch
+            {
+                "absent" => null,
+                "none" => new { items = Array.Empty<object>() },
+                "announced" => new { items = new[] { C("203.0.113.7:8094", "announced") } },
+                _ => new
+                {
+                    items = new[]
+                    {
+                        C("203.0.113.7:8094", "announced"), C("home.fixture.invalid:8094", "announced"), C("198.51.100.20:8094", "stun"), C("198.51.100.20:51000", "stun_local_port"),
+                        C("203.0.113.9:8094", "port_mapping"), C("192.168.1.5:8094", "local"), C("[2001:db8::5]:8094", "local"),
+                    },
+                },
             };
             object L(string name, string requested, string granted, string state, string reason, string? errno, object buffer) =>
                 new { listener = name, requested, granted, state, reason, errno, send_buffer = buffer };
@@ -144,13 +188,14 @@ internal static class AdminDirectConnectionsNativeFixture
                     {
                         host = new { id = "api", name = "API", role = "api" },
                         checked_at = marker == "checked" ? "2026-11-22T10:05:00.000Z" : "2026-11-22T10:00:00.000Z",
+                        endpoint_candidates = candidates,
                         features = new[]
                         {
                             F("direct", marker == "checked" ? "degraded" : "on"),
                             F("engine", "off", "replica_lease_held"),
                             F("nat_mapping", "on", detail: "192.0.2.10:40000"),
                             F("nat_hairpin", "unknown", "not_measured"),
-                            F("ipv4", "on", detail: "192.0.2.10"),
+                            F("ipv4", "on", detail: "192.0.2.10:40000"),
                             F("ipv6", "off", "not_available"),
                             F("port_mapping", "on", detail: "upnp,pmp"),
                             F("reachability", "unknown", "no_outside_peer", detail: "192.0.2.10:40000,[2001:db8::1]:40000", observedAt: "2026-11-15T09:55:00Z"),
@@ -270,6 +315,14 @@ internal static class AdminDirectConnectionsNativeFixture
                         }
                     }
                     await CaptureAsync(outer, $"direct-{name}-{width}.png");
+                    if (name.StartsWith("peers-paged", StringComparison.Ordinal) && Present(page, "NetworkAccessDirectPeersShowing"))
+                    {
+                        var footer = Descendants(page).OfType<FrameworkElement>().First(control => AutomationProperties.GetAutomationId(control) == "NetworkAccessDirectPeersShowing");
+                        var at = footer.TransformToVisual(scroller).TransformPoint(new(0, 0)).Y;
+                        scroller.ChangeView(null, Math.Clamp(scroller.VerticalOffset + at - 600, 0, scroller.ScrollableHeight), null, true);
+                        await Task.Delay(150);
+                        await CaptureAsync(outer, $"direct-{name}-footer-{width}.png");
+                    }
                     scroller.ChangeView(null, 0, null, true);
                 }
                 window.AppWindow.ResizeClient(new(1440, 900));
@@ -280,32 +333,70 @@ internal static class AdminDirectConnectionsNativeFixture
             await Until(() => Controller().State.Loaded, "settings loaded");
             await Task.Delay(200);
             Check(Present(page, "NetworkAccessDirectGroup") && Toggle(page, "NetworkAccessDirectEnabled").IsEnabled, "the group and Enable are visible when saved off");
-            Check(!Present(page, "NetworkAccessDirectRunCheck") && !Present(page, "NetworkAccessDirectPeers") &&
-                !Present(page, "NetworkAccessDirectAdvanced"), "diagnostics, peers and clean Advanced are hidden when saved off");
-            Check(server.Count("GET /api/v2/admin/direct-connections/status") == 0 &&
-                server.Count("GET /api/v2/admin/direct-connections/peers") == 0 && !Controller().State.Polling, "no diagnostics or peer read is started while saved off");
+            await Until(() => Controller().State.Status != null, "status read while saved off");
+            await Task.Delay(200);
+            Check(!Present(page, "NetworkAccessDirectRunCheck") && !Present(page, "NetworkAccessDirectPeers") && !Present(page, "NetworkAccessDirectCount"),
+                "Run check, the connected devices and the devices count are hidden when saved off");
+            Check(Present(page, "NetworkAccessDirectAdvanced") && Present(page, "NetworkAccessDirectTiles") && Present(page, "NetworkAccessDirectAddresses"),
+                "the tiles, the addresses and Advanced show when saved off");
+            Check(server.Count("GET /api/v2/admin/direct-connections/status") >= 1 && server.Count("GET /api/v2/admin/direct-connections/status?refresh=true") == 0 &&
+                server.Count("GET /api/v2/admin/direct-connections/peers") == 0 && Controller().State.Polling, "the status is read and polled while saved off, the devices never");
+            Check(Tile(page, "Port").SequenceEqual(["Direct connection UDP port", "8094"]), "the UDP port tile shows the effective port while saved off");
             await CaptureStateAsync("off", "NetworkAccessDirectGroup");
 
             // ── Loading, then the full status ────────────────────────────
+            var statusReadsBefore = server.Count("GET /api/v2/admin/direct-connections/status");
             server.Enabled = "true"; server.StatusGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
             page = await Reopen();
-            await Until(() => Present(page, "NetworkAccessDirectGroup") && Descendants(page).OfType<StackPanel>().Any(p => AutomationProperties.GetName(p) == "Loading direct connection status" && p.Visibility == Visibility.Visible), "status skeleton");
+            await Until(() => Present(page, "NetworkAccessDirectGroup") && Descendants(page).OfType<FrameworkElement>().Any(p => AutomationProperties.GetName(p) == "Loading direct connection status" && Visible(p)), "status skeleton");
             Check(Texts(page).Contains("Direct connections") && Texts(page).Contains("Let devices connect directly to this server over UDP. The UDP port is set by SILO_NET_DIRECT_UDP_PORT and can’t be changed here."), "group title and description are the official text");
-            Check(Texts(page).Contains("Turning this on opens a UDP port for direct connections and asks your router to forward it when Port mapping is on. Run check only inspects current status.") && Button(page, "NetworkAccessDirectRunCheck").IsEnabled, "the readiness note and an enabled Run check show while loading");
+            Check(Texts(page).Contains("Run check asks the STUN servers for this server’s public address and, when Port mapping is on, looks for a router that can map ports, without changing anything.") && Button(page, "NetworkAccessDirectRunCheck").IsEnabled, "the readiness note and an enabled Run check show while loading");
             await CaptureAsync(outer, "direct-loading-1440.png");
             server.StatusGate.SetResult(); server.StatusGate = null;
             await Until(() => Controller().State.Status != null, "status shown");
             await Task.Delay(200);
             var rendered = Texts(page);
-            Check(rendered.Contains("API server") && rendered.Any(t => t.StartsWith("Last checked ", StringComparison.Ordinal)), "the host shows its heading and last-checked time");
-            Check(Value(page, "Feature_direct") == "On" && Value(page, "Feature_ipv4") == "On" && Value(page, "Feature_ipv6") == "Off" && Value(page, "Feature_nat_hairpin") == "Unknown" &&
+            Check(Tile(page, "Direct").SequenceEqual(["Direct connections", "On"]) && Tile(page, "Port").SequenceEqual(["Direct connection UDP port", "8094"]), "the direct state and the UDP port are tiles");
+            var reachability = Tile(page, "Reachability");
+            Check(reachability.Count == 5 && reachability[0] == "Reachability" && reachability[1] == "Unknown" && reachability[2] == "No outside device in the last 7 days" &&
+                  reachability[3].StartsWith("Last direct connection from outside: ", StringComparison.Ordinal) && reachability[3].Length > "Last direct connection from outside: ".Length &&
+                  reachability[4] == "Observed public address: 192.0.2.10:40000, [2001:db8::1]:40000",
+                "the reachability tile shows its reason, the time of the latest outside reply and the joined observed endpoints");
+            Check(!Present(page, "NetworkAccessDirectFeature_direct") && !Present(page, "NetworkAccessDirectFeature_reachability"), "Direct connections and Reachability are not repeated as rows");
+            Check(Text(page, "NetworkAccessDirectCount").Text == "2 devices connected directly", "the count line says how many devices are connected directly");
+            Check(rendered.Contains("Network") && rendered.Contains("This server") && Present(page, "NetworkAccessDirectFeature_ipv4") && Present(page, "NetworkAccessDirectFeature_engine"), "the feature rows are under Network and This server");
+            Check(Controller().State.StatusVisible && server.Count("GET /api/v2/admin/direct-connections/status") == statusReadsBefore + 1, "opening reads the status once");
+            Check(Value(page, "Feature_ipv4") == "On" && Value(page, "Feature_ipv6") == "Off" && Value(page, "Feature_nat_hairpin") == "Unknown" &&
                   Value(page, "Feature_socket_receive_buffer") == "Capped" && Value(page, "Feature_pmtu_fallback") == "Fallback", "each feature reads its state in plain words");
             Check(Lines(page, "Feature_ipv6").SequenceEqual(["Not available"]) && Lines(page, "Feature_nat_hairpin").SequenceEqual(["Not measured"]) && Lines(page, "Feature_gro").SequenceEqual(["Not supported by this kernel"]), "reasons read in plain words");
-            Check(Lines(page, "Feature_nat_mapping").SequenceEqual(["Observed public address: 192.0.2.10:40000"]) && Lines(page, "Feature_port_mapping").SequenceEqual(["UPnP, NAT-PMP"]), "detail lines read as the official section words them");
-            var reachability = Lines(page, "Feature_reachability");
-            Check(reachability.Count == 3 && reachability[0] == "No outside device in the last 7 days" && reachability[1] == "Observed public address: 192.0.2.10:40000, [2001:db8::1]:40000" &&
-                  reachability[2].StartsWith("Last direct connection from outside: ", StringComparison.Ordinal) && reachability[2].Length > "Last direct connection from outside: ".Length,
-                "reachability shows its reason, the joined observed endpoints and the time of the latest outside reply");
+            Check(Lines(page, "Feature_nat_mapping").SequenceEqual(["Public IP: 192.0.2.10"]) && Lines(page, "Feature_ipv4").SequenceEqual(["Public IP: 192.0.2.10"]) && Lines(page, "Feature_port_mapping").SequenceEqual(["UPnP, NAT-PMP"]),
+                "the IP rows show the public IP alone and the port mapping its protocols");
+
+            // The addresses this server offers: three groups, each address with the badge of the source that found it.
+            var addresses = Texts(Descendants(page).OfType<FrameworkElement>().Single(e => AutomationProperties.GetAutomationId(e) == "NetworkAccessDirectAddresses"));
+            Check(Texts(page).Contains("Addresses this server offers devices") && addresses.Contains("Your announced endpoints") && addresses.Contains("Derived from UDP port 8094") && addresses.Contains("Detected on this server"),
+                "the addresses show in the announced, derived and detected groups");
+            Check(new[] { "203.0.113.7:8094", "home.fixture.invalid:8094", "198.51.100.20:8094", "198.51.100.20:51000", "203.0.113.9:8094", "192.168.1.5:8094", "[2001:db8::5]:8094",
+                "Your entry", "Public address via STUN", "Guessed from STUN and the port", "Router port mapping", "Host address" }.All(addresses.Contains), "each address and the badge of its source show");
+            Check(Present(page, "NetworkAccessDirectAddressGroup_announced") && Present(page, "NetworkAccessDirectAddressGroup_derived") && Present(page, "NetworkAccessDirectAddressGroup_detected"), "each group is its own list");
+            await CaptureStateAsync("addresses", "NetworkAccessDirectAddresses");
+            server.Candidates = "absent"; Poll();
+            await Until(() => Present(page, "NetworkAccessDirectAddressesNone"), "no candidates");
+            Check(Text(page, "NetworkAccessDirectAddressesNone").Text == "Not available" && !Present(page, "NetworkAccessDirectAddressGroup_announced"), "an older server that sends no address list shows Not available");
+            await CaptureStateAsync("addresses-none", "NetworkAccessDirectAddresses");
+            server.Candidates = "announced"; Poll();
+            await Until(() => Present(page, "NetworkAccessDirectAddressGroup_announced") && !Present(page, "NetworkAccessDirectAddressGroup_derived"), "one group only");
+            Check(!Present(page, "NetworkAccessDirectAddressGroup_detected"), "a group with no address is left out");
+            server.Candidates = "all"; Poll();
+            await Until(() => Present(page, "NetworkAccessDirectAddressGroup_derived"), "all groups again");
+
+            // The fold: host tuning and listeners start closed and open as a person would.
+            Check(AutomationProperties.GetItemStatus(Button(page, "NetworkAccessDirectTuning")) == "collapsed" && !Visible(DiagnosticRow(page, "Knob_SILO_NET_TCP_CONGESTION")),
+                "host tuning and listeners start closed");
+            Invoke(Button(page, "NetworkAccessDirectTuning")); await Task.Delay(150);
+            Check(AutomationProperties.GetItemStatus(Button(page, "NetworkAccessDirectTuning")) == "expanded" && Visible(DiagnosticRow(page, "Knob_SILO_NET_TCP_CONGESTION")) &&
+                  AutomationProperties.GetName(Button(page, "NetworkAccessDirectTuning")).StartsWith("Host tuning and listeners", StringComparison.Ordinal), "the fold opens on its button and names itself");
+            rendered = Texts(page);
             Check(Lines(page, "Feature_socket_receive_buffer").SequenceEqual(["Host buffer limit reached", "Requested: 32.0 MB; granted: 208.0 KB"]), "requested and granted bytes show as sizes");
             Check(Value(page, "Feature_cap_net_admin") == "Off" && Lines(page, "Feature_cap_net_admin").Count == 0 && Lines(page, "Feature_socket_send_buffer").Contains("NET_ADMIN capability missing"),
                 "the NET_ADMIN row stays Off when a buffer needed it and the reason sits on the buffer");
@@ -318,7 +409,6 @@ internal static class AdminDirectConnectionsNativeFixture
             Check(Value(page, "Knob_SILO_NET_TCP_SEND_BUFFER") == "Active: Off" && Lines(page, "Knob_SILO_NET_TCP_SEND_BUFFER").SequenceEqual(["Default: 32.0 MB", "Requested: lots", "Invalid value; turned off"]), "off reads Off, a size reads as a size, an unparsed request stays as sent");
             Check(Texts(page).Contains("SILO_NET_FUTURE_KNOB_WITH_A_VERY_LONG_NAME_THAT_MUST_WRAP_INSIDE_THE_ROW"), "a variable with no plain name shows by its name alone");
             await Until(() => Present(page, "NetworkAccessDirectPeersTable"), "connected-device table");
-            Check(server.Count("GET /api/v2/admin/direct-connections/status") == 1 && server.Count("GET /api/v2/admin/direct-connections/status?refresh=true") == 0, "opening reads the status once, without a refresh");
             Check(new[] { "Connected devices", "Device", "Account", "Remote address", "Direct since", "Living room television", "Viewer",
                 "travel-tablet", "8", "192.0.2.10:41641 to port 8094", "5m ago", "2h ago" }.All(text => Texts(page).Contains(text)),
                 "connected devices uses official column wording, names, fallbacks, address and time");
@@ -336,6 +426,60 @@ internal static class AdminDirectConnectionsNativeFixture
             server.Peers = "populated";
             Poll();
             await Until(() => Present(page, "NetworkAccessDirectPeersTable"), "connected devices recovers");
+            Check(!Present(page, "NetworkAccessDirectPeersSearch") && !Present(page, "NetworkAccessDirectPeersMore") && !Present(page, "NetworkAccessDirectPeersShowing"),
+                "a list of one page has no search field and no Load more");
+            Check(Texts(page).Any(t => t.StartsWith("API server · Last checked ", StringComparison.Ordinal)), "the line under Run check names the host and when it was checked");
+
+            // ── More than one page: the count line, the search field, Load more and the requests the server received ──
+            server.Peers = "paged"; server.PeerQueries.Clear();
+            Poll();
+            await Until(() => Present(page, "NetworkAccessDirectPeersMore") && Present(page, "NetworkAccessDirectPeersSearch"), "second page offered");
+            await Task.Delay(200);
+            Check(Text(page, "NetworkAccessDirectCount").Text == "120 devices connected directly", "the count line follows the live total");
+            Check(Text(page, "NetworkAccessDirectPeersShowing").Text == "Showing 50 of 120 devices" && Button(page, "NetworkAccessDirectPeersMore").IsEnabled, "the list says 50 of 120 are shown and offers Load more");
+            Check(Visible(TextBox(page, "NetworkAccessDirectPeersSearch")) && Texts(page).Contains("Device 50") && !Texts(page).Contains("Device 51"), "the first page shows 50 devices and the search field is there");
+            await CaptureStateAsync("peers-paged", "NetworkAccessDirectPeers");
+            var firstPageReads = server.PeerQueries.Count(query => query.Length == 0);
+            Invoke(Button(page, "NetworkAccessDirectPeersMore"));
+            await Until(() => Texts(page).Contains("Device 100"), "load more appends the next page");
+            await Task.Delay(150);
+            Check(Texts(page).Contains("Device 1") && Texts(page).Contains("Device 51") && Text(page, "NetworkAccessDirectPeersShowing").Text == "Showing 100 of 120 devices", "Load more keeps the first page and adds the second");
+            Check(server.PeerQueries.Count(query => query.Length == 0) == firstPageReads && server.PeerQueries.Count(query => query == "?limit=50&cursor=p2") == 1, "Load more asks for the next cursor and not for the first page again");
+            Invoke(Button(page, "NetworkAccessDirectPeersMore"));
+            await Until(() => Texts(page).Contains("Device 120"), "the last page");
+            await Task.Delay(150);
+            Check(!Present(page, "NetworkAccessDirectPeersMore") && !Present(page, "NetworkAccessDirectPeersShowing"), "Load more goes away at the end of the list");
+            // A poll reads every loaded page again, in order, from the cursor before it.
+            server.PeerQueries.Clear();
+            Poll();
+            await Until(() => server.PeerQueries.Count >= 3, "poll of the loaded pages");
+            Check(server.PeerQueries.ToArray()[..3].SequenceEqual(["", "?limit=50&cursor=p2", "?limit=50&cursor=p3"]), "the poll reads the three loaded pages in order");
+            // Search: a query of its own, its matches, no poll of it, and nothing found.
+            server.PeerQueries.Clear();
+            TextBox(page, "NetworkAccessDirectPeersSearch").Text = "Device 7";
+            await Until(() => Controller().State.PeersSearch == "Device 7" && Controller().State.Peers is { Count: > 0 } && Controller().State.PeersTotal == 11, "search results");
+            await Task.Delay(150);
+            Check(server.PeerQueries.Count(query => query.Contains("q=Device%207")) == 1 && Texts(page).Contains("Device 7") && Texts(page).Contains("Device 79") && !Texts(page).Contains("Device 8") &&
+                  Text(page, "NetworkAccessDirectCount").Text == "120 devices connected directly", "a search asks the server for its matches and the count line stays the live one");
+            await CaptureStateAsync("peers-search", "NetworkAccessDirectPeers");
+            TextBox(page, "NetworkAccessDirectPeersSearch").Text = "zzzz";
+            await Until(() => Present(page, "NetworkAccessDirectPeersEmpty"), "no match");
+            Check(Text(page, "NetworkAccessDirectPeersEmpty").Text == "No device matches “zzzz”.", "a search with no match says so");
+            await CaptureStateAsync("peers-nomatch", "NetworkAccessDirectPeers");
+            TextBox(page, "NetworkAccessDirectPeersSearch").Text = "";
+            await Until(() => Controller().State.PeersSearch == "" && Present(page, "NetworkAccessDirectPeersTable"), "back to the live list");
+            // The older server: its answer is the whole list, it is sent no query, and there is no search and no Load more.
+            server.Peers = "old"; server.PeerQueries.Clear();
+            page = await Reopen();
+            await Until(() => Present(page, "NetworkAccessDirectPeersTable"), "older server's list");
+            await Task.Delay(200);
+            Check(server.PeerQueries.Count > 0 && server.PeerQueries.All(query => query.Length == 0), "an older server is sent no query");
+            Check(!Present(page, "NetworkAccessDirectPeersSearch") && !Present(page, "NetworkAccessDirectPeersMore") && !Present(page, "NetworkAccessDirectCount") && Texts(page).Contains("Living room television"),
+                "an older server's list is shown whole with no search, no Load more and no count line");
+            await CaptureStateAsync("peers-old", "NetworkAccessDirectPeers");
+            server.Peers = "populated";
+            page = await Reopen();
+            await Until(() => Present(page, "NetworkAccessDirectPeersTable") && Controller().State.Status != null, "section back to its two devices");
             Check(!Texts(page).Any(t => t.StartsWith("web.", StringComparison.Ordinal) || t.StartsWith("configure.", StringComparison.Ordinal)), "no catalog key shows as text");
             Check(!Descendants(page).OfType<TextBlock>().Where(Visible).Any(t => t.FlowDirection != FlowDirection.LeftToRight && Descendants(page).OfType<Grid>().Any(g => AutomationProperties.GetAutomationId(g).StartsWith("NetworkAccessDirect", StringComparison.Ordinal) && IsInside(t, g))),
                 "server text is shown left to right");
@@ -362,8 +506,8 @@ internal static class AdminDirectConnectionsNativeFixture
             server.StatusFails = true;
             Poll();
             await Until(() => Present(page, "NetworkAccessDirectStatusError"), "failed poll shows");
-            Check(Value(page, "Feature_direct") == "On" && Button(page, "NetworkAccessDirectRetry").IsEnabled, "a failed poll keeps the data on screen and offers Retry");
-            Check(Text(page, "NetworkAccessDirectStatusError").Text == "Could not refresh direct connection status. The last result is shown.", "the failed poll says the last result is shown");
+            Check(Tile(page, "Direct")[1] == "On" && Present(page, "NetworkAccessDirectAddresses") && Button(page, "NetworkAccessDirectRetry").IsEnabled, "a failed poll keeps the data on screen and offers Retry");
+            Check(Text(page, "NetworkAccessDirectStatusError").Text == "Could not read direct connection status.", "the failed poll says the status could not be read");
             await CaptureAsync(outer, "direct-poll-failed-1440.png");
             server.StatusFails = false; server.Marker = "second";
             Invoke(Button(page, "NetworkAccessDirectRetry"));
@@ -379,12 +523,12 @@ internal static class AdminDirectConnectionsNativeFixture
             Check(server.Count("GET /api/v2/admin/direct-connections/status?refresh=true") == 1, "Run check requests the refresh once");
             await CaptureAsync(outer, "direct-checking-1440.png");
             server.RefreshGate.SetResult(); server.RefreshGate = null;
-            await Until(() => run.IsEnabled && Value(page, "Feature_direct") == "Degraded", "check result replaces the status");
-            Check(!Descendants(run).OfType<Viewbox>().Any() && Texts(page).Any(t => t.StartsWith("Last checked ", StringComparison.Ordinal)), "the spinner leaves and the new result shows");
+            await Until(() => run.IsEnabled && Tile(page, "Direct")[1] == "Degraded", "check result replaces the status");
+            Check(!Descendants(run).OfType<Viewbox>().Any() && Texts(page).Any(t => t.Contains("Last checked ", StringComparison.Ordinal)), "the spinner leaves and the new result shows");
             server.Refresh = "refuse";
             Invoke(run);
             await Until(() => Text(page, "NetworkAccessDirectCheckMessage").Visibility == Visibility.Visible, "refused check message");
-            Check(Text(page, "NetworkAccessDirectCheckMessage").Text == "Only the acting administrator can run a direct connection check." && Value(page, "Feature_direct") == "Degraded", "a refused check shows the server's detail and keeps the status");
+            Check(Text(page, "NetworkAccessDirectCheckMessage").Text == "Only the acting administrator can run a direct connection check." && Tile(page, "Direct")[1] == "Degraded", "a refused check shows the server's detail and keeps the status");
             await CaptureAsync(outer, "direct-check-refused-1440.png");
             server.Refresh = "unknown";
             var refreshes = server.Count("GET /api/v2/admin/direct-connections/status?refresh=true");
@@ -413,75 +557,94 @@ internal static class AdminDirectConnectionsNativeFixture
             // ── Settings: advanced disclosure, toggles, STUN editor ──────
             var advanced = Button(page, "NetworkAccessDirectAdvanced");
             Check(AutomationProperties.GetName(advanced) == "Advanced · 3 settings" && AutomationProperties.GetItemStatus(advanced) == "collapsed", "the advanced row is collapsed and names its three settings");
-            Check(!Present(page, "NetworkAccessDirectStun") || !Visible(TextBox(page, "NetworkAccessDirectStun")), "collapsed advanced hides its settings");
+            Check(!Present(page, "NetworkAccessDirectStun") || !Visible(Stun(page)), "collapsed advanced hides its settings");
             Check(Toggle(page, "NetworkAccessDirectEnabled").IsOn, "the enable switch reflects the saved value");
             Invoke(advanced);
             await Task.Delay(150);
-            Check(Visible(TextBox(page, "NetworkAccessDirectStun")) && AutomationProperties.GetItemStatus(advanced) == "expanded", "opening advanced shows Port mapping, STUN servers and Announced endpoints");
+            Check(Visible(Stun(page)) && AutomationProperties.GetItemStatus(advanced) == "expanded", "opening advanced shows Port mapping, STUN servers and Announced endpoints");
             Check(Texts(page).Contains("Port mapping") && Texts(page).Contains("Ask your router to forward the port automatically using UPnP, NAT-PMP, or PCP.") && Texts(page).Contains("STUN servers") &&
-                  Texts(page).Contains("Up to 8 comma-separated host:port entries. Leave blank to use the defaults.") &&
-                  Texts(page).Contains("Announced endpoints") && Texts(page).Contains("Extra addresses devices can try to reach this server directly: up to eight host:port entries, separated by commas, as IP addresses or DNS names. Use the outside port your router or firewall forwards; it can differ from the server's own UDP port."),
+                  Texts(page).Contains("Up to 8 servers that tell Silo its public address; with none, Silo uses its defaults.") &&
+                  Texts(page).Contains("Announced endpoints") && Texts(page).Contains("Up to 8 extra addresses devices can try, each an IP address or DNS name with the outside port your router or firewall forwards, which can differ from the server’s UDP port."),
                 "advanced settings use the official labels and descriptions");
-            Check(TextBox(page, "NetworkAccessDirectStun").Text == "stun.fixture.invalid:3478" && Toggle(page, "NetworkAccessDirectPortMapping").IsOn &&
-                  TextBox(page, "NetworkAccessDirectAnnouncedEndpoints").Text == "203.0.113.7:8094,home.fixture.invalid:8094", "the fields start from the saved values");
+            Check(Stun(page).Text == "stun.fixture.invalid:3478" && Toggle(page, "NetworkAccessDirectPortMapping").IsOn &&
+                  string.Join(",", RowTexts(page, "NetworkAccessDirectAnnouncedEndpoints")) == "203.0.113.7:8094,home.fixture.invalid:8094", "the fields start from the saved values");
             await CaptureAsync(outer, "direct-advanced-1440.png");
             Invoke(advanced); await Task.Delay(100);
-            Check(!Visible(TextBox(page, "NetworkAccessDirectStun")), "advanced collapses again");
+            Check(!Visible(Stun(page)), "advanced collapses again");
 
             Toggle(page, "NetworkAccessDirectPortMapping").IsOn = false;
             await Until(() => Controller().State.DirtyKeys.Count == 1, "port mapping staged");
             await Task.Delay(250);
-            Check(Visible(TextBox(page, "NetworkAccessDirectStun")) && AutomationProperties.GetItemStatus(advanced) == "expanded", "a staged advanced setting forces the section open");
+            Check(Visible(Stun(page)) && AutomationProperties.GetItemStatus(advanced) == "expanded", "a staged advanced setting forces the section open");
             Check(Button(page, "NetworkAccessSave").IsEnabled && Texts(page).Any(t => t.StartsWith("1 unsaved change", StringComparison.Ordinal)), "the save bar counts the staged change and offers Save");
-            TextBox(page, "NetworkAccessDirectStun").Text = "stun.fixture.invalid";
+            Stun(page).Text = "stun.fixture.invalid";
             await Until(() => !Controller().State.Stun.IsValid, "invalid STUN draft");
             await Task.Delay(100);
             Check(Text(page, "NetworkAccessDirectStunError").Visibility == Visibility.Visible && Text(page, "NetworkAccessDirectStunError").Text.StartsWith("direct_connections.stun_servers requires host:port entries", StringComparison.Ordinal),
-                "an invalid STUN list shows the server's message under the field");
-            Check(!Button(page, "NetworkAccessSave").IsEnabled && TextBox(page, "NetworkAccessDirectStun").Text == "stun.fixture.invalid", "an invalid STUN list blocks Save and keeps the typed text");
+                "an invalid STUN list shows the server's message under the list");
+            Check(!Button(page, "NetworkAccessSave").IsEnabled && Stun(page).Text == "stun.fixture.invalid" && AutomationProperties.GetItemStatus(Stun(page)) == "invalid", "an invalid STUN entry blocks Save, keeps the typed text and marks its row");
             { var s = Field<ScrollViewer>(page, "_scroller"); s.ChangeView(null, s.ScrollableHeight, null, true); await Task.Delay(200); await CaptureAsync(outer, "direct-stun-invalid-1440.png"); s.ChangeView(null, 0, null, true); await Task.Delay(100); }
-            TextBox(page, "NetworkAccessDirectStun").Text = string.Join(",", Enumerable.Range(1, 9).Select(i => $"s{i}.fixture.invalid:3478"));
+            // Two valid entries and an invalid one between them: a comma starts a row, the row of the faulty entry is marked and the others are not.
+            Stun(page).Text = "a.fixture.invalid:3478,b.fixture.invalid,c.fixture.invalid:3478";
+            await Until(() => RowTexts(page, "NetworkAccessDirectStun").Count == 3 && !Controller().State.Stun.IsValid, "three STUN rows");
+            await Task.Delay(150);
+            Check(RowTexts(page, "NetworkAccessDirectStun").SequenceEqual(["a.fixture.invalid:3478", "b.fixture.invalid", "c.fixture.invalid:3478"]), "a typed comma moves the next entries to their own rows");
+            Check(AutomationProperties.GetItemStatus(Stun(page, 2)) == "invalid" && AutomationProperties.GetItemStatus(Stun(page, 1)) != "invalid" && AutomationProperties.GetItemStatus(Stun(page, 3)) != "invalid" &&
+                  Text(page, "NetworkAccessDirectStunError").Visibility == Visibility.Visible, "only the row of the entry the rules refuse is marked, and the message shows");
+            Check(AutomationProperties.GetName(Stun(page, 2)) == "STUN servers, entry 2" && AutomationProperties.GetName(Button(page, "NetworkAccessDirectStunRemove_2")).Length > 0, "each row and its Remove button have a name");
+            Check(RowTexts(page, "NetworkAccessDirectAnnouncedEndpoints").SequenceEqual(["203.0.113.7:8094", "home.fixture.invalid:8094"]), "the announced endpoints show one entry per row");
+            await CaptureStateAsync("stun-rows", "NetworkAccessDirectStun");
+            Invoke(Button(page, "NetworkAccessDirectStunRemove_2"));
+            await Until(() => Controller().State.Stun.IsValid && RowTexts(page, "NetworkAccessDirectStun").Count == 2, "invalid row removed");
+            await Task.Delay(150);
+            Check(Button(page, "NetworkAccessSave").IsEnabled && Text(page, "NetworkAccessDirectStunError").Visibility == Visibility.Collapsed, "removing the faulty row clears the message and allows Save");
+            Stun(page).Text = string.Join(",", Enumerable.Range(1, 7).Select(i => $"s{i}.fixture.invalid:3478"));
+            await Until(() => RowTexts(page, "NetworkAccessDirectStun").Count == 8 && Controller().State.Stun.IsValid, "eight entries valid");
+            Check(Text(page, "NetworkAccessDirectStunError").Visibility == Visibility.Collapsed && Button(page, "NetworkAccessSave").IsEnabled && !Button(page, "NetworkAccessDirectStunAdd").IsEnabled,
+                "eight entries are accepted and Add stops at eight");
+            Stun(page).Text = "s1.fixture.invalid:3478,s8.fixture.invalid:3478";
             await Until(() => Controller().State.Stun.Problem == AdminStunProblem.TooMany, "too many entries");
             Check(Text(page, "NetworkAccessDirectStunError").Text == "direct_connections.stun_servers accepts at most 8 entries", "nine entries exceed the limit of eight");
-            TextBox(page, "NetworkAccessDirectStun").Text = string.Join(",", Enumerable.Range(1, 8).Select(i => $"s{i}.fixture.invalid:3478"));
-            await Until(() => Controller().State.Stun.IsValid, "eight entries valid");
-            Check(Text(page, "NetworkAccessDirectStunError").Visibility == Visibility.Collapsed && Button(page, "NetworkAccessSave").IsEnabled, "eight entries are accepted");
-            TextBox(page, "NetworkAccessDirectAnnouncedEndpoints").Text = "198.51.100.9:8094";
+            Invoke(Button(page, "NetworkAccessDirectStunRemove_9"));
+            await Until(() => Controller().State.Stun.IsValid && RowTexts(page, "NetworkAccessDirectStun").Count == 8, "back to eight");
+            await Task.Delay(150);
+            Check(Text(page, "NetworkAccessDirectStunError").Visibility == Visibility.Collapsed && Button(page, "NetworkAccessSave").IsEnabled, "removing the ninth entry makes the list valid again");
+            Announced(page).Text = "198.51.100.9:8094";
             await Until(() => Controller().State.DirtyKeys.Contains("direct_connections.announced_endpoints"), "announced endpoints staged");
             Check(Controller().State.DirtyKeys.Count == 3, "the announced endpoints join the staged changes like their neighbours");
 
             Invoke(Button(page, "NetworkAccessDiscard"));
             await Until(() => Controller().State.DirtyKeys.Count == 0, "discard");
             await Task.Delay(250);
-            Check(TextBox(page, "NetworkAccessDirectStun").Text == "stun.fixture.invalid:3478" && Toggle(page, "NetworkAccessDirectPortMapping").IsOn &&
-                  TextBox(page, "NetworkAccessDirectAnnouncedEndpoints").Text == "203.0.113.7:8094,home.fixture.invalid:8094", "Discard restores the saved values");
+            Check(Stun(page).Text == "stun.fixture.invalid:3478" && Toggle(page, "NetworkAccessDirectPortMapping").IsOn &&
+                  string.Join(",", RowTexts(page, "NetworkAccessDirectAnnouncedEndpoints")) == "203.0.113.7:8094,home.fixture.invalid:8094", "Discard restores the saved values");
 
             // After Discard the forced-open reason is gone; open the disclosure as a person would before editing inside it.
             if (AutomationProperties.GetItemStatus(Button(page, "NetworkAccessDirectAdvanced")) != "expanded") { Invoke(Button(page, "NetworkAccessDirectAdvanced")); await Task.Delay(150); }
             // Save sends only the staged keys.
             Toggle(page, "NetworkAccessDirectPortMapping").IsOn = false;
             await Until(() => Controller().State.DirtyKeys.Count == 1, "port mapping staged again"); await Task.Delay(200);
-            TextBox(page, "NetworkAccessDirectStun").Text = " STUN2.fixture.invalid:3478 ";
+            Stun(page).Text = " STUN2.fixture.invalid:3478 ";
             await Until(() => Controller().State.DirtyKeys.Count == 2, "two staged");
             Invoke(Button(page, "NetworkAccessSave"));
             await Until(() => Controller().State.DirtyKeys.Count == 0 && !Controller().State.Saving, "saved");
             await Task.Delay(250);
             var sent = JsonDocument.Parse(server.Bodies.Last()).RootElement.GetProperty("values");
             Check(sent.EnumerateObject().Select(p => p.Name).Order().SequenceEqual(["direct_connections.port_mapping", "direct_connections.stun_servers"]) &&
-                  sent.GetProperty("direct_connections.port_mapping").GetString() == "false" && sent.GetProperty("direct_connections.stun_servers").GetString() == " STUN2.fixture.invalid:3478 ",
-                "Save sends exactly the two staged keys, as typed");
-            Check(TextBox(page, "NetworkAccessDirectStun").Text == "stun2.fixture.invalid:3478", "the field shows the server's canonical list after Save");
+                  sent.GetProperty("direct_connections.port_mapping").GetString() == "false" && sent.GetProperty("direct_connections.stun_servers").GetString() == "STUN2.fixture.invalid:3478",
+                "Save sends exactly the two staged keys, each entry trimmed");
+            Check(Stun(page).Text == "stun2.fixture.invalid:3478", "the field shows the server's canonical list after Save");
 
             // Refused, unknown and stale saves.
             server.Put = "refuse";
-            TextBox(page, "NetworkAccessDirectStun").Text = "x";
+            Stun(page).Text = "x";
             await Until(() => Controller().State.Stun.IsValid == false, "invalid before refusal");
-            TextBox(page, "NetworkAccessDirectStun").Text = "stun3.fixture.invalid:3478";
+            Stun(page).Text = "stun3.fixture.invalid:3478";
             await Until(() => Controller().State.CanSave, "can save");
             Invoke(Button(page, "NetworkAccessSave"));
             await Until(() => Present(page, "NetworkAccessDirectSaveError"), "refusal shown"); await Task.Delay(250);
             Check(Text(page, "NetworkAccessDirectSaveError").Text.StartsWith("direct_connections.stun_servers requires host:port entries", StringComparison.Ordinal) &&
-                  TextBox(page, "NetworkAccessDirectStun").Text == "stun3.fixture.invalid:3478" && Button(page, "NetworkAccessSave").IsEnabled,
+                  Stun(page).Text == "stun3.fixture.invalid:3478" && Button(page, "NetworkAccessSave").IsEnabled,
                 "a refused save shows the server's message and keeps the draft ready to correct and retry");
             { var s = Field<ScrollViewer>(page, "_scroller"); s.ChangeView(null, s.ScrollableHeight, null, true); await Task.Delay(200); await CaptureAsync(outer, "direct-save-refused-1440.png"); s.ChangeView(null, 0, null, true); await Task.Delay(100); }
             server.Put = "unknown";
@@ -524,9 +687,9 @@ internal static class AdminDirectConnectionsNativeFixture
             var peersAfter = server.Count("GET /api/v2/admin/direct-connections/peers");
             Poll();
             await Task.Delay(300);
-            Check(Present(page, "NetworkAccessDirectGroup") && !Present(page, "NetworkAccessDirectPeers") &&
-                server.Count("GET /api/v2/admin/direct-connections/status") == after && server.Count("GET /api/v2/admin/direct-connections/peers") == peersAfter,
-                "saving off keeps the section and stops both reads");
+            Check(Present(page, "NetworkAccessDirectGroup") && !Present(page, "NetworkAccessDirectPeers") && !Present(page, "NetworkAccessDirectRunCheck") && !Present(page, "NetworkAccessDirectCount") &&
+                Present(page, "NetworkAccessDirectTiles") && server.Count("GET /api/v2/admin/direct-connections/status") > after && server.Count("GET /api/v2/admin/direct-connections/peers") == peersAfter,
+                "saving off keeps the section and the status polling, and stops the devices and Run check");
 
             // A failed first settings read leaves the group and Retry visible.
             server.SettingsFail = true;
@@ -579,6 +742,13 @@ internal static class AdminDirectConnectionsNativeFixture
                     if (at.X < -1 || at.X + control.ActualWidth > pageWidth + 1) Check(false, $"{control.GetType().Name} '{AutomationProperties.GetAutomationId(control)}' stays inside the page at {width}");
                 }
                 Check(true, $"every text and control of the section is inside the page at {width}");
+                var tileGrid = Descendants(page).OfType<FrameworkElement>().Single(grid => AutomationProperties.GetAutomationId(grid) == "NetworkAccessDirectTiles");
+                var tiles = Descendants(tileGrid).OfType<FrameworkElement>().Where(tile => (AutomationProperties.GetAutomationId(tile) ?? "").StartsWith("NetworkAccessDirectTile_", StringComparison.Ordinal)).ToList();
+                var columns = tiles.Select(tile => Math.Round(tile.TransformToVisual(tileGrid).TransformPoint(new(0, 0)).X)).Distinct().Count();
+                var wanted = tileGrid.ActualWidth >= 640 ? 3 : tileGrid.ActualWidth >= 352 ? 2 : 1;
+                Check(tiles.Count == 3 && columns == wanted && tiles.All(tile => tile.ActualWidth >= 144), $"the summary tiles use {wanted} columns of at least 144 DIP at {width} ({tileGrid.ActualWidth:0} wide)");
+                Check(Descendants(page).OfType<TextBox>().Where(box => AutomationProperties.GetAutomationId(box).StartsWith("NetworkAccessDirectStun_", StringComparison.Ordinal) && Visible(box)).All(box => box.ActualWidth > 100),
+                    $"the address list rows keep their full width at {width}");
                 var runButton = Button(page, "NetworkAccessDirectRunCheck");
                 Check(runButton.ActualWidth > 60 && runButton.ActualHeight == 32, $"Run check keeps its 32 DIP height and its label at {width}");
                 foreach (var row in Descendants(group).OfType<Grid>().Where(g => AutomationProperties.GetAutomationId(g).StartsWith("NetworkAccessDirectFeature_", StringComparison.Ordinal) || AutomationProperties.GetAutomationId(g).StartsWith("NetworkAccessDirectKnob_", StringComparison.Ordinal) || AutomationProperties.GetAutomationId(g).StartsWith("NetworkAccessDirectListener_", StringComparison.Ordinal)))
@@ -642,6 +812,14 @@ internal static class AdminDirectConnectionsNativeFixture
     /// <summary>The detail lines under a row's value, in order.</summary>
     private static List<string> Lines(DependencyObject page, string id) => Descendants(DiagnosticRow(page, id)).OfType<StackPanel>().Where(p => p.Children.Count > 0 && p.Children.All(c => c is TextBlock { TextAlignment: TextAlignment.Right }))
         .SelectMany(p => p.Children.OfType<TextBlock>()).Select(t => t.Text).ToList();
+    /// <summary>The texts of a summary tile in order: its label, its value, then its detail lines.</summary>
+    private static List<string> Tile(DependencyObject page, string id) =>
+        Texts(Descendants(page).OfType<FrameworkElement>().Single(e => AutomationProperties.GetAutomationId(e) == "NetworkAccessDirectTile_" + id)).ToList();
+    private static TextBox Stun(DependencyObject page, int row = 1) => TextBox(page, "NetworkAccessDirectStun_" + row);
+    private static TextBox Announced(DependencyObject page, int row = 1) => TextBox(page, "NetworkAccessDirectAnnouncedEndpoints_" + row);
+    /// <summary>The texts of an address list's rows, in order.</summary>
+    private static List<string> RowTexts(DependencyObject page, string id) =>
+        Descendants(page).OfType<TextBox>().Where(box => AutomationProperties.GetAutomationId(box).StartsWith(id + "_", StringComparison.Ordinal)).Select(box => box.Text).ToList();
     private static TextBlock Text(DependencyObject page, string id) => Descendants(page).OfType<TextBlock>().Single(t => AutomationProperties.GetAutomationId(t) == id);
     private static Button Button(DependencyObject page, string id) => Descendants(page).OfType<Button>().Single(c => AutomationProperties.GetAutomationId(c) == id);
     private static ToggleSwitch Toggle(DependencyObject page, string id) => Descendants(page).OfType<ToggleSwitch>().Single(c => AutomationProperties.GetAutomationId(c) == id);
