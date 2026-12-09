@@ -130,7 +130,7 @@ public sealed partial class CollectionEditorPage
         var labels = new StackPanel { Spacing = 2, Children = { new TextBlock { Text = ViewModel.SourceProviderLabel, FontSize = 14, FontWeight = FontWeights.SemiBold },
             new TextBlock { Text = ViewModel.SourceKind == "mdblist" ? MDBListOrder.ShownLink(ViewModel.SourceUrl) : (ViewModel.SourceUrl ?? "").Replace("https://", "").Replace("http://", "").TrimEnd('/'), FontSize = 13, Foreground = CurrentBrush("SecondaryTextBrush"), TextTrimming = TextTrimming.CharacterEllipsis } } };
         var row = new Grid { ColumnSpacing = 12 }; row.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); row.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); row.Children.Add(labels);
-        var change = new Button { Content = CollectionText.Get("web.collections.copy.changeLink", "Change link"), Height = 32, MinHeight = 0, Style = (Style)Application.Current.Resources["OutlineButtonStyle"] };
+        var change = new Button { Content = CollectionText.Get("web.collections.copy.changeLink", "Change link"), Height = 32, MinHeight = 0, Padding = new(12, 0, 12, 0), Style = (Style)Application.Current.Resources["OutlineButtonStyle"] };
         change.Click += (_, _) => { _savedSourceChanging = true; BuildSavedSyncedContents(false); SourceUrlTextBox.Focus(FocusState.Programmatic); };
         Grid.SetColumn(change, 1); row.Children.Add(change);
         return new Border { Child = row, Background = CurrentBrush("SurfaceBrush"), CornerRadius = new(12), Padding = new(16, 12, 16, 12) };
