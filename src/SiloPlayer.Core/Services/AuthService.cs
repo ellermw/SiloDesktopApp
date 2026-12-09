@@ -18,6 +18,7 @@ public class AuthService : IDisposable
     private readonly SemaphoreSlim _refreshGuard = new(1, 1);
     private readonly SemaphoreSlim _accountReadGuard = new(1, 1);
     private long _sessionGeneration;
+    private long _sessionApiGeneration;
     private bool _disposed;
     private string? _sessionServerUrl;
     private static readonly TimeSpan TransientRefreshRetryDelay = TimeSpan.FromSeconds(30);
@@ -49,6 +50,9 @@ public class AuthService : IDisposable
     public Profile? SelectedProfile { get; private set; }
 
     public event Action? LoggedOut;
+    // Invoked under _stateGate before the API identity is retired. Subscribers capture
+    // request authority and queue cleanup here; they must not wait for network I/O.
+    internal event Func<DirectConnectionSession, bool, Task>? DirectConnectionSessionEnding;
     public event Action? TokenRefreshed;
     public event Action? ProfileVerificationRequired;
     public event Action<Exception>? CredentialStoreFailed;
@@ -74,11 +78,12 @@ public class AuthService : IDisposable
 
         // Switching servers invalidates only live in-memory state. Saved credentials
         // remain scoped to the old server so the user can return to it later.
-        ClearSession(
+        _ = ClearSession(
             expectedGeneration: null,
             expectedRefreshToken: null,
             deletePersistedCredentials: false,
-            notifyListeners: false);
+            notifyListeners: false,
+            replacing: true);
         _apiClient.SetBaseUrl(normalized);
     }
 
@@ -282,7 +287,7 @@ public class AuthService : IDisposable
 
     public void Logout()
     {
-        ClearSession(
+        _ = ClearSession(
             expectedGeneration: null,
             expectedRefreshToken: null,
             deletePersistedCredentials: true,
@@ -296,17 +301,18 @@ public class AuthService : IDisposable
     /// </summary>
     public void AbandonRestoreAttempt(long expectedGeneration)
     {
-        ClearSession(
+        _ = ClearSession(
             expectedGeneration,
             expectedRefreshToken: null,
             deletePersistedCredentials: false,
-            notifyListeners: false);
+            notifyListeners: false,
+            replacing: true);
     }
 
     /// <summary>Rolls back an incomplete login/OAuth/signup transaction.</summary>
     public void AbortAuthenticationAttempt(long expectedGeneration)
     {
-        ClearSession(
+        _ = ClearSession(
             expectedGeneration,
             expectedRefreshToken: null,
             deletePersistedCredentials: true,
@@ -332,11 +338,13 @@ public class AuthService : IDisposable
             generation = _sessionGeneration;
         }
 
-        ClearSession(
+        // Clear local state immediately, but let the captured enrollment DELETE
+        // finish before server logout revokes the bearer it needs.
+        await ClearSession(
             generation,
             refreshToken,
             deletePersistedCredentials: true,
-            notifyListeners: true);
+            notifyListeners: true).ConfigureAwait(false);
 
         try
         {
@@ -369,11 +377,11 @@ public class AuthService : IDisposable
             return false;
         if (!string.Equals(_apiClient.BaseUrl, serverUrlSnapshot, StringComparison.OrdinalIgnoreCase))
         {
-            ClearSession(
+            await ClearSession(
                 sessionGenerationSnapshot,
                 refreshTokenSnapshot,
                 deletePersistedCredentials: false,
-                notifyListeners: true);
+                notifyListeners: true).ConfigureAwait(false);
             return false;
         }
 
@@ -452,11 +460,11 @@ public class AuthService : IDisposable
             }
             catch (ApiException ex) when (ex.StatusCode is 401 or 403)
             {
-                ClearSession(
+                await ClearSession(
                     sessionGenerationSnapshot,
                     response.RefreshToken,
                     deletePersistedCredentials: true,
-                    notifyListeners: true);
+                    notifyListeners: true).ConfigureAwait(false);
                 return false;
             }
             catch
@@ -477,11 +485,11 @@ public class AuthService : IDisposable
             // session. Clear only if it is still the session that issued the request.
             _refreshGuard.Release();
             refreshGuardHeld = false;
-            ClearSession(
+            await ClearSession(
                 sessionGenerationSnapshot,
                 refreshTokenSnapshot,
                 deletePersistedCredentials: true,
-                notifyListeners: true);
+                notifyListeners: true).ConfigureAwait(false);
             return false;
         }
         catch
@@ -559,9 +567,13 @@ public class AuthService : IDisposable
         long sessionGeneration;
         lock (_stateGate)
         {
+            // A replacement login may not have read its account yet. Retire the
+            // old enrollment now, retaining its key if the account proves unchanged.
+            _ = NotifyDirectConnectionSessionEnding(replacing: true);
             _sessionGeneration++;
             sessionGeneration = _sessionGeneration;
             _apiClient.BeginAuthenticationSession(accessToken);
+            _sessionApiGeneration = _apiClient.CaptureContext().AuthenticationGeneration;
             RefreshToken = refreshToken;
             CurrentUser = user;
             SelectedProfileId = null;
@@ -579,28 +591,55 @@ public class AuthService : IDisposable
         return sessionGeneration;
     }
 
-    private bool ClearSession(
+    internal void WithDirectConnectionSession(Action<DirectConnectionSession> useSession)
+    {
+        lock (_stateGate)
+            if (GetDirectConnectionSessionUnsafe() is { } session) useSession(session);
+    }
+
+    private DirectConnectionSession? GetDirectConnectionSessionUnsafe()
+        => CurrentUser?.Id is { Length: > 0 } accountId && _sessionServerUrl is { } serverUrl
+            ? new(serverUrl, accountId, _sessionApiGeneration) : null;
+
+    private Task NotifyDirectConnectionSessionEnding(bool replacing)
+    {
+        if (DirectConnectionSessionEnding is not { } handlers || GetDirectConnectionSessionUnsafe() is not { } session)
+            return Task.CompletedTask;
+
+        var pending = new List<Task>();
+        foreach (Func<DirectConnectionSession, bool, Task> handler in handlers.GetInvocationList())
+        {
+            try { pending.Add(handler(session, replacing)); }
+            catch { }
+        }
+        return Task.WhenAll(pending);
+    }
+
+    private Task ClearSession(
         long? expectedGeneration,
         string? expectedRefreshToken,
         bool deletePersistedCredentials,
-        bool notifyListeners)
+        bool notifyListeners,
+        bool replacing = false)
     {
         bool hadSession;
         string? credentialServerUrl;
         long clearedGeneration;
+        Task withdrawal;
         lock (_stateGate)
         {
             if (expectedGeneration.HasValue && _sessionGeneration != expectedGeneration.Value)
-                return false;
+                return Task.CompletedTask;
             if (expectedRefreshToken != null &&
                 !string.Equals(RefreshToken, expectedRefreshToken, StringComparison.Ordinal))
             {
-                return false;
+                return Task.CompletedTask;
             }
 
             hadSession = CurrentUser != null || RefreshToken != null ||
                 _apiClient.AccessToken != null || SelectedProfileId != null;
             credentialServerUrl = _sessionServerUrl;
+            withdrawal = NotifyDirectConnectionSessionEnding(replacing);
 
             _sessionGeneration++;
             clearedGeneration = _sessionGeneration;
@@ -620,7 +659,7 @@ public class AuthService : IDisposable
             RaiseSafely(LoggedOut);
             RaiseSafely(UserChanged);
         }
-        return true;
+        return withdrawal;
     }
 
     private void ScheduleTransientRetry(long expectedGeneration, string expectedRefreshToken)

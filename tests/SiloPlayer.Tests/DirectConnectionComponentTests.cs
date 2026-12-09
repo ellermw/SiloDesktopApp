@@ -21,14 +21,15 @@ public sealed class DirectConnectionComponentTests
 
     private sealed class ScriptedHandler : HttpMessageHandler
     {
-        public List<(HttpMethod Method, string Path, Dictionary<string, string> Headers, string? Body)> Requests { get; } = [];
+        public List<(HttpMethod Method, string Path, string Authority, Dictionary<string, string> Headers, string? Body)> Requests { get; } = [];
         public Func<HttpRequestMessage, HttpResponseMessage> Respond = _ => new(HttpStatusCode.NotFound);
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var headers = request.Headers.ToDictionary(h => h.Key, h => string.Join(",", h.Value), StringComparer.OrdinalIgnoreCase);
+            var uri = request.RequestUri!;
             var body = request.Content == null ? null : await request.Content.ReadAsStringAsync(ct);
-            Requests.Add((request.Method, request.RequestUri!.AbsolutePath, headers, body));
+            Requests.Add((request.Method, uri.AbsolutePath, uri.Authority, headers, body));
             return Respond(request);
         }
     }
@@ -145,6 +146,79 @@ public sealed class DirectConnectionComponentTests
         Assert.Equal(DirectConnectionWithdrawOutcome.Failed, await api2.WithdrawAsync(session2, default).WaitAsync(Bound));
         Assert.Equal(0, refreshes);
         Assert.Equal(HttpMethod.Delete, Assert.Single(handler2.Requests).Method);
+    }
+
+    [Theory]
+    [InlineData("logout")]
+    [InlineData("logout_async")]
+    [InlineData("refresh_failure")]
+    [InlineData("account_change")]
+    [InlineData("server_change")]
+    public async Task DirectConnectionAuthBindingWithdrawsUsingTheEndingSession(string transition)
+    {
+        const string prefix = "/base";
+        const string logoutPath = prefix + "/api/v2/auth/logout";
+        var handler = new ScriptedHandler
+        {
+            Respond = request => (request.Method.Method, request.RequestUri!.AbsolutePath) switch
+            {
+                ("GET", prefix + DirectConnectionsApi.CapabilityPath) => JsonAnswer(CapabilityJson),
+                ("GET", prefix + DirectConnectionsApi.ServerIdentityPath) => JsonAnswer("{\"server_id\":\"" + ServerId + "\"}"),
+                ("POST", prefix + DirectConnectionsApi.EnrollmentPath) =>
+                    JsonAnswer("{\"ticket\":\"" + Ticket(1) + "\",\"expires_at\":\"2026-12-09T12:10:00Z\"}"),
+                ("DELETE", prefix + DirectConnectionsApi.EnrollmentPath) or ("POST", logoutPath) => new(HttpStatusCode.NoContent),
+                ("POST", prefix + "/api/v2/auth/refresh") => new(HttpStatusCode.Unauthorized),
+                _ => new(HttpStatusCode.NotFound),
+            },
+        };
+        using var http = new HttpClient(handler);
+        var client = new SiloApiClient(http);
+        client.SetBaseUrl("https://dc-fixture.invalid" + prefix);
+        client.SetDeviceMetadata("device-fixture", "Fixture", "windows");
+        var credentials = new DirectConnectionMemoryCredentials();
+        using var auth = new AuthService(client, new AuthApi(client), credentials);
+        var api = new DirectConnectionsApi(client);
+        var engine = new FakeDirectEngineHost();
+        await using var service = new DirectConnectionService(api, engine, new DirectConnectionNodeKeyStore(credentials),
+            time: new DirectConnectionTestClock(), log: new DirectConnectionCaptureLog(), instanceLock: new FakeDirectConnectionInstanceLock());
+        using var binding = new DirectConnectionAuthBinding(auth, api, service);
+        auth.SetTokens("ending-access", "ending-refresh", expiresIn: 0);
+        auth.SelectProfile("ending-profile", "ending-proof");
+        auth.SetCurrentUser(new() { Id = "account-1" });
+        await service.SettleAsync().WaitAsync(Bound);
+        engine.RaiseStarted();
+        await service.SettleAsync().WaitAsync(Bound);
+        Assert.True(service.CanRequestDirect);
+
+        switch (transition)
+        {
+            case "logout": auth.Logout(); break;
+            case "logout_async": await auth.LogoutAsync().WaitAsync(Bound); break;
+            case "refresh_failure": Assert.False(await auth.TryRefreshAsync().WaitAsync(Bound)); break;
+            case "account_change":
+                auth.SetTokens("replacement-access", "replacement-refresh", expiresIn: 0);
+                auth.SetCurrentUser(new() { Id = "account-2" });
+                break;
+            case "server_change": auth.ConfigureServer("https://replacement.invalid"); break;
+        }
+        await service.SettleAsync().WaitAsync(Bound);
+
+        var withdrawal = Assert.Single(handler.Requests, request => request.Method == HttpMethod.Delete);
+        Assert.Equal(prefix + DirectConnectionsApi.EnrollmentPath, withdrawal.Path);
+        Assert.Equal("dc-fixture.invalid", withdrawal.Authority);
+        Assert.Equal("Bearer ending-access", withdrawal.Headers["Authorization"]);
+        Assert.Equal("device-fixture", withdrawal.Headers["X-Silo-Device-Id"]);
+        Assert.Equal("ending-profile", withdrawal.Headers["X-Profile-Id"]);
+        Assert.Equal("ending-proof", withdrawal.Headers["X-Profile-Token"]);
+        Assert.False(service.CanRequestDirect);
+        if (transition == "logout_async")
+            Assert.Equal(new[] { withdrawal.Path, logoutPath }, handler.Requests.TakeLast(2).Select(request => request.Path));
+        if (transition == "account_change")
+        {
+            Assert.Equal("replacement-access", client.AccessToken);
+            Assert.Equal(2, engine.Starts.Count);
+        }
+        else Assert.Null(client.AccessToken);
     }
 
     private static SiloApiClient GetClient(DirectConnectionsApi api)
@@ -526,6 +600,21 @@ public sealed class DirectConnectionComponentTests
             Environment.SetEnvironmentVariable(marker, null);
             if (process is { Exited.IsCompleted: false }) process.Kill();
             process?.Dispose();
+        }
+    }
+
+    [Fact]
+    public void DirectConnectionJobProcessCanBeDisposedWhileItsExitCallbackIsPending()
+    {
+        var system = Environment.SystemDirectory;
+        var spec = new DirectEngineLaunchSpec(Path.Combine(system, "cmd.exe"), system,
+            DirectEngineHost.BuildEnvironment(Environment.GetEnvironmentVariable)) { Arguments = "/d /c set /p x=" };
+        for (var i = 0; i < 16; i++)
+        {
+            using var process = JobObjectDirectEngineProcessLauncher.Instance.Start(spec);
+            process.Kill();
+            process.Dispose();
+            Assert.True(process.Exited.IsCompleted);
         }
     }
 

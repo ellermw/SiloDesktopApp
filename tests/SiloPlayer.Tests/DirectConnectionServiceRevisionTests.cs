@@ -182,12 +182,28 @@ public sealed class DirectConnectionServiceRevisionTests
         Assert.Equal(2, h.Engine.Starts.Count);
         Assert.Equal(1, h.Lock.Acquires);
         Assert.Equal(0, h.Lock.Releases);
+        Assert.Contains("direct_connections coordination_url_changed", h.Log.Lines);
 
         h.Api.Capability = () => new(DirectConnectionsCapabilityOutcome.Document, Capability("disabled"), "\"e3\"");
         h.Service.Refetch();
         await h.SettleAsync();
         Assert.Empty(h.Lock.Held);
         Assert.Equal(1, h.Lock.Releases);
+    }
+
+    [Fact]
+    public async Task DirectConnectionLogPreservesTheEnrollmentCoordinationChangeEventAndItsSource()
+    {
+        await using var h = new Harness();
+        var result = h.Api.NextEnrolled();
+        h.Api.EnrollResults.Enqueue(result with
+        {
+            Enrollment = new(result.Enrollment!.Ticket, result.Enrollment.ExpiresAt, "https://coord.example/dc"),
+        });
+        await h.SignInAsync();
+        h.Engine.RaiseStarted();
+        await h.SettleAsync();
+        Assert.Contains("direct_connections coordination_url_changed source=enrollment", h.Log.Lines);
     }
 
     // ---- Item 7: refetch triggers, scope and draining ----
@@ -225,6 +241,7 @@ public sealed class DirectConnectionServiceRevisionTests
 
         // The document still names the same host: refetch, then restart the helper with the same key and ticket.
         await h.RaiseAsync(new DirectEngineCoordination("host_mismatch", null, null));
+        Assert.Contains("direct_connections coordination_host_mismatch", h.Log.Lines);
         Assert.Equal(reads + 1, h.Api.CapabilityETags.Count);
         Assert.Equal(2, h.Engine.Starts.Count);
         Assert.Equal(h.Engine.Starts[0].Parameters.NodePrivateKeyHex, h.Engine.Starts[1].Parameters.NodePrivateKeyHex);
@@ -311,8 +328,10 @@ public sealed class DirectConnectionServiceRevisionTests
         await using var h = new Harness();
         await h.EnrolledAsync();
         await h.RaiseAsync(new DirectEnginePath("direct", PortMapped: false));
+        h.Service.PathUnavailable += _ => throw new IOException("test callback failure");
         await h.RaiseAsync(new DirectEngineExited(1, Unexpected: true));
         Assert.Equal(new[] { new DirectPathUnavailable(1, "helper_restarted") }, h.Unavailable);
+        Assert.Contains("direct_connections unavailable_handler_error type=IOException", h.Log.Lines);
 
         h.Engine.RaiseStarted();
         await h.SettleAsync();

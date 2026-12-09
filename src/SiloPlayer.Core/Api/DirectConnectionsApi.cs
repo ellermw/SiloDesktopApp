@@ -7,7 +7,7 @@ namespace SiloPlayer.Core.Api;
 
 /// <summary>
 /// The signed-in account a direct-connection operation acts for: the saved server address, the account and the login
-/// session generation. An operation whose session is no longer the client's current one is not sent.
+/// session generation. Operations require a current session, except a one-shot withdrawal captured before that session ended.
 /// </summary>
 public sealed record DirectConnectionSession(string ServerUrl, string AccountId, long AuthenticationGeneration);
 
@@ -220,6 +220,9 @@ public sealed class DirectConnectionsApi(SiloApiClient client) : IDirectConnecti
         return enrollment == null ? new(DirectConnectionEnrollOutcome.Failed, Status: (int)response.Status, Code: "invalid_response")
             : new(DirectConnectionEnrollOutcome.Enrolled, enrollment, Status: (int)response.Status);
     }
+
+    internal Func<CancellationToken, Task<DirectConnectionWithdrawOutcome>>? CaptureWithdrawal(DirectConnectionSession session)
+        => client.CaptureDirectConnectionWithdrawal(session);
 
     public async Task<DirectConnectionWithdrawOutcome> WithdrawAsync(DirectConnectionSession session, CancellationToken ct)
     {

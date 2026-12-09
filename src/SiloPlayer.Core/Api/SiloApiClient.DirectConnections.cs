@@ -7,6 +7,31 @@ internal sealed record DirectConnectionsWireResponse(HttpStatusCode Status, stri
 
 public partial class SiloApiClient
 {
+    /// <summary>Captures only the enrollment DELETE, with the ending session's own URL, bearer, profile and device.</summary>
+    internal Func<CancellationToken, Task<DirectConnectionWithdrawOutcome>>? CaptureDirectConnectionWithdrawal(DirectConnectionSession session)
+    {
+        HttpRequestMessage request;
+        lock (_authStateGate)
+        {
+            if (_authenticationGeneration != session.AuthenticationGeneration ||
+                !string.Equals(_baseUrl, session.ServerUrl, StringComparison.OrdinalIgnoreCase) ||
+                !Services.DirectConnections.DirectConnectionRules.IsSecureBaseUrl(_baseUrl) ||
+                _accessToken == null || string.IsNullOrWhiteSpace(_deviceId)) return null;
+            request = CreateRequest(HttpMethod.Delete, DirectConnectionsApi.EnrollmentPath, null, null);
+            request.Version = _http.DefaultRequestVersion;
+            request.VersionPolicy = _http.DefaultVersionPolicy;
+        }
+
+        // This one-shot request may outlive local auth. Never refresh, rebuild its
+        // identity from a replacement session, or log its request/response content.
+        return async ct =>
+        {
+            using (request)
+            using (var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false))
+                return response.StatusCode == HttpStatusCode.NoContent ? DirectConnectionWithdrawOutcome.Withdrawn : DirectConnectionWithdrawOutcome.Failed;
+        };
+    }
+
     /// <summary>
     /// Sends one direct-connections request bound to <paramref name="owner"/> with the client's normal headers (access token,
     /// profile and <c>X-Silo-Device-Id</c>). A 304 to a sent validator is returned, not thrown. Other non-success answers throw

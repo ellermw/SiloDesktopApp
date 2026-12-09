@@ -19,7 +19,7 @@ public interface IDirectEngineProcess : IDisposable
     Stream StandardInput { get; }
     Stream StandardOutput { get; }
     Stream StandardError { get; }
-    /// <summary>Completes with the exit code once the process has ended.</summary>
+    /// <summary>Completes with the exit code once the process has ended, or is canceled if disposed before exit is observed.</summary>
     Task<int> Exited { get; }
     void Kill();
 }
@@ -160,7 +160,8 @@ public sealed class JobObjectDirectEngineProcessLauncher : IDirectEngineProcessL
         private readonly TaskCompletionSource<int> _exited = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly ProcessWaitHandle _wait;
         private readonly RegisteredWaitHandle _registration;
-        private int _disposed;
+        private readonly object _processGate = new();
+        private bool _disposed;
 
         public JobProcess(SafeProcessHandle process, int id, JobObject job, Stream input, Stream output, Stream error)
         {
@@ -176,8 +177,13 @@ public sealed class JobObjectDirectEngineProcessLauncher : IDirectEngineProcessL
 
         private void Complete()
         {
-            var code = GetExitCodeProcess(_process, out var exitCode) ? unchecked((int)exitCode) : -1;
-            _exited.TrySetResult(code);
+            lock (_processGate)
+            {
+                // Unregister does not drain callbacks already queued by the exit signal.
+                if (_disposed) return;
+                var code = GetExitCodeProcess(_process, out var exitCode) ? unchecked((int)exitCode) : -1;
+                _exited.TrySetResult(code);
+            }
         }
 
         public int Id { get; }
@@ -188,8 +194,12 @@ public sealed class JobObjectDirectEngineProcessLauncher : IDirectEngineProcessL
 
         public void Kill()
         {
-            _job.Terminate();
-            if (!_process.IsClosed) TerminateProcess(_process, 1);
+            lock (_processGate)
+            {
+                if (_disposed) return;
+                _job.Terminate();
+                TerminateProcess(_process, 1);
+            }
         }
 
         /// <summary>Closes the job handle only; kill-on-close ends the process. Used by the job-object test.</summary>
@@ -197,14 +207,19 @@ public sealed class JobObjectDirectEngineProcessLauncher : IDirectEngineProcessL
 
         public void Dispose()
         {
-            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-            _job.Dispose();
-            _registration.Unregister(null);
+            lock (_processGate)
+            {
+                if (_disposed) return;
+                _disposed = true;
+                _registration.Unregister(null);
+                _job.Dispose();
+                _wait.Dispose();
+                _process.Dispose();
+                _exited.TrySetCanceled();
+            }
             try { StandardInput.Dispose(); } catch { }
             try { StandardOutput.Dispose(); } catch { }
             try { StandardError.Dispose(); } catch { }
-            _wait.Dispose();
-            _process.Dispose();
         }
     }
 

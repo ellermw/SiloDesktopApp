@@ -536,6 +536,30 @@ public sealed class DirectConnectionServiceTests
     }
 
     [Fact]
+    public async Task DirectConnectionReplacementEnrollmentWaitsForTheEndingSessionsWithdrawal()
+    {
+        await using var h = new Harness();
+        await h.EnrolledAsync();
+        var pending = new TaskCompletionSource<DirectConnectionWithdrawOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+        h.Api.PendingWithdraw = pending;
+        var oldKey = h.SavedKeyHex;
+        var withdrawal = h.Service.EndSessionAsync(h.Session, ct => h.Api.WithdrawAsync(h.Session, ct), replacing: true);
+        h.Service.SetAccount(h.Session with { AuthenticationGeneration = 2 });
+        await h.SettleAsync();
+        Assert.Equal(oldKey, h.SavedKeyHex);
+        Assert.Single(h.Api.Withdrawals);
+
+        h.Engine.RaiseStarted();
+        await h.SettleAsync();
+        Assert.Single(h.Api.Enrolls);
+        pending.SetResult(DirectConnectionWithdrawOutcome.Withdrawn);
+        await withdrawal.WaitAsync(TimeSpan.FromSeconds(10));
+        await DirectConnectionWait.UntilAsync(() => h.Service.CanRequestDirect, "replacement enrollment");
+        Assert.Equal(2, h.Api.Enrolls.Count);
+        Assert.Equal(2, h.Api.Enrolls[1].Session.AuthenticationGeneration);
+    }
+
+    [Fact]
     public async Task DirectConnectionPathSettingChangeEnrollsAgainWithTheNewValue()
     {
         await using var h = new Harness(connectionPath: "direct_only");

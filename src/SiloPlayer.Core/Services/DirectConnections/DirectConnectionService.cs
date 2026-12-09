@@ -86,6 +86,9 @@ public sealed class DirectConnectionService : IAsyncDisposable
 
     // Loop-owned state. Only the loop reads or writes these.
     private DirectConnectionSession? _session;
+    private bool _sessionRetiring;
+    private bool _sessionHasEnrolled;
+    private Task _withdrawal = Task.CompletedTask;
     private string _connectionPath;
     private DirectConnectionsCapability? _capability;
     private string? _etag;
@@ -167,10 +170,13 @@ public sealed class DirectConnectionService : IAsyncDisposable
     /// Sign-out: withdraws the enrollment with the ending session while it is still usable (bounded, best effort), stops the
     /// helper and deletes the node key. Completes when the withdrawal has finished or given up.
     /// </summary>
-    public Task SignOutAsync()
+    public Task SignOutAsync() => EndSessionAsync(null, null, replacing: false);
+
+    internal Task EndSessionAsync(DirectConnectionSession? session,
+        Func<CancellationToken, Task<DirectConnectionWithdrawOutcome>>? withdrawal, bool replacing)
     {
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (!Post(new SignOutMessage(done))) done.TrySetResult();
+        if (!Post(new SignOutMessage(done, session, withdrawal, replacing))) done.TrySetResult();
         return done.Task;
     }
 
@@ -209,7 +215,11 @@ public sealed class DirectConnectionService : IAsyncDisposable
         await foreach (var message in _inbox.Reader.ReadAllAsync().ConfigureAwait(false))
         {
             try { Handle(message); }
-            catch (Exception error) { Log("service_error type=" + error.GetType().Name); }
+            catch (Exception error)
+            {
+                if (message is SignOutMessage signOut) signOut.Done.TrySetResult();
+                Log("service_error type=" + error.GetType().Name);
+            }
             finally
             {
                 Interlocked.Increment(ref _handled);
@@ -229,7 +239,7 @@ public sealed class DirectConnectionService : IAsyncDisposable
         switch (message)
         {
             case SetAccountMessage set: OnSetAccount(set.Session); break;
-            case SignOutMessage signOut: OnSignOut(signOut.Done); break;
+            case SignOutMessage signOut: OnSignOut(signOut); break;
             case ConnectionPathMessage path: OnConnectionPath(path.Path); break;
             case RefetchMessage: BeginRefetch(); break;
             case PinMismatchMessage pin: OnPinMismatch(pin.Generation); break;
@@ -245,23 +255,30 @@ public sealed class DirectConnectionService : IAsyncDisposable
 
     private void OnSetAccount(DirectConnectionSession session)
     {
+        if (!_api.IsCurrentSession(session)) return;
         if (_session is { } current)
         {
             if (current == session) { BeginRefetch(); return; }
+            _sessionRetiring = false;
             if (string.Equals(current.ServerUrl, session.ServerUrl, StringComparison.OrdinalIgnoreCase) &&
                 string.Equals(current.AccountId, session.AccountId, StringComparison.Ordinal))
             {
                 // A new login session of the same account: the node key stays; the old enrollment belonged to the old session.
                 StopEngine();
                 _session = session;
+                _sessionHasEnrolled = false;
                 ResetCounters();
                 Log("session_renewed");
                 BeginRefetch();
                 return;
             }
-            Teardown(current, withdraw: true, done: null);
+            var hadEnrollment = _sessionHasEnrolled || _enrollInFlight;
+            Teardown(current);
+            if (hadEnrollment && _api.IsCurrentSession(current))
+                BeginWithdrawal(ct => _api.WithdrawAsync(current, ct));
         }
         _session = session;
+        _sessionHasEnrolled = false;
         _capability = null;
         _etag = null;
         _serverId = null;
@@ -270,18 +287,42 @@ public sealed class DirectConnectionService : IAsyncDisposable
         BeginRefetch();
     }
 
-    private void OnSignOut(TaskCompletionSource done)
+    private void OnSignOut(SignOutMessage message)
     {
-        if (_session is not { } session) { done.TrySetResult(); return; }
-        _session = null;
-        Teardown(session, withdraw: true, done);
+        if (_session is not { } session || (message.Session is { } ending && ending != session))
+        {
+            message.Done.TrySetResult();
+            return;
+        }
+        var hadEnrollment = _sessionHasEnrolled || _enrollInFlight;
+        _sessionHasEnrolled = false;
+        if (message.Replacing)
+        {
+            // Keep the old key until SetAccount knows whether the account or server changed.
+            _sessionRetiring = true;
+            StopEngine();
+            CancelCapability();
+            DisposeTimer(ref _refetchTimer);
+        }
+        else
+        {
+            _session = null;
+            _sessionRetiring = false;
+            Teardown(session);
+        }
         SetState(DirectConnectionState.Off, "signed_out");
+
+        var withdraw = message.Withdrawal;
+        if (message.Session == null && _api.IsCurrentSession(session))
+            withdraw = ct => _api.WithdrawAsync(session, ct);
+        // The server deletes by account and device, so never use the captured
+        // authority for a binding that didn't enroll (e.g. another instance owns the lock).
+        if (withdraw != null && (message.Session == null || hadEnrollment)) BeginWithdrawal(withdraw, message.Done);
+        else message.Done.TrySetResult();
     }
 
-    /// <summary>Withdraw (when the ending session is still usable), stop the helper, delete the node key, forget the server's document.</summary>
-    private void Teardown(DirectConnectionSession session, bool withdraw, TaskCompletionSource? done)
+    private void Teardown(DirectConnectionSession session)
     {
-        var hadEnrollment = _enrollment != null || _enrollInFlight;
         var keyServerId = _keyServerId ?? _engineServerId ?? _serverId;
         StopEngine();
         CancelCapability();
@@ -295,30 +336,26 @@ public sealed class DirectConnectionService : IAsyncDisposable
             try { _keys.Delete(keyServerId, session.AccountId); }
             catch (Exception error) { Log("key_delete_failed type=" + error.GetType().Name); }
         }
-        if (withdraw && (hadEnrollment || done != null) && _api.IsCurrentSession(session))
+    }
+
+    private void BeginWithdrawal(Func<CancellationToken, Task<DirectConnectionWithdrawOutcome>> withdraw, TaskCompletionSource? done = null)
+    {
+        var previous = _withdrawal;
+        _withdrawal = WithdrawAsync();
+        async Task WithdrawAsync()
         {
-            var bound = new CancellationTokenSource(WithdrawBound, _time);
-            var linked = CancellationTokenSource.CreateLinkedTokenSource(bound.Token, _disposed.Token);
-            _ = WithdrawAsync();
-            async Task WithdrawAsync()
+            using var bound = new CancellationTokenSource(WithdrawBound, _time);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(bound.Token, _disposed.Token);
+            try
             {
-                try
-                {
-                    var outcome = await _api.WithdrawAsync(session, linked.Token).ConfigureAwait(false);
-                    Log("withdraw outcome=" + outcome);
-                }
-                catch (OperationCanceledException) { Log("withdraw outcome=timeout"); }
-                catch (Exception error) { Log("withdraw outcome=failed type=" + error.GetType().Name); }
-                finally
-                {
-                    linked.Dispose();
-                    bound.Dispose();
-                    done?.TrySetResult();
-                }
+                await previous.WaitAsync(linked.Token).ConfigureAwait(false);
+                var outcome = await withdraw(linked.Token).ConfigureAwait(false);
+                Log("withdraw outcome=" + outcome);
             }
-            return;
+            catch (OperationCanceledException) { Log("withdraw outcome=timeout"); }
+            catch (Exception error) { Log("withdraw outcome=failed type=" + error.GetType().Name); }
+            finally { done?.TrySetResult(); }
         }
-        done?.TrySetResult();
     }
 
     private void ResetCounters()
@@ -330,7 +367,7 @@ public sealed class DirectConnectionService : IAsyncDisposable
 
     private void BeginRefetch()
     {
-        if (_session is not { } session) return;
+        if (_sessionRetiring || _session is not { } session) return;
         DisposeTimer(ref _refetchTimer);
         CancelCapability();
         var generation = ++_capabilityGeneration;
@@ -471,7 +508,7 @@ public sealed class DirectConnectionService : IAsyncDisposable
         var running = _engineParameters;
         if (running.CoordinationUrl != coordination)
         {
-            Log("coordination_url_changed");
+            LogEvent("coordination_url_changed");
             StartEngine(session, serverId, coordination, host, stun, policy, replaceKey: false);
             return;
         }
@@ -684,7 +721,7 @@ public sealed class DirectConnectionService : IAsyncDisposable
                 else ScheduleEnrollRetry(Delay(RejectionRetryStart, _rejections - 1));
                 break;
             case DirectEngineCoordination { State: "host_mismatch" }:
-                Log("coordination_host_mismatch");
+                LogEvent("coordination_host_mismatch");
                 if (++_hostMismatches >= MaxHostMismatches)
                 {
                     Disable("host_mismatch");
@@ -732,7 +769,14 @@ public sealed class DirectConnectionService : IAsyncDisposable
         var path = _connectionPath;
         _renewing = IsValid(_enrollment);
         if (!_renewing) SetState(DirectConnectionState.Enrolling, null);
-        Run(ct => _api.EnrollAsync(session, key, path, ct), cancel.Token,
+        // DELETE is scoped to the account and device, not the login generation.
+        // Don't let it race an enrollment from a replacement login in this app.
+        var previousWithdrawal = _withdrawal;
+        Run(async ct =>
+            {
+                await previousWithdrawal.WaitAsync(ct).ConfigureAwait(false);
+                return await _api.EnrollAsync(session, key, path, ct).ConfigureAwait(false);
+            }, cancel.Token,
             result => new EnrollMessage(generation, result, key, path),
             _ => new EnrollMessage(generation, new(DirectConnectionEnrollOutcome.Failed), key, path));
     }
@@ -744,6 +788,7 @@ public sealed class DirectConnectionService : IAsyncDisposable
         _enrollCancel?.Dispose();
         _enrollCancel = null;
         var result = message.Result;
+        if (result.Outcome == DirectConnectionEnrollOutcome.Enrolled) _sessionHasEnrolled = true;
         Log("enroll outcome=" + result.Outcome + (result.Status is { } status ? " status=" + status : "") +
             (result.Code is { } code ? " code=" + code : ""));
         if (message.Key != _publicKey)
@@ -819,7 +864,7 @@ public sealed class DirectConnectionService : IAsyncDisposable
             _engineParameters is { } running && _engineServerId is { } serverId && coordination != running.CoordinationUrl)
         {
             // The answer names another coordination base: restart the helper there with this ticket.
-            Log("coordination_url_changed source=enrollment");
+            LogEvent("coordination_url_changed", "source=enrollment");
             StartEngine(session, serverId, coordination, running.Host, running.StunServers, running.Policy, replaceKey: false);
         }
         else
@@ -953,7 +998,7 @@ public sealed class DirectConnectionService : IAsyncDisposable
                 foreach (Action<DirectPathUnavailable> handler in unavailable.GetInvocationList())
                 {
                     try { handler(item); }
-                    catch (Exception error) { Log("unavailable_handler_error type=" + error.GetType().Name); }
+                    catch (Exception error) { LogEvent("unavailable_handler_error", "type=" + error.GetType().Name); }
                 }
             }
         }
@@ -968,6 +1013,10 @@ public sealed class DirectConnectionService : IAsyncDisposable
     }
 
     private void Log(string message) => _log.Write("direct_connections " + DirectConnectionLogRedaction.Redact(message));
+
+    // Long, fixed event names resemble base64url; only their details need redaction.
+    private void LogEvent(string eventName, string? details = null)
+        => _log.Write("direct_connections " + eventName + (details == null ? "" : " " + DirectConnectionLogRedaction.Redact(details)));
 
     private void Run<T>(Func<CancellationToken, Task<T>> operation, CancellationToken ct, Func<T, Message> onResult, Func<Exception, Message> onError)
     {
@@ -1013,7 +1062,8 @@ public sealed class DirectConnectionService : IAsyncDisposable
     private enum TimerKind { Refetch, Renew, EnrollRetry, Expire, PathGrace }
     private abstract record Message;
     private sealed record SetAccountMessage(DirectConnectionSession Session) : Message;
-    private sealed record SignOutMessage(TaskCompletionSource Done) : Message;
+    private sealed record SignOutMessage(TaskCompletionSource Done, DirectConnectionSession? Session,
+        Func<CancellationToken, Task<DirectConnectionWithdrawOutcome>>? Withdrawal, bool Replacing) : Message;
     private sealed record ConnectionPathMessage(string Path) : Message;
     private sealed record RefetchMessage : Message;
     private sealed record PinMismatchMessage(long Generation) : Message;
