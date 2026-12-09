@@ -450,6 +450,54 @@ if ($SourceMpvHash -ne $PublishedMpvHash) {
     throw "Published libmpv-2.dll does not match the verified repository asset."
 }
 
+# The direct-connection helper is pinned by libs/direct-engine/engine.json, which records the binary
+# as built, before code signing. Check it before the signing stage below changes the published bytes;
+# that stage signs the helper with every other EXE/DLL under the publish root.
+function Assert-DirectEngineAsset {
+    param([Parameter(Mandatory=$true)][string]$SourceDirectory,[Parameter(Mandatory=$true)][string]$PublishedDirectory)
+    $name='SiloPlayer.DirectEngine.exe'
+    $source=Join-Path $SourceDirectory $name
+    if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
+        throw "The direct-connection helper is missing: libs/direct-engine/$name."
+    }
+    $length=(Get-Item -LiteralPath $source).Length
+    # A Git LFS pointer is a small text file that MSBuild copies like the real binary.
+    if ($length -lt 1MB) {
+        throw "libs/direct-engine/$name is only $length bytes (a Git LFS pointer or a damaged file). Run 'git lfs checkout -- libs/direct-engine/$name' before packaging."
+    }
+    $header=[byte[]]::new(2)
+    $stream=[IO.File]::OpenRead($source)
+    try { $read=$stream.Read($header,0,2) } finally { $stream.Dispose() }
+    if ($read -ne 2 -or $header[0] -ne 0x4D -or $header[1] -ne 0x5A) {
+        throw "libs/direct-engine/$name is not a Windows PE binary."
+    }
+    $record=Get-Content -LiteralPath (Join-Path $SourceDirectory 'engine.json') -Raw | ConvertFrom-Json
+    $expectedHash=[string]$record.sha256
+    if ($record.file -cne $name -or $expectedHash -notmatch '\A[0-9a-fA-F]{64}\z' -or $null -eq $record.length) {
+        throw "libs/direct-engine/engine.json does not name $name with a sha256 and a length."
+    }
+    $hash=(Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
+    if ($hash -ne $expectedHash) {
+        throw "libs/direct-engine/$name does not match the sha256 in libs/direct-engine/engine.json. Rebuild it with native/direct-engine/build.ps1 and commit the binary and its record together."
+    }
+    if ($length -ne [long]$record.length) {
+        throw "libs/direct-engine/$name is $length bytes, not the length in libs/direct-engine/engine.json."
+    }
+    foreach ($file in @($name,'engine.json','THIRD-PARTY-NOTICES.txt')) {
+        $published=Join-Path $PublishedDirectory $file
+        $original=Join-Path $SourceDirectory $file
+        if (-not (Test-Path -LiteralPath $original -PathType Leaf)) { throw "libs/direct-engine/$file is missing." }
+        if (-not (Test-Path -LiteralPath $published -PathType Leaf)) {
+            throw "The publish output has no DirectEngine\$file."
+        }
+        if ((Get-FileHash -LiteralPath $published -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $original -Algorithm SHA256).Hash) {
+            throw "The published DirectEngine\$file differs from libs/direct-engine/$file."
+        }
+    }
+    return $hash
+}
+$DirectEngineSha256 = Assert-DirectEngineAsset -SourceDirectory "$RepoRoot\libs\direct-engine" -PublishedDirectory (Join-Path $PublishDir 'DirectEngine')
+
 if ($SigningCertificate) {
     Write-Host "=== Signing locally produced and unsigned application binaries ==="
     $PublishBinaries = Get-ChildItem $PublishRoot -Recurse -File -Include *.exe,*.dll
@@ -609,6 +657,7 @@ if ($SetupExe) {
         clientSha256=(Get-FileHash -LiteralPath (Join-Path $PublishDir 'SiloPlayer.dll')).Hash
         hostSha256=(Get-FileHash -LiteralPath (Join-Path $PublishDir 'Updater\SiloPlayer.UpdateHost.exe')).Hash
         engineSha256=$PublishedMpvHash
+        directEngineSha256=$DirectEngineSha256
     } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $OutputDir "SiloInstaller-$AppVersion-build.json")
     Write-Host ""
     Write-Host "=== Installer built successfully ==="

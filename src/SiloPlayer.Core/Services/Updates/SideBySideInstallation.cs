@@ -445,12 +445,18 @@ public static partial class SideBySideInstallation
 
     public static bool IsVersionDirectoryInUse(string directory) => CheckVersionDirectoryUsage(directory) != false;
 
+    /// <summary>
+    /// The programs that run from inside a version directory: the client, its update host (Updater\) and the
+    /// direct-connection helper (DirectEngine\). A live one whose image is inside a version keeps that version.
+    /// </summary>
+    public static IReadOnlyList<string> VersionProcessNames { get; } = ["SiloPlayer", "SiloPlayer.UpdateHost", "SiloPlayer.DirectEngine"];
+
     /// <summary>Returns null if a process could not be identified and no matching live process was confirmed.</summary>
     public static bool? CheckVersionDirectoryUsage(string directory)
     {
         var prefix = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory)) + Path.DirectorySeparatorChar;
         bool? inUse = false;
-        foreach (var name in new[] { "SiloPlayer", "SiloPlayer.UpdateHost" })
+        foreach (var name in VersionProcessNames)
         foreach (var process in System.Diagnostics.Process.GetProcessesByName(name))
         {
             using (process)

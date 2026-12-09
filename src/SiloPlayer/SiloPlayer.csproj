@@ -153,6 +153,12 @@
         <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
         <Link>libs\mpv\fonts\material-design-iconic-font.ttf</Link>
       </None>
+      <!-- The direct-connection helper, pinned by its engine.json (checked in installer/build.ps1 before signing). -->
+      <None Include="..\..\libs\direct-engine\SiloPlayer.DirectEngine.exe;..\..\libs\direct-engine\engine.json;..\..\libs\direct-engine\THIRD-PARTY-NOTICES.txt">
+        <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+        <Link>DirectEngine\%(Filename)%(Extension)</Link>
+      </None>
     </ItemGroup>
 
     <ItemGroup Condition="'$(RuntimeIdentifier)' == 'win-x64'">
