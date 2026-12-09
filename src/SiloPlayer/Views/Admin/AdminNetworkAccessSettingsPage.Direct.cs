@@ -48,7 +48,7 @@ internal sealed class NetworkAccessDirectSection : StackPanel
     private readonly StackPanel _statusAlert = new() { Spacing = 8, Visibility = Visibility.Collapsed };
     private readonly TextBlock _statusText = U.Text("", 14);
     private readonly Button _retry = U.Action(AdminDirectConnectionsText.T("configure.native.network.retry"), "NetworkAccessDirectRetry");
-    private readonly TextBlock _checkLine = U.Text("", 12, true) { Visibility = Visibility.Collapsed };
+    private readonly TextBlock _checkLine = U.Text("", 12, true);
     private readonly TextBlock _count = U.Text("", 14);
     private readonly Border _countSkeleton = U.Skeleton(20, 180);
     private readonly DirectTileGrid _tileSkeleton = new() { Visibility = Visibility.Collapsed };
@@ -157,7 +157,7 @@ internal sealed class NetworkAccessDirectSection : StackPanel
         _top = new DirectBetweenLine(note, _run.Button);
         summary.Children.Add(_top);
         AutomationProperties.SetAutomationId(_checkLine, "NetworkAccessDirectCheckLine");
-        _checkLine.FlowDirection = FlowDirection.LeftToRight;
+        _checkLine.FlowDirection = FlowDirection.LeftToRight; _checkLine.Visibility = Visibility.Collapsed;
         summary.Children.Add(_checkLine);
         AutomationProperties.SetAutomationId(_checkMessage, "NetworkAccessDirectCheckMessage");
         _checkMessage.FlowDirection = FlowDirection.LeftToRight; _checkMessage.Visibility = Visibility.Collapsed;
