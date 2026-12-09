@@ -10,11 +10,26 @@ public sealed class AdminUsersRequestTermsTests
     private static JsonObject Inherit() => JsonNode.Parse("""{"limit_mode":"inherit","approval_mode":"inherit","max_requests":null,"window_days":null}""")!.AsObject();
 
     [Fact]
-    public void AdminSkipsGroupForQuotaAndApproval()
+    public void AdminSkipsGroupAndHasUnlimitedQuota()
     {
-        var group = JsonNode.Parse("""{"limit_mode":"unlimited","approval_mode":"auto"}""")!.AsObject();
+        var group = JsonNode.Parse("""{"limit_mode":"custom","max_requests":2,"window_days":7,"approval_mode":"auto"}""")!.AsObject();
         var text = AdminUserRequestTerms.Describe(User("admin"), Inherit(), group, Defaults());
-        Assert.Contains("5 per 7 days", text); Assert.Contains("Manual approval", text); Assert.DoesNotContain("Group", text);
+        Assert.Contains("Unlimited · Server default", text); Assert.Contains("Manual approval · Server default", text);
+        Assert.DoesNotContain("5 per 7 days", text); Assert.DoesNotContain("Group", text);
+    }
+
+    [Fact]
+    public void AdminQuotaIgnoresAccountAndServerLimitsWhileApprovalAndSwitchesStillApply()
+    {
+        var account = JsonNode.Parse("""{"limit_mode":"custom","max_requests":1,"window_days":1,"approval_mode":"auto"}""")!.AsObject();
+        var text = AdminUserRequestTerms.Describe(User("admin"), account, null, Defaults());
+        Assert.Contains("Unlimited · Server default", text); Assert.Contains("Automatic approval · Account", text);
+        var inherited = AdminUserRequestTerms.Describe(User("admin"), account, null, Defaults(), inherited: true);
+        Assert.Contains("Unlimited · Server default", inherited); Assert.Contains("Manual approval · Server default", inherited);
+        var disallowed = User("admin"); disallowed["effective_policy"]!["requests_allowed"] = false;
+        Assert.Contains("Requests disallowed", AdminUserRequestTerms.Describe(disallowed, account, null, Defaults()));
+        var off = Defaults(); off["requests_enabled"] = false;
+        Assert.Contains("Requests off server-wide", AdminUserRequestTerms.Describe(User("admin"), account, null, off));
     }
 
     [Fact]

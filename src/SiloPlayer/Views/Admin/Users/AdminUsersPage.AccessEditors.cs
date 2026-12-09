@@ -105,7 +105,7 @@ public sealed partial class AdminUsersPage
         var groupName = grouped ? GroupNameOrNull(review.User) : null;
         var seed = inherited is { Unlimited: false } ? (inherited.Max.ToString(), inherited.Days.ToString())
             : (settings.Body.Count("global_max_requests").ToString(), settings.Body.Count("global_window_days").ToString());
-        var editor = new RequestLimitEditor(quota.Body!, AccessContext(review), inherited, grouped ? groupName ?? "" : null, seed.Item1, seed.Item2);
+        var editor = new RequestLimitEditor(quota.Body!, AccessContext(review), inherited, grouped ? groupName ?? "" : null, seed.Item1, seed.Item2, showLimit: review.User.Text("role") != "admin");
         var readbacks = new AdminUsersReadback(path, quota.Body!, quota.ETag, true);
         var spec = new FormDialogSpec
         {

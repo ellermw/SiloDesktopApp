@@ -33,7 +33,7 @@ public static class AdminRequestAccess
     private static string T(string key, params (string Name, object? Value)[] args) => AdminUserResourceText.T("web.admin.common.requestAccess." + key, args);
     private static int WindowDays(AdminRequestServerDefaults server) => server.GlobalWindowDays > 0 ? server.GlobalWindowDays : 7;
 
-    public static AdminRequestTerms Resolve(IReadOnlyList<(AdminRequestSource Source, AdminRequestLayer Layer)> layers, AdminRequestServerDefaults server)
+    public static AdminRequestTerms Resolve(IReadOnlyList<(AdminRequestSource Source, AdminRequestLayer Layer)> layers, AdminRequestServerDefaults server, string? role = null)
     {
         var quota = new AdminRequestQuota(false, server.GlobalMaxRequests, WindowDays(server)); var quotaSource = Server;
         foreach (var (source, layer) in layers)
@@ -49,6 +49,11 @@ public static class AdminRequestAccess
         {
             if (layer.ApprovalMode is not ("manual" or "auto")) continue;
             approvalSource = source; auto = layer.ApprovalMode == "auto"; break;
+        }
+        if (role == "admin")
+        {
+            quota = new(true, 0, 0);
+            quotaSource = Server;
         }
         return new(quota, quotaSource, auto, approvalSource);
     }

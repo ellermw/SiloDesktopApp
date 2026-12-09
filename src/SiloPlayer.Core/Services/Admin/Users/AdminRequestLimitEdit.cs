@@ -56,11 +56,12 @@ public static class AdminRequestTermsResolver
     public static InheritedRequestTerms? Inherited(JsonObject user, JsonObject? groupLimit, JsonObject? settings)
     {
         if (settings == null) return null;
-        var grouped = user.Text("role") != "admin" && user.Text("access_group_id").Length > 0;
+        var admin = user.Text("role") == "admin";
+        var grouped = !admin && user.Text("access_group_id").Length > 0;
         if (grouped && groupLimit == null) return null;
         var window = Math.Max(1, settings.Count("global_window_days") > 0 ? settings.Count("global_window_days") : 7);
         var max = settings.Count("global_max_requests");
-        var unlimited = false;
+        var unlimited = admin;
         var quotaGroup = false;
         if (grouped && groupLimit!.Text("limit_mode") is "custom" or "unlimited")
         {
