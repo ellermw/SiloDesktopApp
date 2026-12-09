@@ -78,6 +78,16 @@ public class CredentialStore : ICredentialStore
         DeleteCredential(serverUrl, "refresh_token");
         DeleteCredential(serverUrl, "profile_id");
         DeleteCredential(serverUrl, "profile_token");
+        // Every account's direct-connection node key for each server identity this address reached (DirectConnectionNodeKeyStore),
+        // then the address's record of them. Last, so a vault that cannot list entries still loses the sign-in above.
+        var identities = DirectConnections.DirectConnectionNodeKeyStore.ReadIdentities(
+            LoadCredential(serverUrl, DirectConnections.DirectConnectionNodeKeyStore.ServerIdentityKey));
+        foreach (var serverId in identities)
+        {
+            var scope = DirectConnections.DirectConnectionNodeKeyStore.ServerScope(serverId);
+            DeleteAllWithPrefix($"{CredentialPrefix}{scope}:{DirectConnections.DirectConnectionNodeKeyStore.KeyNamePrefix}");
+        }
+        DeleteCredential(serverUrl, DirectConnections.DirectConnectionNodeKeyStore.ServerIdentityKey);
     }
 
     /// <summary>
