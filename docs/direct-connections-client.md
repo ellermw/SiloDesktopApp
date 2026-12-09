@@ -255,12 +255,10 @@ The app has no capability invalidation event, so none is forwarded.
 
 `DirectMediaRouting.DirectOnlyStopped` reports a `direct_only` stop.
 
-### Gaps in the gateway's header allowlist
+### What the fetchers send that the gateway does not forward
 
-These were found while wiring the fetchers. They are not worked around:
-
-- `Cache-Control` is dropped. `HlsProxy` playlist reads, subtitle sync and the probe send it.
-- `X-Profile-Id` and `X-Profile-Token` are dropped. The authenticated subtitle-sync read sends them; requests authorized by `?token=` keep working.
+- `Cache-Control` is dropped. `HlsProxy` playlist reads, subtitle sync and the probe send it. It asks nothing of the server on these routes, and nothing between the helper and the server caches.
+- `X-Profile-Id` and `X-Profile-Token`, which the authenticated subtitle-sync read sends, are forwarded: wiring the fetchers showed the gap and the helper's allowlist was extended.
 
 ## What is not built
 
