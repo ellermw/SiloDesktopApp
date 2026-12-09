@@ -403,4 +403,42 @@ public sealed class AdminIntegrationsWorkflowTests
         Assert.Contains("jellyfin_compat.web_dir", AdminIntegrationsSettings.CompatibilityPatchKeys);
         Assert.DoesNotContain("jellyfin_compat.session_ttl", AdminIntegrationsSettings.CompatibilityPatchKeys);
     }
+
+    [Fact]
+    public void ChatGptProviderRowVisibilityAndListedAccountFollowOfficialRules()
+    {
+        static AdminChatGptStatus Status(string active, params AdminChatGptAccount[] accounts) =>
+            new(active, accounts, false, "idle", "", false);
+
+        var connected = new AdminChatGptAccount("a1", "first@example.invalid", Connected: true, NeedsLogin: false, PlanIneligible: false, UsageLimited: false);
+        var other = new AdminChatGptAccount("a2", "second@example.invalid", Connected: true, NeedsLogin: false, PlanIneligible: false, UsageLimited: false);
+        var signedOut = new AdminChatGptAccount("a1", "first@example.invalid", Connected: false, NeedsLogin: true, PlanIneligible: false, UsageLimited: false);
+        var otherSignedOut = new AdminChatGptAccount("a2", "second@example.invalid", Connected: false, NeedsLogin: true, PlanIneligible: false, UsageLimited: false);
+        var paused = new AdminChatGptAccount("a3", "paused@example.invalid", Connected: false, NeedsLogin: false, PlanIneligible: false, UsageLimited: true);
+        var ineligible = new AdminChatGptAccount("a4", "ineligible@example.invalid", Connected: false, NeedsLogin: false, PlanIneligible: true, UsageLimited: false);
+
+        // 1. Never used -> hidden
+        Assert.Equal(new AdminChatGptProviderRow(false, false, null), AdminIntegrationPolicy.ChatGptProviderRow("api_key", true, null));
+        Assert.Equal(new AdminChatGptProviderRow(false, false, null), AdminIntegrationPolicy.ChatGptProviderRow("api_key", true, Status("")));
+
+        // 2. Serving text -> shown and in use; listed account follows the authenticated active account only
+        Assert.Equal(new AdminChatGptProviderRow(true, true, connected), AdminIntegrationPolicy.ChatGptProviderRow("chatgpt", true, Status("a1", connected, other)));
+        Assert.Equal(new AdminChatGptProviderRow(true, true, null), AdminIntegrationPolicy.ChatGptProviderRow("chatgpt", true, Status("a1", signedOut, other)));
+        Assert.Equal(new AdminChatGptProviderRow(true, true, connected), AdminIntegrationPolicy.ChatGptProviderRow("chatgpt", false, Status("a1", connected)));
+
+        // 3. Signed-in but not serving -> shown, not in use, naming the active account (including paused/ineligible accounts that keep sign-in)
+        Assert.Equal(new AdminChatGptProviderRow(true, false, connected), AdminIntegrationPolicy.ChatGptProviderRow("api_key", true, Status("a1", connected, other)));
+        Assert.Equal(new AdminChatGptProviderRow(true, false, paused), AdminIntegrationPolicy.ChatGptProviderRow("api_key", true, Status("a3", paused)));
+        Assert.Equal(new AdminChatGptProviderRow(true, false, ineligible), AdminIntegrationPolicy.ChatGptProviderRow("api_key", true, Status("a4", ineligible)));
+
+        // 4. Active account signed out with another signed in -> shown, not in use, naming the signed-in account
+        Assert.Equal(new AdminChatGptProviderRow(true, false, other), AdminIntegrationPolicy.ChatGptProviderRow("api_key", true, Status("a1", signedOut, other)));
+        Assert.Equal(new AdminChatGptProviderRow(true, false, other), AdminIntegrationPolicy.ChatGptProviderRow("api_key", true, Status("", signedOut, other)));
+
+        // 5. All accounts need login -> hidden when not serving text
+        Assert.Equal(new AdminChatGptProviderRow(false, false, null), AdminIntegrationPolicy.ChatGptProviderRow("api_key", true, Status("a1", signedOut, otherSignedOut)));
+
+        // 6. Model without sign-in support -> hidden when not serving text even with signed-in accounts
+        Assert.Equal(new AdminChatGptProviderRow(false, false, null), AdminIntegrationPolicy.ChatGptProviderRow("api_key", false, Status("a1", connected, other)));
+    }
 }

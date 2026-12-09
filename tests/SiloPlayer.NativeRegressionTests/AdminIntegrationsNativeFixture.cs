@@ -34,6 +34,8 @@ internal static class AdminIntegrationsNativeFixture
         /// <summary>False models an older server that sends the managed list but no managed_by_env_vars map.</summary>
         internal bool NamedVariables = true;
         internal bool ChatConnected = true, LoginPending, WebOperationRunning, CreatedProvider, UsagePaused;
+        /// <summary>normal: account-1 follows ChatConnected and account-2 stays signed in; none: never used (no accounts); all-signed-out: every account needs login.</summary>
+        internal string ChatAccountsMode = "normal";
         /// <summary>The deployment declares the provider "declared" (official #4668), and with <see cref="TakeOverOpenAi"/> the one named "openai" as well; the variable is synthetic and as long as a name can be.</summary>
         internal bool DeclaredProvider, TakeOverOpenAi;
         internal static readonly string DeclaredName = "SILO_FIXTURE_VALUE_" + string.Concat(Enumerable.Repeat("LONG_NAME_", 10)) + "END";
@@ -150,7 +152,12 @@ internal static class AdminIntegrationsNativeFixture
             var stale = StaleWebRead || LostWebOperation; StaleWebRead = false;
             return new { enabled = true, web_enabled = false, web_state = WebOperationRunning && !stale ? "installing" : FailedWebInstallation ? "failed" : "installed", installed_version = FailedWebInstallation ? null : "10.11.0", install_root = "/synthetic", install_path = "/synthetic/current", installer_ready = true, prerequisites = Array.Empty<object>(), operation = new { id = stale ? "older-operation" : "operation-1", state = WebOperationRunning && !stale ? "running" : "succeeded", kind = "install", progress_percent = WebOperationRunning && !stale ? 40 : 100 }, last_error = FailedWebInstallation ? "Synthetic invalid provenance" : "" };
         }
-        private object ChatStatus() => new { active_client_id = ActiveAccount, accounts = new[] { new { client_id = "account-1", email = "first@example.invalid", connected = ChatConnected, needs_login = !ChatConnected, usage_limited = false }, new { client_id = "account-2", email = "second@example.invalid", connected = !UsagePaused, needs_login = false, usage_limited = UsagePaused } }, login_pending = LoginPending, login_result = LoginResult, attempt_id = "attempt-1" };
+        private object ChatStatus() => ChatAccountsMode switch
+        {
+            "none" => new { active_client_id = "", accounts = Array.Empty<object>(), login_pending = LoginPending, login_result = LoginResult, attempt_id = "attempt-1" },
+            "all-signed-out" => new { active_client_id = ActiveAccount, accounts = new[] { new { client_id = "account-1", email = "first@example.invalid", connected = false, needs_login = true, usage_limited = false }, new { client_id = "account-2", email = "second@example.invalid", connected = false, needs_login = true, usage_limited = false } }, login_pending = LoginPending, login_result = LoginResult, attempt_id = "attempt-1" },
+            _ => new { active_client_id = ActiveAccount, accounts = new[] { new { client_id = "account-1", email = "first@example.invalid", connected = ChatConnected, needs_login = !ChatConnected, usage_limited = false }, new { client_id = "account-2", email = "second@example.invalid", connected = !UsagePaused, needs_login = false, usage_limited = UsagePaused } }, login_pending = LoginPending, login_result = LoginResult, attempt_id = "attempt-1" }
+        };
         private object[] ProviderList()
         {
             object Provider(string id, string name, string? declaredBy = null)
@@ -410,6 +417,44 @@ internal static class AdminIntegrationsNativeFixture
             }
             handler.Values["subtitle_ai.asr_chunk_seconds"] = "600"; handler.Values["subtitle_ai.batch_size"] = "40"; handler.Values["metadata_ai.on_view"] = "off";
             await Unload(outer, page); page = null;
+
+            // Official #6032: the ChatGPT plan provider row is listed only once set up (serving text or at least one signed-in account),
+            // and when not serving text it names the active signed-in account or else the first signed-in account.
+            {
+                handler.Values["ai.auth_mode"] = "api_key";
+                handler.ChatAccountsMode = "none";
+                page = await Open(outer, "/admin/settings/ai"); await Idle(page);
+                await Until(() => Enabled(page, "AdminAiProviderAdd"), "AI providers loaded without ChatGPT accounts");
+                Check(!Shown("AdminAiProviderRow-chatgpt"), "never-used ChatGPT plan is hidden from the provider list");
+                Check(!Shown("AdminChatGptConnect"), "never-used ChatGPT plan hides the management group until chosen under Add provider");
+                await CaptureBoth(window, outer, "integrations-ai-chatgpt-hidden");
+                Invoke(Find<Button>(page, "AdminAiProviderAdd")); await Idle(page);
+                Check(Shown("AdminAiProviderChooseChatGpt"), "Add provider offers ChatGPT plan while the model supports sign-in");
+                Invoke(Find<Button>(page, "AdminAiProviderCancel")); await Idle(page);
+
+                handler.ChatAccountsMode = "all-signed-out";
+                await Refresh(page); await Idle(page);
+                Check(!Shown("AdminAiProviderRow-chatgpt"), "when every ChatGPT account needs login and it is not serving text, the row is hidden");
+
+                handler.ChatAccountsMode = "normal";
+                handler.ActiveAccount = "account-1";
+                handler.ChatConnected = false; // active account needs_login=true; account-2 (second@example.invalid) stays signed in
+                await Refresh(page); await Idle(page);
+                Check(Shown("AdminAiProviderRow-chatgpt"), "when the active account is signed out and another stays signed in, the ChatGPT plan row is listed");
+                var chatRow = Find<FrameworkElement>(page, "AdminAiProviderRow-chatgpt");
+                var chatRowText = string.Join(" | ", Descendants(chatRow).OfType<TextBlock>().Select(text => text.Text));
+                Check(chatRowText.Contains("ChatGPT plan", StringComparison.Ordinal) &&
+                      chatRowText.Contains("Signed in as second@example.invalid", StringComparison.Ordinal) &&
+                      chatRowText.Contains("Idle", StringComparison.Ordinal) &&
+                      !chatRowText.Contains("first@example.invalid", StringComparison.Ordinal) &&
+                      !chatRowText.Contains("In use", StringComparison.Ordinal),
+                    "idle ChatGPT plan row names the non-active signed-in account (found: " + chatRowText + ")");
+                await CaptureBoth(window, outer, "integrations-ai-chatgpt-other-account");
+
+                handler.ChatConnected = true;
+                handler.ChatAccountsMode = "normal";
+                await Unload(outer, page); page = null;
+            }
 
             page = await Open(outer, "/admin/recommendations");
             await Until(() => Enabled(page, "AdminRecommendationRun-Embeddings"), "recommendations ready");

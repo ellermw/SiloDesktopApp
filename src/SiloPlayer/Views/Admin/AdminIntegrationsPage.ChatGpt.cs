@@ -16,15 +16,17 @@ public sealed partial class AdminIntegrationsPage
     private Button? _completeLogin;
     private TextBlock? _callbackError;
     private bool _callbackSubmitted;
+    private bool _chatGptSetupOpen;
     private const string LoginReadFailed = "Could not check this sign-in with the server. Still retrying.";
 
-    private void BuildChatGptAccounts()
+    private void BuildChatGptAccounts(bool showRow)
     {
         if (_capabilities?.ChatGptSignIn != true)
         {
             if (Value("ai.auth_mode") == "chatgpt") _domainParts.Add(AdminSettingsUi.Alert("ChatGPT sign-in is not available on this server. Choose an API provider or retry capabilities."));
             return;
         }
+        if (!showRow && !_chatGptSetupOpen) return;
         var panel = new StackPanel { Spacing = 10 };
         if (_accountModelsError != null) panel.Children.Add(AdminSettingsUi.Alert(_accountModelsError));
         var accounts = _connection?.Accounts ?? [];
