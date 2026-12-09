@@ -162,7 +162,13 @@ func (g *gateway) forward(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	if err := g.up.ready(ctx); err != nil {
-		if r.Context().Err() == nil {
+		// Read cancellation before stopping: close sets stopping before
+		// canceling requests, so shutdown must not look like a lost reader.
+		requestCanceled := r.Context().Err() != nil
+		switch {
+		case g.stopping.Load():
+			gatewayError(w, gwStopping)
+		case !requestCanceled:
 			gatewayError(w, classify(err))
 		}
 		return
@@ -182,11 +188,12 @@ func (g *gateway) forward(w http.ResponseWriter, r *http.Request) {
 	res, err := g.up.roundTrip(out)
 	timer.Stop()
 	if err != nil {
+		requestCanceled := r.Context().Err() != nil
 		switch {
-		case r.Context().Err() != nil:
-			// The reader went away; nobody reads an answer.
 		case g.stopping.Load():
 			gatewayError(w, gwStopping)
+		case requestCanceled:
+			// The reader went away; nobody reads an answer.
 		case timedOut.Load() && g.up.directNow():
 			gatewayError(w, gwUpstreamTimeout)
 		case timedOut.Load():

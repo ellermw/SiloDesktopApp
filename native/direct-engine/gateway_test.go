@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,16 +29,23 @@ import (
 
 // fakeUpstream stands in for the engine side of the gateway.
 type fakeUpstream struct {
-	readyErr error
-	direct   bool
-	rt       func(r *http.Request) (*http.Response, error)
+	readyErr   error
+	checkReady func(context.Context) error
+	direct     bool
+	rt         func(r *http.Request) (*http.Response, error)
 
 	mu   sync.Mutex
 	reqs []*http.Request
 }
 
-func (f *fakeUpstream) ready(context.Context) error { return f.readyErr }
-func (f *fakeUpstream) directNow() bool             { return f.direct }
+func (f *fakeUpstream) ready(ctx context.Context) error {
+	if f.checkReady != nil {
+		return f.checkReady(ctx)
+	}
+	return f.readyErr
+}
+
+func (f *fakeUpstream) directNow() bool { return f.direct }
 func (f *fakeUpstream) roundTrip(r *http.Request) (*http.Response, error) {
 	f.mu.Lock()
 	f.reqs = append(f.reqs, r)
@@ -498,6 +506,53 @@ func TestGatewayErrors(t *testing.T) {
 	g.stopping.Store(true)
 	check("stopping", gwStopping)
 	g.stopping.Store(false)
+}
+
+func TestGatewayCloseInFlight(t *testing.T) {
+	for _, stage := range []string{"ready", "roundTrip"} {
+		t.Run(stage, func(t *testing.T) {
+			entered := make(chan struct{})
+			wait := func(ctx context.Context) error {
+				close(entered)
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			up := &fakeUpstream{direct: true, rt: okResponse("ok", nil)}
+			if stage == "ready" {
+				up.checkReady = wait
+			} else {
+				up.rt = func(r *http.Request) (*http.Response, error) { return nil, wait(r.Context()) }
+			}
+			g := newGateway(nil, gwToken, gwAuthority, up)
+			ctx, cancel := context.WithCancel(g.srv.BaseContext(g.ln))
+			defer cancel()
+			r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/media", nil)
+			r.Header.Set(tokenHeader, gwToken)
+			// Keep the writer available so a pipe close can't hide an implicit 200.
+			w := httptest.NewRecorder()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				g.ServeHTTP(w, r)
+			}()
+			select {
+			case <-entered:
+			case <-time.After(5 * time.Second):
+				t.Fatal("request did not reach the upstream")
+			}
+			g.close()
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("gateway close did not end the request")
+			}
+			res := w.Result()
+			defer res.Body.Close()
+			if res.StatusCode != http.StatusBadGateway || res.Header.Get(errorHeader) != gwStopping {
+				t.Fatalf("got status %d with %s=%q, want 502 stopping", res.StatusCode, errorHeader, res.Header.Get(errorHeader))
+			}
+		})
+	}
 }
 
 func TestGatewayLimits(t *testing.T) {
