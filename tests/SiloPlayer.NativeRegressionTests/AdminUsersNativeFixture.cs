@@ -51,6 +51,7 @@ internal static class AdminUsersNativeFixture
         internal bool LoseNextWriteResponse;
         internal bool LoseNextResetResponse;
         internal bool RejectNextAccountWrite;
+        internal bool QuotaWithInheritedWindow;
         internal bool PreferenceRemovedElsewhere;
         internal int PreferenceDeleteAttempts;
         internal int AvatarReads;
@@ -403,6 +404,8 @@ internal static class AdminUsersNativeFixture
             if (path.EndsWith("/identities", StringComparison.Ordinal)) return Json("""{"items":[{"id":"external1","provider_name":"Synthetic provider","external_subject":"Issuer|Exact"}]}""");
             if (path.EndsWith("/plugins/installations", StringComparison.Ordinal)) return Json("""{"items":[{"id":"provider1","plugin_id":"synthetic","metadata":{"name":"Synthetic provider"},"capabilities":[{"id":"auth1","type":"auth_provider.v1"}],"auth_bindings":[{"capability_id":"auth1"}]}],"page":{"has_more":false}}""");
             if (path.EndsWith("/login-sessions", StringComparison.Ordinal)) return Json("""{"items":[{"id":"session1","device_name":"Synthetic desktop","current":false}],"page":{"has_more":false}}""");
+            if (QuotaWithInheritedWindow && path == "/api/v2/admin/request-users/2/limit")
+                return Json("""{"user_id":"2","limit_mode":"custom","max_requests":3,"window_days":null,"approval_mode":"inherit"}""", "\"quota-1\"");
             if (path.EndsWith("/limit", StringComparison.Ordinal)) return Json("""{"user_id":"2","limit_mode":"inherit","max_requests":null,"window_days":null,"approval_mode":"inherit"}""", "\"quota-1\"");
             if (path.EndsWith("/request-settings", StringComparison.Ordinal)) return Json("""{"requests_enabled":true,"global_max_requests":10,"global_window_days":7,"global_auto_approval_enabled":false}""");
             if (path.EndsWith("/policy-defaults", StringComparison.Ordinal)) return Json("""{"admin":{"max_profiles":3},"ungrouped":{"max_profiles":3}}""");
@@ -827,6 +830,17 @@ internal static class AdminUsersNativeFixture
             Check(Descendants((DependencyObject)adminQuota.Content).OfType<FrameworkElement>().All(element => AutomationProperties.GetAutomationId(element) != "RequestLimit"),
                 "an admin account's Edit limit form hides the Limit field");
             await CloseDialogAsync(users, "Admin request quota");
+            server.QuotaWithInheritedWindow = true;
+            adminQuota = await OpenCardAsync("Edit limit");
+            await SettledAsync(() => adminQuota.IsLoaded);
+            Check(!adminQuota.IsPrimaryButtonEnabled, "the admin quota form starts unchanged");
+            Control<ComboBox>(adminQuota, "RequestApproval").SelectedIndex = 2;
+            await SettledAsync(() => adminQuota.IsPrimaryButtonEnabled);
+            await SaveCardAsync();
+            var expectedAdminQuota = JsonNode.Parse("""{"limit_mode":"custom","max_requests":3,"window_days":null,"approval_mode":"auto"}""");
+            Check(server.QuotaBodies.TryDequeue(out var adminQuotaBody) && JsonNode.DeepEquals(adminQuotaBody, expectedAdminQuota),
+                "an admin can save an approval change without replacing the hidden custom limit or its null window");
+            server.QuotaWithInheritedWindow = false;
             server.Target["role"] = "user"; server.Version++;
             var quotaDialog = await OpenCardAsync("Edit limit");
             await CheckAccessFormAsync(window, quotaDialog, "Request quota", "access-quota", "Approval", "Limit");
@@ -837,7 +851,7 @@ internal static class AdminUsersNativeFixture
             Check(server.QuotaBodies.TryDequeue(out var quotaBody) && quotaBody.Text("approval_mode") == "auto" && quotaBody.Text("limit_mode") == "custom" && quotaBody.Count("max_requests") == 5 && quotaBody.Count("window_days") == 14 && quotaBody.Count == 4,
                 "Request quota sends the four fields of the record under its own validator");
             server.Target["role"] = "admin"; server.Version++;
-            Check(server.Writes == cardWrites + 5, "each card Save was exactly one synthetic mutation");
+            Check(server.Writes == cardWrites + 6, "each card Save was exactly one synthetic mutation");
             server.Target["max_playback_quality"] = "720p"; server.Version++;
             playbackDialog = await OpenCardAsync("Edit Playback & streaming");
             var quality = Control<ComboBox>(playbackDialog, "AccessQualityValue");

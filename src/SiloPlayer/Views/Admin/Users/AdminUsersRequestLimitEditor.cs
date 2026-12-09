@@ -150,8 +150,14 @@ internal sealed class RequestLimitEditor : AdminUsersCardEditor
     protected override JsonObject Collect()
     {
         var body = new JsonObject();
-        if (_legacy || _approval == null || !_draft.Valid) return body;
-        foreach (var key in _draft.Changes(SavedDraft))
+        if (_legacy || _approval == null || !Validate()) return body;
+        var saved = SavedDraft;
+        if (!_showLimit)
+        {
+            if (_draft.Approval != saved.Approval) body["approval_mode"] = _draft.Approval;
+            return body;
+        }
+        foreach (var key in _draft.Changes(saved))
         {
             var value = _draft.Body()[key];
             body[key] = value?.DeepClone();
@@ -160,8 +166,15 @@ internal sealed class RequestLimitEditor : AdminUsersCardEditor
     }
 
     /// <summary>What a save sends: all four fields of the record, as the server expects, once something changed.</summary>
-    internal JsonObject FullBody() => _draft.Body();
+    internal JsonObject FullBody() => _showLimit ? _draft.Body() : new JsonObject
+    {
+        // Approval is the only edit; the guarded PUT still requires the saved quota fields.
+        ["limit_mode"] = Saved["limit_mode"]?.DeepClone(),
+        ["max_requests"] = Saved["max_requests"]?.DeepClone(),
+        ["window_days"] = Saved["window_days"]?.DeepClone(),
+        ["approval_mode"] = _draft.Approval,
+    };
 
-    protected override bool HasIncomplete() => !_legacy && _approval != null && !_draft.Valid;
-    internal override bool Validate() => _draft.Valid;
+    protected override bool HasIncomplete() => !_legacy && _approval != null && !Validate();
+    internal override bool Validate() => !_showLimit || _draft.Valid;
 }
