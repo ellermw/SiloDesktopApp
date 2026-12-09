@@ -47,6 +47,7 @@ public sealed partial class AdminIntegrationsPage
                 _chatGptSetupOpen = true;
                 BuildDomain();
                 if (_controller != null) Render(_controller.State);
+                ShowChatGptSignIn();
                 return Task.CompletedTask;
             });
             var row = Group("ChatGPT plan", description, actions);
@@ -136,6 +137,7 @@ public sealed partial class AdminIntegrationsPage
                     _chatGptSetupOpen = true;
                     BuildDomain();
                     if (_controller != null) Render(_controller.State);
+                    ShowChatGptSignIn();
                     return Task.CompletedTask;
                 });
                 children.Insert(0, Field("ChatGPT plan", "Sign in with a ChatGPT account. Supports chat only, not speech or embeddings.", chatGptChoice));

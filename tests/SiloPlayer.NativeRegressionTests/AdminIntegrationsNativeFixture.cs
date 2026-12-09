@@ -451,6 +451,16 @@ internal static class AdminIntegrationsNativeFixture
                       !chatRowText.Contains("In use", StringComparison.Ordinal),
                     "idle ChatGPT plan row names the non-active signed-in account (found: " + chatRowText + ")");
                 await CaptureBoth(window, outer, "integrations-ai-chatgpt-other-account");
+                // Manage has to do something the admin can see: the row's sign-in, headed as the account and not as a second "ChatGPT plan", comes into view.
+                var signIn = Find<FrameworkElement>(page, "AdminChatGptSignIn");
+                var signInText = string.Join(" | ", Descendants(signIn).OfType<TextBlock>().Select(text => text.Text));
+                Check(signInText.StartsWith("ChatGPT account", StringComparison.Ordinal), "the listed row's sign-in is headed ChatGPT account (found: " + signInText + ")");
+                Invoke(Find<Button>(page, "AdminAiProviderChatGptManage")); await Idle(page); await Task.Delay(400);
+                signIn = Find<FrameworkElement>(page, "AdminChatGptSignIn");
+                var signInTop = signIn.TransformToVisual(outer).TransformPoint(new Windows.Foundation.Point(0, 0)).Y;
+                Check(signInTop >= -1 && signInTop + signIn.ActualHeight <= outer.ActualHeight + 1 || signInTop is >= -1 and <= 120,
+                    "Manage brings the ChatGPT sign-in into view (top " + signInTop.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + ")");
+                await CaptureBoth(window, outer, "integrations-ai-chatgpt-manage");
 
                 handler.ChatConnected = true;
                 handler.ChatAccountsMode = "normal";
