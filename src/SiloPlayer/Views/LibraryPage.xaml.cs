@@ -4278,9 +4278,19 @@ public sealed partial class LibraryPage : Page,
 
     // ===== Collections Tab =====
 
+    private CollectionAllowance? _collectionAllowance;
+    /// <summary>Official #5951: what this load of the Collections tab may offer the acting profile to allow for limited profiles.</summary>
+    private CollectionAllowance CollectionAllowanceForTab()
+    {
+        if (_collectionAllowance != null) return _collectionAllowance;
+        CollectionAllowance? created = null;
+        created = new CollectionAllowance(this, () => IsLoaded && ReferenceEquals(_collectionAllowance, created));
+        return _collectionAllowance = created;
+    }
+
     private async Task LoadCollectionsAsync()
     {
-        _collectionsLoaded = true;
+        _collectionsLoaded = true; _collectionAllowance = null;
         CollectionsHeader.Visibility = Visibility.Collapsed;
         CollectionsEmptyCard.Visibility = Visibility.Collapsed;
         CollectionSectionsHost.Visibility = Visibility.Collapsed;
@@ -4483,6 +4493,17 @@ public sealed partial class LibraryPage : Page,
             };
             card.Children.Add(pinButton);
         }
+
+        // Official #5951: server collections allow live; the acting profile's own personal collections keep the existing live/copy choice.
+        var allowance = CollectionAllowanceForTab();
+        if (!collection.IsUserCollection)
+            allowance.AddCardMenu(card, card, collection.Title, () => allowance.OffersServer, () => allowance.OpenServerAsync(collection.Id, collection.Title));
+        else if (collection.CreatorProfileId is { Length: > 0 } creator && creator == App.Services.GetRequiredService<AuthService>().SelectedProfileId)
+            allowance.AddCardMenu(card, card, collection.Title, () => allowance.OffersPersonal, async () =>
+            {
+                var personal = await App.Services.GetRequiredService<CollectionsApi>().GetCollectionAsync(collection.Id);
+                if (IsLoaded) await allowance.OpenPersonalAsync(personal);
+            });
 
         card.PointerEntered += (s, _) =>
         {

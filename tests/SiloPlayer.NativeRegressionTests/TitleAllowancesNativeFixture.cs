@@ -40,6 +40,8 @@ internal static partial class TitleAllowancesNativeFixture
             await Detail(parent, wire, client, auth);
             await Collections(parent, wire, client, auth);
             await CollectionEditor(parent, wire);
+            // Official #5951 first: the profile Access check below stops at a button text that is not the one it waits for.
+            await ServerCollections(parent, wire, client, auth);
             await ProfileAccess(parent, wire, client);
             await AccessPagingRaces(parent, wire, client, auth);
             Program.Log("PASS title allowances: actual detail/collection menu entrypoints, five states, immediate writes, copy, profile Access paging/search/removal, error/retry and retired ownership.");
@@ -307,6 +309,16 @@ internal static partial class TitleAllowancesNativeFixture
     private sealed partial class Wire : HttpMessageHandler
     {
         internal string Capability = "available";
+        internal bool ServerCollections = true, OmitServerCollections, FailServerCollections;
+        internal string? ServerRefusal;
+        // The server collections a profile is allowed, by id: name, title count, live, allowed_at.
+        private readonly Dictionary<string, (string Name, int Count, bool Live, string At)> _serverAllowed = [];
+        internal void ResetServerCollections()
+        {
+            ServerRefusal = null; FailServerCollections = false; _serverAllowed.Clear();
+            _serverAllowed["srv-live"] = ("Staff picks", 3, true, "2026-12-07T10:00:00Z");
+            _serverAllowed["srv-paused"] = ("Hidden list", 5, false, "2026-12-06T10:00:00Z");
+        }
         internal bool FailTitleStates, FailCollections, EmptyFirstTitlePage, HoldStates, FailMutation, FailCopy, FailSearch;
         internal int CapabilityReads, HeldReads; internal TaskCompletionSource? Gate;
         internal List<string> Writes = [], Reads = [];
@@ -330,6 +342,12 @@ internal static partial class TitleAllowancesNativeFixture
                     return Json(new { added = 2 });
                 }
                 Check(request.Content == null, "Bodiless allowance write acquired a body.");
+                if (path.Contains("allowed-server-collections") && ServerRefusal is { } refusal)
+                    return new(HttpStatusCode.UnprocessableEntity) { Content = new StringContent(JsonSerializer.Serialize(new
+                    {
+                        type = "https://silo.invalid/validation_failed", title = "Validation", status = 422,
+                        errors = new[] { new { location = "path.id", code = refusal, detail = "This profile has no rating or age limit to make an exception to." } },
+                    })) };
                 if (FailMutation) return Json(new { detail = "Synthetic no_library_access", code = "no_library_access" }, HttpStatusCode.UnprocessableEntity);
                 var profile = path.Split('/')[4];
                 if (path.Contains("allowed-collections"))
@@ -338,11 +356,20 @@ internal static partial class TitleAllowancesNativeFixture
                     if (request.Method == HttpMethod.Put) _collections.Add((profile, id));
                     else { _collections.Remove((profile, id)); if (id == "paused") _pausedRemoved.Add(profile); }
                 }
+                else if (path.Contains("allowed-server-collections"))
+                {
+                    var id = Uri.UnescapeDataString(path.Split('/')[6]);
+                    if (request.Method == HttpMethod.Put) _serverAllowed[id] = ("Family " + id, 2, true, "2026-12-08T00:00:00Z"); else _serverAllowed.Remove(id);
+                }
                 else if (request.Method == HttpMethod.Put) _titles.Add(profile); else _titles.Remove(profile);
                 return new(HttpStatusCode.NoContent);
             }
             Reads.Add(path + query);
-            if (path == "/api/v2/capabilities/title-allowances") { ++CapabilityReads; return Json(new { state = Capability }); }
+            if (path == "/api/v2/capabilities/title-allowances")
+            {
+                ++CapabilityReads;
+                return OmitServerCollections ? Json(new { state = Capability }) : Json(new { state = Capability, server_collections = ServerCollections });
+            }
             if (path == "/api/v2/profiles") return Json(new { items = new object[] { new { id = "primary", name = "Primary", is_primary = true }, new { id = "above", name = "Limited", max_content_rating = "PG" } } });
             if (path.EndsWith("title-allowances"))
             {
@@ -350,6 +377,11 @@ internal static partial class TitleAllowancesNativeFixture
                 if (FailTitleStates) return Json(new { detail = "Synthetic failed standing" }, HttpStatusCode.InternalServerError);
                 return Json(new { items = new[] { State("within", "Within", "within_limits"), State("above", "Above", _titles.Contains("above") ? "allowed" : "above_limit"),
                     State("explicit", "Explicit", _titles.Contains("explicit") ? "allowed" : "above_limit"), State("collection", "Collection", "allowed_by_collection"), State("no-library", "No library", "no_library_access") } });
+            }
+            if (path.EndsWith("allowed-server-collections"))
+            {
+                if (FailServerCollections) return Json(new { detail = "Synthetic failed server collections" }, HttpStatusCode.InternalServerError);
+                return Json(new { items = _serverAllowed.Select(entry => new { collection_id = entry.Key, name = entry.Value.Name, item_count = entry.Value.Count, live = entry.Value.Live, allowed_at = entry.Value.At }).ToArray() });
             }
             if (path.EndsWith("allowed-collections"))
             {

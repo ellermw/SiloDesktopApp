@@ -86,23 +86,70 @@ public sealed class AllowedTitlesSection : UserControl
         // Filtered-out cards can leave an empty page while a following cursor still exists.
         if (_loadedTitles.Count == 0 && string.IsNullOrEmpty(_cursor)) _titles.Children.Add(new TextBlock { Text = "No titles allowed individually." });
     }
+    // The last list each read returned; a failed refresh keeps showing it, marked as possibly out of date.
+    private IReadOnlyList<AllowedCollection>? _personalCollections, _serverCollections;
     private async Task LoadCollectionsAsync()
     {
         if (!_owner.IsCurrent || _readingCollections) return;
         var read = new object(); _collectionRead = read; _collectionRetry.Visibility = Visibility.Collapsed;
+        bool personalFailed = false, serverFailed = false;
         try
         {
-            var result = await _owner.RunAsync((api, owner, ct) => api.GetAllowedCollectionsAsync(owner, _profile, ct));
+            try
+            {
+                var result = await _owner.RunAsync((api, owner, ct) => api.GetAllowedCollectionsAsync(owner, _profile, ct));
+                if (!_owner.IsCurrent || !ReferenceEquals(_collectionRead, read)) return;
+                _personalCollections = result.Items;
+            }
+            catch (OperationCanceledException) { throw; }
+            catch { personalFailed = true; }
+            // Official #5951: the server collections list is read only when the server says it has one, so an older server sees no new request.
+            if (_owner.ServerCollectionsAvailable)
+            {
+                try
+                {
+                    var result = await _owner.RunAsync((api, owner, ct) => api.GetAllowedServerCollectionsAsync(owner, _profile, ct));
+                    if (!_owner.IsCurrent || !ReferenceEquals(_collectionRead, read)) return;
+                    _serverCollections = result.Items;
+                }
+                catch (OperationCanceledException) { throw; }
+                catch { serverFailed = true; }
+            }
             if (!_owner.IsCurrent || !ReferenceEquals(_collectionRead, read)) return;
-            _collectionError.Text = ""; _collections.Children.Clear();
-            foreach (var collection in result.Items)
-                _collections.Children.Add(Row($"{collection.Name} · {collection.ItemCount} titles" + (collection.Live ? "" : " · Paused"), "Stop allowing", collection.CollectionId,
-                    () => MutateAsync((api, owner, ct) => api.SetCollectionAsync(owner, _profile, collection.CollectionId, false, ct))));
-            if (result.Items.Count == 0) _collections.Children.Add(new TextBlock { Text = "No collections allowed." });
+            RenderCollections(personalFailed, serverFailed);
         }
         catch (OperationCanceledException) { }
-        catch { if (_owner.IsCurrent && ReferenceEquals(_collectionRead, read)) { _collectionError.Text = "Couldn’t refresh allowed collections. Any previous list may be out of date."; _collectionRetry.Visibility = Visibility.Visible; } }
         finally { if (ReferenceEquals(_collectionRead, read)) _collectionRead = null; }
+    }
+    /// <summary>
+    /// Personal and server collections in one list, newest allowance first, each with its title count or its paused count
+    /// (the WebUI's merged allowed collections). A failed read says the list may be out of date when an earlier read is still shown.
+    /// </summary>
+    private void RenderCollections(bool personalFailed, bool serverFailed)
+    {
+        _collections.Children.Clear();
+        var entries = AllowedCollectionList.Merge(_personalCollections, _serverCollections);
+        foreach (var entry in entries)
+        {
+            var collection = entry.Collection;
+            var scope = entry.Scope;
+            _collections.Children.Add(Row(collection.Name, "Stop allowing", collection.CollectionId,
+                () => MutateAsync((api, owner, ct) => scope == AllowedCollectionScope.Server
+                    ? api.SetServerCollectionAsync(owner, _profile, collection.CollectionId, false, ct)
+                    : api.SetCollectionAsync(owner, _profile, collection.CollectionId, false, ct)),
+                subtitle: AllowedCollectionList.Subtitle(entry)));
+        }
+        var failed = personalFailed || serverFailed;
+        // Nothing has been read yet when every read so far failed: an empty line would claim there is nothing to list.
+        var unread = (_personalCollections == null || (_owner.ServerCollectionsAvailable && _serverCollections == null)) && failed;
+        if (entries.Count == 0 && !unread) _collections.Children.Add(new TextBlock { Text = "No collections allowed." });
+        if (failed)
+        {
+            var stale = (!personalFailed || _personalCollections != null) && (!serverFailed || _serverCollections != null);
+            Localized.SetText(_collectionError, stale ? "web.profiles.allowedTitles.collectionsStale" : "web.profiles.allowedTitles.collectionsFailed");
+            _collectionRetry.Visibility = Visibility.Visible;
+        }
+        else { Localized.SetText(_collectionError, null); _collectionError.Text = ""; }
     }
     private async Task SearchAsync()
     {
@@ -133,10 +180,11 @@ public sealed class AllowedTitlesSection : UserControl
         catch (OperationCanceledException) { }
         catch { if (_owner.IsCurrent && version == _searchVersion) { _searchError.Text = "Couldn’t search titles. Previous results may be out of date."; _searchRetry.Visibility = Visibility.Visible; } }
     }
-    private static StackPanel Row(string label, string command, string id, Func<Task> action)
+    private static StackPanel Row(string label, string command, string id, Func<Task> action, string? subtitle = null)
     {
         var row = new StackPanel { Spacing = 4 };
         row.Children.Add(new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap });
+        if (subtitle != null) row.Children.Add(new TextBlock { Text = subtitle, FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SecondaryTextBrush"] });
         var button = new Button { Content = command, Tag = id };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, command + " " + label);
         button.Click += async (_, _) => { button.IsEnabled = false; try { await action(); } finally { button.IsEnabled = true; } };

@@ -85,6 +85,19 @@ public sealed partial class CollectionsPage
             };
             layer.Children.Add(pin); card.PointerEntered += (_, _) => { over = true; Visibility(); }; card.PointerExited += (_, _) => { over = false; Visibility(); }; pin.GotFocus += (_, _) => Visibility(); pin.LostFocus += (_, _) => Visibility();
         }
+        // Official #5951: a visible server collection can be allowed live for limited profiles from a hover-revealed ⋯ menu.
+        var allowance = Allowance();
+        allowance.AddCardMenu(layer, card, collection.Title, () => allowance.OffersServer, () => allowance.OpenServerAsync(collection.Id, collection.Title));
         return card;
+    }
+
+    private CollectionAllowance? _allowance;
+    private long _allowanceVisit;
+    /// <summary>The allowance answer of this visit to the page; a new visit asks again.</summary>
+    private CollectionAllowance Allowance()
+    {
+        if (_allowance != null && _allowanceVisit == _collectionsPageGeneration) return _allowance;
+        var visit = _allowanceVisit = _collectionsPageGeneration;
+        return _allowance = new CollectionAllowance(this, () => visit == _collectionsPageGeneration);
     }
 }

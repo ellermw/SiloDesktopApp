@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using System.Runtime.InteropServices.WindowsRuntime;
 using SiloPlayer.Controls;
+using SiloPlayer.Core.Models.Admin;
 using SiloPlayer.Core.Services.Admin;
 
 namespace SiloPlayer.Views.Admin;
@@ -83,6 +84,32 @@ public sealed partial class AdminCollectionsPage
             try { await action(); }
             catch (Exception error) { if (Current(owner)) Notice(SiloPlayer.Core.Services.Admin.AdminCollectionsController.Message(error)); }
         };
+        return button;
+    }
+    private CollectionAllowance? _allowance;
+    /// <summary>
+    /// Official #5951 (AdminCollections' onAllowForProfiles): a visible collection can be allowed live for limited profiles by the
+    /// household's primary profile. The button is added hidden and appears only once the visit knows the server offers it; a profile
+    /// that is not primary, or an older server, sees no button and sends no request.
+    /// </summary>
+    private Button? AllowForButton(AdminCollectionEntry collection)
+    {
+        if (collection.Visibility == "hidden") return null;
+        if (_allowance == null)
+        {
+            CollectionAllowance? created = null;
+            created = new CollectionAllowance(this, () => _active && ReferenceEquals(_allowance, created));
+            _allowance = created;
+        }
+        var allowance = _allowance;
+        if (!allowance.IsPrimary) return null;
+        var title = AdminCollectionNames.PlainOr(collection.Title, AdminCollectionNames.UntitledCollection);
+        var button = ActionButton("Allow for…", "CollectionAllow_" + collection.Id, () => allowance.OffersServer ? allowance.OpenServerAsync(collection.Id, title) : Task.CompletedTask);
+        AutomationProperties.SetName(button, "Allow " + title + " for…");
+        void Update() => button.Visibility = allowance.OffersServer ? Visibility.Visible : Visibility.Collapsed;
+        void OnChanged() => button.DispatcherQueue?.TryEnqueue(Update);
+        allowance.Changed += OnChanged; button.Unloaded += (_, _) => allowance.Changed -= OnChanged;
+        Update(); allowance.Request();
         return button;
     }
     private ComboBox Select(string id, IEnumerable<(string Value, string Label)> options, string current, Func<string, Task> changed)

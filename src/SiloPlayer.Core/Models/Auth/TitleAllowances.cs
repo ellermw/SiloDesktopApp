@@ -3,6 +3,8 @@ namespace SiloPlayer.Core.Models.Auth;
 public sealed class TitleAllowanceCapability
 {
     public string State { get; set; } = "unsupported";
+    /// <summary>Official #5951: visible server collections can be allowed live. Absent on an older server, which reads as false.</summary>
+    public bool ServerCollections { get; set; }
 }
 
 public sealed class TitleAllowanceProfile

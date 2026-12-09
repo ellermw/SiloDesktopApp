@@ -69,7 +69,7 @@ public sealed partial class AdminCollectionsPage : Page, IAdminNavigationGuard, 
         base.OnNavigatedTo(e); _route = e.Parameter as AdminRouteRequest ?? new(AdminRoute.Collections);
         _library = _route.Get("libraryId"); _arrange = _route.Get("view") == "arrange" || _route.Get("view") == null && _library != null;
         _kind = _route.Get("kind") ?? "all"; _search = _route.Get("q") ?? ""; _failed = _route.Get("failed") == "1";
-        _active = true; Controller.Open(); _ = InitializeAsync();
+        _active = true; _allowance = null; Controller.Open(); _ = InitializeAsync();
     }
     protected override void OnNavigatedFrom(NavigationEventArgs e) { SuspendAdminPage(); base.OnNavigatedFrom(e); }
     private bool Current(MonitorAuthorityLease? owner) => _active && owner is { IsCurrent: true } && ReferenceEquals(owner, Controller.Owner);
@@ -268,6 +268,7 @@ public sealed partial class AdminCollectionsPage : Page, IAdminNavigationGuard, 
         if (c.HomeRowCount > 0) row.Children.Add(Text("On Home", 12));
         if (c.Featured) row.Children.Add(Text("Pinned", 12));
         if (c.Kind == "synced" && Controller.Capabilities?.Imports == true) row.Children.Add(ActionButton("Sync now", "CollectionSync_" + c.Id, () => RunAsync(async lease => { await _api.SyncAsync(lease, c.Id); })));
+        if (AllowForButton(c) is { } allow) row.Children.Add(allow);
         row.Children.Add(ActionButton("Delete…", "CollectionDelete_" + c.Id, () => DeleteDialogAsync(c.Id)));
         return Card(row);
     }
