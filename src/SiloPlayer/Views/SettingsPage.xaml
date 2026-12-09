@@ -1197,14 +1197,77 @@
                                 </StackPanel>
                             </Grid>
                         </Border>
+                        <!-- Preview range (official #5994): which range's brightness the preview shows -->
+                        <StackPanel x:Name="SubtitlePreviewRangeGroup" Spacing="8" Margin="0,8,0,0" Visibility="Collapsed">
+                            <TextBlock x:Name="SubtitlePreviewRangeLegend" Text="Preview range" loc:Localized.Text="web.settings.subtitleAppearance.brightness.previewRange"
+                                       FontSize="14" FontWeight="Medium" Foreground="{StaticResource PrimaryTextBrush}" />
+                            <StackPanel x:Name="SubtitlePreviewRangePills" Orientation="Horizontal" Spacing="8" />
+                        </StackPanel>
                         <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,8,0,0">
-                            <Button x:Name="SubtitleSaveButton" Content="Save Appearance" loc:Localized.Content="web.settings.subtitleAppearance.preview.save" Style="{StaticResource AccentButtonStyle}"
+                            <Button x:Name="SubtitleSaveButton" Content="Save Appearance" Style="{StaticResource AccentButtonStyle}"
                                     Padding="16,8" Click="SubtitleSave_Click" />
                             <Button x:Name="SubtitleDiscardButton" Content="Discard Changes" loc:Localized.Content="web.settings.subtitleAppearance.preview.discard" Style="{StaticResource SecondaryButtonStyle}"
                                     Padding="16,8" Click="SubtitleDiscard_Click" />
                             <Button x:Name="SubtitleResetButton" Content="Reset Appearance" Style="{StaticResource GhostButtonStyle}"
                                     Padding="16,8" Click="SubtitleReset_Click" />
                         </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- Brightness (official #5994): shown only when the server offers playback.subtitle_brightness -->
+                <Border x:Name="SubtitleBrightnessGroup" Style="{StaticResource SettingsGroupStyle}" Visibility="Collapsed">
+                    <StackPanel Spacing="12">
+                        <StackPanel Spacing="4">
+                            <TextBlock Text="Brightness" loc:Localized.Text="web.settings.subtitleAppearance.brightness.title" FontSize="14" FontWeight="SemiBold"
+                                       Foreground="{StaticResource PrimaryTextBrush}" />
+                            <TextBlock x:Name="SubtitleBrightnessDescriptionText"
+                                       FontSize="13" Foreground="{StaticResource SecondaryTextBrush}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <Grid ColumnSpacing="16">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" Spacing="2">
+                                <TextBlock Text="SDR brightness" loc:Localized.Text="web.settings.subtitleAppearance.brightness.sdrLabel" FontSize="14" FontWeight="Medium" Foreground="{StaticResource PrimaryTextBrush}" TextWrapping="Wrap" />
+                                <TextBlock Text="Brightness for standard dynamic range playback." loc:Localized.Text="web.settings.subtitleAppearance.brightness.sdrDescription" FontSize="13" Foreground="{StaticResource SecondaryTextBrush}" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <NumberBox x:Name="SubtitleBrightnessSdrBox" Minimum="10" Maximum="100" Width="80" SmallChange="1" SpinButtonPlacementMode="Hidden"
+                                           AutomationProperties.Name="SDR brightness" loc:Localized.Name="web.settings.subtitleAppearance.brightness.sdrLabel"
+                                           ValueChanged="SubtitleBrightness_ValueChanged" />
+                                <TextBlock Text="%" loc:Localized.Text="web.settings.subtitleAppearance.percentSign" VerticalAlignment="Center" Foreground="{StaticResource SecondaryTextBrush}" />
+                            </StackPanel>
+                        </Grid>
+                        <Border Style="{StaticResource SettingsSeparator}" />
+                        <Grid ColumnSpacing="16">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" Spacing="2">
+                                <TextBlock Text="HDR brightness" loc:Localized.Text="web.settings.subtitleAppearance.brightness.hdrLabel" FontSize="14" FontWeight="Medium" Foreground="{StaticResource PrimaryTextBrush}" TextWrapping="Wrap" />
+                                <TextBlock Text="Brightness for HDR10, HDR10+, and HLG playback." loc:Localized.Text="web.settings.subtitleAppearance.brightness.hdrDescription" FontSize="13" Foreground="{StaticResource SecondaryTextBrush}" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <NumberBox x:Name="SubtitleBrightnessHdrBox" Minimum="10" Maximum="100" Width="80" SmallChange="1" SpinButtonPlacementMode="Hidden"
+                                           AutomationProperties.Name="HDR brightness" loc:Localized.Name="web.settings.subtitleAppearance.brightness.hdrLabel"
+                                           ValueChanged="SubtitleBrightness_ValueChanged" />
+                                <TextBlock Text="%" loc:Localized.Text="web.settings.subtitleAppearance.percentSign" VerticalAlignment="Center" Foreground="{StaticResource SecondaryTextBrush}" />
+                            </StackPanel>
+                        </Grid>
+                        <Border Style="{StaticResource SettingsSeparator}" />
+                        <Grid ColumnSpacing="16">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" Spacing="2">
+                                <TextBlock Text="Dolby Vision brightness" loc:Localized.Text="web.settings.subtitleAppearance.brightness.dolbyVisionLabel" FontSize="14" FontWeight="Medium" Foreground="{StaticResource PrimaryTextBrush}" TextWrapping="Wrap" />
+                                <TextBlock Text="Brightness for Dolby Vision playback." loc:Localized.Text="web.settings.subtitleAppearance.brightness.dolbyVisionDescription" FontSize="13" Foreground="{StaticResource SecondaryTextBrush}" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <NumberBox x:Name="SubtitleBrightnessDolbyVisionBox" Minimum="10" Maximum="100" Width="80" SmallChange="1" SpinButtonPlacementMode="Hidden"
+                                           AutomationProperties.Name="Dolby Vision brightness" loc:Localized.Name="web.settings.subtitleAppearance.brightness.dolbyVisionLabel"
+                                           ValueChanged="SubtitleBrightness_ValueChanged" />
+                                <TextBlock Text="%" loc:Localized.Text="web.settings.subtitleAppearance.percentSign" VerticalAlignment="Center" Foreground="{StaticResource SecondaryTextBrush}" />
+                            </StackPanel>
+                        </Grid>
+                        <TextBlock x:Name="SubtitleBrightnessDeviceOnlyText" Visibility="Collapsed"
+                                   Text="Brightness is saved only on this device. Other devices use the profile’s settings."
+                                   loc:Localized.Text="settings.subtitles.brightnessScopeDeviceOnly"
+                                   FontSize="13" Foreground="{StaticResource SecondaryTextBrush}" TextWrapping="Wrap" />
                     </StackPanel>
                 </Border>
 

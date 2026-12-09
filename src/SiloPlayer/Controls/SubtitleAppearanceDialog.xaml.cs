@@ -178,9 +178,11 @@ public sealed partial class SubtitleAppearanceDialog : ContentDialog
         {
             if (XamlRoot is { } root) root.Changed -= OnRootChanged;
             _closed = true; _saveDebounce?.Stop(); _settingsApi.LocalProfileSettingChanged -= OnPreferenceChanged;
+            _playerService.SubtitleDynamicRangeChanged -= OnDynamicRangeChanged;
             if (_draft != null) { _draft.Close(); _editor?.Detach(); }
         };
         _settingsApi.LocalProfileSettingChanged += OnPreferenceChanged;
+        _playerService.SubtitleDynamicRangeChanged += OnDynamicRangeChanged;
     }
 
     private void OnRootChanged(XamlRoot root, XamlRootChangedEventArgs args) => UpdateBodyHeight();
@@ -189,7 +191,8 @@ public sealed partial class SubtitleAppearanceDialog : ContentDialog
 
     private void OnPreferenceChanged(string key)
     {
-        if (_draft != null || key != SubtitlePreferences.AppearanceKey || _saving || _savePending) return;
+        if (_draft != null || key is not (SubtitlePreferences.AppearanceKey or SubtitlePreferences.BrightnessKey)
+            || _saving || _savePending || _brightnessWrites > 0) return;
         DispatcherQueue.TryEnqueue(async () => { if (IsOwnerCurrent) { await LoadAsync(); SyncAllFromState(); } });
     }
 
@@ -238,6 +241,7 @@ public sealed partial class SubtitleAppearanceDialog : ContentDialog
         TextSectionText.Text = AppStrings.Uppercase(T("web.settings.subtitlePanel.text", "Text"));
         BackgroundSectionText.Text = AppStrings.Uppercase(T("web.settings.subtitlePanel.background", "Background"));
         PositionSectionText.Text = AppStrings.Uppercase(T("web.settings.subtitlePanel.position", "Position"));
+        RefreshBrightnessText();
         foreach (var options in new[] { FontSizeOptions, FontFamilyOptions, BackgroundStyleOptions, PositionOptions })
             foreach (var host in new[] { SizePillsHost, FontPillsHost, BgStylePillsHost, PositionPillsHost })
                 foreach (var button in host.Children.OfType<Button>())
@@ -282,10 +286,12 @@ public sealed partial class SubtitleAppearanceDialog : ContentDialog
                 _preferences = await _settingsApi.Subtitles.LoadAsync(_context);
                 if (!IsOwnerCurrent) return;
                 _state = _preferences.Appearance.Clone();
-                CanReset = _preferences.IsAppearanceCustomized;
+                _brightness = _preferences.EffectiveBrightness;
+                CanReset = _preferences.IsAppearanceCustomized || _preferences.IsBrightnessCustomized;
             }
             if (!IsOwnerCurrent) return;
             _loaded = true;
+            SyncBrightness();
             ResetButton.Visibility = CanReset ? Visibility.Visible : Visibility.Collapsed;
             UpdateSaveStatus(SaveOverrideAsync != null ? "Changes save to this device" : "Changes save to this profile");
         }
@@ -483,7 +489,7 @@ public sealed partial class SubtitleAppearanceDialog : ContentDialog
         PreviewLine1.FontSize = fontSize;
         PreviewLine2.FontSize = fontSize;
 
-        var textColor = ColorFromHex(_state.FontColor);
+        var textColor = Dim(ColorFromHex(_state.FontColor));
         textColor.A = (byte)Math.Round(_state.TextOpacity * 2.55);
         var fontBrush = new SolidColorBrush(textColor);
         PreviewLine1.Foreground = fontBrush;
@@ -500,7 +506,7 @@ public sealed partial class SubtitleAppearanceDialog : ContentDialog
 
         if (_state.BackgroundStyle == "box")
         {
-            var bg = ColorFromHex(_state.BackgroundColor);
+            var bg = Dim(ColorFromHex(_state.BackgroundColor));
             byte alpha = (byte)Math.Round(_state.BackgroundOpacity * 2.55);
             var bgBrush = new SolidColorBrush(Color.FromArgb(alpha, bg.R, bg.G, bg.B));
             PreviewBg1.Background = bgBrush;
@@ -576,12 +582,21 @@ public sealed partial class SubtitleAppearanceDialog : ContentDialog
         {
             if (!IsOwnerCurrent) return;
             if (ResetOverrideAsync is not null) await ResetOverrideAsync();
-            else if (_preferences is { } state) await _settingsApi.Subtitles.ResetAppearanceAsync(state);
+            else if (_preferences is { } state)
+            {
+                await _settingsApi.Subtitles.ResetAppearanceAsync(state);
+                // Official player panel: Reset also returns brightness to what the profile inherits.
+                if (state.IsBrightnessReady) await _settingsApi.Subtitles.ResetBrightnessAsync(state);
+            }
             if (!IsOwnerCurrent) return;
             _resetPending = false;
             _savePending = false;
             await LoadAsync(); SyncAllFromState();
-            if (CanApplyToPlayer) _playerService.ApplySubtitleAppearance(_state, _authority ?? _playerService.ActiveAuthority, _context);
+            if (CanApplyToPlayer)
+            {
+                _playerService.ApplySubtitleAppearance(_state, _authority ?? _playerService.ActiveAuthority, _context);
+                if (BrightnessShown) _playerService.ApplySubtitleBrightness(_brightness, _authority ?? _playerService.ActiveAuthority, _context);
+            }
         }
         catch (OperationCanceledException) when (!IsOwnerCurrent) { }
         catch { if (IsOwnerCurrent) UpdateSaveStatus("Failed to reset. Retry or try Reset again."); }

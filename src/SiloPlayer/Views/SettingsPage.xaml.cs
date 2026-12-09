@@ -920,7 +920,7 @@ _webhookPlexAuthCts?.Cancel();
 
     private void OnSubtitlePreferenceChanged(string key)
     {
-        if (key is not (SubtitlePreferences.AppearanceKey or SubtitlePreferences.OffsetKey)) return;
+        if (key is not (SubtitlePreferences.AppearanceKey or SubtitlePreferences.OffsetKey or SubtitlePreferences.BrightnessKey)) return;
         DispatcherQueue.TryEnqueue(async () =>
         {
             if (ViewModel.IsSavingSubtitlePreferences) return;
@@ -932,7 +932,9 @@ _webhookPlexAuthCts?.Cancel();
     private void SyncSubtitlePreferenceStatus()
     {
         var enabled = ViewModel.SubtitlePreferencesLoaded && !ViewModel.IsSavingSubtitlePreferences;
-        SubtitleSaveButton.IsEnabled = SubtitleDiscardButton.IsEnabled = SubtitleResetButton.IsEnabled = enabled;
+        SubtitleSaveButton.IsEnabled = SubtitleDiscardButton.IsEnabled = enabled;
+        // Official #5994: Reset waits until every value it clears has loaded.
+        SubtitleResetButton.IsEnabled = enabled && ViewModel.CanResetSubtitlePreferences;
         SubtitleEarlierButton.IsEnabled = enabled && ViewModel.SubtitleOffsetMs > -10000;
         SubtitleLaterButton.IsEnabled = enabled && ViewModel.SubtitleOffsetMs < 10000;
         SubtitleOffsetResetButton.IsEnabled = enabled && ViewModel.SubtitleOffsetMs != 0;
@@ -941,7 +943,8 @@ _webhookPlexAuthCts?.Cancel();
         SubtitleOffsetLabel.Text = L("web.settings.subtitleAppearance.timing.offsetValue", ViewModel.SubtitleOffsetMs == 0 ? "0 ms" : $"{ViewModel.SubtitleOffsetMs:+#;-#} ms",
             Args(("offset", ViewModel.SubtitleOffsetMs == 0 ? "0" : ViewModel.SubtitleOffsetMs.ToString("+#;-#", System.Globalization.CultureInfo.InvariantCulture))));
         SubtitleTimingDescription.Text = ViewModel.SubtitleTimingDescription;
-        SubtitleResetButton.Visibility = ViewModel.HasSubtitleAppearanceDeviceOverride ? Visibility.Visible : Visibility.Collapsed;
+        SubtitleResetButton.Visibility = ViewModel.HasSubtitleAppearanceDeviceOverride || ViewModel.SubtitleBrightnessCustomized ? Visibility.Visible : Visibility.Collapsed;
+        SyncSubtitleBrightnessControls();
     }
 
     private async void SubtitleEarlier_Click(object sender, RoutedEventArgs e) => await ViewModel.SetSubtitleOffsetAsync(ViewModel.SubtitleOffsetMs - 100);
@@ -964,7 +967,7 @@ _webhookPlexAuthCts?.Cancel();
         SubtitleBgOpacityLabel.Text = $"{ViewModel.SubBackgroundOpacity}%";
         UpdateSubtitleColorSelection();
         UpdateSubtitleDependentControls();
-        SubtitleResetButton.Visibility = ViewModel.HasSubtitleAppearanceDeviceOverride ? Visibility.Visible : Visibility.Collapsed;
+        SubtitleResetButton.Visibility = ViewModel.HasSubtitleAppearanceDeviceOverride || ViewModel.SubtitleBrightnessCustomized ? Visibility.Visible : Visibility.Collapsed;
         UpdateSubtitlePreview();
         _suppressEvents = false;
     }
@@ -1063,7 +1066,7 @@ _webhookPlexAuthCts?.Cancel();
             (L("web.settings.nav.group.playback", "Playback"),
             [
                 ("Playback", L("web.settings.playback.title", "Playback"), L("web.settings.nav.playback.description", "Quality, skipping, and what plays next."), "\uE768", "video quality bitrate bandwidth auto skip intros credits recaps preview auto play seek rewind fast forward fast-forward skip interval audiobook controls"),
-                ("Subtitles", L("web.settings.subtitleAppearance.title", "Language & Subtitles"), L("web.settings.nav.subtitleAppearance.description", "Spoken and metadata languages, subtitles, and their appearance."), "\uED1E", "spoken audio track metadata language translation add exception subtitle behavior forced captions font size family color text opacity outline background style opacity position preview save appearance discard changes"),
+                ("Subtitles", L("web.settings.subtitleAppearance.title", "Language & Subtitles"), L("web.settings.nav.subtitleAppearance.description", "Spoken and metadata languages, subtitles, and their appearance."), "\uED1E", "spoken audio track metadata language translation add exception subtitle behavior forced captions font size family color text opacity outline background style opacity position preview brightness hdr dolby vision save appearance discard changes"),
                 // The catalog description names "this browser"; the desktop wording stays an English fallback.
                 ("Devices", L("web.settings.device.title", "Your Devices"), "Per-device quality, HDR, sync, and the profile this app opens.", "\uE7F4", "devices tv phone tablet browser hdr dolby vision sound delay lip sync who's watching profile picker remember profile launch"),
             ]),
@@ -1313,7 +1316,7 @@ _webhookPlexAuthCts?.Cancel();
         var entries = new (Button Button, string SearchText)[]
         {
             (PlaybackTab, "playback quality language skipping video spoken metadata auto skip intros credits recaps auto play next up show next up episodes seek rewind fast-forward audiobook intervals"),
-            (SubtitlesTab, "subtitles subtitle language behavior forced captions font size family color outline background opacity position preview"),
+            (SubtitlesTab, "subtitles subtitle language behavior forced captions font size family color outline background opacity position preview brightness hdr dolby vision"),
             (InterfaceTab, "navigation cards menu poster size card title year artwork primary menu title art logo clearlogo apply all devices"),
             (AccessibilityTab, "accessibility readability contrast motion transparency text size weight high contrast preview date time format clock"),
             (HomeScreenTab, "home screen sections layout rows continue watching next up recently added library order scope reset"),
@@ -3149,7 +3152,7 @@ _webhookPlexAuthCts?.Cancel();
         SubtitlePreviewLine2.FontSize = fontSize;
 
         // Font color
-        var fontColor = ColorFromHex(ViewModel.SubFontColor);
+        var fontColor = DimSubtitlePreview(ColorFromHex(ViewModel.SubFontColor));
         fontColor.A = (byte)Math.Round(ViewModel.SubTextOpacity * 2.55);
         var fontBrush = new SolidColorBrush(fontColor);
         SubtitlePreviewLine1.Foreground = fontBrush;
@@ -3178,7 +3181,7 @@ _webhookPlexAuthCts?.Cancel();
         // Background
         if (ViewModel.SubBackgroundStyle == "box")
         {
-            var bgColor = ColorFromHex(ViewModel.SubBackgroundColor);
+            var bgColor = DimSubtitlePreview(ColorFromHex(ViewModel.SubBackgroundColor));
             // B55: SubBackgroundOpacity is 0-100 integer — convert to 0-255 alpha.
             byte alpha = (byte)Math.Round(ViewModel.SubBackgroundOpacity * 2.55);
             var bgBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(alpha, bgColor.R, bgColor.G, bgColor.B));
@@ -3213,9 +3216,10 @@ _webhookPlexAuthCts?.Cancel();
         SubtitleOutlineColorSwatches.IsHitTestVisible = usesOutline;
     }
 
-    private void SubtitleSave_Click(object sender, RoutedEventArgs e)
+    private async void SubtitleSave_Click(object sender, RoutedEventArgs e)
     {
-        _ = ViewModel.SaveSubtitleAppearanceCommand.ExecuteAsync(null);
+        await ViewModel.SaveSubtitleAppearanceCommand.ExecuteAsync(null);
+        SyncSubtitleBrightnessControls();
     }
 
     private void SubtitleDiscard_Click(object sender, RoutedEventArgs e)

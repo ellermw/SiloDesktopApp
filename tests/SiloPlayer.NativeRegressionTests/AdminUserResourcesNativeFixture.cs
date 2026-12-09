@@ -174,6 +174,7 @@ internal static partial class AdminUserResourcesNativeFixture
             await RefreshAsync(context);
             await ScaledDisplayAsync(context);
             await ReviewFixAsync(context);
+            await BrightnessAsync(context);
             await HistoryImportAsync(context);
             if (Failures.Count > 0) throw new InvalidOperationException(Failures.Count + " scenario(s) failed: " + string.Join("; ", Failures));
             Program.Log("INFO: dialog-opening button presses: " + DialogClicks + "; dialogs opened by them: " + DialogsOpened + " (one press each)");

@@ -5,10 +5,21 @@ using System.Text.Json;
 namespace SiloPlayer.Core.Services;
 
 public sealed record SubtitlePreferenceSnapshot(ApiRequestContext Context, SubtitleAppearance Appearance,
-    string AppearanceSource, int OffsetMs, string OffsetSource, bool SupportsProfileTiming)
+    string AppearanceSource, int OffsetMs, string OffsetSource, bool SupportsProfileTiming,
+    bool SupportsBrightness = false, SubtitleBrightness? Brightness = null, string? BrightnessSource = null)
 {
     public bool IsAppearanceCustomized => AppearanceSource != "default";
+    /// <summary>100% for every range when the server has no brightness (older than revision 32) or has not answered for it.</summary>
+    public SubtitleBrightness EffectiveBrightness => SupportsBrightness ? Brightness ?? SubtitleBrightness.Default : SubtitleBrightness.Default;
+    /// <summary>The server answered for the key (official <c>isReady</c>).</summary>
+    public bool IsBrightnessReady => SupportsBrightness && BrightnessSource != null;
+    public bool IsBrightnessCustomized => IsBrightnessReady && BrightnessSource != "default";
+    /// <summary>The value came from this device's own row, so edits go there (official <c>isDeviceOverride</c>).</summary>
+    public bool IsBrightnessDeviceOverride => IsBrightnessReady && BrightnessSource == "profile_device";
 }
+
+/// <summary>A brightness value the server stored, and the row it now resolves from.</summary>
+public sealed record SubtitleBrightnessResult(SubtitleBrightness Value, string Source);
 
 /// <summary>Profile subtitle defaults, resolved for one captured account/device owner.</summary>
 public sealed class SubtitlePreferences(SettingsApi api)
@@ -70,26 +81,99 @@ public sealed class SubtitlePreferences(SettingsApi api)
     }
     public const string AppearanceKey = "playback.subtitle_appearance";
     public const string OffsetKey = "player.subtitle_sync_ms";
+    /// <summary>Settings contract revision 32 (official #5994).</summary>
+    public const string BrightnessKey = "playback.subtitle_brightness";
+    public const int BrightnessRevision = 32;
     public static int ClampOffset(int milliseconds) => Math.Clamp(milliseconds, -10000, 10000);
+
+    /// <summary>
+    /// Official <c>settingsCapabilitiesSupportKey</c>: the key is read and written only on API version 1 at revision 32 or
+    /// newer with batched effective reads. An older server's closed schema refuses the key, so it is never sent there.
+    /// </summary>
+    public static bool SupportsBrightness(SettingsContractCapabilities? capabilities) =>
+        capabilities is { ApiVersion: 1, SupportsBatchedEffective: true } && capabilities.Revision >= BrightnessRevision;
+
     public async Task<SubtitlePreferenceSnapshot> LoadAsync(ApiRequestContext context, CancellationToken ct = default)
     {
         SettingsContractCapabilities? capabilities;
         try { capabilities = await api.GetContractCapabilitiesAsync(context, ct); }
         catch (ApiException ex) when (ex.StatusCode == 404) { capabilities = null; }
         EnsureCurrent(context, ct);
-        var response = await api.GetContractEffectiveSettingsAsync(context, [AppearanceKey, OffsetKey], ct: ct);
+        var brightness = SupportsBrightness(capabilities);
+        string[] keys = brightness ? [AppearanceKey, OffsetKey, BrightnessKey] : [AppearanceKey, OffsetKey];
+        var response = await api.GetContractEffectiveSettingsAsync(context, keys, ct: ct);
         EnsureCurrent(context, ct);
-        return Read(context, response, capabilities is { ApiVersion: 1, Revision: >= 19 });
+        return Read(context, response, capabilities is { ApiVersion: 1, Revision: >= 19 }, brightness);
     }
 
     public static SubtitlePreferenceSnapshot Read(ApiRequestContext context, ContractEffectiveSettingsResponse response,
-        bool supportsProfileTiming)
+        bool supportsProfileTiming, bool supportsBrightness = false)
     {
         var appearance = response.Settings.FirstOrDefault(entry => entry.Key == AppearanceKey);
         var offset = response.Settings.FirstOrDefault(entry => entry.Key == OffsetKey);
+        var brightness = supportsBrightness ? response.Settings.FirstOrDefault(entry => entry.Key == BrightnessKey) : null;
         var milliseconds = offset?.Value.ValueKind == JsonValueKind.Number && offset.Value.TryGetInt32(out var value) ? ClampOffset(value) : 0;
         return new(context, SubtitleAppearance.Parse(appearance?.Value.GetRawText()), appearance?.Source ?? "default",
-            milliseconds, offset?.Source ?? "default", supportsProfileTiming);
+            milliseconds, offset?.Source ?? "default", supportsProfileTiming, supportsBrightness,
+            brightness == null ? null : SubtitleBrightness.Parse(brightness.Value), brightness?.Source);
+    }
+
+    /// <summary>
+    /// Saves the edited ranges (official <c>useSubtitleBrightnessSetting().save</c>). The PUT replaces the whole object and
+    /// another client may have changed an untouched range, so the current value is read first. The server picks one whole
+    /// row, so the edit goes to the row the effective value came from: a device with its own override keeps it (and its
+    /// other ranges); otherwise the profile row. Settings and the player edit one document, so their changes run in order
+    /// on one lane and none is dropped.
+    /// </summary>
+    public Task<SubtitleBrightnessResult> SaveBrightnessAsync(SubtitlePreferenceSnapshot snapshot,
+        IReadOnlyDictionary<SubtitleDynamicRange, int> patch, CancellationToken ct = default)
+    {
+        if (!snapshot.SupportsBrightness) throw new InvalidOperationException("Subtitle brightness is unavailable");
+        var edits = patch.ToDictionary(entry => entry.Key, entry => SubtitleBrightness.Clamp(entry.Value));
+        return SerializeBrightnessAsync(snapshot.Context, async () =>
+        {
+            var read = await ReadEffectiveBrightnessAsync(snapshot.Context, ct);
+            var scope = read.Source == "profile_device" ? "profile_device" : "profile";
+            var next = SubtitleBrightness.Parse(read.Value).Apply(edits);
+            await api.SetContractSettingValueAsync(snapshot.Context, BrightnessKey, scope, next.ToWire(), ct: ct);
+            return new SubtitleBrightnessResult(next, scope);
+        }, ct);
+    }
+
+    /// <summary>Clears the profile row and this device's row, then reads what now applies (official <c>reset</c>).</summary>
+    public Task<SubtitleBrightnessResult> ResetBrightnessAsync(SubtitlePreferenceSnapshot snapshot, CancellationToken ct = default)
+    {
+        if (!snapshot.SupportsBrightness) throw new InvalidOperationException("Subtitle brightness is unavailable");
+        return SerializeBrightnessAsync(snapshot.Context, async () =>
+        {
+            await api.ResetProfileDefaultAsync(snapshot.Context, BrightnessKey, ct);
+            EnsureCurrent(snapshot.Context, ct);
+            var read = await ReadEffectiveBrightnessAsync(snapshot.Context, ct);
+            return new SubtitleBrightnessResult(SubtitleBrightness.Parse(read.Value), read.Source);
+        }, ct);
+    }
+
+    private async Task<ContractEffectiveSettingEntry> ReadEffectiveBrightnessAsync(ApiRequestContext context, CancellationToken ct)
+    {
+        var response = await api.GetContractEffectiveSettingsAsync(context, [BrightnessKey], ct: ct);
+        EnsureCurrent(context, ct);
+        return response.Settings.FirstOrDefault(entry => entry.Key == BrightnessKey)
+            ?? throw new InvalidOperationException("Subtitle brightness has not loaded");
+    }
+
+    private async Task<T> SerializeBrightnessAsync<T>(ApiRequestContext context, Func<Task<T>> change, CancellationToken ct)
+    {
+        var intent = Reserve(context, BrightnessKey);
+        await intent.Lane.Gate.WaitAsync(ct);
+        try
+        {
+            EnsureCurrent(context, ct);
+            var result = await change();
+            EnsureCurrent(context, ct);
+            Publish(context, BrightnessKey, ct);
+            return result;
+        }
+        finally { intent.Lane.Gate.Release(); }
     }
 
     public async Task SaveAppearanceAsync(SubtitlePreferenceSnapshot snapshot, SubtitleAppearance value, CancellationToken ct = default)

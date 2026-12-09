@@ -61,7 +61,7 @@ public sealed class AdminUserResourceDeviceTests
     public void DefinitionsAreTheDeviceScopedManifestInOrderWithOnlyRetiredThemeWithheld()
     {
         var keys = AdminDevicePresentation.AllDefinitions.Select(x => x.Key).ToArray();
-        Assert.Equal(41, keys.Length);
+        Assert.Equal(42, keys.Length); // revision 32 adds playback.subtitle_brightness (official #5994)
         Assert.Equal("playback.buffering_quality_mode", keys[0]);
         Assert.DoesNotContain("ui.theme", keys);
         Assert.Contains("ui.text_scale", keys); Assert.Contains("nav.primary_menu", keys); Assert.Contains("playback.auto_skip_intro", keys); // shown, unlike the profile's own device screen
@@ -77,6 +77,27 @@ public sealed class AdminUserResourceDeviceTests
         Assert.Contains("player.audio_sync_ms", Keys("Chrome Web", "player.audio_sync_ms"));
         Assert.Contains("player.audio_sync_ms", Keys("Toaster OS")); // an unrecognized platform offers everything
         Assert.Contains("player.audio_sync_ms", Keys("iOS"));
+    }
+
+    [Fact]
+    public void SubtitleBrightnessIsOfferedOnlyFromSettingsRevision32()
+    {
+        // Official #5994: rows, editors and show-all keys are filtered by the contract revision first, so even a stored
+        // override of a newer key is not offered by an older server.
+        const string key = "playback.subtitle_brightness";
+        string[] Keys(int? revision, params string[] stored) => AdminDevicePresentation.ForPlatform("Windows", stored, revision).Select(x => x.Key).ToArray();
+        Assert.DoesNotContain(key, Keys(31));
+        Assert.DoesNotContain(key, Keys(31, key));
+        Assert.Contains(key, Keys(32));
+        Assert.Contains("ui.app_language", Keys(31)); Assert.DoesNotContain("ui.app_language", Keys(27, "ui.app_language"));
+        Assert.Contains(key, Keys(null)); // no revision given: the whole manifest, as before
+        Assert.False(AdminDevicePresentation.Supported(key, 31));
+        Assert.True(AdminDevicePresentation.Supported(key, 32));
+        Assert.True(AdminDevicePresentation.Supported("future.key", 1)); // a key the manifest does not know stays as it was
+        var definition = AdminDevicePresentation.Definition(key)!;
+        Assert.True(AdminDevicePresentation.IsStructured(definition));
+        Assert.Equal(Array.IndexOf(AdminDevicePresentation.AllDefinitions.Select(x => x.Key).ToArray(), "playback.subtitle_appearance") + 1, AdminDevicePresentation.Order(key));
+        Assert.Null(AdminDevicePresentation.RowAnomaly(key, """{"sdr":10,"hdr":100,"dolbyVision":40}""", true, new Dictionary<string, AdminSettingAnomaly>(), null));
     }
 
     [Fact]

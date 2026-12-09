@@ -1201,7 +1201,7 @@ public partial class PlayerService : IDisposable
 
             // Font color — mpv accepts "#RRGGBB" (alpha defaults to FF).
             var textAlpha = (int)Math.Round(Math.Clamp(a.TextOpacity, 1, 100) * 2.55);
-            _mpv.SetProperty("sub-color", $"#{textAlpha:X2}{NormalizeHex(a.FontColor).TrimStart('#')}");
+            _mpv.SetProperty("sub-color", DimSubtitleColor($"#{textAlpha:X2}{NormalizeHex(a.FontColor).TrimStart('#')}"));
 
             // Background color + opacity. mpv uses "#AARRGGBB" where AA is
             // hex alpha (0x00 = transparent, 0xFF = opaque).
@@ -1211,7 +1211,7 @@ public partial class PlayerService : IDisposable
                 string bgHex = NormalizeHex(a.BackgroundColor);
                 // Strip leading "#" and prepend alpha.
                 string argb = $"#{alpha:X2}{bgHex.TrimStart('#')}";
-                _mpv.SetProperty("sub-back-color", argb);
+                _mpv.SetProperty("sub-back-color", DimSubtitleColor(argb));
                 _mpv.SetProperty("sub-border-size", "0");
                 _mpv.SetProperty("sub-shadow-offset", "0");
             }
@@ -1220,7 +1220,7 @@ public partial class PlayerService : IDisposable
                 // Fully transparent background, heavy border.
                 _mpv.SetProperty("sub-back-color", "#00000000");
                 _mpv.SetProperty("sub-border-size", "3");
-                _mpv.SetProperty("sub-border-color", $"#FF{NormalizeHex(a.TextOutlineColor).TrimStart('#')}");
+                _mpv.SetProperty("sub-border-color", DimSubtitleColor($"#FF{NormalizeHex(a.TextOutlineColor).TrimStart('#')}"));
                 _mpv.SetProperty("sub-shadow-offset", "0");
             }
             else if (a.BackgroundStyle == "shadow")
@@ -1228,7 +1228,7 @@ public partial class PlayerService : IDisposable
                 _mpv.SetProperty("sub-back-color", "#00000000");
                 _mpv.SetProperty("sub-border-size", "0");
                 _mpv.SetProperty("sub-shadow-offset", "2");
-                _mpv.SetProperty("sub-shadow-color", "#80000000");
+                _mpv.SetProperty("sub-shadow-color", DimSubtitleColor("#80000000"));
             }
             else // "none"
             {
@@ -1241,7 +1241,7 @@ public partial class PlayerService : IDisposable
             if (a.TextOutline)
             {
                 _mpv.SetProperty("sub-border-size", "2");
-                _mpv.SetProperty("sub-border-color", $"#FF{NormalizeHex(a.TextOutlineColor).TrimStart('#')}");
+                _mpv.SetProperty("sub-border-color", DimSubtitleColor($"#FF{NormalizeHex(a.TextOutlineColor).TrimStart('#')}"));
             }
 
             // Position (bottom / lower-third / top).
@@ -1252,6 +1252,7 @@ public partial class PlayerService : IDisposable
                 _mpv.SetProperty("sub-margin-y", "22");
         }
         catch (Exception ex) { LogToFile("state_trace.txt", $"ApplySubtitleAppearance error: {ex.Message}"); }
+        PushImageSubtitlePeak(_mpv);
     }
 
     private static string NormalizeHex(string hex)
@@ -5528,6 +5529,7 @@ public partial class PlayerService : IDisposable
         if (_mpvDirectStreamErrorHandler != null) _mpv.DirectStreamError -= _mpvDirectStreamErrorHandler;
         if (_mpvErrorHandler != null) _mpv.Error -= _mpvErrorHandler;
         _mpv.ScriptMessageReceived -= OnScriptMessage;
+        UnwireSubtitleDynamicRange();
     }
 
     private async Task EnsureSubtitleAppearanceLoadedAsync(CancellationToken ct)
@@ -5963,6 +5965,7 @@ public partial class PlayerService : IDisposable
             catch (Exception ex) { LogToFile("state_trace.txt", $"WebSocket connect failed: {ex.Message}"); }
         };
         _mpv.FileLoaded += _mpvFileLoadedHandler;
+        WireSubtitleDynamicRange(_mpv);
 
         _mpvPlaybackRestartedHandler = () =>
         {

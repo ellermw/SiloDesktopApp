@@ -6,6 +6,7 @@
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     xmlns:loc="using:SiloPlayer.Services"
+    xmlns:helpers="using:SiloPlayer.Helpers"
     mc:Ignorable="d"
     Title=""
     Background="#F1111114"
@@ -107,6 +108,71 @@
             VerticalScrollBarVisibility="Auto"
             HorizontalScrollBarVisibility="Disabled">
             <StackPanel Spacing="22" Padding="0,0,4,0">
+
+                <!-- Brightness section (official #5994): the profile panel on a settings revision 32 server only -->
+                <StackPanel x:Name="BrightnessSection" Spacing="12" Visibility="Collapsed">
+                    <TextBlock
+                        x:Name="BrightnessSectionText"
+                        Text="BRIGHTNESS"
+                        FontSize="10.5"
+                        FontWeight="SemiBold"
+                        CharacterSpacing="200"
+                        Foreground="{StaticResource PanelSectionLabel}" />
+                    <Border x:Name="BrightnessRangeChip" HorizontalAlignment="Left" helpers:RoundedBadge.Radius="999"
+                            Background="#1AFFFFFF" Padding="10,4">
+                        <TextBlock x:Name="BrightnessRangeText" Text="Playing in SDR" FontSize="12" Foreground="White"
+                                   TextWrapping="Wrap" />
+                    </Border>
+                    <TextBlock x:Name="BrightnessDescriptionText"
+                               FontSize="13" TextWrapping="Wrap" Foreground="#A6FFFFFF" />
+                    <Grid ColumnSpacing="16">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="100" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="BrightnessSdrLabel" Grid.Column="0" Text="SDR" FontSize="13"
+                                   VerticalAlignment="Center" Foreground="{StaticResource PanelRowLabel}" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                            <NumberBox x:Name="BrightnessSdrBox" Minimum="10" Maximum="100"
+                                       Width="64" SmallChange="1" SpinButtonPlacementMode="Hidden"
+                                       AutomationProperties.Name="SDR"
+                                       ValueChanged="BrightnessChanged" />
+                            <TextBlock Text="%" VerticalAlignment="Center" Foreground="{StaticResource PanelRowLabel}" />
+                        </StackPanel>
+                    </Grid>
+                    <Grid ColumnSpacing="16">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="100" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="BrightnessHdrLabel" Grid.Column="0" Text="HDR" FontSize="13"
+                                   VerticalAlignment="Center" Foreground="{StaticResource PanelRowLabel}" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                            <NumberBox x:Name="BrightnessHdrBox" Minimum="10" Maximum="100"
+                                       Width="64" SmallChange="1" SpinButtonPlacementMode="Hidden"
+                                       AutomationProperties.Name="HDR"
+                                       ValueChanged="BrightnessChanged" />
+                            <TextBlock Text="%" VerticalAlignment="Center" Foreground="{StaticResource PanelRowLabel}" />
+                        </StackPanel>
+                    </Grid>
+                    <Grid ColumnSpacing="16">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="100" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="BrightnessDolbyVisionLabel" Grid.Column="0" Text="Dolby Vision" FontSize="13"
+                                   VerticalAlignment="Center" Foreground="{StaticResource PanelRowLabel}" TextWrapping="Wrap" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                            <NumberBox x:Name="BrightnessDolbyVisionBox" Minimum="10" Maximum="100"
+                                       Width="64" SmallChange="1" SpinButtonPlacementMode="Hidden"
+                                       AutomationProperties.Name="Dolby Vision"
+                                       ValueChanged="BrightnessChanged" />
+                            <TextBlock Text="%" VerticalAlignment="Center" Foreground="{StaticResource PanelRowLabel}" />
+                        </StackPanel>
+                    </Grid>
+                </StackPanel>
+
+                <Border x:Name="BrightnessDivider" Height="1" Background="{StaticResource PanelDivider}" Visibility="Collapsed" />
 
                 <!-- Text section -->
                 <StackPanel Spacing="12">

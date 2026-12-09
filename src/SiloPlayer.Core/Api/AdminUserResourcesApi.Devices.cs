@@ -45,7 +45,7 @@ public sealed partial class AdminUserResourcesApi
         try
         {
             if (response.Body.Text("key") != key || response.Body.Text("scope") != "profile_device" || response.Body.Text("profile_id") != profileId || response.Body.Text("device_id") != deviceId ||
-                response.Body.Member("value") is not { } stored || (key == "playback.subtitle_appearance" && stored.ValueKind != JsonValueKind.Object))
+                response.Body.Member("value") is not { } stored || (key is "playback.subtitle_appearance" or "playback.subtitle_brightness" && stored.ValueKind != JsonValueKind.Object))
                 throw new AdminResourceOutcomeUnknownException();
             if (key == "playback.subtitle_appearance") _ = SubtitleAppearance.ParseStored(stored);
         }

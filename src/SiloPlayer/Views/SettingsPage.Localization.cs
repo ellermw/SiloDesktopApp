@@ -65,6 +65,7 @@ public sealed partial class SettingsPage
         RefreshRetained(SynchronizeQualityDescription);
         RefreshRetained(() => UpdateAccountPasswordPanel());
         RefreshRetained(RefreshWebhookActionLabels);
+        RefreshRetained(SyncSubtitleBrightnessControls);
 
         // Text built in code already used the language of its first build; rebuild
         // only after the language actually changes (not on the first load, where an
