@@ -95,19 +95,20 @@ public sealed partial class AdminCollectionsPage
             var query = filter.Text.Trim();
             var lists = ServerOwnLists;
             var shown = MDBListAccountLists.Filter(lists ?? [], query);
-            var picked = config["url"]?.ToString();
+            var picked = CollectionImportPolicy.CleanMDBListLink(config["url"]?.ToString());
             foreach (var list in shown)
             {
                 var feed = MDBListAccountLists.Feed(list);
+                var pickId = MDBListAccountLists.PickId(list);
                 var row = CollectionPickRow.Create(list, picked == feed, "server-mdblist-own-" + GetHashCode());
                 AutomationIdOf(row, "CollectionMdbListOwnPick_" + list.Url);
                 row.Checked += (_, _) =>
                 {
-                    if (config["url"]?.ToString() == feed) return;
-                    config["url"] = feed; config["mode"] = "mdblist_json"; draft["source_url"] = feed;
+                    if (string.Equals(Controller.MdbListTypedLink, feed, StringComparison.Ordinal) && _mdbListPickId == pickId) return;
+                    Controller.SetMdbListLink(feed);
                     // A pick fills the name only where nothing was typed; an account list has no description.
                     if (string.IsNullOrWhiteSpace(draft["title"]?.ToString())) draft["title"] = list.Name;
-                    _mdbListPickId = MDBListAccountLists.PickId(list);
+                    _mdbListPickId = pickId;
                     RenderEditor();
                 };
                 rows.Children.Add(row);

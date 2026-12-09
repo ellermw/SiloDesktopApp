@@ -1275,6 +1275,113 @@ internal static class AdminCollectionsNativeFixture
                 await Until(() => Texts(page).Any(t => t.StartsWith("Collection saved")), "saved");
                 await BackToListAsync();
             });
+            // Official #5933: MDBList order segmented control, link rules, untouched stored links and Custom Order sort=usort.
+            await Step("synced list editor: MDBList order for new and saved lists", async () =>
+            {
+                async Task SelectRadio(RadioButton button)
+                {
+                    (FrameworkElementAutomationPeer.CreatePeerForElement(button) as ISelectionItemProvider)!.Select();
+                    await Task.Delay(120);
+                }
+                foreach (var width in new[] { 1440, 560 })
+                {
+                    window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(width, 900)); await Task.Delay(250);
+
+                    // New MDBList list: control starts hidden, appears on valid link on MDBList ranking, sends sort=usort on Custom order.
+                    await OpenAsync(AdminRouteRequest.CollectionNew().WithQuery("libraryId", "1").WithQuery("type", "synced").WithQuery("source", "mdblist"), "CollectionListUrl");
+                    var orderGroup = Find<Border>(page, "CollectionMdbListOrder")!;
+                    var rank = Find<RadioButton>(page, "CollectionMdbListOrderRank")!;
+                    var custom = Find<RadioButton>(page, "CollectionMdbListOrderCustom")!;
+                    var orderPanel = (FrameworkElement)((FrameworkElement)orderGroup.Parent!).Parent!;
+                    Check(orderPanel.Visibility == Visibility.Collapsed, $"new/{width}: MDBList order is hidden until an MDBList link is entered");
+
+                    await SetText(Find<TextBox>(page, "CollectionListUrl")!, "https://mdblist.com/lists/user/top-watched");
+                    Check(orderPanel.Visibility == Visibility.Visible && rank.IsChecked == true && custom.IsChecked != true, $"new/{width}: valid MDBList link shows MDBList order on MDBList ranking");
+                    Check(Texts(page).Contains("MDBList order") && Texts(page).Contains("Custom order follows the order set by hand with Custom Order on the list's MDBList page. Keep MDBList ranking for lists nobody reordered. Private lists always come in MDBList ranking. To show titles in this order, keep Order set to List order."),
+                        $"new/{width}: MDBList order label and help match official en.json");
+
+                    await SelectRadio(custom);
+                    Check(custom.IsChecked == true && rank.IsChecked != true, $"new/{width}: Custom order can be selected");
+                    orderGroup.StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = .5, AnimationDesired = false });
+                    await Task.Delay(250);
+                    var newBounds = orderGroup.TransformToVisual(shell).TransformBounds(new(0, 0, orderGroup.ActualWidth, orderGroup.ActualHeight));
+                    Check(newBounds.Left >= 0 && newBounds.Right <= width + .5, $"new/{width}: MDBList order fits inside window ({newBounds.Right:0.#} <= {width})");
+                    await CaptureAsync(shell, $"admin-collections-mdblist-order-new-{width}.png");
+
+                    if (width == 1440)
+                    {
+                        await SetText(Find<TextBox>(page, "CollectionName")!, "Custom Order Import");
+                        var importCount = server.Sent("POST", "/api/v2/admin/collections/import/mdblist").Count();
+                        await Click(Find<Button>(page, "CollectionEditorSave"));
+                        await Until(() => server.Sent("POST", "/api/v2/admin/collections/import/mdblist").Count() > importCount, "custom order import posted");
+                        var importBody = JsonNode.Parse(server.Sent("POST", "/api/v2/admin/collections/import/mdblist").Last().Body)!;
+                        Check(importBody["url"]?.ToString() == "https://mdblist.com/lists/user/top-watched?sort=usort", "new admin import with Custom order sends ?sort=usort");
+                        await Until(() => page.Controller.Editor?.Value["id"]?.ToString().StartsWith("imp") == true, "custom order import loaded");
+                        await BackToListAsync();
+                    }
+                    else
+                    {
+                        page.Controller.Discard();
+                        await BackToListAsync();
+                    }
+
+                    // Saved MDBList list with sort=usort&sortorder=desc: opens on Custom order, keeps untouched link on rename.
+                    server.Collections["c3"]["source_url"] = "https://mdblist.com/lists/user/sitcoms/json?sort=usort&sortorder=desc";
+                    server.Collections["c3"]["source_config"] = JsonNode.Parse("""{"mode":"mdblist_json","url":"https://mdblist.com/lists/user/sitcoms/json?sort=usort&sortorder=desc"}""")!.AsObject();
+                    await OpenAsync(AdminRouteRequest.CollectionEditor("c3").WithQuery("libraryId", "1"), "CollectionListUrl");
+                    orderGroup = Find<Border>(page, "CollectionMdbListOrder")!;
+                    rank = Find<RadioButton>(page, "CollectionMdbListOrderRank")!;
+                    custom = Find<RadioButton>(page, "CollectionMdbListOrderCustom")!;
+                    Check(custom.IsChecked == true && rank.IsChecked != true, $"saved/{width}: saved Custom Order list opens on Custom order");
+                    Check(Find<TextBox>(page, "CollectionListUrl")!.Text == "https://mdblist.com/lists/user/sitcoms/json?sortorder=desc", $"saved/{width}: saved URL box hides sort=usort while keeping other query params");
+                    orderGroup.StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = .5, AnimationDesired = false });
+                    await Task.Delay(250);
+                    var savedBounds = orderGroup.TransformToVisual(shell).TransformBounds(new(0, 0, orderGroup.ActualWidth, orderGroup.ActualHeight));
+                    Check(savedBounds.Left >= 0 && savedBounds.Right <= width + .5, $"saved/{width}: saved MDBList order fits inside window ({savedBounds.Right:0.#} <= {width})");
+                    await CaptureAsync(shell, $"admin-collections-mdblist-order-saved-{width}.png");
+
+                    if (width == 1440)
+                    {
+                        // Rename only: sends the untouched stored link.
+                        await SetText(Find<TextBox>(page, "CollectionName")!, "Fixture synced renamed");
+                        var patches = server.Sent("PATCH", "/api/v2/admin/collections/c3").Count();
+                        await Click(Find<Button>(page, "CollectionEditorSave"));
+                        await Until(() => server.Sent("PATCH", "/api/v2/admin/collections/c3").Count() > patches && page.IsHitTestVisible && !page.Controller.Dirty, "rename saved");
+                        var renamePatch = JsonNode.Parse(server.Sent("PATCH", "/api/v2/admin/collections/c3").Last().Body)!;
+                        Check(renamePatch["source_url"]?.ToString() == "https://mdblist.com/lists/user/sitcoms/json?sort=usort&sortorder=desc"
+                            && renamePatch["source_config"]?["url"]?.ToString() == "https://mdblist.com/lists/user/sitcoms/json?sort=usort&sortorder=desc",
+                            "rename-only save sends the untouched stored MDBList link");
+
+                        // Turning off Custom order keeps sortorder=desc and removes sort=usort.
+                        rank = Find<RadioButton>(page, "CollectionMdbListOrderRank")!;
+                        await SelectRadio(rank);
+                        patches = server.Sent("PATCH", "/api/v2/admin/collections/c3").Count();
+                        await Click(Find<Button>(page, "CollectionEditorSave"));
+                        await Until(() => server.Sent("PATCH", "/api/v2/admin/collections/c3").Count() > patches && page.IsHitTestVisible && !page.Controller.Dirty, "rank saved");
+                        var rankPatch = JsonNode.Parse(server.Sent("PATCH", "/api/v2/admin/collections/c3").Last().Body)!;
+                        Check(rankPatch["source_url"]?.ToString() == "https://mdblist.com/lists/user/sitcoms/json?sortorder=desc"
+                            && rankPatch["source_config"]?["url"]?.ToString() == "https://mdblist.com/lists/user/sitcoms/json?sortorder=desc",
+                            "turning off Custom order removes sort=usort while keeping sortorder=desc");
+
+                        // Turning Custom order back on puts sort=usort back while keeping sortorder=desc.
+                        custom = Find<RadioButton>(page, "CollectionMdbListOrderCustom")!;
+                        await SelectRadio(custom);
+                        patches = server.Sent("PATCH", "/api/v2/admin/collections/c3").Count();
+                        await Click(Find<Button>(page, "CollectionEditorSave"));
+                        await Until(() => server.Sent("PATCH", "/api/v2/admin/collections/c3").Count() > patches && page.IsHitTestVisible && !page.Controller.Dirty, "custom saved");
+                        var customPatch = JsonNode.Parse(server.Sent("PATCH", "/api/v2/admin/collections/c3").Last().Body)!;
+                        Check(customPatch["source_url"]?.ToString() == "https://mdblist.com/lists/user/sitcoms/json?sortorder=desc&sort=usort"
+                            && customPatch["source_config"]?["url"]?.ToString() == "https://mdblist.com/lists/user/sitcoms/json?sortorder=desc&sort=usort",
+                            "turning Custom order on adds sort=usort while keeping sortorder=desc");
+                    }
+                    await BackToListAsync();
+                }
+                // Restore c3 to its original fixture state and viewport width.
+                server.Collections["c3"]["title"] = "Fixture synced";
+                server.Collections["c3"]["source_url"] = "https://mdblist.com/lists/a/b/json";
+                server.Collections["c3"]["source_config"] = JsonNode.Parse("""{"mode":"mdblist_json","url":"https://mdblist.com/lists/a/b/json"}""")!.AsObject();
+                window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1440, 900)); await Task.Delay(250);
+            });
             await Step("a rejected staged title leaves an editor whose later edits are saved", async () =>
             {
                 await OpenAsync(AdminRouteRequest.CollectionNew().WithQuery("libraryId", "1").WithQuery("type", "manual").WithQuery("view", "list"), "CollectionName");

@@ -1,6 +1,7 @@
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml.Automation;
 using SiloPlayer.Controls;
+using SiloPlayer.Core.Services;
 using SiloPlayer.Helpers;
 using SiloPlayer.Services;
 
@@ -67,6 +68,72 @@ public sealed partial class CollectionEditorPage
     } };
 
     private Border SyncedDivider(FrameworkElement child) => new() { Child = child, Padding = new(0, 16, 0, 0), BorderThickness = new(0, 1, 0, 0), BorderBrush = CurrentBrush("BorderBrush") };
+
+    /// <summary>
+    /// Which order an MDBList list's titles come in: MDBList ranking (default) or Custom order
+    /// (official <c>MDBListOrderField</c>, silo-server #5933).
+    /// </summary>
+    private StackPanel BuildMdbListOrderField(
+        string groupName,
+        MDBListFeedOrder value,
+        Action<MDBListFeedOrder> changed,
+        out RadioButton rankButton,
+        out RadioButton customButton,
+        string automationPrefix)
+    {
+        var rankLabel = CollectionText.Get("web.collections.syncedList.listOrderRank", "MDBList ranking");
+        var customLabel = CollectionText.Get("web.collections.syncedList.listOrderCustom", "Custom order");
+        var rank = SyncedSourceTab(rankLabel, value == MDBListFeedOrder.Rank);
+        var custom = SyncedSourceTab(customLabel, value == MDBListFeedOrder.Custom);
+        rank.Height = custom.Height = 36;
+        rank.GroupName = custom.GroupName = groupName;
+        CollectionText.KeyedContent(rank, "web.collections.syncedList.listOrderRank");
+        CollectionText.KeyedContent(custom, "web.collections.syncedList.listOrderCustom");
+        AutomationProperties.SetAutomationId(rank, automationPrefix + "Rank");
+        AutomationProperties.SetAutomationId(custom, automationPrefix + "Custom");
+        Localized.SetName(rank, "web.collections.syncedList.listOrderRank");
+        Localized.SetName(custom, "web.collections.syncedList.listOrderCustom");
+        rank.Checked += (_, _) => changed(MDBListFeedOrder.Rank);
+        custom.Checked += (_, _) => changed(MDBListFeedOrder.Custom);
+        rankButton = rank;
+        customButton = custom;
+
+        var row = new WrapPanel { HorizontalSpacing = 4, VerticalSpacing = 4 };
+        row.Children.Add(rank);
+        row.Children.Add(custom);
+        var segmented = new Border
+        {
+            Child = row,
+            Padding = new(4),
+            CornerRadius = new(12),
+            Background = CurrentBrush("SurfaceBrush"),
+            HorizontalAlignment = HorizontalAlignment.Left,
+        };
+        AutomationProperties.SetAutomationId(segmented, automationPrefix);
+        AutomationProperties.SetName(segmented, CollectionText.Get("web.collections.syncedList.listOrder", "MDBList order"));
+        Localized.SetName(segmented, "web.collections.syncedList.listOrder");
+
+        var help = CollectionText.Keyed(new TextBlock
+        {
+            Text = "Custom order follows the order set by hand with Custom Order on the list's MDBList page. Keep MDBList ranking for lists nobody reordered. Private lists always come in MDBList ranking. To show titles in this order, keep Order set to List order.",
+            FontSize = 12.5,
+            LineHeight = 18.75,
+            LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
+            Foreground = CurrentBrush("SecondaryTextBrush"),
+            TextWrapping = TextWrapping.Wrap,
+        }, "web.collections.syncedList.listOrderHelp");
+        AutomationProperties.SetAutomationId(help, automationPrefix + "Help");
+
+        return new StackPanel
+        {
+            Spacing = 6,
+            Children =
+            {
+                Field("web.collections.syncedList.listOrder", "MDBList order", segmented),
+                help,
+            },
+        };
+    }
 
     private FrameworkElement BuildSyncedOrder()
     {

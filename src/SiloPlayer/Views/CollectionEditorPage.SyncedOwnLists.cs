@@ -185,9 +185,9 @@ public sealed partial class CollectionEditorPage
             row.Checked += (_, _) =>
             {
                 var pick = MDBListAccountLists.Pick(list);
-                _pickingTemplate = true; _syncedPick = pick; _syncedLink.Text = pick.Mdblist!.Url;
+                _pickingTemplate = true; ApplyPickedMdbListLink(pick.Mdblist!.Url); _syncedPick = pick; _syncedLink.Text = pick.Mdblist!.Url;
                 ApplySyncedPickFields(list.Name, "", null, "");
-                _pickingTemplate = false; RefreshSyncedLibraries(); UpdateCurrentEditor();
+                _pickingTemplate = false; UpdateNewMdbListOrderUi(); RefreshSyncedLibraries(); UpdateCurrentEditor();
             };
             _syncedChoices.Children.Add(row);
         }

@@ -4,6 +4,7 @@ using Microsoft.UI.Xaml.Automation;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Collections;
+using SiloPlayer.Core.Services;
 using SiloPlayer.ViewModels;
 using SiloPlayer.Helpers;
 using SiloPlayer.Services;
@@ -37,6 +38,12 @@ public sealed partial class CollectionEditorPage
     private CollectionCapabilitiesResponse? _creationCapabilities;
     private bool _pickingTemplate;
     private readonly Dictionary<string, string> _sourceLinks = new();
+    private MDBListFeedOrder _syncedMdbListOrder = MDBListFeedOrder.Rank;
+    private string _previousSyncedMdbListLink = "";
+    private StackPanel? _syncedMdbListOrderField;
+    private RadioButton? _syncedMdbListRank;
+    private RadioButton? _syncedMdbListCustom;
+    private bool _updatingNewMdbListOrder;
 
     private async Task ConfigureSyncedCreationAsync()
     {
@@ -61,7 +68,7 @@ public sealed partial class CollectionEditorPage
         {
             if (!offeredSources.Contains(source)) continue;
             var button = CollectionText.KeyedContent(SyncedSourceTab(label, source == _syncedSource), "web.collections.types." + key);
-            button.Checked += (_, _) => { _sourceLinks[_syncedSource] = _syncedLink.Text; _syncedSource = source; _syncedPick = null; _syncedLink.Text = _sourceLinks.GetValueOrDefault(source, ""); RenderSyncedSource(); }; tabs.Children.Add(button);
+            button.Checked += (_, _) => { _sourceLinks[_syncedSource] = _syncedLink.Text; _syncedSource = source; _syncedPick = null; _pickingTemplate = true; _syncedLink.Text = _sourceLinks.GetValueOrDefault(source, ""); _pickingTemplate = false; RenderSyncedSource(); }; tabs.Children.Add(button);
         }
         _syncedBody.Children.Add(new Border { Child = tabs, Padding = new(4), CornerRadius = new(12), Background = CurrentBrush("SurfaceBrush"), HorizontalAlignment = HorizontalAlignment.Left });
         _listSearch.IsEnabled = _creationCapabilities?.MdblistSearch == true;
@@ -87,10 +94,29 @@ public sealed partial class CollectionEditorPage
             // A link filled by that pick still belongs to the same selection.
             if (_syncedSource != "tmdb" && !_pickingTemplate && !string.Equals(_syncedLink.Text, pickedLink, StringComparison.Ordinal))
             { _syncedPick = null; ApplySyncedPickFields("", "", null, ""); }
+            if (_syncedSource == "mdblist" && !_pickingTemplate)
+            {
+                if (!string.Equals(_syncedLink.Text, _previousSyncedMdbListLink, StringComparison.Ordinal))
+                {
+                    _syncedMdbListOrder = MDBListOrder.AfterLinkChange(_previousSyncedMdbListLink, _syncedLink.Text, _syncedMdbListOrder);
+                    _previousSyncedMdbListLink = _syncedLink.Text;
+                }
+                UpdateNewMdbListOrderUi();
+                UpdateDirtyDock();
+            }
         };
         _syncedLink.MinHeight = 0; _syncedLink.Height = 44; _syncedLink.FontSize = 14;
         _syncedLinkField = Field(null, "Or paste any MDBList link", _syncedLink); _syncedBody.Children.Add(_syncedLinkField);
         BuildMdblistAccountUi();
+        _syncedMdbListOrderField = BuildMdbListOrderField(
+            "synced-new-mdblist-order-" + GetHashCode(),
+            _syncedMdbListOrder,
+            order => { if (_updatingNewMdbListOrder) return; _syncedMdbListOrder = order; UpdateDirtyDock(); },
+            out _syncedMdbListRank,
+            out _syncedMdbListCustom,
+            "CollectionMdbListOrder");
+        _syncedMdbListOrderField.Visibility = Visibility.Collapsed;
+        _syncedBody.Children.Add(_syncedMdbListOrderField);
         foreach (var (key, label) in new[] { ("trending", "Trending"), ("popular", "Popular"), ("top_rated", "Top rated"), ("now_playing", "Now playing"), ("upcoming", "Upcoming"), ("airing_today", "Airing today"), ("on_the_air", "On the air") })
             _chartPreset.Items.Add(new ComboBoxItem { Content = label, Tag = key });
         _chartWindow.Items.Add(new ComboBoxItem { Content = "Today", Tag = "day" }); _chartWindow.Items.Add(new ComboBoxItem { Content = "This week", Tag = "week" }); _chartWindow.SelectedIndex = 0;
@@ -158,6 +184,7 @@ public sealed partial class CollectionEditorPage
         _listSearchPanel.Visibility = _syncedSource == "mdblist" ? Visibility.Visible : Visibility.Collapsed;
         BuildSyncedThemes();
         UpdateMdblistViewControls();
+        UpdateNewMdbListOrderUi();
         RefreshSyncedLibraries();
         if (_syncedLinkField != null) _syncedLinkField.Visibility = _syncedSource == "tmdb" ? Visibility.Collapsed : Visibility.Visible;
         _syncedLink.PlaceholderText = _syncedSource == "mdblist" ? "https://mdblist.com/lists/…" : CollectionText.Get("web.collections.copy.pasteTmdbListLink", "Paste a public TMDB list link or list ID");
@@ -190,8 +217,13 @@ public sealed partial class CollectionEditorPage
                     _chartMedia.SelectedItem = _chartMedia.Items.OfType<ComboBoxItem>().FirstOrDefault(item => Equals(item.Tag, pick.Tmdb.MediaType));
                     _chartWindow.SelectedIndex = pick.Tmdb.TimeWindow == "week" ? 1 : 0;
                 }
-                else _syncedLink.Text = pick.Mdblist?.Url ?? pick.TmdbList?.Url ?? "";
-                _syncedPick = pick; _pickingTemplate = false; RefreshSyncedLibraries(); UpdateCurrentEditor();
+                else
+                {
+                    var pickedUrl = pick.Mdblist?.Url ?? pick.TmdbList?.Url ?? "";
+                    if (pick.Source == "mdblist") ApplyPickedMdbListLink(pickedUrl);
+                    _syncedLink.Text = pickedUrl;
+                }
+                _syncedPick = pick; _pickingTemplate = false; UpdateNewMdbListOrderUi(); RefreshSyncedLibraries(); UpdateCurrentEditor();
             };
             _syncedChoices.Children.Add(row);
         }
@@ -204,7 +236,7 @@ public sealed partial class CollectionEditorPage
                 var url = (list.Url ?? $"https://mdblist.com/lists/{list.UserName}/{list.Slug}").TrimEnd('/');
                 if (!url.EndsWith("/json", StringComparison.OrdinalIgnoreCase)) url += "/json";
                 var row = new RadioButton { GroupName = "personal-list-" + GetHashCode(), Content = new StackPanel { Spacing = 2, Children = { new TextBlock { Text = list.Name, FontSize = 14.5, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, TextReadingOrder = TextReadingOrder.DetectFromContent }, new TextBlock { Text = CollectionText.Get("web.collections.templateGallery.byUser", $"by {list.UserName}", ("user", list.UserName)) + " · " + CollectionText.Titles(list.Items), FontSize = 12.5, Foreground = CurrentBrush("SecondaryTextBrush") } } } };
-                row.Checked += (_, _) => { _pickingTemplate = true; _syncedLink.Text = url; _syncedPick = new() { Source = "mdblist", MediaKind = list.Mediatype == "show" ? "tv" : list.Mediatype, Mdblist = new() { Url = url } }; ApplySyncedPickFields(list.Name, list.Description, null, ""); _pickingTemplate = false; RefreshSyncedLibraries(); UpdateCurrentEditor(); };
+                row.Checked += (_, _) => { _pickingTemplate = true; ApplyPickedMdbListLink(url); _syncedLink.Text = url; _syncedPick = new() { Source = "mdblist", MediaKind = list.Mediatype == "show" ? "tv" : list.Mediatype, Mdblist = new() { Url = url } }; ApplySyncedPickFields(list.Name, list.Description, null, ""); _pickingTemplate = false; UpdateNewMdbListOrderUi(); RefreshSyncedLibraries(); UpdateCurrentEditor(); };
                 _syncedChoices.Children.Add(row);
             }
         }
@@ -267,7 +299,7 @@ public sealed partial class CollectionEditorPage
             var draft = new TemplateImportDraft
             {
                 Template = pick, Title = ViewModel.Name, Description = ViewModel.Description, MaxItems = int.TryParse(ViewModel.MaxItemsText, out var max) ? max : null,
-                LibraryIds = ViewModel.SelectedLibraryIds.ToList(), IsShared = ViewModel.IsShared, MDBListUrl = _syncedLink.Text, TMDBListUrl = _syncedLink.Text,
+                LibraryIds = ViewModel.SelectedLibraryIds.ToList(), IsShared = ViewModel.IsShared, MDBListUrl = _syncedLink.Text, MdbListOrder = _syncedMdbListOrder, TMDBListUrl = _syncedLink.Text,
                 SyncSchedule = ViewModel.SyncSchedule, PosterUrl = poster is { Length: > 0 } || ViewModel.RemovePosterOnSave ? null : !string.IsNullOrWhiteSpace(ViewModel.PosterSourceUrl) ? ViewModel.PosterSourceUrl : _syncedPickedPosterUrl, DisplayQueryDefinition = ViewModel.CaptureDisplayQuery()
             };
             if (_creationCapabilities?.CollectionDefaultSort == true)
@@ -288,5 +320,25 @@ public sealed partial class CollectionEditorPage
             if (visible || poster is { Length: > 0 }) { ViewModel.IsSaving = false; await ViewModel.SaveCommand.ExecuteAsync(null); }
         }
         finally { ViewModel.IsSaving = false; UpdateCurrentEditor(); }
+    }
+
+    private void ApplyPickedMdbListLink(string url)
+    {
+        _syncedMdbListOrder = MDBListOrder.AfterLinkChange(_previousSyncedMdbListLink, url, _syncedMdbListOrder);
+        _previousSyncedMdbListLink = url;
+    }
+
+    private void UpdateNewMdbListOrderUi()
+    {
+        if (_syncedMdbListOrderField == null || _syncedMdbListRank == null || _syncedMdbListCustom == null) return;
+        var hasMdbList = _syncedSource == "mdblist" && (_syncedPick?.Source == "mdblist" || CollectionImportPolicy.IsMDBListUrl(_syncedLink.Text));
+        _syncedMdbListOrderField.Visibility = hasMdbList ? Visibility.Visible : Visibility.Collapsed;
+        _updatingNewMdbListOrder = true;
+        try
+        {
+            _syncedMdbListRank.IsChecked = _syncedMdbListOrder == MDBListFeedOrder.Rank;
+            _syncedMdbListCustom.IsChecked = _syncedMdbListOrder == MDBListFeedOrder.Custom;
+        }
+        finally { _updatingNewMdbListOrder = false; }
     }
 }

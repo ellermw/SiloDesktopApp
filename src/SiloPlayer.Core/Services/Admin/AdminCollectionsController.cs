@@ -22,6 +22,15 @@ public sealed class AdminCollectionsController : IDisposable
     public AdminCollectionsCapabilities? Capabilities { get; private set; }
     public AdminCollectionSnapshot? Editor { get; private set; }
     public JsonObject? Draft { get; private set; }
+    /// <summary>The MDBList link as typed or shown (with an MDBList link's order taken out for a saved list).</summary>
+    public string MdbListTypedLink { get; private set; } = "";
+    /// <summary>An MDBList list's order, kept apart from its link (official <c>mdblistOrder</c>, silo-server #5933).</summary>
+    public MDBListFeedOrder MdbListOrder { get; private set; } = MDBListFeedOrder.Rank;
+    private string _mdbListStoredLink = "";
+    private string _mdbListStoredSourceUrl = "";
+    private string _mdbListInitialLink = "";
+    private MDBListFeedOrder _mdbListInitialOrder = MDBListFeedOrder.Rank;
+    private string _mdbListPreviousLink = "";
     private string? _savedDraft;
     private string? _createdId;
     /// <summary>A create the server confirmed. While its canonical editor cannot be read, Save reloads this identity and never creates again.</summary>
@@ -57,7 +66,7 @@ public sealed class AdminCollectionsController : IDisposable
         _api = api; _libraries = libraries; Lifetime = new(authority);
         Lifetime.Retired += OnRetired;
     }
-    private void Clear() { lock (_stateGate) { ++_readGeneration; _reads?.Cancel(); _reads = null; List = null; Board = null; Libraries = []; Capabilities = null; Editor = null; Draft = null; _savedDraft = null; _createdId = null; StarterJobId = null; StarterJobReads = 0; OutcomeUnknown = false; SaveWarning = null; Error = null; Loading = false; } }
+    private void Clear() { lock (_stateGate) { ++_readGeneration; _reads?.Cancel(); _reads = null; List = null; Board = null; Libraries = []; Capabilities = null; Editor = null; Draft = null; _savedDraft = null; _createdId = null; ResetMdbListStateCore(); StarterJobId = null; StarterJobReads = 0; OutcomeUnknown = false; SaveWarning = null; Error = null; Loading = false; } }
     private (int Generation, CancellationTokenSource Reads) BeginRead(MonitorAuthorityLease owner)
     {
         lock (_stateGate)
@@ -129,6 +138,7 @@ public sealed class AdminCollectionsController : IDisposable
             // Reading a collection answers its own state. A fresh draft answers nothing about a create whose outcome is unknown.
             if (editor != null) OutcomeUnknown = false;
             Draft = draft; _savedDraft = draft.ToJsonString();
+            InitializeMdbListState();
         }
         }
         finally { lock (_stateGate) { if (ReferenceEquals(_reads, reads)) _reads = null; } reads.Dispose(); }
@@ -136,7 +146,7 @@ public sealed class AdminCollectionsController : IDisposable
     /// <summary>Reload the open editor: the saved collection, or the confirmed create whose canonical read failed, or a fresh draft.</summary>
     public Task ReloadEditorAsync(string kind = "manual", string? library = null, string? importSource = null) =>
         EditAsync(Editor == null ? null : AdminCollectionsApi.CanonicalId(Editor.Value["id"]), kind, library, importSource);
-    public void CloseEditor() { lock (_stateGate) { ++_readGeneration; _reads?.Cancel(); _reads = null; Editor = null; Draft = null; _savedDraft = null; _createdId = null; SaveWarning = null; } }
+    public void CloseEditor() { lock (_stateGate) { ++_readGeneration; _reads?.Cancel(); _reads = null; Editor = null; Draft = null; _savedDraft = null; _createdId = null; ResetMdbListStateCore(); SaveWarning = null; } }
     public JsonObject? StoredDefaultSort
     {
         get
@@ -161,7 +171,95 @@ public sealed class AdminCollectionsController : IDisposable
         rules["library_ids"] = AdminCollectionsApi.RuleLibraryIds(new JsonArray(libraries.Distinct().Select(id => (JsonNode?)JsonValue.Create(id)).ToArray()));
         Draft["query_definition"] = rules;
     }
-    public void Discard() { if (_savedDraft != null) Draft = JsonNode.Parse(_savedDraft)!.AsObject(); }
+    public void Discard() { if (_savedDraft != null) { Draft = JsonNode.Parse(_savedDraft)!.AsObject(); InitializeMdbListState(); } }
+
+    /// <summary>Updates the MDBList link and its derived order, applying the official link rules to the draft.</summary>
+    public void SetMdbListLink(string? raw)
+    {
+        if (Draft == null) return;
+        var next = raw ?? "";
+        MdbListOrder = MDBListOrder.AfterLinkChange(_mdbListPreviousLink, next, MdbListOrder, _mdbListStoredLink);
+        MdbListTypedLink = next;
+        _mdbListPreviousLink = next;
+        ApplyMdbListToDraft();
+    }
+
+    /// <summary>Updates the MDBList order and applies the official link rules to the draft.</summary>
+    public void SetMdbListOrder(MDBListFeedOrder order)
+    {
+        if (Draft == null) return;
+        MdbListOrder = order;
+        ApplyMdbListToDraft();
+    }
+
+    /// <summary>Clears the MDBList link and order state when switching synced source types on a new draft.</summary>
+    public void ResetMdbListState() => ResetMdbListStateCore();
+
+    private void ResetMdbListStateCore()
+    {
+        MdbListTypedLink = "";
+        MdbListOrder = MDBListFeedOrder.Rank;
+        _mdbListStoredLink = "";
+        _mdbListStoredSourceUrl = "";
+        _mdbListInitialLink = "";
+        _mdbListInitialOrder = MDBListFeedOrder.Rank;
+        _mdbListPreviousLink = "";
+    }
+
+    private void InitializeMdbListState()
+    {
+        if (Draft == null || Draft["collection_type"]?.ToString() != "mdblist")
+        {
+            ResetMdbListStateCore();
+            return;
+        }
+        if (Editor != null)
+        {
+            var baselineSourceUrl = Editor.Value["source_url"]?.ToString() ?? "";
+            var baselineConfigUrl = Editor.Value["source_config"]?["url"]?.ToString();
+            var baselineFollowed = MDBListOrder.FollowedLink(baselineConfigUrl, baselineSourceUrl);
+            _mdbListStoredLink = baselineFollowed.Trim();
+            _mdbListStoredSourceUrl = baselineSourceUrl.Trim();
+            _mdbListInitialOrder = MDBListOrder.Of(baselineFollowed);
+            _mdbListInitialLink = MDBListOrder.WithOrder(baselineFollowed, MDBListFeedOrder.Rank);
+
+            var currentFollowed = MDBListOrder.FollowedLink(Draft["source_config"]?["url"]?.ToString(), Draft["source_url"]?.ToString());
+            MdbListOrder = MDBListOrder.Of(currentFollowed);
+            MdbListTypedLink = MDBListOrder.WithOrder(currentFollowed, MDBListFeedOrder.Rank);
+            _mdbListPreviousLink = MdbListTypedLink;
+        }
+        else
+        {
+            _mdbListStoredLink = "";
+            _mdbListStoredSourceUrl = "";
+            _mdbListInitialOrder = MDBListFeedOrder.Rank;
+            _mdbListInitialLink = "";
+            var current = MDBListOrder.FollowedLink(Draft["source_config"]?["url"]?.ToString(), Draft["source_url"]?.ToString());
+            MdbListOrder = MDBListOrder.Of(current);
+            MdbListTypedLink = current;
+            _mdbListPreviousLink = current;
+        }
+    }
+
+    private void ApplyMdbListToDraft()
+    {
+        if (Draft == null) return;
+        if (Draft["source_config"] is not JsonObject config) Draft["source_config"] = config = new JsonObject();
+        config["mode"] = "mdblist_json";
+        if (Editor == null)
+        {
+            var url = MDBListOrder.WithOrder(CollectionImportPolicy.CleanMDBListLink(MdbListTypedLink), MdbListOrder);
+            config["url"] = url;
+            Draft["source_url"] = url;
+        }
+        else
+        {
+            var url = MDBListOrder.SentSavedLink(MdbListTypedLink, MdbListOrder, _mdbListInitialLink, _mdbListInitialOrder, _mdbListStoredLink);
+            var unchanged = string.Equals(url, _mdbListStoredLink, StringComparison.Ordinal);
+            config["url"] = url;
+            Draft["source_url"] = unchanged && _mdbListStoredSourceUrl.Length > 0 ? _mdbListStoredSourceUrl : url;
+        }
+    }
     /// <summary>At least one rule has a field, an operator and a filled value. With none, a smart collection would match every title.</summary>
     public static bool HasCompleteRule(QueryDefinition rules) => rules.Groups.Any(group => group.Rules.Any(rule => !string.IsNullOrEmpty(rule.Field) && !string.IsNullOrEmpty(rule.Op) && Filled(rule.Value)));
     private static bool Filled(object? value) => value switch
@@ -202,6 +300,7 @@ public sealed class AdminCollectionsController : IDisposable
         var baseline = next.ToJsonString();
         foreach (var key in keepLocal.Where(EditableFields.Contains)) if (Draft?.TryGetPropertyValue(key, out var value) == true) next[key] = value?.DeepClone();
         Editor = latest; Draft = next; _savedDraft = baseline; OutcomeUnknown = false;
+        InitializeMdbListState();
     }
     /// <summary>
     /// After this page's own title change (add, remove, move): the collection's revision moves with its counters, so the fresh validator is adopted and the draft is kept.

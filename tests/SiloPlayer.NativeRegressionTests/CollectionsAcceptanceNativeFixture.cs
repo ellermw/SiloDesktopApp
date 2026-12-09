@@ -70,6 +70,13 @@ internal static class CollectionsAcceptanceNativeFixture
                 Program.Log("PASS: MDBList Your lists, private rows, filter, failure, connect note and browse view.");
                 return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "collections-mdblist-order")
+            {
+                foreach (var width in new[] { 1440, 560 }) await Case($"MDBList order (new & saved) at {width}px", () => MdbListOrderAsync(frame, window, wire, width));
+                if (Failures.Count != 0) throw new InvalidOperationException(string.Join("; ", Failures));
+                Program.Log("PASS: MDBList order segmented control, link rules and saved requests for new and saved lists.");
+                return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "synced-sort-direction")
             {
                 await SyncedSortDirectionAsync(frame, window);
@@ -575,6 +582,118 @@ internal static class CollectionsAcceptanceNativeFixture
                 "cleared search exposes obsolete state or loses the staged collection");
         }
         finally { wire.SearchSecond = wire.SearchBooks = wire.RejectTitleSearch = wire.EmptyTitleSearch = false; wire.TitleSearchGate = null; frame.Content = null; }
+    }
+
+    // Official #5933: MDBList order segmented control and link rules for new and saved personal synced lists.
+    private static async Task MdbListOrderAsync(Frame frame, Window window, Wire wire, int width)
+    {
+        var previousSourceUrl = wire.ImportedSourceUrl;
+        var previousConfigUrl = wire.ImportedSourceConfigUrl;
+        try
+        {
+            await Viewport(frame, window, width);
+            var page = new CollectionEditorPage(); frame.Content = page; Set(page, "_editorActive", true);
+            await page.ViewModel.LoadReferenceDataCommand.ExecuteAsync(null);
+            await (Task)Call(page, "ConfigureSyncedCreationAsync")!; await Layout();
+
+            var orderField = (StackPanel)Read(page, "_syncedMdbListOrderField")!;
+            var rank = (RadioButton)Read(page, "_syncedMdbListRank")!;
+            var custom = (RadioButton)Read(page, "_syncedMdbListCustom")!;
+            var link = (TextBox)Read(page, "_syncedLink")!;
+
+            Check(orderField.Visibility == Visibility.Collapsed, $"new/{width}: MDBList order must stay hidden before a list is chosen or pasted");
+
+            // Pasting a valid MDBList link reveals the control on MDBList ranking (default).
+            link.Text = "https://mdblist.com/lists/fixture/top-watched"; await Layout();
+            Check(orderField.Visibility == Visibility.Visible && rank.IsChecked == true && custom.IsChecked != true,
+                $"new/{width}: pasting an MDBList link must show MDBList order on MDBList ranking");
+            Check(All<TextBlock>(orderField).Any(t => t.Text == "MDBList order")
+                && All<TextBlock>(orderField).Any(t => t.Text == "Custom order follows the order set by hand with Custom Order on the list's MDBList page. Keep MDBList ranking for lists nobody reordered. Private lists always come in MDBList ranking. To show titles in this order, keep Order set to List order."),
+                $"new/{width}: MDBList order heading or help text differs from official en.json");
+
+            // Switching to Custom order keeps the control inside the viewport and sends sort=usort on create.
+            ((ISelectionItemProvider)new RadioButtonAutomationPeer(custom).GetPattern(PatternInterface.SelectionItem)).Select();
+            await Layout();
+            Check(custom.IsChecked == true && rank.IsChecked != true, $"new/{width}: selecting Custom order must check it");
+            orderField.StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = .5, AnimationDesired = false });
+            await Layout();
+            var bounds = orderField.TransformToVisual(frame).TransformBounds(new(0, 0, orderField.ActualWidth, orderField.ActualHeight));
+            Probe(bounds.Left >= 0 && bounds.Right <= width + .5, $"new/{width}: MDBList order control runs past window ({bounds.Right:0.#} > {width})");
+            await Capture(frame, $"collections-mdblist-order-new-{width}.png");
+
+            page.ViewModel.Name = "Top Watched";
+            wire.RejectSortWrites = true;
+            wire.SortWriteBody = null;
+            await (Task)Call(page, "SaveSyncedCreationAsync")!; await Layout();
+            Check(wire.SortWriteBody.HasValue && wire.SortWriteBody.Value.GetProperty("url").GetString() == "https://mdblist.com/lists/fixture/top-watched?sort=usort",
+                $"new/{width}: creating with Custom order must send ?sort=usort, got {wire.SortWriteBody}");
+
+            // Pasting another list starts on MDBList ranking; pasting a link with sort=usort selects Custom.
+            link.Text = "https://mdblist.com/lists/fixture/sitcoms?sort=usort#top"; await Layout();
+            Check(custom.IsChecked == true, $"new/{width}: pasting a link with sort=usort must select Custom order");
+            ((ISelectionItemProvider)new RadioButtonAutomationPeer(rank).GetPattern(PatternInterface.SelectionItem)).Select(); await Layout();
+            link.Text = "https://mdblist.com/lists/fixture/sitcoms?sort=usort"; await Layout();
+            Check(rank.IsChecked == true, $"new/{width}: tidying a pasted Custom Order link must keep MDBList ranking picked over it");
+            link.Text = "https://mdblist.com/lists/fixture/other-list"; await Layout();
+            Check(rank.IsChecked == true, $"new/{width}: pasting another list must start on MDBList ranking");
+            wire.RejectSortWrites = false;
+            frame.Content = null;
+
+            // Saved MDBList collection stored with sort=usort&sortorder=desc: opens on Custom order, keeps stored link untouched on rename.
+            wire.ImportedSourceUrl = "https://mdblist.com/lists/fixture/sitcoms/json?sort=usort&sortorder=desc";
+            wire.ImportedSourceConfigUrl = "https://mdblist.com/lists/fixture/sitcoms/json?sort=usort&sortorder=desc";
+            page = await Editor(frame, window, "imported");
+            await Viewport(frame, window, width); await Layout();
+            var savedSection = (Border)page.FindName("ImportedSourceSection");
+            var savedRank = All<RadioButton>(savedSection).Single(r => AutomationProperties.GetAutomationId(r) == "CollectionMdbListOrderRank");
+            var savedCustom = All<RadioButton>(savedSection).Single(r => AutomationProperties.GetAutomationId(r) == "CollectionMdbListOrderCustom");
+            var savedGroup = All<Border>(savedSection).Single(b => AutomationProperties.GetAutomationId(b) == "CollectionMdbListOrder");
+            Check(savedCustom.IsChecked == true && savedRank.IsChecked != true, $"saved/{width}: saved Custom Order list must open on Custom order");
+            Check(All<TextBlock>(savedSection).Any(t => t.Text == "mdblist.com/lists/fixture/sitcoms/json?sortorder=desc" || t.Text == "mdblist.com/lists/fixture/sitcoms?sortorder=desc"),
+                $"saved/{width}: source card must show the link without sort=usort");
+            savedGroup.StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = .5, AnimationDesired = false });
+            await Layout();
+            var savedBounds = savedGroup.TransformToVisual(frame).TransformBounds(new(0, 0, savedGroup.ActualWidth, savedGroup.ActualHeight));
+            Probe(savedBounds.Left >= 0 && savedBounds.Right <= width + .5, $"saved/{width}: saved MDBList order control runs past window ({savedBounds.Right:0.#} > {width})");
+            await Capture(frame, $"collections-mdblist-order-saved-{width}.png");
+
+            // Rename only: PATCH omits source_url so the untouched stored link stays on the server.
+            wire.RejectSortWrites = true;
+            wire.SortWriteBody = null;
+            page.ViewModel.Name = "Sitcoms renamed";
+            await page.ViewModel.SaveCommand.ExecuteAsync(null); await Layout();
+            Check(wire.SortWriteBody.HasValue && !wire.SortWriteBody.Value.TryGetProperty("source_url", out _),
+                $"saved/{width}: rename-only save must not overwrite the stored link, got {wire.SortWriteBody}");
+
+            // Turning off Custom order keeps sortorder=desc and removes sort=usort.
+            ((ISelectionItemProvider)new RadioButtonAutomationPeer(savedRank).GetPattern(PatternInterface.SelectionItem)).Select(); await Layout();
+            wire.SortWriteBody = null;
+            await page.ViewModel.SaveCommand.ExecuteAsync(null); await Layout();
+            Check(wire.SortWriteBody.HasValue && wire.SortWriteBody.Value.GetProperty("source_url").GetString() == "https://mdblist.com/lists/fixture/sitcoms/json?sortorder=desc",
+                $"saved/{width}: switching to MDBList ranking must remove sort=usort while keeping sortorder=desc, got {wire.SortWriteBody}");
+
+            // Turning Custom order on for a saved rank link with sortorder=desc appends sort=usort.
+            wire.RejectSortWrites = false;
+            frame.Content = null;
+            wire.ImportedSourceUrl = "https://mdblist.com/lists/fixture/sitcoms/json?sortorder=desc";
+            wire.ImportedSourceConfigUrl = "https://mdblist.com/lists/fixture/sitcoms/json?sortorder=desc";
+            page = await Editor(frame, window, "imported");
+            savedSection = (Border)page.FindName("ImportedSourceSection");
+            savedCustom = All<RadioButton>(savedSection).Single(r => AutomationProperties.GetAutomationId(r) == "CollectionMdbListOrderCustom");
+            ((ISelectionItemProvider)new RadioButtonAutomationPeer(savedCustom).GetPattern(PatternInterface.SelectionItem)).Select(); await Layout();
+            wire.RejectSortWrites = true;
+            wire.SortWriteBody = null;
+            await page.ViewModel.SaveCommand.ExecuteAsync(null); await Layout();
+            Check(wire.SortWriteBody.HasValue && wire.SortWriteBody.Value.GetProperty("source_url").GetString() == "https://mdblist.com/lists/fixture/sitcoms/json?sortorder=desc&sort=usort",
+                $"saved/{width}: selecting Custom order must send ?sortorder=desc&sort=usort, got {wire.SortWriteBody}");
+        }
+        finally
+        {
+            wire.RejectSortWrites = false;
+            wire.ImportedSourceUrl = previousSourceUrl;
+            wire.ImportedSourceConfigUrl = previousConfigUrl;
+            frame.Content = null;
+        }
     }
     private static async Task SmartDraftAsync(Frame frame, Window window, Wire wire)
     {
@@ -1245,13 +1364,13 @@ internal static class CollectionsAcceptanceNativeFixture
         internal string SmartSortField = "added_at", SmartSortOrder = "desc";
         internal string SmartQueryMatch = "all"; internal QueryGroup[] SmartQueryGroups = [];
         internal TaskCompletionSource<HttpResponseMessage>? PreviewGate;
-        internal TaskCompletionSource<HttpResponseMessage>? SearchGate, PosterGate, TitleSearchGate; internal int SearchCalls, TopCalls, AddCalls, RemoveCalls, SaveCalls, Deletes, PosterCalls; internal string? SearchQuery; internal bool RejectManual, SearchSecond, SearchBooks, SearchMany, RejectTitleSearch, EmptyTitleSearch; internal string ImportedName = "Imported fixture";
+        internal TaskCompletionSource<HttpResponseMessage>? SearchGate, PosterGate, TitleSearchGate; internal int SearchCalls, TopCalls, AddCalls, RemoveCalls, SaveCalls, Deletes, PosterCalls; internal string? SearchQuery; internal bool RejectManual, SearchSecond, SearchBooks, SearchMany, RejectTitleSearch, EmptyTitleSearch; internal string ImportedName = "Imported fixture"; internal string ImportedSourceUrl = "https://mdblist.com/lists/fixture/top/"; internal string? ImportedSourceConfigUrl;
         internal static object List(string id, string name) => new { id = id == "top" ? 2 : 1, name, user_name = "Fixture", mediatype = "movie", items = 12, likes = 3, url = "https://mdblist.com/lists/fixture/" + id };
         private object Collection(string id) => id == "smart"
             ? new { id, name = "Smart fixture", collection_type = "smart", creator_profile_id = "fixture", query_definition = new { library_ids = Array.Empty<int>(), match = SmartQueryMatch, groups = SmartQueryGroups, sort = new { field = SmartSortField, order = SmartSortOrder } } }
             : id == "converted"
             ? new { id, name = ImportedName, collection_type = "manual", creator_profile_id = "fixture", source_url = "", source_config = new { }, sync_schedule = (string?)null }
-            : new { id, name = id == "manual" ? "Manual fixture" : ImportedName, collection_type = id == "manual" ? "manual" : id == "discover" ? "tmdb" : "mdblist", creator_profile_id = "fixture", source_url = "https://mdblist.com/lists/fixture/top/", source_config = new { limit = 100, mode = id == "discover" ? "tmdb_discover" : "mdblist", media_type = "movie", preset = "trending", discover = new { sort_by = "popularity.desc" } }, sync_cadence = "daily", updated_at = "2026-10-01T00:00:00Z" };
+            : new { id, name = id == "manual" ? "Manual fixture" : ImportedName, collection_type = id == "manual" ? "manual" : id == "discover" ? "tmdb" : "mdblist", creator_profile_id = "fixture", source_url = ImportedSourceUrl, source_config = new { url = ImportedSourceConfigUrl, limit = 100, mode = id == "discover" ? "tmdb_discover" : "mdblist", media_type = "movie", preset = "trending", discover = new { sort_by = "popularity.desc" } }, sync_cadence = "daily", updated_at = "2026-10-01T00:00:00Z" };
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             if (request.Method != HttpMethod.Get && request.RequestUri?.AbsolutePath != "/api/v2/collections/preview") MutationCalls++;
