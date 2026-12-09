@@ -30,7 +30,21 @@ internal static partial class AdminUserResourcesNativeFixture
             await CaptureAsync(c.History, "admin-history-import-compact.png");
             c.Window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1440, 900)); await Task.Delay(150);
             Click(Find<Button>(c.History, "ImportExpand_run0")); await Until(() => HasText(c.History, "Synthetic warning one") && HasText(c.History, "Synthetic Title"), "an expanded run shows its warnings and unmatched samples");
+            Check(HasText(c.History, T("web.admin.historyImport.runs.stat.favorites")) && !HasText(c.History, T("web.admin.historyImport.runs.stat.ratings")),
+                "an older-server run without ratings_imported omits the Ratings stat");
             await Until(() => !Has(c.History, "ImportCancel_run1") && HasText(c.History, T("web.admin.historyImport.status.completed")), "polling brings a running import to its terminal state", 20000);
+            Click(Find<Button>(c.History, "ImportExpand_run1"));
+            await Until(() => HasText(c.History, T("web.admin.historyImport.runs.stat.ratings")), "an expanded run with ratings_imported shows the Ratings stat");
+            var run1Texts = All(c.History).OfType<TextBlock>().Select(t => t.Text).ToList();
+            var favIndex = run1Texts.IndexOf(T("web.admin.historyImport.runs.stat.favorites"));
+            var rateIndex = run1Texts.IndexOf(T("web.admin.historyImport.runs.stat.ratings"));
+            var watchIndex = run1Texts.IndexOf(T("web.admin.historyImport.runs.stat.watchlist"));
+            Check(favIndex >= 0 && rateIndex > favIndex && watchIndex > rateIndex && run1Texts[rateIndex + 1] == "6",
+                "Admin History Import shows Ratings (6) right after Favorites and before Watchlist");
+            await CaptureAsync(c.History, "admin-history-import-ratings-wide.png");
+            c.Window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(560, 900)); await Task.Delay(150);
+            await CaptureAsync(c.History, "admin-history-import-ratings-compact.png");
+            c.Window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1440, 900)); await Task.Delay(150);
         });
 
         await ScenarioAsync(c, "history import: add a Plex source, refusal keeps the dialog, secrets are cleared", async () =>
@@ -41,6 +55,7 @@ internal static partial class AdminUserResourcesNativeFixture
             await OpenDialogAsync(c, () => Find<Button>(c.History, "ImportAddSource"), "add dialog opened");
             var dialog = Dialog(c.Frame)!; SelectTag(Find<ComboBox>(dialog, "ImportSourceType"), "plex");
             await Until(() => HasText(dialog, T("web.admin.historyImport.plexLimits.title")) && Has(dialog, "ImportPlexUser"), "choosing Plex shows what an admin import cannot read and the sign-in fields");
+            Check(HasText(dialog, "• " + T("web.admin.historyImport.plexLimits.ratings")), "Plex admin limits note includes Ratings");
             await SetTextAsync(Find<TextBox>(dialog, "ImportSourceName"), "Fixture Plex"); await SetTextAsync(Find<TextBox>(dialog, "ImportSourceUrl"), "https://plex.invalid:32400"); await SetTextAsync(Find<TextBox>(dialog, "ImportPlexUser"), "viewer@example.invalid");
             await SetPasswordAsync(All(dialog).OfType<PasswordBox>().First(), "synthetic-password");
             s.Fail("POST", ImportPath + "/plex/login", 422, ProblemBody("Those details were not accepted."));
