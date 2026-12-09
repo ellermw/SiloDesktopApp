@@ -439,8 +439,9 @@ internal static class AdminIntegrationsNativeFixture
                 handler.ChatAccountsMode = "normal";
                 handler.ActiveAccount = "account-1";
                 handler.ChatConnected = false; // active account needs_login=true; account-2 (second@example.invalid) stays signed in
-                await Refresh(page); await Idle(page);
-                Check(Shown("AdminAiProviderRow-chatgpt"), "when the active account is signed out and another stays signed in, the ChatGPT plan row is listed");
+                await Unload(outer, page);
+                page = await Open(outer, "/admin/settings/ai"); await Idle(page);
+                await Until(() => Shown("AdminAiProviderRow-chatgpt"), "when the active account is signed out and another stays signed in, the ChatGPT plan row is listed");
                 var chatRow = Find<FrameworkElement>(page, "AdminAiProviderRow-chatgpt");
                 var chatRowText = string.Join(" | ", Descendants(chatRow).OfType<TextBlock>().Select(text => text.Text));
                 Check(chatRowText.Contains("ChatGPT plan", StringComparison.Ordinal) &&
@@ -449,8 +450,6 @@ internal static class AdminIntegrationsNativeFixture
                       !chatRowText.Contains("first@example.invalid", StringComparison.Ordinal) &&
                       !chatRowText.Contains("In use", StringComparison.Ordinal),
                     "idle ChatGPT plan row names the non-active signed-in account (found: " + chatRowText + ")");
-                foreach (var scroller in Descendants(outer).OfType<ScrollViewer>()) scroller.ChangeView(null, 0, null, true);
-                await Task.Delay(250);
                 await CaptureBoth(window, outer, "integrations-ai-chatgpt-other-account");
 
                 handler.ChatConnected = true;
