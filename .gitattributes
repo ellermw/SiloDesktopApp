@@ -5,3 +5,6 @@ libs/direct-engine/SiloPlayer.DirectEngine.exe filter=lfs diff=lfs merge=lfs -te
 
 # Generated localization catalogs: byte-stable LF so catalog-manifest.json checksums verify on every checkout.
 src/SiloPlayer.Core/Localization/Generated/** text eol=lf
+
+# The direct-connection helper source: byte-stable LF so the source hash in libs/direct-engine/engine.json verifies on every checkout.
+native/direct-engine/** text eol=lf

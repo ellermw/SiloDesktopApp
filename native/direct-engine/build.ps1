@@ -18,8 +18,9 @@ Steps:
   4. Build an audit copy with the same flags but its symbol table kept, and
      fail when the binary links a denylisted package or function (below).
   5. Write engine.json: the SHA-256 and length of the binary as built, before
-     any code signing; the Go version; the shunpike, quic-go fork and Tailscale
-     fork versions; the protocol revisions.
+     any code signing; a hash of the source it was built from; the Go version;
+     the shunpike, quic-go fork and Tailscale fork versions; the protocol
+     revisions.
   6. Write THIRD-PARTY-NOTICES.txt from the license files of every module
      linked into the Windows binary (go list -deps), read from the module
      cache, and the Go distribution's own license.
@@ -249,11 +250,26 @@ try {
     if ($typesGo -notmatch '(?m)^const Revision = "([^"]+)"') { throw 'protocol.Revision not found in the shunpike module.' }
     $revision = $Matches[1]
     $lf = "`n"
+    # The source the binary was built from: every non-test .go file, go.mod and
+    # go.sum of this directory, as "<name> <sha256>" lines in ordinal name
+    # order. tests/SiloPlayer.Tests/DirectEngineAssetTests.cs computes the same
+    # value, so a change to the source without a rebuild fails the unit tests.
+    $sourceNames = @(Get-ChildItem -LiteralPath $source -File |
+        Where-Object { ($_.Name -like '*.go' -and $_.Name -notlike '*_test.go') -or $_.Name -eq 'go.mod' -or $_.Name -eq 'go.sum' } |
+        ForEach-Object { $_.Name })
+    [Array]::Sort($sourceNames, [StringComparer]::Ordinal)
+    $listing = ''
+    foreach ($n in $sourceNames) {
+        $fileHash = (($sha.ComputeHash([System.IO.File]::ReadAllBytes((Join-Path $source $n))) | ForEach-Object { $_.ToString('x2') }) -join '')
+        $listing += $n + ' ' + $fileHash + $lf
+    }
+    $sourceHash = (($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($listing)) | ForEach-Object { $_.ToString('x2') }) -join '')
     $json = '{' + $lf +
         '  "file": "' + $exeName + '",' + $lf +
         '  "sha256": "' + $hash + '",' + $lf +
         '  "length": ' + $bytes.Length + ',' + $lf +
         '  "hash_of": "the binary as built, before code signing",' + $lf +
+        '  "source_sha256": "' + $sourceHash + '",' + $lf +
         '  "go_version": "' + $haveGo + '",' + $lf +
         '  "goos": "windows",' + $lf +
         '  "goarch": "amd64",' + $lf +

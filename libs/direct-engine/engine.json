@@ -3,6 +3,7 @@
   "sha256": "73192891fd17eab5f31ac23682e0d33c6b5839f88ac0ee606564dcbb08194883",
   "length": 14582272,
   "hash_of": "the binary as built, before code signing",
+  "source_sha256": "fec5d46c6b59cbdd2f901d12319d9d3644018849aec61797aecb8ad986592730",
   "go_version": "go1.27.5",
   "goos": "windows",
   "goarch": "amd64",
