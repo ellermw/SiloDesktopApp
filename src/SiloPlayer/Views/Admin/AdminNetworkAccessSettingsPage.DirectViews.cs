@@ -270,7 +270,7 @@ internal sealed class DirectAddressListRow
             var number = index + 1;
             var box = new TextBox
             {
-                Text = row.Text, MinHeight = 36, Height = 36, MinWidth = 0, FontSize = 14, Padding = new(12, 4, 12, 4), VerticalContentAlignment = VerticalAlignment.Center, CornerRadius = new(10),
+                Text = row.Text, MinHeight = 36, Height = 36, MinWidth = 0, FontSize = 14, Padding = new(12, 8, 12, 4), CornerRadius = new(10),
                 FontFamily = new FontFamily("Consolas"), FlowDirection = FlowDirection.LeftToRight, HorizontalAlignment = HorizontalAlignment.Stretch,
                 Background = U.Brush("AppBackgroundBrush"), BorderBrush = AdminMonitorUi.Solid(AdminMonitorUi.Muted, .25),
             };
