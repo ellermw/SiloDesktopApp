@@ -1,3 +1,49 @@
+# December 9 — Parity pass against official Silo Server `82d2a3b42`
+
+Official `Silo-Server/silo-server` main was fetched at `82d2a3b4265292df4242058ffd04a97eb7f43ed6` (December 9). The previous pass reviewed `b21744ba9`, and #493 to #512 from it have all merged, so that is the checkpoint this range starts from: 31 commits. Branches were cut from Beta `04a88bfbc4599a72f5a090bf668420ea8e5224df` (stable 1.2.2565 merged into beta). No version was changed by these PRs and no release was made by this pass.
+
+Use `82d2a3b42` as the last reviewed official commit for the next pass once #513 to #521 are all part of the desktop baseline chosen for it.
+
+| PR | Change | Official |
+|---|---|---|
+| #513 | Translation catalog from release `2026.12.08-bd3a486` (22 languages, 7,539 messages) | `82d2a3b42` |
+| #514 | Collection editors: an MDBList order choice (MDBList ranking or Custom order) for a list that follows MDBList; the saved list's Change link button no longer cuts its text | #5933 |
+| #515 | Admin Network Access, Direct connections: the addresses a server offers, and the device list paged at 50 with search | #5927 |
+| #516 | The primary profile can allow a visible server collection live for a restricted profile; Allowed titles lists them with their count and paused state | #5951 |
+| #517 | Admin Playback: a blank FFmpeg path shows `/opt/silo-ffmpeg/bin/ffmpeg` | #5972 |
+| #518 | Admin AI Services: the ChatGPT plan is listed with the providers only once it is set up, names its signed-in account, and is otherwise offered under Add provider | #6032 |
+| #519 | Admin Users: an admin account's request limit reads Unlimited and its editor offers Approval only | #5926 |
+| #520 | Subtitle brightness by dynamic range (SDR, HDR, Dolby Vision) in Settings, the player panel and playback, Your Devices and Admin Devices | #5994 |
+| #521 | History Import: the imported ratings count on the admin and viewer pages; the viewer's cards three to a row | #5953, #5954 |
+
+Each pull request's description holds its head commit, the build and test runs on the D: verification checkout (labels `dec09-*`) and the captures that were opened. When this record was written #513 to #518 had merged into beta and #519 to #521 were with the pipeline.
+
+Older servers. #515 sends `limit`, `cursor` and `q` on the Direct connections device list only after the server has answered in the paged shape. #516 shows and sends nothing new unless `GET /api/v2/capabilities/title-allowances` answers `server_collections: true`. #520 shows and writes nothing unless the server reports settings revision 32 and offers `playback.subtitle_brightness`. `ratings_imported` (#521) and the new Direct connections fields are optional when read. Two changes have no guard because nothing in the response tells the servers apart: #519 shows an admin account's request limit as unlimited, as the web at this commit does, while a server from before official #5926 still counts; #517 shows the new default FFmpeg path, which a server from before official #5972 does not use.
+
+What the player dims in #520. The web dims every subtitle layer with one CSS filter. mpv has no such control: text subtitles are dimmed by scaling the colours they are drawn with, and image subtitles (PGS) are dimmed on HDR output through `image-subs-hdr-peak`. ASS subtitles, and image subtitles on SDR output, are not dimmed. The official description text still says "Dims text, ASS, and PGS subtitles".
+
+Compared and needing no change:
+
+- Playback start-up latency (#5849): the desktop already hands the watch detail it has to Play and reuses its capability snapshot; the rest is server work.
+- Image link lifetime and cache headers (#5928), avatar versioning (#6031) and Jellyfin image cache headers (#6026): server-side; the desktop's artwork cache is keyed by the artwork, not by the signed link.
+- socket.io v3 (#6025) is the Audiobookshelf socket only.
+- Server-only: tone mapping and transcoding (#5920, #5923, #5949, the rest of #5972, #6044), artwork clean-up (#5914, #5916), Identify corrections (#6038, #6040, #6041), media sampling (#5941, #5998), database, cache and worker tuning (#5940, #5942, #5943, #5944) and test changes (#5992, #6033).
+
+Seen while comparing, not changed in this pass:
+
+- #516 does not add the admin-side routes for another account's profile: the desktop has no admin editor for a user's allowed titles.
+- In #518, Manage on an idle ChatGPT row shows the sign-in section; on the web it also stages the text model's switch to the plan, because the sign-in lives inside the text model tile there.
+- Admin AI Services leaves a tall empty gap between Add provider and the Text model card when no provider editor is open. Already so on Beta.
+
+Native checks that failed on unchanged Beta during this pass:
+
+- `title-allowances`: "Native title allowance operation did not settle" (`TitleAllowancesNativeFixture.cs:209`, the profile editor's Access section), as in the December 6 record (`dec09-srvallowbase-1`).
+- `account-latest`: `AccountLatestNativeFixture.cs:417` calls `LoadDeviceDetailAsync` with 2 arguments where it takes 5 (`dec09-subbright-base-1`).
+
+Workers. Codex (Sol) stopped at its usage limit before starting on #520; Claude Opus 5.5 took it over. Gemini 4 Neon wrote #514, #517, #518, #519 and #521 through Antigravity, the first write tasks given to it on this project; for each the orchestrator read the whole diff and ran the checks again, and added a commit to #514 and #518. Claude Sonnet 5.5 wrote #515 and #516.
+
+All verification used synthetic server responses; no real server, MDBList feed, ChatGPT sign-in, history import or HDR display was run, and only English was read in the captures.
+
 # December 6 — Parity pass against official Silo Server `b21744ba9`
 
 Official `Silo-Server/silo-server` main was fetched at `b21744ba97aabd33569629c2f18dacc4ea77b134` (December 5). The previous pass reviewed `a55887d31`, and #489, #490 and #491 from it have merged, so that is the checkpoint this range starts from: 50 commits. Branches were cut from Beta `e8b184ffe57568f74fca6e7024f7b2cfe743b20a` (stable 1.2.2500 merged into beta); the three that needed the new translation strings or an earlier PR of this pass (#499, #501, #504) were replayed onto the Beta of the moment once that had merged. No version was changed by these PRs and no release was made by this pass; the pipeline stamped Beta 1.2.2506-beta.1 while it ran.
