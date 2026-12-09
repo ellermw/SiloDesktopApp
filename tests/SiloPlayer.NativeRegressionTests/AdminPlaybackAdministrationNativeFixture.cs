@@ -337,6 +337,30 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
             // The device list sits in the transcoding group's Advanced disclosure, which keeps its rows out of the visual tree until it is opened.
             ((Dictionary<string, Expander>)Field(Field(playback, "_panel")!, "_advanced")!)["transcoding"].IsExpanded = true;
             await Until(() => All(playback).OfType<ToggleSwitch>().Any(t => AutomationProperties.GetAutomationId(t) == "PlaybackDevice_/dev/dri/renderD128"), "the device list is shown");
+            // Official #5972: blank playback.ffmpeg_path shows /opt/silo-ffmpeg/bin/ffmpeg in placeholder and description.
+            var ffmpegInput = Find<TextBox>(playback, "Playback_playback.ffmpeg_path");
+            var ffmpegRow = Find<FrameworkElement>(playback, "PlaybackRow_playback.ffmpeg_path");
+            var ffmpegText = string.Join(" | ", All(ffmpegRow).OfType<TextBlock>().Select(t => t.Text));
+            Check(ffmpegInput.PlaceholderText == "/opt/silo-ffmpeg/bin/ffmpeg", "blank FFmpeg path placeholder shows /opt/silo-ffmpeg/bin/ffmpeg");
+            Check(ffmpegText.Contains("/opt/silo-ffmpeg/bin/ffmpeg", StringComparison.Ordinal) && !ffmpegText.Contains("/usr/lib/jellyfin-ffmpeg/ffmpeg", StringComparison.Ordinal),
+                "FFmpeg path description shows /opt/silo-ffmpeg/bin/ffmpeg (found: " + ffmpegText + ")");
+            var originalSize = window.AppWindow.ClientSize;
+            try
+            {
+                foreach (var width in new[] { 1440, 560 })
+                {
+                    window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(width, 900));
+                    await Task.Delay(250);
+                    ffmpegRow.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = 0.25 });
+                    await Task.Delay(250);
+                    await Capture(outer, $"playback-settings-ffmpeg-path-{width}.png");
+                }
+            }
+            finally
+            {
+                window.AppWindow.ResizeClient(originalSize);
+                await Task.Delay(200);
+            }
             var deviceSwitch = Find<ToggleSwitch>(playback, "PlaybackDevice_/dev/dri/renderD128");
             Check(deviceSwitch.IsEnabled && !AutomationProperties.GetHelpText(deviceSwitch).Contains("in the server’s environment.", StringComparison.Ordinal), "an editable device switch is enabled and carries no environment note");
             server.ManagedKeys = ["playback.hw_device"]; await playbackController.ReloadAsync(preserveDraft: false);

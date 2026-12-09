@@ -70,6 +70,8 @@ public sealed class AdminPlaybackNodesTests
     public void OfficialPathDefaultsAndThresholdDependencyMatchServer()
     {
         Assert.Equal("/tmp/silo-transcode", AdminPlaybackSettingsRules.Get(new Dictionary<string, string>(), "playback.transcode_dir"));
+        Assert.Equal("/opt/silo-ffmpeg/bin/ffmpeg", AdminPlaybackSettingsRules.PathDefault("playback.ffmpeg_path"));
+        Assert.Equal("/tmp/silo-transcode", AdminPlaybackSettingsRules.PathDefault("playback.transcode_dir"));
         var errors = AdminPlaybackSettingsRules.Validate(new Dictionary<string, string> { ["playback.watched_threshold"] = "40", ["playback.min_resume_threshold"] = "50" }, ["playback.watched_threshold"]);
         Assert.Contains("playback.min_resume_threshold", errors.Keys);
     }
