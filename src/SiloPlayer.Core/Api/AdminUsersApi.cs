@@ -258,12 +258,12 @@ public sealed partial class AdminUsersApi(SiloApiClient client)
             case AdminUsersOperation.Quota:
                 Require(policy); path = "/api/v2/admin/request-users/" + Segment(target.Text("id")) + "/limit"; method = HttpMethod.Put;
                 var quotaReadback = write.Readbacks?.FirstOrDefault(readback => readback.Path == path && readback.Strong);
-                tag = AdminValidators.RequireStrong(quotaReadback?.ETag);
                 // An approval-only admin edit can round-trip a nullable custom quota from the guarded readback.
                 if (target.Text("role") == "admin" && quotaReadback != null &&
                     new[] { "limit_mode", "max_requests", "window_days" }.All(key => JsonNode.DeepEquals(body?[key], quotaReadback.Body[key])))
                     Validate("AdminRequestLimitBody");
                 else AdminUsersRules.ValidateQuota(body!);
+                tag = AdminValidators.RequireStrong(quotaReadback?.ETag);
                 break;
             case AdminUsersOperation.SetGroupManagement:
                 Require(policy); Validate("AdminAccountGroupManagementUpdateInputBody");
