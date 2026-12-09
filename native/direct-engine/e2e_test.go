@@ -489,6 +489,25 @@ func (g *gatewayClient) get(t *testing.T, path string, header http.Header) *http
 	return res
 }
 
+// getUntil asks until the gateway answers as want says. An update has no acknowledgement, so a request sent
+// right after one can still be answered by the transport the update replaces.
+func (g *gatewayClient) getUntil(t *testing.T, path, what string, bound time.Duration, want func(*http.Response) bool) *http.Response {
+	t.Helper()
+	deadline := time.Now().Add(bound)
+	for {
+		res := g.get(t, path, nil)
+		if want(res) {
+			return res
+		}
+		status, code := res.StatusCode, res.Header.Get(errorHeader)
+		res.Body.Close()
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: still %d %q after %v", what, status, code, bound)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func expectGatewayError(t *testing.T, res *http.Response, code, what string) {
 	t.Helper()
 	defer res.Body.Close()
@@ -617,16 +636,17 @@ func TestEndToEnd(t *testing.T) {
 	from = h.count()
 	h.send(map[string]any{"op": "update", "host": map[string]any{"node_key": l.host.PublicKey().String(), "tls_pin": testPin}})
 	start = time.Now()
-	expectGatewayError(t, gw.get(t, "/api/v2/stream/100", nil), gwPinMismatch, "wrong pin")
+	expectGatewayError(t, gw.getUntil(t, "/api/v2/stream/100", "wrong pin", 2*time.Second, func(r *http.Response) bool {
+		return r.StatusCode == http.StatusBadGateway && r.Header.Get(errorHeader) == gwPinMismatch
+	}), gwPinMismatch, "wrong pin")
 	if d := time.Since(start); d > 2*time.Second {
 		t.Fatalf("pin_mismatch took %v", d)
 	}
 	t.Logf("wrong pin answered pin_mismatch after %v", time.Since(start).Round(time.Millisecond))
 	h.send(map[string]any{"op": "update", "host": map[string]any{"node_key": l.host.PublicKey().String(), "tls_pin": l.hostPin}})
-	res = gw.get(t, "/api/v2/stream/4096", nil)
-	if res.StatusCode != 200 {
-		t.Fatalf("after restoring the pin: %d %q", res.StatusCode, res.Header.Get(errorHeader))
-	}
+	start = time.Now()
+	res = gw.getUntil(t, "/api/v2/stream/4096", "after restoring the pin", 5*time.Second, func(r *http.Response) bool { return r.StatusCode == 200 })
+	t.Logf("restored pin answered 200 after %v", time.Since(start).Round(time.Millisecond))
 	res.Body.Close()
 
 	// A host key that is not the netmap's host: host_mismatch, no peer.
