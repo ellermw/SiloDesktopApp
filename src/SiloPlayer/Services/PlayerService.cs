@@ -4799,30 +4799,15 @@ public partial class PlayerService : IDisposable
         try
         {
             PlaybackStartResponse? replannedSession = null;
+            // App rule 6, whatever noticed it first: a lost direct path is never reopened or retried. automatic replans once
+            // on the regular path; direct_only throws the typed terminal, shown below as "Direct connection unavailable".
             // A viewer retry instead starts a fresh attempt below, which asks for direct again when the path is back.
-            if (IsDirectPathLost(session) && manager.CurrentSession != null && !manager.SessionRetirementPending &&
-                !string.Equals(reason, "viewer-retry", StringComparison.Ordinal))
-            {
-                // App rule 6, whatever noticed it first: never reopen or retry the direct path. automatic replans once on
-                // the regular path; direct_only throws the typed terminal, shown below as "Direct connection unavailable".
-                try
-                {
-                    replannedSession = await manager.ReplanRegularAfterDirectLossAsync(sessionPosition, session, ct)
-                        .ConfigureAwait(false);
-                }
-                catch (PlaybackSessionMissingException missing)
-                {
-                    if (!AcceptMissingSession(manager, missing)) return;
-                }
-                catch (OperationCanceledException) when (!ReferenceEquals(manager.CurrentSession, session))
-                {
-                    return;
-                }
-            }
-            else if (manager.CurrentSession != null && !manager.SessionRetirementPending &&
-                session.ProtocolVersion >= 3 &&
-                !string.Equals(reason, "progress-reporting-failed", StringComparison.Ordinal) &&
-                !string.Equals(reason, "viewer-retry", StringComparison.Ordinal))
+            var directPathLost = IsDirectPathLost(session) && !string.Equals(reason, "viewer-retry", StringComparison.Ordinal);
+            if (manager.CurrentSession != null && !manager.SessionRetirementPending &&
+                (directPathLost ||
+                 session.ProtocolVersion >= 3 &&
+                 !string.Equals(reason, "progress-reporting-failed", StringComparison.Ordinal) &&
+                 !string.Equals(reason, "viewer-retry", StringComparison.Ordinal)))
             {
                 var classification = reason switch
                 {
@@ -4832,11 +4817,13 @@ public partial class PlayerService : IDisposable
                 };
                 try
                 {
-                    replannedSession = await manager.RecoverPlaybackFailureAsync(
-                        sessionPosition,
-                        classification,
-                        reason,
-                        ct).ConfigureAwait(false);
+                    replannedSession = directPathLost
+                        ? await manager.ReplanRegularAfterDirectLossAsync(sessionPosition, session, ct).ConfigureAwait(false)
+                        : await manager.RecoverPlaybackFailureAsync(
+                            sessionPosition,
+                            classification,
+                            reason,
+                            ct).ConfigureAwait(false);
                     // Reopening the same direct stream asks the server nothing; ask once first (official protocol v3 §6.3).
                     if (ReferenceEquals(session, replannedSession))
                         replannedSession = await manager.ConfirmSessionAsync(ct, sessionPosition).ConfigureAwait(false) ?? session;
@@ -8848,11 +8835,12 @@ public partial class PlayerService : IDisposable
         }
         var watch = WatchOwnerAsync();
         // A direct session's sidecars go through its gateway handler (pooled pipe connections are shared), with the shared
-        // client's own handler settings for a sidecar on another origin; a regular session keeps the shared client.
+        // client's own handler settings for a sidecar on another origin; a regular session keeps the shared client. The local deliberately takes the shared client's name, so every
+        // read below names "the sidecar download client" of this session.
         using var directSidecarClient = session?.DirectTransport is { } directTransport
             ? new HttpClient(directTransport.CreateHandler(new HttpClientHandler()), disposeHandler: true) { Timeout = Timeout.InfiniteTimeSpan }
             : null;
-        var sidecarClient = directSidecarClient ?? SubtitleSidecarDownloadClient;
+        var SubtitleSidecarDownloadClient = directSidecarClient ?? PlayerService.SubtitleSidecarDownloadClient;
         string? path = null;
         var allowUrlFallback = true;
         async Task<SubtitlePrefetchOutcome> ReadUrlFallbackAsync()
@@ -8870,7 +8858,7 @@ public partial class PlayerService : IDisposable
             // Do not hand slow extraction to mpv: its per-file socket timeout
             // also limits the header wait. Stream to disk without buffering a
             // second full copy of bitmap tracks or changing the applied SID.
-            using var response = await sidecarClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, fallbackBudget.Token);
+            using var response = await SubtitleSidecarDownloadClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, fallbackBudget.Token);
             if (!CurrentOwner()) return SubtitlePrefetchOutcome.Retired;
             if (response.StatusCode is System.Net.HttpStatusCode.ServiceUnavailable or System.Net.HttpStatusCode.TooManyRequests)
                 return SubtitlePrefetchOutcome.Busy;
@@ -8918,7 +8906,7 @@ public partial class PlayerService : IDisposable
                 return await ReadUrlFallbackAsync();
             // Same URL mpv would request; never attach account Authorization
             // to server-advertised CDN/worker sidecars.
-            var read = await SubtitleSidecarReader.ReadAsync(sidecarClient, url, track.Codec, bounded.Token);
+            var read = await SubtitleSidecarReader.ReadAsync(SubtitleSidecarDownloadClient, url, track.Codec, bounded.Token);
             if (!CurrentOwner()) return SubtitlePrefetchOutcome.Retired;
             allowUrlFallback = !read.WasBusy;
             if (read.Outcome == SubtitleSidecarReadOutcome.Busy) return SubtitlePrefetchOutcome.Busy;
