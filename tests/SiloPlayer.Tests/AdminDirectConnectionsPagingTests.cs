@@ -83,7 +83,7 @@ public sealed class AdminDirectConnectionsPagingTests
     [InlineData(true, 10, "", true)]
     [InlineData(false, 10, "x", true)]
     [InlineData(false, 10, "  ", false)]
-    public void TheSearchFieldNeedsMoreThanOnePageAndStaysOnceShown(bool shownBefore, long? liveTotal, string search, bool visible) =>
+    public void TheSearchFieldNeedsMoreThanOnePageAndStaysOnceShown(bool shownBefore, int? liveTotal, string search, bool visible) =>
         Assert.Equal(visible, P.SearchVisible(shownBefore, liveTotal, search));
 
     [Fact]
@@ -334,7 +334,7 @@ public sealed class AdminDirectConnectionsPagingTests
         var id = draft.Rows[0].Id;
         Assert.False(draft.Change(id, "a:1 ").Changed);
         Assert.False(draft.Add().Changed);
-        Assert.Equal(["a:1", ""], draft.Rows.Select(row => row.Text));
+        Assert.Equal(["a:1 ", ""], draft.Rows.Select(row => row.Text)); // rows keep what was typed; only the staged value is trimmed
         Assert.Equal("a:1", draft.Staged);
     }
 
@@ -392,7 +392,7 @@ public sealed class AdminDirectConnectionsPagingTests
     {
         var draft = new AdminAddressListDraft("a:1,,b:2");
         Assert.Equal([0, -1, 1], draft.EntryIndexes());
-        var check = AdminDirectConnectionsRules.CheckStunServers(draft.Staged);
+        var check = AdminDirectConnectionsRules.CheckStunServers(AdminAddressList.Join(draft.Rows.Select(row => row.Text)));
         Assert.True(check.IsValid);
         var bad = AdminDirectConnectionsRules.CheckStunServers("good.invalid:3478,nonsense,other.invalid:1");
         Assert.Equal(AdminStunProblem.HostPort, bad.Problem);

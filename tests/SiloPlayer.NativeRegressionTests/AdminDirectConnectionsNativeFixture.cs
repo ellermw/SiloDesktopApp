@@ -732,9 +732,11 @@ internal static class AdminDirectConnectionsNativeFixture
                     if (at.X < -1 || at.X + control.ActualWidth > pageWidth + 1) Check(false, $"{control.GetType().Name} '{AutomationProperties.GetAutomationId(control)}' stays inside the page at {width}");
                 }
                 Check(true, $"every text and control of the section is inside the page at {width}");
-                var tileGrid = Descendants(page).OfType<DirectTileGrid>().Single(grid => AutomationProperties.GetAutomationId(grid) == "NetworkAccessDirectTiles");
+                var tileGrid = Descendants(page).OfType<FrameworkElement>().Single(grid => AutomationProperties.GetAutomationId(grid) == "NetworkAccessDirectTiles");
+                var tiles = Descendants(tileGrid).OfType<FrameworkElement>().Where(tile => (AutomationProperties.GetAutomationId(tile) ?? "").StartsWith("NetworkAccessDirectTile_", StringComparison.Ordinal)).ToList();
+                var columns = tiles.Select(tile => Math.Round(tile.TransformToVisual(tileGrid).TransformPoint(new(0, 0)).X)).Distinct().Count();
                 var wanted = tileGrid.ActualWidth >= 640 ? 3 : tileGrid.ActualWidth >= 352 ? 2 : 1;
-                Check(tileGrid.Columns == wanted && tileGrid.Children.OfType<FrameworkElement>().All(tile => tile.ActualWidth >= 144), $"the summary tiles use {wanted} columns of at least 144 DIP at {width} ({tileGrid.ActualWidth:0} wide)");
+                Check(tiles.Count == 3 && columns == wanted && tiles.All(tile => tile.ActualWidth >= 144), $"the summary tiles use {wanted} columns of at least 144 DIP at {width} ({tileGrid.ActualWidth:0} wide)");
                 Check(Descendants(page).OfType<TextBox>().Where(box => AutomationProperties.GetAutomationId(box).StartsWith("NetworkAccessDirectStun_", StringComparison.Ordinal) && Visible(box)).All(box => box.ActualWidth > 100),
                     $"the address list rows keep their full width at {width}");
                 var runButton = Button(page, "NetworkAccessDirectRunCheck");
