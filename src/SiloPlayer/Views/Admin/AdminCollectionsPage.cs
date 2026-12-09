@@ -77,12 +77,14 @@ public sealed partial class AdminCollectionsPage : Page, IAdminNavigationGuard, 
     public Task<bool> CanLeaveAsync() => _leave.CanLeaveAsync(async owner => await ConfirmAsync("Discard unsaved changes?", "Your changes have not been saved.", "Discard", owner));
     public void SuspendAdminPage()
     {
-        _active = false; ++_operation; _searchTimer.Stop(); _jobTimer.Stop(); _previewTimer.Stop(); _previewReads?.Cancel(); ++_previewSerial;
+        _active = false; _allowance?.Dispose(); _allowance = null;
+        ++_operation; _searchTimer.Stop(); _jobTimer.Stop(); _previewTimer.Stop(); _previewReads?.Cancel(); ++_previewSerial;
         _dialog?.Hide(); Controller.Suspend(); ClearStaged(); _grabbed = null; _shelfWindows.Clear(); ++_memberRead; _selected.Clear(); _surface.Children.Clear(); _rows.Children.Clear(); HideSelectBar(); _notice.Text = "";
     }
     private void Retired() => DispatcherQueue.TryEnqueue(() =>
     {
         if (!_active) return;
+        _allowance?.Dispose(); _allowance = null;
         ++_operation; ++_memberRead; _searchTimer.Stop(); _jobTimer.Stop(); _previewTimer.Stop(); _previewReads?.Cancel(); ++_previewSerial; _dialog?.Hide(); ClearStaged(); _grabbed = null; _shelfWindows.Clear(); _selected.Clear(); _surface.Children.Clear(); _rows.Children.Clear(); HideSelectBar();
         // The starter-pack job belonged to the retired authority: never poll or act on it under the next one.
         Controller.EndStarterJob();
@@ -268,6 +270,7 @@ public sealed partial class AdminCollectionsPage : Page, IAdminNavigationGuard, 
         if (c.HomeRowCount > 0) row.Children.Add(Text("On Home", 12));
         if (c.Featured) row.Children.Add(Text("Pinned", 12));
         if (c.Kind == "synced" && Controller.Capabilities?.Imports == true) row.Children.Add(ActionButton("Sync now", "CollectionSync_" + c.Id, () => RunAsync(async lease => { await _api.SyncAsync(lease, c.Id); })));
+        if (AllowForButton(c) is { } allow) row.Children.Add(allow);
         row.Children.Add(ActionButton("Delete…", "CollectionDelete_" + c.Id, () => DeleteDialogAsync(c.Id)));
         return Card(row);
     }

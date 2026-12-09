@@ -29,6 +29,7 @@ public sealed class TitleAllowancesTests
     [InlineData("no_library_access", "path.item_id", "This profile can't see the library this title is in.")]
     [InlineData("not_a_title", "path.item_id", "Only movies and series can be allowed.")]
     [InlineData("collection_not_live", "path.collection_id", "Only a manual collection you created can be allowed as it changes.")]
+    [InlineData("invalid", "path.collection_id", "This value isn't valid.")]
     public void ARefusalTheServerExplainsShowsItsReason(string code, string location, string detail)
     {
         using var _ = SiloPlayer.Core.Localization.AppStrings.UseForCurrentFlow(

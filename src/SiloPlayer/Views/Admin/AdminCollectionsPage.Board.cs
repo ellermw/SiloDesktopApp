@@ -89,6 +89,7 @@ public sealed partial class AdminCollectionsPage
                         var move = ActionButton("Move to shelf", "CollectionMove_" + c.Id, () => MoveDialogAsync(c.Id));
                         tile.Children.Add(move);
                         tile.Children.Add(ActionButton(c.Featured ? "Unpin" : "Pin to the start of its shelf", "CollectionPin_" + c.Id, () => PatchAsync(c.Id, new() { ["featured"] = !c.Featured })));
+                        if (AllowForButton(c) is { } allow) tile.Children.Add(allow);
                         tile.Children.Add(ActionButton("Delete…", "CollectionDelete_" + c.Id, () => DeleteDialogAsync(c.Id)));
                         var handle = ActionButton("↕", "CollectionHandle_" + c.Id, () => { _grabbed = _grabbed == "collection:" + c.Id ? null : "collection:" + c.Id; return Task.CompletedTask; });
                         WireDrag(handle, "collection:" + c.Id, async text =>
