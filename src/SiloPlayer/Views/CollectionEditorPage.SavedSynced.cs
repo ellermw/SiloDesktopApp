@@ -2,6 +2,7 @@ using Microsoft.UI.Text;
 using Microsoft.UI.Xaml.Automation;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Models.Collections;
+using SiloPlayer.Core.Services;
 using SiloPlayer.Helpers;
 using SiloPlayer.Services;
 
@@ -13,6 +14,9 @@ public sealed partial class CollectionEditorPage
     private Grid? _savedSyncStrip;
     private string? _savedSourceEditorId;
     private bool _savedSourceChanging;
+    private RadioButton? _savedMdbListRank;
+    private RadioButton? _savedMdbListCustom;
+    private bool _updatingSavedMdbListOrder;
 
     private void BuildSavedSyncedContents(bool resetSource = true)
     {
@@ -55,6 +59,22 @@ public sealed partial class CollectionEditorPage
         body.Children.Add(explanation);
         if (resetSource || _savedSourceEditorId != collection.Id) { _savedSourceChanging = false; _savedSourceEditorId = collection.Id; }
         body.Children.Add(BuildSavedSourceLine());
+        if (ViewModel.SourceKind == "mdblist")
+        {
+            body.Children.Add(BuildMdbListOrderField(
+                "synced-saved-mdblist-order-" + GetHashCode(),
+                ViewModel.MdbListOrder,
+                order => { if (_updatingSavedMdbListOrder) return; ViewModel.MdbListOrder = order; },
+                out _savedMdbListRank,
+                out _savedMdbListCustom,
+                "CollectionMdbListOrder"));
+            SyncSavedMdbListOrderUi();
+        }
+        else
+        {
+            _savedMdbListRank = null;
+            _savedMdbListCustom = null;
+        }
         if (ViewModel.SourceKind != "tmdb_discover")
         {
             _savedWhoDecides = new Grid { ColumnSpacing = 10, RowSpacing = 10 };
@@ -108,12 +128,27 @@ public sealed partial class CollectionEditorPage
             return new StackPanel { Spacing = 8, Children = { ViewModel.SourceKind == "mdblist" ? Field("web.collections.copy.mdblistLink", "MDBList link", SourceUrlTextBox) : Field("web.collections.copy.tmdbListLink", "Public TMDB list link", SourceUrlTextBox), SavedSyncedCopy("The new link is used at the next sync.", 12) } };
         }
         var labels = new StackPanel { Spacing = 2, Children = { new TextBlock { Text = ViewModel.SourceProviderLabel, FontSize = 14, FontWeight = FontWeights.SemiBold },
-            new TextBlock { Text = (ViewModel.SourceUrl ?? "").Replace("https://", "").Replace("http://", "").TrimEnd('/'), FontSize = 13, Foreground = CurrentBrush("SecondaryTextBrush"), TextTrimming = TextTrimming.CharacterEllipsis } } };
+            new TextBlock { Text = ViewModel.SourceKind == "mdblist" ? MDBListOrder.ShownLink(ViewModel.SourceUrl) : (ViewModel.SourceUrl ?? "").Replace("https://", "").Replace("http://", "").TrimEnd('/'), FontSize = 13, Foreground = CurrentBrush("SecondaryTextBrush"), TextTrimming = TextTrimming.CharacterEllipsis } } };
         var row = new Grid { ColumnSpacing = 12 }; row.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); row.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); row.Children.Add(labels);
         var change = new Button { Content = CollectionText.Get("web.collections.copy.changeLink", "Change link"), Height = 32, MinHeight = 0, Style = (Style)Application.Current.Resources["OutlineButtonStyle"] };
         change.Click += (_, _) => { _savedSourceChanging = true; BuildSavedSyncedContents(false); SourceUrlTextBox.Focus(FocusState.Programmatic); };
         Grid.SetColumn(change, 1); row.Children.Add(change);
         return new Border { Child = row, Background = CurrentBrush("SurfaceBrush"), CornerRadius = new(12), Padding = new(16, 12, 16, 12) };
+    }
+
+    private void SyncSavedMdbListOrderUi()
+    {
+        if (_savedMdbListRank == null || _savedMdbListCustom == null) return;
+        _updatingSavedMdbListOrder = true;
+        try
+        {
+            _savedMdbListRank.IsChecked = ViewModel.MdbListOrder == MDBListFeedOrder.Rank;
+            _savedMdbListCustom.IsChecked = ViewModel.MdbListOrder == MDBListFeedOrder.Custom;
+            var enabled = !ViewModel.IsReadOnly && !ViewModel.IsSaving;
+            _savedMdbListRank.IsEnabled = enabled;
+            _savedMdbListCustom.IsEnabled = enabled;
+        }
+        finally { _updatingSavedMdbListOrder = false; }
     }
 
     private TextBlock SavedSyncedCopy(string text, double size) => new() { Text = text, FontSize = size, LineHeight = size * 1.5, LineStackingStrategy = LineStackingStrategy.BlockLineHeight, Foreground = CurrentBrush("SecondaryTextBrush"), TextWrapping = TextWrapping.Wrap };

@@ -74,6 +74,8 @@ public sealed partial class CollectionEditorPage : Page
         {
             if (args.PropertyName is nameof(ViewModel.DefaultSortValue) or nameof(ViewModel.IsSaving) or nameof(ViewModel.IsReadOnly))
                 DispatcherQueue.TryEnqueue(RefreshImportedSortControls);
+            if (args.PropertyName is nameof(ViewModel.MdbListOrder) or nameof(ViewModel.IsSaving) or nameof(ViewModel.IsReadOnly))
+                DispatcherQueue.TryEnqueue(SyncSavedMdbListOrderUi);
             if (args.PropertyName == nameof(ViewModel.LoadedCollection)) DispatcherQueue.TryEnqueue(() => { if (_editorActive) BuildSavedSyncedContents(false); });
             if (args.PropertyName is nameof(ViewModel.IsPreviewing) or nameof(ViewModel.HasPreview) or nameof(ViewModel.PreviewError) or nameof(ViewModel.PreviewTotal)) QueueSmartPreviewPresentation();
             if (args.PropertyName == nameof(ViewModel.CollectionId) && _creationRoute != null && ViewModel.CollectionId != null)
@@ -290,10 +292,12 @@ public sealed partial class CollectionEditorPage : Page
         ["profiles"] = string.Join(",", ViewModel.AllowedProfileIds.Order()), ["shared"] = ViewModel.IsShared.ToString(),
         ["visible"] = ViewModel.IncludeInServerCollections.ToString(), ["watch"] = ViewModel.WatchFilter, ["media"] = ViewModel.MediaFilter,
         ["sort"] = ViewModel.DefaultSortValue,
+        ["mdblist_order"] = ViewModel.MdbListOrder.ToString(),
         ["remove_poster"] = ViewModel.RemovePosterOnSave.ToString(),
         ["rules"] = System.Text.Json.JsonSerializer.Serialize(ViewModel.RuleDefinition),
         ["manual_draft"] = !ViewModel.IsEditing && ViewModel.CollectionType == "manual" ? string.Join(",", ViewModel.ManualItems.Select(item => item.MediaItemId)) : "",
         ["synced_source"] = _newSynced ? _syncedSource : "",
+        ["synced_mdblist_order"] = _newSynced ? _syncedMdbListOrder.ToString() : "",
         ["synced_chart"] = _newSynced ? System.Text.Json.JsonSerializer.Serialize(new[] { (_chartPreset.SelectedItem as ComboBoxItem)?.Tag?.ToString(), (_chartMedia.SelectedItem as ComboBoxItem)?.Tag?.ToString(), (_chartWindow.SelectedItem as ComboBoxItem)?.Tag?.ToString() }) : "",
         ["synced_pick"] = _newSynced ? System.Text.Json.JsonSerializer.Serialize(_syncedPick) : "",
         ["synced_poster"] = _newSynced ? _syncedPickedPosterUrl ?? "" : "",
