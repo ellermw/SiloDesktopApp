@@ -8,6 +8,10 @@ public sealed record AdminPlaybackField(string Key, string Group, string Label, 
 /// <summary>Exact setting names/types/defaults and WebUI conditionals from official 217ff25, not decoder preferences.</summary>
 public static class AdminPlaybackSettingsRules
 {
+    public const string DefaultFfmpegPath = "/opt/silo-ffmpeg/bin/ffmpeg";
+    public const string DefaultTranscodeDir = "/tmp/silo-transcode";
+    public static string PathDefault(string key) => key == "playback.ffmpeg_path" ? DefaultFfmpegPath : DefaultTranscodeDir;
+
     public static IReadOnlyList<AdminPlaybackField> Fields { get; } = Array.AsReadOnly(new AdminPlaybackField[]
     {
         new("playback.watched_threshold", "watch", "watch.markWatched", "watch.markWatchedDescription", "number", "90", 1, 100),

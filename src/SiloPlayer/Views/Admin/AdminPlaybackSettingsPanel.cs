@@ -177,7 +177,7 @@ internal sealed partial class AdminPlaybackSettingsPanel : StackPanel, IDisposab
         _forcedAdvanced[group] = reason;
         _advanced[group].IsExpanded = _advancedOverrides.TryGetValue(group, out var choice) ? choice : reason || _preferences.Read(DisclosureKey(group));
     }
-    private static string PathDefault(string key) => key == "playback.ffmpeg_path" ? "/usr/lib/jellyfin-ffmpeg/ffmpeg" : "/tmp/silo-transcode";
+    private static string PathDefault(string key) => R.PathDefault(key);
     private static void Link(Button button, string href)
     {
         button.IsEnabled = AdminRouteCatalog.TryResolve(href, out var resolved) && resolved.Request != null && AdminShellPage.CanOpen(resolved.Request);
