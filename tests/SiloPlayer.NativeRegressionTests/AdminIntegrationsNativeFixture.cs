@@ -449,6 +449,8 @@ internal static class AdminIntegrationsNativeFixture
                       !chatRowText.Contains("first@example.invalid", StringComparison.Ordinal) &&
                       !chatRowText.Contains("In use", StringComparison.Ordinal),
                     "idle ChatGPT plan row names the non-active signed-in account (found: " + chatRowText + ")");
+                foreach (var scroller in Descendants(outer).OfType<ScrollViewer>()) scroller.ChangeView(null, 0, null, true);
+                await Task.Delay(250);
                 await CaptureBoth(window, outer, "integrations-ai-chatgpt-other-account");
 
                 handler.ChatConnected = true;
