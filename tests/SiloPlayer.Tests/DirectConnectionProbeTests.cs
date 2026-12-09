@@ -1,0 +1,225 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Text.Json;
+using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Models.Playback;
+using SiloPlayer.Core.Services;
+using SiloPlayer.Core.Services.DirectConnections;
+using static SiloPlayer.Tests.DirectConnectionSamples;
+
+namespace SiloPlayer.Tests;
+
+/// <summary>App rule 8: the paired speed test of an enrolled device, with its receipts; any other device measures as before.</summary>
+public sealed class DirectConnectionProbeTests
+{
+    private const string MediaPath = "/base/api/v2/stream/bandwidth-probe/fixture";
+    private const string RegularReceipt = "rcpt.regular.fixture";
+    private const string DirectReceipt = "rcpt.direct.fixture";
+    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(60);
+
+    private sealed class Wire : HttpMessageHandler
+    {
+        public string? RegularReceiptValue = RegularReceipt;
+        public string DirectRedirect = "https://silo.example" + MediaPath + "?sig=direct";
+        public ConcurrentQueue<string> ProbeQueries { get; } = new();
+        public ConcurrentQueue<(string Path, IReadOnlyList<string> DeviceIds)> MediaRequests { get; } = new();
+        public ConcurrentQueue<JsonElement> Results { get; } = new();
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var uri = request.RequestUri!;
+            var path = uri.AbsolutePath;
+            if (path.EndsWith("/api/v2/playback/capabilities"))
+                return Json("""{"features":["connection_speed_v1","buffering_quality_v1"],"bandwidth_probe_url":"api/v2/playback/bandwidth-probe"}""");
+            if (path.EndsWith("/api/v2/playback/bandwidth-probe"))
+            {
+                ProbeQueries.Enqueue(uri.Query);
+                var answer = new HttpResponseMessage(HttpStatusCode.Redirect);
+                answer.Headers.Location = new Uri(uri.Query.Contains("media_transport=direct")
+                    ? DirectRedirect
+                    : "https://silo.example" + MediaPath + "?sig=regular");
+                return answer;
+            }
+            if (path.EndsWith("/results"))
+            {
+                Results.Enqueue(JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct)).RootElement.Clone());
+                return new HttpResponseMessage(HttpStatusCode.NoContent);
+            }
+            if (path.EndsWith("/api/v2/playback/connection")) return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+            MediaRequests.Enqueue((path, request.Headers.TryGetValues("X-Silo-Device-Id", out var ids) ? ids.ToList() : []));
+            var media = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new DirectConnectionPacedStream()) };
+            if (RegularReceiptValue != null) media.Headers.TryAddWithoutValidation(SiloApiClient.ConnectionReceiptHeader, RegularReceiptValue);
+            return media;
+        }
+
+        private static HttpResponseMessage Json(string body)
+            => new(HttpStatusCode.OK) { Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json") };
+    }
+
+    private sealed class Probe
+    {
+        public Wire Wire { get; } = new();
+        public SiloApiClient Client { get; }
+        public PlaybackConnectionService Service { get; }
+
+        public Probe(DirectMediaRouting? routing)
+        {
+            Client = new SiloApiClient(new HttpClient(Wire));
+            Client.SetBaseUrl(ServerUrl);
+            Client.SetAccessToken("fixture-access");
+            Client.SetProfile("fixture", "fixture-pin");
+            Client.SetDeviceMetadata("fixture-device", "fixture", "windows");
+            Service = PlaybackConnectionService.For(new PlaybackApi(Client));
+            Service.DirectMedia = routing;
+        }
+
+        public Task<PlaybackProbeResult> TestAsync() => Service.TestAsync("fixture", false, "ethernet").WaitAsync(Bound);
+    }
+
+    private static DirectConnectionPipeResponse PacedGatewayAnswer(string? receipt = DirectReceipt)
+        => new(200, "OK", receipt == null ? Array.Empty<(string, string)>() : new[] { (SiloApiClient.ConnectionReceiptHeader, receipt!) }, new byte[128_001],
+            TimeSpan.FromMilliseconds(550));
+
+    [Fact]
+    public async Task DirectConnectionDeviceNotEnrolledMeasuresExactlyAsBefore()
+    {
+        var probe = new Probe(null);
+        var result = await probe.TestAsync();
+        Assert.True(result.Kbps >= 100);
+        Assert.DoesNotContain("media_transport", Assert.Single(probe.Wire.ProbeQueries));
+        Assert.Empty(Assert.Single(probe.Wire.MediaRequests).DeviceIds);
+        var posted = Assert.Single(probe.Wire.Results);
+        Assert.False(posted.TryGetProperty("connection_receipt", out _));
+        Assert.Null(probe.Service.LastDirectProbe);
+    }
+
+    [Fact]
+    public async Task DirectConnectionSignedInButNotEnrolledMeasuresExactlyAsBefore()
+    {
+        await using var rig = new DirectConnectionRoutingRig();
+        await rig.SignInAsync();
+        var probe = new Probe(rig.Routing);
+        await probe.TestAsync();
+        Assert.DoesNotContain("media_transport", Assert.Single(probe.Wire.ProbeQueries));
+        Assert.False(Assert.Single(probe.Wire.Results).TryGetProperty("connection_receipt", out _));
+        Assert.Empty(rig.Server.Requests);
+    }
+
+    [Fact]
+    public async Task DirectConnectionEnrolledDeviceRunsThePairedTestWithReceipts()
+    {
+        await using var rig = new DirectConnectionRoutingRig();
+        await rig.EnrolledAsync();
+        rig.Server.Respond = _ => PacedGatewayAnswer();
+        var probe = new Probe(rig.Routing);
+
+        var result = await probe.TestAsync();
+
+        Assert.Equal(DirectMediaTransportValues.Regular, result.MediaTransport);
+        var queries = probe.Wire.ProbeQueries.ToArray();
+        Assert.Equal(2, queries.Length);
+        Assert.Contains("media_transport=regular", queries[0]);
+        Assert.Contains("media_transport=direct", queries[1]);
+
+        // The regular leg reads its bytes over TCP and names the device so the host returns a receipt.
+        var regular = Assert.Single(probe.Wire.MediaRequests);
+        Assert.Equal(MediaPath, regular.Path);
+        Assert.Equal(new[] { "fixture-device" }, regular.DeviceIds);
+
+        // The direct leg reads the same server's bytes through the gateway, with the base path removed and no account header.
+        var routed = Assert.Single(rig.Server.Requests);
+        Assert.Equal("/api/v2/stream/bandwidth-probe/fixture?sig=direct", routed.Target);
+        Assert.Equal(GatewayToken, routed.Headers[DirectConnectionGateway.TokenHeader]);
+        Assert.Equal("fixture-device", routed.Headers["X-Silo-Device-Id"]);
+        Assert.False(routed.Headers.ContainsKey("Authorization"));
+        Assert.False(routed.Headers.ContainsKey("X-Profile-Token"));
+
+        var posted = probe.Wire.Results.ToArray();
+        Assert.Equal(2, posted.Length);
+        Assert.Equal(RegularReceipt, posted[0].GetProperty("connection_receipt").GetString());
+        Assert.Equal(DirectReceipt, posted[1].GetProperty("connection_receipt").GetString());
+        Assert.NotNull(probe.Service.LastDirectProbe);
+        Assert.True(probe.Service.LastDirectProbe!.MeasuredDirect);
+        Assert.DoesNotContain(DirectReceipt, probe.Service.LastDirectProbe.ToString());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DirectConnectionEnrolledDeviceNeverPostsWithoutAReceipt(bool tooLong)
+    {
+        await using var rig = new DirectConnectionRoutingRig();
+        await rig.EnrolledAsync();
+        var probe = new Probe(rig.Routing);
+        probe.Wire.RegularReceiptValue = tooLong ? new string('r', SiloApiClient.MaxConnectionReceiptLength + 1) : null;
+        await Assert.ThrowsAsync<ConnectionProbeNotSavedException>(() => probe.TestAsync());
+        Assert.Empty(probe.Wire.Results);
+        Assert.Empty(rig.Server.Requests);
+    }
+
+    [Fact]
+    public async Task DirectConnectionDirectLegWithoutAReceiptIsNotPosted()
+    {
+        await using var rig = new DirectConnectionRoutingRig();
+        await rig.EnrolledAsync();
+        rig.Server.Respond = _ => PacedGatewayAnswer(receipt: null);
+        var probe = new Probe(rig.Routing);
+        await probe.TestAsync();
+        Assert.Single(rig.Server.Requests);
+        Assert.Single(probe.Wire.Results);
+        Assert.Null(probe.Service.LastDirectProbe);
+    }
+
+    [Fact]
+    public async Task DirectConnectionDirectLegServedElsewhereIsNotMeasured()
+    {
+        await using var rig = new DirectConnectionRoutingRig();
+        await rig.EnrolledAsync();
+        var probe = new Probe(rig.Routing);
+        probe.Wire.DirectRedirect = "https://media.example/stream/bandwidth-probe/fixture?sig=proxy";
+        await probe.TestAsync();
+        Assert.Empty(rig.Server.Requests);
+        // Only the regular leg reached the media host: a proxy's bytes are never measured as the direct path.
+        Assert.Single(probe.Wire.MediaRequests);
+        Assert.Single(probe.Wire.Results);
+        Assert.Null(probe.Service.LastDirectProbe);
+    }
+
+    [Fact]
+    public async Task DirectConnectionDirectLegOnAnUnavailablePathFailsQuietly()
+    {
+        await using var rig = new DirectConnectionRoutingRig();
+        await rig.EnrolledAsync();
+        rig.Server.Respond = _ => DirectConnectionPipeResponse.Answer(502, "Bad Gateway", (DirectConnectionGateway.ErrorHeader, "path_not_ready"));
+        var probe = new Probe(rig.Routing);
+        var result = await probe.TestAsync();
+        Assert.True(result.Kbps >= 100);
+        Assert.Single(rig.Server.Requests);
+        Assert.Single(probe.Wire.Results);
+        Assert.Null(probe.Service.LastDirectProbe);
+    }
+}
+
+/// <summary>64,000 bytes, then 64,000 more 550 ms later, then the end 550 ms after that: one whole measured window.</summary>
+internal sealed class DirectConnectionPacedStream : Stream
+{
+    private int _read;
+
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
+    {
+        if (_read++ == 0) return Math.Min(64000, buffer.Length);
+        await Task.Delay(550, ct);
+        return _read == 2 ? Math.Min(64000, buffer.Length) : 0;
+    }
+
+    public override bool CanRead => true;
+    public override bool CanSeek => false;
+    public override bool CanWrite => false;
+    public override long Length => throw new NotSupportedException();
+    public override long Position { get => 0; set => throw new NotSupportedException(); }
+    public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    public override void Flush() => throw new NotSupportedException();
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    public override void SetLength(long value) => throw new NotSupportedException();
+    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+}

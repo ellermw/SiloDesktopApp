@@ -273,6 +273,8 @@ public sealed partial class MainWindow : Window
     private void OnWindowActivated(object sender, WindowActivatedEventArgs args)
     {
         _isWindowActive = args.WindowActivationState != WindowActivationState.Deactivated;
+        // Direct connections read their capability again on coming to the foreground (at most once a minute).
+        if (_isWindowActive) App.NotifyDirectConnectionsForeground();
         SyncHomeRealtimeActivity();
         if (_isWindowActive && CanExposeAuthenticatedNavigation && _hydratedShellKey is {} profileShellKey)
             _ = RunShellWorkAsync("profile_limits_focus", () => UpdateProfileDisplayAsync(profileShellKey, _shellHydrationCts?.Token ?? CancellationToken.None));

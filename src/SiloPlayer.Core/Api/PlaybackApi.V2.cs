@@ -136,6 +136,7 @@ public partial class PlaybackApi
         Optional("observed_throughput_kbps", request.ObservedThroughputKbps);
         Optional("learned_limit", request.LearnedLimit);
         Optional("bandwidth_cap_kbps", request.BandwidthCapKbps);
+        Optional("media_transport", request.MediaTransport);
         return body;
     }
 

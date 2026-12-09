@@ -120,8 +120,152 @@ These restate the official client contract for this app.
 9. Path labels: Direct, Direct (mapped port) and Regular, from the plan's `media_transport` and the helper's `port_mapped`. The desktop has no local route yet, so Local is not shown.
 10. The helper is restarted after an unexpected exit, with backoff. It is pinged; one that does not answer within five seconds is ended and restarted. After three failures in ten minutes the app stops using direct until it is started again.
 
+## Playback side (as built)
+
+This section records how the app applies rules 4 to 9. The names are the classes to read.
+
+### Start-up
+
+`App.DirectConnections.cs` builds the parts after the first window is shown, on a worker thread, so neither first paint nor the first API call waits. `DirectEngineLocator` finds the helper:
+
+- **Installed copy.** The registered installation root comes from the process path. The expected SHA-256 is the inventory entry `DirectEngine/SiloPlayer.DirectEngine.exe` in that version's `.silo-owned.json`. The installer and updater write that inventory from the payload they verified. The app reads it through `SideBySideInstallation.ReadInstalledClientFileSha256` and hashes nothing at start-up.
+- **Development copy.** The helper is `DirectEngine\SiloPlayer.DirectEngine.exe` beside the app, and the expected hash is the `sha256` member of `DirectEngine\engine.json`.
+
+The file guard checks the hash when the helper starts. A missing helper, record or inventory entry, or a malformed record, writes one line to `direct_connections.txt`. The app then runs exactly as before: there is no service, every decision is regular, and no `media_transport` member is sent.
+
+When the helper is found, the app builds these parts and attaches the routing to the service:
+
+- `DirectEngineHost`
+- `DirectConnectionService`, with `playback.connection_path` from `PlaybackConnectionPath` in the saved settings
+- `DirectConnectionAuthBinding`
+- `DirectConnectionRefetchTriggers`
+
+`DirectMediaRouting` is a singleton that always exists. Closing the main window disposes all of these: triggers, binding, routing, service, then host.
+
+### `media_transport`
+
+`DirectMediaRouting` makes the decisions and `PlaybackManager.Direct.cs` applies them.
+
+- **When the member is sent at all.** Only to a server whose capability read answered a direct-connections document, and only on the server the service follows. Another server never sees the member, because request schemas are closed.
+- **Start.** `direct` while `CanStartDirectSession` is true; otherwise `regular`.
+- **Replan.** `direct` only while the session is bound to the current gateway generation and that binding is still usable; otherwise `regular`.
+- **Replay replacement.** A replay that answers `replacement_required` makes a new start. That start asks for what the start rule allows now.
+- **Subtitle-off reconcile.** Keeps the transport its start answered.
+- **Downloads.** Never ask.
+
+### Binding a plan
+
+When an accepted plan answers `direct`, `PlaybackStartResponse.DirectTransport` holds a `DirectMediaSessionTransport` bound to the current gateway generation. A replan that answers `direct` on the same generation keeps the same object. A seek, re-anchor or track change is a replan of that kind, so it neither enrolls again nor replans the transport. A plan that answers `regular` has no transport and runs byte for byte as before.
+
+### One handler for every media fetcher
+
+`DirectMediaSessionTransport.CreateHandler(regular)` returns `DirectMediaHttpHandler`. A request goes to the gateway only when all of these hold:
+
+- the method is `GET` or `HEAD`;
+- the URL is `https` with the saved base URL's host and port, and has no user information or fragment;
+- the path is inside the saved base URL's path prefix;
+- the path is not a control route (`/api/v2/auth`, `direct-connections`, `capabilities`, `system`, `admin`, `users`, `profiles`, `settings`, `/api/v1/`, `/auth/`).
+
+Every other request goes to the fetcher's own handler, unchanged.
+
+For a routed request, while it is sent:
+
+- The URL becomes the origin-form target, with the prefix removed, on the placeholder origin `http://silo-direct-gateway.invalid`.
+- The request uses HTTP/1.1 and carries `Silo-Gateway-Token`.
+- The pooled connection comes from `DirectConnectionGateway.ConnectAsync`, which checks the pipe's owner and serving process.
+- No redirect is followed and nothing else is added.
+
+Afterwards the request, and so the response's `RequestMessage`, has its logical URL, version and headers again. One pooled client per gateway generation (`DirectConnectionGatewayClient`) serves every fetcher, so pipe connections are reused. Bodies are streamed with no extra copy.
+
+| Fetcher | Direct session |
+|---|---|
+| `DirectStreamProxy`/`DirectStreamRelay` (progressive, mpv reads `http://127.0.0.1:<port>/<route token>`) | proxy's `HttpClient` over the handler |
+| `HlsProxy` (manifests and segments, mpv reads loopback) | proxy's `HttpClient` over the handler; an unavailable path ends the request with no retry |
+| `DirectHttpReader` (`silo-direct://` stream protocol, in process) | reader handler factory over the handler |
+| Subtitle sidecars and subtitle-sync reads (`PlayerService`) | per-call `HttpClient` over the handler |
+| Fonts | not fetched by the app: libmpv reads embedded fonts from the media |
+| Seek previews, trickplay, artwork, API calls | regular path (not media of the plan) |
+
+libmpv is given only loopback URLs or a `silo-direct://` key, never the remote URL, for a direct session's media. The two local proxies keep their existing protections: a `127.0.0.1` listener that answers only its 128-bit random route token. Nothing new listens on TCP.
+
+### Unavailable
+
+`DirectMediaPathClassifier` is the one classifier. It treats these as "unavailable":
+
+- `421`;
+- `502` with `Silo-Gateway-Error` of `path_not_ready`, `pin_mismatch` or `stopping`;
+- `DirectConnectionGatewayException` (gateway unreachable, or the pipe served by another process);
+- a retired gateway generation;
+- the service's `PathUnavailable` event.
+
+These are not "unavailable": `upstream_timeout`, `upstream_failed`, `503 busy` and a `502` without the header. They are ordinary answers.
+
+When something is classified as unavailable:
+
+1. The transport is marked unavailable once.
+2. Every later routed request fails at once, without touching the pipe.
+3. Fetchers see `DirectMediaPathUnavailableException`. It is neither an `IOException` nor an `HttpRequestException`, so no fetcher retries it.
+4. `pin_mismatch` also calls `ReportPinMismatch`.
+
+`PlayerService` then recovers in one of two ways:
+
+- **`automatic`.** One `failure_recovery` replan with `media_transport=regular` at the current position, using classification `direct_path_unavailable`. It is sent with no bandwidth estimate, it does not record the failed plan key, and the learned limit is untouched.
+- **`direct_only`.** The playback stops with the terminal `direct_connection_unavailable`, shown as "Direct connection unavailable", with a hint to switch to Automatic. The same terminal ends a start or replan that cannot ask for `direct`, and a `regular` plan, on a `direct_only` device. A server known to lack direct connections is the exception: there the setting has no effect. A `direct_only` session never moves to the regular path.
+
+### Bandwidth test
+
+A device enrolled with the server the test runs against runs the paired test.
+
+1. **Regular leg.** The probe request (`media_transport=regular`) follows the redirect over TCP. The media hop on the saved base URL names the device with `X-Silo-Device-Id`.
+2. **Direct leg.** The probe request (`media_transport=direct`) stays on TCP, because it is an API call. Only the media hop on the saved base URL goes through the gateway.
+
+Each result is posted with its `Silo-Connection-Receipt` as `connection_receipt`, at most 2,048 characters.
+
+The regular result needs its receipt:
+
+- If it has none, it is not posted, and the test reports that the result could not be saved.
+
+The direct leg is posted only when all of these hold:
+
+- it was served through the gateway;
+- it has a receipt;
+- the network did not change.
+
+When the direct leg is not posted, the failure is logged by classification. That happens when the leg was redirected to another origin, answered without a receipt, or found the path unavailable. It never fails a test the regular leg already saved, and it is never retried.
+
+A device that is not enrolled measures exactly as before: no query member, no device header on the media hop, and no `connection_receipt`.
+
+### Refetch triggers
+
+`DirectConnectionRefetchTriggers` calls `Refetch` on three events:
+
+- the main window activating, at most once a minute;
+- `PowerManager.SystemSuspendStatusChanged` with a resume, at once;
+- `NetworkInformation.NetworkStatusChanged`, debounced by three seconds.
+
+The app has no capability invalidation event, so none is forwarded.
+
+### For the settings UI
+
+`PlayerService` exposes these for the settings UI:
+
+- `ConnectionPathLabel` (`Direct`, `Direct (mapped port)` or `Regular`) and the `ConnectionPathLabelChanged` event, raised on any thread;
+- `ConnectionPath`;
+- `SetConnectionPath(value)`, which saves the value (null for `automatic`) and calls `DirectConnectionService.SetConnectionPath`.
+
+`DirectMediaRouting.DirectOnlyStopped` reports a `direct_only` stop.
+
+### Gaps in the gateway's header allowlist
+
+These were found while wiring the fetchers. They are not worked around:
+
+- `Cache-Control` is dropped. `HlsProxy` playlist reads, subtitle sync and the probe send it.
+- `X-Profile-Id` and `X-Profile-Token` are dropped. The authenticated subtitle-sync read sends them; requests authorized by `?token=` keep working.
+
 ## What is not built
 
 - A local (LAN) route.
 - A sandbox for the helper. The pipe gateway was chosen so that one can be added without changing this contract.
 - Don't Fragment on Windows in the upstream engine. It limits only what the client sends (requests and acknowledgements), not the media it receives.
+- The settings control for `playback.connection_path` and the stats-overlay path label (the playback side exposes both; see "For the settings UI").
+- Checks against a real server: the `media_transport` member and answers, receipts, the `direct_path_unavailable` replan, and `421` from the API host have been checked only against this document and fixtures.

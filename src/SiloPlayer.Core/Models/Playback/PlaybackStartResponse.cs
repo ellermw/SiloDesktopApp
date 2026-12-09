@@ -26,6 +26,16 @@ public class PlaybackStartResponse
     public int? SelectedSubtitleTrackIndex { get; set; }
     public string SubtitleMode { get; set; } = "off";
 
+    /// <summary>The <c>media_transport</c> the plan answered: <c>regular</c> or <c>direct</c>.</summary>
+    public string MediaTransport { get; set; } = "regular";
+
+    /// <summary>
+    /// The direct transport of a plan that answered <c>direct</c>, which every media fetcher of this session uses. Null on the
+    /// regular path. Kept across seek, re-anchor and track changes while the gateway stays the same.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public SiloPlayer.Core.Services.DirectConnections.DirectMediaSessionTransport? DirectTransport { get; set; }
+
     /// <summary>A replacement start survived a rejected subtitle refinement; show local feedback.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public bool SubtitleReconciliationFailed { get; set; }
