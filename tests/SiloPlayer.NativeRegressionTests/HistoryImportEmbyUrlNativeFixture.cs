@@ -170,6 +170,7 @@ internal static class HistoryImportEmbyUrlNativeFixture
 
             // Official #5953/#5954: Settings > History Import shows Ratings right after Favorites when present and hides it when omitted by an older server.
             handler.RunsResponse = """{"items":[{"id":"run-ratings","source_type":"plex","status":"completed","fetched":24,"matched":20,"unmatched":4,"progress_updated":5,"history_created":12,"watchlist_added":3,"favorites_imported":4,"ratings_imported":7,"skipped":2,"warnings":[],"unmatched_samples":[],"created_at":"2026-12-08T10:00:00Z"}],"page":{"has_more":false}}""";
+            vm.SelectedRunId = null; vm.DisplayRun = null;
             await Reload(vm);
             Invoke(page, "RebuildRunSummaryCard");
             var summary = (StackPanel)page.FindName("RunSummaryContainer");
@@ -191,6 +192,7 @@ internal static class HistoryImportEmbyUrlNativeFixture
             page.Width = 1440; page.UpdateLayout();
 
             handler.RunsResponse = """{"items":[{"id":"run-older","source_type":"jellyfin","status":"completed","fetched":10,"matched":8,"unmatched":2,"progress_updated":1,"history_created":5,"watchlist_added":0,"favorites_imported":2,"skipped":1,"warnings":[],"unmatched_samples":[],"created_at":"2026-12-07T10:00:00Z"}],"page":{"has_more":false}}""";
+            vm.SelectedRunId = null; vm.DisplayRun = null;
             await Reload(vm);
             Invoke(page, "RebuildRunSummaryCard");
             await Until(() => Descendants(summary).OfType<TextBlock>().Any(t => t.Text == "Favorites"));
