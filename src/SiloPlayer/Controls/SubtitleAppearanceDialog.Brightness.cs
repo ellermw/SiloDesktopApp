@@ -37,8 +37,7 @@ public sealed partial class SubtitleAppearanceDialog
     private void RefreshBrightnessText()
     {
         BrightnessSectionText.Text = AppStrings.Uppercase(T("web.settings.subtitlePanel.brightness", "Brightness"));
-        BrightnessDescriptionText.Text = T("web.settings.subtitlePanel.brightnessDescription",
-            "Dims text, ASS, and PGS subtitles without making them transparent.");
+        BrightnessDescriptionText.Text = SubtitleBrightnessDialog.DesktopPlaybackDescription;
         foreach (var range in SubtitleBrightness.Ranges)
         {
             var label = RangeLabel(range);

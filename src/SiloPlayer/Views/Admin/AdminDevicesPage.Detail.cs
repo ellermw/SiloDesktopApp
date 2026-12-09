@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml.Input;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Admin;
+using SiloPlayer.Core.Models.Settings;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin;
 using static SiloPlayer.Views.Admin.AdminUserResourceUi;
@@ -24,6 +25,7 @@ public sealed partial class AdminDevicesPage
     private long _detailRevision;
     private long _overrideRevision;
     private const string SubtitleAppearanceKey = "playback.subtitle_appearance";
+    private const string SubtitleBrightnessKey = SubtitlePreferences.BrightnessKey;
     private SubtitleAppearanceDialog? _subtitleDialog;
     // From the press on "Edit subtitles" until the editor has closed, its last save has landed and the page has read again: the editor cannot be opened
     // twice, and the button says so instead of looking pressable.
@@ -753,6 +755,73 @@ public sealed partial class AdminDevicesPage
         });
         // A write that never left (another one was running, or the page needs a review already) is a refusal that says so, never an unknown outcome.
         return AdminSubtitleDraft.ResultOf(written, Session.IsCurrent(owner), Session.NeedsReview, Session.Error) with { StoredJson = storedJson };
+    }
+
+    /// <summary>
+    /// A profile's subtitle brightness on one device (official #5994). Start from the override or the inherited value;
+    /// save the whole device override and offer Reset only if that override exists.
+    /// </summary>
+    private async Task EditBrightnessAsync(string profile)
+    {
+        if (_subtitleBusy || !Supports(SubtitleBrightnessKey)) return;
+        var owner = Session.Owner; var revision = _detailRevision; var user = _device.Text("user_id"); var device = _device.Text("device_id");
+        // Like the subtitle editor, the subtitle buttons wait until the dialog has closed and the read after its save has landed: a press
+        // made before then would belong to the detail that read replaces and open nothing.
+        SetSubtitleBusy(true);
+        try
+        {
+            await _host.CustomDialogAsync(() =>
+            {
+                if (!TargetCurrent(owner, revision, profile) || !Supports(SubtitleBrightnessKey)) return null;
+                var current = DeviceOverrides.FirstOrDefault(x => x.Text("profile_id") == profile && x.Text("key") == SubtitleBrightnessKey);
+                var isOverride = current.ValueKind == JsonValueKind.Object;
+                SubtitleBrightness value;
+                if (isOverride && current.Member("value") is { } stored) value = SubtitleBrightness.Parse(stored);
+                else
+                {
+                    var profileName = Tabs().FirstOrDefault(x => x.Id == profile)?.Name ?? profile;
+                    value = AdminDevicePresentation.Definition(SubtitleBrightnessKey) is { } definition
+                        ? SubtitleBrightness.Parse(AdminDevicePresentation.Inherited(definition, profile, profileName, _values).Raw)
+                        : SubtitleBrightness.Default;
+                }
+                return new SubtitleBrightnessDialog(T("web.admin.devices.subtitleBrightnessTitle"), value,
+                    next => WriteBrightnessAsync(owner, revision, profile, user, device, next),
+                    isOverride ? () => ResetBrightnessAsync(owner, revision, profile, user, device) : null)
+                {
+                    XamlRoot = XamlRoot,
+                };
+            },
+            async dialog =>
+            {
+                if (((SubtitleBrightnessDialog)dialog).Changed && TargetCurrent(owner, revision, profile)) await RefreshAfterWriteAsync(owner);
+            },
+            stillCurrent: () => TargetCurrent(owner, revision, profile));
+        }
+        finally { SetSubtitleBusy(false); }
+    }
+
+    private async Task WriteBrightnessAsync(MonitorAuthorityLease? owner, long revision, string profile, string user, string device, SubtitleBrightness value)
+    {
+        if (!TargetCurrent(owner, revision, profile)) throw new MonitorAuthorityRetiredException();
+        if (!Supports(SubtitleBrightnessKey)) throw new InvalidOperationException("Setting is unavailable");
+        using var typed = JsonDocument.Parse(value.ToJson());
+        // A refusal is reported by the page and leaves the dialog open with the edit, as the official dialog does.
+        if (!await Session.WriteAsync(async lease =>
+        {
+            var stored = await _api.SetDeviceSettingAsync(lease, user, profile, device, SubtitleBrightnessKey, typed.RootElement);
+            ApplyOverrideChange(owner, user, rows => AdminDevicePresentation.UpsertOverride(rows, stored));
+        })) throw new InvalidOperationException(Session.Error ?? "The brightness was not saved.");
+    }
+
+    private async Task ResetBrightnessAsync(MonitorAuthorityLease? owner, long revision, string profile, string user, string device)
+    {
+        if (!TargetCurrent(owner, revision, profile)) throw new MonitorAuthorityRetiredException();
+        if (!Supports(SubtitleBrightnessKey)) throw new InvalidOperationException("Setting is unavailable");
+        if (!await Session.WriteAsync(async lease =>
+        {
+            await _api.DeleteDeviceSettingAsync(lease, user, profile, device, SubtitleBrightnessKey);
+            ApplyOverrideChange(owner, user, rows => AdminDevicePresentation.RemoveOverride(rows, profile, device, SubtitleBrightnessKey));
+        })) throw new InvalidOperationException(Session.Error ?? "The override was not reset.");
     }
 
     // ---------- connections ----------

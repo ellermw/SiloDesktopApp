@@ -31,6 +31,10 @@ public sealed class SubtitleBrightnessDialog : ContentDialog
     /// <summary>The value with this dialog's edits applied (official <c>{ ...value, ...patch }</c>).</summary>
     public SubtitleBrightness Draft => _value.Apply(_patch);
 
+    // The web client can dim subtitle layers that the desktop libmpv renderer cannot.
+    internal static string DesktopPlaybackDescription => AppStrings.Get("settings.subtitles.brightnessDesktopDescription",
+        fallback: "The desktop player dims text subtitles without changing opacity. ASS subtitles keep their original colors. Image subtitles such as PGS can only be dimmed on HDR output.");
+
     public SubtitleBrightnessDialog(string title, SubtitleBrightness value, Func<SubtitleBrightness, Task> save,
         Func<Task>? reset = null, string? saveError = null, string? resetError = null)
     {
@@ -39,7 +43,7 @@ public sealed class SubtitleBrightnessDialog : ContentDialog
         var body = new StackPanel { Spacing = 16 };
         body.Children.Add(new TextBlock
         {
-            Text = AppStrings.Get("web.settings.subtitlePanel.brightnessDescription", fallback: "Dims text, ASS, and PGS subtitles without making them transparent."),
+            Text = DesktopPlaybackDescription,
             FontSize = 14, TextWrapping = TextWrapping.Wrap, Foreground = Brush("SecondaryTextBrush"),
         });
         var first = true;

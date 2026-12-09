@@ -6,6 +6,7 @@
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     xmlns:loc="using:SiloPlayer.Services"
+    xmlns:helpers="using:SiloPlayer.Helpers"
     mc:Ignorable="d"
     Title=""
     Background="#F1111114"
@@ -117,13 +118,12 @@
                         FontWeight="SemiBold"
                         CharacterSpacing="200"
                         Foreground="{StaticResource PanelSectionLabel}" />
-                    <Border x:Name="BrightnessRangeChip" HorizontalAlignment="Left" CornerRadius="999"
+                    <Border x:Name="BrightnessRangeChip" HorizontalAlignment="Left" helpers:RoundedBadge.Radius="999"
                             Background="#1AFFFFFF" Padding="10,4">
                         <TextBlock x:Name="BrightnessRangeText" Text="Playing in SDR" FontSize="12" Foreground="White"
                                    TextWrapping="Wrap" />
                     </Border>
                     <TextBlock x:Name="BrightnessDescriptionText"
-                               Text="Dims text, ASS, and PGS subtitles without making them transparent."
                                FontSize="13" TextWrapping="Wrap" Foreground="#A6FFFFFF" />
                     <Grid ColumnSpacing="16">
                         <Grid.ColumnDefinitions>

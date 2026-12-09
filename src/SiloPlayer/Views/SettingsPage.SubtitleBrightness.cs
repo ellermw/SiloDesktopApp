@@ -1,7 +1,9 @@
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls.Primitives;
+using SiloPlayer.Controls;
 using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Models.Settings;
+using SiloPlayer.Helpers;
 
 namespace SiloPlayer.Views;
 
@@ -37,6 +39,7 @@ public sealed partial class SettingsPage
         // Official: "Save" covers appearance and brightness; an older server keeps "Save Appearance".
         SubtitleSaveButton.Content = supported ? L("common.save", "Save") : L("web.settings.subtitleAppearance.preview.save", "Save Appearance");
         if (!supported) return;
+        SubtitleBrightnessDescriptionText.Text = SubtitleBrightnessDialog.DesktopPlaybackDescription;
         var editable = ViewModel.SubtitleBrightnessReady && ViewModel.SubtitlePreferencesLoaded && !ViewModel.IsSavingSubtitlePreferences;
         var draft = ViewModel.SubtitleBrightnessDraft;
         _syncingSubtitleBrightness = true;
@@ -63,11 +66,11 @@ public sealed partial class SettingsPage
             {
                 Content = SubtitleRangeName(range),
                 IsChecked = range == _subtitlePreviewRange,
-                CornerRadius = new CornerRadius(999),
                 Padding = new Thickness(12, 4, 12, 4),
                 FontSize = 14,
                 Tag = range,
             };
+            RoundedBadge.SetRadius(pill, 999);
             AutomationProperties.SetName(pill, SubtitleRangeName(range));
             AutomationProperties.SetHelpText(pill, L("web.settings.subtitleAppearance.brightness.previewRange", "Preview range"));
             pill.Click += (_, _) =>

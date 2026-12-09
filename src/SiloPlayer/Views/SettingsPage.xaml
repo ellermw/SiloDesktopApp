@@ -1220,8 +1220,7 @@
                         <StackPanel Spacing="4">
                             <TextBlock Text="Brightness" loc:Localized.Text="web.settings.subtitleAppearance.brightness.title" FontSize="14" FontWeight="SemiBold"
                                        Foreground="{StaticResource PrimaryTextBrush}" />
-                            <TextBlock Text="Set separate subtitle brightness for SDR, HDR, and Dolby Vision playback. Dims text, ASS, and PGS subtitles without transparency."
-                                       loc:Localized.Text="web.settings.subtitleAppearance.brightness.description"
+                            <TextBlock x:Name="SubtitleBrightnessDescriptionText"
                                        FontSize="13" Foreground="{StaticResource SecondaryTextBrush}" TextWrapping="Wrap" />
                         </StackPanel>
                         <Grid ColumnSpacing="16">
