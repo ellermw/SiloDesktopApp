@@ -40,6 +40,7 @@ public sealed partial class AdminDirectConnectionsController
     private PeerList _found = new();
     private string _search = "";
     private bool _searchShown;
+    private bool LivePeersPaged => _live.Pages.First is { Paged: true };
 
     /// <summary>Reads the live list's loaded pages again (the first read, and each poll). A search does not poll.</summary>
     private void StartPeersReadLocked(MonitorAuthorityLease owner)
@@ -83,6 +84,8 @@ public sealed partial class AdminDirectConnectionsController
                     list.Failure = failure is SearchWithoutEngineException ? AdminFailureKind.Transport : ClassifyRead(failure, owner);
                     list.FailureDetail = failure is SearchWithoutEngineException ? T.T("web.common.ui.loadError.generic") : (failure as ApiException)?.ProblemDetail;
                 }
+                // If a live poll switches to an old server, drop the search and show the whole unpaged list.
+                if (search == null && !LivePeersPaged && (_searchShown || _search.Length > 0)) ClearPeerSearchLocked();
                 Derive();
             }
             Raise();
@@ -159,7 +162,7 @@ public sealed partial class AdminDirectConnectionsController
         var search = P.NormalizeSearch(text);
         lock (_gate)
         {
-            if (search == _search) return;
+            if (search == _search || !LivePeersPaged) return;
             if (_owner is not { } owner || !_lifetime.IsCurrent(owner) || !_state.PeersVisible) return;
             _found.CancelReads();
             _found = new();
@@ -188,6 +191,11 @@ public sealed partial class AdminDirectConnectionsController
     private void ClearPeersLocked()
     {
         _live.CancelReads(); _live = new();
+        ClearPeerSearchLocked();
+    }
+
+    private void ClearPeerSearchLocked()
+    {
         _found.CancelReads(); _found = new();
         _search = ""; _searchShown = false;
     }
@@ -198,7 +206,8 @@ public sealed partial class AdminDirectConnectionsController
         var countVisible = state.DiagnosticsVisible;
         var shown = _search.Length > 0 ? _found : _live;
         var liveTotal = _live.Pages.Total;
-        if (listVisible && (liveTotal ?? 0) > P.PageSize) _searchShown = true;
+        var livePaged = LivePeersPaged;
+        if (listVisible && livePaged && (liveTotal ?? 0) > P.PageSize) _searchShown = true;
         var failed = shown.Failure != null;
         return state with
         {
@@ -207,7 +216,7 @@ public sealed partial class AdminDirectConnectionsController
             PeersFailure = listVisible ? shown.Failure : null,
             PeersErrorDetail = listVisible ? shown.FailureDetail : null,
             PeersSearch = listVisible ? _search : "",
-            PeersSearchVisible = listVisible && P.SearchVisible(_searchShown, liveTotal, _search),
+            PeersSearchVisible = listVisible && livePaged && P.SearchVisible(_searchShown, liveTotal, _search),
             PeersTotal = listVisible ? shown.Pages.Total : null,
             // A failed live read hides the count until a read succeeds; a failed Load more leaves it.
             PeersCount = countVisible && !_peersUnsupported && _live.Failure == null ? P.SummaryCount(_live.Pages) : null,

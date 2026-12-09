@@ -361,9 +361,8 @@ internal sealed class NetworkAccessDirectSection : StackPanel
 
     private void RenderSearch(AdminDirectConnectionsState state)
     {
-        var show = state.PeersVisible && state.PeersSearchVisible;
-        _search.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-        if (!state.PeersVisible && _search.Text.Length > 0) ClearSearch();
+        if (state.PeersVisible && state.PeersSearchVisible) _search.Visibility = Visibility.Visible;
+        else ClearSearch();
     }
 
     private void RenderPeers(AdminDirectConnectionsState state)

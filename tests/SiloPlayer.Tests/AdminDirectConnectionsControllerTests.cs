@@ -934,21 +934,46 @@ public sealed class AdminDirectConnectionsControllerTests
         Assert.Null(h.Controller.State.PeersLoadMoreFailure);
     }
 
-    [Fact]
-    public async Task AnOldServersAnswerIsReadWithNoQueryShowsTheWholeListAndOffersNeitherSearchNorLoadMore()
+    private static Func<HttpRequestMessage, HttpResponseMessage> UnpagedServer(int total) => request =>
+        request.RequestUri!.Query.Length == 0
+            ? AdminMonitorKit.Json("{\"items\":[" + string.Join(",", Enumerable.Range(1, total).Select(PeerJson)) + "]}")
+            : Problem(HttpStatusCode.UnprocessableEntity, "validation_failed");
+
+    [Theory]
+    [InlineData(3)]
+    [InlineData(ServerPage + 1)]
+    public async Task AnOldServersAnswerIsReadWithNoQueryShowsTheWholeListAndOffersNeitherSearchNorLoadMore(int total)
     {
-        using var h = await OpenedAsync(configure: h => h.PeersFor = _ =>
-            AdminMonitorKit.Json("{\"items\":[" + string.Join(",", Enumerable.Range(1, 3).Select(PeerJson)) + "]}"));
+        using var h = await OpenedAsync(configure: h => h.PeersFor = UnpagedServer(total));
         await Until(() => h.Controller.State.Peers != null, "the whole list");
+        h.Controller.SetPeerSearch("Device");
+        h.Controller.LoadMorePeers();
+        Assert.Equal("", h.Controller.State.PeersSearch);
         h.Time.Advance(TimeSpan.FromSeconds(15));
         await Until(() => h.PeerRequests.Length == 2, "poll");
         await Task.Delay(50);
         Assert.Equal([PeersRead, PeersRead], h.PeerRequests);
         var state = h.Controller.State;
-        Assert.Equal(3, state.Peers!.Count);
+        Assert.Equal(total, state.Peers!.Count);
         Assert.False(state.PeersHasMore);
         Assert.False(state.PeersSearchVisible);
         Assert.Null(state.PeersCount);
         Assert.False(state.PeersCountLoading);
+    }
+
+    [Fact]
+    public async Task AnUnpagedLivePollDropsTheActiveSearchAndRestoresTheWholeList()
+    {
+        using var h = await OpenedWithDevicesAsync(120);
+        h.Controller.SetPeerSearch("Device");
+        await Until(() => h.Controller.State.PeersSearch == "Device" && h.Controller.State.PeersHasMore, "paged search results");
+        h.PeersFor = UnpagedServer(60);
+        h.Time.Advance(TimeSpan.FromSeconds(15));
+        await Until(() => h.Controller.State.Peers?.Count == 60, "unpaged live list");
+        var state = h.Controller.State;
+        Assert.Equal("", state.PeersSearch);
+        Assert.False(state.PeersSearchVisible);
+        Assert.False(state.PeersHasMore);
+        Assert.Equal([PeersRead, PeersRead + "?limit=50&q=Device", PeersRead], h.PeerRequests);
     }
 }
