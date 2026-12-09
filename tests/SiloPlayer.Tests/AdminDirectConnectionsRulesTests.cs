@@ -24,13 +24,20 @@ public sealed class AdminDirectConnectionsRulesTests
     private static AdminDirectConnectionsListener Listener(AdminDirectConnectionsSendBuffer buffer, string requested = "bbr", string granted = "bbr", string state = "on", string reason = "", string? errno = null) =>
         new("api", requested, granted, state, reason, errno, buffer);
 
+    private static AdminDirectConnectionsHost HostOf(IEnumerable<AdminDirectConnectionsFeature>? features = null, IEnumerable<AdminDirectConnectionsListener>? listeners = null,
+        IEnumerable<AdminDirectConnectionsKnob>? knobs = null, IEnumerable<AdminDirectConnectionsEndpointCandidate>? candidates = null) =>
+        new("api", "api", "API", new(2026, 11, 1, 10, 0, 0, TimeSpan.Zero), (features ?? []).ToArray(), (listeners ?? []).ToArray(), (knobs ?? []).ToArray(), candidates?.ToArray());
+
     private static AdminDirectConnectionsHostView Show(IEnumerable<AdminDirectConnectionsFeature>? features = null, IEnumerable<AdminDirectConnectionsListener>? listeners = null,
         IEnumerable<AdminDirectConnectionsKnob>? knobs = null) =>
-        P.Present(new("api", "api", "API", new(2026, 11, 1, 10, 0, 0, TimeSpan.Zero), (features ?? []).ToArray(), (listeners ?? []).ToArray(), (knobs ?? []).ToArray()), at => at.ToString("u"));
+        P.Present(HostOf(features, listeners, knobs), at => at.ToString("u"));
+
+    /// <summary>The Network rows then the This server rows: every feature row the lists show (Direct connections and Reachability are tiles).</summary>
+    private static AdminDirectConnectionsRowView[] Features(AdminDirectConnectionsHostView view) => [.. view.NetworkFeatures, .. view.LocalFeatures];
 
     private static AdminDirectConnectionsRowView Row(IEnumerable<AdminDirectConnectionsRowView> rows, string label) => rows.Single(row => row.Label == label);
     private static IEnumerable<string> AllText(AdminDirectConnectionsHostView view) =>
-        view.Features.Concat(view.Listeners).Concat(view.Knobs).SelectMany(row => row.Details.Append(row.Value).Append(row.Label));
+        Features(view).Concat(view.Listeners).Concat(view.Knobs).SelectMany(row => row.Details.Append(row.Value).Append(row.Label));
 
     // ── host tuning values ───────────────────────────────
 
@@ -89,7 +96,7 @@ public sealed class AdminDirectConnectionsRulesTests
     public void ADroppedNetAdminCapabilityIsNotNeededWhenNoBufferNeededIt()
     {
         var view = Show(features: [NetAdmin("net_admin_dropped"), new("socket_send_buffer", "on", null, "33554432", "33554432", null)]);
-        var capability = Row(view.Features, "NET_ADMIN capability");
+        var capability = Row(Features(view), "NET_ADMIN capability");
         Assert.Equal("Not needed", capability.Value);
         Assert.Empty(capability.Details);
         Assert.DoesNotContain(AllText(view), text => text is "NET_ADMIN capability dropped" or "NET_ADMIN capability missing");
@@ -99,10 +106,10 @@ public sealed class AdminDirectConnectionsRulesTests
     public void AMissingNetAdminCapabilityStaysOffWhenABufferNeededItAndTheReasonStaysOnTheBuffer()
     {
         var view = Show(features: [NetAdmin("no_cap_net_admin"), new("socket_send_buffer", "capped", "no_cap_net_admin", "33554432", "212992", null)]);
-        var capability = Row(view.Features, "NET_ADMIN capability");
+        var capability = Row(Features(view), "NET_ADMIN capability");
         Assert.Equal("Off", capability.Value);
         Assert.Empty(capability.Details);
-        Assert.Contains("NET_ADMIN capability missing", Row(view.Features, "Socket send buffer").Details);
+        Assert.Contains("NET_ADMIN capability missing", Row(Features(view), "Socket send buffer").Details);
     }
 
     [Fact]
@@ -110,7 +117,7 @@ public sealed class AdminDirectConnectionsRulesTests
     {
         var view = Show(features: [NetAdmin("no_cap_net_admin"), new("socket_send_buffer", "on", null, null, null, null)],
             listeners: [Listener(new("capped", "no_net_admin", 33554432, 212992, null))]);
-        var capability = Row(view.Features, "NET_ADMIN capability");
+        var capability = Row(Features(view), "NET_ADMIN capability");
         Assert.Equal("Off", capability.Value);
         Assert.NotEqual("Not needed", capability.Value);
         Assert.Empty(capability.Details);
@@ -149,11 +156,11 @@ public sealed class AdminDirectConnectionsRulesTests
     [InlineData("on", "replica_census_unavailable", "On", "Could not check for other API servers")]
     public void SuppliedEngineShowsItsStateAndReason(string state, string reason, string text, string detail)
     {
-        var row = Assert.Single(Show(features: [new("engine", state, reason, null, null, null)]).Features);
+        var row = Assert.Single(Features(Show(features: [new("engine", state, reason, null, null, null)])));
         Assert.Equal("Direct connection engine", row.Label);
         Assert.Equal(text, row.Value);
         Assert.Equal([detail], row.Details);
-        Assert.Empty(Show().Features);
+        Assert.Empty(Features(Show()));
     }
 
     [Fact]
@@ -177,33 +184,57 @@ public sealed class AdminDirectConnectionsRulesTests
     }
 
     [Fact]
-    public void FeatureRowsCarryTheirLabelStateReasonSizesAndDetail()
+    public void FeatureRowsCarryTheirLabelStateReasonSizesAndDetailInTheListTheServerSaysTheyBelongTo()
     {
         var view = Show(features:
         [
-            new("direct", "degraded", "probe_failed", null, null, null),
-            new("ipv4", "on", null, null, null, "192.0.2.10"),
-            new("nat_mapping", "off", "not_available", null, null, "192.0.2.10:4000"),
-            new("reachability", "unknown", "not_measured", null, null, "192.0.2.10"),
-            new("port_mapping", "on", null, null, null, "upnp,pmp,xyz"),
-            new("socket_receive_buffer", "capped", "limit", "33554432", null, null),
-            new("gso", "on", null, null, null, null),
-            new("future_feature", "weird_state", "odd_reason", null, null, null),
+            new("direct", "degraded", "probe_failed", null, null, null, null, "local"),
+            new("ipv4", "on", null, null, null, "192.0.2.10:4000", null, "network"),
+            new("nat_mapping", "off", "not_available", null, null, "192.0.2.10:4000", null, "network"),
+            new("reachability", "unknown", "not_measured", null, null, "192.0.2.10", null, "network"),
+            new("port_mapping", "on", null, null, null, "upnp,pmp,xyz", null, "network"),
+            new("socket_receive_buffer", "capped", "limit", "33554432", null, null, null, "local"),
+            new("gso", "on", null, null, null, null, null, "local"),
+            new("future_feature", "weird_state", "odd_reason", null, null, null, null, "local"),
         ]);
-        Assert.Equal(["Direct connections", "IPv4", "NAT mapping", "Reachability", "Port mapping", "Socket receive buffer", "GSO", "future_feature"], view.Features.Select(row => row.Label));
-        Assert.Equal("Degraded", Row(view.Features, "Direct connections").Value);
-        Assert.Equal(["Check failed"], Row(view.Features, "Direct connections").Details);
-        Assert.Equal(["192.0.2.10"], Row(view.Features, "IPv4").Details);
-        Assert.Equal(["Not available", "Observed public address: 192.0.2.10:4000"], Row(view.Features, "NAT mapping").Details);
-        Assert.Equal(["Not measured", "Observed public address: 192.0.2.10"], Row(view.Features, "Reachability").Details);
-        Assert.Equal(["UPnP, NAT-PMP, XYZ"], Row(view.Features, "Port mapping").Details);
+        // Direct connections and Reachability are in the summary tiles, so they are in neither list.
+        Assert.Equal(["IPv4", "NAT mapping", "Port mapping"], view.NetworkFeatures.Select(row => row.Label));
+        Assert.Equal(["Socket receive buffer", "GSO", "future_feature"], view.LocalFeatures.Select(row => row.Label));
+        Assert.Equal("Network", view.NetworkTitle);
+        Assert.Equal("This server", view.ThisServerTitle);
+        // The IP rows show the public IP alone, with no port and no brackets.
+        Assert.Equal(["Public IP: 192.0.2.10"], Row(Features(view), "IPv4").Details);
+        Assert.Equal(["Not available", "Public IP: 192.0.2.10"], Row(Features(view), "NAT mapping").Details);
+        Assert.Equal(["UPnP, NAT-PMP, XYZ"], Row(Features(view), "Port mapping").Details);
         // A granted size that is absent reads Unknown.
-        Assert.Equal(["Host buffer limit reached", "Requested: 32.0 MB; granted: Unknown"], Row(view.Features, "Socket receive buffer").Details);
-        var future = Row(view.Features, "future_feature");
+        Assert.Equal(["Host buffer limit reached", "Requested: 32.0 MB; granted: Unknown"], Row(Features(view), "Socket receive buffer").Details);
+        var future = Row(Features(view), "future_feature");
         Assert.Equal("weird state", future.Value);
         Assert.Equal(["odd reason"], future.Details);
     }
 
+    [Fact]
+    public void AnOlderServerThatSendsNoKindGetsTheServersOwnAssignment()
+    {
+        var view = Show(features:
+        [
+            new("ipv6", "on", null, null, null, "[2001:db8::1]:4000"), new("nat_hairpin", "on", null, null, null, null), new("port_mapping", "off", null, null, null, null),
+            new("engine", "on", null, null, null, null), new("socket_send_buffer", "on", null, null, null, null),
+        ]);
+        Assert.Equal(["IPv6", "NAT hairpin", "Port mapping"], view.NetworkFeatures.Select(row => row.Label));
+        Assert.Equal(["Direct connection engine", "Socket send buffer"], view.LocalFeatures.Select(row => row.Label));
+        Assert.Equal(["Public IP: 2001:db8::1"], Row(view.NetworkFeatures, "IPv6").Details);
+        Assert.Equal("local", P.FeatureKind(new("engine", "on", null, null, null, null, null, "future")));
+        Assert.Equal("network", P.FeatureKind(new("engine", "on", null, null, null, null, null, "network")));
+    }
+
+    [Theory]
+    [InlineData("192.0.2.10:4000", "192.0.2.10")]
+    [InlineData("192.0.2.10", "192.0.2.10")]
+    [InlineData("[2001:db8::1]:4000", "2001:db8::1")]
+    [InlineData("2001:db8::1", "2001:db8::1")]
+    [InlineData("[2001:db8::1", "[2001:db8::1")]
+    public void ThePublicIpHasNeitherPortNorBrackets(string entry, string expected) => Assert.Equal(expected, P.IpOnly(entry));
     [Fact]
     public void ListenersNameThemselvesAndShowAlgorithmReasonErrnoAndSendBuffer()
     {
@@ -253,8 +284,8 @@ public sealed class AdminDirectConnectionsRulesTests
     public void RequestedAndGrantedAppearWhenEitherIsPresent()
     {
         var view = Show(features: [new("socket_send_buffer", "on", null, null, "33554432", null), new("socket_receive_buffer", "on", null, null, null, null)]);
-        Assert.Equal(["Requested: Unknown; granted: 32.0 MB"], Row(view.Features, "Socket send buffer").Details);
-        Assert.Empty(Row(view.Features, "Socket receive buffer").Details);
+        Assert.Equal(["Requested: Unknown; granted: 32.0 MB"], Row(Features(view), "Socket send buffer").Details);
+        Assert.Empty(Row(Features(view), "Socket receive buffer").Details);
     }
 
     // ── section visibility, polling order and the advanced disclosure ─────
@@ -302,26 +333,119 @@ public sealed class AdminDirectConnectionsRulesTests
     public void TheAnnouncedEndpointsSettingUsesTheOfficialLabelAndDescription()
     {
         Assert.Equal("Announced endpoints", AdminDirectConnectionsText.T("web.admin.settings.network.direct.announcedEndpoints.label"));
-        Assert.Equal("Extra addresses devices can try to reach this server directly: up to eight host:port entries, separated by commas, as IP addresses or DNS names. " +
-            "Use the outside port your router or firewall forwards; it can differ from the server's own UDP port.",
+        Assert.Equal("Up to 8 extra addresses devices can try, each an IP address or DNS name with the outside port your router or firewall forwards, " +
+            "which can differ from the server’s UDP port.",
             AdminDirectConnectionsText.T("web.admin.settings.network.direct.announcedEndpoints.description"));
     }
 
     [Fact]
-    public void ReachabilityJoinsItsObservedEndpointsAndShowsTheLatestOutsideReply()
+    public void ReachabilityJoinsItsObservedEndpointsAndShowsTheLatestOutsideReplyInItsTile()
     {
         var observed = new DateTimeOffset(2026, 11, 15, 9, 55, 0, TimeSpan.Zero);
-        var view = Show(features:
+        var host = HostOf(features:
         [
-            new("reachability", "unknown", "no_outside_peer", null, null, "192.0.2.10:40000,[2001:db8::1]:40000", observed),
-            new("nat_mapping", "on", null, null, null, "192.0.2.10:40000"),
+            new("reachability", "unknown", "no_outside_peer", null, null, "192.0.2.10:40000,[2001:db8::1]:40000", observed, "network"),
+            new("nat_mapping", "on", null, null, null, "192.0.2.10:40000", null, "network"),
         ]);
-        Assert.Equal("Unknown", Row(view.Features, "Reachability").Value);
-        Assert.Equal(["No outside device in the last 7 days", "Observed public address: 192.0.2.10:40000, [2001:db8::1]:40000",
-            "Last direct connection from outside: 2026-11-15 09:55:00Z"], Row(view.Features, "Reachability").Details);
-        // Without observed_at there is no outside line.
-        Assert.Equal(["Observed public address: 192.0.2.10:40000"], Row(view.Features, "NAT mapping").Details);
+        var tile = P.ReachabilityTile(host, at => at.ToString("u"));
+        Assert.Equal("Reachability", tile.Label);
+        Assert.Equal("Unknown", tile.Value);
+        Assert.Equal(AdminDirectConnectionsDot.Muted, tile.Dot);
+        Assert.Equal(["No outside device in the last 7 days", "Last direct connection from outside: 2026-11-15 09:55:00Z",
+            "Observed public address: 192.0.2.10:40000, [2001:db8::1]:40000"], tile.Details);
+        // Without observed_at there is no outside line, and the NAT row shows the public IP alone.
+        Assert.Equal(["Public IP: 192.0.2.10"], Row(P.Present(host, at => "t").NetworkFeatures, "NAT mapping").Details);
     }
+
+    // ── the summary tiles ────────────────────────────────
+
+    [Fact]
+    public void TheUdpPortTileShowsTheEffectivePortTheInvalidWordingOrNotAvailable()
+    {
+        var plain = P.PortTile(HostOf(knobs: [new("SILO_NET_DIRECT_UDP_PORT", "8094", "8094", null, null, [])]));
+        Assert.Equal(("Direct connection UDP port", "8094"), (plain.Label, plain.Value));
+        Assert.Null(plain.Dot);
+        Assert.Empty(plain.Details);
+        var invalid = P.PortTile(HostOf(knobs: [new("SILO_NET_DIRECT_UDP_PORT", "8094", "0", "bad-port", "invalid", [])]));
+        Assert.Equal("UDP port is invalid", invalid.Value);
+        Assert.Equal(["Requested: bad-port"], invalid.Details);
+        Assert.Equal("Not available", P.PortTile(HostOf()).Value);
+        Assert.Equal("Not available", P.PortTile(null).Value);
+    }
+
+    [Theory]
+    [InlineData("on", AdminDirectConnectionsDot.Green)]
+    [InlineData("degraded", AdminDirectConnectionsDot.Amber)]
+    [InlineData("fallback", AdminDirectConnectionsDot.Amber)]
+    [InlineData("capped", AdminDirectConnectionsDot.Amber)]
+    [InlineData("off", AdminDirectConnectionsDot.Muted)]
+    [InlineData("unknown", AdminDirectConnectionsDot.Muted)]
+    [InlineData("future_state", AdminDirectConnectionsDot.Muted)]
+    public void TheDirectTileShowsTheStateWithItsDotAndTheReason(string state, AdminDirectConnectionsDot dot)
+    {
+        var tile = P.DirectTile(HostOf(features: [new("direct", state, "probe_failed", null, null, null, null, "local")]));
+        Assert.Equal("Direct connections", tile.Label);
+        Assert.Equal(P.StateLabel(state), tile.Value);
+        Assert.Equal(dot, tile.Dot);
+        Assert.Equal(["Check failed"], tile.Details);
+        Assert.Equal("Not available", P.DirectTile(HostOf()).Value);
+        Assert.Null(P.DirectTile(null).Dot);
+    }
+
+    // ── the addresses this server offers ─────────────────
+
+    private static AdminDirectConnectionsEndpointCandidate Candidate(string endpoint, string source) => new(endpoint, source);
+
+    [Fact]
+    public void AddressesShowInThreeGroupsWithTheirSourceBadgesInTheEnginesOrder()
+    {
+        var host = HostOf(knobs: [new("SILO_NET_DIRECT_UDP_PORT", "8094", "8094", null, null, [])], candidates:
+        [
+            Candidate("192.168.1.5:8094", "local"), Candidate("198.51.100.7:8094", "stun"), Candidate("media.example.invalid:9000", "announced"),
+            Candidate("198.51.100.7:51000", "stun_local_port"), Candidate("203.0.113.9:8094", "port_mapping"), Candidate("[2001:db8::1]:8094", "local"),
+            Candidate("10.0.0.1:1", "future_source"), Candidate("198.51.100.7:8094", "stun"),
+        ]);
+        var groups = P.AddressGroups(host);
+        Assert.Equal(["announced", "derived", "detected"], groups.Select(group => group.Group));
+        Assert.Equal(["Your announced endpoints", "Derived from UDP port 8094", "Detected on this server"], groups.Select(group => group.Heading));
+        Assert.Equal([new("media.example.invalid:9000", "Your entry", "")], groups[0].Rows);
+        // Derived: STUN and port mapping, in the engine's order; a repeated address shows once per occurrence.
+        Assert.Equal([new("198.51.100.7:8094", "Public address via STUN", "info"), new("198.51.100.7:51000", "Guessed from STUN and the port", "warning"),
+            new("203.0.113.9:8094", "Router port mapping", "info"), new("198.51.100.7:8094", "Public address via STUN", "info")], groups[1].Rows);
+        // Detected: local, and a source this build does not know reads Unknown.
+        Assert.Equal([new("192.168.1.5:8094", "Host address", ""), new("[2001:db8::1]:8094", "Host address", ""), new("10.0.0.1:1", "Unknown", "")], groups[2].Rows);
+    }
+
+    [Fact]
+    public void AnEmptyGroupIsLeftOutAndNoCandidatesGiveNoGroups()
+    {
+        Assert.Equal(["announced"], P.AddressGroups(HostOf(candidates: [Candidate("a.example.invalid:1", "announced")])).Select(group => group.Group));
+        Assert.Empty(P.AddressGroups(HostOf(candidates: [])));
+        Assert.Empty(P.AddressGroups(HostOf()));
+        Assert.Empty(P.AddressGroups(null));
+    }
+
+    // ── the connected devices wording ────────────────────
+
+    [Theory]
+    [InlineData(0, "0 devices connected directly")]
+    [InlineData(1, "1 device connected directly")]
+    [InlineData(2, "2 devices connected directly")]
+    [InlineData(51, "51 devices connected directly")]
+    public void TheCountLineAgreesWithTheCount(long count, string text) => Assert.Equal(text, P.DevicesConnected(count));
+
+    [Theory]
+    [InlineData(1, 1, "Showing 1 of 1 device")]
+    [InlineData(120, 50, "Showing 50 of 120 devices")]
+    public void TheShowingLineSaysHowManyOfHowMany(long total, int shown, string text) => Assert.Equal(text, P.Showing(total, shown));
+
+    [Fact]
+    public void AnEmptyListSaysNoDeviceOrNoMatchForTheSearch()
+    {
+        Assert.Equal("No device matches “gone”.", P.EmptyList("gone"));
+        Assert.Equal(AdminDirectConnectionsText.T("web.admin.settings.network.direct.connected.emptyOnThisServer"), P.EmptyList(""));
+    }
+
 
     // ── STUN list: the server's rules ────────────────────
 
@@ -426,7 +550,7 @@ public sealed class AdminDirectConnectionsRulesTests
     }
 
     [Fact]
-    public async Task PeersUseTheOfficialPathAndFormatTheirNamesAddressesAndTime()
+    public async Task AnOldServersPeersAnswerHasNoQueryShowsTheWholeListAndFormatsNamesAddressesAndTime()
     {
         var (api, kit, authority) = await ApiAsync(_ => AdminMonitorKit.Json("""
             {"items":[{"host":{"id":"api","role":"api","name":"API"},"user_id":"7","username":"","device_id":"room-tv",
@@ -435,7 +559,13 @@ public sealed class AdminDirectConnectionsRulesTests
         using (kit) using (authority)
         {
             using var lease = authority.Capture();
-            var peer = Assert.Single(await api.GetPeersAsync(lease));
+            var page = await api.GetPeerPageAsync(lease);
+            var peer = Assert.Single(page.Items);
+            // The shape without paging members is the older server's: the whole list, no cursor, and its count is the list.
+            Assert.False(page.Paged);
+            Assert.Null(page.NextCursor);
+            Assert.Equal(1, page.Total);
+            Assert.True(page.EngineRunning);
             Assert.Equal(["GET /api/v2/admin/direct-connections/peers"], kit.Http.Requests);
             Assert.Equal("direct", peer.Class);
             Assert.Equal("api", peer.Host.Id);
