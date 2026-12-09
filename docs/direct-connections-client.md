@@ -44,8 +44,8 @@ App to helper:
 
 | `op` | Members | Meaning |
 |---|---|---|
-| `start` | `protocol` (1), `coordination_url`, `node_private_key` (64 hex), `ticket`, `host` (`node_key`, `tls_pin`), `stun_servers`, `gateway_token` (64 hex), `policy` (`ack_decimation`, `receive_window_mib`, both optional), `port_mapping` (bool) | First message. Starts the engine, the coordination client and the gateway. Sent once |
-| `ticket` | `ticket` | Replaces the ticket sent on every coordination request |
+| `start` | `protocol` (1), `coordination_url`, `node_private_key` (64 hex), `host` (`node_key`, `tls_pin`), `stun_servers`, `gateway_token` (64 hex), `policy` (`ack_decimation`, `receive_window_mib`, both optional), `port_mapping` (bool), `ticket` (optional) | First message. Starts the engine and the gateway and answers `started` with the public node key. Sent once. The coordination client starts when the first ticket arrives, here or in a `ticket` message, because the app needs the public key to enroll before it has a ticket |
+| `ticket` | `ticket` | Sets or replaces the ticket sent on every coordination request. The first one starts the coordination client |
 | `update` | `host`, `policy`, `stun_servers` (each optional) | New values after a capability refetch. A changed `host` closes connections to the old key. `policy` applies to new connections |
 | `stop` | none | Close everything and exit with code 0 |
 
