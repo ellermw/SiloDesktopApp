@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Collections;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Helpers;
@@ -13,46 +14,98 @@ namespace SiloPlayer.Controls;
 /// <summary>
 /// One page visit's answer to "may the acting profile allow collections for limited profiles", and the dialog that does it
 /// (official #5951, <c>useAllowServerCollectionDialog</c> / <c>useAllowCollectionDialog</c>). The reads (household and capability)
-/// happen only for the household's primary profile, once per visit, and only when a card or menu asks; a profile that is not
-/// primary, or a server that does not report <c>server_collections</c>, is offered nothing and sent nothing further.
+/// happen only for the household's primary profile, when a card or menu asks and again if that visit's request context changes.
+/// A server that does not report <c>server_collections</c> is not offered server collection allowances.
 /// </summary>
-internal sealed class CollectionAllowance
+internal sealed class CollectionAllowance : IDisposable
 {
-    private readonly TitleAllowanceSession _owner;
+    private TitleAllowanceSession _owner;
     private readonly FrameworkElement _host;
-    private bool _wanted, _loading, _loaded, _dialogOpen;
+    private readonly SiloApiClient _client;
+    private readonly Func<bool> _visitCurrent;
+    private Task? _load;
+    private bool _wanted, _watchingContext, _loaded, _dialogOpen, _disposed;
 
     internal CollectionAllowance(FrameworkElement host, Func<bool> navigationCurrent)
     {
         _host = host;
-        _owner = AllowanceDialogOwner.Capture(() => host.IsLoaded && navigationCurrent());
-        host.Loaded += (_, _) => { if (_wanted) Request(); };
+        _client = App.Services.GetRequiredService<SiloApiClient>();
+        var auth = App.Services.GetRequiredService<AuthService>();
+        var generation = auth.SessionGeneration;
+        var identity = _client.CaptureIdentityContext();
+        _visitCurrent = () => !_disposed && host.IsLoaded && navigationCurrent()
+            && auth.SessionGeneration == generation && _client.IsCurrentIdentityContext(identity);
+        _owner = AllowanceDialogOwner.Capture(_visitCurrent);
+        IsPrimary = _owner.IsPrimary;
+        host.Loaded += HostLoaded;
+        host.Unloaded += HostUnloaded;
     }
 
     public event Action? Changed;
-    internal bool IsPrimary => _owner.IsPrimary;
+    internal bool IsPrimary { get; }
     /// <summary>A visible server collection can be allowed live (the household has a limited profile and the server says so).</summary>
-    internal bool OffersServer { get; private set; }
+    internal bool OffersServer => _loaded && _owner.IsCurrent && _owner.ServerCollectionsAvailable;
     /// <summary>Personal collections can be allowed (the household has a limited profile and the server keeps allowances).</summary>
-    internal bool OffersPersonal { get; private set; }
+    internal bool OffersPersonal => _loaded && _owner.IsCurrent && _owner.Available;
 
-    /// <summary>Starts the reads once. Nothing is read for a profile that is not primary.</summary>
     internal void Request()
     {
         _wanted = true;
-        if (_loading || _loaded || !_owner.IsPrimary || !_owner.IsCurrent) return;
-        _loading = true;
-        _ = LoadAsync();
+        if (!IsPrimary || !_visitCurrent()) return;
+        if (!_watchingContext)
+        {
+            _client.ContextInvalidated += ContextInvalidated;
+            _watchingContext = true;
+        }
+        _ = PrepareAsync();
     }
 
-    private async Task LoadAsync()
+    private void HostLoaded(object sender, RoutedEventArgs args) { if (_wanted) Request(); }
+    private void HostUnloaded(object sender, RoutedEventArgs args) => StopWatchingContext();
+
+    private void StopWatchingContext()
+    {
+        if (!_watchingContext) return;
+        _client.ContextInvalidated -= ContextInvalidated;
+        _watchingContext = false;
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        StopWatchingContext();
+        _host.Loaded -= HostLoaded;
+        _host.Unloaded -= HostUnloaded;
+    }
+
+    private void ContextInvalidated() => _host.DispatcherQueue?.TryEnqueue(() =>
+    {
+        if (!_watchingContext || _owner.IsCurrent) return;
+        if (_visitCurrent()) _ = PrepareAsync();
+        else Changed?.Invoke();
+    });
+
+    private Task PrepareAsync()
+    {
+        if (!IsPrimary || !_visitCurrent()) return Task.CompletedTask;
+        if (!_owner.IsCurrent)
+        {
+            // Refresh the visit's offer, not the authority of a dialog already open.
+            _owner = AllowanceDialogOwner.Capture(_visitCurrent);
+            _loaded = false;
+            _load = null;
+            Changed?.Invoke();
+        }
+        if (!_owner.IsCurrent || _loaded) return Task.CompletedTask;
+        return _load is { IsCompleted: false } ? _load : (_load = LoadAsync(_owner));
+    }
+
+    private async Task LoadAsync(TitleAllowanceSession owner)
     {
         try
         {
-            var available = await _owner.LoadAsync();
-            if (!_owner.IsCurrent) return;
-            OffersPersonal = available;
-            OffersServer = available && _owner.ServerCollectionsAvailable;
+            await owner.LoadAsync();
+            if (!ReferenceEquals(_owner, owner) || !owner.IsCurrent) return;
             _loaded = true;
             Changed?.Invoke();
         }
@@ -61,32 +114,39 @@ internal sealed class CollectionAllowance
         {
             // As in the WebUI, a failed read offers nothing; the next card or menu asks again.
         }
-        finally { _loading = false; }
     }
 
     internal Task OpenServerAsync(string id, string name)
-        => ShowAsync(AllowCollectionTarget.Server(id, name), () => OffersServer);
+        => ShowAsync(() => OffersServer, () => Task.FromResult(AllowCollectionTarget.Server(id, name)));
 
-    internal Task OpenPersonalAsync(Collection collection)
-        => ShowAsync(AllowCollectionTarget.Personal(collection), () => OffersPersonal);
+    internal Task OpenPersonalAsync(Func<Task<Collection>> readCollection)
+        => ShowAsync(() => OffersPersonal, async () => AllowCollectionTarget.Personal(await readCollection()));
 
-    private async Task ShowAsync(AllowCollectionTarget target, Func<bool> offered)
+    private async Task ShowAsync(Func<bool> offered, Func<Task<AllowCollectionTarget>> readTarget)
     {
-        if (_dialogOpen || !_owner.IsCurrent || !offered() || _host.XamlRoot == null) return;
+        if (_dialogOpen || !_visitCurrent() || _host.XamlRoot == null) return;
         _dialogOpen = true;
-        try { await new AllowCollectionDialog(_owner, target) { XamlRoot = _host.XamlRoot }.ShowAsync(); }
+        try
+        {
+            var load = PrepareAsync();
+            var owner = _owner;
+            await load;
+            if (!owner.IsCurrent || !ReferenceEquals(_owner, owner) || !offered()) return;
+            var target = await readTarget();
+            if (!owner.IsCurrent || _host.XamlRoot is not { } root) return;
+            if (!target.IsServer && target.CreatorProfileId != owner.Owner.ProfileId) return;
+            await new AllowCollectionDialog(owner, target) { XamlRoot = root }.ShowAsync();
+        }
         finally { _dialogOpen = false; }
     }
 
-    /// <summary>An entry's action: nothing once the surface stopped offering it, and a failed read is told, not thrown from an event handler.</summary>
-    internal async Task RunAsync(Func<bool> offered, Func<Task> open)
+    internal async Task RunAsync(Func<Task> open)
     {
-        if (!offered()) return;
         try { await open(); }
         catch (OperationCanceledException) { }
-        catch (Exception error) when (_owner.IsCurrent)
+        catch (Exception error)
         {
-            App.Services.GetRequiredService<ToastService>().Error(error, CollectionText.Problem(error));
+            if (_owner.IsCurrent) App.Services.GetRequiredService<ToastService>().Error(error, CollectionText.Problem(error));
         }
     }
 
@@ -108,7 +168,7 @@ internal sealed class CollectionAllowance
     /// </summary>
     internal Button? AddCardMenu(Panel layer, FrameworkElement card, string name, Func<bool> offered, Func<Task> open)
     {
-        if (!_owner.IsPrimary) return null;
+        if (!IsPrimary) return null;
         var more = new Button
         {
             Content = WebUiIcon.Create("ellipsis", 16, new SolidColorBrush(Microsoft.UI.Colors.White)), Width = 32, Height = 32, MinWidth = 0, MinHeight = 0, Padding = new Thickness(0),
@@ -120,7 +180,7 @@ internal sealed class CollectionAllowance
         var menu = CollectionText.Direct(new MenuFlyout());
         CollectionActionMenuPresentation.Configure(menu);
         var entry = MenuEntry();
-        entry.Click += async (_, _) => await RunAsync(offered, open);
+        entry.Click += async (_, _) => await RunAsync(open);
         menu.Items.Add(entry);
         more.Flyout = menu;
         layer.Children.Add(more);
@@ -128,7 +188,9 @@ internal sealed class CollectionAllowance
         var over = false; var menuOpen = false;
         void Update()
         {
-            more.Visibility = offered() ? Visibility.Visible : Visibility.Collapsed;
+            var available = offered();
+            more.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
+            if (!available && menuOpen) menu.Hide();
             var revealed = over || more.FocusState != FocusState.Unfocused || menuOpen;
             more.Opacity = revealed ? 1 : 0; more.IsHitTestVisible = revealed;
         }
@@ -144,10 +206,11 @@ internal sealed class CollectionAllowance
         menu.Opened += (_, _) => { menuOpen = true; more.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(204, 0, 0, 0)); Update(); };
         menu.Closed += (_, _) => { menuOpen = false; more.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(140, 0, 0, 0)); Update(); };
         void OnChanged() => card.DispatcherQueue?.TryEnqueue(Update);
-        Changed += OnChanged;
+        void WatchOffer() { Changed -= OnChanged; Changed += OnChanged; Update(); Request(); }
+        card.Loaded += (_, _) => WatchOffer();
         card.Unloaded += (_, _) => Changed -= OnChanged;
         // A card built after the answer arrived is already offered.
-        Update(); Request();
+        WatchOffer();
         return more;
     }
 }

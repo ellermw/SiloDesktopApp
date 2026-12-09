@@ -4290,7 +4290,7 @@ public sealed partial class LibraryPage : Page,
 
     private async Task LoadCollectionsAsync()
     {
-        _collectionsLoaded = true; _collectionAllowance = null;
+        _collectionsLoaded = true; _collectionAllowance?.Dispose(); _collectionAllowance = null;
         CollectionsHeader.Visibility = Visibility.Collapsed;
         CollectionsEmptyCard.Visibility = Visibility.Collapsed;
         CollectionSectionsHost.Visibility = Visibility.Collapsed;
@@ -4499,11 +4499,8 @@ public sealed partial class LibraryPage : Page,
         if (!collection.IsUserCollection)
             allowance.AddCardMenu(card, card, collection.Title, () => allowance.OffersServer, () => allowance.OpenServerAsync(collection.Id, collection.Title));
         else if (collection.CreatorProfileId is { Length: > 0 } creator && creator == App.Services.GetRequiredService<AuthService>().SelectedProfileId)
-            allowance.AddCardMenu(card, card, collection.Title, () => allowance.OffersPersonal, async () =>
-            {
-                var personal = await App.Services.GetRequiredService<CollectionsApi>().GetCollectionAsync(collection.Id);
-                if (IsLoaded) await allowance.OpenPersonalAsync(personal);
-            });
+            allowance.AddCardMenu(card, card, collection.Title, () => allowance.OffersPersonal, () => allowance.OpenPersonalAsync(
+                () => App.Services.GetRequiredService<CollectionsApi>().GetCollectionAsync(collection.Id)));
 
         card.PointerEntered += (s, _) =>
         {

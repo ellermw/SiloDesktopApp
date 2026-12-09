@@ -19,7 +19,7 @@ internal static partial class TitleAllowancesNativeFixture
         wire.Capability = "available"; wire.ServerCollections = true; wire.ResetServerCollections();
         foreach (var (width, name) in new[] { (1440d, "wide"), (420d, "narrow") })
         {
-            await ServerCard(parent, wire, width, name);
+            await ServerCard(parent, wire, client, width, name);
             await ServerAllowedList(parent, wire, client, auth, width, name);
         }
         await ServerHeroMenu(parent, wire);
@@ -30,7 +30,7 @@ internal static partial class TitleAllowancesNativeFixture
     /// <summary>The app's page colour at a fixed width, so a captured piece reads as it does on a page.</summary>
     private static Border Host(FrameworkElement child, double width) => new() { Width = width, Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AppBackgroundBrush"], Child = child };
 
-    private static async Task ServerCard(StackPanel parent, Wire wire, double width, string name)
+    private static async Task ServerCard(StackPanel parent, Wire wire, SiloApiClient client, double width, string name)
     {
         wire.ResetServerCollections();
         var page = new CollectionsPage { Width = width, Height = 900 }; parent.Children.Add(page); await Task.Delay(80);
@@ -46,9 +46,13 @@ internal static partial class TitleAllowancesNativeFixture
             await MediaParityNativeFixture.CaptureAsync(host, $"server-collection-card-{name}.png");
             var menu = (MenuFlyout)More().Flyout; menu.ShowAt(More());
             await Until(() => menu.Items.OfType<MenuFlyoutItem>().Any(item => item.Text == "Allow for…"));
-            var reads = wire.Reads.Count; Invoke(menu.Items.OfType<MenuFlyoutItem>().Single(item => item.Text == "Allow for…"));
+            var reads = wire.Reads.Count; var capabilityReads = wire.CapabilityReads;
+            Check(client.TryInvalidateAccessContext(client.CaptureContext(), out _, transportCatchUp: true), "Could not retire the card's request context.");
+            // The click can beat the context-change update; it still opens on the same card.
+            Invoke(menu.Items.OfType<MenuFlyoutItem>().Single(item => item.Text == "Allow for…"));
             var dialog = await FindDialog<AllowCollectionDialog>(parent);
-            await Until(() => Descendants(dialog).OfType<CheckBox>().Any());
+            await Until(() => Descendants(dialog).OfType<CheckBox>().Any() && More().Visibility == Visibility.Visible);
+            Check(wire.CapabilityReads > capabilityReads, "The retained card opened without revalidating the capability.");
             Check(Descendants(dialog).OfType<TextBlock>().Any(text => text.Text == ServerLiveText), "The server collection dialog lacks its own live explanation.");
             Check(Descendants(dialog).OfType<CheckBox>().Single().Tag is "above", "The dialog did not offer the limited profile.");
             Check(!Descendants(dialog).OfType<Button>().Any(button => Equals(button.Content, "Allow current titles")), "A server collection offered a one-time copy.");
@@ -69,9 +73,21 @@ internal static partial class TitleAllowancesNativeFixture
             Toggle(Descendants(dialog).OfType<CheckBox>().Single());
             await Until(() => wire.Writes.Contains("DELETE /api/v2/profiles/above/allowed-server-collections/srv-new"));
             await Until(() => Descendants(dialog).OfType<CheckBox>().Single().IsChecked == false);
+
+            var writes = wire.Writes.Count; capabilityReads = wire.CapabilityReads;
+            wire.ServerCollections = false;
+            client.InvalidateAccessContext();
+            Toggle(Descendants(dialog).OfType<CheckBox>().Single());
+            await Until(() => wire.CapabilityReads > capabilityReads && More().Visibility == Visibility.Collapsed);
+            Check(wire.Writes.Count == writes, "The open dialog adopted the refreshed request context.");
             dialog.Hide(); await Task.Delay(60);
         }
-        finally { parent.Children.Remove(page); foreach (var host in parent.Children.OfType<Border>().Where(border => border.Child is Border { Tag: ServerCollectionSummary }).ToArray()) parent.Children.Remove(host); }
+        finally
+        {
+            wire.ServerCollections = true;
+            parent.Children.Remove(page);
+            foreach (var host in parent.Children.OfType<Border>().Where(border => border.Child is Border { Tag: ServerCollectionSummary }).ToArray()) parent.Children.Remove(host);
+        }
     }
 
     private static async Task ServerAllowedList(StackPanel parent, Wire wire, SiloApiClient client, AuthService auth, double width, string name)

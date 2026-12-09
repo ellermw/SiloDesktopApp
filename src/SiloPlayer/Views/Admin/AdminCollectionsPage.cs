@@ -69,7 +69,7 @@ public sealed partial class AdminCollectionsPage : Page, IAdminNavigationGuard, 
         base.OnNavigatedTo(e); _route = e.Parameter as AdminRouteRequest ?? new(AdminRoute.Collections);
         _library = _route.Get("libraryId"); _arrange = _route.Get("view") == "arrange" || _route.Get("view") == null && _library != null;
         _kind = _route.Get("kind") ?? "all"; _search = _route.Get("q") ?? ""; _failed = _route.Get("failed") == "1";
-        _active = true; _allowance = null; Controller.Open(); _ = InitializeAsync();
+        _active = true; Controller.Open(); _ = InitializeAsync();
     }
     protected override void OnNavigatedFrom(NavigationEventArgs e) { SuspendAdminPage(); base.OnNavigatedFrom(e); }
     private bool Current(MonitorAuthorityLease? owner) => _active && owner is { IsCurrent: true } && ReferenceEquals(owner, Controller.Owner);
@@ -77,12 +77,14 @@ public sealed partial class AdminCollectionsPage : Page, IAdminNavigationGuard, 
     public Task<bool> CanLeaveAsync() => _leave.CanLeaveAsync(async owner => await ConfirmAsync("Discard unsaved changes?", "Your changes have not been saved.", "Discard", owner));
     public void SuspendAdminPage()
     {
-        _active = false; ++_operation; _searchTimer.Stop(); _jobTimer.Stop(); _previewTimer.Stop(); _previewReads?.Cancel(); ++_previewSerial;
+        _active = false; _allowance?.Dispose(); _allowance = null;
+        ++_operation; _searchTimer.Stop(); _jobTimer.Stop(); _previewTimer.Stop(); _previewReads?.Cancel(); ++_previewSerial;
         _dialog?.Hide(); Controller.Suspend(); ClearStaged(); _grabbed = null; _shelfWindows.Clear(); ++_memberRead; _selected.Clear(); _surface.Children.Clear(); _rows.Children.Clear(); HideSelectBar(); _notice.Text = "";
     }
     private void Retired() => DispatcherQueue.TryEnqueue(() =>
     {
         if (!_active) return;
+        _allowance?.Dispose(); _allowance = null;
         ++_operation; ++_memberRead; _searchTimer.Stop(); _jobTimer.Stop(); _previewTimer.Stop(); _previewReads?.Cancel(); ++_previewSerial; _dialog?.Hide(); ClearStaged(); _grabbed = null; _shelfWindows.Clear(); _selected.Clear(); _surface.Children.Clear(); _rows.Children.Clear(); HideSelectBar();
         // The starter-pack job belonged to the retired authority: never poll or act on it under the next one.
         Controller.EndStarterJob();

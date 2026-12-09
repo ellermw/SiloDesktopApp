@@ -97,6 +97,7 @@ public sealed partial class CollectionsPage
     private CollectionAllowance Allowance()
     {
         if (_allowance != null && _allowanceVisit == _collectionsPageGeneration) return _allowance;
+        _allowance?.Dispose();
         var visit = _allowanceVisit = _collectionsPageGeneration;
         return _allowance = new CollectionAllowance(this, () => visit == _collectionsPageGeneration);
     }

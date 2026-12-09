@@ -97,14 +97,15 @@ public sealed partial class AdminCollectionsPage
         if (collection.Visibility == "hidden") return null;
         if (_allowance == null)
         {
+            var owner = Controller.Owner;
             CollectionAllowance? created = null;
-            created = new CollectionAllowance(this, () => _active && ReferenceEquals(_allowance, created));
+            created = new CollectionAllowance(this, () => Current(owner) && ReferenceEquals(_allowance, created));
             _allowance = created;
         }
         var allowance = _allowance;
         if (!allowance.IsPrimary) return null;
         var title = AdminCollectionNames.PlainOr(collection.Title, AdminCollectionNames.UntitledCollection);
-        var button = ActionButton("Allow for…", "CollectionAllow_" + collection.Id, () => allowance.OffersServer ? allowance.OpenServerAsync(collection.Id, title) : Task.CompletedTask);
+        var button = ActionButton("Allow for…", "CollectionAllow_" + collection.Id, () => allowance.OpenServerAsync(collection.Id, title));
         AutomationProperties.SetName(button, "Allow " + title + " for…");
         void Update() => button.Visibility = allowance.OffersServer ? Visibility.Visible : Visibility.Collapsed;
         void OnChanged() => button.DispatcherQueue?.TryEnqueue(Update);

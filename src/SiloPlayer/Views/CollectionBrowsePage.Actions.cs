@@ -39,8 +39,14 @@ public sealed partial class CollectionBrowsePage
     {
         if (scope == null || scope.Args.IsUserCollection) return null;
         if (ReferenceEquals(_heroAllowanceScope, scope)) return _heroAllowance;
+        ClearHeroAllowance();
         var allowance = new CollectionAllowance(this, () => HeroCurrent(scope));
-        allowance.Changed += () => DispatcherQueue.TryEnqueue(() => { if (HeroCurrent(scope)) UpdateMoreMenu(_header.Access); });
+        allowance.Changed += () => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (!_isNavigated || !ReferenceEquals(_hero, scope)) return;
+            if (!allowance.OffersServer) CollectionMoreButton.Flyout?.Hide();
+            UpdateMoreMenu(_header.Access);
+        });
         _heroAllowanceScope = scope; _heroAllowance = allowance;
         allowance.Request();
         return allowance;
@@ -91,7 +97,7 @@ public sealed partial class CollectionBrowsePage
             // Allow for… follows Add to my library page after a divider, as the WebUI's menu lists it.
             if (menu.Items.Count > 0) menu.Items.Add(new MenuFlyoutSeparator());
             var allow = CollectionAllowance.MenuEntry();
-            allow.Click += async (_, _) => await allowance.RunAsync(() => HeroCurrent(scope), () => allowance.OpenServerAsync(scope.Args.CollectionId, scope.Args.Title));
+            allow.Click += async (_, _) => await allowance.RunAsync(() => allowance.OpenServerAsync(scope.Args.CollectionId, scope.Args.Title));
             menu.Items.Add(allow);
         }
         if (plan.ShowDelete && access.Personal is { } own)
@@ -179,9 +185,16 @@ public sealed partial class CollectionBrowsePage
         CollectionActionStatus.Visibility = string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
     }
 
+    private void ClearHeroAllowance()
+    {
+        _heroAllowance?.Dispose();
+        _heroAllowance = null; _heroAllowanceScope = null;
+    }
+
     private void ClearHeroActions()
     {
         _hero = null;
+        ClearHeroAllowance();
         CollectionMoreButton.Flyout?.Hide();
         CollectionMoreButton.Flyout = null;
         CollectionMoreButton.Visibility = Visibility.Collapsed;
