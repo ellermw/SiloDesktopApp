@@ -184,12 +184,14 @@ public sealed partial class AdminIntegrationsPage : Page, IAdminGutterScrollPage
                     var capabilities = await _api.GetCapabilitiesAsync(lease, model);
                     if (!Current(controller)) return;
                     _capabilities = capabilities;
-                    if (capabilities.ChatGptSignIn)
+                    if (capabilities.ChatGptSignIn || Value("ai.auth_mode") == "chatgpt")
                     {
-                        var connection = await _api.GetChatGptStatusAsync(lease);
+                        AdminChatGptStatus? connection = null;
+                        try { connection = await _api.GetChatGptStatusAsync(lease); }
+                        catch (ApiException error) when (!capabilities.ChatGptSignIn && error.StatusCode is 404 or 405 or 501) { }
                         if (!Current(controller)) return;
                         _connection = connection;
-                        if (connection.Active is { Authenticated: true } account)
+                        if (connection?.Active is { Authenticated: true } account)
                         {
                             try
                             {
@@ -201,7 +203,7 @@ public sealed partial class AdminIntegrationsPage : Page, IAdminGutterScrollPage
                             catch { if (Current(controller)) { _accountModels = []; _accountModelsError = "Could not load this account's models. Retry, test the text connection, or choose another account."; } }
                         }
                         else _accountModels = [];
-                        loginFailure = ObserveLogin(connection);
+                        if (connection != null) loginFailure = ObserveLogin(connection);
                     }
                     else { _connection = null; _accountModels = []; }
                 }
@@ -370,7 +372,7 @@ public sealed partial class AdminIntegrationsPage : Page, IAdminGutterScrollPage
             return;
         }
         Render(state);
-        if (_route != AdminRoute.AiSettings) BuildDomain();
+        if (_route != AdminRoute.AiSettings || _domainLoaded) BuildDomain();
     });
     private void Render(AdminIntegrationSettingsState state)
     {
@@ -518,7 +520,7 @@ public sealed partial class AdminIntegrationsPage : Page, IAdminGutterScrollPage
         _syncing = true; ClearPrivateTree(ContentRoot); _syncing = false;
         var controller = _controller; _controller = null; _leave = null;
         if (controller != null) { controller.Changed -= QueueRender; controller.Dispose(); }
-        _providers = []; _providerTypes = []; _models.Clear(); _accountModels = []; _capabilities = null; _connection = null;
+        _providers = []; _providerTypes = []; _models.Clear(); _accountModels = []; _capabilities = null; _connection = null; _chatGptSetupOpen = false;
         _recommendations = null; _jellyfinWeb = null; _acceptedWebOperation = null; _webReceiptDeadline = null; _domainLoaded = false; _domainError = null; _accountModelsError = null; _commandUnknown = false; _busy = false;
         _fields.Clear(); _fieldCommits.Clear(); _alerts.Children.Clear(); _recovery.Children.Clear(); _domain.Children.Clear(); _domainShape = ""; _providerEditorHost.Children.Clear();
         _domainStatus.Text = ""; ContentRoot.Children.Clear(); _save = null; _discard = null;

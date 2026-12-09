@@ -13,8 +13,31 @@ public enum AdminAiPageView
     Form,
 }
 
+public sealed record AdminChatGptProviderRow(bool Show, bool InUse, AdminChatGptAccount? ListedAccount);
+
 public static class AdminIntegrationPolicy
 {
+    /// <summary>
+    /// Whether the "ChatGPT plan" provider row is listed on AI Services and which account it names (official #6032).
+    /// Readiness and "In use" follow the active account; while the plan does not serve text, the row names the active
+    /// account if it still holds its sign-in, else the first signed-in account.
+    /// </summary>
+    public static AdminChatGptProviderRow ChatGptProviderRow(string authMode, bool chatGptSupported, AdminChatGptStatus? connection)
+    {
+        var servingText = string.Equals(authMode, "chatgpt", StringComparison.Ordinal);
+        AdminChatGptAccount? listed;
+        if (servingText)
+        {
+            listed = connection?.Active is { Authenticated: true } active ? active : null;
+        }
+        else
+        {
+            var signedIn = (connection?.Accounts ?? []).Where(account => !account.NeedsLogin).ToArray();
+            listed = signedIn.FirstOrDefault(account => account.ClientId == connection?.ActiveClientId) ?? signedIn.FirstOrDefault();
+        }
+        var show = servingText || (chatGptSupported && listed != null);
+        return new(show, servingText, show ? listed : null);
+    }
     /// <summary>
     /// Without loaded settings every field would show an empty or built-in value, so the page shows the error instead of a form;
     /// until the first read finishes it shows the skeleton.

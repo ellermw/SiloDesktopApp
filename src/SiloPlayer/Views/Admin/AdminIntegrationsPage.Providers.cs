@@ -25,6 +25,35 @@ public sealed partial class AdminIntegrationsPage
         var panel = new StackPanel { Spacing = 12 };
         panel.Children.Add(AdminSettingsUi.Title("AI providers"));
         panel.Children.Add(AdminSettingsUi.Text("Connect providers once, then choose which jobs use them. API keys are write-only.", 13, true));
+        var chatGptRow = _route == AdminRoute.AiSettings
+            ? AdminIntegrationPolicy.ChatGptProviderRow(Value("ai.auth_mode"), _capabilities?.ChatGptSignIn == true, _connection)
+            : new AdminChatGptProviderRow(false, false, null);
+        if (chatGptRow.Show)
+        {
+            var account = chatGptRow.ListedAccount;
+            var tagline = account != null
+                ? "Signed in as " + (account.Email == "" ? "Saved account" : account.Email)
+                : "Sign in with a ChatGPT account";
+            var pill = chatGptRow.InUse
+                ? (account != null ? "In use" : "Sign-in needed")
+                : (account != null ? "Idle" : null);
+            var meta = chatGptRow.InUse
+                ? "Used by Text model. Supports chat only, not speech or embeddings."
+                : "Supports chat only, not speech or embeddings.";
+            var description = tagline + (pill != null ? " · " + pill : "") + " · " + meta;
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            AddAction(actions, account != null ? "Manage" : "Connect", "AdminAiProviderChatGptManage", Ready, () =>
+            {
+                _chatGptSetupOpen = true;
+                BuildDomain();
+                if (_controller != null) Render(_controller.State);
+                ShowChatGptSignIn();
+                return Task.CompletedTask;
+            });
+            var row = Group("ChatGPT plan", description, actions);
+            AutomationProperties.SetAutomationId(row, "AdminAiProviderRow-chatgpt");
+            panel.Children.Add(row);
+        }
         foreach (var provider in _providers)
         {
             var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
@@ -47,7 +76,7 @@ public sealed partial class AdminIntegrationsPage
         }
         AddAction(panel, "Add provider", "AdminAiProviderAdd", Ready && _providerTypes.Count > 0, () => { BeginProviderAdd(null); return Task.CompletedTask; });
         _domainParts.Add(panel);
-        if (_route == AdminRoute.AiSettings) BuildChatGptAccounts();
+        if (_route == AdminRoute.AiSettings) BuildChatGptAccounts(chatGptRow.Show);
     }
     private void BeginProviderAdd(string? target)
     {
@@ -93,9 +122,29 @@ public sealed partial class AdminIntegrationsPage
             _providerEditorHost.Children.Add(Group("Edit provider", "", note, Field("Provider type", "", _providerType), Field("Name", "", _providerName), Field("Base URL", "", _providerUrl), Field("API key", "", _providerKey), caps, actions));
         }
         else
-            _providerEditorHost.Children.Add(Group(editing == null ? "Add provider" : "Edit provider", "Keep leaves the saved key unchanged. Clear removes it. Tests and saves clear the password immediately; re-enter a new key to send it again.",
+        {
+            var children = new List<FrameworkElement>
+            {
                 Field("Provider type", "", _providerType), Field("Name", "", _providerName), Field("Base URL", "", _providerUrl), Field("API key", "", _providerKey),
-                Field("Saved key", "", _providerKeyMode), caps, actions));
+                Field("Saved key", "", _providerKeyMode), caps, actions,
+            };
+            if (editing == null && _route == AdminRoute.AiSettings && _capabilities?.ChatGptSignIn == true && _providerTarget is null or "ai.text_provider_id")
+            {
+                var chatGptChoice = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+                AddEditorAction(chatGptChoice, "ChatGPT plan", "AdminAiProviderChooseChatGpt", () =>
+                {
+                    ClearProviderEditor();
+                    _chatGptSetupOpen = true;
+                    BuildDomain();
+                    if (_controller != null) Render(_controller.State);
+                    ShowChatGptSignIn();
+                    return Task.CompletedTask;
+                });
+                children.Insert(0, Field("ChatGPT plan", "Sign in with a ChatGPT account. Supports chat only, not speech or embeddings.", chatGptChoice));
+            }
+            _providerEditorHost.Children.Add(Group(editing == null ? "Add provider" : "Edit provider", "Keep leaves the saved key unchanged. Clear removes it. Tests and saves clear the password immediately; re-enter a new key to send it again.",
+                children.ToArray()));
+        }
         _editorSyncing = false; UpdateProviderEditorEnabled();
     }
     private void AddEditorAction(StackPanel panel, string label, string id, Func<Task> action)
