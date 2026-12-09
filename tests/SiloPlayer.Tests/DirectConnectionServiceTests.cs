@@ -290,7 +290,10 @@ public sealed class DirectConnectionServiceTests
         await h.SettleAsync();
         Assert.Equal(2, h.Api.Enrolls.Count);
         Assert.False(h.Service.CanRequestDirect);
+        var ticketsSent = h.Engine.Tickets.Count;
         pending.SetResult(h.Api.NextEnrolled());
+        // The answer reaches the service from another thread; settling only covers what has already been posted to it.
+        await DirectConnectionWait.UntilAsync(() => h.Engine.Tickets.Count > ticketsSent, "the ticket of the second enrollment");
         await h.SettleAsync();
         Assert.Equal(Ticket(2), h.Engine.Tickets[^1].Ticket);
         Assert.True(h.Service.CanRequestDirect);
