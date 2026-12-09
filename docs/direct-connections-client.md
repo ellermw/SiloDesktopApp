@@ -27,7 +27,7 @@ The helper is a fault boundary, not a privilege boundary. A fault in the code th
 - `go.mod` requires `github.com/darthShadow/shunpike` at the version the server pins, and carries the two `replace` lines its README requires (the quic-go and Tailscale forks). No other fork, no `shunpike_research` tag.
 - `libs/direct-engine/engine.json` records the SHA-256 of the binary as built (before any code signing), the Go version, the shunpike, quic-go fork and Tailscale fork versions, and the protocol revisions the helper supports. `installer/build.ps1` refuses a binary that does not match it, as it does for libmpv.
 - `libs/direct-engine/THIRD-PARTY-NOTICES.txt` carries the license texts of every module linked into the binary.
-- The build fails when the binary links a package on the denylist in `native/direct-engine/build.ps1`: packages that write the registry, install services, change routes, DNS or firewall rules, or open log or state files.
+- The build fails when the binary links a package on the denylist in `native/direct-engine/build.ps1`: packages that write the registry, install services, change routes, DNS or firewall rules, or open log or state files. magicsock links several Tailscale packages that can do those things (`net/dns`, `wgengine/router`, `net/tstun`, `util/winutil`, `atomicfile`, `tka`) for other parts of them, so the list also names functions, and the check reads the symbol table of an audit build with the same flags: no denied package may have any symbol in the binary, and no denied function may be in it. A package that is only imported, with all of its code dropped by the linker, is reported and allowed.
 
 ### Process rules
 
@@ -36,7 +36,8 @@ The helper is a fault boundary, not a privilege boundary. A fault in the code th
 - Secrets (the node private key, tickets, the gateway token) arrive only on standard input and are never logged or echoed.
 - It exits when standard input closes. The app also places it in a job object that ends it when the app exits.
 - Relayed data is never allowed: signaling carries discovery only.
-- It caps its own memory (a Go memory limit set at start), because a paused stream can hold up to its receive window.
+- At start it removes every environment variable except those four, so a variable the linked packages read later cannot change it (for example `SSLKEYLOGFILE`, which would make Tailscale's TLS dialer append TLS keys to a file). Variables read before `main` runs are the app's to keep out. Lines the linked packages write with Go's standard `log` package become `log` events, redacted and rate-limited, instead of standard error.
+- It caps its own memory (a Go memory limit set at start), because a paused stream can hold up to its receive window. The limit is 512 MiB: two connection receive windows of 192 MiB (1.5 times the largest stream window, 128 MiB), since an `update` can leave an old connection closing beside a new one, and 128 MiB for the rest.
 - Writing an event never blocks the engine: events go through a bounded queue, and `log` events are dropped when it is full.
 
 ### Control protocol
@@ -53,7 +54,7 @@ App to helper:
 | `ping` | `id` | Answered with `pong` and the same `id` |
 | `stop` | none | Close everything and exit with code 0 |
 
-`coordination_url` is absolute `https` with no user information, query or fragment. The helper appends `/registration`, `/netmap` and `/signal` to it and sends `Silo-Signaling-Ticket` as the only credential on those requests. Its TLS uses the platform's system trust, with no proxy and no redirects. `tls_pin` never authenticates `coordination_url`. `authority` is the saved base URL's host and port; the gateway sends it as `:authority` on the direct path.
+`coordination_url` is absolute `https` with no user information, query or fragment. The helper appends `/registration`, `/netmap` and `/signal` to it and sends `Silo-Signaling-Ticket` as the only credential on those requests. Its TLS uses the platform's system trust, with no proxy and no redirects. `tls_pin` never authenticates `coordination_url`. `authority` is the saved base URL's host and port; the gateway sends it as `:authority` on the direct path. `gateway_pipe` is 1 to 128 letters, digits, `.`, `-` or `_`. A `ping` `id` is a string of at most 128 bytes or an integer. A member that appears twice, or a member name spelled in another case, is refused like an unknown member. `engine_version` is the shunpike module version linked into the helper, such as `v0.2.0`.
 
 Helper to app:
 
@@ -69,11 +70,14 @@ Helper to app:
 
 ### Coordination
 
-The helper runs its own coordination loop over the engine (`Registration`, `RegistrationChanged`, `SetPeers`, `Expire`), not the module's `coordclient.Run`, because that client applies every host and region a netmap names, hides the status and `Retry-After` of a failed request, gives up when its first request fails, and cannot be woken by a new ticket.
+The helper runs its own coordination loop over the engine (`Registration`, `RegistrationChanged`, `SetRegions`, `SetPeers`), not the module's `coordclient.Run`, because that client applies every host and region a netmap names, hides the status and `Retry-After` of a failed request, gives up when its first request fails, expires the peers on `401` and `403`, and cannot be woken by a new ticket. Like the module's client it names one signaling region, ID 0 at `coordination_url` + `/signal`.
 
-- It registers when the engine's registration changes and every `refresh_seconds`, and long-polls the netmap, as the module's client does, with the same timeouts and backoff (one second doubling to thirty, never less than `Retry-After`, capped at one minute).
-- It refuses a netmap that carries `regions`, and keeps only the host whose `node_key` equals the `host` the app gave. Any other host is dropped. The server lists only its API host and never sends regions, so anything else is not this server's netmap.
+- It registers when the engine's registration changes and every `refresh_seconds`, and long-polls the netmap, as the module's client does, with the same timeouts (15 seconds for a registration, `protocol.NetmapRequestTimeout` for a netmap) and backoff (one second doubling to thirty, never less than `Retry-After`, capped at one minute). A failed request ends the round: after the wait the loop registers again and asks for the netmap without a version. Unlike the module's client, it does not keep the netmap version after a `429`.
+- `status` is the HTTP status of the failed request, absent when no answer came. `retry_after_ms` is the wait before the next attempt, absent for `ok` and `rejected`. A new ticket, a new `host` or a new engine cuts a wait short.
+- It refuses a netmap that carries `regions` and applies nothing from it, and keeps only the host whose `node_key` equals the `host` the app gave. Any other host is dropped. The server lists only its API host and never sends regions, so anything else is not this server's netmap. A netmap with regions, or with hosts but not this one (which clears the peers), is reported as `host_mismatch` and asked for again on the backoff. A netmap with no hosts clears the peers and is `ok`.
 - On `401` or `403` it reports `rejected` and stops asking until a new ticket arrives. It does not tear down the peer: the peer's lease ends on its own schedule, and the server refuses media from a withdrawn device with `421`.
+- Signaling uses the engine's WebSocket dialer with the ticket and an empty `User-Agent`. That dialer's transport offers `Accept-Encoding: gzip` on the handshake, whose answer has no body.
+- When every STUN probe fails (UDP blocked, or no STUN server answers), the engine's netcheck measures the signaling region over HTTPS: `GET /derp/latency-check` on the coordination URL's host and port, with no credential, verified against the system roots. This is the engine's behaviour, not the helper's, and the only request outside the three coordination paths.
 
 ### Gateway
 
@@ -86,8 +90,10 @@ The gateway is how media leaves the app. It forwards a request to the API host's
 - Request headers are forwarded by allowlist: `Range`, `If-Range`, `If-Match`, `If-None-Match`, `If-Modified-Since`, `If-Unmodified-Since`, `Accept`, `Accept-Language`, `Authorization`, `User-Agent`, and names that begin with `X-Silo-` or `Silo-` other than `Silo-Gateway-Token`. The gateway sets `Accept-Encoding: identity`, so nothing is compressed or decompressed on the way. The helper adds no credential.
 - Before it dials, the gateway checks that the API host is a current peer with a direct path. When it is not, it waits at most three seconds for one and then answers `502 path_not_ready`. It never waits out a handshake timeout.
 - The response status, end-to-end headers and body are streamed back as they arrive. A `421` from the server is passed on as `421`. When the reader goes away the upstream stream is canceled. The gateway follows no redirect.
-- When no response can be had from the server the gateway answers `502` with `Silo-Gateway-Error`: `path_not_ready` (no peer, no direct path, or the dial failed), `pin_mismatch` (the server's key is not `tls_pin`), `upstream_timeout`, `upstream_failed` or `stopping`.
-- Limits: 32 KiB of request headers, 10 seconds to send them, 64 requests at once.
+- When no response can be had from the server the gateway answers `502` with `Silo-Gateway-Error`: `path_not_ready` (no peer, no direct path, or the dial failed), `pin_mismatch` (the server's key is not `tls_pin`), `upstream_timeout`, `upstream_failed` or `stopping`. In detail: `path_not_ready` also covers a failed or timed-out QUIC handshake, a QUIC connection that closed or went idle (the engine closes it when the lease ends), and a transport that `update` replaced; `upstream_timeout` is no response headers within 60 seconds while the direct path is up (`path_not_ready` when it went away meanwhile); `upstream_failed` is a request stream that failed on a live connection.
+- The HTTP/3 client is the helper's own, built from the module's parts (`peerhttp3.PinnedTLS`, `Policy.QUICConfig`, a QUIC transport on `Engine.PacketConn`, `Engine.TrackConnection`), not `peerhttp3.Transport`: after a failed dial that transport waits up to the 20-second handshake timeout for a new identity, and it cannot tell a pin mismatch from another failure. One client serves one `host` and `policy`; a dial is bounded by five seconds.
+- The request's `Host` header is not checked: the pipe's access list and the token are the locks.
+- Limits: 32 KiB of request headers, 10 seconds to send them, 64 requests at once (another gets `503` with `Silo-Gateway-Error: busy` and `Retry-After: 1`), 128 connections.
 
 ## App rules
 

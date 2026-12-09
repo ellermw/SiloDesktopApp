@@ -1,0 +1,17 @@
+{
+  "file": "SiloPlayer.DirectEngine.exe",
+  "sha256": "73192891fd17eab5f31ac23682e0d33c6b5839f88ac0ee606564dcbb08194883",
+  "length": 14582272,
+  "hash_of": "the binary as built, before code signing",
+  "go_version": "go1.27.5",
+  "goos": "windows",
+  "goarch": "amd64",
+  "build_flags": "CGO_ENABLED=0 GOTOOLCHAIN=local GOWORK=off -trimpath -buildvcs=false -ldflags \"-s -w -buildid=\"",
+  "modules": {
+    "shunpike": {"path":"github.com/darthShadow/shunpike","version":"v0.2.0"},
+    "quic_go": {"path":"github.com/quic-go/quic-go","version":"v0.66.0","replaced_by":"github.com/darthShadow/quic-go","replaced_version":"v0.66.0-shunpike.1"},
+    "tailscale": {"path":"tailscale.com","version":"v1.106.1","replaced_by":"github.com/darthShadow/tailscale","replaced_version":"v1.106.1-shunpike.1"}
+  },
+  "control_protocol": 1,
+  "protocol_revisions": ["1"]
+}
