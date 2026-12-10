@@ -22,7 +22,16 @@ Native WinUI 3/.NET 8 Windows client with embedded libmpv. Match the current Sil
 - `tests`: unit, receiver/discovery, published playback and native regression fixtures.
 - `installer/build.ps1`: existing supported x64 publish/installer workflow; requires Inno Setup 6.3.0 or newer for semantic AppVersion and product text versions. Preserve native dependency validation and QA signing policy.
 
+- `native/direct-engine`: Go source of the direct-connection helper. `libs/direct-engine` holds its prebuilt binary (Git LFS), `engine.json` and notices. Contract: `docs/direct-connections-client.md`.
+
 Use the current source/API contracts. The old Continuum/API v1 primer is historical context, not the current protocol specification.
+
+### Direct-connection helper: source and binary change together
+
+The shipped helper is the committed binary, not the Go source. A change to any non-test `.go` file, `go.mod` or `go.sum` under `native/direct-engine` takes effect only after `native/direct-engine/build.ps1` has rebuilt the binary, and the binary, `engine.json` and notices are committed with it. The Go toolchain is on the development PC only (`D:\SiloPlayer-work\tools\go1.27.5`); the review pipeline and its Windows QA machine cannot rebuild or run the Go tests.
+
+- If you cannot run `build.ps1`, do not edit those files. Report the finding for the developer session instead. `*_test.go` and documents are free to change, but Go tests you add have not run until the developer session runs them.
+- Never edit `libs/direct-engine/engine.json` by hand. `DirectEngineAssetTests` fails when source, record and binary do not match; that failure means "rebuild", not "update the record".
 
 ## Source of truth and preservation
 
