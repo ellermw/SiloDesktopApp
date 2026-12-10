@@ -89,6 +89,7 @@
 "error.method_not_allowed":"Servern har inte stöd för den åtgärden.",
 "error.network_identity_required":"Logga in via nätverkets inloggning för att fortsätta.",
 "error.node_deployment_managed":"Den här noden anges av serverns driftsättningskonfiguration. Ta bort den där och starta om API-servrarna för att hantera den här.",
+"error.node_pairing_closed":"Den här parkopplingen har gått ut, avbrutits eller redan använts. Starta Lägg till en Mac igen i administrationen.",
 "error.not_acceptable":"Servern kan inte svara i ett format som den här appen förstår.",
 "error.not_found":"Det gick inte att hitta. Det kan ha tagits bort.",
 "error.not_permitted":"Det är inte tillåtet.",

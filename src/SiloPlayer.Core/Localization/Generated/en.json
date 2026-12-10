@@ -89,6 +89,7 @@
 "error.method_not_allowed":"The server doesn’t support that action.",
 "error.network_identity_required":"Sign in through your network’s sign-in to continue.",
 "error.node_deployment_managed":"This node is set by the server’s deployment configuration. Remove it there and restart the API servers to manage it here.",
+"error.node_pairing_closed":"This pairing expired, was cancelled, or was already used. Start Add a Mac again in Admin.",
 "error.not_acceptable":"The server can’t answer in a format this app understands.",
 "error.not_found":"That couldn’t be found. It may have been removed.",
 "error.not_permitted":"That isn’t allowed.",

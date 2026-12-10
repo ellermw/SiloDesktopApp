@@ -89,6 +89,7 @@
 "error.method_not_allowed":"服务器不支持该操作。",
 "error.network_identity_required":"请通过你所在网络的登录方式登录以继续。",
 "error.node_deployment_managed":"此节点由服务器的部署配置设置。请在部署配置中移除它，然后重启API服务器，即可在此处管理它。",
+"error.node_pairing_closed":"此配对已过期、已取消或已被使用。请在管理中重新开始添加Mac。",
 "error.not_acceptable":"服务器无法以此应用能理解的格式响应。",
 "error.not_found":"找不到该内容。它可能已被移除。",
 "error.not_permitted":"不允许此操作。",

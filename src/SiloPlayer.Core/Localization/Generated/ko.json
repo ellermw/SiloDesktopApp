@@ -89,6 +89,7 @@
 "error.method_not_allowed":"서버에서 이 동작을 지원하지 않아요.",
 "error.network_identity_required":"계속하려면 네트워크의 로그인 절차를 통해 로그인하세요.",
 "error.node_deployment_managed":"이 노드는 서버의 배포 구성에서 설정됐어요. 여기에서 관리하려면 배포 구성에서 노드를 제거하고 API 서버를 다시 시작하세요.",
+"error.node_pairing_closed":"이 페어링은 만료됐거나 취소됐거나 이미 사용됐어요. 관리자 페이지에서 “Mac 추가”를 다시 시작하세요.",
 "error.not_acceptable":"서버가 이 앱에서 이해할 수 있는 형식으로 응답할 수 없어요.",
 "error.not_found":"찾을 수 없어요. 삭제됐을 수 있어요.",
 "error.not_permitted":"허용되지 않는 동작이에요.",
