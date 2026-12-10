@@ -20,6 +20,8 @@ public static class AdminPlaybackSettingsRules
         new("playback.paused_session_timeout_minutes", "pausedPlayback", "pausedPlayback.timeout", "pausedPlayback.timeoutDescription", "number", "15", 0, 1440),
         new("playback.transcode_enabled", "transcoding", "transcoding.enabled", "transcoding.enabledDescription", "toggle", "true"),
         new("playback.hw_accel", "transcoding", "hwAccel.label", "hwAccel.description", "select", "auto", Options: ["auto", "qsv", "vaapi", "nvenc", "videotoolbox", "none"]),
+        // Official #6088: how transcoded playback trades encoding speed and stream capacity against picture quality. An unset value reads Balanced.
+        new("playback.transcode_preset", "transcoding", "transcoding.preset", "transcoding.presetDescription", "select", "balanced", Options: ["speed", "balanced", "quality"]),
         new("allow_4k_transcode", "transcoding", "transcoding.allow4k", "transcoding.allow4kDescription", "toggle", "true"),
         new("playback.prefer_lower_version_transcode", "transcoding", "transcoding.preferLower", "transcoding.preferLowerDescription", "toggle", "true"),
         new("playback.allow_hevc_encoding", "transcoding", "transcoding.allowHevc", "transcoding.allowHevcDescription", "toggle", "false"),
