@@ -455,6 +455,15 @@ if ($SourceMpvHash -ne $PublishedMpvHash) {
 # that stage signs the helper with every other EXE/DLL under the publish root.
 function Assert-DirectEngineAsset {
     param([Parameter(Mandatory=$true)][string]$SourceDirectory,[Parameter(Mandatory=$true)][string]$PublishedDirectory)
+    function Get-DirectEngineAssetHash([string]$Path) {
+        # Stream the file without depending on Get-FileHash being available in the PowerShell host.
+        $inputStream=[IO.File]::OpenRead($Path)
+        try {
+            $sha256=[Security.Cryptography.SHA256]::Create()
+            try { return [BitConverter]::ToString($sha256.ComputeHash($inputStream)).Replace('-', '') }
+            finally { $sha256.Dispose() }
+        } finally { $inputStream.Dispose() }
+    }
     $name='SiloPlayer.DirectEngine.exe'
     $source=Join-Path $SourceDirectory $name
     if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
@@ -476,7 +485,7 @@ function Assert-DirectEngineAsset {
     if ($record.file -cne $name -or $expectedHash -notmatch '\A[0-9a-fA-F]{64}\z' -or $null -eq $record.length) {
         throw "libs/direct-engine/engine.json does not name $name with a sha256 and a length."
     }
-    $hash=(Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
+    $hash=Get-DirectEngineAssetHash $source
     if ($hash -ne $expectedHash) {
         throw "libs/direct-engine/$name does not match the sha256 in libs/direct-engine/engine.json. Rebuild it with native/direct-engine/build.ps1 and commit the binary and its record together."
     }
@@ -490,7 +499,7 @@ function Assert-DirectEngineAsset {
         if (-not (Test-Path -LiteralPath $published -PathType Leaf)) {
             throw "The publish output has no DirectEngine\$file."
         }
-        if ((Get-FileHash -LiteralPath $published -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $original -Algorithm SHA256).Hash) {
+        if ((Get-DirectEngineAssetHash $published) -ne (Get-DirectEngineAssetHash $original)) {
             throw "The published DirectEngine\$file differs from libs/direct-engine/$file."
         }
     }

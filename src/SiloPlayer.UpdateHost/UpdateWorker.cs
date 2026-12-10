@@ -63,6 +63,7 @@ internal static class UpdateWorker
             var authority=new IncrementalReleaseAuthority(http).FetchAsync(tag,target,ct).GetAwaiter().GetResult();
             return new(options.PackageDirectory,authority.ManifestPath,authority.Release.Incremental!.ManifestSha256,authority.Manifest);
         }
+        public void AuthorizeCurrentDirectEngine(string helper)=>UpdateFirewall.AuthorizeDirectEngine(helper);
         public void AuthorizeNewClient(string executable)
         {
             // Check the independently hashed staged assembly before activation,
@@ -115,8 +116,9 @@ internal static class UpdateWorker
         }
         public void RetireUnusedAuthorization(string versionDirectory)
         {
-            UpdateFirewall.Retire(Path.Combine(versionDirectory,"SiloPlayer.exe"));
+            // A missing SiloCast rule can fail its required delete; retire the helper independently.
             UpdateFirewall.RetireDirectEngine(InstallationFirewallRules.DirectEngineExecutable(versionDirectory));
+            UpdateFirewall.Retire(Path.Combine(versionDirectory,"SiloPlayer.exe"));
         }
         public void Dispose(){parent?.Dispose();gate?.Dispose();}
     }

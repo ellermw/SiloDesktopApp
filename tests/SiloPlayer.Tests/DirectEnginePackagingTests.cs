@@ -159,9 +159,12 @@ public sealed class DirectEnginePackagingTests
         Assert.True(identity > 0 && siloCast > identity && find > siloCast && helper > find);
         Assert.Single(authorize.Split("AuthorizeDirectEngine(").Skip(1));
 
+        Assert.Contains("public void AuthorizeCurrentDirectEngine(string helper)=>UpdateFirewall.AuthorizeDirectEngine(helper);", worker);
         var retire = Body(worker, "public void RetireUnusedAuthorization(string versionDirectory)");
-        Assert.Contains("UpdateFirewall.Retire(Path.Combine(versionDirectory,\"SiloPlayer.exe\"));", retire);
-        Assert.Contains("UpdateFirewall.RetireDirectEngine(InstallationFirewallRules.DirectEngineExecutable(versionDirectory));", retire);
+        var retireSiloCast = retire.IndexOf("UpdateFirewall.Retire(Path.Combine(versionDirectory,\"SiloPlayer.exe\"));", StringComparison.Ordinal);
+        var retireHelper = retire.IndexOf("UpdateFirewall.RetireDirectEngine(InstallationFirewallRules.DirectEngineExecutable(versionDirectory));", StringComparison.Ordinal);
+        Assert.True(retireHelper > 0 && retireSiloCast > retireHelper,
+            "An already-missing SiloCast rule must not prevent the helper rule from being retired.");
 
         var firewall = Read("src", "SiloPlayer.UpdateHost", "UpdateFirewall.cs");
         // The SiloCast add still has to succeed; the helper's add and removal never fail the update.

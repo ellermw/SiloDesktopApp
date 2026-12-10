@@ -17,6 +17,7 @@ public interface IUpdateTransactionEnvironment
     IDisposable AcquireInstallationLock(CancellationToken ct);
     PreparedUpdatePackage FetchAuthoritativePackage(string tag, CancellationToken ct);
     void AuthorizeNewClient(string executable);
+    void AuthorizeCurrentDirectEngine(string helper) { }
     void Send(UpdateHostMessage message, CancellationToken ct);
     UpdateHostMessage Receive(CancellationToken ct);
     void SetAwaitingRestartChoice(bool waiting) { }
@@ -87,6 +88,11 @@ public static class UpdateTransactionRunner
             if (visible.Kind != "visible" || visible.TransactionId is not null)
                 throw new InvalidDataException("The update progress window is not ready.");
             environment.Send(new("progress", Text: "Verifying release authority…"), ct);
+            // The pre-helper updater could stage this version without giving its helper a rule.
+            // Repair the authenticated current version under the gate, even if the next release cannot be staged.
+            if (SideBySideInstallation.FindInstalledClientFile(request.InstallationRoot, request.SourceVersion,
+                    InstallationFirewallRules.DirectEngineInventoryPath) is { } currentHelper)
+                environment.AuthorizeCurrentDirectEngine(currentHelper);
             cooldownUntil = UpdateAuthorityCooldown.Read(request.InstallationRoot, timeProvider);
             if (cooldownUntil is not null)
                 throw new InvalidOperationException(UpdateCheckRateLimitedException.UserMessage);
@@ -103,7 +109,7 @@ public static class UpdateTransactionRunner
             environment.Send(new("staged", staged.TransactionId, staged.Version), ct);
 
             ct.ThrowIfCancellationRequested();
-            // Nothing is mutated until the broker answers, and Restart now / Later can wait for hours.
+            // The active version won't change until the broker answers, and Restart now / Later can wait for hours.
             // Free the gate meanwhile so the launcher, activations and the full installer still work.
             // Activate re-verifies the journal, state and installed files once the gate is held again.
             installationLock.Dispose();

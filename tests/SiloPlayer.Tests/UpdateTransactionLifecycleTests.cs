@@ -242,6 +242,29 @@ public sealed class UpdateTransactionLifecycleTests : IDisposable
     }
 
     [Fact]
+    public void FirstHelperAwareWorkerRepairsItsOwnRuleAfterALegacyInAppUpgrade()
+    {
+        var helperRules = new HashSet<string>();
+        using var legacy = Create(directEngine: true);
+        legacy.LaunchNewClient = false;
+        legacy.OnAuthorizeCurrentDirectEngine = path => helperRules.Add(path);
+        // The old host stages the new version but only authorizes the player.
+        Assert.True(Run(legacy, restart: false).Succeeded);
+        var helper = InstallationFirewallRules.DirectEngineExecutable(Path.Combine(Root, "versions", NewVersion));
+        Assert.True(File.Exists(helper));
+        Assert.Empty(helperRules);
+
+        using var current = new EnvironmentAdapter(Root, Package("1.2.466.0"), NewVersion);
+        environments.Add(current);
+        current.OnAuthorizeCurrentDirectEngine = path => helperRules.Add(path);
+        current.PreparationFailure = "authority";
+        var result = UpdateTransactionRunner.Run(new(Root, NewVersion, "v1.2.466", false), current, default);
+        Assert.IsType<HttpRequestException>(result.Error);
+        Assert.Equal(helper, Assert.Single(helperRules));
+        Assert.Equal(NewVersion, SideBySideInstallation.ReadState(Root)!.ActiveVersion);
+    }
+
+    [Fact]
     public void AuthenticatedPreviousClientCanRecoverFailedPendingAndRetryTheSameVersion()
     {
         using var first = Create(); first.LaunchNewClient = false;
@@ -429,7 +452,7 @@ public sealed class UpdateTransactionLifecycleTests : IDisposable
         var state = SideBySideInstallation.ReadState(Root)!;
         Assert.Equal(OldVersion, state.ActiveVersion); Assert.Null(state.PendingVersion);
     }
-    private EnvironmentAdapter Create()
+    private EnvironmentAdapter Create(bool directEngine = false)
     {
         Directory.CreateDirectory(Root);
         var old = Package(OldVersion);
@@ -442,12 +465,11 @@ public sealed class UpdateTransactionLifecycleTests : IDisposable
             File.Copy(Path.Combine(old.Directory, "client", entry.Path.Replace('/', Path.DirectorySeparatorChar)), destination);
         }
         SideBySideInstallation.Initialize(Root, old.Manifest);
-        var env = new EnvironmentAdapter(Root, Package(NewVersion)); environments.Add(env); return env;
+        var env = new EnvironmentAdapter(Root, Package(NewVersion, directEngine)); environments.Add(env); return env;
     }
-    private PreparedUpdatePackage Package(string version)
+    private PreparedUpdatePackage Package(string version, bool directEngine = false)
     {
         var directory = Path.Combine(sandbox, "package-" + version);
-        Directory.CreateDirectory(Path.Combine(directory, "client", "Updater"));
         var entries = new List<UpdateFileEntry>();
         var values = new Dictionary<string, byte[]>
         {
@@ -455,9 +477,13 @@ public sealed class UpdateTransactionLifecycleTests : IDisposable
             ["SiloPlayer.dll"] = System.Text.Encoding.UTF8.GetBytes("synthetic client " + version),
             ["Updater/SiloPlayer.UpdateHost.exe"] = System.Text.Encoding.UTF8.GetBytes("synthetic host " + version)
         };
+        if (directEngine)
+            values.Add(InstallationFirewallRules.DirectEngineInventoryPath, System.Text.Encoding.UTF8.GetBytes("synthetic helper " + version));
         foreach (var (path, bytes) in values)
         {
-            File.WriteAllBytes(Path.Combine(directory, "client", path.Replace('/', Path.DirectorySeparatorChar)), bytes);
+            var file = Path.Combine(directory, "client", path.Replace('/', Path.DirectorySeparatorChar));
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            File.WriteAllBytes(file, bytes);
             var hash = Convert.ToHexString(SHA256.HashData(bytes));
             entries.Add(new(path, bytes.Length, hash, entries.Count, 1, hash));
         }
@@ -500,6 +526,7 @@ public sealed class UpdateTransactionLifecycleTests : IDisposable
         public string CleanupInventory = "free";
         public bool WaitReturnsWhileAlive, LaunchNewClient = true, LoseConfirmation;
         public Action? OnStaged, OnVisible, OnAwaitingChoice;
+        public Action<string>? OnAuthorizeCurrentDirectEngine;
         public Func<string, bool>? AdditionalVersionUse;
         public bool StagedObserved;
         public int AuthorityCalls, AuthorityRequests, LockAcquisitions, HeldLocks;
@@ -544,6 +571,11 @@ public sealed class UpdateTransactionLifecycleTests : IDisposable
             if (PreparationFailure == "authority") throw new HttpRequestException("Synthetic release authority failure");
             if (PreparationFailure == "poisoned-cache") File.WriteAllText(Path.Combine(Package.Directory, "client", "SiloPlayer.dll"), "poisoned bytes");
             return Package;
+        }
+        public void AuthorizeCurrentDirectEngine(string helper)
+        {
+            Assert.True(ParentAlive); Assert.Equal(1, HeldLocks);
+            OnAuthorizeCurrentDirectEngine?.Invoke(helper);
         }
         public void AuthorizeNewClient(string executable)
         {
