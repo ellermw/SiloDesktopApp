@@ -51,6 +51,8 @@ internal static class AdminUsersNativeFixture
         internal bool LoseNextWriteResponse;
         internal bool LoseNextResetResponse;
         internal bool RejectNextAccountWrite;
+        /// <summary>The next password write is refused by a server password rule (422 at <c>body.password</c>).</summary>
+        internal bool RefuseNextPassword;
         internal bool QuotaWithInheritedWindow;
         internal bool PreferenceRemovedElsewhere;
         internal int PreferenceDeleteAttempts;
@@ -309,6 +311,14 @@ internal static class AdminUsersNativeFixture
                         return new(HttpStatusCode.PreconditionFailed);
                     }
                     var patch = JsonNode.Parse(await request.Content!.ReadAsStringAsync(token))!.AsObject();
+                    if (RefuseNextPassword && patch.ContainsKey("password"))
+                    {
+                        RefuseNextPassword = false;
+                        return new(HttpStatusCode.UnprocessableEntity)
+                        {
+                            Content = new StringContent("""{"type":"https://fixture.invalid/docs/api/v2/problems/validation_failed","errors":[{"location":"body.password","code":"password_too_short"}]}""", Encoding.UTF8, "application/json")
+                        };
+                    }
                     AccountBodies.Enqueue(patch.Copy());
                     if (patch.ContainsKey("password"))
                     {
@@ -887,6 +897,27 @@ internal static class AdminUsersNativeFixture
             await InvokeAsync(FindButton(users, "Access & limits"));
             await SettledAsync(() => Ready(users) && shell.CurrentRequest.Get("tab") == "access");
             await ResetSaveRefusalChecksAsync(window, users, server);
+            // Official #5907: a refusal of the password itself goes away once the password is edited.
+            var writesBeforeRule = server.Writes;
+            await InvokeAsync(FindButton(users, "Set password"));
+            await SettledAsync(() => Field(users, "_dialog") is ContentDialog);
+            var ruleRefused = (ContentDialog)Field(users, "_dialog")!;
+            var ruleBox = Descendants((DependencyObject)ruleRefused.Content).OfType<PasswordBox>().Single();
+            bool RuleAlert() => Descendants((DependencyObject)ruleRefused.Content).OfType<TextBlock>().Any(text => text.Visibility == Visibility.Visible && text.Text == "This password is too short.");
+            ruleBox.Password = "Synthetic-Fixture-Password-1!";
+            await SettledAsync(() => ruleRefused.IsPrimaryButtonEnabled);
+            server.RefuseNextPassword = true;
+            await InvokeAsync(DialogButton(window, "PrimaryButton"));
+            await SettledAsync(RuleAlert);
+            await SettledAsync(() => ruleRefused.IsPrimaryButtonEnabled);
+            Check(ReferenceEquals(Field(users, "_dialog"), ruleRefused) && ruleBox.Password == "Synthetic-Fixture-Password-1!" && ruleBox.IsEnabled && !workspace.NeedsReview &&
+                server.Writes == writesBeforeRule + 1 && server.PasswordRequirements.IsEmpty,
+                "a password the server's rule refuses stays in the open dialog with the rule shown, and can be changed and sent again");
+            await CapturePasswordDialogAsync(window, ruleRefused, "user-reset-password-refused");
+            ruleBox.Password = "Synthetic-Fixture-Password-2!";
+            await SettledAsync(() => !RuleAlert());
+            Check(!RuleAlert() && ruleRefused.IsPrimaryButtonEnabled && server.Writes == writesBeforeRule + 1, "editing the refused password clears its alert and sends nothing");
+            await CloseDialogAsync(users, "Rule-refused password");
             var writesBeforeRefusal = server.Writes;
             await InvokeAsync(FindButton(users, "Set password"));
             await SettledAsync(() => Field(users, "_dialog") is ContentDialog);
@@ -900,6 +931,10 @@ internal static class AdminUsersNativeFixture
             Check(!refusedReset.IsPrimaryButtonEnabled && workspace.NeedsReview && !workspace.OutcomeUnknown &&
                 server.Writes == writesBeforeRefusal + 1 && server.PasswordRequirements.IsEmpty,
                 "a refused password reset stays blocked, prompts for reload, and does not change the password");
+            Descendants((DependencyObject)refusedReset.Content).OfType<PasswordBox>().Single().Password = "Synthetic-Fixture-Password-2!";
+            await Task.Delay(100);
+            Check(Descendants((DependencyObject)refusedReset.Content).OfType<TextBlock>().Any(text => text.Visibility == Visibility.Visible && text.Text.Contains("request was refused", StringComparison.Ordinal)),
+                "an error that is not about the password itself stays when the password is edited");
             await CloseDialogAsync(users, "Refused password reset");
             await InvokeAsync(FindButton(users, AdminUsersText.T("admin.native.users.reloadName")));
             await SettledAsync(() => Ready(users) && !workspace.NeedsReview);
