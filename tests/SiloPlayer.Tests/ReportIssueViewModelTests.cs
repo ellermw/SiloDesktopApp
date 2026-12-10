@@ -142,17 +142,46 @@ public sealed class ReportIssueViewModelTests
     }
 
     [Fact]
-    public async Task AFailedRefreshDoesNotHideTheKnownTrackerAudienceOrEnableSend()
+    public async Task TheAudienceWaitsForThisOpeningsOwnReadAndAFailedReadTakesItAway()
     {
+        // Official #5908: an earlier read's answer is not shown as who can read this report, before the read or after it failed.
         using var s = Create("movie");
         await s.Status.GetAsync();
         var reopened = new ReportIssueViewModel(s.Harness.Api, s.Status, "movie", "c-1", null);
-        Assert.Equal("web.issues.report.descriptionTracker", reopened.DescriptionKey);
+        Assert.True(s.Status.Current?.SharedWithTracker);
+        Assert.Null(reopened.DescriptionKey);
+        reopened.FollowStatus();
+        Assert.Null(reopened.DescriptionKey);
         s.Harness.Wire.Respond = _ => IssueWire.Problem(HttpStatusCode.InternalServerError, "internal");
         await reopened.OpenAsync();
         Assert.Equal(ReportIssueStatusState.Failed, reopened.StatusState);
-        Assert.Equal("web.issues.report.descriptionTracker", reopened.DescriptionKey);
+        Assert.Null(reopened.DescriptionKey);
+        reopened.FollowStatus();
+        Assert.Null(reopened.DescriptionKey);
         Assert.False(reopened.CanSubmit);
+
+        // Try again reads afresh, and that answer is shown.
+        s.Harness.Wire.Respond = _ => IssueWire.Json(IssueFixtures.StatusAvailable);
+        await reopened.OpenAsync();
+        Assert.Equal(ReportIssueStatusState.Ready, reopened.StatusState);
+        Assert.Equal("web.issues.report.descriptionTracker", reopened.DescriptionKey);
+    }
+
+    [Fact]
+    public async Task AFailedRecheckAfterAGoodReadTakesTheAudienceAwayAndSendsNothing()
+    {
+        using var s = Create("movie", status: StatusAdminsOnly);
+        await s.Model.OpenAsync();
+        Assert.Equal("web.issues.report.description", s.Model.DescriptionKey);
+        s.Model.Category = "video";
+        s.Harness.Wire.Respond = request => request.Method == HttpMethod.Post
+            ? IssueWire.Json(IssueFixtures.EpisodeReport, HttpStatusCode.Created) : IssueWire.Problem(HttpStatusCode.InternalServerError, "internal");
+
+        await s.Model.SubmitAsync();
+        Assert.DoesNotContain(s.Harness.Wire.Calls, call => call.Method == HttpMethod.Post);
+        Assert.Equal(ReportIssueStatusState.Failed, s.Model.StatusState);
+        Assert.Null(s.Model.DescriptionKey);
+        Assert.False(s.Model.CanSubmit);
     }
 
     [Fact]
