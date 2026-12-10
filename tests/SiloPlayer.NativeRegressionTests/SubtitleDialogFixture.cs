@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Services;
 
 internal static class SubtitleDialogFixture
 {
@@ -79,6 +80,30 @@ internal static class SubtitleDialogFixture
                     dialog.Hide();
                     await showing;
                 }
+            }
+            // Official #6024: both pickers list the subtitle languages, Serbian, Bosnian and Macedonian among them, and the dialog opens
+            // on the preference's listed language: the exact tag, else its base language, else English.
+            {
+                using var http = new HttpClient(new StatusHandler("enabled"));
+                var client = new SiloApiClient(http);
+                client.SetBaseUrl("https://subtitle-fixture.invalid");
+                using var services = new ServiceCollection()
+                    .AddSingleton(client).AddSingleton(new PlaybackApi(client)).BuildServiceProvider();
+                servicesField.SetValue(null, services);
+                foreach (var (preference, expected) in new[] { ((string?)null, "en"), ("sr", "sr"), ("bs", "bs"), ("mk", "mk"), ("pt-BR", "pt-BR"), ("pt_br", "pt-BR"),
+                    ("sr-Latn", "sr"), ("nb", "no"), ("nn-NO", "no"), ("fr-CA", "fr"), ("xx", "en") })
+                {
+                    var dialog = new SubtitleSearchDialog(1, preference, playerMode: false);
+                    foreach (var name in new[] { "LanguageComboBox", "UploadLanguageComboBox" })
+                    {
+                        var picker = (ComboBox)dialog.FindName(name);
+                        var codes = picker.Items.OfType<ComboBoxItem>().Select(item => (string)item.Tag).ToArray();
+                        Require(codes.Length == SubtitleLanguageChoices.Codes.Count && codes.Distinct().Count() == codes.Length && codes.All(code => SubtitleLanguageChoices.Codes.Contains(code)),
+                            $"{name} lists the official subtitle languages");
+                        Require((picker.SelectedItem as ComboBoxItem)?.Tag as string == expected, $"{name} opens on {expected} for the preference {preference ?? "(none)"}");
+                    }
+                }
+                Program.Log("PASS: subtitle dialog language pickers list the official subtitle languages and open on the preference's listed language.");
             }
         }
         finally

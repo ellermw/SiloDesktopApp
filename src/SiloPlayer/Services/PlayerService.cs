@@ -8820,9 +8820,11 @@ public partial class PlayerService : IDisposable
             return;
 
         var snapshot = CapturePlaybackUiSnapshot();
-        var preferredLanguage = session.SubtitleUrls
-            .Select(track => track.Language)
-            .FirstOrDefault(language => !string.IsNullOrWhiteSpace(language));
+        // Official #6024: the search opens on the viewer's subtitle language for this title (the watch response's effective value, else
+        // the profile's), as the web player's does, not on whichever subtitle track is listed first.
+        var preferredLanguage = _playbackManager?.WatchDetail?.EffectiveSubtitleLanguage;
+        if (string.IsNullOrWhiteSpace(preferredLanguage))
+            preferredLanguage = (_initialSubtitleProfile ?? _authService.SelectedProfile)?.SubtitleLanguage;
         var changed = false;
         long? downloadedSubtitleId = null;
         Func<bool>? activation = null;

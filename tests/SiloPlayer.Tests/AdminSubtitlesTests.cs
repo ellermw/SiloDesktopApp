@@ -613,6 +613,12 @@ public sealed class AdminSubtitlesTests
         Assert.Equal("OpenSubtitles", AdminSubtitlesText.ProviderLabel("opensubtitles"));
         Assert.Equal("legacy", AdminSubtitlesText.ProviderLabel("legacy"));
         Assert.Equal(39, AdminSubtitlesText.LanguageOptions().Count);
+        // Official #6024: the subtitle filter and edit sheet also offer Serbian, Bosnian and Macedonian; the other pickers do not.
+        Assert.Equal(42, AdminSubtitlesText.SubtitleLanguageOptions().Count);
+        Assert.Equal(new[] { "bs", "mk", "sr" }, AdminSubtitlesText.SubtitleLanguageOptions().Select(option => option.Code).Except(AdminSubtitlesText.LanguageOptions().Select(option => option.Code)).Order());
+        Assert.Equal("Serbian", AdminSubtitlesText.LanguageName("sr"));
+        Assert.Equal("Bosnian", AdminSubtitlesText.LanguageName("bs"));
+        Assert.Equal("Macedonian", AdminSubtitlesText.LanguageName("mk"));
         Assert.Equal("evil.srt", AdminSubtitlesText.Basename(@"C:\subs\..\evil.srt"));
         Assert.Equal("—", AdminSubtitlesText.Basename(""));
     }
