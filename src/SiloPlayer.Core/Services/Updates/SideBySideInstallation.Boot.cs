@@ -198,13 +198,17 @@ public static partial class SideBySideInstallation
     }
 
     /// <summary>Checks an installed helper against the protected version inventory before it is started/elevated.</summary>
-    public static string VerifyInstalledClientFile(string root, string version, string relativePath)
+    public static string VerifyInstalledClientFile(string root, string version, string relativePath) =>
+        FindInstalledClientFile(root, version, relativePath)
+            ?? throw new InvalidDataException("The helper is absent from the installed inventory.");
+
+    /// <summary>As <see cref="VerifyInstalledClientFile"/>, but null when the version's verified inventory has no such file (an older build).</summary>
+    public static string? FindInstalledClientFile(string root, string version, string relativePath)
     {
         root = CanonicalRoot(root);
         var inventory = VerifyOwnedVersion(root, version);
-        var entry = inventory.Manifest.Files.SingleOrDefault(f => f.Area == "client" && f.Path.Equals(relativePath, StringComparison.OrdinalIgnoreCase))
-            ?? throw new InvalidDataException("The helper is absent from the installed inventory.");
-        return RelativeFile(VersionPath(root, version), entry.Path);
+        var entry = inventory.Manifest.Files.SingleOrDefault(f => f.Area == "client" && f.Path.Equals(relativePath, StringComparison.OrdinalIgnoreCase));
+        return entry is null ? null : RelativeFile(VersionPath(root, version), entry.Path);
     }
 
     /// <summary>Read stamps as data, never load client code in the privileged updater.</summary>

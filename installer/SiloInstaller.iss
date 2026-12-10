@@ -84,12 +84,19 @@ Root: HKA; Subkey: "Software\Classes\org.siloserver.silo\shell\open\command"; Va
 ; Multiple same-name rules retain the old live client's authorization until
 ; successful activation. Uninstall deletes all entries with this exact name.
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Silo Desktop SiloCast (Private LAN)"" dir=in action=allow program=""{app}\versions\{#MyAppFourPartVersion}\{#MyAppExeName}"" enable=yes profile=private remoteip=localsubnet"; Flags: runhidden waituntilterminated
+; The direct-connection helper talks to a server that can be anywhere, so its rule cannot be limited to the
+; local subnet. It is limited to UDP and to the helper, which drops everything the server's keys do not
+; authenticate. Without it Windows prompts the first time the helper binds its socket. A repair replaces
+; this version's rule instead of adding a second one.
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Silo Desktop Direct Connections"" program=""{app}\versions\{#MyAppFourPartVersion}\DirectEngine\SiloPlayer.DirectEngine.exe"""; Flags: runhidden waituntilterminated
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Silo Desktop Direct Connections"" dir=in action=allow protocol=UDP program=""{app}\versions\{#MyAppFourPartVersion}\DirectEngine\SiloPlayer.DirectEngine.exe"" enable=yes profile=any"; Flags: runhidden waituntilterminated
 ; Make Inno's normal postinstall original-user launch policy explicit.
 ; Setup started already elevated cannot recover an unelevated caller token.
 Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [UninstallRun]
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Silo Desktop SiloCast (Private LAN)"""; Flags: runhidden waituntilterminated; RunOnceId: "SiloCastPrivateLanFirewall"
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Silo Desktop Direct Connections"""; Flags: runhidden waituntilterminated; RunOnceId: "SiloDirectConnectionsFirewall"
 
 [Code]
 const

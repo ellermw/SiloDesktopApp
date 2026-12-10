@@ -63,12 +63,18 @@ internal static class UpdateWorker
             var authority=new IncrementalReleaseAuthority(http).FetchAsync(tag,target,ct).GetAwaiter().GetResult();
             return new(options.PackageDirectory,authority.ManifestPath,authority.Release.Incremental!.ManifestSha256,authority.Manifest);
         }
+        public void AuthorizeCurrentDirectEngine(string helper)=>UpdateFirewall.AuthorizeDirectEngine(helper);
         public void AuthorizeNewClient(string executable)
         {
             // Check the independently hashed staged assembly before activation,
             // including automatic updates that will not send a ready frame.
-            _=SideBySideInstallation.VerifyInstalledClientIdentity(root,Path.GetFileName(Path.GetDirectoryName(executable)!));
+            var version=Path.GetFileName(Path.GetDirectoryName(executable)!);
+            _=SideBySideInstallation.VerifyInstalledClientIdentity(root,version);
             UpdateFirewall.Authorize(executable);
+            // The helper's path comes from the registered root and the verified version's own inventory, never
+            // from the caller. A version whose inventory has no helper (an older build) gets no helper rule.
+            if(SideBySideInstallation.FindInstalledClientFile(root,version,InstallationFirewallRules.DirectEngineInventoryPath) is { } helper)
+                UpdateFirewall.AuthorizeDirectEngine(helper);
         }
         public void Send(UpdateHostMessage message,CancellationToken ct)
         {
@@ -98,7 +104,7 @@ internal static class UpdateWorker
         {
             try
             {
-                foreach(var name in new[]{"SiloPlayer","SiloPlayer.UpdateHost"})foreach(var process in Process.GetProcessesByName(name))using(process)
+                foreach(var name in SideBySideInstallation.VersionProcessNames)foreach(var process in Process.GetProcessesByName(name))using(process)
                 {
                     if(process.HasExited)continue;
                     var image=UpdatePipeIdentity.InspectProcess(process.Id).Image;
@@ -108,7 +114,12 @@ internal static class UpdateWorker
             }
             catch{return true;}
         }
-        public void RetireUnusedAuthorization(string versionDirectory)=>UpdateFirewall.Retire(Path.Combine(versionDirectory,"SiloPlayer.exe"));
+        public void RetireUnusedAuthorization(string versionDirectory)
+        {
+            // A missing SiloCast rule can fail its required delete; retire the helper independently.
+            UpdateFirewall.RetireDirectEngine(InstallationFirewallRules.DirectEngineExecutable(versionDirectory));
+            UpdateFirewall.Retire(Path.Combine(versionDirectory,"SiloPlayer.exe"));
+        }
         public void Dispose(){parent?.Dispose();gate?.Dispose();}
     }
     private sealed class MutationLease(Mutex mutex) : IDisposable
