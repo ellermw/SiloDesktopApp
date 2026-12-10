@@ -4517,6 +4517,7 @@ end
 local function render_playback_failure()
     if not state.playback_failure_visible then
         state.playback_failure_actions = {}
+        state.playback_failure_rect = nil
         if state.playback_failure_overlay then
             state.playback_failure_overlay.data = ""
             state.playback_failure_overlay:update()
@@ -4555,6 +4556,9 @@ local function render_playback_failure()
         + #lines * line_h + math.floor(24 * sc) + button_h + (stacked and (button_h + button_gap) or 0)
     local box_x = (W - box_w) / 2
     local box_y = math.max(math.floor(24 * sc), (H - box_h) / 2)
+    -- A short window keeps the whole card on screen (a stacked action row makes it taller).
+    if box_y + box_h > H then box_y = math.max(0, H - box_h) end
+    state.playback_failure_rect = { x = box_x, y = box_y, w = box_w, h = box_h }
 
     -- Full-window scrim consumes the visual surface, while the nearly opaque
     -- card stays readable over bright HDR frames and above the seek timeline.

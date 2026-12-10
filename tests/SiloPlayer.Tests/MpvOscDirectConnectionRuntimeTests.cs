@@ -52,7 +52,7 @@ public sealed partial class MpvOscRuntimeTests
 
     [Theory]
     [InlineData(1280, 720, false)]
-    [InlineData(480, 640, true)]
+    [InlineData(480, 360, true)]
     public void DirectConnectionFailureCardOffersSwitchToAutomatic(int width, int height, bool stacked)
     {
         var output = CaptureStats(1920, 1080, 1920, 1080, false, setup: """
@@ -68,6 +68,8 @@ public sealed partial class MpvOscRuntimeTests
             end
             local results = { table.concat(names, '|'), s.playback_failure_focus, tostring(inside),
                 tostring(top ~= nil and bottom ~= nil and top < bottom) }
+            local card = s.playback_failure_rect or {}
+            table.insert(results, tostring(card.y ~= nil and card.y >= 0 and card.y + card.h <= s.osd_height and card.x >= 0 and card.x + card.w <= W))
             keys['silo-control-focus-next']()
             table.insert(results, s.playback_failure_focus)
             keys['silo-seek-back']()
@@ -79,7 +81,7 @@ public sealed partial class MpvOscRuntimeTests
             mp.set_property('user-data/dc-failure', table.concat(results, ','))
             """, rawAss: true, resultProperty: "user-data/dc-failure", beforeScript: DirectConnectionProbe,
             windowWidth: width, windowHeight: height);
-        Assert.Equal($"switch_automatic|retry|exit,switch_automatic,true,{(stacked ? "true" : "false")},retry,exit,silo-playback-switch-automatic", output);
+        Assert.Equal($"switch_automatic|retry|exit,switch_automatic,true,{(stacked ? "true" : "false")},true,retry,exit,silo-playback-switch-automatic", output);
     }
 
     [Fact]

@@ -71,7 +71,9 @@ internal static partial class OscHudStatesNativeFixture
                     statsVisible = state.stats_visible, connection = state.connection_path_str,
                     failure = state.playback_failure_visible, focus = state.playback_failure_focus or '',
                     actions = actions, width = state.osd_width, height = state.osd_height,
-                    panelRight = (r.x or 0) + (r.w or 0), panelBottom = (r.y or 0) + (r.h or 0) }))
+                    panelRight = (r.x or 0) + (r.w or 0), panelBottom = (r.y or 0) + (r.h or 0),
+                    cardTop = state.playback_failure_rect and state.playback_failure_rect.y or -1,
+                    cardBottom = state.playback_failure_rect and (state.playback_failure_rect.y + state.playback_failure_rect.h) or -1 }))
             end)
             mp.register_script_message('dc-fixture-activate', function()
                 invoke_playback_failure_action(state.playback_failure_focus)
@@ -156,6 +158,8 @@ internal static partial class OscHudStatesNativeFixture
                         "A failure card action overflows the window.");
                 var stacked = actions[0].GetProperty("y").GetDouble() < actions[1].GetProperty("y").GetDouble();
                 Require(stacked == (width < 560), $"The failure card layout at {size} is {(stacked ? "stacked" : "one row")}.");
+                Require(card.GetProperty("cardTop").GetDouble() >= 0 && card.GetProperty("cardBottom").GetDouble() <= height + 1,
+                    $"The failure card does not fit the {size} window.");
                 await CaptureDirectConnection(player, $"dc-failure-switch-{size}.png");
 
                 player.SendScriptMessage("dc-fixture-activate");
