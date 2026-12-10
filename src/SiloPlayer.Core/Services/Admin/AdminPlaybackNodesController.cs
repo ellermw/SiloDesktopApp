@@ -88,7 +88,7 @@ public sealed class AdminPlaybackNodesController : IDisposable
     }
     public Task<bool> CreateAsync(IReadOnlyDictionary<string, object?> values) => Execute(null, async owner =>
     {
-        if (values.GetValueOrDefault("source_access") is "core" && !State.Capabilities.SourceAccess) throw new AdminPlaybackNodeNotSentException();
+        if (values.GetValueOrDefault("source_access") is "core" && !State.Capabilities.SourceAccess || values.ContainsKey("path_mappings") && !State.Capabilities.PathMappings) throw new AdminPlaybackNodeNotSentException();
         var saved = await _api.CreateNodeAsync(owner, values, owner.Token).ConfigureAwait(false);
         Update(owner, () => _state = _state with { CreatedNode = saved });
         try { await _api.CommandAsync(owner, saved, "check", owner.Token).ConfigureAwait(false); } catch { /* Stored; health sweep still follows. */ }
@@ -108,7 +108,7 @@ public sealed class AdminPlaybackNodesController : IDisposable
     public async Task<bool> UpdateAsync(AdminPlaybackNode node, IReadOnlyDictionary<string, object?> values)
         => await (values.Keys.Any(node.IsEnvManaged) ? NotOffered(AdminPlaybackAdministrationText.T("web.admin.nodes.form.envManaged")) : Run(node, async owner =>
     {
-        if (values.ContainsKey("source_access") && !State.Capabilities.SourceAccess) throw new AdminPlaybackNodeNotSentException();
+        if (values.ContainsKey("source_access") && !State.Capabilities.SourceAccess || values.ContainsKey("path_mappings") && !State.Capabilities.PathMappings) throw new AdminPlaybackNodeNotSentException();
         await _api.UpdateNodeAsync(owner, node, values, owner.Token).ConfigureAwait(false);
         return AdminPlaybackAdministrationText.T("web.admin.nodes.hooks.nodes.saved");
     })) == AdminPlaybackNodeOutcome.Done;

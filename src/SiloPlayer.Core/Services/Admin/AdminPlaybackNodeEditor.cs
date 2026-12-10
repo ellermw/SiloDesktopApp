@@ -37,9 +37,19 @@ public sealed class AdminPlaybackNodeEditor
         // A stored empty override means inherit, as on the card; left as "" it matches no choice and every edit of the node would be refused.
         HwAccelOverride = string.IsNullOrWhiteSpace(target?.HwAccelOverride) ? "inherit" : target!.HwAccelOverride!; HwDeviceOverride = target?.HwDeviceOverride ?? "";
         SourceAccess = target?.SourceAccess ?? "local";
+        PathMappings = (target?.PathMappings ?? []).Where(mapping => mapping != null).Select(mapping => new AdminNodePathMappingDraft(mapping)).ToList();
     }
-    public IReadOnlyDictionary<string, object?> Capture(bool sourceAccessSupported)
+    /// <summary>The path mapping rows (official #6078). They stay in memory while source access is not local; only complete rows are then saved.</summary>
+    public List<AdminNodePathMappingDraft> PathMappings { get; }
+    /// <summary>The section shows only for a transcode node on a server that stores path mappings, while the node reads its own library mount.</summary>
+    public bool ShowsPathMappings(bool pathMappingsSupported) => Type == "transcode" && pathMappingsSupported && SourceAccess == "local";
+    /// <summary>A visible half-filled row blocks Save; a hidden one neither blocks nor is sent.</summary>
+    public bool PathMappingsIncomplete(bool pathMappingsSupported) => ShowsPathMappings(pathMappingsSupported) && PathMappings.Any(row => row.IsIncomplete);
+    public AdminPlaybackNodePathMapping[] PathMappingsToSave(bool pathMappingsSupported) =>
+        AdminNodePathMappingDraft.ToSend(ShowsPathMappings(pathMappingsSupported) ? PathMappings : PathMappings.Where(row => !row.IsIncomplete));
+    public IReadOnlyDictionary<string, object?> Capture(bool sourceAccessSupported, bool pathMappingsSupported = false)
     {
+        if (PathMappingsIncomplete(pathMappingsSupported)) throw new ArgumentException(AdminPlaybackAdministrationText.T("web.admin.nodes.form.pathMappings.incomplete"));
         // A locked field is neither validated nor sent: the node owns it, so whatever is stored stays, even a value this form would refuse.
         if (!IsLocked("name") && (string.IsNullOrWhiteSpace(Name) || Name.Length > 1024) || !IsLocked("group") && Group.Length > 1024) throw new ArgumentException("Enter a node name and a group of at most 1024 characters.");
         var keepUrl = IsLocked("url") || _urlWithheld && !_urlEdited; var keepPublicUrl = IsLocked("public_url") || _publicUrlWithheld && !_publicUrlEdited;
@@ -76,6 +86,12 @@ public sealed class AdminPlaybackNodeEditor
         {
             if (SourceAccess is not ("local" or "core")) throw new ArgumentException("Choose local mounts or core source access.");
             values["source_access"] = SourceAccess;
+        }
+        // Only a server that stores path mappings takes the member (its bodies are closed). An edit always sends the list, so [] removes them; a new node sends it only when it has rows.
+        if (Type == "transcode" && pathMappingsSupported && !IsLocked("path_mappings"))
+        {
+            var mappings = PathMappingsToSave(pathMappingsSupported);
+            if (Target != null || mappings.Length > 0) values["path_mappings"] = mappings;
         }
         return values;
     }

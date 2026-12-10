@@ -48,6 +48,13 @@ public sealed class AdminPlaybackAdministrationApi(SiloApiClient client)
         if (node.EnvManaged == null) return;
         if (node.EnvManaged.Length > 16 || node.EnvManaged.Any(name => string.IsNullOrWhiteSpace(name) || name.Length > 64 || name.Any(char.IsControl))) throw new InvalidDataException("Invalid node environment declaration.");
     }
+    /// <summary>Official #6078: at most 32 rows of two paths each; positions the node reported are numbers. Absent means none (an older server).</summary>
+    internal static void ValidatePathMappings(AdminPlaybackNode node)
+    {
+        if (node.PathMappings is { } rows && (rows.Length > 32 || rows.Any(row => row == null || row.ServerPath == null || row.NodePath == null || row.ServerPath.Length > 1024 || row.NodePath.Length > 1024)))
+            throw new InvalidDataException("Invalid node path mappings.");
+        if (node.LastStats?.PathMappings is { } check && (check.Missing?.Length > 64 || check.Denied?.Length > 64)) throw new InvalidDataException("Invalid node path mapping check.");
+    }
     public async Task<AdminPlaybackNodeWindow> ListNodesAsync(MonitorAuthorityLease owner, CancellationToken ct)
     {
         var items = new List<AdminPlaybackNode>(); var cursors = new HashSet<string>(StringComparer.Ordinal); string? cursor = null;
@@ -62,7 +69,7 @@ public sealed class AdminPlaybackAdministrationApi(SiloApiClient client)
                 if (node == null || string.IsNullOrEmpty(node.Id) || !ids.Add(node.Id) || node.Type is not ("proxy" or "transcode")) throw new InvalidDataException("Invalid node identity.");
                 if (node.Capabilities != null && !ValidHardware(node.Capabilities) || node.NetworkAccess?.Any(pair => pair.Value == null) == true
                     || node.LastStats?.Gpu?.Any(gpu => gpu == null) == true || node.LastStats?.System?.Disks?.Any(disk => disk == null) == true) throw new InvalidDataException("Invalid node observations.");
-                ValidateManaged(node);
+                ValidateManaged(node); ValidatePathMappings(node);
                 node.PhysicalGpuKeys ??= []; // A JSON null (a Go nil slice) replaces the empty default; a node without a GPU report shares nothing.
                 items.Add(node);
             }
@@ -125,10 +132,68 @@ public sealed class AdminPlaybackAdministrationApi(SiloApiClient client)
     }
     private static void ValidateBody(IReadOnlyDictionary<string, object?> values, bool create)
     {
-        string[] common = ["name", "url", "group", "max_jobs", "max_bandwidth_kbps", "public_url", "source_access"];
+        string[] common = ["name", "url", "group", "max_jobs", "max_bandwidth_kbps", "public_url", "source_access", "path_mappings"];
         var allowed = common.Concat(create ? new[] { "type" } : new[] { "enabled", "hw_accel_override", "hw_device_override" }).ToHashSet(StringComparer.Ordinal);
         if (values.Count == 0 || values.Keys.Any(key => !allowed.Contains(key))) throw new ArgumentException("Invalid node configuration.");
         if (create && (!values.ContainsKey("name") || !values.ContainsKey("url") || !values.ContainsKey("type"))) throw new ArgumentException("Missing node configuration.");
+    }
+    // ---- Add a Mac (official #6077) ----
+    private const string PairingsPath = "/api/v2/admin/node-pairings";
+    private static string PairingPath(string id)
+    {
+        if (string.IsNullOrWhiteSpace(id) || id.Length > 256 || id.Any(char.IsControl)) throw new ArgumentException("Invalid pairing identity.");
+        return PairingsPath + "/" + Uri.EscapeDataString(id);
+    }
+    private static readonly string[] PairingStates = ["pending", "redeemed", "confirmed", "failed", "expired", "revoked"];
+    private static void ValidatePairing(AdminNodePairing pairing, string? expectedId)
+    {
+        if (string.IsNullOrEmpty(pairing.Id) || expectedId != null && pairing.Id != expectedId || !PairingStates.Contains(pairing.State)) throw new InvalidDataException("Invalid pairing.");
+    }
+    /// <summary>A route an older server does not have: 404, 405 or 501.</summary>
+    public static bool IsUnsupported(Exception error) => error is ApiException { StatusCode: 404 or 405 or 501 };
+    /// <summary>The server's addresses and LAN TLS pin (GET /api/v2/system/connections), read only for Add a Mac.</summary>
+    public async Task<AdminNodePairingConnections> ConnectionsAsync(MonitorAuthorityLease owner, CancellationToken ct)
+    {
+        var connections = (await Send<AdminNodePairingConnections>(owner, HttpMethod.Get, "/api/v2/system/connections", null, null, ct).ConfigureAwait(false)).Body;
+        if (connections.Endpoints?.Length > 64) throw new InvalidDataException("Invalid server connections.");
+        return connections;
+    }
+    /// <summary>
+    /// Creates a pairing. Sent once and never retried. Its command and pairing text carry a one-time secret: they go to <paramref name="reveal"/> while the lease is current,
+    /// and are erased from the answer afterwards; nothing here returns, caches or logs them.
+    /// </summary>
+    public async Task CreatePairingAsync(MonitorAuthorityLease owner, IReadOnlyDictionary<string, object?> body, Action<AdminNodePairingCreated> reveal, CancellationToken ct)
+    {
+        string[] allowed = ["name", "group", "core_url", "spki_sha256", "pinned_url"];
+        if (!body.ContainsKey("name") || !body.ContainsKey("core_url") || body.Keys.Any(key => !allowed.Contains(key))) throw new ArgumentException("Invalid pairing request.");
+        var created = (await Send<AdminNodePairingCreated>(owner, HttpMethod.Post, PairingsPath, body, null, ct).ConfigureAwait(false)).Body;
+        try
+        {
+            owner.ThrowIfRetired(); ValidatePairing(created, null);
+            if (string.IsNullOrWhiteSpace(created.Command) || string.IsNullOrWhiteSpace(created.PairingText) || created.Command.Length > 16384 || created.PairingText.Length > 8192) throw new InvalidDataException("Invalid pairing acknowledgement.");
+            reveal(created);
+        }
+        finally { created.Command = ""; created.PairingText = ""; }
+    }
+    public async Task<AdminNodePairing> PairingAsync(MonitorAuthorityLease owner, string id, CancellationToken ct)
+    {
+        var pairing = (await Send<AdminNodePairing>(owner, HttpMethod.Get, PairingPath(id), null, null, ct).ConfigureAwait(false)).Body;
+        ValidatePairing(pairing, id); return pairing;
+    }
+    /// <summary>Cancels an unconfirmed pairing so its command stops working.</summary>
+    public async Task RevokePairingAsync(MonitorAuthorityLease owner, string id, CancellationToken ct)
+    {
+        var path = PairingPath(id);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(owner.Token, ct); timeout.CancelAfter(TimeSpan.FromSeconds(45));
+        try { await client.MonitorLogsDeleteAsync(owner, path, timeout.Token).ConfigureAwait(false); }
+        catch (ApiException error) { throw Reasoned(error); }
+    }
+    /// <summary>The library folders the server reads (GET /api/v2/libraries), offered for a path mapping's server side. Bounded; a failed read offers none.</summary>
+    public async Task<IReadOnlyList<string>> LibraryPathsAsync(MonitorAuthorityLease owner, CancellationToken ct)
+    {
+        var libraries = (await Send<LibraryPage>(owner, HttpMethod.Get, "/api/v2/libraries", null, null, ct).ConfigureAwait(false)).Body.Items ?? [];
+        return libraries.Take(1000).SelectMany(library => library?.Paths ?? []).Where(path => !string.IsNullOrWhiteSpace(path) && path.Length <= 4096)
+            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).Take(400).ToArray();
     }
     public async Task<AdminPlaybackSupport> SupportAsync(MonitorAuthorityLease owner, CancellationToken ct, bool detectHardware = true)
     {
@@ -185,6 +250,8 @@ public sealed class AdminPlaybackAdministrationApi(SiloApiClient client)
     private sealed class CursorPage { public string? NextCursor { get; set; } }
     private sealed class KeyReply { public string NodeKey { get; set; } = ""; public override string ToString() => nameof(KeyReply); }
     private sealed class LibraryCaps { public bool Trickplay { get; set; } }
+    private sealed class LibraryPage { public LibraryPaths?[]? Items { get; set; } }
+    private sealed class LibraryPaths { public string[]? Paths { get; set; } }
     private sealed class MarkerCaps { public bool Allowed { get; set; } public string? State { get; set; } public bool DetectionKindSettings { get; set; } }
     private sealed class TaskPage { public AdminPlaybackTask[]? Items { get; set; } }
     private sealed class PreviewPage { public Preview[]? Items { get; set; } }

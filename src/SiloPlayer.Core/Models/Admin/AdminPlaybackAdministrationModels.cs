@@ -30,6 +30,8 @@ public sealed class AdminPlaybackNode
     public bool IsDeploymentManaged => DeploymentManaged == true;
     public bool IsEnvManaged(string field) => EnvManaged?.Contains(field, StringComparer.Ordinal) == true;
     public string? SourceAccess { get; set; }
+    /// <summary>Where this transcode node reads folders of the API servers' library paths (official #6078). Absent when it has none, on proxies and on older servers.</summary>
+    public AdminPlaybackNodePathMapping[]? PathMappings { get; set; }
     public string? HwAccelOverride { get; set; }
     public string? HwDeviceOverride { get; set; }
     public string? CapabilityDrift { get; set; }
@@ -53,6 +55,10 @@ public sealed class AdminPlaybackNodeCapabilities
     public bool EnvDeclarations { get; set; }
     public bool DeploymentNodes { get; set; }
     public bool Summary { get; set; }
+    /// <summary>A Mac can be added with one pasted command or the Silo Node app (official #6077). Absent on older servers: false.</summary>
+    public bool MacPairing { get; set; }
+    /// <summary>Transcode nodes take path_mappings in their rows and in the create and update bodies (official #6078). Absent on older servers: false.</summary>
+    public bool PathMappings { get; set; }
     public string Revision { get; set; } = "";
     public bool Available => Allowed && State == "available";
 }
@@ -93,6 +99,52 @@ public sealed class AdminPlaybackNodeStats
     public DashboardGpuStats[]? Gpu { get; set; }
     public AdminPlaybackNodeBuild? Build { get; set; }
     public DashboardResourceAttribution? Attribution { get; set; }
+    /// <summary>The node's last look at its path mappings (official #6078): positions into the node's path_mappings. Absent on older servers and nodes.</summary>
+    public AdminPlaybackNodePathMappingCheck? PathMappings { get; set; }
+}
+/// <summary>One library folder as the API servers name it, and the same folder on the transcode node.</summary>
+public sealed class AdminPlaybackNodePathMapping
+{
+    public string ServerPath { get; set; } = "";
+    public string NodePath { get; set; } = "";
+}
+public sealed class AdminPlaybackNodePathMappingCheck
+{
+    public int? Count { get; set; }
+    public int[]? Missing { get; set; }
+    public int[]? Denied { get; set; }
+    public string? Fingerprint { get; set; }
+}
+/// <summary>The server's addresses and LAN TLS pin, read for Add a Mac (GET /api/v2/system/connections). Every member is optional here.</summary>
+public sealed class AdminNodePairingConnections
+{
+    public AdminNodePairingEndpoint?[]? Endpoints { get; set; }
+    public AdminNodePairingLocalRoute? LocalRoute { get; set; }
+}
+public sealed class AdminNodePairingEndpoint { public string? Kind { get; set; } public string? Provider { get; set; } public string? Url { get; set; } }
+public sealed class AdminNodePairingLocalRoute { public string? Url { get; set; } [JsonPropertyName("spki_sha256")] public string? SpkiSha256 { get; set; } }
+/// <summary>A Mac pairing as GET /api/v2/admin/node-pairings/{id} reports it (official #6077). It carries no secret.</summary>
+public class AdminNodePairing
+{
+    public string Id { get; set; } = "";
+    public string State { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string? CoreUrl { get; set; }
+    public string? AddressMode { get; set; }
+    public string? Failure { get; set; }
+    public string? NodeId { get; set; }
+    public string? ExpiresAt { get; set; }
+    public string? ConfirmedAt { get; set; }
+    /// <summary>States in which the Mac is still being set up, so the dialog keeps polling and offers Cancel pairing.</summary>
+    public bool IsOpen => State is "pending" or "redeemed" or "failed";
+    public override string ToString() => nameof(AdminNodePairing);
+}
+/// <summary>The create answer: its Terminal command and pairing text carry a one-time secret and live only in the open dialog's memory.</summary>
+public sealed class AdminNodePairingCreated : AdminNodePairing
+{
+    public string Command { get; set; } = "";
+    public string PairingText { get; set; } = "";
+    public override string ToString() => nameof(AdminNodePairingCreated);
 }
 public sealed class AdminPlaybackNodeBuild { public string? Display { get; set; } public bool? Dirty { get; set; } }
 public sealed class AdminPlaybackNodeCommand

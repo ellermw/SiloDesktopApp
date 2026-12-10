@@ -139,6 +139,7 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
     internal static async Task RunAsync(Window window)
     {
         // The Nodes refresh steps (official 8ae4f4f5a) live in their own file with their own server, so they merge independently of the Playback settings steps.
+        await NodesMacAsync(window); // Add a Mac and path mappings (official 6fe738191, #6077/#6078), with their own server.
         await NodesRefreshAsync(window);
         using var server = new Server(); using var http = new HttpClient(server); var client = new SiloApiClient(http); client.SetBaseUrl("https://fixture.invalid");
         using var auth = new AuthService(client, new AuthApi(client)); auth.SetTokens("synthetic-access", "synthetic-refresh", 86400);

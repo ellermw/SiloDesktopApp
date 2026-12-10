@@ -98,8 +98,29 @@ public sealed partial class AdminNodesPage
         Input(proxy ? "maxStreams" : "maxTranscodes", "max_jobs", editor.MaxJobs, value => editor.MaxJobs = value, "maxJobsHelp", true, T("web.admin.nodes.form.unlimited"));
         if (proxy) Input("maxEgress", "max_bandwidth_kbps", editor.MaxBandwidthMbps, value => editor.MaxBandwidthMbps = value, "maxEgressHelp", true, T("web.admin.nodes.form.unlimited"));
         var canSource = !proxy && controller.State.Capabilities is { Available: true, SourceAccess: true };
+        // Official #6078: the path mappings follow source access and show only while the node reads its own library mount; rows stay in memory while hidden.
+        var canPaths = !proxy && controller.State.Capabilities is { Available: true, PathMappings: true };
+        ContentDialog? dialogRef = null; PathMappingsSection? mappings = null; var pathsRequested = false;
+        void PathsChanged() { mappings?.Update(); if (dialogRef != null && !pending) dialogRef.IsPrimaryButtonEnabled = !controller.State.ReviewRequired && !editor.PathMappingsIncomplete(canPaths); }
         if (canSource) Select("source_access", "source_access", T("web.admin.nodes.form.sourceAccess"),editor.SourceAccess,
-            [("local", T("web.admin.nodes.form.sourceAccessLocal")), ("core", T("web.admin.nodes.form.sourceAccessCore"))], value => editor.SourceAccess = value, T("web.admin.nodes.form.sourceAccessHelp"));
+            [("local", T("web.admin.nodes.form.sourceAccessLocal")), ("core", T("web.admin.nodes.form.sourceAccessCore"))], value => { editor.SourceAccess = value; PathsChanged(); LoadLibraryPaths(); }, T("web.admin.nodes.form.sourceAccessHelp"));
+        void LoadLibraryPaths()
+        {
+            // Read once, only while the section is shown, under this editor's authority. A failed read offers no suggestions.
+            if (pathsRequested || mappings == null || !editor.ShowsPathMappings(canPaths)) return; pathsRequested = true;
+            _ = Task.Run(async () =>
+            {
+                IReadOnlyList<string> paths = [];
+                try { paths = await App.Services.GetRequiredService<AdminPlaybackAdministrationApi>().LibraryPathsAsync(owner, owner.Token); } catch { }
+                DispatcherQueue.TryEnqueue(() => { if (owner.IsCurrent && mappings != null) mappings.Suggestions = paths; });
+            });
+        }
+        if (canPaths)
+        {
+            mappings = new PathMappingsSection(editor, canPaths, PathsChanged);
+            if (editor.IsLocked("path_mappings")) { mappings.Disabled = true; mappings.Root.Children.Add(U.Text(T("web.admin.nodes.form.envManaged"), 13, true)); }
+            content.Children.Add(mappings.Root); LoadLibraryPaths();
+        }
         if (target != null && !proxy)
         {
             Select("hw_accel_override", "hw_accel_override", T("web.admin.nodes.form.hardwareAcceleration"), editor.HwAccelOverride,
@@ -123,27 +144,27 @@ public sealed partial class AdminNodesPage
             XamlRoot = XamlRoot, Title = T(target != null ? "web.admin.nodes.formDialog.editTitle" : proxy ? "web.admin.nodes.formDialog.addProxyTitle" : "web.admin.nodes.formDialog.addTranscodeTitle"),
             Content = scroll, PrimaryButtonText = T("common.save"), CloseButtonText = T("common.cancel"), DefaultButton = ContentDialogButton.Close,
         };
-        dialog.Resources["ContentDialogMaxWidth"] = 512d;
+        dialog.Resources["ContentDialogMaxWidth"] = 512d; dialogRef = dialog; PathsChanged();
         dialog.Closing += (_, args) => { if (pending && owner.IsCurrent) args.Cancel = true; };
         dialog.PrimaryButtonClick += async (_, args) =>
         {
             args.Cancel = true; if (pending || !owner.IsCurrent) return;
             IReadOnlyDictionary<string, object?> body;
-            try { body = editor.Capture(canSource); } catch (ArgumentException failure) { error.Text = failure.Message; return; }
+            try { body = editor.Capture(canSource, canPaths); } catch (ArgumentException failure) { error.Text = failure.Message; return; }
             // Every field the node declares is read-only: nothing is left to save, so nothing is sent.
             if (body.Count == 0) { dialog.Hide(); return; }
-            pending = true; dialog.IsPrimaryButtonEnabled = false; dialog.PrimaryButtonText = T("web.admin.nodes.form.saving"); foreach (var control in fields.Values) control.IsEnabled = false; picker.IsHitTestVisible = false;
+            pending = true; dialog.IsPrimaryButtonEnabled = false; dialog.PrimaryButtonText = T("web.admin.nodes.form.saving"); foreach (var control in fields.Values) control.IsEnabled = false; picker.IsHitTestVisible = false; if (mappings != null) mappings.Root.IsHitTestVisible = false;
             try
             {
                 saved = target == null ? await controller.CreateAsync(body) : await controller.UpdateAsync(target, body);
                 // A refused write keeps the draft on screen with the server's reason; a saved one closes below.
                 error.Text = saved ? "" : controller.State.Error ?? "";
             }
-            finally { pending = false; dialog.PrimaryButtonText = T("common.save"); dialog.IsPrimaryButtonEnabled = !controller.State.ReviewRequired; foreach (var (_, control) in fields) control.IsEnabled = !locked.Contains(control); picker.IsHitTestVisible = true; }
+            finally { pending = false; dialog.PrimaryButtonText = T("common.save"); dialog.IsPrimaryButtonEnabled = !controller.State.ReviewRequired && !editor.PathMappingsIncomplete(canPaths); foreach (var (_, control) in fields) control.IsEnabled = !locked.Contains(control); picker.IsHitTestVisible = true; if (mappings != null) mappings.Root.IsHitTestVisible = true; }
             if (saved || !owner.IsCurrent) dialog.Hide();
         };
         await ShowDialog(dialog, owner);
-        syncing = true; foreach (var box in fields.Values.OfType<TextBox>()) box.Text = ""; picker.Children.Clear();
+        syncing = true; foreach (var box in fields.Values.OfType<TextBox>()) box.Text = ""; picker.Children.Clear(); mappings?.Clear(); dialogRef = null;
         editor.Name = editor.Url = editor.PublicUrl = editor.Group = editor.HwDeviceOverride = "";
         if (saved && target == null && !proxy && controller.State.Capabilities is { Available: true, NodeKeys: true } && controller.State.CreatedNode is { } created && owner.IsCurrent)
         {
