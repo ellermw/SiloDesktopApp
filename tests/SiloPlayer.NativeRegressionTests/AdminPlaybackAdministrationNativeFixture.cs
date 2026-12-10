@@ -319,6 +319,13 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
             Find<TextBox>(playback, "Playback_transcode_throttle_seconds").Text = "";
             await Until(() => !Shown(Find<FrameworkElement>(playback, "PlaybackRow_transcode_throttle_seconds")) && Find<Button>(outer, "PlaybackSave").IsEnabled, "taking the edit back hides the row and lets the throttle change be saved");
             Check(Find<ComboBox>(playback, "Playback_playback.hw_accel").Items.OfType<ComboBoxItem>().Any(item => (string)item.Tag == "videotoolbox"), "cluster-wide acceleration still offers VideoToolbox");
+            // Official #6088: Transcode preset sits between Hardware acceleration and Allow 4K transcoding, offers Speed, Balanced and Quality, and an unset value reads Balanced.
+            var preset = Find<ComboBox>(playback, "Playback_playback.transcode_preset");
+            var presetRow = Find<FrameworkElement>(playback, "PlaybackRow_playback.transcode_preset");
+            double RowTop(string key) => Find<FrameworkElement>(playback, "PlaybackRow_" + key).TransformToVisual(playback).TransformPoint(new(0, 0)).Y;
+            Check(Shown(presetRow) && preset.Items.OfType<ComboBoxItem>().Select(item => (string)item.Tag + "=" + item.Content).SequenceEqual(["speed=Speed", "balanced=Balanced", "quality=Quality"])
+                && preset.SelectedItem is ComboBoxItem { Tag: "balanced" } && RowTop("playback.hw_accel") < RowTop("playback.transcode_preset") && RowTop("playback.transcode_preset") < RowTop("allow_4k_transcode"),
+                "Transcode preset offers Speed, Balanced and Quality between hardware acceleration and 4K, and reads Balanced when unset");
             // A draft for a key the environment takes over is dropped; the row is disabled, shows the official note and carries it in its help text.
             var playbackController = (AdminPlaybackSettingsController)Field(playback, "_controller")!;
             var transcodeDir = Find<TextBox>(playback, "Playback_playback.transcode_dir");
