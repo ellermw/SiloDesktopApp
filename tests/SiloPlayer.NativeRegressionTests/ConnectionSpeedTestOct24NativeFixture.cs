@@ -124,6 +124,9 @@ internal static class ConnectionSpeedTestOct24NativeFixture
         async Task At(FrameworkElement root, double width, string? capture)
         {
             window.AppWindow.ResizeClient(new((int)width, 900));
+            await Until(() => root.XamlRoot != null && Math.Abs(root.XamlRoot.Size.Width * root.XamlRoot.RasterizationScale - width) < 2);
+            // The section re-lays out on its own size change; a fixed-width host whose window alone changed needs one.
+            root.Width = width + 1; root.UpdateLayout();
             root.Width = width; root.UpdateLayout(); await Task.Delay(100);
             if (capture != null) await Capture(root, $"dc-connection-{capture}-{width:0}.png");
         }

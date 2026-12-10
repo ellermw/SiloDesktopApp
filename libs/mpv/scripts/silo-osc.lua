@@ -4506,7 +4506,7 @@ end
 
 -- The failure card's actions, left to right. The host offers "Switch to
 -- Automatic" (desktop-only wording, no catalog key) for a direct_only stop.
-local function playback_failure_action_names()
+function state.playback_failure_action_names()
     local names = {}
     if state.playback_failure_switch_automatic then table.insert(names, "switch_automatic") end
     if state.playback_failure_can_retry then table.insert(names, "retry") end
@@ -4543,7 +4543,7 @@ local function render_playback_failure()
     local button_gap = math.floor(12 * sc)
     local button_w = math.floor(128 * sc)
     local switch_w = math.floor(184 * sc)
-    local names = playback_failure_action_names()
+    local names = state.playback_failure_action_names()
     local function width_of(name) return name == "switch_automatic" and switch_w or button_w end
     local function row_width(row)
         local total = 0
@@ -4639,7 +4639,7 @@ end
 
 local function move_playback_failure_focus(direction)
     if not state.playback_failure_visible then return false end
-    local names = playback_failure_action_names()
+    local names = state.playback_failure_action_names()
     local at = 1
     for i, name in ipairs(names) do
         if name == state.playback_failure_focus then at = i end
@@ -7292,7 +7292,7 @@ local function observe_properties()
         state.playback_failure_can_retry = data.can_retry ~= false
         -- Switching changes the setting and then retries, so it comes only with a retry.
         state.playback_failure_switch_automatic = data.switch_automatic == true and state.playback_failure_can_retry
-        state.playback_failure_focus = playback_failure_action_names()[1]
+        state.playback_failure_focus = state.playback_failure_action_names()[1]
         state.playback_failure_visible = true
         state.dragging_seek = false
         state.dragging_volume = false
@@ -7979,7 +7979,7 @@ local function setup_key_bindings()
         if native_menu_input("home") then return end
         if state.adjust_focused_volume("home") then return end
         if state.playback_failure_visible then
-            state.playback_failure_focus = playback_failure_action_names()[1]
+            state.playback_failure_focus = state.playback_failure_action_names()[1]
             render_playback_failure()
             return
         end
