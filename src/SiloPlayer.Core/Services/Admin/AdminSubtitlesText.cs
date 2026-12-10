@@ -154,11 +154,7 @@ public static class AdminSubtitlesText
 
     // ── Languages (player/utils/languageNames.ts COMMON_LANGUAGE_CODES) ──
 
-    private static readonly string[] CommonLanguageCodes =
-    [
-        "en", "es", "fr", "de", "it", "pt", "pt-BR", "pt-PT", "nl", "pl", "ru", "zh", "ja", "ko", "ar", "tr", "sv", "da", "no", "fi",
-        "hu", "cs", "ro", "he", "th", "vi", "el", "bg", "hr", "sk", "sl", "uk", "id", "ms", "hi", "ta", "te", "bn", "fa",
-    ];
+    private static IReadOnlyList<string> CommonLanguageCodes => SubtitleLanguageChoices.CommonCodes;
 
     public sealed record LanguageOption(string Code, string Label);
 
@@ -167,6 +163,17 @@ public static class AdminSubtitlesText
     {
         var culture = AppStrings.FormatCulture;
         return CommonLanguageCodes.Select(code => new LanguageOption(code, LanguageName(code)))
+            .OrderBy(option => option.Label, StringComparer.Create(culture, ignoreCase: false)).ToArray();
+    }
+
+    /// <summary>
+    /// The languages a subtitle can be filtered by or labelled with (official subtitleLanguageOptions, #6024): the common list plus Serbian,
+    /// Bosnian and Macedonian, named and sorted in the interface language.
+    /// </summary>
+    public static IReadOnlyList<LanguageOption> SubtitleLanguageOptions()
+    {
+        var culture = AppStrings.FormatCulture;
+        return SubtitleLanguageChoices.Codes.Select(code => new LanguageOption(code, LanguageName(code)))
             .OrderBy(option => option.Label, StringComparer.Create(culture, ignoreCase: false)).ToArray();
     }
 
@@ -180,6 +187,7 @@ public static class AdminSubtitlesText
         if (exact != null) return exact.Label;
         var normalized = MediaLanguageCatalog.Normalize(code);
         var primary = MediaLanguageCatalog.All.FirstOrDefault(language => language.Code == normalized);
+        if (primary == null && SubtitleLanguageChoices.SubtitleOnlyName(normalized) is { } subtitleOnly) return AppStrings.Get("language." + normalized, fallback: subtitleOnly);
         return primary == null ? code : AppStrings.Get("language." + primary.Code, fallback: primary.Label);
     }
 

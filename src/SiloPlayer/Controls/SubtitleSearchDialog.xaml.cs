@@ -94,11 +94,11 @@ public sealed partial class SubtitleSearchDialog : ContentDialog
             EmptyStateText.Visibility = Visibility.Collapsed;
         }
 
-        if (!string.IsNullOrEmpty(defaultLanguage))
-        {
-            SelectLanguageByTag(LanguageComboBox, defaultLanguage);
-            SelectLanguageByTag(UploadLanguageComboBox, defaultLanguage);
-        }
+        // Official #6024: the search opens on the preference's listed language (its exact tag, else its base language, else English),
+        // so a regional or unlisted preference no longer leaves the picker on a language nobody chose.
+        var openingLanguage = SubtitleLanguageChoices.SearchDefault(defaultLanguage);
+        SelectLanguageByTag(LanguageComboBox, openingLanguage);
+        SelectLanguageByTag(UploadLanguageComboBox, openingLanguage);
         _defaultUploadLanguage = (UploadLanguageComboBox.SelectedItem as ComboBoxItem)?.Tag as string ?? _defaultUploadLanguage;
         UploadLanguageComboBox.SelectionChanged += (_, _) => _uploadLanguageDetected = false;
 

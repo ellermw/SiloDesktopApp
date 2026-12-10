@@ -125,6 +125,7 @@
                         loc:Localized.Name="web.subtitles.upload.languageLabel">
                         <ComboBoxItem Content="Arabic" Tag="ar" />
                         <ComboBoxItem Content="Bengali" Tag="bn" />
+                        <ComboBoxItem Content="Bosnian" Tag="bs" />
                         <ComboBoxItem Content="Bulgarian" Tag="bg" />
                         <ComboBoxItem Content="Chinese" Tag="zh" />
                         <ComboBoxItem Content="Croatian" Tag="hr" />
@@ -143,13 +144,17 @@
                         <ComboBoxItem Content="Italian" Tag="it" />
                         <ComboBoxItem Content="Japanese" Tag="ja" />
                         <ComboBoxItem Content="Korean" Tag="ko" />
+                        <ComboBoxItem Content="Macedonian" Tag="mk" />
                         <ComboBoxItem Content="Malay" Tag="ms" />
                         <ComboBoxItem Content="Norwegian" Tag="no" />
                         <ComboBoxItem Content="Persian" Tag="fa" />
                         <ComboBoxItem Content="Polish" Tag="pl" />
                         <ComboBoxItem Content="Portuguese" Tag="pt" />
+                        <ComboBoxItem Content="Portuguese (Brazil)" Tag="pt-BR" />
+                        <ComboBoxItem Content="Portuguese (Portugal)" Tag="pt-PT" />
                         <ComboBoxItem Content="Romanian" Tag="ro" />
                         <ComboBoxItem Content="Russian" Tag="ru" />
+                        <ComboBoxItem Content="Serbian" Tag="sr" />
                         <ComboBoxItem Content="Slovak" Tag="sk" />
                         <ComboBoxItem Content="Slovenian" Tag="sl" />
                         <ComboBoxItem Content="Spanish" Tag="es" />
@@ -219,6 +224,7 @@
                 loc:Localized.Placeholder="web.subtitles.search.language">
                 <ComboBoxItem Content="Arabic" Tag="ar" />
                 <ComboBoxItem Content="Bengali" Tag="bn" />
+                <ComboBoxItem Content="Bosnian" Tag="bs" />
                 <ComboBoxItem Content="Bulgarian" Tag="bg" />
                 <ComboBoxItem Content="Chinese" Tag="zh" />
                 <ComboBoxItem Content="Croatian" Tag="hr" />
@@ -237,13 +243,17 @@
                 <ComboBoxItem Content="Italian" Tag="it" />
                 <ComboBoxItem Content="Japanese" Tag="ja" />
                 <ComboBoxItem Content="Korean" Tag="ko" />
+                <ComboBoxItem Content="Macedonian" Tag="mk" />
                 <ComboBoxItem Content="Malay" Tag="ms" />
                 <ComboBoxItem Content="Norwegian" Tag="no" />
                 <ComboBoxItem Content="Persian" Tag="fa" />
                 <ComboBoxItem Content="Polish" Tag="pl" />
                 <ComboBoxItem Content="Portuguese" Tag="pt" />
+                <ComboBoxItem Content="Portuguese (Brazil)" Tag="pt-BR" />
+                <ComboBoxItem Content="Portuguese (Portugal)" Tag="pt-PT" />
                 <ComboBoxItem Content="Romanian" Tag="ro" />
                 <ComboBoxItem Content="Russian" Tag="ru" />
+                <ComboBoxItem Content="Serbian" Tag="sr" />
                 <ComboBoxItem Content="Slovak" Tag="sk" />
                 <ComboBoxItem Content="Slovenian" Tag="sl" />
                 <ComboBoxItem Content="Spanish" Tag="es" />

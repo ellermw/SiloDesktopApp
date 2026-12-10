@@ -329,7 +329,7 @@ public sealed partial class AdminSubtitlesPage : Page, IAdminNavigationGuard, IA
     {
         _language.Items.Clear();
         _language.Items.Add(new ComboBoxItem { Content = S("web.admin.common.subtitles.filters.allLanguages"), Tag = AdminSubtitleIds.FilterAll });
-        foreach (var option in AdminSubtitlesText.LanguageOptions()) _language.Items.Add(new ComboBoxItem { Content = option.Label, Tag = option.Code });
+        foreach (var option in AdminSubtitlesText.SubtitleLanguageOptions()) _language.Items.Add(new ComboBoxItem { Content = option.Label, Tag = option.Code });
         SetSelected(_language, selected ?? AdminSubtitleIds.FilterAll);
     }
 
