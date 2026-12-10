@@ -92,7 +92,8 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
 
     private static async Task NodesMacAsync(Window window)
     {
-        using var server = new MacServer(); using var http = new HttpClient(server); var client = new SiloApiClient(http); client.SetBaseUrl("https://fixture.invalid");
+        const string signedIn = "http://localhost:8090";
+        using var server = new MacServer(); using var http = new HttpClient(server); var client = new SiloApiClient(http); client.SetBaseUrl(signedIn);
         using var auth = new AuthService(client, new AuthApi(client)); auth.SetTokens("synthetic-access", "synthetic-refresh", 86400);
         auth.SetCurrentUser(new UserInfo { Id = "1", Username = "synthetic-admin", Role = "admin" });
         auth.SelectProfile("p1", null, new Profile { Id = "p1", Name = "Primary", IsPrimary = true });
@@ -194,16 +195,17 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
             Check((dialog.Title as string) == "Add a Mac" && dialog.PrimaryButtonText == "Create pairing" && dialog.CloseButtonText == "Cancel", "[nodes mac] the dialog has the official title and actions");
             await Until(() => Shown(Find<Grid>(dialog, "AddMacConnectionsFailed")), "[nodes mac] a failed address read shows the alert with Retry");
             Check(!dialog.IsPrimaryButtonEnabled && Find<TextBox>(dialog, "AddMacName").Text == "Mac", "[nodes mac] Create waits for the addresses and the name starts as Mac");
+            Check(Find<TextBox>(dialog, "AddMacServerAddress").Text == signedIn, "[nodes mac] the local field falls back to the private sign-in address before the connections document is available");
             await CaptureWidths(dialog, "nodes-mac-form-failed", 1440, 560);
             server.FailConnections = false; Invoke(Find<Button>(dialog, "AddMacConnectionsRetry"));
-            await Until(() => !Shown(Find<Grid>(dialog, "AddMacConnectionsFailed")) && Find<TextBox>(dialog, "AddMacServerAddress").Text == "http://192.168.1.20:8090", "[nodes mac] Retry reads the addresses and fills the local address");
+            await Until(() => !Shown(Find<Grid>(dialog, "AddMacConnectionsFailed")) && Find<TextBox>(dialog, "AddMacServerAddress").Text == "http://192.168.1.20:8090", "[nodes mac] a successful read replaces the untouched private sign-in fallback with the LAN address");
             Check(dialog.IsPrimaryButtonEnabled && !Shown(Find<TextBlock>(dialog, "AddMacPublicWarning")) && !Shown(Find<TextBlock>(dialog, "AddMacUnencryptedWarning")) && !Shown(Find<TextBox>(dialog, "AddMacAddress")), "[nodes mac] the pinned local address needs no warning and no Mac address");
             await CaptureWidths(dialog, "nodes-mac-form-local", 1440, 560);
             Find<RadioButton>(dialog, "AddMacConnection_tailscale").IsChecked = true; await Task.Delay(200);
             Check(Find<TextBox>(dialog, "AddMacServerAddress").Text == "https://silo.tail1234.ts.net" && !Shown(Find<TextBlock>(dialog, "AddMacPublicWarning")) && !Shown(Find<TextBlock>(dialog, "AddMacUnencryptedWarning")), "[nodes mac] Tailscale starts from the tailnet address");
             await CaptureWidths(dialog, "nodes-mac-form-tailscale", 1440, 560);
             Find<RadioButton>(dialog, "AddMacConnection_custom").IsChecked = true; await Task.Delay(200);
-            Check(Find<TextBox>(dialog, "AddMacServerAddress").Text == "https://fixture.invalid" && Shown(Find<TextBox>(dialog, "AddMacAddress")) && !dialog.IsPrimaryButtonEnabled, "[nodes mac] Custom starts from the signed-in server and asks for the Mac's address");
+            Check(Find<TextBox>(dialog, "AddMacServerAddress").Text == signedIn && Shown(Find<TextBox>(dialog, "AddMacAddress")) && !dialog.IsPrimaryButtonEnabled, "[nodes mac] Custom starts from the signed-in server and asks for the Mac's address");
             Find<TextBox>(dialog, "AddMacServerAddress").Text = "http://proxy.example.com"; await Task.Delay(200);
             Check(Shown(Find<TextBlock>(dialog, "AddMacPublicWarning")) && Shown(Find<TextBlock>(dialog, "AddMacUnencryptedWarning")), "[nodes mac] a public plain-http address shows both warnings");
             Find<TextBox>(dialog, "AddMacAddress").Text = "http://mac-mini.example:8100"; await Task.Delay(200);

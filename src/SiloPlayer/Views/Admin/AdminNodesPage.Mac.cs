@@ -224,7 +224,9 @@ public sealed partial class AdminNodesPage
         terminalCopy.Click += (_, _) => Copy(command, terminalCopy); appCopy.Click += (_, _) => Copy(pairingText, appCopy);
         foreach (var radio in radios) radio.Checked += (_, _) => { if (!syncing && radio.Tag is AdminNodeMacConnection choice) { form.Choose(choice); Refresh(); } };
         name.TextChanged += (_, _) => { if (!syncing) { form.Name = name.Text; Refresh(); } };
-        server.TextChanged += (_, _) => { if (!syncing) { form.Address = server.Text; Refresh(); } };
+        // TextChanging runs inside the sync guard for programmatic writes; defer UI updates to TextChanged.
+        server.TextChanging += (_, _) => { if (!syncing) form.Address = server.Text; };
+        server.TextChanged += (_, _) => { if (!syncing && form.Address != null) Refresh(); };
         mac.TextChanged += (_, _) => { if (!syncing) { form.MacAddress = mac.Text; Refresh(); } };
         async Task ReadConnections()
         {
