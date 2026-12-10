@@ -40,12 +40,16 @@ public static class AdminIntegrationPolicy
     }
     /// <summary>
     /// Without loaded settings every field would show an empty or built-in value, so the page shows the error instead of a form;
-    /// until the first read finishes it shows the skeleton.
+    /// until the first read finishes it shows the skeleton. The provider list counts too (official #5905): without it every saved
+    /// provider would read as removed and every feature as needing a model, so a provider list that has never been read holds the
+    /// skeleton, and one whose first read failed shows the load error. A failed re-read after a successful one keeps the form.
     /// </summary>
-    public static AdminAiPageView AiPageView(AdminIntegrationSettingsState state) =>
-        state.Loaded ? AdminAiPageView.Form
-            : state.Error != null && !state.Loading ? AdminAiPageView.LoadFailed
-            : AdminAiPageView.Loading;
+    public static AdminAiPageView AiPageView(AdminIntegrationSettingsState state, bool providersRead = true, bool providersFailed = false)
+    {
+        var settingsFailed = !state.Loaded && state.Error != null && !state.Loading;
+        if (settingsFailed || providersFailed && !providersRead) return AdminAiPageView.LoadFailed;
+        return state.Loaded && providersRead ? AdminAiPageView.Form : AdminAiPageView.Loading;
+    }
 
     public static bool IsProviderEndpoint(string? value) => value is { Length: > 0 and <= 2048 } && Uri.TryCreate(value, UriKind.Absolute, out var url) &&
         url.Scheme is "http" or "https" && url.UserInfo == "" && url.Query == "" && url.Fragment == "";

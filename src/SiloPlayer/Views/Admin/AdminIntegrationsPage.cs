@@ -45,6 +45,8 @@ public sealed partial class AdminIntegrationsPage : Page, IAdminGutterScrollPage
     private readonly Dictionary<string, IReadOnlyList<AdminAiModel>> _models = new(StringComparer.Ordinal);
     private bool _active, _retired, _syncing, _busy, _domainReading, _quietRead, _domainLoaded, _refreshAgain, _refreshHeld, _commandUnknown;
     private string? _domainError;
+    /// <summary>Whether this opening has read the provider list, and whether its first read failed (official #5905): see <see cref="AdminIntegrationPolicy.AiPageView"/>.</summary>
+    private bool _providersRead, _providersFailed;
     private string? _accountModelsError;
     private ContentDialog? _dialog;
     private Task _openTask = Task.CompletedTask, _refreshTask = Task.CompletedTask, _commandTask = Task.CompletedTask;
@@ -145,7 +147,7 @@ public sealed partial class AdminIntegrationsPage : Page, IAdminGutterScrollPage
     private AdminAiPageView ApplyAiView(AdminIntegrationSettingsState? state)
     {
         if (_route != AdminRoute.AiSettings) return AdminAiPageView.Form;
-        var view = state == null ? AdminAiPageView.Loading : AdminIntegrationPolicy.AiPageView(state);
+        var view = state == null ? AdminAiPageView.Loading : AdminIntegrationPolicy.AiPageView(state, _providersRead, _providersFailed);
         var form = view == AdminAiPageView.Form ? Visibility.Visible : Visibility.Collapsed;
         _aiLoading.Visibility = view == AdminAiPageView.Loading ? Visibility.Visible : Visibility.Collapsed;
         _aiLoadError.Visibility = view == AdminAiPageView.LoadFailed ? Visibility.Visible : Visibility.Collapsed;
@@ -164,6 +166,8 @@ public sealed partial class AdminIntegrationsPage : Page, IAdminGutterScrollPage
         if (!_active || _controller is not { } controller || !Current(controller)) return Task.CompletedTask;
         if (_domainReading) return _refreshTask;
         _domainReading = true; _quietRead = quiet; _poll.Stop();
+        // A provider list that has never been read is read again from the skeleton, not from under the load error.
+        if (!_providersRead && _providersFailed) { _providersFailed = false; Render(controller.State); }
         if (_domainLoaded && !quiet) { Render(controller.State); BuildDomain(); }
         return _refreshTask = RefreshDomainCoreAsync(controller);
     }
@@ -177,7 +181,7 @@ public sealed partial class AdminIntegrationsPage : Page, IAdminGutterScrollPage
             {
                 var providers = await _api.GetProvidersAsync(lease);
                 if (!Current(controller)) return;
-                _providers = providers.Providers; _providerTypes = providers.Types; ReconcileProviderEditor();
+                _providers = providers.Providers; _providerTypes = providers.Types; _providersRead = true; _providersFailed = false; ReconcileProviderEditor();
                 if (_route == AdminRoute.AiSettings)
                 {
                     var model = Value("ai.chat_model", "gpt-6-luna");
@@ -264,7 +268,7 @@ public sealed partial class AdminIntegrationsPage : Page, IAdminGutterScrollPage
                 if (_callbackError is { Text: "" } notice) notice.Text = LoginReadFailed;
                 _poll.Interval = TimeSpan.FromSeconds(Math.Min(_poll.Interval.TotalSeconds * 2, 30));
             }
-            else if (Current(controller)) { _domainLoaded = false; _domainError = "Could not refresh this page. Try again."; }
+            else if (Current(controller)) { _domainLoaded = false; _providersFailed = !_providersRead; _domainError = "Could not refresh this page. Try again."; }
         }
         finally
         {
@@ -520,7 +524,7 @@ public sealed partial class AdminIntegrationsPage : Page, IAdminGutterScrollPage
         _syncing = true; ClearPrivateTree(ContentRoot); _syncing = false;
         var controller = _controller; _controller = null; _leave = null;
         if (controller != null) { controller.Changed -= QueueRender; controller.Dispose(); }
-        _providers = []; _providerTypes = []; _models.Clear(); _accountModels = []; _capabilities = null; _connection = null; _chatGptSetupOpen = false;
+        _providers = []; _providerTypes = []; _providersRead = false; _providersFailed = false; _models.Clear(); _accountModels = []; _capabilities = null; _connection = null; _chatGptSetupOpen = false;
         _recommendations = null; _jellyfinWeb = null; _acceptedWebOperation = null; _webReceiptDeadline = null; _domainLoaded = false; _domainError = null; _accountModelsError = null; _commandUnknown = false; _busy = false;
         _fields.Clear(); _fieldCommits.Clear(); _alerts.Children.Clear(); _recovery.Children.Clear(); _domain.Children.Clear(); _domainShape = ""; _providerEditorHost.Children.Clear();
         _domainStatus.Text = ""; ContentRoot.Children.Clear(); _save = null; _discard = null;
