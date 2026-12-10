@@ -259,7 +259,16 @@ public sealed partial class AdminNodesPage : Page, IAdminGutterScrollPage, IAdmi
             add.Click += async (_, _) => { if (_pollReload is { } poll) await poll; if (_active) await EditNode(type, null); };
             return add;
         }
-        var top = AddButton("NodesAdd_" + type, true); Grid.SetColumn(top, 1); heading.Children.Add(top); section.Children.Add(heading);
+        var top = AddButton("NodesAdd_" + type, true);
+        // Official #6077: an outline Add a Mac before the add button, only on a server that can pair a Mac.
+        if (type == "transcode" && CanPairMac)
+        {
+            var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+            var mac = U.Action(T("web.admin.nodes.addMac.button"), "NodesAddMac"); mac.Height = 32;
+            mac.Click += async (_, _) => { if (_pollReload is { } poll) await poll; if (_active) await AddMac(); };
+            buttons.Children.Add(mac); buttons.Children.Add(top); top = buttons;
+        }
+        Grid.SetColumn(top, 1); heading.Children.Add(top); section.Children.Add(heading);
         section.Children.Add(InfoBanner(type));
         if (matching.Length == 0)
         {
@@ -320,6 +329,7 @@ public sealed partial class AdminNodesPage : Page, IAdminGutterScrollPage, IAdmi
         var url = Mono(P(node.Url, 2000)); ToolTipService.SetToolTip(url, P(node.Url, 2000)); url.Margin = new(0, 4, 0, 0); details.Children.Add(url);
         if (!string.IsNullOrEmpty(node.PublicUrl)) details.Children.Add(PublicUrl(node));
         if (node.Type == "transcode" && node.KeyIssued != null) details.Children.Add(KeyLine(node));
+        AddFolderLines(details, node);
         // ---- actions ----
         var actions = new LogsWrapPanel { Spacing = 4 }; var enabled = new ToggleSwitch { IsOn = node.Enabled, OffContent = "", OnContent = "", MinWidth = 0 };
         enabled.Tag = AdminValidators.IsStrong(node.ConfigETag);

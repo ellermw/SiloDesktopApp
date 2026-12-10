@@ -1,0 +1,292 @@
+using System.Net;
+using System.Reflection;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Models.Auth;
+using SiloPlayer.Core.Services;
+using SiloPlayer.Core.Services.Admin;
+using SiloPlayer.Helpers;
+using SiloPlayer.Services;
+using SiloPlayer.Views.Admin;
+
+/// <summary>
+/// Official 6fe738191: Add a Mac (#6077) and path mappings on a transcode node (#6078) on the Nodes page, against an older server first and then a current one.
+/// Its own server, client and shell. Every address, command and pairing text here is synthetic.
+/// </summary>
+internal static partial class AdminPlaybackAdministrationNativeFixture
+{
+    private const string MacCommand = "curl -fsSL https://fixture.invalid/mac | sh -s -- synthetic-command-", MacPairingText = "silo-pair:synthetic-pairing-text-";
+    private sealed class MacServer : HttpMessageHandler
+    {
+        internal readonly List<(string Method, string Path, string Body)> Requests = [];
+        internal readonly Dictionary<string, JsonObject> Rows = new(StringComparer.Ordinal);
+        internal bool Current, FailConnections, AddOnConfirm = true; internal string State = "pending"; internal string? Failure; internal int Pairings; internal TaskCompletionSource? HoldCreate;
+        internal int Count(string method, string suffix) => Requests.Count(request => request.Method == method && request.Path.EndsWith(suffix, StringComparison.Ordinal));
+        internal string BodyOf(string method, string suffix) => Requests.Last(request => request.Method == method && request.Path.EndsWith(suffix, StringComparison.Ordinal)).Body;
+        internal MacServer()
+        {
+            var sampled = DateTimeOffset.UtcNow.ToString("O");
+            foreach (var row in new[]
+            {
+                NodesServer.Row("n-proxy", "Edge proxy", "proxy", ",\"deployment_managed\":false,\"env_managed\":[]"),
+                NodesServer.Row("n-mac", "Studio Mac", "transcode", ",\"key_issued\":true,\"deployment_managed\":false,\"env_managed\":[],\"source_access\":\"local\",\"path_mappings\":[{\"server_path\":\"/mnt/media/movies\",\"node_path\":\"/Volumes/media/movies\"},{\"server_path\":\"/mnt/media/tv\",\"node_path\":\"/Volumes/media/tv\"},{\"server_path\":\"/mnt/music\",\"node_path\":\"/Volumes/music\"}],\"capabilities\":{\"resolved\":\"videotoolbox\"},\"last_stats\":{\"sampled_at\":\"" + sampled + "\",\"path_mappings\":{\"count\":3,\"missing\":[1],\"denied\":[2],\"fingerprint\":\"synthetic\"}}"),
+                NodesServer.Row("n-gpu", "Rack GPU", "transcode", ",\"key_issued\":true,\"deployment_managed\":false,\"env_managed\":[],\"source_access\":\"local\""),
+            }) Rows[row["id"]!.GetValue<string>()] = row;
+        }
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var path = request.RequestUri!.AbsolutePath; var body = request.Content == null ? "" : await request.Content.ReadAsStringAsync(ct);
+            Requests.Add((request.Method.Method, path, body));
+            var segments = path.Split('/', StringSplitOptions.RemoveEmptyEntries); var id = segments.Length >= 5 && segments[3] == "nodes" ? segments[4] : null;
+            if (path.EndsWith("/effective")) return Text("{\"playback.hw_accel\":\"auto\"}");
+            if (path.EndsWith("/sensitive-status")) return Text("{\"configured\":[],\"managed_by_env\":[]}");
+            if (path.EndsWith("/restart-keys")) return Text("{\"keys\":[],\"prefixes\":[]}");
+            if (path.EndsWith("/nodes/capabilities")) return Text("{\"allowed\":true,\"state\":\"available\",\"revision\":\"1\",\"drain\":true,\"node_keys\":true,\"source_access\":true,\"summary\":true,\"env_declarations\":true,\"deployment_nodes\":true" + (Current ? ",\"mac_pairing\":true,\"path_mappings\":true" : "") + "}");
+            if (path == "/api/v2/system/connections")
+            {
+                if (FailConnections) return Text("{\"type\":\"internal\",\"status\":500}", HttpStatusCode.InternalServerError);
+                return Text("{\"server_id\":\"s\",\"revision\":\"1\",\"state\":\"available\",\"allowed\":true,\"current\":{\"kind\":\"default\"},\"endpoints\":[{\"kind\":\"provider\",\"provider\":\"tailscale\",\"display_name\":\"Tailscale\",\"state\":\"connected\",\"url\":\"https://silo.tail1234.ts.net\"}],\"local_route\":{\"url\":\"http://192.168.1.20:8090\",\"spki_sha256\":\"synthetic-pin=\"}}");
+            }
+            if (path == "/api/v2/libraries") return Text("{\"items\":[{\"id\":\"1\",\"name\":\"Movies\",\"paths\":[\"/mnt/media/movies\",\"/mnt/media/tv\"]},{\"id\":\"2\",\"name\":\"Music\",\"paths\":[\"/mnt/music\"]}]}");
+            if (path == "/api/v2/admin/node-pairings" && request.Method == HttpMethod.Post)
+            {
+                if (HoldCreate is { } hold) await hold.Task.WaitAsync(ct);
+                Pairings++; State = "pending"; Failure = null; var name = JsonNode.Parse(body)!["name"]!.GetValue<string>();
+                return Text("{\"id\":\"pair-" + Pairings + "\",\"state\":\"pending\",\"name\":\"" + JsonEncodedText.Encode(name) + "\",\"core_url\":\"http://192.168.1.20:8090\",\"address_mode\":\"automatic\",\"binary_sha256\":\"00\",\"expires_at\":\"2026-12-10T12:00:00Z\",\"command\":\"" + MacCommand + Pairings + "\",\"pairing_text\":\"" + MacPairingText + Pairings + "\"}", HttpStatusCode.Created);
+            }
+            if (path.StartsWith("/api/v2/admin/node-pairings/", StringComparison.Ordinal))
+            {
+                if (request.Method == HttpMethod.Delete) { State = "revoked"; return new(HttpStatusCode.NoContent); }
+                if (State == "confirmed" && AddOnConfirm && !Rows.ContainsKey("n-new-mac")) Rows["n-new-mac"] = NodesServer.Row("n-new-mac", "Mac", "transcode", ",\"key_issued\":true,\"deployment_managed\":false,\"env_managed\":[],\"source_access\":\"local\"");
+                return Text("{\"id\":\"" + segments[^1] + "\",\"state\":\"" + State + "\",\"name\":\"Mac\",\"core_url\":\"http://192.168.1.20:8090\",\"address_mode\":\"automatic\",\"binary_sha256\":\"00\",\"expires_at\":\"2026-12-10T12:00:00Z\"" + (Failure == null ? "" : ",\"failure\":\"" + Failure + "\"") + "}");
+            }
+            if (request.Method == HttpMethod.Get && path.EndsWith("/nodes")) return Text("{\"items\":[" + string.Join(",", Rows.Values.Select(Served)) + "]}");
+            if (id == null || !Rows.TryGetValue(id, out var row)) return Text("{\"items\":[]}");
+            if (request.Method == HttpMethod.Put)
+            {
+                foreach (var property in JsonNode.Parse(body)!.AsObject().ToArray()) row[property.Key] = property.Value?.DeepClone();
+                var tag = "\"" + id + "-v" + Requests.Count + "\""; row["config_etag"] = tag; return Text(Served(row), HttpStatusCode.OK, tag);
+            }
+            if (path.EndsWith("/check")) return Text("{\"healthy\":true,\"active_jobs\":1,\"egress_kbps\":0,\"health_persisted\":true}");
+            return Text("{\"items\":[]}");
+        }
+        // An older server knows nothing of path mappings: its rows carry neither the list nor the node's folder check.
+        private string Served(JsonObject row)
+        {
+            if (Current) return row.ToJsonString();
+            var older = row.DeepClone().AsObject(); older.Remove("path_mappings"); (older["last_stats"] as JsonObject)?.Remove("path_mappings"); return older.ToJsonString();
+        }
+        private static HttpResponseMessage Text(string json, HttpStatusCode status = HttpStatusCode.OK, string? etag = null)
+        {
+            var response = new HttpResponseMessage(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+            if (status is HttpStatusCode.OK or HttpStatusCode.Created) response.Headers.ETag = new(etag ?? "\"fixture-settings\""); return response;
+        }
+    }
+
+    private static async Task NodesMacAsync(Window window)
+    {
+        using var server = new MacServer(); using var http = new HttpClient(server); var client = new SiloApiClient(http); client.SetBaseUrl("https://fixture.invalid");
+        using var auth = new AuthService(client, new AuthApi(client)); auth.SetTokens("synthetic-access", "synthetic-refresh", 86400);
+        auth.SetCurrentUser(new UserInfo { Id = "1", Username = "synthetic-admin", Role = "admin" });
+        auth.SelectProfile("p1", null, new Profile { Id = "p1", Name = "Primary", IsPrimary = true });
+        using var authority = new AdminMonitorAuthority(client, auth); var navigation = new NavigationService();
+        var collection = new ServiceCollection().AddSingleton(client).AddSingleton(auth).AddSingleton(authority).AddSingleton(new AdminMonitorApi(client)).AddSingleton(navigation).AddSingleton(new ToastService()).AddSingleton(new LoggingDisclosurePreferences(Program.ResultDirectory)).AddSingleton(new SettingsService(Path.Combine(Program.ResultDirectory, "nodes-mac-settings")));
+        typeof(SiloPlayer.App).Assembly.GetType("SiloPlayer.Services.AdminConfigureServices")!.GetMethod("Add", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)!.Invoke(null, [collection]);
+        await using var services = collection.BuildServiceProvider(); var field = typeof(SiloPlayer.App).GetField("_services", BindingFlags.Static | BindingFlags.NonPublic)!;
+        var previousServices = field.GetValue(null); var previousContent = window.Content; var outer = new Frame();
+        try
+        {
+            field.SetValue(null, services); window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1440, 1000)); window.Content = outer; navigation.Frame = outer;
+            AdminShellPage.TryOpenHref("/admin/nodes"); await Until(() => outer.Content is AdminShellPage, "[nodes mac] Nodes enters the production shell");
+            var shell = (AdminShellPage)outer.Content; var inner = (Frame)typeof(AdminShellPage).GetField("_frame", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(shell)!;
+            await Until(() => inner.Content?.GetType().Name == "AdminNodesPage" && All(inner).OfType<TextBlock>().Any(t => t.Text == "Studio Mac") && NodeIdle(inner.Content), "[nodes mac] the nodes render");
+            var nodes = (FrameworkElement)inner.Content; var texts = () => All(nodes).OfType<TextBlock>().Select(t => t.Text).ToArray();
+            bool Has(string id) => All(nodes).OfType<FrameworkElement>().Any(c => AutomationProperties.GetAutomationId(c) == id);
+            var controller = () => (AdminPlaybackNodesController)Field(nodes, "_controller")!;
+            Diagnose = () => "requests=" + string.Join(" | ", server.Requests.TakeLast(8).Select(r => r.Method + " " + r.Path)) + " texts=" + string.Join(" | ", texts().Where(t => t.Length > 0).Take(30));
+            Task CaptureWidths(FrameworkElement target, string name, params int[] widths) => CaptureShowing(target, name, null, 0, widths);
+            // A dialog scrolls: bring the part under test into its view at each width before the capture.
+            async Task CaptureShowing(FrameworkElement target, string name, FrameworkElement? show, double ratio, params int[] widths)
+            {
+                foreach (var width in widths)
+                {
+                    window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(width, 1000)); await Task.Delay(450);
+                    if (show != null) { show.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = ratio }); await Task.Delay(300); }
+                    await Capture(target, name + "-" + width + ".png");
+                }
+                window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1440, 1000)); await Task.Delay(300);
+            }
+
+            // ---- an older server: no Add a Mac, no folder lines, no path mappings, and the member is never sent ----
+            Check(!Has("NodesAddMac") && Has("NodesAdd_transcode"), "[nodes mac] an older server shows no Add a Mac button");
+            Check(!Has("NodeMissingFolders_n-mac") && !Has("NodeDeniedFolders_n-mac") && !texts().Any(t => t.StartsWith("Library folder")), "[nodes mac] an older server shows no folder lines");
+            await CaptureWidths(outer, "nodes-mac-old-server", 1440, 560);
+            await OpenDialog(nodes, () => Find<Button>(nodes, "NodeEdit_n-mac"), "[nodes mac] older-server editor opened"); var dialog = (ContentDialog)Field(nodes, "_dialog")!;
+            Check(!All(dialog).OfType<FrameworkElement>().Any(e => AutomationProperties.GetAutomationId(e) == "NodePathMappings"), "[nodes mac] an older server's editor has no path mappings section");
+            var puts = server.Count("PUT", "/n-mac"); Invoke(DialogButton(dialog, "Save")); await Until(() => !dialog.IsLoaded && server.Count("PUT", "/n-mac") == puts + 1, "[nodes mac] older-server edit saved");
+            Check(!server.BodyOf("PUT", "/n-mac").Contains("path_mappings"), "[nodes mac] an older server is never sent path_mappings");
+            Check(server.Count("GET", "/api/v2/libraries") == 0, "[nodes mac] an older server's editor reads no libraries");
+            await Until(() => NodeIdle(nodes), "[nodes mac] settled after the older-server save");
+
+            // ---- a current server ----
+            server.Current = true; await controller().ReloadAsync(); await Until(() => NodeIdle(nodes) && Has("NodesAddMac"), "[nodes mac] a current server shows Add a Mac");
+            var mac = Find<Button>(nodes, "NodesAddMac"); var add = Find<Button>(nodes, "NodesAdd_transcode");
+            Check(mac.Parent is StackPanel buttons && buttons.Children.IndexOf(mac) == 0 && buttons.Children.IndexOf(add) == 1 && mac.Content as string == "Add a Mac", "[nodes mac] the outline Add a Mac sits before Add Transcode Node");
+            Check(!All(nodes).OfType<Button>().Any(b => AutomationProperties.GetAutomationId(b) == "NodesAddMac" && b != mac), "[nodes mac] only the transcode section offers Add a Mac");
+            var missingLine = Find<FrameworkElement>(nodes, "NodeMissingFolders_n-mac"); var deniedLine = Find<FrameworkElement>(nodes, "NodeDeniedFolders_n-mac");
+            Check(texts().Contains("Library folder missing on this node:") && texts().Contains("Library folder this node may not read:"), "[nodes mac] the card names one missing and one denied folder in the official words");
+            Check(All(missingLine).OfType<TextBlock>().Any(t => t.Text.Contains("tv")) && All(deniedLine).OfType<TextBlock>().Any(t => t.Text.Contains("music")), "[nodes mac] each line lists the node folder it is about");
+            Check(ToolTipService.GetToolTip(missingLine) as string == AdminPlaybackAdministrationText.T("web.admin.nodes.missingFolders.meaning") && ToolTipService.GetToolTip(deniedLine) as string == AdminPlaybackAdministrationText.T("web.admin.nodes.deniedFolders.meaning"), "[nodes mac] each line carries its meaning as a tooltip");
+            Check(All(missingLine).OfType<TextBlock>().Where(t => t.FontFamily.Source == "Consolas").All(t => t.FlowDirection == FlowDirection.LeftToRight), "[nodes mac] folders read left to right in the mono face");
+            Check(!Has("NodeMissingFolders_n-gpu") && !Has("NodeDeniedFolders_n-gpu"), "[nodes mac] a node with nothing missing shows no line");
+            await CaptureWidths(outer, "nodes-mac-list", 1440, 560);
+            await Capture((FrameworkElement)nodes.GetType().GetProperty("ScrollContent")!.GetValue(nodes)!, "nodes-mac-list-full-1440.png");
+
+            // ---- the editor: Library folders on this node ----
+            await OpenDialog(nodes, () => Find<Button>(nodes, "NodeEdit_n-mac"), "[nodes mac] editor opened"); dialog = (ContentDialog)Field(nodes, "_dialog")!;
+            var section = Find<StackPanel>(dialog, "NodePathMappings");
+            Check(Shown(section) && All(section).OfType<TextBlock>().Any(t => t.Text == "Library folders on this node"), "[nodes mac] a local-source node shows its path mappings");
+            Check(All(section).OfType<AutoSuggestBox>().Count() == 3 && Find<AutoSuggestBox>(section, "NodePathMappingServer_2").Text == "/mnt/media/tv" && Find<TextBox>(section, "NodePathMappingNode_3").Text == "/Volumes/music", "[nodes mac] each stored row is shown");
+            Check(Shown(Find<TextBlock>(section, "NodePathMappingMissing_2")) && !Shown(Find<TextBlock>(section, "NodePathMappingMissing_1")) && Shown(Find<TextBlock>(section, "NodePathMappingDenied_3")) && !Shown(Find<TextBlock>(section, "NodePathMappingDenied_2")), "[nodes mac] the missing and denied notes sit on their own rows");
+            Check(!Shown(Find<TextBlock>(section, "NodePathMappingsIncomplete")) && DialogButton(dialog, "Save").IsEnabled, "[nodes mac] complete rows leave Save available");
+            await Until(() => server.Count("GET", "/api/v2/libraries") == 1, "[nodes mac] the server's library folders are read for the suggestions");
+            Invoke(Find<Button>(section, "NodePathMappingAdd")); await Task.Delay(200);
+            Find<AutoSuggestBox>(section, "NodePathMappingServer_4").Text = "/mnt/books"; await Task.Delay(250);
+            Check(Shown(Find<TextBlock>(section, "NodePathMappingsIncomplete")) && !DialogButton(dialog, "Save").IsEnabled, "[nodes mac] a half-filled row shows the incomplete message and blocks Save");
+            Check(Find<TextBlock>(section, "NodePathMappingsIncomplete").Text == "Fill in both folders as full paths that start with /.", "[nodes mac] the incomplete message is the official one");
+            Brush? ServerBorder(int position) => All(Find<AutoSuggestBox>(section, "NodePathMappingServer_" + position)).OfType<TextBox>().First().BorderBrush;
+            Check(ServerBorder(4) is SolidColorBrush { Color: var red } && red.R > 180 && red.G < 120 && !(ServerBorder(1) is SolidColorBrush { Color: var plain } && plain == red), "[nodes mac] the incomplete row's server folder is outlined red and a complete one is not");
+            await CaptureShowing(dialog, "nodes-mac-editor-mappings", section, 0.1, 1440, 560);
+            Find<ComboBox>(dialog, "Node_source_access").SelectedIndex = 1; await Task.Delay(250);
+            Check(!Shown(section) && DialogButton(dialog, "Save").IsEnabled, "[nodes mac] through the API servers the section hides and a hidden half row does not block Save");
+            Find<ComboBox>(dialog, "Node_source_access").SelectedIndex = 0; await Task.Delay(250);
+            Check(Shown(section) && Find<AutoSuggestBox>(section, "NodePathMappingServer_4").Text == "/mnt/books" && !DialogButton(dialog, "Save").IsEnabled, "[nodes mac] back on the library mount the rows are as they were");
+            Check(AutomationProperties.GetName(Find<Button>(section, "NodePathMappingRemove_4")) == "Remove folder 4", "[nodes mac] remove names its row");
+            Invoke(Find<Button>(section, "NodePathMappingRemove_4")); await Task.Delay(250);
+            Check(All(section).OfType<AutoSuggestBox>().Count() == 3 && DialogButton(dialog, "Save").IsEnabled, "[nodes mac] removing the half row frees Save");
+            Find<TextBox>(section, "NodePathMappingNode_1").Text = " /Volumes/media/movies/ "; await Task.Delay(150);
+            puts = server.Count("PUT", "/n-mac"); Invoke(DialogButton(dialog, "Save")); await Until(() => !dialog.IsLoaded && server.Count("PUT", "/n-mac") == puts + 1, "[nodes mac] edit with mappings saved");
+            using (var update = JsonDocument.Parse(server.BodyOf("PUT", "/n-mac")))
+            {
+                var rows = update.RootElement.GetProperty("path_mappings").EnumerateArray().Select(row => (row.GetProperty("server_path").GetString(), row.GetProperty("node_path").GetString())).ToArray();
+                Check(rows.Length == 3 && rows[0] == ("/mnt/media/movies", "/Volumes/media/movies/") && rows[2] == ("/mnt/music", "/Volumes/music"), "[nodes mac] the update sends every row, trimmed, under the official names");
+            }
+            await Until(() => NodeIdle(nodes), "[nodes mac] settled after the mappings save");
+            // A node with no mappings and a create without rows leave the member out; removing every row sends [].
+            await OpenDialog(nodes, () => Find<Button>(nodes, "NodesAdd_transcode"), "[nodes mac] create editor opened"); dialog = (ContentDialog)Field(nodes, "_dialog")!;
+            Check(Shown(Find<StackPanel>(dialog, "NodePathMappings")) && !All(dialog).OfType<AutoSuggestBox>().Any(), "[nodes mac] a new node starts with no rows");
+            Invoke(DialogButton(dialog, "Cancel")); await Until(() => !dialog.IsLoaded, "[nodes mac] create editor closed");
+            await OpenDialog(nodes, () => Find<Button>(nodes, "NodeEdit_n-gpu"), "[nodes mac] plain editor opened"); dialog = (ContentDialog)Field(nodes, "_dialog")!;
+            puts = server.Count("PUT", "/n-gpu"); Invoke(DialogButton(dialog, "Save")); await Until(() => !dialog.IsLoaded && server.Count("PUT", "/n-gpu") == puts + 1, "[nodes mac] plain edit saved");
+            using (var update = JsonDocument.Parse(server.BodyOf("PUT", "/n-gpu"))) Check(update.RootElement.GetProperty("path_mappings").GetArrayLength() == 0, "[nodes mac] an edit of a node without mappings sends an empty list");
+            await Until(() => NodeIdle(nodes), "[nodes mac] settled after the plain save");
+
+            // ---- Add a Mac: the form ----
+            server.FailConnections = true;
+            await OpenDialog(nodes, () => Find<Button>(nodes, "NodesAddMac"), "[nodes mac] Add a Mac opened"); dialog = (ContentDialog)Field(nodes, "_dialog")!;
+            Check((dialog.Title as string) == "Add a Mac" && dialog.PrimaryButtonText == "Create pairing" && dialog.CloseButtonText == "Cancel", "[nodes mac] the dialog has the official title and actions");
+            await Until(() => Shown(Find<Grid>(dialog, "AddMacConnectionsFailed")), "[nodes mac] a failed address read shows the alert with Retry");
+            Check(!dialog.IsPrimaryButtonEnabled && Find<TextBox>(dialog, "AddMacName").Text == "Mac", "[nodes mac] Create waits for the addresses and the name starts as Mac");
+            await CaptureWidths(dialog, "nodes-mac-form-failed", 1440, 560);
+            server.FailConnections = false; Invoke(Find<Button>(dialog, "AddMacConnectionsRetry"));
+            await Until(() => !Shown(Find<Grid>(dialog, "AddMacConnectionsFailed")) && Find<TextBox>(dialog, "AddMacServerAddress").Text == "http://192.168.1.20:8090", "[nodes mac] Retry reads the addresses and fills the local address");
+            Check(dialog.IsPrimaryButtonEnabled && !Shown(Find<TextBlock>(dialog, "AddMacPublicWarning")) && !Shown(Find<TextBlock>(dialog, "AddMacUnencryptedWarning")) && !Shown(Find<TextBox>(dialog, "AddMacAddress")), "[nodes mac] the pinned local address needs no warning and no Mac address");
+            await CaptureWidths(dialog, "nodes-mac-form-local", 1440, 560);
+            Find<RadioButton>(dialog, "AddMacConnection_tailscale").IsChecked = true; await Task.Delay(200);
+            Check(Find<TextBox>(dialog, "AddMacServerAddress").Text == "https://silo.tail1234.ts.net" && !Shown(Find<TextBlock>(dialog, "AddMacPublicWarning")) && !Shown(Find<TextBlock>(dialog, "AddMacUnencryptedWarning")), "[nodes mac] Tailscale starts from the tailnet address");
+            await CaptureWidths(dialog, "nodes-mac-form-tailscale", 1440, 560);
+            Find<RadioButton>(dialog, "AddMacConnection_custom").IsChecked = true; await Task.Delay(200);
+            Check(Find<TextBox>(dialog, "AddMacServerAddress").Text == "https://fixture.invalid" && Shown(Find<TextBox>(dialog, "AddMacAddress")) && !dialog.IsPrimaryButtonEnabled, "[nodes mac] Custom starts from the signed-in server and asks for the Mac's address");
+            Find<TextBox>(dialog, "AddMacServerAddress").Text = "http://proxy.example.com"; await Task.Delay(200);
+            Check(Shown(Find<TextBlock>(dialog, "AddMacPublicWarning")) && Shown(Find<TextBlock>(dialog, "AddMacUnencryptedWarning")), "[nodes mac] a public plain-http address shows both warnings");
+            Find<TextBox>(dialog, "AddMacAddress").Text = "http://mac-mini.example:8100"; await Task.Delay(200);
+            Check(dialog.IsPrimaryButtonEnabled, "[nodes mac] Create is available once the Mac's address parses");
+            await CaptureShowing(dialog, "nodes-mac-form-custom", Find<TextBox>(dialog, "AddMacAddress"), 1, 1440, 560);
+            Find<RadioButton>(dialog, "AddMacConnection_local").IsChecked = true; await Task.Delay(200);
+            Check(Find<TextBox>(dialog, "AddMacServerAddress").Text == "http://192.168.1.20:8090", "[nodes mac] choosing again returns to that choice's address");
+
+            // ---- Add a Mac: created, both tabs and every status ----
+            var posts = server.Count("POST", "/node-pairings"); var create = DialogButton(dialog, "Create pairing"); Invoke(create); TryInvoke(create);
+            await Until(() => Shown(Find<TextBox>(dialog, "AddMacCommand")), "[nodes mac] the pairing is created");
+            Check(server.Count("POST", "/node-pairings") == posts + 1, "[nodes mac] a doubled Create sends one request");
+            using (var sent = JsonDocument.Parse(server.BodyOf("POST", "/node-pairings")))
+                Check(string.Join(",", sent.RootElement.EnumerateObject().Select(p => p.Name)) == "name,core_url,spki_sha256" && sent.RootElement.GetProperty("core_url").GetString() == "http://192.168.1.20:8090" && sent.RootElement.GetProperty("spki_sha256").GetString() == "synthetic-pin=", "[nodes mac] the local pairing sends the name, the address and the pin");
+            var commandBox = Find<TextBox>(dialog, "AddMacCommand"); var appBox = Find<TextBox>(dialog, "AddMacPairingText");
+            Check(commandBox.Text == MacCommand + "1" && commandBox.FontFamily.Source == "Consolas" && commandBox.IsReadOnly && dialog.CloseButtonText == "Done" && dialog.PrimaryButtonText.Length == 0 && dialog.SecondaryButtonText == "Cancel pairing", "[nodes mac] the Terminal tab shows the command, with Cancel pairing and Done");
+            Check(All(dialog).OfType<TextBlock>().Any(t => t.Text == "Waiting for the Mac…") && All(dialog).OfType<ProgressRing>().Any(r => r.IsActive), "[nodes mac] a pending pairing waits with a spinner");
+            await ClearClipboard(); Invoke(Find<Button>(dialog, "AddMacCopy_terminal"));
+            Check(await ReadClipboard() == MacCommand + "1", "[nodes mac] Copy puts exactly the command on the clipboard"); await ClearClipboard();
+            await Until(() => All(Find<Button>(dialog, "AddMacCopy_terminal")).OfType<TextBlock>().Any(t => t.Text == "Copied"), "[nodes mac] Copy turns to Copied");
+            await CaptureWidths(dialog, "nodes-mac-created-terminal-waiting", 1440, 560);
+            server.State = "redeemed"; await Until(() => All(dialog).OfType<TextBlock>().Any(t => t.Text == "The Mac is installing. The server is checking it can reach it…"), "[nodes mac] a redeemed pairing is being checked");
+            Invoke(Find<Button>(dialog, "AddMacTab_app")); await Task.Delay(200);
+            Check(Shown(appBox) && !Shown(commandBox) && appBox.Text == MacPairingText + "1" && All(dialog).OfType<TextBlock>().Any(t => t.Text.StartsWith("Open the Silo Node app")), "[nodes mac] the Silo Node app tab shows the pairing text");
+            await CaptureWidths(dialog, "nodes-mac-created-app-checking", 1440, 560);
+            server.State = "failed"; server.Failure = "address_taken";
+            await Until(() => All(dialog).OfType<TextBlock>().Any(t => t.Text == "Another node already uses the Mac's address.") && All(dialog).OfType<TextBlock>().Any(t => t.Text == "The Mac keeps trying until this pairing expires."), "[nodes mac] a failed check names the failure and says the Mac keeps trying");
+            await CaptureWidths(dialog, "nodes-mac-created-failed", 1440, 560);
+            var deletes = server.Count("DELETE", "/pair-1");
+            var cancel = DialogButton(dialog, "Cancel pairing"); Invoke(cancel);
+            await Until(() => All(dialog).OfType<TextBlock>().Any(t => t.Text == "This pairing was cancelled.") && dialog.SecondaryButtonText.Length == 0, "[nodes mac] Cancel pairing revokes it and the action goes away");
+            Check(server.Count("DELETE", "/pair-1") == deletes + 1, "[nodes mac] one revoke was sent");
+            await CaptureWidths(dialog, "nodes-mac-created-revoked", 1440, 560);
+            Invoke(DialogButton(dialog, "Done")); await Until(() => !dialog.IsLoaded, "[nodes mac] Done closes the dialog"); await Task.Delay(300);
+            Check(commandBox.Text.Length == 0 && appBox.Text.Length == 0, "[nodes mac] closing empties the command and the pairing text");
+            Check(!HoldsText(nodes, MacCommand) && !HoldsText(nodes, MacPairingText), "[nodes mac] nothing of the pairing stays in the page");
+            await Until(() => NodeIdle(nodes), "[nodes mac] settled after the revoked pairing");
+            var reads = server.Count("GET", "/pair-1"); await Task.Delay(2500); Check(server.Count("GET", "/pair-1") == reads, "[nodes mac] a closed dialog reads its pairing no more");
+
+            // ---- expired, then confirmed (the node list is read again) ----
+            await OpenDialog(nodes, () => Find<Button>(nodes, "NodesAddMac"), "[nodes mac] Add a Mac reopened"); dialog = (ContentDialog)Field(nodes, "_dialog")!;
+            Check(Shown(Find<TextBox>(dialog, "AddMacName")) && !All(dialog).OfType<TextBox>().Any(b => b.Text.Contains(MacCommand)), "[nodes mac] a reopened dialog starts from the form");
+            await Until(() => dialog.IsPrimaryButtonEnabled, "[nodes mac] ready to create again"); Invoke(DialogButton(dialog, "Create pairing"));
+            await Until(() => Shown(Find<TextBox>(dialog, "AddMacCommand")), "[nodes mac] second pairing created"); server.State = "expired";
+            await Until(() => All(dialog).OfType<TextBlock>().Any(t => t.Text == "This pairing expired. Start again.") && dialog.SecondaryButtonText.Length == 0, "[nodes mac] an expired pairing says to start again");
+            await CaptureWidths(dialog, "nodes-mac-created-expired", 1440, 560);
+            Invoke(DialogButton(dialog, "Done")); await Until(() => !dialog.IsLoaded, "[nodes mac] expired dialog closed"); await Until(() => NodeIdle(nodes), "[nodes mac] settled after the expired pairing");
+            await OpenDialog(nodes, () => Find<Button>(nodes, "NodesAddMac"), "[nodes mac] Add a Mac opened for a confirmation"); dialog = (ContentDialog)Field(nodes, "_dialog")!;
+            await Until(() => dialog.IsPrimaryButtonEnabled, "[nodes mac] ready to create a third time"); Invoke(DialogButton(dialog, "Create pairing"));
+            await Until(() => Shown(Find<TextBox>(dialog, "AddMacCommand")), "[nodes mac] third pairing created"); server.State = "confirmed";
+            await Until(() => All(dialog).OfType<TextBlock>().Any(t => t.Text == "Mac is ready and converts video with VideoToolbox."), "[nodes mac] a confirmed pairing names the node");
+            await Until(() => Has("NodeEdit_n-new-mac"), "[nodes mac] the node list is read again when the Mac is confirmed");
+            await CaptureWidths(dialog, "nodes-mac-created-confirmed", 1440, 560);
+            Invoke(DialogButton(dialog, "Done")); await Until(() => !dialog.IsLoaded, "[nodes mac] confirmed dialog closed"); await Until(() => NodeIdle(nodes), "[nodes mac] settled after the confirmation");
+
+            // ---- an answer that arrives after the dialog closed fills nothing ----
+            await OpenDialog(nodes, () => Find<Button>(nodes, "NodesAddMac"), "[nodes mac] Add a Mac opened for a late answer"); dialog = (ContentDialog)Field(nodes, "_dialog")!;
+            await Until(() => dialog.IsPrimaryButtonEnabled, "[nodes mac] ready for a late answer"); var hold = new TaskCompletionSource(); server.HoldCreate = hold; posts = server.Count("POST", "/node-pairings");
+            Invoke(DialogButton(dialog, "Create pairing")); await Until(() => server.Count("POST", "/node-pairings") == posts + 1, "[nodes mac] the held create is in flight");
+            Invoke(DialogButton(dialog, "Cancel")); await Until(() => !dialog.IsLoaded, "[nodes mac] the dialog closes while the create is in flight");
+            hold.TrySetResult(); server.HoldCreate = null; await Task.Delay(400);
+            await OpenDialog(nodes, () => Find<Button>(nodes, "NodesAddMac"), "[nodes mac] Add a Mac opened after the late answer"); dialog = (ContentDialog)Field(nodes, "_dialog")!; await Task.Delay(300);
+            Check(Shown(Find<TextBox>(dialog, "AddMacName")) && !Shown(Find<TextBox>(dialog, "AddMacCommand")) && !HoldsText(nodes, MacCommand) && !HoldsText(dialog, MacCommand), "[nodes mac] the late answer does not fill the reopened dialog");
+            Invoke(DialogButton(dialog, "Cancel")); await Until(() => !dialog.IsLoaded, "[nodes mac] reopened dialog closed");
+
+            // ---- sign-out closes an open pairing and stops its reads ----
+            await Until(() => NodeIdle(nodes), "[nodes mac] ready before sign-out");
+            await OpenDialog(nodes, () => Find<Button>(nodes, "NodesAddMac"), "[nodes mac] Add a Mac opened before sign-out"); dialog = (ContentDialog)Field(nodes, "_dialog")!;
+            await Until(() => dialog.IsPrimaryButtonEnabled, "[nodes mac] ready to create before sign-out"); Invoke(DialogButton(dialog, "Create pairing"));
+            await Until(() => Shown(Find<TextBox>(dialog, "AddMacCommand")), "[nodes mac] pairing created before sign-out"); var outCommand = Find<TextBox>(dialog, "AddMacCommand"); var pairingId = "/pair-" + server.Pairings;
+            auth.SetCurrentUser(new UserInfo { Id = "1", Username = "synthetic-admin", Role = "user" });
+            await Until(() => !dialog.IsLoaded, "[nodes mac] sign-out closes the dialog"); await Task.Delay(300);
+            Check(outCommand.Text.Length == 0, "[nodes mac] sign-out empties the command");
+            reads = server.Count("GET", pairingId); await Task.Delay(2500); Check(server.Count("GET", pairingId) == reads, "[nodes mac] sign-out stops the pairing reads");
+            ((IAdminPageSuspension)nodes).SuspendAdminPage();
+        }
+        finally
+        {
+            if (outer.Content is AdminShellPage currentShell && Field(currentShell, "_frame") is Frame currentInner && currentInner.Content is IAdminPageSuspension suspension) suspension.SuspendAdminPage();
+            foreach (var popup in Microsoft.UI.Xaml.Media.VisualTreeHelper.GetOpenPopupsForXamlRoot(outer.XamlRoot).ToArray()) foreach (var open in All(popup.Child).OfType<ContentDialog>()) open.Hide();
+            var retired = outer.Content as FrameworkElement; outer.Content = null; outer.BackStack.Clear(); outer.ForwardStack.Clear();
+            await Until(() => retired?.IsLoaded != true, "[nodes mac] shell unloaded before restoring globals");
+            window.Content = previousContent; field.SetValue(null, previousServices); await ClearClipboard();
+        }
+    }
+}

@@ -228,6 +228,19 @@ public static class AdminPlaybackNodePresentation
 
     // ---- Groups ---------------------------------------------------------------------------------------------------------
 
+    /// <summary>
+    /// The node folders of a transcode node's path mappings that it could not see at its last health check, usually a share its host has not mounted (official #6078).
+    /// Only while the node reads its own library mount; positions outside the stored list are skipped.
+    /// </summary>
+    public static IReadOnlyList<string> MissingFolders(AdminPlaybackNode? node) => PathMappingFolders(node, node?.LastStats?.PathMappings?.Missing);
+    /// <summary>The node folders it sees but may not read: file permissions, or on a Mac a network volume nobody has allowed the node to read.</summary>
+    public static IReadOnlyList<string> DeniedFolders(AdminPlaybackNode? node) => PathMappingFolders(node, node?.LastStats?.PathMappings?.Denied);
+    private static string[] PathMappingFolders(AdminPlaybackNode? node, int[]? positions)
+    {
+        var mappings = node?.PathMappings ?? [];
+        if (node?.SourceAccess != "local" || positions is not { Length: > 0 }) return [];
+        return positions.Select(index => index >= 0 && index < mappings.Length ? mappings[index]?.NodePath : null).Where(path => !string.IsNullOrEmpty(path)).Select(path => path!).ToArray();
+    }
     public static string GroupOf(AdminPlaybackNode node) => node.Group?.Trim() ?? "";
 
     public static IReadOnlyList<AdminPlaybackNodeGroup> Groups(IReadOnlyList<AdminPlaybackNode> nodes) => nodes.GroupBy(GroupOf).Select(bucket =>
