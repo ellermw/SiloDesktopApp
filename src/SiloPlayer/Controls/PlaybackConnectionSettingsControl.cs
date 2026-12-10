@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Media;
 using SiloPlayer.ViewModels;
 using SiloPlayer.Core.Localization;
+using SiloPlayer.Core.Services.DirectConnections;
 using SiloPlayer.Helpers;
 using SiloPlayer.Services;
 
@@ -28,6 +29,13 @@ public sealed class PlaybackConnectionSettingsControl : UserControl
     private readonly Grid _connectionSection = new() { ColumnSpacing = 48, RowSpacing = 16 };
     private readonly Border _connectionBorder;
     private readonly List<(Grid Row, FrameworkElement Label, FrameworkElement Action)> _rows = [];
+    // Connection path (direct connections): in the section only for a server where they apply; otherwise it is as before.
+    private readonly ComboBox _path = new() { Width = 220, HorizontalAlignment = HorizontalAlignment.Right };
+    private readonly TextBlock _pathStatus = Description("");
+    private readonly StackPanel _pathBlock = new() { Spacing = 16 };
+    private readonly Grid _pathRow;
+    private PlayerService? _player;
+    private DirectMediaRouting? _routing;
     private readonly DispatcherTimer _clock = new() { Interval = TimeSpan.FromMinutes(1) };
     private bool _hostActive = true;
     private readonly DispatcherTimer _networkDebounce = new() { Interval = TimeSpan.FromMilliseconds(250) };
@@ -54,6 +62,15 @@ public sealed class PlaybackConnectionSettingsControl : UserControl
         AppLocalization.Register(this, () => { _vm.RefreshConnectionLocale(); Render(); });
         _connection.Children.Add(Row(speedLabel, _test));
         _connection.Children.Add(_message); _connection.Children.Add(_budget);
+        foreach (var (value, key, english) in DirectConnectionPresentation.Options)
+            _path.Items.Add(new ComboBoxItem { Content = english, Tag = value }.Keyed(key));
+        AutomationProperties.SetName(_path, "Connection path"); _path.KeyedName(DirectConnectionPresentation.LabelKey);
+        var pathLabel = new StackPanel { Spacing = 4 };
+        pathLabel.Children.Add(Label("Connection path").Keyed(DirectConnectionPresentation.LabelKey));
+        pathLabel.Children.Add(Description(DirectConnectionPresentation.Description)); // desktop-only wording; see DirectConnectionPresentation
+        _pathRow = Row(pathLabel, _path);
+        _pathBlock.Children.Add(_pathRow); _pathBlock.Children.Add(_pathStatus);
+        AutomationProperties.SetLiveSetting(_pathStatus, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
         _connectionSection.ColumnDefinitions.Add(new() { Width = new(256) });
         _connectionSection.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
         _connectionSection.RowDefinitions.Add(new() { Height = GridLength.Auto });
@@ -73,6 +90,11 @@ public sealed class PlaybackConnectionSettingsControl : UserControl
             if (!_rendering && _loaded && !_vm.ConnectionSettingsBusy && _mode.SelectedItem is ComboBoxItem { Tag: string value } && value != _vm.BufferingQualityMode)
                 await _vm.SaveBufferingQualityModeAsync(value, false);
         };
+        _path.SelectionChanged += (_, _) =>
+        {
+            if (!_rendering && _loaded && _player != null && _path.SelectedItem is ComboBoxItem { Tag: string value } && value != _player.ConnectionPath)
+                _player.SetConnectionPath(value);
+        };
         _test.Click += async (_, _) => await _vm.TestConnectionSpeedAsync();
         _reset.Click += async (_, _) => await _vm.ResetConnectionLimitAsync();
         _clock.Tick += (_, _) => _vm.RefreshConnectionPresentation();
@@ -82,6 +104,9 @@ public sealed class PlaybackConnectionSettingsControl : UserControl
         {
             if (_loaded) return;
             _loaded = true; _vm.PropertyChanged += Changed;
+            _player = App.Services.GetService<PlayerService>(); _routing = _player?.DirectMedia;
+            if (_routing != null) _routing.Changed += DirectConnectionsChanged;
+            RenderConnectionPath();
             Windows.Networking.Connectivity.NetworkInformation.NetworkStatusChanged += NetworkChanged;
             if (_hostActive) _clock.Start();
             await _vm.LoadConnectionSettingsAsync(); Render();
@@ -89,6 +114,8 @@ public sealed class PlaybackConnectionSettingsControl : UserControl
         Unloaded += (_, _) =>
         {
             _loaded = false; _vm.PropertyChanged -= Changed; _clock.Stop(); _networkDebounce.Stop();
+            if (_routing != null) _routing.Changed -= DirectConnectionsChanged;
+            _routing = null; _player = null;
             Windows.Networking.Connectivity.NetworkInformation.NetworkStatusChanged -= NetworkChanged;
             _vm.CancelConnectionSpeedTest();
         };
@@ -152,6 +179,34 @@ public sealed class PlaybackConnectionSettingsControl : UserControl
         }
         _mode.Width = viewport < 640 ? double.NaN : Math.Min(220, Math.Max(0, _rows[0].Row.ActualWidth > 0 ? _rows[0].Row.ActualWidth : ActualWidth));
         _mode.HorizontalAlignment = viewport < 640 ? HorizontalAlignment.Stretch : narrow ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+        _path.Width = viewport < 640 ? double.NaN : Math.Min(220, Math.Max(0, _pathRow.ActualWidth > 0 ? _pathRow.ActualWidth : ActualWidth));
+        _path.HorizontalAlignment = _mode.HorizontalAlignment;
+    }
+    private void DirectConnectionsChanged() => DispatcherQueue.TryEnqueue(RenderConnectionPath);
+    /// <summary>
+    /// The Connection path row and its status line exist in the section only while direct connections apply to the signed-in
+    /// server (a service is attached and the server answered a capability document); otherwise the section is as before.
+    /// </summary>
+    private void RenderConnectionPath()
+    {
+        if (!DispatcherQueue.HasThreadAccess) { DispatcherQueue.TryEnqueue(RenderConnectionPath); return; }
+        var status = _routing?.Service?.Status;
+        var applies = _loaded && DirectConnectionPresentation.Applies(status);
+        var shown = _connection.Children.Contains(_pathBlock);
+        if (!applies)
+        {
+            if (shown) _connection.Children.Remove(_pathBlock);
+            return;
+        }
+        _rendering = true;
+        try
+        {
+            if (!shown) _connection.Children.Add(_pathBlock);
+            _path.SelectedItem = _path.Items.OfType<ComboBoxItem>().FirstOrDefault(i => Equals(i.Tag, _player?.ConnectionPath));
+            _pathStatus.Text = DirectConnectionPresentation.StatusText(status!);
+            LayoutRows();
+        }
+        finally { _rendering = false; }
     }
     private void Changed(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
@@ -179,5 +234,6 @@ public sealed class PlaybackConnectionSettingsControl : UserControl
             LayoutRows();
         }
         finally { _rendering = false; }
+        RenderConnectionPath();
     }
 }

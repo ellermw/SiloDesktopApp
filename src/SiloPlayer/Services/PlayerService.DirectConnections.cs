@@ -24,9 +24,9 @@ public partial class PlayerService
         set
         {
             if (ReferenceEquals(_directMedia, value)) return;
-            if (_directMedia != null) _directMedia.Changed -= UpdateConnectionPathLabel;
+            if (_directMedia != null) { _directMedia.Changed -= UpdateConnectionPathLabel; _directMedia.Changed -= SendConnectionPathToOsc; }
             _directMedia = value;
-            if (value != null) value.Changed += UpdateConnectionPathLabel;
+            if (value != null) { value.Changed += UpdateConnectionPathLabel; value.Changed += SendConnectionPathToOsc; }
             // The desktop account's speed test runs the paired test while the device is enrolled.
             PlaybackConnectionService.For(_localAuthority.PlaybackApi).DirectMedia = value;
             UpdateConnectionPathLabel();
@@ -101,7 +101,41 @@ public partial class PlayerService
             : DirectConnectionPathLabel.Regular;
         if (Interlocked.Exchange(ref _connectionPathLabel, label) == label) return;
         try { ConnectionPathLabelChanged?.Invoke(); } catch { }
+        SendConnectionPathToOsc();
     }
+
+    /// <summary>
+    /// The stats overlay's "Connection" row: <see cref="ConnectionPathLabel"/> while direct connections apply to the signed-in
+    /// server, otherwise empty, which leaves the overlay as it was. Sent from the UI thread so the last value sent is the current
+    /// one. Carries only the label.
+    /// </summary>
+    private void SendConnectionPathToOsc()
+    {
+        var dispatcher = App.MainWindowInstance?.DispatcherQueue;
+        if (dispatcher != null && !dispatcher.HasThreadAccess) { dispatcher.TryEnqueue(SendConnectionPathToOsc); return; }
+        _mpv?.SendScriptMessage("osc-set-connection-path", DirectConnectionPresentation.OverlayValue(DirectMedia, ConnectionPathLabel));
+    }
+
+    /// <summary>
+    /// "Switch to Automatic" on a <c>direct_only</c> stop: saves <c>automatic</c>, then retries the same item from the same
+    /// position through the viewer's retry.
+    /// </summary>
+    private async Task SwitchToAutomaticFromTerminalAsync()
+    {
+        if (_playbackTerminalState is not { SwitchToAutomatic: true }) return;
+        LogToFile("state_trace.txt", "Viewer switched the connection path to automatic after a direct_only stop");
+        SetConnectionPath(Core.Models.DirectConnections.DirectConnectionValues.PathAutomatic);
+        await RetryPlaybackFromTerminalAsync();
+    }
+
+    /// <summary>
+    /// The shell's start error has no action besides going back, so a <c>direct_only</c> stop there says where to change the
+    /// setting instead of offering the switch.
+    /// </summary>
+    private static PlaybackFailurePresentation ForShellErrorSurface(PlaybackFailurePresentation description, string? reason)
+        => reason == DirectMediaRouting.DirectOnlyUnavailableReason
+            ? description with { Message = DirectConnectionPresentation.NoActionDetail }
+            : description;
 
     /// <summary>The client-local <c>playback.connection_path</c> (<c>automatic</c> or <c>direct_only</c>).</summary>
     public string ConnectionPath => DirectMedia?.ConnectionPath ?? Core.Models.DirectConnections.DirectConnectionValues.PathAutomatic;

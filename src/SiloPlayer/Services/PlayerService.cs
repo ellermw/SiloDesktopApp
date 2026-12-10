@@ -216,7 +216,8 @@ public partial class PlayerService : IDisposable
         string Trigger,
         bool WasPaused,
         bool CanRetry,
-        PlaybackStartResponse? RestartSession);
+        PlaybackStartResponse? RestartSession,
+        bool SwitchToAutomatic = false);
     private PlaybackTerminalState? _playbackTerminalState;
     private bool? _recoveryPauseIntentOverride;
     private CancellationTokenSource? _playbackCts;
@@ -3905,7 +3906,7 @@ public partial class PlayerService : IDisposable
     {
         if (ex is PlaybackPlanTerminalException terminal)
         {
-            var description = PlaybackFailureDescription.Describe(terminal);
+            var description = ForShellErrorSurface(PlaybackFailureDescription.Describe(terminal), terminal.Reason);
             return (description.Title, description.Message);
         }
         if (ex is ApiException api)
@@ -5018,15 +5019,18 @@ public partial class PlayerService : IDisposable
         // Retire the failed session and use the existing XAML startup error.
         if (!_transportHasFirstOutput && !IsAudiobook)
         {
-            ShowStartupPlaybackFailure(description);
+            ShowStartupPlaybackFailure(ForShellErrorSurface(description, terminal?.Reason));
             return;
         }
+        // A direct_only stop also offers "Switch to Automatic", which changes the setting and then retries the same way.
+        var switchToAutomatic = DirectConnectionPresentation.OffersSwitchToAutomatic(terminal?.Reason, description.CanRetry);
         _playbackTerminalState = new PlaybackTerminalState(
             Math.Max(0, position),
             terminal?.Reason == "direct_recovery_exhausted" ? "viewer-retry" : trigger,
             wasPaused,
             description.CanRetry,
-            retainedSession);
+            retainedSession,
+            switchToAutomatic);
         SetConnectionMediaActive(false);
 
         _mpv?.Pause();
@@ -5040,6 +5044,7 @@ public partial class PlayerService : IDisposable
                 ["title"] = description.Title,
                 ["message"] = description.Message,
                 ["can_retry"] = description.CanRetry,
+                ["switch_automatic"] = switchToAutomatic,
             }));
 
         if (loadingOwner != null)
@@ -9047,6 +9052,7 @@ public partial class PlayerService : IDisposable
 
         _mpv.SendScriptMessage("osc-set-stream-info", playMethodDisplay, streamType, protocol, vcDisplay, acDisplay,
             (pi?.TargetVideoBitrateKbps ?? 0).ToString(System.Globalization.CultureInfo.InvariantCulture), session.PlayMethod ?? "");
+        SendConnectionPathToOsc();
     }
 
     private string BuildRequestedSourceLabel(FileVersion currentVersion)
@@ -9612,6 +9618,9 @@ public partial class PlayerService : IDisposable
                 break;
             case "silo-playback-retry":
                 dispatch.TryEnqueue(() => _ = RetryPlaybackFromTerminalAsync());
+                break;
+            case "silo-playback-switch-automatic":
+                dispatch.TryEnqueue(() => _ = SwitchToAutomaticFromTerminalAsync());
                 break;
             case "silo-fullscreen-toggle":
                 dispatch.TryEnqueue(ToggleFullscreenFromOsc);

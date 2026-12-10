@@ -255,6 +255,15 @@ The app has no capability invalidation event, so none is forwarded.
 
 `DirectMediaRouting.DirectOnlyStopped` reports a `direct_only` stop.
 
+### What the interface shows
+
+`DirectConnectionPresentation` holds the wording and the rules; nothing it shows carries a URL, token or other service value.
+
+- **Settings, Connection section.** A "Connection path" row (Automatic, Direct only) and one status line under it. The row exists only while a service is attached and the signed-in server answered a capability document (`ServerSupport`); otherwise the section is as before. It follows `DirectMediaRouting.Changed`. Choosing an option calls `PlayerService.SetConnectionPath`. The catalog description ("Direct only still uses the local network connection...") is not shown, because the desktop has no local route; the row says instead: "Automatic uses a direct connection when one is available and the regular connection otherwise. Direct only never uses the regular connection."
+- **Status line.** `Enrolled`: "Direct connection ready". `Starting`, `Enrolling`: "Setting up a direct connectionâ€¦". `Off` with `disabled`, `not_configured` or `not_allowed`: "Direct connections are not available on this server". `Off` with `insecure_server`: "Direct connections need an https server address". `DeviceLimit`: the catalog's `error.direct_device_limit`. `Off` with `another_instance`: "Another Silo window is using the direct connection". `Unstable`: "The direct connection stopped working. Restart Silo to try again." Anything else: "Direct connection not available".
+- **Playback info.** A "Connection" row after "Stream type", valued with `ConnectionPathLabel`, sent as `osc-set-connection-path` with the stream info and again whenever the label or the routing changes. Empty (no row) unless direct connections apply to the server.
+- **A `direct_only` stop.** The OSC failure card (after first output) offers "Switch to Automatic" before Retry and Exit; it saves `automatic` and then runs the viewer's retry from the same position. The shell's start error (before first output) has only "Go Back", so there the detail reads "Direct connection unavailable. Change Connection path to Automatic in Settings to use the regular connection."
+
 ### What the fetchers send that the gateway does not forward
 
 - `Cache-Control` is dropped. `HlsProxy` playlist reads, subtitle sync and the probe send it. It asks nothing of the server on these routes, and nothing between the helper and the server caches.
@@ -265,5 +274,4 @@ The app has no capability invalidation event, so none is forwarded.
 - A local (LAN) route.
 - A sandbox for the helper. The pipe gateway was chosen so that one can be added without changing this contract.
 - Don't Fragment on Windows in the upstream engine. It limits only what the client sends (requests and acknowledgements), not the media it receives.
-- The settings control for `playback.connection_path` and the stats-overlay path label (the playback side exposes both; see "For the settings UI").
 - Checks against a real server: the `media_transport` member and answers, receipts, the `direct_path_unavailable` replan, and `421` from the API host have been checked only against this document and fixtures.
