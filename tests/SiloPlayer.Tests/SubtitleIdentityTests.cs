@@ -621,16 +621,17 @@ public sealed class SubtitleIdentityTests
     }
 
     [Fact]
-    public void NativeSubtitleSearchUsesTheFirstNonemptyCurrentInventoryLanguage()
+    public void NativeSubtitleSearchOpensOnTheViewersSubtitleLanguageNotTheFirstTrack()
     {
         var source = File.ReadAllText(Path.Combine(TestRepository.Root, "src", "SiloPlayer", "Services", "PlayerService.cs"));
         var start = source.IndexOf("private async Task ShowSubtitleSearchDialogAsync(", StringComparison.Ordinal);
         var end = source.IndexOf("private async Task ShowSubtitleAppearanceDialogAsync(", start, StringComparison.Ordinal);
         Assert.True(start >= 0 && end > start);
         var method = source[start..end];
-        Assert.Contains("var preferredLanguage = session.SubtitleUrls", method);
-        Assert.Contains(".Select(track => track.Language)", method);
-        Assert.Contains(".FirstOrDefault(language => !string.IsNullOrWhiteSpace(language))", method);
+        // Official #6024: the watch response's effective subtitle language, else the profile's.
+        Assert.Contains("var preferredLanguage = _playbackManager?.WatchDetail?.EffectiveSubtitleLanguage;", method);
+        Assert.Contains("preferredLanguage = (_initialSubtitleProfile ?? _authService.SelectedProfile)?.SubtitleLanguage;", method);
+        Assert.DoesNotContain("session.SubtitleUrls", method[..method.IndexOf("new SiloPlayer.Controls.SubtitleSearchDialog(", StringComparison.Ordinal)]);
         Assert.Contains("SubtitleSearchDialog(_activeAuthority, session.MediaFileId, preferredLanguage)", method);
     }
 
