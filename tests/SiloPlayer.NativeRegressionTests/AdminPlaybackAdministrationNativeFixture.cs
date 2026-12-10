@@ -326,6 +326,9 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
             Check(Shown(presetRow) && preset.Items.OfType<ComboBoxItem>().Select(item => (string)item.Tag + "=" + item.Content).SequenceEqual(["speed=Speed", "balanced=Balanced", "quality=Quality"])
                 && preset.SelectedItem is ComboBoxItem { Tag: "balanced" } && RowTop("playback.hw_accel") < RowTop("playback.transcode_preset") && RowTop("playback.transcode_preset") < RowTop("allow_4k_transcode"),
                 "Transcode preset offers Speed, Balanced and Quality between hardware acceleration and 4K, and reads Balanced when unset");
+            presetRow.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = 0.4 });
+            await Task.Delay(250);
+            await Capture(outer, "playback-settings-transcode-preset.png");
             // A draft for a key the environment takes over is dropped; the row is disabled, shows the official note and carries it in its help text.
             var playbackController = (AdminPlaybackSettingsController)Field(playback, "_controller")!;
             var transcodeDir = Find<TextBox>(playback, "Playback_playback.transcode_dir");
