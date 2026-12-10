@@ -6,7 +6,9 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Services;
+using SiloPlayer.Services;
 
 internal static class SubtitleDialogFixture
 {
@@ -23,6 +25,13 @@ internal static class SubtitleDialogFixture
         var originalServices = servicesField.GetValue(null);
         try
         {
+            foreach (var (code, name) in new[] { ("sr", "Serbian"), ("srp", "Serbian"), ("bs", "Bosnian"), ("bos", "Bosnian"),
+                ("mk", "Macedonian"), ("mkd", "Macedonian"), ("mac", "Macedonian") })
+            {
+                Require(PlayerService.LanguageCodeToName(code) == AppStrings.Get("language." + code, fallback: name),
+                    $"subtitle language {code} displays a language name, not a raw code");
+            }
+
             foreach (var playerMode in new[] { true, false })
             foreach (var status in new[] { "enabled", "disabled", "failed", "delayed-enabled" })
             {
