@@ -65,6 +65,8 @@ public sealed partial class AdminUsersPage
         ContentDialog dialog = null!;
         var done = false;
         var busy = false;
+        // Set by a refusal of the password itself, not by other errors, until the password changes (official #5907).
+        var passwordRefused = false;
         var wrote = false;
         const string reloadBeforeRetry = "Close this window and reload the account before trying again.";
         const string verifyReset = "Verify the previous password reset separately before requesting another reset link for this account.";
@@ -95,7 +97,7 @@ public sealed partial class AdminUsersPage
             AutomationProperties.SetAutomationId(radio, "PasswordResetOption_" + key); AutomationProperties.SetName(radio, title);
             radio.Checked += (_, _) =>
             {
-                if (method != key) { method = key; Show(error, null); Show(warning, null); }
+                if (method != key) { method = key; passwordRefused = false; Show(error, null); Show(warning, null); }
                 Sync();
             };
             radios[key] = radio;
@@ -174,7 +176,12 @@ public sealed partial class AdminUsersPage
             options.Visibility = done ? Visibility.Collapsed : Visibility.Visible;
             if (done) description.Visibility = Visibility.Collapsed;
         }
-        password.PasswordChanged += (_, _) => Sync();
+        password.PasswordChanged += (_, _) =>
+        {
+            // A refusal of the old password no longer applies; other errors stay.
+            if (passwordRefused && ReferenceEquals(_dialog, dialog)) { passwordRefused = false; Show(error, null); }
+            Sync();
+        };
         radios[method].IsChecked = true;
         Sync();
 
@@ -186,7 +193,7 @@ public sealed partial class AdminUsersPage
             if (busy || !ReferenceEquals(_dialog, dialog) || !CanUse(method)) { Sync(); return; }
             var operation = PasswordResetOperation(method);
             var settingPassword = operation == AdminUsersOperation.UpdateAccount;
-            Show(error, null); Show(warning, null);
+            passwordRefused = false; Show(error, null); Show(warning, null);
             var deferral = args.GetDeferral();
             busy = true; Sync();
             var submitted = password.Password;
@@ -248,7 +255,9 @@ public sealed partial class AdminUsersPage
             }
             catch (ApiException exception) when (settingPassword && AdminUsersApi.RefusedReadPath(exception) == null && NewPassword.FieldProblem(exception, "body.password") is { } problem)
             {
-                Show(error, NeedsReview(operation) ? ReviewMessage(operation) : problem);
+                var review = NeedsReview(operation);
+                Show(error, review ? ReviewMessage(operation) : problem);
+                passwordRefused = !review && password.Password == submitted;
             }
             catch (ArgumentException exception) when (AdminUsersApi.RefusedReadPath(exception) == null) { Show(error, exception.Message); }
             catch (Exception exception)

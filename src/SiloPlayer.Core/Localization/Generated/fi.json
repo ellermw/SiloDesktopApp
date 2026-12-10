@@ -89,6 +89,7 @@
 "error.method_not_allowed":"Palvelin ei tue tätä toimintoa.",
 "error.network_identity_required":"Kirjaudu sisään verkkosi kirjautumispalvelun kautta jatkaaksesi.",
 "error.node_deployment_managed":"Tämä solmu on asetettu palvelimen käyttöönottomäärityksissä. Poista solmu sieltä ja käynnistä API-palvelimet uudelleen, jotta voit hallita sitä täällä.",
+"error.node_pairing_closed":"Tämä laitepariliitos on vanhentunut, peruttu tai jo käytetty. Aloita ”Lisää Mac” uudelleen hallintapaneelissa.",
 "error.not_acceptable":"Palvelin ei voi vastata muodossa, jota tämä sovellus ymmärtää.",
 "error.not_found":"Kohdetta ei löytynyt. Se on ehkä poistettu.",
 "error.not_permitted":"Tämä ei ole sallittua.",

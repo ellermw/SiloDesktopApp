@@ -31,6 +31,22 @@ public sealed class AdminAiServicesLoadErrorTests
         => Assert.Equal(AdminAiPageView.Form, AdminIntegrationPolicy.AiPageView(new AdminIntegrationSettingsState { Loaded = true, Error = "Could not load settings. Try again." }));
 
     [Fact]
+    public void AProviderListThatNeverLoadedHoldsTheSkeletonAndItsFailedFirstReadShowsTheLoadError()
+    {
+        // Official #5905: without the provider list every saved provider would read as removed, so the form waits for it too.
+        var loaded = new AdminIntegrationSettingsState { Loaded = true };
+        Assert.Equal(AdminAiPageView.Loading, AdminIntegrationPolicy.AiPageView(loaded, providersRead: false, providersFailed: false));
+        Assert.Equal(AdminAiPageView.LoadFailed, AdminIntegrationPolicy.AiPageView(loaded, providersRead: false, providersFailed: true));
+        Assert.Equal(AdminAiPageView.Form, AdminIntegrationPolicy.AiPageView(loaded, providersRead: true, providersFailed: false));
+        // A failed re-read after a successful one keeps the form and its drafts.
+        Assert.Equal(AdminAiPageView.Form, AdminIntegrationPolicy.AiPageView(loaded, providersRead: true, providersFailed: true));
+        // The provider failure shows even while the settings are still being read, and a failed settings read shows whatever the providers did.
+        Assert.Equal(AdminAiPageView.LoadFailed, AdminIntegrationPolicy.AiPageView(new AdminIntegrationSettingsState { Loading = true }, providersRead: false, providersFailed: true));
+        Assert.Equal(AdminAiPageView.LoadFailed, AdminIntegrationPolicy.AiPageView(new AdminIntegrationSettingsState { Error = "Could not load settings. Try again." }, providersRead: true, providersFailed: false));
+        Assert.Equal(AdminAiPageView.Loading, AdminIntegrationPolicy.AiPageView(new AdminIntegrationSettingsState { Loading = true }, providersRead: true, providersFailed: false));
+    }
+
+    [Fact]
     public async Task TheControllerWalksTheViewsThroughAFailedFirstReadARetryAndAFailedReRead()
     {
         using var kit = AdminMonitorKit.Create();

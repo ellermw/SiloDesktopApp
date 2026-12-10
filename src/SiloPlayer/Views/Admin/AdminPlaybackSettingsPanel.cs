@@ -257,6 +257,7 @@ internal sealed partial class AdminPlaybackSettingsPanel : StackPanel, IDisposab
     private static string Option(string key, string value) => key switch
     {
         "playback.hw_accel" => AdminNodesPage.HardwareOptions().First(option => option.Value == value).Label,
+        "playback.transcode_preset" => P("transcoding.preset" + char.ToUpperInvariant(value[0]) + value[1..]),
         "markers.mode" => P("markers.mode" + char.ToUpperInvariant(value[0]) + value[1..]),
         "markers.online_storage" => P(value == "stored" ? "markers.storageStored" : "markers.storageOnDemand"),
         "playback.chapter_thumbnail_hdr_policy" => P(value == "best_effort" ? "previews.hdrBestEffort" : "previews.hdrDisabled"),

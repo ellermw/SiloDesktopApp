@@ -89,6 +89,7 @@
 "error.method_not_allowed":"De server ondersteunt die actie niet.",
 "error.network_identity_required":"Log in via de aanmelding van je netwerk om door te gaan.",
 "error.node_deployment_managed":"Deze node is ingesteld door de implementatieconfiguratie van de server. Verwijder hem daar en herstart de API-servers om hem hier te beheren.",
+"error.node_pairing_closed":"Deze koppeling is verlopen, geannuleerd of al gebruikt. Begin opnieuw met “Een Mac toevoegen” in Beheer.",
 "error.not_acceptable":"De server kan niet antwoorden in een indeling die deze app begrijpt.",
 "error.not_found":"Dat is niet gevonden. Het is mogelijk verwijderd.",
 "error.not_permitted":"Dat is niet toegestaan.",

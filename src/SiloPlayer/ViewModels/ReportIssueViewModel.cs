@@ -47,7 +47,7 @@ public sealed partial class ReportIssueViewModel : ObservableObject
         _fileId = defaultFileId != null && Versions.Any(version => VersionId(version) == defaultFileId) ? defaultFileId : AllVersions;
         var cached = status.Current;
         _categories = UniqueCategories(cached?.Categories ?? []);
-        _sharedWithTracker = cached?.SharedWithTracker;
+        // Who can read the report is not taken from an earlier read (official #5908): it waits for this opening's own read.
     }
 
     public string Kind { get; }
@@ -113,6 +113,7 @@ public sealed partial class ReportIssueViewModel : ObservableObject
     public async Task OpenAsync(CancellationToken ct = default)
     {
         if (ct.IsCancellationRequested || !IsCurrentOwner || IsSending) return;
+        SharedWithTracker = null;
         StatusState = ReportIssueStatusState.Loading;
         await RefreshStatusAsync(ct);
     }
@@ -131,6 +132,8 @@ public sealed partial class ReportIssueViewModel : ObservableObject
         catch (OperationCanceledException) when (ct.IsCancellationRequested || !IsCurrentOwner) { return false; }
         catch (Exception error)
         {
+            // A read that failed takes the sentence about who can read the report away: the last answer may be out of date.
+            SharedWithTracker = null;
             StatusError = error;
             StatusState = ReportIssueStatusState.Failed;
             return false;
@@ -142,8 +145,8 @@ public sealed partial class ReportIssueViewModel : ObservableObject
     {
         if (!IsCurrentOwner || IsSending || Created != null) return;
         var known = _status.Current;
+        // While this opening has no read of its own (loading, or failed), another reader's answer does not say who can read the report.
         if (StatusState is ReportIssueStatusState.Ready or ReportIssueStatusState.Unavailable) ApplyStatus(known);
-        else SharedWithTracker = known?.SharedWithTracker;
     }
 
     private void ApplyStatus(IssueFeatureStatus? status)

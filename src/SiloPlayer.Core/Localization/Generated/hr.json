@@ -89,6 +89,7 @@
 "error.method_not_allowed":"Poslužitelj ne podržava tu radnju.",
 "error.network_identity_required":"Prijavite se putem prijave svoje mreže da biste nastavili.",
 "error.node_deployment_managed":"Ovaj čvor postavlja konfiguracija implementacije poslužitelja. Uklonite ga ondje i ponovno pokrenite API poslužitelje da biste njime upravljali ovdje.",
+"error.node_pairing_closed":"Ovo je uparivanje isteklo, otkazano je ili je već iskorišteno. Ponovno pokrenite „Dodaj Mac“ u administraciji.",
 "error.not_acceptable":"Poslužitelj ne može odgovoriti u formatu koji ova aplikacija razumije.",
 "error.not_found":"To nije pronađeno. Možda je uklonjeno.",
 "error.not_permitted":"To nije dopušteno.",

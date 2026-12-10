@@ -1,3 +1,38 @@
+# December 10 — Parity pass against official Silo Server `6fe738191`
+
+Official `Silo-Server/silo-server` main was fetched at `6fe738191e7195535e09c2778cc61d7331702ef6` (December 10). The previous pass reviewed `82d2a3b42`, and #513 to #521 from it have all merged, so that is the checkpoint this range starts from: 58 commits. Branches were cut from Beta `4823a13969437dd19d5d4764a35a8896ba2f07ae` (1.2.2599-beta.1). No version was changed by these PRs and no release was made by this pass.
+
+Use `6fe738191` as the last reviewed official commit for the next pass once #526 to #532 are all part of the desktop baseline chosen for it.
+
+| PR | Change | Official |
+|---|---|---|
+| #526 | Translation catalog from release `2026.12.09-f1af76e` (22 languages, 7,540 messages) | `6fe738191` |
+| #527 | Report an issue: the sentence about who can see the report waits for this opening's own status read, and goes away when that read fails | #5908 |
+| #528 | Admin Users, Set password: an alert for a password the server's rule refused clears when the password is edited | #5907 |
+| #529 | Subtitle search and upload offer Bosnian, Macedonian, Serbian and the two Portuguese variants (42 languages) and open on the viewer's subtitle language; Admin Subtitles offers Serbian, Bosnian and Macedonian | #6024 |
+| #530 | Admin AI Services: a provider list that fails on its first read shows the load error and Retry, not a form with every provider missing | #5905 |
+| #531 | Admin Playback: a Transcode preset choice of Speed, Balanced or Quality | #6088 |
+| #532 | Admin Nodes: Add a Mac (pairing form, Terminal command and Silo Node app text, live status, Cancel pairing); library folder mappings in the transcode node editor; node cards list folders the node is missing or may not read | #6077, #6078 |
+
+Each pull request's description holds its head commit, the build and test runs on the D: verification checkout (labels `dec10-*`) and the captures that were opened. When this record was written #526 to #528 had merged into beta and #529 to #532 were with the pipeline.
+
+Older servers. #531 has no guard: the Transcode preset row is shown on every server, as the earlier added Playback keys are, and a server from before official #6088 does not know the key. #529 changes only which languages the pickers offer and which one is selected first; an older server answers a search in a language it has no subtitles for with an empty list. #532 shows Add a Mac and the path mappings only when the node capabilities report `mac_pairing` and `path_mappings`, and never sends `path_mappings` otherwise; the folder lines on a node card need row data an older server does not send. #530 and #527 only change what is shown while a read is pending or has failed.
+
+Compared and needing no change:
+
+- Progress reports for a session the server no longer has (#6060): the desktop already ends its session and starts a new one on that answer (`PlaybackSessionEnd.IsSessionMissing`).
+- A title logo that fails to load (#5906): the detail page already falls back to the text title.
+- `keywords` removed from catalog cards (#6084): the desktop never read it from a card.
+- Avatar changes now need a household manager (#6057): enforced by the server; the web's own screens did not change.
+- Web-only: the browser-specific ellipsis fix (#5909), For You while offline (#6020), Your Devices at phone width (#6021), settings read before the profile (#6022), lazy loading and asset size (#6069, #6082, #6094), poster widths in search and the Watch Together episode list (#6072; the desktop sends no poster width), and the first-run setup half of #5907 (the desktop has no setup wizard).
+- Server-only: the remaining 39 commits of the range (node build, signing and pairing internals, transcoding, scanning, database, tests and CI).
+
+Checks that failed during this pass, all corrected before submission. Two were mistakes in the orchestrator's new checks: a source test that still pinned the old subtitle-search default (#529), and an AI Services check that set up its failure after the provider list had already been read (#530). #532 took eight runs: two missing `using` lines, three faults in its new fixture, and one fault in the app (the Add a Mac dialog read the command after the API had erased it).
+
+Workers. Claude Sonnet 5.5 wrote #532; the orchestrator (Claude Fable 5.2) read its app code against the official source, checked its final run and opened its captures, and did not read its tests line by line. The orchestrator wrote #526 to #531. The six small branches were verified together on local merge commits (`dec10-small-1`, `dec10-small-2`) and #531 again on its own head (`dec10-preset-1`).
+
+All verification used synthetic server responses; no real server, Mac node pairing, subtitle provider, issue tracker or transcode was run, and only English was read in the captures.
+
 # December 9 — Parity pass against official Silo Server `82d2a3b42`
 
 Official `Silo-Server/silo-server` main was fetched at `82d2a3b4265292df4242058ffd04a97eb7f43ed6` (December 9). The previous pass reviewed `b21744ba9`, and #493 to #512 from it have all merged, so that is the checkpoint this range starts from: 31 commits. Branches were cut from Beta `04a88bfbc4599a72f5a090bf668420ea8e5224df` (stable 1.2.2565 merged into beta). No version was changed by these PRs and no release was made by this pass.

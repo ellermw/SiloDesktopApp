@@ -89,6 +89,7 @@
 "error.method_not_allowed":"Le serveur ne prend pas en charge cette action.",
 "error.network_identity_required":"Connectez-vous via le système de connexion de votre réseau pour continuer.",
 "error.node_deployment_managed":"Ce nœud est défini par la configuration de déploiement du serveur. Retirez-le à cet endroit et redémarrez les serveurs d’API pour le gérer ici.",
+"error.node_pairing_closed":"Cette association a expiré, a été annulée ou a déjà été utilisée. Relancez « Ajouter un Mac » dans l’administration.",
 "error.not_acceptable":"Le serveur ne peut pas répondre dans un format compris par cette application.",
 "error.not_found":"Élément introuvable. Il a peut-être été supprimé.",
 "error.not_permitted":"Cette action n’est pas autorisée.",

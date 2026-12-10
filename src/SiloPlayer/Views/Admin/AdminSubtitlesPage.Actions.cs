@@ -114,7 +114,7 @@ public sealed partial class AdminSubtitlesPage
             var summaryPanel = Panel(summary, 12, 16); summaryPanel.Background = Tint("MutedBrush", 0.25); summaryPanel.BorderThickness = new(0);
             _form.Children.Add(summaryPanel);
 
-            _language = Select("SubtitlesEditLanguage", AdminSubtitlesText.LanguageOptions().Select(option => (option.Code, AdminSubtitlesText.LanguageCode(option.Code, option.Label))), 320);
+            _language = Select("SubtitlesEditLanguage", AdminSubtitlesText.SubtitleLanguageOptions().Select(option => (option.Code, AdminSubtitlesText.LanguageCode(option.Code, option.Label))), 320);
             _language.Width = double.NaN; _language.HorizontalAlignment = HorizontalAlignment.Stretch;
             AutomationProperties.SetName(_language, S("web.admin.common.subtitles.edit.language"));
             _language.SelectionChanged += (_, _) => { if (!_syncing && Selected(_language) is { Length: > 0 } code) _session.SetLanguage(code); };

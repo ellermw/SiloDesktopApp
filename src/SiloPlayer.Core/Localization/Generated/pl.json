@@ -89,6 +89,7 @@
 "error.method_not_allowed":"Serwer nie obsługuje tej czynności.",
 "error.network_identity_required":"Aby kontynuować, zaloguj się za pomocą logowania swojej sieci.",
 "error.node_deployment_managed":"Ten węzeł jest ustawiony w konfiguracji wdrożenia serwera. Usuń go tam i uruchom ponownie serwery API, aby zarządzać nim tutaj.",
+"error.node_pairing_closed":"To parowanie wygasło, zostało anulowane lub zostało już użyte. Uruchom ponownie „Dodaj komputer Mac” w panelu administratora.",
 "error.not_acceptable":"Serwer nie może odpowiedzieć w formacie zrozumiałym dla tej aplikacji.",
 "error.not_found":"Nie udało się tego znaleźć. Mogło zostać usunięte.",
 "error.not_permitted":"To niedozwolone.",

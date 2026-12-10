@@ -30,6 +30,8 @@ internal static class AdminIntegrationsNativeFixture
         internal TaskCompletionSource? ReadGate, WriteGate;
         /// <summary>The settings read (<c>/settings/effective</c>) answers 503; the other reads stay as they are.</summary>
         internal bool FailSettingsRead;
+        /// <summary>The provider list read (<c>/admin/ai/providers</c>) answers 503; the other reads stay as they are.</summary>
+        internal bool FailProviderList;
         internal bool Conflict, FailRead, FailProviderAction, EnvironmentOwnedWeb, EnvironmentOwnedApi, StaleWebRead, LostWebOperation, FailedWebInstallation;
         /// <summary>False models an older server that sends the managed list but no managed_by_env_vars map.</summary>
         internal bool NamedVariables = true;
@@ -114,6 +116,7 @@ internal static class AdminIntegrationsNativeFixture
                 return Json(new { status = "started", embeddings = 11, taste_profiles = 12, taste_clusters = 13, cached_rows = 14 });
             }
             if (FailSettingsRead && path == "/api/v2/admin/settings/effective") return Json(new { }, HttpStatusCode.ServiceUnavailable);
+            if (FailProviderList && path == "/api/v2/admin/ai/providers") return Json(new { }, HttpStatusCode.ServiceUnavailable);
             object bodyValue = path switch
             {
                 "/api/v2/admin/settings/effective" => Values,
@@ -225,6 +228,21 @@ internal static class AdminIntegrationsNativeFixture
             await Idle(page);
             var reopenedError = Find<TextBlock>(page, "AdminAiLoadError");
             Check(reopenedError.Text == "AI settings could not be loaded. Retry before editing." && IsVisibleInTree(reopenedError), "a failed first read after reopening the same page still shows the AI load error text");
+            // Official #5905: the settings load but the provider list does not. Still the load error and Retry, never a form in which
+            // every saved provider reads as removed.
+            // The page is opened again so that this is the opening's first read of the provider list.
+            handler.ReadGate = null; handler.FailSettingsRead = false; handler.FailProviderList = true;
+            var settingsFailedController = Field(page, "_controller");
+            authority.Retire();
+            await Until(() => Field(page, "_controller") is AdminIntegrationSettingsController reopened && !ReferenceEquals(reopened, settingsFailedController), "AI Services reopens for the provider list failure");
+            await Idle(page);
+            await Until(() => Field(page, "_controller") is AdminIntegrationSettingsController { State.Loaded: true } && Shown("AdminAiLoadError"), "the settings loaded and the provider list failed");
+            Check(formIds.All(id => !Shown(id)) && !Shown("AdminAiLoading"), "a provider list that failed on its first read draws no form and no skeleton");
+            Check(Find<Button>(page, "AdminIntegrationsRetry") is { IsEnabled: true } providerRetry && IsVisibleInTree(providerRetry) && !Shown("AdminIntegrationsReloadKeep") && !Shown("AdminIntegrationsReloadDiscard"),
+                "the provider load error offers only an enabled Retry");
+            Check(Descendants(page).OfType<TextBlock>().Count(text => text.Text == "Could not refresh this page. Try again." && IsVisibleInTree(text)) == 0, "the form's refresh alert is not shown beside the provider load error");
+            await CaptureBoth(window, outer, "integrations-ai-providers-load-error");
+            handler.FailProviderList = false;
             // Retry reads again: the skeleton while it runs, then the form.
             handler.ReadGate = null; handler.FailSettingsRead = false;
             Invoke(Find<Button>(page, "AdminIntegrationsRetry")); await Idle(page);

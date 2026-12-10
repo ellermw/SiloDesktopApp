@@ -89,6 +89,7 @@
 "error.method_not_allowed":"Il server non supporta questa azione.",
 "error.network_identity_required":"Accedi tramite il sistema di accesso della tua rete per continuare.",
 "error.node_deployment_managed":"Questo nodo è impostato dalla configurazione di deployment del server. Rimuovilo da lì e riavvia i server API per gestirlo qui.",
+"error.node_pairing_closed":"Questo abbinamento è scaduto, è stato annullato o è già stato usato. Avvia di nuovo “Aggiungi un Mac” nell’area di amministrazione.",
 "error.not_acceptable":"Il server non può rispondere in un formato comprensibile per questa app.",
 "error.not_found":"Impossibile trovare l’elemento. Potrebbe essere stato rimosso.",
 "error.not_permitted":"Operazione non consentita.",

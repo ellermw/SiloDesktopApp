@@ -89,6 +89,7 @@
 "error.method_not_allowed":"Der Server unterstützt diese Aktion nicht.",
 "error.network_identity_required":"Melde dich über die Anmeldung deines Netzwerks an, um fortzufahren.",
 "error.node_deployment_managed":"Dieser Knoten wird über die Bereitstellungskonfiguration des Servers festgelegt. Entferne ihn dort und starte die API-Server neu, um ihn hier zu verwalten.",
+"error.node_pairing_closed":"Diese Kopplung ist abgelaufen, wurde abgebrochen oder bereits verwendet. Starte „Mac hinzufügen“ im Admin-Bereich erneut.",
 "error.not_acceptable":"Der Server kann nicht in einem Format antworten, das diese App versteht.",
 "error.not_found":"Das wurde nicht gefunden. Es wurde möglicherweise entfernt.",
 "error.not_permitted":"Das ist nicht erlaubt.",
