@@ -442,7 +442,9 @@ func TestGatewayHeaders(t *testing.T) {
 func TestGatewayPassesStatuses(t *testing.T) {
 	var status atomic.Int32
 	up := &fakeUpstream{direct: true, rt: func(*http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: int(status.Load()), ContentLength: -1, Header: http.Header{"Location": {"https://elsewhere.example/"}}, Body: io.NopCloser(strings.NewReader("body"))}, nil
+		// The server's answer carries the gateway's own error header; the app
+		// must not see it, or a server 502 would read as a gateway failure.
+		return &http.Response{StatusCode: int(status.Load()), ContentLength: -1, Header: http.Header{"Location": {"https://elsewhere.example/"}, errorHeader: {gwPathNotReady}}, Body: io.NopCloser(strings.NewReader("body"))}, nil
 	}}
 	g := startGateway(t, up)
 	for _, s := range []int{200, 206, 301, 302, 304, 307, 403, 404, 416, 421, 500, 502, 503} {

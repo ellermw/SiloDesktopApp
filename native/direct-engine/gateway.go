@@ -215,7 +215,9 @@ func (g *gateway) forward(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
 	drop := connectionTokens(res.Header)
 	for k, vv := range res.Header {
-		if hopByHop[k] || drop[k] || strings.HasPrefix(k, "Proxy-") || k == "Content-Length" {
+		// errorHeader is the gateway's own word to the app: a response the
+		// server sent never carries it.
+		if hopByHop[k] || drop[k] || strings.HasPrefix(k, "Proxy-") || k == "Content-Length" || k == errorHeader {
 			continue
 		}
 		h[k] = vv

@@ -229,6 +229,14 @@ func drain(ch chan struct{}) {
 	}
 }
 
+// healthy reports whether the last report was ok: the run that just ended had
+// registered and held a netmap.
+func (c *coordinator) healthy() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.state == coordOK
+}
+
 // report emits a coordination event, except an ok that repeats the last one.
 func (c *coordinator) report(state string, status int, wait time.Duration) {
 	c.mu.Lock()
@@ -256,6 +264,10 @@ func (c *coordinator) loop(ctx context.Context) {
 		}
 		if errors.Is(err, errRestart) {
 			continue
+		}
+		if c.healthy() {
+			// The run had reached ok, so this failure starts a new series.
+			failures = 0
 		}
 		status, retryAfter := 0, time.Duration(0)
 		if se, ok := errors.AsType[*statusError](err); ok {
@@ -418,6 +430,8 @@ func (c *coordinator) netmap(ctx context.Context, e *engine.Engine, version stri
 	if err := c.apply(e, nm, start); err != nil {
 		return "", 0, err
 	}
+	// DecodeNetmap has refused a refresh below one second, so the interval the
+	// register loop gives its ticker is positive.
 	return nm.Version, time.Duration(nm.RefreshSeconds) * time.Second, nil
 }
 

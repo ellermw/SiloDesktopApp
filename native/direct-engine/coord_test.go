@@ -374,6 +374,28 @@ func TestCoordinationBackoff(t *testing.T) {
 	_ = ev
 }
 
+// A failure after a run that reached ok is the first of a new series: it waits
+// one second again, however many failures came before that run.
+func TestCoordinationBackoffStartsOverAfterOK(t *testing.T) {
+	r := newCoordRig(t)
+	nm := testNetmap(testHost(t, "api", r.hostNK))
+	r.f.set(http.StatusInternalServerError, "", &nm)
+	r.c.setTicket("ticket-one", r.e)
+	_, i := r.sink.wait(t, 0, 10*time.Second, "first retry", isCoord(coordRetrying))
+	ev, i := r.sink.wait(t, i+1, 5*time.Second, "second retry", isCoord(coordRetrying))
+	if ev["retry_after_ms"] != float64(2000) {
+		t.Fatalf("second retry %v, want 2000 ms", ev)
+	}
+	r.f.set(0, "", nil)
+	_, i = r.sink.wait(t, i+1, 10*time.Second, "coordination ok", isCoord(coordOK))
+	// Ending the long poll with a 500 fails the healthy run.
+	r.f.set(http.StatusInternalServerError, "", nil)
+	ev, _ = r.sink.wait(t, i+1, 10*time.Second, "retry after ok", isCoord(coordRetrying))
+	if ev["status"] != float64(500) || ev["retry_after_ms"] != float64(1000) {
+		t.Fatalf("first retry after ok %v, want status 500 and retry_after_ms 1000", ev)
+	}
+}
+
 func TestCoordinationRejected(t *testing.T) {
 	r := newCoordRig(t)
 	nm := testNetmap(testHost(t, "api", r.hostNK))
