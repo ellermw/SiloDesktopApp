@@ -89,6 +89,7 @@
 "error.method_not_allowed":"Serveren støtter ikke den handlingen.",
 "error.network_identity_required":"Logg på via nettverkets pålogging for å fortsette.",
 "error.node_deployment_managed":"Denne noden er angitt av serverens distribusjonskonfigurasjon. Fjern den der og start API-serverne på nytt for å administrere den her.",
+"error.node_pairing_closed":"Denne sammenkoblingen er utløpt, ble avbrutt eller er allerede brukt. Start «Legg til en Mac» på nytt i Admin.",
 "error.not_acceptable":"Serveren kan ikke svare i et format denne appen forstår.",
 "error.not_found":"Det ble ikke funnet. Det kan ha blitt fjernet.",
 "error.not_permitted":"Det er ikke tillatt.",

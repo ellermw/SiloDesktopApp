@@ -89,6 +89,7 @@
 "error.method_not_allowed":"Serveren understøtter ikke den handling.",
 "error.network_identity_required":"Log ind via dit netværks login for at fortsætte.",
 "error.node_deployment_managed":"Denne node er angivet af serverens udrulningskonfiguration. Fjern den dér, og genstart API-serverne for at administrere den her.",
+"error.node_pairing_closed":"Denne parring er udløbet, annulleret eller allerede brugt. Start ”Tilføj en Mac” igen under Admin.",
 "error.not_acceptable":"Serveren kan ikke svare i et format, som denne app forstår.",
 "error.not_found":"Det blev ikke fundet. Det er muligvis blevet fjernet.",
 "error.not_permitted":"Det er ikke tilladt.",

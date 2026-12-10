@@ -89,6 +89,7 @@
 "error.method_not_allowed":"サーバーはこの操作に対応していません。",
 "error.network_identity_required":"続行するには、ネットワークのサインインからサインインしてください。",
 "error.node_deployment_managed":"このノードはサーバーのデプロイ構成で設定されています。ここで管理するには、デプロイ構成からノードを削除して、APIサーバーを再起動してください。",
+"error.node_pairing_closed":"このペアリングは有効期限が切れたか、キャンセルされたか、すでに使用されています。管理画面で「Macを追加」をもう一度始めてください。",
 "error.not_acceptable":"サーバーはこのアプリが理解できる形式で応答できません。",
 "error.not_found":"見つかりませんでした。削除された可能性があります。",
 "error.not_permitted":"この操作は許可されていません。",

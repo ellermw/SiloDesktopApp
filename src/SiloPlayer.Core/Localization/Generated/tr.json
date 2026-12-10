@@ -89,6 +89,7 @@
 "error.method_not_allowed":"Sunucu bu işlemi desteklemiyor.",
 "error.network_identity_required":"Devam etmek için ağınızın oturum açma sayfası üzerinden oturum açın.",
 "error.node_deployment_managed":"Bu düğüm, sunucunun dağıtım yapılandırması tarafından ayarlanır. Düğümü burada yönetmek için oradan kaldırıp API sunucularını yeniden başlatın.",
+"error.node_pairing_closed":"Bu eşlemenin süresi doldu, eşleme iptal edildi ya da zaten kullanıldı. Yönetim panelinde “Mac ekle” işlemini yeniden başlatın.",
 "error.not_acceptable":"Sunucu, bu uygulamanın anlayacağı bir biçimde yanıt veremiyor.",
 "error.not_found":"Bulunamadı. Kaldırılmış olabilir.",
 "error.not_permitted":"Buna izin verilmiyor.",
