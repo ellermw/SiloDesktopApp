@@ -20,6 +20,7 @@ public partial class ItemDetailViewModel : ObservableObject,
     private readonly CatalogApi _catalogApi;
     private readonly ItemDetailPrefetchCache _detailPrefetchCache;
     private CancellationTokenSource? _loadCts;
+    private CancellationTokenSource? _companionLoadCts;
     private CancellationTokenSource? _metadataLoadCts;
     public bool IsMetadataRefreshing => _metadataLoadCts != null;
     private long _similarLoadGeneration;
@@ -1156,6 +1157,9 @@ public partial class ItemDetailViewModel : ObservableObject,
         _loadCts?.Cancel();
         _loadCts?.Dispose();
         _loadCts = null;
+        _companionLoadCts?.Cancel();
+        _companionLoadCts?.Dispose();
+        _companionLoadCts = null;
     }
 
     [RelayCommand(AllowConcurrentExecutions = true)]
@@ -1565,15 +1569,16 @@ public partial class ItemDetailViewModel : ObservableObject,
     {
         var item = Item;
         var contentId = item?.ContentId;
-        if (string.IsNullOrWhiteSpace(contentId)) return;
+        if (!_stateRefreshActive || string.IsNullOrWhiteSpace(contentId)) return;
+        var ct = (_companionLoadCts ??= new CancellationTokenSource()).Token;
         var context = _catalogApi.CaptureContext();
         var localRevision = Volatile.Read(ref _localStateGeneration);
         var remoteRevision = RemoteStateRevision;
 
         try
         {
-            var rating = await _catalogApi.GetRatingAsync(contentId);
-            if (!_stateRefreshActive || !ReferenceEquals(Item, item) || !_catalogApi.IsCurrentContext(context)
+            var rating = await _catalogApi.GetRatingAsync(contentId, ct);
+            if (ct.IsCancellationRequested || !_stateRefreshActive || !ReferenceEquals(Item, item) || !_catalogApi.IsCurrentContext(context)
                 || localRevision != Volatile.Read(ref _localStateGeneration) || remoteRevision != RemoteStateRevision) return;
             UserRating = rating;
         }
@@ -1674,7 +1679,8 @@ public partial class ItemDetailViewModel : ObservableObject,
     [RelayCommand]
     private async Task LoadSimilarAsync()
     {
-        if (Item == null) return;
+        if (!_stateRefreshActive || Item == null) return;
+        var ct = (_companionLoadCts ??= new CancellationTokenSource()).Token;
         var contentId = Item.ContentId;
         var generation = Interlocked.Increment(ref _similarLoadGeneration);
         var context = _catalogApi.CaptureContext();
@@ -1682,8 +1688,8 @@ public partial class ItemDetailViewModel : ObservableObject,
         _similarLoaded = true;
         try
         {
-            var response = await _catalogApi.GetSimilarAsync(contentId);
-            if (generation != Volatile.Read(ref _similarLoadGeneration)
+            var response = await _catalogApi.GetSimilarAsync(contentId, ct);
+            if (ct.IsCancellationRequested || generation != Volatile.Read(ref _similarLoadGeneration)
                 || Item?.ContentId != contentId || !_catalogApi.IsCurrentContext(context)) return;
 
             _similarLoaded = true;
@@ -1692,7 +1698,7 @@ public partial class ItemDetailViewModel : ObservableObject,
         }
         catch (Exception ex)
         {
-            if (generation != Volatile.Read(ref _similarLoadGeneration)
+            if (ct.IsCancellationRequested || generation != Volatile.Read(ref _similarLoadGeneration)
                 || Item?.ContentId != contentId || !_catalogApi.IsCurrentContext(context)) return;
             SimilarLoadFailed = true;
             System.Diagnostics.Debug.WriteLine($"Similar-items load failed for {contentId}: {ex}");
@@ -1702,8 +1708,9 @@ public partial class ItemDetailViewModel : ObservableObject,
     [RelayCommand]
     private async Task LoadSeasonsAsync()
     {
-        if (Item == null || !IsSeries || IsSeasonsLoading) return;
+        if (!_stateRefreshActive || Item == null || !IsSeries || IsSeasonsLoading) return;
 
+        var ct = (_companionLoadCts ??= new CancellationTokenSource()).Token;
         var contentId = Item.ContentId;
         var item = Item;
         var context = _catalogApi.CaptureContext();
@@ -1711,7 +1718,7 @@ public partial class ItemDetailViewModel : ObservableObject,
         var libraryId = LibraryId;
         var generation = Interlocked.Increment(ref _seasonsLoadGeneration);
         var committed = false;
-        bool OwnsList() => _stateRefreshActive && generation == Volatile.Read(ref _seasonsLoadGeneration)
+        bool OwnsList() => !ct.IsCancellationRequested && _stateRefreshActive && generation == Volatile.Read(ref _seasonsLoadGeneration)
             && ReferenceEquals(Item, item) && LibraryId == libraryId && _catalogApi.IsCurrentIdentityContext(identity);
 
         IsSeasonsLoading = true;
@@ -1724,7 +1731,7 @@ public partial class ItemDetailViewModel : ObservableObject,
             {
                 var watchedRevision = WatchedStateRevision;
                 var remoteRevision = RemoteStateRevision;
-                response = await _catalogApi.GetSeasonsAsync(contentId, libraryId);
+                response = await _catalogApi.GetSeasonsAsync(contentId, libraryId, ct);
                 if (!OwnsList() || !_catalogApi.IsCurrentContext(context)) return;
                 if (watchedRevision == WatchedStateRevision && remoteRevision == RemoteStateRevision) break;
                 // Empty initial lists are not repaired by a mounted-state sweep.
@@ -1764,8 +1771,9 @@ public partial class ItemDetailViewModel : ObservableObject,
     [RelayCommand]
     private async Task SelectSeasonAsync(int seasonNumber)
     {
-        if (Item == null || seasonNumber < 0) return;
+        if (!_stateRefreshActive || Item == null || seasonNumber < 0) return;
 
+        var ct = (_companionLoadCts ??= new CancellationTokenSource()).Token;
         var contentId = Item.ContentId;
         var item = Item;
         var context = _catalogApi.CaptureContext();
@@ -1773,7 +1781,7 @@ public partial class ItemDetailViewModel : ObservableObject,
         var libraryId = LibraryId;
         var generation = Interlocked.Increment(ref _episodesLoadGeneration);
         var committed = false;
-        bool OwnsList() => _stateRefreshActive && generation == Volatile.Read(ref _episodesLoadGeneration)
+        bool OwnsList() => !ct.IsCancellationRequested && _stateRefreshActive && generation == Volatile.Read(ref _episodesLoadGeneration)
             && ReferenceEquals(Item, item) && LibraryId == libraryId && _catalogApi.IsCurrentIdentityContext(identity);
 
         SelectedSeasonNumber = seasonNumber;
@@ -1790,7 +1798,7 @@ public partial class ItemDetailViewModel : ObservableObject,
             {
                 var watchedRevision = WatchedStateRevision;
                 var remoteRevision = RemoteStateRevision;
-                response = await _catalogApi.GetEpisodesAsync(contentId, seasonNumber, libraryId);
+                response = await _catalogApi.GetEpisodesAsync(contentId, seasonNumber, libraryId, ct);
                 if (!OwnsList() || !_catalogApi.IsCurrentContext(context)) return;
                 if (watchedRevision == WatchedStateRevision && remoteRevision == RemoteStateRevision) break;
                 if (++attempt == 3)
