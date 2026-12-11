@@ -541,6 +541,25 @@ public sealed class MainWindowSourceTests
         Assert.Contains("QueueCardBuild", historyPage);
     }
 
+    [Fact]
+    public void StartupRestoreContinuesWhenTheMigratedAddressCannotBeSaved()
+    {
+        var shell = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "SiloPlayer", "MainWindow.xaml.cs"));
+        var restore = shell[shell.IndexOf("server.Url = savedSession.ServerUrl;", StringComparison.Ordinal)..];
+        restore = restore[..restore.IndexOf("_savedRestoreInProgress = true;", StringComparison.Ordinal)];
+        var save = shell[shell.IndexOf("private void SaveRestoreSettings(", StringComparison.Ordinal)..];
+        save = save[..save.IndexOf("private async Task<bool> CompleteAutoLoginAsync(", StringComparison.Ordinal)];
+        // A locked or full settings file must not leave the window empty: the save is
+        // best effort and the restore goes on with the address it already has.
+        Assert.Contains("SaveRestoreSettings(settings, \"address_migration\");", restore);
+        Assert.Contains("try { _settingsService.Save(settings); }", save);
+        Assert.Contains("catch (Exception ex)", save);
+        Assert.Contains("settings_save_failed | step={step} | type={ex.GetType().Name}", save);
+        Assert.DoesNotContain("throw", save);
+        Assert.DoesNotContain("return;", restore);
+        Assert.DoesNotContain("throw", restore);
+    }
+
     private static string FindRepositoryRoot()
     {
         var dir = AppContext.BaseDirectory;

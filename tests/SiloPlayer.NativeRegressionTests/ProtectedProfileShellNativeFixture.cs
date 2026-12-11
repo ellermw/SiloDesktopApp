@@ -9,6 +9,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using SiloPlayer;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Models;
 using SiloPlayer.Core.Models.Auth;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Helpers;
@@ -29,8 +30,11 @@ internal static class ProtectedProfileShellNativeFixture
         using var auth = new AuthService(client, new AuthApi(client));
         auth.SetTokens("fixture-account-access", "fixture-account-refresh", 86400);
         auth.SetCurrentUser(new() { Id = "fixture", Username = "Fixture", Role = "user" });
-        var local = new SettingsService(Path.Combine(Program.ResultDirectory, "shell-settings"));
-        var prefs = local.Load(); prefs.SiloCastEnabled = false; prefs.TasteSeedDismissedProfileIds.Add("protected"); local.Save(prefs);
+        var settingsDirectory = Path.Combine(Program.ResultDirectory, "shell-settings");
+        var local = new SettingsService(settingsDirectory);
+        var prefs = local.Load(); prefs.SiloCastEnabled = false; prefs.TasteSeedDismissedProfileIds.Add("protected");
+        var server = new ServerEntry { Url = client.BaseUrl };
+        prefs.Servers.Clear(); prefs.Servers.Add(server); local.Save(prefs);
         await using var provider = new ServiceCollection()
             .AddSingleton(client).AddSingleton(auth).AddSingleton(local).AddSingleton(http)
             .AddSingleton<CredentialStore>().AddSingleton<AuthApi>().AddSingleton<SettingsApi>().AddSingleton<CatalogApi>()
@@ -71,7 +75,33 @@ internal static class ProtectedProfileShellNativeFixture
             Require(nav.IsPaneVisible, "Successful native PIN login must reveal authenticated navigation.");
             Program.Log("PASS: frozen286 actual profile card/PIN dialog -> original OnProfileSelected -> MainWindow authenticated gate -> actual HomePage and shell; issued proof authorizes subsequent reads, with one verification and no rejected reads.");
             await MediaParityNativeFixture.CaptureAsync(root, "issue8-authenticated-home.png");
+
+            // Start each bootstrap with a valid account but no live profile, as after refresh.
+            // The read handle denies replacement of settings.json for all three routes.
+            var user = auth.CurrentUser!;
+            var completeRestore = typeof(MainWindow).GetMethod("CompleteAutoLoginAsync", instance)!;
+            using (File.OpenRead(Path.Combine(settingsDirectory, "settings.json")))
+            {
+                await RestoreAsync(null, typeof(ProfileSelectPage));
+                await RestoreAsync("unprotected", typeof(HomePage));
+                Require(auth.SelectedProfileId == "unprotected" && server.LastUsed != default,
+                    "Successful restore must keep the selected profile and update the in-memory last-use time.");
+                await RestoreAsync("protected", typeof(ProfileSelectPage));
+                Require(auth.SelectedProfileId == null, "A saved PIN profile without a grant must still require the picker.");
+            }
+            Program.Log("PASS: a locked settings file does not stop saved-session bootstrap from reaching Home or the profile picker.");
             navigation.Frame.Content = null; await Task.Delay(100);
+
+            async Task RestoreAsync(string? lastProfileId, Type expectedPage)
+            {
+                var generation = auth.SetTokens("fixture-account-access", "fixture-account-refresh", 86400, preserveStoredProfile: true);
+                auth.SetCurrentUser(user, generation);
+                prefs.ProfileLaunchMode = "remember";
+                prefs.LastProfileId = lastProfileId;
+                var restore = (Task<bool>)completeRestore.Invoke(window, [server, prefs, generation, CancellationToken.None])!;
+                Require(await restore && auth.IsLoggedIn, "A failed settings write must not fail saved-session bootstrap.");
+                await Until(() => navigation.Frame.Content?.GetType() == expectedPage);
+            }
         }
         finally
         {
