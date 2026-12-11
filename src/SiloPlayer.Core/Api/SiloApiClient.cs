@@ -695,11 +695,64 @@ public partial class SiloApiClient
     {
         using var request = CreateContextBoundRequest(context, method, path, null);
         using var response = await SendWithRetryAsync(request, ct).ConfigureAwait(false);
-        return await WithBodyDeadlineAsync(ct, async bodyToken =>
+        if (!response.IsSuccessStatusCode)
         {
-            if (!response.IsSuccessStatusCode) await ThrowApiException(response, request, bodyToken).ConfigureAwait(false);
-            return await response.Content.ReadAsByteArrayAsync(bodyToken).ConfigureAwait(false);
-        }).ConfigureAwait(false);
+            await WithBodyDeadlineAsync(ct, async bodyToken =>
+            {
+                await ThrowApiException(response, request, bodyToken).ConfigureAwait(false);
+                return true;
+            }).ConfigureAwait(false);
+        }
+        return await ReadDownloadAsync(response.Content, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Reads a file download (a book, a profile export). A large file on a slow connection can
+    /// take longer than the request timeout, so the body is not given one deadline for the whole
+    /// read. Each read gets the budget instead: a download that keeps arriving is never cut off,
+    /// and one that stops arriving ends as a timeout. When the server states the length, the
+    /// result is read straight into an array of that size, so the file is held in memory once.
+    /// </summary>
+    private async Task<byte[]> ReadDownloadAsync(HttpContent content, CancellationToken ct)
+    {
+        var budget = _http.Timeout;
+        var declared = content.Headers.ContentLength;
+        if (declared > Array.MaxLength) throw DownloadTooLarge();
+        using var stall = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        try
+        {
+            if (budget != Timeout.InfiniteTimeSpan) stall.CancelAfter(budget);
+            await using var stream = await content.ReadAsStreamAsync(stall.Token).ConfigureAwait(false);
+            var buffer = GC.AllocateUninitializedArray<byte>(declared is > 0 ? (int)declared.Value : 81920);
+            var probe = new byte[1];
+            var length = 0;
+            while (true)
+            {
+                if (budget != Timeout.InfiniteTimeSpan) stall.CancelAfter(budget);
+                if (length < buffer.Length)
+                {
+                    var read = await stream.ReadAsync(buffer.AsMemory(length), stall.Token).ConfigureAwait(false);
+                    if (read == 0) break;
+                    length += read;
+                    continue;
+                }
+                // Full: usually the end of a download whose length was stated. Ask for one more
+                // byte before growing, so the common case does not allocate a second array.
+                if (await stream.ReadAsync(probe, stall.Token).ConfigureAwait(false) == 0) break;
+                if (buffer.Length == Array.MaxLength) throw DownloadTooLarge();
+                Array.Resize(ref buffer, (int)Math.Min(Math.Max(buffer.Length * 2L, 81920), Array.MaxLength));
+                buffer[length++] = probe[0];
+            }
+            return length == buffer.Length ? buffer : buffer.AsSpan(0, length).ToArray();
+        }
+        catch (OperationCanceledException error) when (stall.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            throw new TaskCanceledException(
+                $"The download stopped arriving for {budget.TotalSeconds:0} seconds.", new TimeoutException(error.Message, error));
+        }
+
+        static HttpRequestException DownloadTooLarge()
+            => new($"The download is larger than the {Array.MaxLength:N0} bytes this app can hold.");
     }
 
     /// <summary>Sends an already-serialized JSON document unchanged instead of re-materializing it.</summary>

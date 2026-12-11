@@ -158,6 +158,67 @@ public sealed class SiloApiClientBodyReadTests
         Assert.Equal(401, error.StatusCode);
     }
 
+    [Fact]
+    public async Task ADownloadThatKeepsArrivingIsNotCutOffAtTheRequestTimeout()
+    {
+        // A book on a slow connection: the whole body takes longer than the request timeout, but
+        // no single wait for the next piece does. Ten pieces 150 ms apart against a 1 s timeout.
+        var expected = Enumerable.Range(0, 10 * 4096).Select(index => (byte)index).ToArray();
+        var client = CreateClient(TimeSpan.FromSeconds(1), (_, _) =>
+            Streamed(HttpStatusCode.OK, new SlowStream(expected, 4096, TimeSpan.FromMilliseconds(150))));
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
+
+        var bytes = await client.SendRawBytesRequestAsync(client.CaptureContext(), HttpMethod.Get, "/api/v2/ebooks/book/files/1/read")
+            .WaitAsync(Guard);
+
+        Assert.True(elapsed.Elapsed > TimeSpan.FromSeconds(1), "The download did not outlast the request timeout, so this proved nothing.");
+        Assert.Equal(expected, bytes);
+    }
+
+    [Fact]
+    public async Task ADownloadThatStopsArrivingEndsAsATimeout()
+    {
+        var client = CreateClient(TimeSpan.FromMilliseconds(250), (_, _) => Stalled(HttpStatusCode.OK));
+
+        var error = await Assert.ThrowsAsync<TaskCanceledException>(() =>
+            client.SendRawBytesRequestAsync(client.CaptureContext(), HttpMethod.Get, "/api/v2/ebooks/book/files/1/read").WaitAsync(Guard));
+
+        Assert.IsType<TimeoutException>(error.InnerException);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ADownloadIsReturnedWholeWithOrWithoutAStatedLength(bool statedLength)
+    {
+        // Larger than the first buffer, so the unstated case has to grow.
+        var expected = Enumerable.Range(0, 300_000).Select(index => (byte)(index * 7)).ToArray();
+        var client = CreateClient(TimeSpan.FromSeconds(30), (_, _) =>
+        {
+            var response = Streamed(HttpStatusCode.OK, new SlowStream(expected, 50_000, TimeSpan.Zero));
+            if (statedLength) response.Content!.Headers.ContentLength = expected.Length;
+            return response;
+        });
+
+        var bytes = await client.SendRawBytesRequestAsync(client.CaptureContext(), HttpMethod.Get, "/api/v2/ebooks/book/files/1/read")
+            .WaitAsync(Guard);
+
+        Assert.Equal(expected, bytes);
+    }
+
+    [Fact]
+    public async Task AFailedDownloadStillReportsTheServersProblem()
+    {
+        var client = CreateClient(TimeSpan.FromSeconds(30), (_, _) =>
+            Json(HttpStatusCode.NotFound, """{"error":"not_found","message":"No such file"}"""));
+
+        var error = await Assert.ThrowsAsync<ApiException>(() =>
+            client.SendRawBytesRequestAsync(client.CaptureContext(), HttpMethod.Get, "/api/v2/ebooks/book/files/1/read").WaitAsync(Guard));
+
+        Assert.Equal(404, error.StatusCode);
+        Assert.Equal("No such file", error.Message);
+    }
+
     private static SiloApiClient CreateClient(TimeSpan timeout, Func<HttpRequestMessage, CancellationToken, HttpResponseMessage> respond)
     {
         var client = new SiloApiClient(new HttpClient(new DelegateHandler(respond)) { Timeout = timeout });
@@ -210,6 +271,38 @@ public sealed class SiloApiClientBodyReadTests
             length = 0;
             return false;
         }
+    }
+
+    /// <summary>A body that arrives a piece at a time with a pause before each piece.</summary>
+    private sealed class SlowStream(byte[] bytes, int pieceSize, TimeSpan pause) : Stream
+    {
+        private int _position;
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (_position == bytes.Length) return 0;
+            if (pause > TimeSpan.Zero) await Task.Delay(pause, cancellationToken);
+            var count = Math.Min(Math.Min(pieceSize, buffer.Length), bytes.Length - _position);
+            bytes.AsMemory(_position, count).CopyTo(buffer);
+            _position += count;
+            return count;
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+            => ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        public override int Read(byte[] buffer, int offset, int count)
+            => ReadAsync(buffer.AsMemory(offset, count)).AsTask().GetAwaiter().GetResult();
+
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     /// <summary>Headers have arrived; the body never does. Only cancellation ends a read.</summary>
