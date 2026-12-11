@@ -3,12 +3,12 @@
 
 #define MyAppName "Silo Desktop Player"
 #ifndef MyAppVersion
-#define MyAppVersion "1.2.2619"
+#define MyAppVersion "1.2.2642-beta.1"
 #endif
 #define MyAppPublisher "Silo"
 #define MyAppExeName "SiloPlayer.exe"
 #ifndef MyAppFourPartVersion
-#define MyAppFourPartVersion "1.2.2619.0"
+#define MyAppFourPartVersion "1.2.2641.1"
 #endif
 #ifndef SiloUninstallKey
 #define SiloUninstallKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\{B8E2F4A1-3C5D-4E6F-9A1B-2D3E4F5A6B7C}_is1"
