@@ -132,7 +132,7 @@ public partial class App : Application
         _window.Closed += (_, _) =>
         {
             // On the UI thread: a log disk that does not answer must not keep the window from closing.
-            PlayerService.FlushLogs(TimeSpan.FromSeconds(2));
+            PlayerService.FlushLogsWithTimeout(TimeSpan.FromSeconds(2));
             images.Dispose();
             _activationPipeCts?.Cancel();
             _activationPipeCts?.Dispose();

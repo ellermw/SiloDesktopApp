@@ -139,7 +139,7 @@ public sealed class EarlyActivationsTests
         var closed = app[app.IndexOf("_window.Closed += (_, _) =>", StringComparison.Ordinal)..];
         closed = closed[..closed.IndexOf("};", StringComparison.Ordinal)];
 
-        Assert.Contains("PlayerService.FlushLogs(TimeSpan.FromSeconds(2));", closed);
+        Assert.Contains("PlayerService.FlushLogsWithTimeout(TimeSpan.FromSeconds(2));", closed);
         Assert.DoesNotContain("PlayerService.FlushLogs();", closed);
     }
 }

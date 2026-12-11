@@ -10770,7 +10770,7 @@ public partial class PlayerService : IDisposable
     internal static void FlushLogs() => _queuedLog.Flush();
 
     /// <summary>A flush that gives up waiting after <paramref name="limit"/>; see <see cref="QueuedLocalLog.Flush(TimeSpan)"/>.</summary>
-    internal static bool FlushLogs(TimeSpan limit) => _queuedLog.Flush(limit);
+    internal static bool FlushLogsWithTimeout(TimeSpan limit) => _queuedLog.Flush(limit);
 
     private static void InvokeSubscribersSafely(Action? handlers, string eventName)
     {
