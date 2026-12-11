@@ -25,6 +25,7 @@ public sealed class InstallerPrivilegeTests
             Assert.True(receipt.RootElement.GetProperty("linkTargetPreservedOnUninstall").GetBoolean());
             Assert.True(receipt.RootElement.GetProperty("installedOverLeftovers").GetBoolean());
             Assert.True(receipt.RootElement.GetProperty("uninstallLogClosedBeforeCleanup").GetBoolean());
+            Assert.True(receipt.RootElement.GetProperty("launcherSkippedForUnprotectedFolder").GetBoolean());
             Assert.False(receipt.RootElement.GetProperty("productionAppChanged").GetBoolean());
         }
         finally { if (evidence is null && Directory.Exists(root)) Directory.Delete(root, true); }
@@ -66,8 +67,8 @@ public sealed class InstallerPrivilegeTests
         Assert.Contains("--silo-initialize", installer);
         Assert.Contains("--silo-uninstall-owned", installer);
         var prepare = installer[installer.IndexOf("function PrepareToInstall(", StringComparison.Ordinal)..];
-        Assert.Contains("DirectoryHasForeignContent(Dir)", prepare[..prepare.IndexOf("procedure InstallWindowsAppRuntime;", StringComparison.Ordinal)]);
-        var guard = installer[installer.IndexOf("function DirectoryHasForeignContent(", StringComparison.Ordinal)..installer.IndexOf("function PrepareToInstall(", StringComparison.Ordinal)];
+        Assert.Contains("PrepareInstallPayload(Dir)", prepare[..prepare.IndexOf("procedure InstallWindowsAppRuntime;", StringComparison.Ordinal)]);
+        var guard = installer[installer.IndexOf("function DirectoryHasForeignContent(", StringComparison.Ordinal)..installer.IndexOf("function UnsafeInstallDirectory(", StringComparison.Ordinal)];
         Assert.Contains("RegisteredSiloDirectory(Dir)", guard);
         Assert.DoesNotContain("'unins000.dat'", guard);
         Assert.Contains("FindFirst(AddBackslash(Dir) + '*', FindRec)", guard);
@@ -84,9 +85,12 @@ public sealed class InstallerPrivilegeTests
         Assert.Contains("not UnsafeInstallDirectory(Dir)", sweep);
         Assert.Contains("not SharedWithAnotherUninstaller(Dir)", sweep);
         var prepare = installer[installer.IndexOf("function PrepareToInstall(", StringComparison.Ordinal)..installer.IndexOf("function SharedWithAnotherUninstaller(", StringComparison.Ordinal)];
-        Assert.True(prepare.IndexOf("UnsafeInstallDirectory(Dir)", StringComparison.Ordinal) < prepare.IndexOf("DelTree(", StringComparison.Ordinal));
-        Assert.Contains("if SiloLeftoverDirectory(Dir) then", prepare);
-        var leftover = installer[installer.IndexOf("function SiloLeftoverDirectory(", StringComparison.Ordinal)..installer.IndexOf("function PrepareToInstall(", StringComparison.Ordinal)];
+        var payload = installer[installer.IndexOf("function PrepareInstallPayload(", StringComparison.Ordinal)..installer.IndexOf("function PrepareToInstall(", StringComparison.Ordinal)];
+        Assert.Contains("if DirectoryHasForeignContent(Dir) then", payload);
+        Assert.Contains("if SiloLeftoverDirectory(Dir) then", payload);
+        Assert.Contains("DelTree(AddBackslash(Dir) + 'versions'", payload);
+        Assert.Matches(@"(?s)InstallLocationError\(Dir, NeedsRestart\);\s*if Result <> '' then Exit;.*PrepareInstallPayload\(Dir\)", prepare);
+        var leftover = installer[installer.IndexOf("function SiloLeftoverDirectory(", StringComparison.Ordinal)..installer.IndexOf("function PendingOperationsTouchDirectory(", StringComparison.Ordinal)];
         Assert.Contains("HasLinkedInstallContent(Dir, 0)", leftover);
         Assert.Contains("'.silo-update'", leftover);
         // The elevated helper still runs before logged removal, but never unconditionally.
@@ -106,6 +110,71 @@ public sealed class InstallerPrivilegeTests
         Assert.Contains("SuppressibleMsgBox('Silo cannot uninstall safely", guard);
         Assert.Contains("Result := False;", guard);
         Assert.DoesNotContain("Exec(", guard);
+    }
+
+    [Fact]
+    public void MachineSetupRepairsEmptyDestinationsAndChecksPermissionsBeforeRunningThePayload()
+    {
+        var installer = ReadRepoFile("installer", "SiloInstaller.iss").ReplaceLineEndings("\n");
+        Assert.Contains("Name: \"{app}\"; AfterInstall: CheckInstallDirectoryBeforeCopy", installer);
+        var selection = installer[installer.IndexOf("function NextButtonClick(", StringComparison.Ordinal)
+            ..installer.IndexOf("function HasLinkedInstallPath(", StringComparison.Ordinal)];
+        Assert.Contains("(CurPageID <> wpSelectDir) or WizardSilent", selection);
+        Assert.Contains("InstallDestinationError(RemoveBackslashUnlessRoot(ExpandFileName(WizardDirValue)), Exists, NeedsRepair)", selection);
+        Assert.DoesNotContain("RepairInstallDirectory(", selection);
+        Assert.Contains("MsgBox(ErrorText", selection);
+
+        var prepare = installer[installer.IndexOf("function PrepareToInstall(", StringComparison.Ordinal)
+            ..installer.IndexOf("function SharedWithAnotherUninstaller(", StringComparison.Ordinal)];
+        Assert.Matches(@"(?s)Result := InstallDestinationError\(Dir, Exists, NeedsRepair\);\s*if Result <> '' then Exit;\s*if not EnsurePrivilegedInstallOwner then\s*begin Result := InstallOwnerError; Exit; end;\s*if NeedsRepair then.*RepairInstallDirectory\(Dir, Exists\).*ProtectedInstallDirectory\(Dir, True\).*PrepareInstallPayload\(Dir\);", prepare);
+        Assert.DoesNotContain("WizardSilent", prepare);
+        Assert.DoesNotContain("MsgBox", prepare);
+        var destination = installer[installer.IndexOf("function InstallDestinationError(", StringComparison.Ordinal)
+            ..installer.IndexOf("function NextButtonClick(", StringComparison.Ordinal)];
+        Assert.Contains("NeedsRepair := not ProtectedInstallAcl(Parent, False, True);", destination);
+        Assert.Contains("NeedsRepair := EmptyInstallDirectory(Dir);\n    if not NeedsRepair then Result := InstallNotEmptyError;", destination);
+        Assert.Contains("Uninstall Silo Desktop Player from Windows Settings", installer);
+        Assert.Contains("if Exists and not RemoveEmptyInstallDirectory(Dir) then Exit;", destination);
+        Assert.Contains("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;BU)", destination);
+        Assert.Contains("GuardCreateDirectory(Dir, Security) <> 0", destination);
+
+        var created = installer[installer.IndexOf("procedure CheckCreatedInstallDirectory;", StringComparison.Ordinal)
+            ..installer.IndexOf("function InitializeUninstall:", StringComparison.Ordinal)];
+        Assert.Contains("if not ProtectedInstallDirectory(RemoveBackslashUnlessRoot(ExpandFileName(ExpandConstant('{app}'))), True) then", created);
+        Assert.Contains("CheckCreatedInstallDirectory;\n  WizardForm.StatusLabel.Caption := 'Installing Windows App SDK", created);
+        Assert.Contains("CheckCreatedInstallDirectory;\n  WizardForm.StatusLabel.Caption := 'Verifying the installed Silo version", created);
+    }
+
+    [Fact]
+    public void MachineSetupChecksPrivilegedOwnersAndUninstallSkipsTheLauncherForUnprotectedFolders()
+    {
+        var installer = ReadRepoFile("installer", "SiloInstaller.iss");
+        var acl = installer[installer.IndexOf("function PrivilegedInstallSid(", StringComparison.Ordinal)
+            ..installer.IndexOf("function NextButtonClick(", StringComparison.Ordinal)];
+        Assert.Contains("'S-1-5-18'", acl);
+        Assert.Contains("'S-1-5-32-544'", acl);
+        Assert.Contains("'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'", acl);
+        Assert.Contains("(Acl = 0) or not PrivilegedInstallSid(Owner, False)", acl);
+        Assert.Contains("if not Ancestor then Rights := Rights or WriteRights;", acl);
+        // A drive root keeps the grant Windows gives every data drive; a folder does not.
+        Assert.Contains("if Ancestor and (Length(Path) = 3) then Rights := DriveRights;", acl);
+        Assert.Contains("DriveRights = $100C0040;", installer);
+        Assert.Contains("ReplaceRights = $100D0040;", installer);
+        Assert.Contains("ProtectedInstallPath(Parent, True, ParentExists)", acl);
+        Assert.Contains("not Ancestor or not Exists or ProtectedInstallAcl(Dir, True, False)", acl);
+        Assert.Contains("ProtectedInstallContents(Dir, Installing, 0, HasLinks)", acl);
+        Assert.Contains("ProtectedInstallTree(Dir, Installing, HasLinks) and not HasLinks", acl);
+
+        var uninstall = installer[installer.IndexOf("function InitializeUninstall:", StringComparison.Ordinal)..];
+        var guard = uninstall.IndexOf("else if not ProtectedInstallTree(Dir, False, HasLinks) then", StringComparison.Ordinal);
+        var skipLinked = uninstall.IndexOf("else if HasLinks then", StringComparison.Ordinal);
+        Assert.True(guard >= 0 && skipLinked > guard && skipLinked < uninstall.IndexOf("Exec(Launcher, '--silo-check-uninstall'", StringComparison.Ordinal));
+        Assert.Contains("continuing uninstall without launcher cleanup", uninstall[guard..skipLinked]);
+        Assert.DoesNotContain("Result := False", uninstall[guard..skipLinked]);
+        var cleanup = installer[installer.IndexOf("procedure CurUninstallStepChanged(", StringComparison.Ordinal)
+            ..installer.IndexOf("procedure CheckCreatedInstallDirectory;", StringComparison.Ordinal)];
+        guard = cleanup.IndexOf("ProtectedInstallDirectory(Dir, False) then", StringComparison.Ordinal);
+        Assert.True(guard >= 0 && guard < cleanup.IndexOf("Exec(Launcher, '--silo-uninstall-owned'", StringComparison.Ordinal));
     }
 
     [Fact]

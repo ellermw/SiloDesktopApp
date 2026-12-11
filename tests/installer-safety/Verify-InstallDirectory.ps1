@@ -1,10 +1,11 @@
-param([Parameter(Mandatory=$true)][string]$ResultDirectory,[string]$InstallerSourcePath)
+param([Parameter(Mandatory=$true)][string]$ResultDirectory,[string]$InstallerSourcePath,[switch]$ProbeOnly)
 $ErrorActionPreference='Stop'
 $repo=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 $result=[IO.Path]::GetFullPath($ResultDirectory)
 if(Test-Path -LiteralPath $result){throw 'Use a fresh fixture evidence directory'}
 New-Item -ItemType Directory -Path $result|Out-Null
 $iscc=Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'
+if(!(Test-Path -LiteralPath $iscc)){$iscc=Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'}
 if(!(Test-Path -LiteralPath $iscc)){throw 'Inno Setup6 is required for this Windows runtime fixture'}
 $sourcePath=if($InstallerSourcePath){$InstallerSourcePath}else{Join-Path $repo 'installer\SiloInstaller.iss'}
 $source=[IO.File]::ReadAllText($sourcePath)
@@ -20,9 +21,28 @@ $begin=$source.IndexOf('[Code]')+6
 $end=$source.IndexOf('procedure InstallWindowsAppRuntime;',$begin)
 if($begin -lt 6 -or $end -lt $begin){throw 'Installer guard boundary missing'}
 $guard=$source.Substring($begin,$end-$begin).Replace('function PrepareToInstall(','function GuardPrepareToInstall(')
+$preflightStart=$source.IndexOf('function InitializeUninstall: Boolean;')
+$preflightEnd=$source.IndexOf('function UninstallNeedRestart: Boolean;')
+if($preflightStart -lt 0 -or $preflightEnd -le $preflightStart){throw 'Uninstall preflight boundary missing'}
+$preflight=$source.Substring($preflightStart,$preflightEnd-$preflightStart)
+$probePreflight=$preflight.Replace('function InitializeUninstall:','function GuardInitializeUninstall:')
+$fixturePrepare=@'
+function PrepareFixturePayload(var NeedsRestart: Boolean): String;
+var Dir: String;
+begin
+  Dir := RemoveBackslashUnlessRoot(ExpandFileName(ExpandConstant('{app}')));
+  Result := InstallLocationError(Dir, NeedsRestart);
+  if Result = '' then Result := PrepareInstallPayload(Dir);
+end;
+'@
 $key='Software\SiloInstallerSafetyTests\'+[Guid]::NewGuid().ToString('N')
 $keyLiteral=$key.Replace('"','""')
 $quoted=$result.Replace("'","''")
+$scratch=Join-Path ([IO.Path]::GetTempPath()) ('silo-permissions-'+[Guid]::NewGuid().ToString('N'))
+$scratchQuoted=$scratch.Replace("'","''")
+$missingName='silo-permissions-'+[Guid]::NewGuid().ToString('N')
+New-Item -ItemType Directory -Path $scratch|Out-Null
+try {
 $fixture=@"
 #define MyAppExeName "SiloPlayer.exe"
 #define MyAppName "Silo Desktop Player"
@@ -38,16 +58,124 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 Uninstallable=no
+CreateUninstallRegKey=no
 CreateAppDir=yes
 DisableProgramGroupPage=yes
 CloseApplications=no
 RestartApplications=no
 [Code]
 $guard
+$fixturePrepare
+$probePreflight
+function ProbeTickCount: Cardinal;
+  external 'GetTickCount@kernel32.dll stdcall';
+
+procedure SaveProtectionResult(const Name, Actual, Expected: String);
+begin
+  SaveStringToFile('$quoted\protection.txt', Name + ': ' + Actual + ' expected=' + Expected + #13#10, True);
+  if Actual <> Expected then RaiseException(Name + ': expected ' + Expected + ', got ' + Actual);
+end;
+
+function ProbeHasPrivilegedOwner(const Path: String): Boolean;
+var Owner, Acl, Descriptor: TWinPointer;
+begin
+  // SE_FILE_OBJECT and OWNER_SECURITY_INFORMATION.
+  if GuardSecurityInfo(Path, 1, 1, Owner, 0, Acl, 0, Descriptor) <> 0 then
+    RaiseException('Could not read the owner of ' + Path);
+  try
+    Result := PrivilegedInstallSid(Owner, False);
+  finally
+    GuardLocalFree(Descriptor);
+  end;
+end;
+
+procedure ProbeDefaultOwner;
+var Token, AdminSid: TWinPointer; User, Original: TInstallTokenSid; Required: Cardinal;
+    Target, Sample, Verdict, Expected: String;
+begin
+  if GuardOpenProcessToken(GuardCurrentProcess, `$0088, Token) = 0 then
+    RaiseException('Could not open the fixture token');
+  try
+    // TokenUser = 1. SYSTEM does not have an unprivileged user SID to simulate.
+    if (GuardGetTokenInformation(Token, 1, User, SizeOf(User), Required) = 0) or
+       (GuardGetTokenInformation(Token, TokenOwnerInformation, Original, SizeOf(Original), Required) = 0) then
+      RaiseException('Could not read the fixture token');
+    if PrivilegedInstallSid(User.Sid, False) then Exit;
+    if GuardStringToSid('S-1-5-32-544', AdminSid) = 0 then RaiseException('Could not read the Administrators SID');
+    try
+      // The lowest-privilege probe may be launched with or without an elevated token.
+      Expected := 'refused';
+      if GuardSetTokenInformation(Token, TokenOwnerInformation, AdminSid, SizeOf(AdminSid)) <> 0 then
+        Expected := 'privileged';
+      if GuardSetTokenInformation(Token, TokenOwnerInformation, User.Sid, SizeOf(User.Sid)) = 0 then
+        RaiseException('Could not set a user-owned default for the fixture token');
+      Verdict := 'refused';
+      if EnsurePrivilegedInstallOwner then
+      begin
+        Target := '$scratchQuoted\owner-probe';
+        Sample := AddBackslash(Target) + 'payload.txt';
+        if not CreateDir(Target) then RaiseException('Could not create the ownership fixture directory');
+        try
+          if not SaveStringToFile(Sample, 'fixture payload', False) then RaiseException('Could not create the ownership fixture file');
+          if ProbeHasPrivilegedOwner(Target) and ProbeHasPrivilegedOwner(Sample) then Verdict := 'privileged'
+          else Verdict := 'user-owned';
+        finally
+          DeleteFile(Sample);
+          RemoveDir(Target);
+        end;
+      end;
+    finally
+      GuardLocalFree(AdminSid);
+      if GuardSetTokenInformation(Token, TokenOwnerInformation, Original.Sid, SizeOf(Original.Sid)) = 0 then
+        RaiseException('Could not restore the fixture token owner');
+    end;
+  finally
+    GuardCloseHandle(Token);
+  end;
+  SaveProtectionResult('user-owned defaults for new install objects', Verdict, Expected);
+end;
+
+procedure ProbeProtection;
+var ReferenceDir, Verdict: String; Exists, NeedsRepair: Boolean; Start: Cardinal; Index: Integer;
+begin
+  ProbeDefaultOwner;
+  ReferenceDir := ExpandConstant('{commonpf64}\Common Files');
+  if ProtectedInstallPath(ReferenceDir, False, Exists) and Exists and
+     ProtectedInstallAcl(ReferenceDir, False, True) then Verdict := 'protected'
+  else Verdict := 'not protected';
+  SaveProtectionResult('Program Files directory', Verdict, 'protected');
+  Start := ProbeTickCount;
+  for Index := 1 to 1500 do
+    if not ProtectedInstallAcl(ReferenceDir, False, True) then RaiseException('Program Files permissions changed');
+  SaveStringToFile('$quoted\protection.txt', '1500 Program Files permission reads: ' +
+    IntToStr(ProbeTickCount - Start) + ' ms (same directory, warm cache)' + #13#10, True);
+
+  if ProtectedInstallDirectory('$scratchQuoted', True) then Verdict := 'protected'
+  else Verdict := 'not protected';
+  SaveProtectionResult('scratch folder', Verdict, 'not protected');
+  if (InstallDestinationError(AddBackslash(ReferenceDir) + '$missingName', Exists, NeedsRepair) = '') and
+     not Exists and not NeedsRepair then Verdict := 'can inherit protection'
+  else Verdict := 'refused';
+  SaveProtectionResult('missing folder under Program Files', Verdict, 'can inherit protection');
+  if InstallDestinationError('$scratchQuoted\missing', Exists, NeedsRepair) = InstallParentError then
+    Verdict := 'refused'
+  else Verdict := 'allowed';
+  SaveProtectionResult('missing folder under user-owned parent', Verdict, 'refused');
+  if EmptyInstallDirectory('$scratchQuoted') then Verdict := 'empty'
+  else Verdict := 'not empty';
+  SaveProtectionResult('empty scratch folder', Verdict, 'empty');
+  if not SaveStringToFile('$scratchQuoted\sample.txt', 'fixture data', False) then
+    RaiseException('Could not create scratch file');
+  if EmptyInstallDirectory('$scratchQuoted') then Verdict := 'empty'
+  else Verdict := 'not empty';
+  SaveProtectionResult('scratch folder with a file', Verdict, 'not empty');
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
-var GuardResult, TestDir: String;
+var GuardResult, TestDir, InstallDir: String;
     Attributes, FileError, PathError: Cardinal;
 begin
+  if not FileExists('$quoted\protection.txt') then ProbeProtection;
   TestDir := '$quoted\pending';
   if not PendingOperationsTouchDirectory(TestDir, '\??\' + Uppercase(TestDir) + '\versions\SiloPlayer.exe' + #0 + #0) then
     RaiseException('A queued delete inside the install directory was not detected');
@@ -62,7 +190,17 @@ begin
   PathError := DLLGetLastError;
   if Attributes <> `$FFFFFFFF then RaiseException('Missing fixture parent unexpectedly exists');
   SaveStringToFile('$quoted\native-errors.txt', IntToStr(FileError) + ',' + IntToStr(PathError), False);
-  GuardResult := GuardPrepareToInstall(NeedsRestart);
+  InstallDir := RemoveBackslashUnlessRoot(ExpandFileName(ExpandConstant('{app}')));
+  if CompareText(ExtractFileName(InstallDir), 'registered') = 0 then
+  begin
+    if GuardPrepareToInstall(NeedsRestart) = InstallParentError then GuardResult := 'refused'
+    else GuardResult := 'allowed';
+    SaveProtectionResult('silent prepare under unprotected ancestor', GuardResult, 'refused');
+    if GuardInitializeUninstall and not RunOwnedUninstall then GuardResult := 'allowed, launcher skipped'
+    else GuardResult := 'failed';
+    SaveProtectionResult('unprotected uninstall preflight', GuardResult, 'allowed, launcher skipped');
+  end;
+  GuardResult := PrepareFixturePayload(NeedsRestart);
   if GuardResult = '' then SaveStringToFile('$quoted\verdict.txt', 'allowed', False)
   else SaveStringToFile('$quoted\verdict.txt', 'refused', False);
   Result := 'Isolated validation is complete. This fixture never installs files.';
@@ -131,8 +269,18 @@ try {
   if(Test-Path -LiteralPath $verdict){Remove-Item -LiteralPath $verdict}
   $process=Start-Process -FilePath "$result\GuardProbe.exe" -WindowStyle Hidden -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/SP-','/NORESTART',('/DIR="'+$target+'"'),('/LOG="'+$result+'\'+$case.name+'.log"')) -PassThru
   if(!$process.WaitForExit(30000)){throw 'Isolated guard probe did not finish'}
-  if(!(Test-Path -LiteralPath $verdict)){throw "No native guard verdict for $($case.name); exit=$($process.ExitCode)"}
+  if(!(Test-Path -LiteralPath $verdict)){
+   if(Test-Path -LiteralPath "$result\protection.txt"){Get-Content -LiteralPath "$result\protection.txt"}
+   throw "No native guard verdict for $($case.name); exit=$($process.ExitCode)"
+  }
   $actual=[IO.File]::ReadAllText($verdict)
+  if($case.name -eq 'registered'){
+   $preflightLog=[IO.File]::ReadAllText("$result\registered.log")
+   if(!$preflightLog.Contains('The installation folder is not protected; continuing uninstall without launcher cleanup.') -or
+      $preflightLog.Contains('Silo uninstall preflight could not start')){
+    throw 'The dry uninstall preflight did not skip the launcher'
+   }
+  }
   if([IO.File]::ReadAllText("$result\native-errors.txt") -ne '2,3'){throw 'Inno did not capture ERROR_FILE_NOT_FOUND/ERROR_PATH_NOT_FOUND immediately after the native calls'}
   $preserved=if($case.name -eq 'silo-leftover'){
    # Allowed only after Setup removed the proven leftovers; nothing else is required to go.
@@ -154,8 +302,10 @@ try {
  try{$registry.DeleteSubKeyTree($key,$false)}finally{$registry.Dispose()}
 }
 $receipts|ConvertTo-Json -Depth 5|Set-Content "$result\receipt.json"
+Get-Content -LiteralPath "$result\protection.txt"
 $receipts|ForEach-Object{Write-Output (($_.name)+': '+($_.actual)+' expected='+($_.expected))}
 if(@($receipts|Where-Object{!$_.passed}).Count){throw 'Installer directory guard regression'}
+if($ProbeOnly){return}
 
 # Exercise install/upgrade/uninstall order with an unrelated fixture AppId,
 # dummy files and lowest privileges. No app, SDK, firewall, protocol or shortcut
@@ -164,13 +314,17 @@ $fullId='SiloInstallerSafety-'+[Guid]::NewGuid().ToString('N')
 $fullKey='Software\Microsoft\Windows\CurrentVersion\Uninstall\'+$fullId+'_is1'
 $fullTarget=Join-Path $result 'full-install'
 [IO.File]::WriteAllText("$result\dummy-payload.bin",'synthetic payload; never executed')
-$fullGuard=$guard.Replace('function GuardPrepareToInstall(','function PrepareToInstall(')
+$fullGuard=$guard+$fixturePrepare+@'
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  // Exercise the payload lifecycle with dummy files under lowest privileges.
+  // The no-install probe above exercises the machine destination checks.
+  Result := PrepareFixturePayload(NeedsRestart);
+end;
+'@
 $installDelete=[regex]::Match($source,'(?ms)^\[InstallDelete\]\s*\r?\n(.*?)(?=^\[|\z)').Value
 $uninstallLogMode=[regex]::Match($source,'(?m)^UninstallLogMode=.*$').Value
-$preflightStart=$source.IndexOf('function InitializeUninstall: Boolean;')
-$preflightEnd=$source.IndexOf('function UninstallNeedRestart: Boolean;')
-if($preflightStart -lt 0 -or $preflightEnd -le $preflightStart){throw 'Uninstall preflight boundary missing'}
-$preflight=$source.Substring($preflightStart,$preflightEnd-$preflightStart)
 $fullTemplate=@"
 #define MyAppExeName "SiloPlayer.exe"
 #define MyAppName "Silo Desktop Player"
@@ -260,8 +414,9 @@ New-Item -ItemType Directory -Path ("$fullTarget\.silo-update\staging\"+[Guid]::
 [IO.File]::WriteAllText("$fullTarget\foreign-on-uninstall.txt",'unrelated file in the dedicated folder')
 Invoke-FixtureUninstall 'full-uninstall.log'
 $uninstallLog=[IO.File]::ReadAllText("$result\full-uninstall.log")
-if(!$uninstallLog.Contains('Silo uninstall preflight could not start') -or $uninstallLog.Contains('Silo uninstall cleanup')){
- throw 'Uninstall did not fall back to Inno cleanup after the non-executable launcher failed preflight'
+if(!$uninstallLog.Contains('The installation folder is not protected; continuing uninstall without launcher cleanup.') -or
+   $uninstallLog.Contains('Silo uninstall preflight could not start') -or $uninstallLog.Contains('Silo uninstall cleanup')){
+ throw 'Uninstall did not skip the launcher and continue with Inno cleanup in the unprotected folder'
 }
 if(Test-Path -LiteralPath $fullTarget){throw ('Uninstall left the installation folder: '+(Get-FixtureRemainder))}
 if([IO.File]::ReadAllText("$linkTarget\outside.txt") -ne 'outside the installation; preserve'){throw 'Uninstall deleted through a junction'}
@@ -278,5 +433,14 @@ Invoke-FixtureUninstall 'full-uninstall-after-leftovers.log'
 if(Test-Path -LiteralPath $fullTarget){throw ('Second uninstall left the installation folder: '+(Get-FixtureRemainder))}
 $hash=[Security.Cryptography.SHA256]::Create();$stream=[IO.File]::OpenRead($sourcePath)
 try{$sourceHash=[BitConverter]::ToString($hash.ComputeHash($stream)).Replace('-','')}finally{$stream.Dispose();$hash.Dispose()}
-[pscustomobject]@{appId=$fullId;setupPrivileges='lowest';sourceSha256=$sourceHash;productionIdentityMatchesUpdater=$true;freshInstall=$true;registeredUpgrade=$true;foreignFilePreservedOnUpgrade=$true;versionedPayloadRemoved=$true;installFolderRemovedOnUninstall=$true;linkTargetPreservedOnUninstall=$true;installedOverLeftovers=$true;uninstallLogClosedBeforeCleanup=$true;productionAppChanged=$false}|ConvertTo-Json|Set-Content "$result\install-upgrade-uninstall.json"
+[pscustomobject]@{appId=$fullId;setupPrivileges='lowest';sourceSha256=$sourceHash;productionIdentityMatchesUpdater=$true;freshInstall=$true;registeredUpgrade=$true;foreignFilePreservedOnUpgrade=$true;versionedPayloadRemoved=$true;installFolderRemovedOnUninstall=$true;linkTargetPreservedOnUninstall=$true;installedOverLeftovers=$true;uninstallLogClosedBeforeCleanup=$true;launcherSkippedForUnprotectedFolder=$true;productionAppChanged=$false}|ConvertTo-Json|Set-Content "$result\install-upgrade-uninstall.json"
 Write-Output 'PASS: isolated fresh install and registered migration keep unrelated additions; uninstall removes the dedicated folder without following links; a reinstall over leftovers proceeds.'
+}finally{
+ foreach($name in @('GuardProbe.exe','FullFixtureLegacy.exe','FullFixtureCurrent.exe')){
+  $output=Join-Path $result $name
+  if(Test-Path -LiteralPath $output){Remove-Item -LiteralPath $output}
+ }
+ $sample=Join-Path $scratch 'sample.txt'
+ if(Test-Path -LiteralPath $sample){Remove-Item -LiteralPath $sample}
+ [IO.Directory]::Delete($scratch)
+}
