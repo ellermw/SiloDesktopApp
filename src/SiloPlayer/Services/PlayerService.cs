@@ -9643,7 +9643,7 @@ public partial class PlayerService : IDisposable
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "SiloPlayer", "live-subtitles");
             Directory.CreateDirectory(folder);
-            _liveSubtitlePath = Path.Combine(folder, $"{session.SessionId}-{jobId}.vtt");
+            _liveSubtitlePath = Path.Combine(folder, LiveSubtitleFile.NameFor(session.SessionId, jobId));
             WriteLiveSubtitleFileLocked();
 
             SendTranslationBufferingState(true, label);
