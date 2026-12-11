@@ -17,7 +17,7 @@ This local test build adds a SiloCast receiver to Silo for Windows. It implement
 - Discovery and initial launch; resume a partly watched item and start another from the beginning.
 - Pause/resume, seek, volume/mute, audio tracks, subtitles/off, subtitle delay/position, quality, aspect and speed.
 - Next episode and automatic next episode; confirm progress belongs to the phone's selected profile.
-- Disconnect the phone: media should continue. Reconnect and resume control. Let the app minimize and verify controls still work.
+- Disconnect the phone: media should continue. Reconnect and resume control. Launching again after a reconnect reuses the approved profile only with the resume token the PC gave that phone; otherwise the phone asks for a new approval. Let the app minimize and verify controls still work.
 - Start playback from the desktop while a remote movie plays: the desktop should take over using its own profile.
 - Stop remote playback, use **Disconnect phone** in desktop settings, disable SiloCast, and close the desktop app. Confirm the server session stops and saved desktop login/profile stay intact.
 - Change phone profiles while preparing playback; canceled/denied handoffs should leave existing playback untouched.

@@ -280,6 +280,78 @@ public sealed class ReceiverTests
         await ReceiverFixture.EventuallyAsync(() => f.Advertisement.Publications.Last()["playing"] == "0");
     }
 
+    [Fact]
+    public async Task CopiedDeviceIdCannotReuseTheApprovedIdentityWithoutANewApproval()
+    {
+        await using var f = await ReceiverFixture.StartAsync();
+        var phone = await f.ConnectAsync();
+        await f.PrepareAndLaunchAsync(phone);
+        var authority = f.Player.ActiveAuthority;
+        var stranger = await f.ConnectAsync();
+        var approval = f.EnqueueApproval("remote-profile", blocked: true);
+        await stranger.SendAsync(Offer("reuse-request", "remote-profile"));
+        // A fresh server approval is required instead of an immediate reused handoff_ready.
+        await stranger.WaitAsync(m => Type(m) == "handoff_challenge");
+        await approval.PollEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.DoesNotContain(stranger.Pending(), m => Type(m) == "handoff_ready");
+        Assert.Same(authority, f.Player.ActiveAuthority);
+        Assert.Single(f.Player.Launches);
+    }
+
+    [Fact]
+    public async Task ApprovedPhoneReconnectsWithItsResumeTokenAndControlsAgain()
+    {
+        await using var f = await ReceiverFixture.StartAsync();
+        var phone = await f.ConnectAsync(resumeTokens: true);
+        var ready = await f.PrepareAndLaunchAsync(phone);
+        var token = ready["resumeToken"]!.GetValue<string>();
+        var originalAuth = f.Player.ActiveAuthority.Auth;
+        await phone.DisposeAsync();
+        await ReceiverFixture.EventuallyAsync(() => ReceiverFixture.Field(f.Receiver, "_controller") == null);
+        var reconnected = await f.ConnectAsync(resumeTokens: true);
+        var offer = Offer("resume-request", "remote-profile");
+        offer["handoffOffer"]!["resumeToken"] = token;
+        // No queued HTTP approval: attempting another real handoff fails this scenario.
+        await reconnected.SendAsync(offer);
+        var reused = await reconnected.WaitAsync(m => Type(m) == "handoff_ready");
+        Assert.True(reused["handoffReady"]!["reused"]!.GetValue<bool>());
+        Assert.Equal(token, reused["handoffReady"]!["resumeToken"]!.GetValue<string>());
+        await reconnected.WaitAsync(m => Type(m) == "state");
+        await reconnected.SendAsync(SiloCastProtocol.CreateMessage("control", "control", new JsonObject { ["name"] = "pause" }));
+        await ReceiverFixture.EventuallyAsync(() => f.Player.Controls.Count == 1);
+        Assert.Equal(("pause", "remote-profile"), Assert.Single(f.Player.Controls));
+        Assert.Same(originalAuth, f.Player.ActiveAuthority.Auth);
+    }
+
+    [Fact]
+    public async Task PhoneThatDidNotListResumeTokensIsNeverSentOne()
+    {
+        await using var f = await ReceiverFixture.StartAsync();
+        var phone = await f.ConnectAsync();
+        Assert.Contains(phone.Hello["hello"]!["features"]!.AsArray(), feature => feature?.GetValue<string>() == "resume_token");
+        var ready = await f.PrepareAndLaunchAsync(phone);
+        Assert.False(ready.ContainsKey("resumeToken"));
+        await phone.SendAsync(Offer("reuse-request", "remote-profile"));
+        var reused = await phone.WaitAsync(m => Type(m) == "handoff_ready");
+        Assert.True(reused["handoffReady"]!["reused"]!.GetValue<bool>());
+        Assert.False(reused["handoffReady"]!.AsObject().ContainsKey("resumeToken"));
+    }
+
+    [Fact]
+    public async Task NewConnectionNamingTheCastServerStillReceivesStateAndControls()
+    {
+        // Official receiver: a phone whose hello names the receiver's current server may watch and control.
+        // Only reusing the temporary identity is bound to the handoff connection or its resume token.
+        await using var f = await ReceiverFixture.StartAsync();
+        var phone = await f.ConnectAsync();
+        await f.PrepareAndLaunchAsync(phone);
+        var second = await f.ConnectAsync();
+        await second.WaitAsync(m => Type(m) == "state");
+        await second.SendAsync(SiloCastProtocol.CreateMessage("control", "control", new JsonObject { ["name"] = "pause" }));
+        await ReceiverFixture.EventuallyAsync(() => f.Player.Controls.Count == 1);
+        Assert.Equal(("pause", "remote-profile"), Assert.Single(f.Player.Controls));
+    }
+
     internal const string RemoteUrl = "https://remote.test";
     internal const string LocalUrl = "https://local.test";
     internal static string RemoteId => SiloCastProtocol.ServerId(RemoteUrl);
@@ -330,9 +402,9 @@ internal sealed class ReceiverFixture : IAsyncDisposable
         try { await EventuallyAsync(() => fixture.Advertisement.Port != 0); return fixture; }
         catch { await fixture.DisposeAsync(); throw; }
     }
-    public async Task<PhonePeer> ConnectAsync()
+    public async Task<PhonePeer> ConnectAsync(bool resumeTokens = false)
     {
-        var peer = await PhonePeer.ConnectAsync(Advertisement.Port);
+        var peer = await PhonePeer.ConnectAsync(Advertisement.Port, resumeTokens);
         _phones.Add(peer);
         await EventuallyAsync(() => Field(Receiver, "_controller") != null);
         return peer;
@@ -344,18 +416,20 @@ internal sealed class ReceiverFixture : IAsyncDisposable
         _approvals.Enqueue(approval);
         return approval;
     }
-    public async Task PrepareAsync(PhonePeer peer, string request, string profile)
+    public async Task<JsonObject> PrepareAsync(PhonePeer peer, string request, string profile)
     {
         EnqueueApproval(profile);
         await peer.SendAsync(ReceiverTests.Offer(request, profile));
         var ready = await peer.WaitAsync(m => ReceiverTests.Type(m) == "handoff_ready" && m["handoffReady"]?["requestId"]?.GetValue<string>() == request);
         Assert.Equal(profile, ready["handoffReady"]!["profileId"]!.GetValue<string>());
+        return ready["handoffReady"]!.AsObject();
     }
-    public async Task PrepareAndLaunchAsync(PhonePeer peer)
+    public async Task<JsonObject> PrepareAndLaunchAsync(PhonePeer peer)
     {
-        await PrepareAsync(peer, "request-remote", "remote-profile");
+        var ready = await PrepareAsync(peer, "request-remote", "remote-profile");
         await peer.SendAsync(ReceiverTests.Launch("remote-movie"));
         await EventuallyAsync(() => Player.Launches.Count == 1);
+        return ready;
     }
     public static object? Field(object value, string name) => value.GetType().GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(value);
     public static async Task EventuallyAsync(Func<bool> condition)
@@ -439,7 +513,7 @@ internal sealed class PhonePeer : IAsyncDisposable
     private Task _reader = Task.CompletedTask;
     private int _disposed;
     public JsonObject Hello { get; private set; } = null!;
-    public static async Task<PhonePeer> ConnectAsync(int port)
+    public static async Task<PhonePeer> ConnectAsync(int port, bool resumeTokens = false)
     {
         var peer = new PhonePeer();
         await peer._tcp.ConnectAsync(IPAddress.Loopback, port);
@@ -459,10 +533,18 @@ internal sealed class PhonePeer : IAsyncDisposable
         await peer.SendAsync(SiloCastProtocol.CreateMessage("hello", "hello", new JsonObject
         {
             ["role"] = "phone", ["deviceId"] = "phone-device", ["deviceName"] = "Test phone",
-            ["serverId"] = ReceiverTests.RemoteId, ["serverIdentity"] = "remote-deployment", ["supportedVersions"] = new JsonArray(2)
+            ["serverId"] = ReceiverTests.RemoteId, ["serverIdentity"] = "remote-deployment", ["supportedVersions"] = new JsonArray(2),
+            ["features"] = resumeTokens ? new JsonArray("close_reason", "resume_token") : new JsonArray()
         }));
         await peer.BarrierAsync();
         return peer;
+    }
+    /// <summary>Messages already received and not yet consumed, without waiting.</summary>
+    public List<JsonObject> Pending()
+    {
+        var pending = new List<JsonObject>();
+        while (_received.Reader.TryRead(out var message)) pending.Add(message);
+        return pending;
     }
     private async Task ReadLoopAsync()
     {

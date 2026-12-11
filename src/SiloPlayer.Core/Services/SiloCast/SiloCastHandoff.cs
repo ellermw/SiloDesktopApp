@@ -30,6 +30,10 @@ public sealed class SiloCastIdentity : IDisposable
     public string ProfileName { get; internal set; } = "";
     public string ServerName { get; internal set; } = "";
     public string? ControllerDeviceId { get; set; }
+    /// <summary>The receiver connection whose approved handoff produced this identity, or that later proved it holds it.</summary>
+    public Guid? ControllerConnectionId { get; set; }
+    /// <summary>The receiver-issued proof a later connection presents to reuse this identity without another approval.</summary>
+    public string? ResumeToken { get; set; }
     public string RequestId { get; internal set; } = "";
     public void Dispose()
     {
