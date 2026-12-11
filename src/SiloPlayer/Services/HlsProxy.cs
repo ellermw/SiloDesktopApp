@@ -489,8 +489,11 @@ public sealed class HlsProxy : IDisposable
 
     private string CreateLocalResourceUrl(string value, Uri playlistUri, Dictionary<string, string> resources)
     {
-        if (!Uri.TryCreate(playlistUri, value.Trim(), out var remote) || !PlaybackDeliveryUrl.IsHttpUrl(remote))
-            throw new InvalidDataException("The HLS playlist contained an invalid media URL.");
+        // Only http(s) addresses are fetched through this proxy. Anything else
+        // stays as the playlist wrote it and never carries a credential.
+        value = value.Trim();
+        if (!Uri.TryCreate(playlistUri, value, out var remote) || !PlaybackDeliveryUrl.IsHttpUrl(remote))
+            return value;
 
         // mpv may log playlist URLs. Keep upstream credentials inside this
         // proxy and expose only a route that expires when playback stops.

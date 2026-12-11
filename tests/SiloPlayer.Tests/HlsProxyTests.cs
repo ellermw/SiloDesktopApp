@@ -117,6 +117,21 @@ public sealed class HlsProxyTests
     }
 
     [Fact]
+    public async Task AnAddressThatIsNotHttpStaysAsThePlaylistWroteIt()
+    {
+        const string key = "#EXT-X-KEY:METHOD=AES-128,URI=\"data:text/plain;base64,AAAA\"";
+        var handler = new RecordingHandler(_ => Playlist("#EXTM3U\n" + key + "\nsegment.ts\n"));
+        using var proxy = new HlsProxy("https://server.test/master.m3u8", new Uri("https://server.test"),
+            () => "account-token", handler);
+        using var player = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+
+        var playlist = await player.GetStringAsync(proxy.Start());
+
+        Assert.Contains(key, playlist);
+        Assert.StartsWith("/resource?k=", ResourceLine(playlist));
+    }
+
+    [Fact]
     public async Task OversizedPlaylistFailsOnceAndTheProxyStillServesRequests()
     {
         var attempts = 0;
