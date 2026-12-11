@@ -1,3 +1,5 @@
+using System.Reflection;
+using SiloPlayer.Core.Models;
 using SiloPlayer.Core.Services;
 
 namespace SiloPlayer.Tests;
@@ -151,6 +153,39 @@ public sealed class SettingsPersistenceSafetyTests : IDisposable
 
             Assert.Equal(20, new SettingsService(_directory).Load().PlayerVolume);
         }
+    }
+
+    [Fact]
+    public async Task OlderSynchronousSaveDoesNotUndoNewerBackgroundTextWeight()
+    {
+        var service = new SettingsService(_directory);
+        var stronger = new AppSettings { UiTextWeight = "strong" };
+        var normal = new AppSettings();
+        var notifications = 0;
+        service.TextWeightChanged += () => Interlocked.Increment(ref notifications);
+
+        // Let the older save take its snapshot, but keep it from completing until after
+        // the newer background save takes its snapshot and records the normal weight.
+        var fileLock = typeof(SettingsService).GetField("_fileLock", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(service)!;
+        Task older;
+        Task newer;
+        bool snapshotTaken;
+        lock (fileLock)
+        {
+            older = Task.Factory.StartNew(() => service.Save(stronger), CancellationToken.None,
+                TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            snapshotTaken = SpinWait.SpinUntil(() => ReferenceEquals(service.Load(), stronger), TimeSpan.FromSeconds(5));
+            newer = service.SaveInBackground(normal);
+        }
+
+        await Task.WhenAll(older, newer);
+
+        Assert.True(snapshotTaken, "The older save must take its snapshot first.");
+        Assert.Equal(normal.UiTextWeight, new SettingsService(_directory).Load().UiTextWeight);
+        Assert.Equal(0, notifications);
+        service.Save(stronger);
+        Assert.Equal(1, notifications);
     }
 
     [Fact]
