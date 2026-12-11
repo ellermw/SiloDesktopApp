@@ -21,6 +21,10 @@ public class SettingsService
     private readonly object _lock = new();
     private AppSettings? _cached;
     private bool _savedBolderText;
+    private long _textWeightRevision;
+    private readonly object _fileLock = new();
+    private long _snapshotRevision;
+    private long _writtenRevision;
 
     public event Action? TextWeightChanged;
 
@@ -85,17 +89,63 @@ public class SettingsService
 
     public void Save(AppSettings settings)
     {
+        var (json, revision, bolderText, _) = TakeSnapshot(settings);
+        if (!WriteIfNewest(json, revision)) return;
+
         bool weightChanged;
+        lock (_lock)
+            weightChanged = NoteSavedTextWeight(revision, bolderText);
+        if (weightChanged) TextWeightChanged?.Invoke();
+    }
+
+    /// <summary>
+    /// Saves like <see cref="Save"/>, but only takes the snapshot on the calling thread; the disk
+    /// write and its flush run on a background thread. For frequent, low-stakes values (the player
+    /// volume) changed from the UI thread. A later save always wins: an older snapshot that reaches
+    /// the disk step after a newer one is dropped. The task fails if the write fails.
+    /// </summary>
+    public Task SaveInBackground(AppSettings settings)
+    {
+        var (json, revision, _, weightChanged) = TakeSnapshot(settings, noteTextWeight: true);
+        if (weightChanged) TextWeightChanged?.Invoke();
+        return Task.Run(() => WriteIfNewest(json, revision));
+    }
+
+    private (string Json, long Revision, bool BolderText, bool WeightChanged) TakeSnapshot(
+        AppSettings settings, bool noteTextWeight = false)
+    {
         lock (_lock)
         {
             _cached = settings;
             var json = JsonSerializer.Serialize(settings, JsonOptions);
-            WriteAtomically(json);
+            var revision = ++_snapshotRevision;
             var bolderText = settings.UiTextWeight == "strong";
-            weightChanged = _savedBolderText != bolderText;
-            _savedBolderText = bolderText;
+            return (json, revision, bolderText, noteTextWeight && NoteSavedTextWeight(revision, bolderText));
         }
-        if (weightChanged) TextWeightChanged?.Invoke();
+    }
+
+    // Called with _lock held. A synchronous write may finish after a newer snapshot has
+    // already recorded its weight, including when that newer snapshot did not change it.
+    private bool NoteSavedTextWeight(long revision, bool bolderText)
+    {
+        if (revision <= _textWeightRevision) return false;
+        _textWeightRevision = revision;
+        var changed = _savedBolderText != bolderText;
+        _savedBolderText = bolderText;
+        return changed;
+    }
+
+    // Snapshots are numbered in the order they were taken. The file lock is separate from the
+    // cache lock so a reader on the UI thread never waits for a background flush.
+    private bool WriteIfNewest(string json, long revision)
+    {
+        lock (_fileLock)
+        {
+            if (revision <= _writtenRevision) return false;
+            WriteAtomically(json);
+            _writtenRevision = revision;
+            return true;
+        }
     }
 
     // Write a complete sibling file, then rename over the original, so a crash

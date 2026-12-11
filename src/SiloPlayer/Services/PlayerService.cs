@@ -306,7 +306,7 @@ public partial class PlayerService : IDisposable
             _volumeSaveTimer = dispatcher.CreateTimer();
             _volumeSaveTimer.Interval = TimeSpan.FromMilliseconds(500);
             _volumeSaveTimer.IsRepeating = false;
-            _volumeSaveTimer.Tick += (_, _) => SaveVolumeStateNow();
+            _volumeSaveTimer.Tick += (_, _) => SaveVolumeStateInBackground();
         }
         _volumeSaveTimer.Stop();
         _volumeSaveTimer.Start();
@@ -331,6 +331,36 @@ public partial class PlayerService : IDisposable
             Volatile.Write(ref _savedVolumeRevision, revision);
         }
         catch { /* non-fatal — volume persistence is best-effort */ }
+    }
+
+    // The settled-input save. It runs on the UI thread while the player is open, so only the
+    // snapshot is taken here; the disk write and its flush happen off the dispatcher. Until that
+    // write has finished the revision still counts as pending, so close and shutdown save it
+    // synchronously as before.
+    private void SaveVolumeStateInBackground()
+    {
+        try { _volumeSaveTimer?.Stop(); } catch { /* Shutdown may run off the dispatcher. */ }
+        try
+        {
+            var revision = Volatile.Read(ref _volumeSaveRevision);
+            var settings = _settingsService.Load();
+            settings.PlayerVolume = Volume;
+            settings.PlayerMuted = IsMuted;
+            _ = _settingsService.SaveInBackground(settings).ContinueWith(write =>
+            {
+                if (write.IsCompletedSuccessfully) MarkVolumeRevisionSaved(revision);
+                else _ = write.Exception; // non-fatal — volume persistence is best-effort
+            }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }
+        catch { /* non-fatal — volume persistence is best-effort */ }
+    }
+
+    // Background writes can finish out of order; never move the saved mark backwards.
+    private void MarkVolumeRevisionSaved(long revision)
+    {
+        long saved;
+        while ((saved = Volatile.Read(ref _savedVolumeRevision)) < revision &&
+               Interlocked.CompareExchange(ref _savedVolumeRevision, revision, saved) != saved) { }
     }
 
     private void FlushVolumeStateOnClose()

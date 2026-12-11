@@ -1,3 +1,5 @@
+using System.Reflection;
+using SiloPlayer.Core.Models;
 using SiloPlayer.Core.Services;
 
 namespace SiloPlayer.Tests;
@@ -119,6 +121,87 @@ public sealed class SettingsPersistenceSafetyTests : IDisposable
         File.WriteAllText(SettingsPath + ".tmp", "{\"siloCast");
 
         Assert.False(new SettingsService(_directory).Load().SiloCastEnabled);
+    }
+
+    [Fact]
+    public async Task ABackgroundSaveReachesTheFileAndLeavesNoTemporaryCopy()
+    {
+        var service = new SettingsService(_directory);
+        var settings = service.Load();
+        settings.PlayerVolume = 37;
+
+        await service.SaveInBackground(settings);
+
+        Assert.Equal(37, new SettingsService(_directory).Load().PlayerVolume);
+        Assert.False(File.Exists(SettingsPath + ".tmp"));
+    }
+
+    [Fact]
+    public async Task AnOlderBackgroundSaveNeverReplacesALaterSave()
+    {
+        // The volume save snapshots on the UI thread and writes later. Whichever write reaches the
+        // disk step second, the later snapshot must be what the file holds.
+        for (var attempt = 0; attempt < 25; attempt++)
+        {
+            var service = new SettingsService(_directory);
+            var settings = service.Load();
+            settings.PlayerVolume = 10;
+            var background = service.SaveInBackground(settings);
+            settings.PlayerVolume = 20;
+            service.Save(settings);
+            await background;
+
+            Assert.Equal(20, new SettingsService(_directory).Load().PlayerVolume);
+        }
+    }
+
+    [Fact]
+    public async Task OlderSynchronousSaveDoesNotUndoNewerBackgroundTextWeight()
+    {
+        var service = new SettingsService(_directory);
+        var stronger = new AppSettings { UiTextWeight = "strong" };
+        var normal = new AppSettings();
+        var notifications = 0;
+        service.TextWeightChanged += () => Interlocked.Increment(ref notifications);
+
+        // Let the older save take its snapshot, but keep it from completing until after
+        // the newer background save takes its snapshot and records the normal weight.
+        var fileLock = typeof(SettingsService).GetField("_fileLock", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(service)!;
+        Task older;
+        Task newer;
+        bool snapshotTaken;
+        lock (fileLock)
+        {
+            older = Task.Factory.StartNew(() => service.Save(stronger), CancellationToken.None,
+                TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            snapshotTaken = SpinWait.SpinUntil(() => ReferenceEquals(service.Load(), stronger), TimeSpan.FromSeconds(5));
+            newer = service.SaveInBackground(normal);
+        }
+
+        await Task.WhenAll(older, newer);
+
+        Assert.True(snapshotTaken, "The older save must take its snapshot first.");
+        Assert.Equal(normal.UiTextWeight, new SettingsService(_directory).Load().UiTextWeight);
+        Assert.Equal(0, notifications);
+        service.Save(stronger);
+        Assert.Equal(1, notifications);
+    }
+
+    [Fact]
+    public async Task BackgroundSavesTakenInOrderEndOnTheLastOne()
+    {
+        var service = new SettingsService(_directory);
+        var settings = service.Load();
+        var writes = new List<Task>();
+        for (var volume = 1; volume <= 40; volume++)
+        {
+            settings.PlayerVolume = volume;
+            writes.Add(service.SaveInBackground(settings));
+        }
+        await Task.WhenAll(writes);
+
+        Assert.Equal(40, new SettingsService(_directory).Load().PlayerVolume);
     }
 
     public void Dispose()
