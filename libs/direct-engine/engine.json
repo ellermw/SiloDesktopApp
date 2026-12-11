@@ -1,9 +1,9 @@
 {
   "file": "SiloPlayer.DirectEngine.exe",
-  "sha256": "3fb84266d161617806ad286739cc29fc212658711b224cb92dc88f1fc659e61f",
-  "length": 14582784,
+  "sha256": "1606a1e0197625f52f9a691eb57909c147db388c919d512fd9343e6c96fa4bde",
+  "length": 14583808,
   "hash_of": "the binary as built, before code signing",
-  "source_sha256": "3c83c7faab892372a001f30e814e23a03887caf9079561dac20c589910ff4af1",
+  "source_sha256": "4811787022c5e8fd69b25615a5d1ae2c86edd940b4310dcf3a0ebdf7c2437c3f",
   "go_version": "go1.27.5",
   "goos": "windows",
   "goarch": "amd64",
