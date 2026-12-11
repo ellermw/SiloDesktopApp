@@ -17,6 +17,7 @@ public sealed class TrailerWebPlayer(Border host)
     private Task<CoreWebView2Environment>? _viewEnvironment;
     private Task? _ready;
     private int _request;
+    private int _viewGeneration;
 
     private bool EnvironmentInvalidated => _viewEnvironment != null && !ReferenceEquals(_environment, _viewEnvironment);
     private CoreWebView2 Core => (host.Child as WebView2)?.CoreWebView2
@@ -28,7 +29,7 @@ public sealed class TrailerWebPlayer(Border host)
         if (!TrailerEmbedPolicy.IsSafeYouTubeKey(key)) return;
         var request = ++_request;
         if (EnvironmentInvalidated) ResetView();
-        var ready = _ready ??= InitializeAsync();
+        var ready = _ready ??= InitializeAsync(_viewGeneration);
         try
         {
             await ready;
@@ -39,7 +40,8 @@ public sealed class TrailerWebPlayer(Border host)
         }
         catch
         {
-            if (ReferenceEquals(_ready, ready)) ResetView();
+            if (request != _request) return;
+            ResetView();
             throw;
         }
     }
@@ -57,10 +59,17 @@ public sealed class TrailerWebPlayer(Border host)
         catch (Exception) { ResetView(); } // The process can die before its exit callbacks arrive.
     }
 
-    private void ResetView()
+    public void Close()
     {
+        _request++;
+        ResetView(invalidateEnvironment: false);
+    }
+
+    private void ResetView(bool invalidateEnvironment = true)
+    {
+        _viewGeneration++;
         _ready = null;
-        if (ReferenceEquals(_environment, _viewEnvironment)) _environment = null;
+        if (invalidateEnvironment && ReferenceEquals(_environment, _viewEnvironment)) _environment = null;
         _viewEnvironment = null;
 
         // A dead controller cannot be reused. Leave the host ready for a new one.
@@ -70,10 +79,12 @@ public sealed class TrailerWebPlayer(Border host)
         host.Child = null;
     }
 
-    private async Task InitializeAsync()
+    private async Task InitializeAsync(int generation)
     {
+        if (_environment is { IsCompleted: true, IsCompletedSuccessfully: false }) _environment = null;
         var environmentTask = _viewEnvironment = _environment ??= CreateEnvironmentAsync();
         var environment = await environmentTask;
+        if (generation != _viewGeneration) return;
         if (!ReferenceEquals(_environment, environmentTask))
             throw new InvalidOperationException("The trailer browser environment was invalidated.");
         var view = new WebView2 { DefaultBackgroundColor = Microsoft.UI.Colors.Black };
@@ -81,6 +92,7 @@ public sealed class TrailerWebPlayer(Border host)
         Localized.SetName(view, "web.detail.trailers.playerDescription");
         host.Child = view;
         await view.EnsureCoreWebView2Async(environment);
+        if (generation != _viewGeneration) return;
         if (!ReferenceEquals(_environment, environmentTask))
             throw new InvalidOperationException("The trailer browser environment was invalidated.");
         var core = Core;

@@ -282,6 +282,66 @@ public sealed class RealtimeReadOwnershipTests
     }
 
     [Theory]
+    [InlineData("rating")]
+    [InlineData("similar")]
+    [InlineData("seasons")]
+    [InlineData("episodes")]
+    public async Task LeavingDetailCancelsTheCompanionHttpReadWithoutShowingFailure(string companion)
+    {
+        using var f = new Fixture();
+        await f.Vm.LoadInLibraryAsync(Series, 7).WaitAsync(TimeSpan.FromSeconds(5));
+        f.Wire.HoldViewerReads = companion == "rating";
+        f.Wire.HoldSimilar = companion == "similar";
+        f.Wire.HoldSeasons = companion == "seasons";
+        f.Wire.HoldEpisodes = companion == "episodes";
+        var loading = companion switch
+        {
+            "rating" => f.Vm.LoadRatingCommand.ExecuteAsync(null),
+            "similar" => f.Vm.LoadSimilarCommand.ExecuteAsync(null),
+            "seasons" => f.Vm.LoadSeasonsCommand.ExecuteAsync(null),
+            _ => f.Vm.SelectSeasonCommand.ExecuteAsync(1)
+        };
+        var read = await f.Wire.NextAsync();
+
+        f.Vm.CancelPendingLoads();
+        await read.Settled.WaitAsync(TimeSpan.FromSeconds(5));
+        await loading.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(read.Token.IsCancellationRequested);
+        Assert.False(f.Vm.SimilarLoadFailed);
+        Assert.False(f.Vm.SeasonsLoadFailed);
+        Assert.False(f.Vm.EpisodesLoadFailed);
+        Assert.Null(f.Vm.ErrorMessage);
+    }
+
+    [Fact]
+    public async Task SharedDetailHttpReadCancelsOnlyAfterTheLastVisitLeavesAndCanRetry()
+    {
+        using var f = new Fixture();
+        f.Wire.HoldDetails = true;
+        using var firstVisit = new CancellationTokenSource();
+        using var secondVisit = new CancellationTokenSource();
+        var first = f.Cache.GetAsync(Series, 7, firstVisit.Token);
+        var read = await f.Wire.NextAsync();
+        var second = f.Cache.GetSnapshotAsync(Series, 7, secondVisit.Token);
+
+        firstVisit.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.False(read.Token.IsCancellationRequested);
+        Assert.Equal(1, f.Wire.DetailReads);
+
+        secondVisit.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => second.WaitAsync(TimeSpan.FromSeconds(5)));
+        await read.Settled.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(read.Token.IsCancellationRequested);
+
+        var retry = f.Cache.GetSnapshotAsync(Series, 7, CancellationToken.None);
+        (await f.Wire.NextAsync()).Release();
+        Assert.Equal(Series, (await retry.WaitAsync(TimeSpan.FromSeconds(5))).ContentId);
+        Assert.Equal(2, f.Wire.DetailReads);
+    }
+
+    [Theory]
     [InlineData(true, "context")]
     [InlineData(false, "context")]
     [InlineData(true, "profile")]
@@ -1909,7 +1969,7 @@ public sealed class RealtimeReadOwnershipTests
         internal string? DetailSeriesId;
         internal bool Played;
         internal string? Target = EpisodeA;
-        internal bool HoldDetails, HoldSeasons, HoldEpisodes, HoldViewerReads, OmitViewerState, HoldPersonalListCapability;
+        internal bool HoldDetails, HoldSeasons, HoldEpisodes, HoldViewerReads, HoldSimilar, OmitViewerState, HoldPersonalListCapability;
         internal bool Favorite, Watchlist, NotInterested;
         internal int? Rating;
         internal Action? OnWrite;
@@ -1956,6 +2016,10 @@ public sealed class RealtimeReadOwnershipTests
             else if (path.StartsWith("/api/v2/ratings/"))
             {
                 hold = HoldViewerReads; body = new { rating = Rating };
+            }
+            else if (path.StartsWith("/api/v2/recommendations/similar/"))
+            {
+                hold = HoldSimilar; body = new { items = Array.Empty<object>() };
             }
             else if (path.EndsWith("/membership"))
             {
@@ -2010,7 +2074,7 @@ public sealed class RealtimeReadOwnershipTests
             var snapshot = JsonSerializer.Serialize(body);
             if (hold)
             {
-                var read = new Read(); lock (_all) _all.Add(read); _held.Writer.TryWrite(read);
+                var read = new Read(ct); lock (_all) _all.Add(read); _held.Writer.TryWrite(read);
                 try
                 {
                     // Model a legacy fallback transport that settles after
@@ -2024,12 +2088,13 @@ public sealed class RealtimeReadOwnershipTests
         }
     }
 
-    private sealed class Read
+    private sealed class Read(CancellationToken token)
     {
         private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource _settled = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal Task Pending => _ready.Task;
         internal Task Settled => _settled.Task;
+        internal CancellationToken Token => token;
         internal void Release() => _ready.TrySetResult();
         internal void MarkSettled() => _settled.TrySetResult();
     }

@@ -1235,6 +1235,7 @@ public sealed partial class ItemDetailPage : Page
         _imageCts?.Dispose();
         _imageCts = null;
         CloseTrailerModal();
+        _trailerPlayer?.Close();
     }
 
     private string? _currentContentId;

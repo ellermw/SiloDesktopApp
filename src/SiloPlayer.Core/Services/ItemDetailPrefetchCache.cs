@@ -14,7 +14,7 @@ namespace SiloPlayer.Core.Services;
 /// a speculative request starts only after earlier speculative requests have
 /// finished, so pointer sweeps cannot fan out. Foreground reads
 /// (<see cref="GetAsync(string, int?, CancellationToken)"/>) adopt a matching
-/// request, which then can no longer be cancelled, or start immediately. They
+/// request, which then belongs to its foreground consumers, or start immediately. They
 /// never wait behind unrelated speculative work, and they cancel unadopted
 /// speculative work for other keys.
 /// </para>
@@ -23,16 +23,19 @@ public sealed class ItemDetailPrefetchCache
 {
     private readonly record struct Key(string ContentId, int? LibraryId);
 
-    private sealed class Entry(Key key, DateTimeOffset createdAt, CancellationTokenSource? speculation)
+    private sealed class Entry(Key key, DateTimeOffset createdAt, bool speculative)
     {
         public Key Key { get; } = key;
         public DateTimeOffset CreatedAt { get; } = createdAt;
         public Task<MediaItemDetail> Task { get; set; } = null!;
-        // Non-null only while the request is speculative, unadopted and unsettled.
-        public CancellationTokenSource? Speculation { get; set; } = speculation;
+        public CancellationTokenSource? Request { get; set; } = new();
+        // True only while the request is speculative, unadopted and unsettled.
+        public bool Speculative { get; set; } = speculative;
+        public int Consumers { get; set; }
+        public bool HasPrefetchConsumer { get; set; }
         // Lets an adopted request skip the speculative start gate.
-        public TaskCompletionSource? Promoted { get; } = speculation == null
-            ? null : new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource? Promoted { get; } = speculative
+            ? new(TaskCreationOptions.RunContinuationsAsynchronously) : null;
     }
 
     private readonly object _sync = new();
@@ -267,10 +270,10 @@ public sealed class ItemDetailPrefetchCache
     {
         var key = KeyFor(contentId, libraryId);
         List<CancellationTokenSource>? cancel = null;
-        Task<MediaItemDetail> task;
-        lock (_sync) task = AcquireLocked(key, speculative: false, ref cancel);
+        Entry entry;
+        lock (_sync) entry = AcquireLocked(key, speculative: false, ref cancel);
         CancelAll(cancel);
-        return task;
+        return AwaitConsumerAsync(entry, CancellationToken.None);
     }
 
     /// <summary>
@@ -289,10 +292,8 @@ public sealed class ItemDetailPrefetchCache
 
         var key = new Key(contentId, libraryId);
         List<CancellationTokenSource>? cancel = null;
-        Task<MediaItemDetail> task;
-        lock (_sync) task = AcquireLocked(key, speculative: true, ref cancel);
+        lock (_sync) AcquireLocked(key, speculative: true, ref cancel);
         CancelAll(cancel);
-        _ = ObservePrefetchAsync(task);
     }
 
     /// <summary>
@@ -316,16 +317,17 @@ public sealed class ItemDetailPrefetchCache
         var key = KeyFor(contentId, libraryId);
         for (var attempt = 1; ; attempt++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             long observed;
-            Task<MediaItemDetail> task;
+            Entry entry;
             List<CancellationTokenSource>? cancel = null;
             lock (_sync)
             {
-                task = AcquireLocked(key, speculative: false, ref cancel);
+                entry = AcquireLocked(key, speculative: false, ref cancel);
                 observed = _sequence;
             }
             CancelAll(cancel);
-            var detail = await task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            var detail = await AwaitConsumerAsync(entry, cancellationToken).ConfigureAwait(false);
             lock (_sync)
             {
                 if (!RemovedSince(contentId, observed)) return detail;
@@ -343,11 +345,34 @@ public sealed class ItemDetailPrefetchCache
         string contentId, int? libraryId, CancellationToken cancellationToken)
     {
         var key = KeyFor(contentId, libraryId);
+        cancellationToken.ThrowIfCancellationRequested();
         List<CancellationTokenSource>? cancel = null;
-        Task<MediaItemDetail> task;
-        lock (_sync) task = AcquireLocked(key, speculative: false, ref cancel);
+        Entry entry;
+        lock (_sync) entry = AcquireLocked(key, speculative: false, ref cancel);
         CancelAll(cancel);
-        return await task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        return await AwaitConsumerAsync(entry, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<MediaItemDetail> AwaitConsumerAsync(Entry entry, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await entry.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            CancellationTokenSource? cancel = null;
+            lock (_sync)
+            {
+                if (--entry.Consumers == 0 && !entry.HasPrefetchConsumer && entry.Request is { } request)
+                {
+                    RemoveIfCurrentLocked(entry);
+                    entry.Request = null;
+                    cancel = request;
+                }
+            }
+            if (cancel != null) CancelRequest(cancel);
+        }
     }
 
     private Key KeyFor(string contentId, int? libraryId)
@@ -474,7 +499,7 @@ public sealed class ItemDetailPrefetchCache
         MarkClearedLocked();
     }
 
-    private Task<MediaItemDetail> AcquireLocked(Key key, bool speculative, ref List<CancellationTokenSource>? cancel)
+    private Entry AcquireLocked(Key key, bool speculative, ref List<CancellationTokenSource>? cancel)
     {
         EnsureCurrentContext(ref cancel);
         var now = _time.GetUtcNow();
@@ -487,10 +512,16 @@ public sealed class ItemDetailPrefetchCache
         {
             if (!speculative)
             {
-                if (cached.Speculation != null) AdoptLocked(cached);
+                if (cached.Speculative) AdoptLocked(cached);
                 else _foregroundReused++;
+                cached.Consumers++;
             }
-            return cached.Task;
+            else if (!cached.Speculative)
+            {
+                // Explicit prefetch intent can also join a foreground read.
+                cached.HasPrefetchConsumer = true;
+            }
+            return cached;
         }
 
         // A newer speculative intent replaces the older one.
@@ -498,11 +529,11 @@ public sealed class ItemDetailPrefetchCache
         while (_entries.Count >= _capacity)
             RemoveEntryLocked(_entries.Values.MinBy(candidate => candidate.CreatedAt)!, ref cancel);
 
-        var speculation = speculative ? new CancellationTokenSource() : null;
-        var entry = new Entry(key, now, speculation);
+        var entry = new Entry(key, now, speculative);
         var gate = speculative ? _speculativeTail : null;
-        entry.Task = FetchAndObserveAsync(entry, gate, speculation?.Token ?? CancellationToken.None);
+        entry.Task = FetchAndObserveAsync(entry, gate, entry.Request!.Token);
         _entries[key] = entry;
+        _ = ObserveFetchAsync(entry.Task);
         if (speculative)
         {
             _speculative = entry;
@@ -513,15 +544,16 @@ public sealed class ItemDetailPrefetchCache
         }
         else
         {
+            entry.Consumers++;
             _foregroundStarted++;
         }
-        return entry.Task;
+        return entry;
     }
 
     private void AdoptLocked(Entry entry)
     {
-        // Adopted work belongs to a foreground consumer and is never cancelled.
-        entry.Speculation = null;
+        // Foreground consumers take over the matching speculative intent.
+        entry.Speculative = false;
         if (ReferenceEquals(_speculative, entry)) _speculative = null;
         entry.Promoted?.TrySetResult();
         _speculativeAdopted++;
@@ -531,21 +563,23 @@ public sealed class ItemDetailPrefetchCache
     {
         if (_speculative is not { } entry) return;
         _speculative = null;
-        if (_entries.TryGetValue(entry.Key, out var current) && ReferenceEquals(current, entry))
-            _entries.Remove(entry.Key);
-        if (entry.Speculation is { } speculation)
-        {
-            entry.Speculation = null;
-            cancel ??= new List<CancellationTokenSource>();
-            cancel.Add(speculation);
-            _speculativeCancelled++;
-        }
+        RemoveIfCurrentLocked(entry);
+        entry.Speculative = false;
+        cancel ??= new List<CancellationTokenSource>();
+        cancel.Add(entry.Request!);
+        entry.Request = null;
+        _speculativeCancelled++;
     }
 
     private void RemoveEntryLocked(Entry entry, ref List<CancellationTokenSource>? cancel)
     {
         if (ReferenceEquals(entry, _speculative)) RetireSpeculativeLocked(ref cancel);
-        else if (_entries.TryGetValue(entry.Key, out var current) && ReferenceEquals(current, entry))
+        else RemoveIfCurrentLocked(entry);
+    }
+
+    private void RemoveIfCurrentLocked(Entry entry)
+    {
+        if (_entries.TryGetValue(entry.Key, out var current) && ReferenceEquals(current, entry))
             _entries.Remove(entry.Key);
     }
 
@@ -555,11 +589,14 @@ public sealed class ItemDetailPrefetchCache
     {
         if (cancel == null) return;
         foreach (var source in cancel)
-        {
-            try { source.Cancel(); }
-            catch (ObjectDisposedException) { }
-            catch (AggregateException) { /* registrations report their own failures */ }
-        }
+            CancelRequest(source);
+    }
+
+    private static void CancelRequest(CancellationTokenSource source)
+    {
+        try { source.Cancel(); }
+        catch (ObjectDisposedException) { }
+        catch (AggregateException) { /* registrations report their own failures */ }
     }
 
     private static Task Settled(Task task) => task.ContinueWith(static _ => { }, CancellationToken.None,
@@ -584,15 +621,15 @@ public sealed class ItemDetailPrefetchCache
         _invalidatedAt.Clear(); // a clear supersedes every per-item mark
     }
 
-    private static async Task ObservePrefetchAsync(Task<MediaItemDetail> prefetch)
+    private static async Task ObserveFetchAsync(Task<MediaItemDetail> fetch)
     {
         try
         {
-            await prefetch.ConfigureAwait(false);
+            await fetch.ConfigureAwait(false);
         }
         catch
         {
-            // Speculative work must never surface as an unobserved exception.
+            // A discarded or speculative read may finish without a waiter.
             // FetchAndObserveAsync already evicted the failed cache entry.
         }
     }
@@ -616,7 +653,7 @@ public sealed class ItemDetailPrefetchCache
             cancellationToken.ThrowIfCancellationRequested();
             lock (_sync)
             {
-                if (entry.Speculation != null)
+                if (entry.Speculative)
                 {
                     counted = true;
                     _peakSpeculativeRunning = Math.Max(_peakSpeculativeRunning, ++_speculativeRunning);
@@ -626,6 +663,7 @@ public sealed class ItemDetailPrefetchCache
                 counted ? "detail-read-speculative" : "detail-read-foreground");
             var detail = await _fetch(entry.Key.ContentId, entry.Key.LibraryId, cancellationToken)
                 .ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
             Settle(entry, failed: false, counted);
             return detail;
         }
@@ -638,14 +676,17 @@ public sealed class ItemDetailPrefetchCache
 
     private void Settle(Entry entry, bool failed, bool counted)
     {
+        CancellationTokenSource? request;
         lock (_sync)
         {
             if (counted) _speculativeRunning--;
-            entry.Speculation = null;
+            request = entry.Request;
+            entry.Request = null;
+            entry.Speculative = false;
             if (ReferenceEquals(_speculative, entry)) _speculative = null;
-            if (failed && _entries.TryGetValue(entry.Key, out var current) && ReferenceEquals(current, entry))
-                _entries.Remove(entry.Key);
+            if (failed) RemoveIfCurrentLocked(entry);
         }
+        request?.Dispose();
     }
 
     private void PruneExpired(DateTimeOffset now, ref List<CancellationTokenSource>? cancel)

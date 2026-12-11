@@ -104,6 +104,52 @@ public sealed class ItemDetailPrefetchCacheTests
     }
 
     [Fact]
+    public async Task LateResultFromAnAbandonedFetchDoesNotReplaceTheRetry()
+    {
+        var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var abandoned = new TaskCompletionSource<MediaItemDetail>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        var cache = new ItemDetailPrefetchCache((id, ct) =>
+        {
+            if (Interlocked.Increment(ref calls) != 1)
+                return Task.FromResult(new MediaItemDetail { ContentId = id, Title = "Fresh" });
+            started.SetResult(ct);
+            return abandoned.Task;
+        });
+        using var visit = new CancellationTokenSource();
+        var first = cache.GetAsync("item", visit.Token);
+        var requestToken = await started.Task.WaitAsync(TestTimeout);
+
+        visit.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first.WaitAsync(TestTimeout));
+        Assert.True(requestToken.IsCancellationRequested);
+        var retry = await cache.GetAsync("item", CancellationToken.None).WaitAsync(TestTimeout);
+        abandoned.SetResult(new MediaItemDetail { ContentId = "item", Title = "Abandoned" });
+
+        Assert.Equal("Fresh", retry.Title);
+        Assert.Same(retry, await cache.GetAsync("item", CancellationToken.None).WaitAsync(TestTimeout));
+        Assert.Equal(2, calls);
+    }
+
+    [Fact]
+    public async Task PrefetchIntentCanKeepAnExistingForegroundRequestAlive()
+    {
+        var fetch = new ScriptedFetch();
+        var cache = new ItemDetailPrefetchCache(fetch.Fetch);
+        using var visit = new CancellationTokenSource();
+        var navigation = cache.GetAsync("item", visit.Token);
+        await fetch.Started("item", null).WaitAsync(TestTimeout);
+        cache.Prefetch("item");
+
+        visit.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => navigation.WaitAsync(TestTimeout));
+        Assert.False(fetch.TokenFor("item", null).IsCancellationRequested);
+        fetch.Complete("item", null);
+        await cache.GetAsync("item", CancellationToken.None).WaitAsync(TestTimeout);
+        Assert.Equal(1, fetch.CallCount("item", null));
+    }
+
+    [Fact]
     public async Task FailedPrefetchIsRemovedSoNavigationCanRetry()
     {
         var calls = 0;
@@ -278,7 +324,7 @@ public sealed class ItemDetailPrefetchCacheTests
 
         Assert.False(fetch.Response("hovered", null).Task.IsCompleted);
         Assert.True(fetch.TokenFor("hovered", null).IsCancellationRequested);
-        Assert.False(fetch.TokenFor("clicked", 3).CanBeCanceled);
+        Assert.False(fetch.TokenFor("clicked", 3).IsCancellationRequested);
         fetch.Complete("clicked", 3);
         Assert.Equal("clicked@3", (await navigation.WaitAsync(TestTimeout)).Title);
         Assert.Equal(1, cache.Counters.ForegroundStarted);
@@ -310,7 +356,7 @@ public sealed class ItemDetailPrefetchCacheTests
     }
 
     [Fact]
-    public async Task AdoptedSpeculationSurvivesConsumerCancellationNewerIntentAndClear()
+    public async Task AdoptedSpeculationSurvivesCancellationNewerIntentAndClearWhileAnOwnerWaits()
     {
         var fetch = new ScriptedFetch();
         var cache = new ItemDetailPrefetchCache(fetch.Fetch);
@@ -319,6 +365,7 @@ public sealed class ItemDetailPrefetchCacheTests
         await fetch.Started("a", null).WaitAsync(TestTimeout);
         using var navigationCancellation = new CancellationTokenSource();
         var navigation = cache.GetAsync("a", navigationCancellation.Token);
+        var warmup = cache.PrefetchAsync("a");
         navigationCancellation.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => navigation);
 
@@ -328,10 +375,28 @@ public sealed class ItemDetailPrefetchCacheTests
         Assert.False(fetch.TokenFor("a", null).IsCancellationRequested);
 
         fetch.Complete("a", null);
+        await warmup.WaitAsync(TestTimeout);
         await Task.Delay(50);
         // The queued intent was retired by Clear() before it could start.
         Assert.Equal(0, fetch.CallCount("b", null));
         Assert.Equal(1, cache.Counters.SpeculativeCancelled);
+    }
+
+    [Fact]
+    public async Task AdoptedSpeculationCancelsWhenItsOnlyConsumerLeaves()
+    {
+        var fetch = new ScriptedFetch();
+        var cache = new ItemDetailPrefetchCache(fetch.Fetch);
+        cache.Prefetch("item", 3);
+        await fetch.Started("item", 3).WaitAsync(TestTimeout);
+        using var visit = new CancellationTokenSource();
+        var navigation = cache.GetSnapshotAsync("item", 3, visit.Token);
+
+        visit.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => navigation.WaitAsync(TestTimeout));
+        Assert.True(fetch.TokenFor("item", 3).IsCancellationRequested);
+        Assert.Equal(1, fetch.CallCount("item", 3));
+        Assert.Equal(1, cache.Counters.SpeculativeAdopted);
     }
 
     [Fact]

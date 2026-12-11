@@ -7,6 +7,41 @@ namespace SiloPlayer.Tests;
 public sealed class ItemDetailCurrentParityTests
 {
     [Fact]
+    public void LeavingTheDetailPageCancelsItsLoadsAndClosesTheTrailerEvenIfTheOverlayIsHidden()
+    {
+        var page = Read("src", "SiloPlayer", "Views", "ItemDetailPage.xaml.cs");
+        var navigation = page[page.IndexOf("protected override void OnNavigatedFrom(", StringComparison.Ordinal)
+            ..page.IndexOf("private string? _currentContentId;", StringComparison.Ordinal)];
+
+        Assert.Contains("ViewModel.CancelPendingLoads();", navigation);
+        var hide = navigation.IndexOf("CloseTrailerModal();", StringComparison.Ordinal);
+        var release = navigation.IndexOf("_trailerPlayer?.Close();", StringComparison.Ordinal);
+        Assert.True(hide >= 0 && release > hide);
+
+        var player = Read("src", "SiloPlayer", "Services", "TrailerWebPlayer.cs");
+        Assert.Contains("ResetView(invalidateEnvironment: false);", player);
+        Assert.Contains("_ready = null;", player);
+        Assert.Contains("view.Close();", player);
+        Assert.Contains("host.Child = null;", player);
+        Assert.Contains("_ready ??= InitializeAsync(_viewGeneration)", player);
+        Assert.Contains("if (generation != _viewGeneration) return;", player);
+        Assert.Contains("if (opened != _trailerOpened || TrailerOverlay.Visibility != Visibility.Visible) return;", page);
+    }
+
+    [Fact]
+    public void DetailCompanionReadsUseTheTokenCancelledOnDeparture()
+    {
+        var viewModel = Read("src", "SiloPlayer", "ViewModels", "ItemDetailViewModel.cs");
+        Assert.Contains("_companionLoadCts?.Cancel();", viewModel);
+        Assert.Contains("_companionLoadCts?.Dispose();", viewModel);
+        Assert.Contains("_companionLoadCts = null;", viewModel);
+        Assert.Contains("GetRatingAsync(contentId, ct)", viewModel);
+        Assert.Contains("GetSimilarAsync(contentId, ct)", viewModel);
+        Assert.Contains("GetSeasonsAsync(contentId, libraryId, ct)", viewModel);
+        Assert.Contains("GetEpisodesAsync(contentId, seasonNumber, libraryId, ct)", viewModel);
+    }
+
+    [Fact]
     public void SeasonEpisodeFailureUsesTheCurrentPageLevelErrorContract()
     {
         var xaml = Read("src", "SiloPlayer", "Views", "ItemDetailPage.xaml");
