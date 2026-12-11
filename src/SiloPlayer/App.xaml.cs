@@ -19,6 +19,7 @@ public partial class App : Application
     private UiStallMonitor? _uiStallMonitor;
     private Mutex? _singleInstanceMutex;
     private CancellationTokenSource? _activationPipeCts;
+    private readonly EarlyActivations _earlyActivations = new();
     private AppInstanceNames _instanceNames = AppInstanceNames.Create(null);
 
     public static IServiceProvider Services =>
@@ -64,6 +65,10 @@ public partial class App : Application
             Exit();
             return;
         }
+        // Listen before the window is built. A second launch (a link or a sign-in callback) gives
+        // up after two seconds; when the listener only started after the window was shown, a launch
+        // during a slow start lost its argument.
+        StartActivationPipeListener();
 
         // Global unhandled exception handler -- write to crash log instead of silently dying.
         // Walks the entire InnerException chain so XamlParseException reasons (which are
@@ -121,10 +126,13 @@ public partial class App : Application
         MainWindowInstance.ActivateFromArgument(e.Arguments);
         _window.Activate();
         StartupTiming.Current?.WindowActivated();
-        StartActivationPipeListener();
+        // Arguments a second launch forwarded while this window was being built.
+        foreach (var argument in _earlyActivations.Release())
+            MainWindowInstance.ActivateFromArgument(argument);
         _window.Closed += (_, _) =>
         {
-            PlayerService.FlushLogs();
+            // On the UI thread: a log disk that does not answer must not keep the window from closing.
+            PlayerService.FlushLogs(TimeSpan.FromSeconds(2));
             images.Dispose();
             _activationPipeCts?.Cancel();
             _activationPipeCts?.Dispose();
@@ -161,7 +169,9 @@ public partial class App : Application
     private void StartActivationPipeListener()
     {
         _activationPipeCts = new CancellationTokenSource();
-        _ = ListenForActivationsAsync(_activationPipeCts.Token);
+        var token = _activationPipeCts.Token;
+        // Off the UI thread, so a forwarded argument is read while the window is still being built.
+        _ = Task.Run(() => ListenForActivationsAsync(token));
     }
 
     private async Task ListenForActivationsAsync(CancellationToken ct)
@@ -181,6 +191,7 @@ public partial class App : Application
                 var encoded = await reader.ReadLineAsync(ct);
                 if (string.IsNullOrWhiteSpace(encoded)) continue;
                 var argument = Encoding.UTF8.GetString(Convert.FromBase64String(encoded));
+                if (_earlyActivations.TryHold(argument)) continue;
                 MainWindowInstance?.DispatcherQueue.TryEnqueue(
                     () => MainWindowInstance?.ActivateFromArgument(argument));
             }

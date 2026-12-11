@@ -83,6 +83,54 @@ public sealed class QueuedLocalLogTests
     }
 
     [Fact]
+    public void ALimitedFlushWritesTheQueuedLines()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "silo-limited-log-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var log = new QueuedLocalLog(directory);
+            log.Enqueue("close.txt", "window closed");
+
+            Assert.True(log.Flush(TimeSpan.FromSeconds(10)));
+
+            Assert.EndsWith("window closed", Assert.Single(File.ReadAllLines(Path.Combine(directory, "close.txt"))));
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
+    }
+
+    [Fact]
+    public void ALimitedFlushReturnsWhileTheDiskIsStalledAndTheLinesAreStillWritten()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "silo-stalled-log-" + Guid.NewGuid().ToString("N"));
+        var log = new QueuedLocalLog(directory);
+        var fileGate = typeof(LocalLog).GetField("s_gate", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!.GetValue(null)!;
+        var file = Path.Combine(directory, "close.txt");
+        try
+        {
+            log.Enqueue("close.txt", "window closed");
+            Monitor.Enter(fileGate);
+            try
+            {
+                var waited = System.Diagnostics.Stopwatch.StartNew();
+                // The window close flushes on the UI thread; a stalled write must not hold it.
+                Assert.False(log.Flush(TimeSpan.FromMilliseconds(150)));
+                Assert.True(waited.Elapsed < TimeSpan.FromSeconds(5), "The limited flush waited for the stalled write.");
+                Assert.False(File.Exists(file));
+            }
+            finally { Monitor.Exit(fileGate); }
+            // The flush was not abandoned: it finishes once the disk answers.
+            Assert.True(SpinWait.SpinUntil(() => File.Exists(file) && new FileInfo(file).Length > 0, TimeSpan.FromSeconds(5)));
+            log.Flush();
+            Assert.EndsWith("window closed", Assert.Single(File.ReadAllLines(file)));
+        }
+        finally
+        {
+            log.Flush();
+            if (Directory.Exists(directory)) Directory.Delete(directory, true);
+        }
+    }
+
+    [Fact]
     public void LinesKeepTheTimeTheyWereRecordedRatherThanTheFlushTime()
     {
         var dir = Path.Combine(Path.GetTempPath(), "silo-queued-log-" + Guid.NewGuid().ToString("N"));
