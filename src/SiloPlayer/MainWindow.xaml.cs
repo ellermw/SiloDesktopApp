@@ -1523,7 +1523,13 @@ public sealed partial class MainWindow : Window
         if (!string.Equals(server.Url, savedSession.ServerUrl, StringComparison.Ordinal))
         {
             server.Url = savedSession.ServerUrl;
-            _settingsService.Save(settings);
+            // Sign-in continues with the address in memory. A settings file that cannot be
+            // written right now must not strand startup on an empty window.
+            try { _settingsService.Save(settings); }
+            catch (Exception ex)
+            {
+                LocalLog.AppendLine("auth_startup.txt", $"settings_migration_save_failed | type={ex.GetType().Name}");
+            }
         }
         LocalLog.AppendLine(
             "auth_startup.txt",
