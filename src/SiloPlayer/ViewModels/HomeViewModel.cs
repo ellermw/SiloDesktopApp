@@ -287,6 +287,8 @@ public partial class HomeViewModel : ObservableObject,
     private bool _localizedReloadPending;
     private bool _hasLoadedLayout;
     private CancellationTokenSource? _sectionLoadCts;
+    // Cancelled when Home is left, so a layout read still in flight stops with it.
+    private CancellationTokenSource _navigationCts = new();
     private int _sectionLoadGeneration;
     private (int Generation, Task Completion)? _layoutSectionBatch;
     private string? _loadedProfileId;
@@ -367,6 +369,30 @@ public partial class HomeViewModel : ObservableObject,
         }
         pending?.Cancel();
         pending?.Dispose();
+
+        if (active)
+        {
+            // Back or the Home button: give rows that were cut off their own live scope.
+            if (_sectionLoadCts is { IsCancellationRequested: true }) RenewSectionLoadScope();
+            return;
+        }
+
+        // Leaving Home. Rows already loaded stay mounted for Back; reads that
+        // have not started never start, and reads in flight are cancelled.
+        // Whatever did not finish stays unfinished and resumes on return.
+        _navigationCts.Cancel();
+        _sectionLoadCts?.Cancel();
+        ++_sectionLoadGeneration;
+        // A refresh cut off here has patched only some rows: reload on return.
+        if (_realtimeRefreshInProgress) InvalidateCache();
+    }
+
+    private void RenewSectionLoadScope()
+    {
+        _sectionLoadCts?.Cancel();
+        _sectionLoadCts?.Dispose();
+        _sectionLoadCts = new CancellationTokenSource();
+        ++_sectionLoadGeneration;
     }
 
     public void SetRealtimeVisibility(bool visible)
@@ -679,9 +705,14 @@ public partial class HomeViewModel : ObservableObject,
         if (_hasLoadedLayout
             && DateTime.UtcNow - _lastLoadedAt < CacheDuration)
         {
+            ResumeUnfinishedSections();
             return;
         }
 
+        // A scope retired by an earlier departure is renewed here: only a load that
+        // starts while Home is the page can be cut off by the next departure.
+        if (_navigationCts.IsCancellationRequested) _navigationCts = new CancellationTokenSource();
+        var navigation = _navigationCts.Token;
         var load = _layoutLoad = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var hadContent = FeaturedSections.Count + Sections.Count > 0;
         IsLoading = !hadContent;
@@ -692,7 +723,7 @@ public partial class HomeViewModel : ObservableObject,
             // F12: phase 1 — fetch layout (metadata only, no items). Renders
             // the section skeleton immediately so the user sees structure
             // while items fetch in the background.
-            var layout = await _homeApi.GetLayoutAsync();
+            var layout = await _homeApi.GetLayoutAsync(navigation);
             if (!_homeApi.IsCurrentContext(context)) return;
 
             using var stall = MeasureResponseApplication();
@@ -756,8 +787,17 @@ public partial class HomeViewModel : ObservableObject,
             _sectionLoadCts?.Dispose();
             _sectionLoadCts = new CancellationTokenSource();
             var generation = ++_sectionLoadGeneration;
+            // Home was left while its layout was arriving: keep the skeleton, start no rows.
+            if (navigation.IsCancellationRequested) _sectionLoadCts.Cancel();
             ApplySectionProjection();
-            _layoutSectionBatch = (generation, FetchSectionItemsInBatchesAsync(generation, _sectionLoadCts.Token));
+            if (!_sectionLoadCts.IsCancellationRequested)
+                _layoutSectionBatch = (generation, FetchSectionItemsInBatchesAsync(generation, _sectionLoadCts.Token));
+        }
+        catch (Exception) when (navigation.IsCancellationRequested)
+        {
+            // Home was left during the layout read. Nothing was applied and no
+            // error is shown; the next visit loads the layout again.
+            IsLoading = false;
         }
         catch (Exception ex)
         {
@@ -777,6 +817,9 @@ public partial class HomeViewModel : ObservableObject,
                 _localizedReloadPending = false;
                 if (_isActive) _ = LoadAsync();
             }
+            // Home was left and re-entered before this load unwound: the new visit returned at
+            // _layoutLoad, so finish it here (a layout that arrived late resumes its rows).
+            if (navigation.IsCancellationRequested && _isActive) _ = LoadAsync();
             if (!_homeApi.IsCurrentContext(context))
             {
                 IsLoading = false;
@@ -868,13 +911,31 @@ public partial class HomeViewModel : ObservableObject,
     private static UiStallLog.Operation MeasureResponseApplication() =>
         UiStallLog.Shared.Measure("page-load-apply", new(nameof(Views.HomePage)));
 
+    /// <summary>
+    /// Back to a Home that was left while rows were still loading: read only the
+    /// rows that never finished. Rows that finished stay as they are.
+    /// </summary>
+    private void ResumeUnfinishedSections()
+    {
+        if (!_isActive || _realtimeRefreshInProgress) return;
+        if (!_loadedContext.HasValue || !_homeApi.IsCurrentContext(_loadedContext.Value)) return;
+        if (_layoutSectionBatch is { } batch && batch.Generation == _sectionLoadGeneration && !batch.Completion.IsCompleted) return;
+        // Finished rows that still owe a whole-row completion resume it too.
+        if (_completionWantedSections.Count == 0 && !FeaturedSections.Concat(Sections).Any(section => !section.LoadCompleted)) return;
+        if (_sectionLoadCts is null or { IsCancellationRequested: true }) RenewSectionLoadScope();
+        var generation = _sectionLoadGeneration;
+        LocalLog.AppendLine("home_refresh.txt", $"resume | generation={generation}");
+        _layoutSectionBatch = (generation, FetchSectionItemsInBatchesAsync(generation, _sectionLoadCts!.Token, onlyUnfinished: true));
+    }
+
     private async Task FetchSectionItemsInBatchesAsync(int generation, CancellationToken ct, bool waitForStillSurface = false,
-        RefreshRows refreshRows = RefreshRows.All)
+        RefreshRows refreshRows = RefreshRows.All, bool onlyUnfinished = false)
     {
         _ = LoadRecipeTypesAsync(generation, ct);
         // Gather all placeholder sections in display order (featured first).
         var targets = FeaturedSections.Concat(Sections).Where(section =>
-            refreshRows == RefreshRows.All || (refreshRows & RowsAffectedBy(section.SectionType)) != 0).ToList();
+            (refreshRows == RefreshRows.All || (refreshRows & RowsAffectedBy(section.SectionType)) != 0)
+            && (!onlyUnfinished || !section.LoadCompleted)).ToList();
         if (_loadedContext is not { } owner) return;
         var language = _homeApi.LanguageGeneration;
         var removalRevision = _progressRemovalRevision;
@@ -888,7 +949,8 @@ public partial class HomeViewModel : ObservableObject,
 
         // This generation retired earlier completions. Refetched rows re-arm
         // demand when their results apply; skipped rows have no such result.
-        if (refreshRows != RefreshRows.All)
+        // Rows skipped as finished may still owe a completion that leaving cancelled.
+        if (refreshRows != RefreshRows.All || onlyUnfinished)
             foreach (var id in _completionWantedSections.Where(id => !reads.ContainsKey(id)).ToArray())
                 _ = CompleteSectionAsync(id, userDemand: false);
         if (targets.Count == 0) return;
