@@ -6,6 +6,9 @@ Run against a Windows x64 publish:
 powershell -NoProfile -ExecutionPolicy Bypass -File tests/SiloPlayer.PlaybackIntegrationTests/run.ps1 -AppDirectory D:\SiloPlayer\installer\publish
 ```
 
+The initial-audio checks play a file with two audio tracks. The runner writes a synthetic one
+(two PCM tones, no real media) unless `SILO_CORE_AUDIO_FIXTURE_PATH` already names a file.
+
 The runner constructs the actual published `PlayerService` with fixture APIs and
 isolated settings. It calls its transport preparation and terminal-state handling
 without launching the app, opening a window, contacting a server, or accessing
