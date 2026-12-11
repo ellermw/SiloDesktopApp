@@ -74,6 +74,7 @@ public partial class SearchViewModel : ObservableObject
     private string? _snapshot;
     // Rows the server has returned for the shown result set, and the cards already on screen from them.
     private readonly CatalogWindowContinuation _continuation = new();
+    private long _catalogRereadGeneration;
     private string? _lastAppliedSearchKey;
     private (string? Key, long Language) _catalogRead;
     private string? _loadedFiltersKey;
@@ -469,12 +470,15 @@ public partial class SearchViewModel : ObservableObject
         _lastAppliedSearchKey = null;
         RecordCatalogMutation();
         if (!_boxSetSearchActive || string.IsNullOrWhiteSpace(Query)) return false;
+        // A retained search may have started load-more without a token to cancel.
+        _catalogRereadGeneration++;
         var query = Query.Trim();
         var key = BuildSearchKey(query);
         var context = _catalogApi.CaptureContext();
         var language = _catalogApi.LocalizedReadGeneration;
         _catalogRead = (key, language);
-        var target = Math.Max(60, Results.Count);
+        // Repeated rows can make the retained window larger than the visible list.
+        var target = Math.Max(60, Math.Max(Results.Count, _continuation.RowsRead));
         var owner = new CancellationTokenSource();
         var previous = _searchCts;
         _searchCts = owner;
@@ -504,11 +508,13 @@ public partial class SearchViewModel : ObservableObject
             var response = await RetainedCatalogRead.ReadAsync(ReadWindowAsync, target, 60,
                 () => CatalogMutationRevision, ct, WaitForCatalogWritesAsync);
             if (!Current()) return false;
-            MediaItemCollectionReconciler.Apply(Results, response.Items);
+            var cards = response.Items.DistinctBy(item => item.ContentId, StringComparer.Ordinal).ToList();
+            MediaItemCollectionReconciler.Apply(Results, cards);
             _continuation.Begin(response.Items);
             TotalCount = response.Total > 0 ? response.Total : Results.Count;
             _snapshot = response.Snapshot;
-            _hasMore = response.HasMore || (response.Items.Count > 0 && Results.Count < response.Total);
+            _hasMore = response.Page?.HasMore
+                ?? (response.HasMore || (response.Items.Count > 0 && _continuation.RowsRead < response.Total));
             _lastAppliedSearchKey = key;
             SetLocalizedMessage(nameof(ErrorMessage), () => null, value => ErrorMessage = value);
             SearchFailed = false;
@@ -623,18 +629,20 @@ public partial class SearchViewModel : ObservableObject
     public async Task LoadMoreAsync()
     {
         if (IsLoading || IsLoadingMore || !_hasMore || string.IsNullOrWhiteSpace(Query)) return;
-        IsLoadingMore = true;
-        // A new attempt starts clean, so a window that loads leaves no notice of the one that failed.
-        SetLocalizedMessage(nameof(ErrorMessage), () => null, value => ErrorMessage = value);
         var ct = _searchCts?.Token ?? CancellationToken.None;
         var querySnapshot = Query.Trim();
         var generation = _queryGeneration;
+        var rereadGeneration = _catalogRereadGeneration;
         var language = _catalogApi.LocalizedReadGeneration;
+        bool OwnsLoad() => generation == _queryGeneration && rereadGeneration == _catalogRereadGeneration;
+        IsLoadingMore = true;
+        // A new attempt starts clean, so a window that loads leaves no notice of the one that failed.
+        SetLocalizedMessage(nameof(ErrorMessage), () => null, value => ErrorMessage = value);
         try
         {
             // The server counts rows, not cards: a row it repeats is still a row it has returned.
             var response = await FetchCatalogPageAsync(_continuation.RowsRead, _snapshot, ct);
-            if (ct.IsCancellationRequested || generation != _queryGeneration || !IsCurrentSearchQuery(querySnapshot)
+            if (ct.IsCancellationRequested || !OwnsLoad() || !IsCurrentSearchQuery(querySnapshot)
                 || language != _catalogApi.LocalizedReadGeneration) return;
             Results.AddRange(_continuation.Accept(response.Items));
             if (response.Total > 0) TotalCount = response.Total;
@@ -646,12 +654,12 @@ public partial class SearchViewModel : ObservableObject
         }
         catch (Exception ex)
         {
-            if (generation != _queryGeneration || ct.IsCancellationRequested || language != _catalogApi.LocalizedReadGeneration) return;
+            if (!OwnsLoad() || ct.IsCancellationRequested || language != _catalogApi.LocalizedReadGeneration) return;
             SetLocalizedMessage(nameof(ErrorMessage), () => $"Could not load more search results: {(ex is SiloPlayer.Core.Api.ApiException problem ? SiloPlayer.Core.Localization.ApiProblemText.Display(problem) : ex.Message)}", value => ErrorMessage = value);
         }
         finally
         {
-            if (generation == _queryGeneration) IsLoadingMore = false;
+            if (OwnsLoad()) IsLoadingMore = false;
         }
     }
 
@@ -682,6 +690,7 @@ public partial class SearchViewModel : ObservableObject
 
     private void ReplaceMediaResults(IReadOnlyList<MediaItem> items)
     {
+        items = items.DistinctBy(item => item.ContentId, StringComparer.Ordinal).ToList();
         if (Results.Count == items.Count &&
             Results.Select(item => item.ContentId).SequenceEqual(items.Select(item => item.ContentId)))
         {

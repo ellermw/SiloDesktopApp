@@ -44,6 +44,30 @@ public sealed class SearchContinuationBehaviorTests
     }
 
     [Fact]
+    public async Task AFirstPageRepeatShowsOnceAndCountsTowardTheRetainedWindow()
+    {
+        var firstCards = Enumerable.Range(0, 59).Select(i => "a" + i).ToArray();
+        using var wire = new Wire((_, seek) => seek switch
+        {
+            0 => Body([.. firstCards, "a0"], hasMore: true, window: "w"),
+            60 => Body(["b"], hasMore: true),
+            61 => Body(["z"], hasMore: false),
+            _ => throw new InvalidOperationException("unexpected seek " + seek),
+        });
+        var vm = wire.Model("fixture");
+        await vm.SearchCommand.ExecuteAsync(null);
+        Assert.Equal(firstCards, vm.Results.Select(item => item.ContentId));
+        await vm.LoadMoreAsync();
+        Assert.Equal(firstCards.Append("b"), vm.Results.Select(item => item.ContentId));
+
+        Assert.True(await vm.RefreshCatalogMetadataAsync());
+        Assert.Equal(firstCards.Append("b"), vm.Results.Select(item => item.ContentId));
+        await vm.LoadMoreAsync();
+        Assert.Equal([0, 60, 0, 60, 61], wire.Seeks);
+        Assert.Equal("z", vm.Results[^1].ContentId);
+    }
+
+    [Fact]
     public async Task APageOfOnlyRepeatedCardsDoesNotAskForTheSamePositionAgain()
     {
         using var wire = new Wire((_, seek) => seek switch
@@ -190,10 +214,51 @@ public sealed class SearchContinuationBehaviorTests
         Assert.Equal(119, vm.Results.Select(item => item.ContentId).Distinct().Count());
 
         Assert.True(await vm.RefreshCatalogMetadataAsync());
+        Assert.Equal(Ids("a", 0, 60).Concat(Ids("b", 0, 59)), vm.Results.Select(item => item.ContentId));
         Assert.True(vm.LibraryHasMore);
         await vm.LoadMoreAsync();
         Assert.Equal(120, wire.Seeks[^1]); // 120 rows were read by the reread window
         Assert.Equal("z", vm.Results[^1].ContentId);
+    }
+
+    [Fact]
+    public async Task AFailedRereadDoesNotLetAnOldLoadMoreReviveItsWindow()
+    {
+        using var wire = new Wire((_, seek) => seek switch
+        {
+            0 => Body(["a", "b"], hasMore: true, window: "old"),
+            2 => Body(["b", "stale"], hasMore: true, total: 5, window: "old"),
+            _ => throw new InvalidOperationException("unexpected seek " + seek),
+        });
+        var vm = wire.Model("fixture");
+        await vm.SearchCommand.ExecuteAsync(null);
+        // Leave and return to the retained results without creating a new search owner.
+        vm.CancelPendingSearch();
+        vm.BeginSearchVisit();
+
+        var oldPageStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var oldPageReply = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var rereadReply = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        wire.BeforeCatalogReply = seek =>
+        {
+            if (seek == 0) return rereadReply.Task;
+            oldPageStarted.TrySetResult();
+            return oldPageReply.Task;
+        };
+        var loadMore = vm.LoadMoreAsync();
+        await oldPageStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var reread = vm.RefreshCatalogMetadataAsync();
+        oldPageReply.SetResult();
+        await loadMore;
+        rereadReply.SetException(new InvalidOperationException("fixture reread failed"));
+
+        Assert.False(await reread);
+        Assert.Equal(["a", "b"], vm.Results.Select(item => item.ContentId));
+        Assert.Equal(2, vm.TotalCount);
+        Assert.False(vm.LibraryHasMore);
+        Assert.False(vm.IsLoadingMore);
+        await vm.LoadMoreAsync();
+        Assert.Equal([0, 2, 0], wire.Seeks);
     }
 
     private sealed class Wire(Func<string, int, string> catalog) : HttpMessageHandler
@@ -201,6 +266,7 @@ public sealed class SearchContinuationBehaviorTests
         private readonly object _gate = new();
         private readonly List<(string Query, int Seek)> _requests = [];
         public bool FailNext;
+        public Func<int, Task>? BeforeCatalogReply;
 
         public List<(string Query, int Seek)> Requests { get { lock (_gate) return [.. _requests]; } }
         public List<int> Seeks { get { lock (_gate) return _requests.Select(request => request.Seek).ToList(); } }
@@ -212,7 +278,7 @@ public sealed class SearchContinuationBehaviorTests
             { Query = query, MediaScope = "audiobook", MediaType = "audiobook" };
         }
 
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var uri = request.RequestUri!;
             string json;
@@ -226,14 +292,15 @@ public sealed class SearchContinuationBehaviorTests
                 if (FailNext)
                 {
                     FailNext = false;
-                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("{\"error\":\"fixture\"}") });
+                    return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("{\"error\":\"fixture\"}") };
                 }
+                if (BeforeCatalogReply is { } wait) await wait(seek).WaitAsync(ct).ConfigureAwait(false);
                 json = catalog(query["q"], seek);
             }
             else if (uri.AbsolutePath == "/api/v2/catalog/search/capabilities") json = "{\"people_media_scope\":true}";
             else if (uri.AbsolutePath == "/api/v2/requests/status") json = "{\"requests_enabled\":false}";
             else json = "{\"items\":[]}";
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json) });
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json) };
         }
     }
 }
