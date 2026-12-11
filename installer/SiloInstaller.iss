@@ -663,6 +663,9 @@ begin
   Result := InstallLocationError(Dir, NeedsRestart);
   if Result <> '' then Exit;
   Result := InstallDestinationError(Dir, Exists, NeedsRepair);
+  // Setup shows no folder page when it upgrades, so the installation that is already here cannot
+  // follow "choose another folder". Say how to move it instead.
+  if (Result = InstallParentError) and RegisteredSiloDirectory(Dir) then Result := InstallNotEmptyError;
   if Result <> '' then Exit;
   if not EnsurePrivilegedInstallOwner then
   begin Result := InstallOwnerError; Exit; end;
