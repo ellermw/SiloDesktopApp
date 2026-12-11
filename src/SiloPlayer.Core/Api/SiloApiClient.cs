@@ -709,21 +709,22 @@ public partial class SiloApiClient
     /// <summary>
     /// Reads a file download (a book, a profile export). A large file on a slow connection can
     /// take longer than the request timeout, so the body is not given one deadline for the whole
-    /// read. Each read gets the budget instead: a download that keeps arriving is never cut off,
-    /// and one that stops arriving ends as a timeout. When the server states the length, the
-    /// result is read straight into an array of that size, so the file is held in memory once.
+    /// read. Each read gets the budget instead, so the download only times out if it stalls.
+    /// The buffer grows as bytes arrive, up to a client-side limit for in-memory downloads.
     /// </summary>
     private async Task<byte[]> ReadDownloadAsync(HttpContent content, CancellationToken ct)
     {
+        const int initialBufferSize = 81920;
+        const int maxDownloadBytes = 512 * 1024 * 1024;
         var budget = _http.Timeout;
-        var declared = content.Headers.ContentLength;
-        if (declared > Array.MaxLength) throw DownloadTooLarge();
+        var declared = content.Headers.ContentLength.GetValueOrDefault();
+        if (declared > maxDownloadBytes) throw DownloadTooLarge();
         using var stall = CancellationTokenSource.CreateLinkedTokenSource(ct);
         try
         {
             if (budget != Timeout.InfiniteTimeSpan) stall.CancelAfter(budget);
             await using var stream = await content.ReadAsStreamAsync(stall.Token).ConfigureAwait(false);
-            var buffer = GC.AllocateUninitializedArray<byte>(declared is > 0 ? (int)declared.Value : 81920);
+            var buffer = GC.AllocateUninitializedArray<byte>(declared > 0 ? (int)Math.Min(declared, initialBufferSize) : initialBufferSize);
             var probe = new byte[1];
             var length = 0;
             while (true)
@@ -736,11 +737,12 @@ public partial class SiloApiClient
                     length += read;
                     continue;
                 }
-                // Full: usually the end of a download whose length was stated. Ask for one more
-                // byte before growing, so the common case does not allocate a second array.
+                // Grow only when another byte arrives. Use the stated length to avoid overshooting
+                // it, but always enforce the client limit, even when the length is missing or wrong.
                 if (await stream.ReadAsync(probe, stall.Token).ConfigureAwait(false) == 0) break;
-                if (buffer.Length == Array.MaxLength) throw DownloadTooLarge();
-                Array.Resize(ref buffer, (int)Math.Min(Math.Max(buffer.Length * 2L, 81920), Array.MaxLength));
+                if (length == maxDownloadBytes) throw DownloadTooLarge();
+                var growthLimit = declared > length ? declared : maxDownloadBytes;
+                Array.Resize(ref buffer, (int)Math.Min(Math.Max(length * 2L, initialBufferSize), growthLimit));
                 buffer[length++] = probe[0];
             }
             return length == buffer.Length ? buffer : buffer.AsSpan(0, length).ToArray();
@@ -752,7 +754,7 @@ public partial class SiloApiClient
         }
 
         static HttpRequestException DownloadTooLarge()
-            => new($"The download is larger than the {Array.MaxLength:N0} bytes this app can hold.");
+            => new($"The download exceeds this client's {maxDownloadBytes:N0}-byte limit for in-memory downloads.");
     }
 
     /// <summary>Sends an already-serialized JSON document unchanged instead of re-materializing it.</summary>

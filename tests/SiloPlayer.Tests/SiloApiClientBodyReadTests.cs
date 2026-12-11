@@ -191,11 +191,12 @@ public sealed class SiloApiClientBodyReadTests
     [InlineData(false)]
     public async Task ADownloadIsReturnedWholeWithOrWithoutAStatedLength(bool statedLength)
     {
-        // Larger than the first buffer, so the unstated case has to grow.
+        // Larger than the first buffer, so both cases have to grow.
         var expected = Enumerable.Range(0, 300_000).Select(index => (byte)(index * 7)).ToArray();
+        var stream = new SlowStream(expected, 50_000, TimeSpan.Zero);
         var client = CreateClient(TimeSpan.FromSeconds(30), (_, _) =>
         {
-            var response = Streamed(HttpStatusCode.OK, new SlowStream(expected, 50_000, TimeSpan.Zero));
+            var response = Streamed(HttpStatusCode.OK, stream);
             if (statedLength) response.Content!.Headers.ContentLength = expected.Length;
             return response;
         });
@@ -204,6 +205,24 @@ public sealed class SiloApiClientBodyReadTests
             .WaitAsync(Guard);
 
         Assert.Equal(expected, bytes);
+        Assert.InRange(stream.FirstReadBufferLength, 1, 81920);
+    }
+
+    [Fact]
+    public async Task ADownloadWhoseStatedLengthExceedsTheClientLimitIsRejectedBeforeReading()
+    {
+        var reading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var client = CreateClient(TimeSpan.FromMilliseconds(250), (_, _) =>
+        {
+            var response = Stalled(HttpStatusCode.OK, reading);
+            response.Content.Headers.ContentLength = 512L * 1024 * 1024 + 1;
+            return response;
+        });
+
+        await Assert.ThrowsAsync<HttpRequestException>(() =>
+            client.SendRawBytesRequestAsync(client.CaptureContext(), HttpMethod.Get, "/api/v2/ebooks/book/files/1/read").WaitAsync(Guard));
+
+        Assert.False(reading.Task.IsCompleted);
     }
 
     [Fact]
@@ -277,6 +296,7 @@ public sealed class SiloApiClientBodyReadTests
     private sealed class SlowStream(byte[] bytes, int pieceSize, TimeSpan pause) : Stream
     {
         private int _position;
+        public int FirstReadBufferLength { get; private set; }
         public override bool CanRead => true;
         public override bool CanSeek => false;
         public override bool CanWrite => false;
@@ -286,6 +306,7 @@ public sealed class SiloApiClientBodyReadTests
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {
             if (_position == bytes.Length) return 0;
+            if (_position == 0) FirstReadBufferLength = buffer.Length;
             if (pause > TimeSpan.Zero) await Task.Delay(pause, cancellationToken);
             var count = Math.Min(Math.Min(pieceSize, buffer.Length), bytes.Length - _position);
             bytes.AsMemory(_position, count).CopyTo(buffer);
