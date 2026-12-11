@@ -39,6 +39,19 @@ public sealed class SiloApiClientBodyReadTests
         Assert.IsType<TimeoutException>(error.InnerException);
     }
 
+    [Theory]
+    [InlineData(HttpStatusCode.OK)]
+    [InlineData(HttpStatusCode.InternalServerError)]
+    public async Task GetWithETagBoundsBothSuccessAndErrorBodies(HttpStatusCode status)
+    {
+        var client = CreateClient(TimeSpan.FromMilliseconds(250), (_, _) => Stalled(status));
+
+        var error = await Assert.ThrowsAsync<TaskCanceledException>(() =>
+            client.GetWithETagAsync<TestDto>(client.CaptureContext(), "/api/v2/test").WaitAsync(Guard));
+
+        Assert.IsType<TimeoutException>(error.InnerException);
+    }
+
     [Fact]
     public async Task TheCallersOwnCancelDuringTheBodyStaysACancel()
     {
@@ -105,6 +118,46 @@ public sealed class SiloApiClientBodyReadTests
         Assert.Equal("expired", error.Message);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnUnreadableUnauthorizedBodyDoesNotPreventRefresh(bool stall)
+    {
+        HttpContent body = stall ? new StreamContent(new StalledStream(null)) : new FailingContent();
+        var client = CreateClient(TimeSpan.FromMilliseconds(250), (request, _) =>
+            request.Headers.Authorization?.Parameter == "new-token"
+                ? Json(HttpStatusCode.OK, """{"name":"ok"}""")
+                : new TrackingResponse(HttpStatusCode.Unauthorized) { Content = body });
+        client.SetAccessToken("old-token");
+        client.SetTokenRefresher(_ =>
+        {
+            Assert.Throws<ObjectDisposedException>(() => body.ReadAsStream());
+            client.SetAccessToken("new-token");
+            return Task.FromResult(true);
+        });
+
+        var result = await client.GetAsync<TestDto>("/api/v2/test").WaitAsync(Guard);
+
+        Assert.Equal("ok", result.Name);
+    }
+
+    [Fact]
+    public async Task AnOversizedUnauthorizedBodyIsDiscardedButItsStatusStillSurfaces()
+    {
+        using var oversized = new MemoryStream(new byte[64 * 1024 + 1]);
+        var client = CreateClient(TimeSpan.FromSeconds(30), (_, _) => Streamed(HttpStatusCode.Unauthorized, oversized));
+        client.SetAccessToken("old-token");
+        client.SetTokenRefresher(_ =>
+        {
+            Assert.False(oversized.CanRead);
+            return Task.FromResult(false);
+        });
+
+        var error = await Assert.ThrowsAsync<ApiException>(() => client.GetAsync<TestDto>("/api/v2/test").WaitAsync(Guard));
+
+        Assert.Equal(401, error.StatusCode);
+    }
+
     private static SiloApiClient CreateClient(TimeSpan timeout, Func<HttpRequestMessage, CancellationToken, HttpResponseMessage> respond)
     {
         var client = new SiloApiClient(new HttpClient(new DelegateHandler(respond)) { Timeout = timeout });
@@ -144,6 +197,18 @@ public sealed class SiloApiClientBodyReadTests
         {
             IsDisposed = true;
             base.Dispose(disposing);
+        }
+    }
+
+    private sealed class FailingContent : HttpContent
+    {
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context)
+            => Task.FromException(new IOException("Connection reset during body read."));
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = 0;
+            return false;
         }
     }
 

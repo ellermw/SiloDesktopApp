@@ -295,8 +295,7 @@ public partial class SiloApiClient
         using var localizedRead = LocalizedReads.Begin(request, ct);
         ct = localizedRead?.Token ?? ct;
         using var response = await SendWithRetryAsync(request, ct).ConfigureAwait(false);
-        if (!response.IsSuccessStatusCode) await ThrowApiException(response, request, ct).ConfigureAwait(false);
-        var value = await response.Content.ReadFromJsonAsync<T>(JsonOptions, ct).ConfigureAwait(false);
+        var value = await ReadJsonResponseAsync<T>(response, request, ct).ConfigureAwait(false);
         localizedRead?.EnsureCurrent();
         if (!IsCurrentContext(context)) throw new OperationCanceledException("API context changed.", ct);
         return new(value ?? throw new InvalidDataException("Empty API response."), response.Headers.ETag?.ToString());
@@ -310,8 +309,7 @@ public partial class SiloApiClient
         using var request = CreateContextBoundRequest(context, HttpMethod.Put, path, body,
             new Dictionary<string, string> { ["If-Match"] = etag });
         using var response = await SendWithRetryAsync(request, ct, allowTokenRefresh: false).ConfigureAwait(false);
-        if (!response.IsSuccessStatusCode) await ThrowApiException(response, request, ct).ConfigureAwait(false);
-        var value = await response.Content.ReadFromJsonAsync<T>(JsonOptions, ct).ConfigureAwait(false);
+        var value = await ReadJsonResponseAsync<T>(response, request, ct).ConfigureAwait(false);
         if (!IsCurrentContext(context)) throw new OperationCanceledException("API context changed.", ct);
         return new(value ?? throw new InvalidDataException("Empty API response."), response.Headers.ETag?.ToString());
     }
@@ -697,8 +695,11 @@ public partial class SiloApiClient
     {
         using var request = CreateContextBoundRequest(context, method, path, null);
         using var response = await SendWithRetryAsync(request, ct).ConfigureAwait(false);
-        if (!response.IsSuccessStatusCode) await ThrowApiException(response, request, ct).ConfigureAwait(false);
-        return await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+        return await WithBodyDeadlineAsync(ct, async bodyToken =>
+        {
+            if (!response.IsSuccessStatusCode) await ThrowApiException(response, request, bodyToken).ConfigureAwait(false);
+            return await response.Content.ReadAsByteArrayAsync(bodyToken).ConfigureAwait(false);
+        }).ConfigureAwait(false);
     }
 
     /// <summary>Sends an already-serialized JSON document unchanged instead of re-materializing it.</summary>
@@ -717,8 +718,7 @@ public partial class SiloApiClient
         using var localizedRead = LocalizedReads.Begin(request, ct);
         ct = localizedRead?.Token ?? ct;
         using var response = await SendWithRetryAsync(request, ct).ConfigureAwait(false);
-        if (!response.IsSuccessStatusCode) await ThrowApiException(response, request, ct).ConfigureAwait(false);
-        var body = (await response.Content.ReadFromJsonAsync<T>(JsonOptions, ct).ConfigureAwait(false))!;
+        var body = (await ReadJsonResponseAsync<T>(response, request, ct).ConfigureAwait(false))!;
         localizedRead?.EnsureCurrent();
         return new(body, response.Headers.ETag?.ToString());
     }
@@ -745,8 +745,7 @@ public partial class SiloApiClient
     {
         using var request = CreateRequest(method, path, body, new Dictionary<string, string> { ["If-Match"] = etag });
         using var response = await SendWithRetryAsync(request, ct).ConfigureAwait(false);
-        if (!response.IsSuccessStatusCode) await ThrowApiException(response, request, ct).ConfigureAwait(false);
-        var value = await response.Content.ReadFromJsonAsync<T>(JsonOptions, ct).ConfigureAwait(false);
+        var value = await ReadJsonResponseAsync<T>(response, request, ct).ConfigureAwait(false);
         return new(value ?? throw new InvalidDataException("Empty API response."), response.Headers.ETag?.ToString());
     }
 
@@ -952,11 +951,7 @@ public partial class SiloApiClient
             bool refreshed = false;
             try
             {
-                // The 401 was read with ResponseHeadersRead, so an HTTP/1.1 connection stays out
-                // of the pool until its body is read. Read the short problem body now: the refresh
-                // below uses the same pool, and enough unauthorized responses waiting here would
-                // leave it no connection until the client timeout.
-                await response.Content.LoadIntoBufferAsync(ct).ConfigureAwait(false);
+                await BufferUnauthorizedBodyAsync(response, transport.Timeout, ct).ConfigureAwait(false);
                 await _refreshLock.WaitAsync(ct).ConfigureAwait(false);
             }
             catch
@@ -1030,6 +1025,27 @@ public partial class SiloApiClient
         }
 
         return response;
+    }
+
+    private static async Task BufferUnauthorizedBodyAsync(HttpResponseMessage response, TimeSpan transportTimeout, CancellationToken ct)
+    {
+        // Leave the HTTP/1.1 connection available for refresh, but don't let an optional problem
+        // body consume an entire request timeout (or wait forever on an infinite-timeout transport).
+        var budget = TimeSpan.FromSeconds(5);
+        if (transportTimeout != Timeout.InfiniteTimeSpan && transportTimeout < budget) budget = transportTimeout;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(budget);
+        try
+        {
+            await response.Content.LoadIntoBufferAsync(64 * 1024, deadline.Token).ConfigureAwait(false);
+        }
+        catch (Exception error) when (!ct.IsCancellationRequested &&
+            (error is IOException or HttpRequestException or OperationCanceledException))
+        {
+            // Release the unread transport body; keep the status and headers if refresh is refused.
+            response.Content.Dispose();
+            response.Content = new ByteArrayContent([]);
+        }
     }
 
     private async Task<HttpResponseMessage> SendHttpAttemptAsync(
@@ -1133,16 +1149,19 @@ public partial class SiloApiClient
         using (Services.LibraryPerformanceTrace.Measure(
             browseResponse == null ? null : $"{browseResponse}-body-and-json"))
         {
-            return await WithBodyDeadlineAsync(ct, async bodyToken =>
-            {
-                if (!response.IsSuccessStatusCode) await ThrowApiException(response, request, bodyToken).ConfigureAwait(false);
-                if (allowNoContent && response.StatusCode == System.Net.HttpStatusCode.NoContent) return default!;
-                var value = (await response.Content.ReadFromJsonAsync<T>(JsonOptions, bodyToken).ConfigureAwait(false))!;
-                localizedRead?.EnsureCurrent();
-                return value;
-            }).ConfigureAwait(false);
+            if (allowNoContent && response.StatusCode == System.Net.HttpStatusCode.NoContent) return default!;
+            var value = await ReadJsonResponseAsync<T>(response, request, ct).ConfigureAwait(false);
+            localizedRead?.EnsureCurrent();
+            return value!;
         }
     }
+
+    private Task<T?> ReadJsonResponseAsync<T>(HttpResponseMessage response, HttpRequestMessage request, CancellationToken ct)
+        => WithBodyDeadlineAsync<T?>(ct, async bodyToken =>
+        {
+            if (!response.IsSuccessStatusCode) await ThrowApiException(response, request, bodyToken).ConfigureAwait(false);
+            return await response.Content.ReadFromJsonAsync<T>(JsonOptions, bodyToken).ConfigureAwait(false);
+        });
 
     /// <summary>
     /// Requests are sent with <see cref="HttpCompletionOption.ResponseHeadersRead"/>, so

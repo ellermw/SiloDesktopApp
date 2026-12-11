@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.Http.Json;
 
 namespace SiloPlayer.Core.Api;
 
@@ -22,8 +21,7 @@ public partial class SiloApiClient
         if (!IsCurrentContext(context)) throw new OperationCanceledException("API context changed.", ct);
         var etag = response.Headers.ETag?.ToString();
         if (response.StatusCode == HttpStatusCode.NotModified) return new(true, null, etag ?? ifNoneMatch);
-        if (!response.IsSuccessStatusCode) await ThrowApiException(response, request, ct).ConfigureAwait(false);
-        var value = await response.Content.ReadFromJsonAsync<T>(JsonOptions, ct).ConfigureAwait(false);
+        var value = await ReadJsonResponseAsync<T>(response, request, ct).ConfigureAwait(false);
         if (!IsCurrentContext(context)) throw new OperationCanceledException("API context changed.", ct);
         return new(false, value ?? throw new InvalidDataException("Empty API response."), etag);
     }
