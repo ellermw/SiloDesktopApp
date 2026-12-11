@@ -238,6 +238,61 @@ public sealed class SiloApiClientBodyReadTests
         Assert.Equal("No such file", error.Message);
     }
 
+    [Fact]
+    public async Task RequestsQueuedBehindARefusedRefreshShareItsAnswer()
+    {
+        const int callers = 6;
+        var bodiesRead = 0;
+        var everyoneQueued = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var refreshCount = 0;
+        var client = CreateClient(TimeSpan.FromSeconds(30), (_, _) => Streamed(HttpStatusCode.Unauthorized,
+            new SignalAtEndStream(Encoding.UTF8.GetBytes("""{"error":"unauthorized","message":"expired"}"""), () =>
+            {
+                if (Interlocked.Increment(ref bodiesRead) == callers) everyoneQueued.TrySetResult();
+            })));
+        client.SetAccessToken("old-token");
+        client.SetTokenRefresher(async _ =>
+        {
+            Interlocked.Increment(ref refreshCount);
+            // Every caller has its 401 and has read the body, so all of them are waiting on this refresh.
+            await everyoneQueued.Task;
+            return false;
+        });
+
+        var calls = Enumerable.Range(0, callers)
+            .Select(_ => Assert.ThrowsAsync<ApiException>(() => client.GetAsync<TestDto>("/api/v2/test")))
+            .ToArray();
+        var errors = await Task.WhenAll(calls).WaitAsync(Guard);
+
+        Assert.All(errors, error => Assert.Equal(401, error.StatusCode));
+        // One refusal answers the whole queue; each caller used to ask the server again in turn.
+        Assert.Equal(1, refreshCount);
+    }
+
+    [Fact]
+    public async Task ARequestThatArrivesAfterARefusedRefreshAsksAgain()
+    {
+        var refreshCount = 0;
+        var client = CreateClient(TimeSpan.FromSeconds(30), (request, _) =>
+            request.Headers.Authorization?.Parameter == "new-token"
+                ? Json(HttpStatusCode.OK, """{"name":"ok"}""")
+                : Json(HttpStatusCode.Unauthorized, """{"error":"unauthorized","message":"expired"}"""));
+        client.SetAccessToken("old-token");
+        client.SetTokenRefresher(_ =>
+        {
+            if (Interlocked.Increment(ref refreshCount) == 1) return Task.FromResult(false);
+            client.SetAccessToken("new-token");
+            return Task.FromResult(true);
+        });
+
+        await Assert.ThrowsAsync<ApiException>(() => client.GetAsync<TestDto>("/api/v2/test").WaitAsync(Guard));
+        // The earlier refusal is not remembered: the server may be back, so this request tries.
+        var result = await client.GetAsync<TestDto>("/api/v2/test").WaitAsync(Guard);
+
+        Assert.Equal("ok", result.Name);
+        Assert.Equal(2, refreshCount);
+    }
+
     private static SiloApiClient CreateClient(TimeSpan timeout, Func<HttpRequestMessage, CancellationToken, HttpResponseMessage> respond)
     {
         var client = new SiloApiClient(new HttpClient(new DelegateHandler(respond)) { Timeout = timeout });
@@ -319,6 +374,40 @@ public sealed class SiloApiClientBodyReadTests
 
         public override int Read(byte[] buffer, int offset, int count)
             => ReadAsync(buffer.AsMemory(offset, count)).AsTask().GetAwaiter().GetResult();
+
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    /// <summary>A body that reports when the client has read it to the end.</summary>
+    private sealed class SignalAtEndStream(byte[] bytes, Action atEnd) : Stream
+    {
+        private readonly MemoryStream _inner = new(bytes);
+        private int _signalled;
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            var read = _inner.Read(buffer, offset, count);
+            if (read == 0 && Interlocked.Exchange(ref _signalled, 1) == 0) atEnd();
+            return read;
+        }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            var read = _inner.Read(buffer.Span);
+            if (read == 0 && Interlocked.Exchange(ref _signalled, 1) == 0) atEnd();
+            return ValueTask.FromResult(read);
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+            => Task.FromResult(Read(buffer, offset, count));
 
         public override void Flush() { }
         public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();

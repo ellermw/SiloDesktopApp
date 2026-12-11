@@ -87,6 +87,10 @@ public partial class SiloApiClient
     private Func<CancellationToken, Task<bool>>? _tokenRefresher;
     private Action<ProfileVerificationContext>? _profileVerificationRequired;
     private readonly SemaphoreSlim _refreshLock = new(1, 1);
+    // The last refresh that came back refused, and how many have. Written under _refreshLock;
+    // the count is also read by a request as its 401 arrives, before it queues for the lock.
+    private long _refusedRefreshes;
+    private (string? Token, long AuthenticationGeneration, long RequestContextGeneration) _refusedRefresh;
 
     public SiloApiClient(HttpClient http, HttpClient? backupsHttp = null) { _http = http; _backupsHttp = backupsHttp ?? http; }
 
@@ -1004,6 +1008,7 @@ public partial class SiloApiClient
             _tokenRefresher != null)
         {
             bool refreshed = false;
+            var refusedRefreshesSeen = Volatile.Read(ref _refusedRefreshes);
             try
             {
                 await BufferUnauthorizedBodyAsync(response, transport.Timeout, ct).ConfigureAwait(false);
@@ -1025,7 +1030,16 @@ public partial class SiloApiClient
                     currentContext.RequestContextGeneration == sentRequestContextGeneration)
                 {
                     refreshed = !string.Equals(currentContext.AccessToken, sentAccessToken, StringComparison.Ordinal);
-                    if (!refreshed)
+                    // A refresh of this same token was refused while this request waited in the
+                    // queue. The answer is the same for everyone who was waiting: asking again for
+                    // each of them sent one refresh after another to a server that had just failed
+                    // one, and kept the last caller waiting for all of them.
+                    var refusedWhileWaiting = !refreshed &&
+                        _refusedRefreshes != refusedRefreshesSeen &&
+                        string.Equals(_refusedRefresh.Token, sentAccessToken, StringComparison.Ordinal) &&
+                        _refusedRefresh.AuthenticationGeneration == sentAuthenticationGeneration &&
+                        _refusedRefresh.RequestContextGeneration == sentRequestContextGeneration;
+                    if (!refreshed && !refusedWhileWaiting)
                     {
                         try
                         {
@@ -1037,6 +1051,14 @@ public partial class SiloApiClient
                             throw;
                         }
                         currentContext = GetRequestContextSnapshot();
+                        if (!refreshed &&
+                            currentContext.AuthenticationGeneration == sentAuthenticationGeneration &&
+                            currentContext.RequestContextGeneration == sentRequestContextGeneration &&
+                            string.Equals(currentContext.AccessToken, sentAccessToken, StringComparison.Ordinal))
+                        {
+                            _refusedRefresh = (sentAccessToken, sentAuthenticationGeneration, sentRequestContextGeneration);
+                            Volatile.Write(ref _refusedRefreshes, _refusedRefreshes + 1);
+                        }
                         refreshed = refreshed &&
                             currentContext.AuthenticationGeneration == sentAuthenticationGeneration &&
                             currentContext.RequestContextGeneration == sentRequestContextGeneration;
