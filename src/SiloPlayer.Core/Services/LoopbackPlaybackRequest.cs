@@ -8,7 +8,9 @@ internal sealed record LoopbackPlaybackRequest(string Method, string Target, Dic
     internal const int MaxRequestLineBytes = 8 * 1024;
     internal const int MaxRequestHeaderBytes = 64 * 1024;
     internal const int MaxHeaderCount = 100;
-    internal const int MaxActiveClients = 64;
+    // mpv opens a new connection for every seek, and an old one can linger while
+    // its upstream read unwinds. The cap only has to stop unbounded growth.
+    internal const int MaxActiveClients = 512;
     private static readonly TimeSpan HeaderTimeout = TimeSpan.FromSeconds(10);
 
     internal static async Task<LoopbackPlaybackRequest?> ReadAsync(Stream stream, CancellationToken ct)

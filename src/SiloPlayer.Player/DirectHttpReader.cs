@@ -52,7 +52,6 @@ internal sealed class DirectHttpReader : IDisposable
         _handlerFactory = handlerFactory ?? (() => new SocketsHttpHandler
         {
             AllowAutoRedirect = false,
-            UseCookies = false,
             AutomaticDecompression = DecompressionMethods.None,
             ConnectTimeout = TimeSpan.FromSeconds(5),
             // Reuse the healthy connection across bounded responses. HTTP/2 is

@@ -10,7 +10,6 @@ internal static class PlaybackDeliveryHttp
     internal static SocketsHttpHandler CreateHandler() => new()
     {
         AllowAutoRedirect = false,
-        UseCookies = false,
     };
 
     internal static HttpRequestMessage CreateRequest(HttpMethod method, Uri destination,
