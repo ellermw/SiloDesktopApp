@@ -46,6 +46,7 @@ public class SettingsService
             {
                 var json = File.ReadAllText(_filePath);
                 _cached = JsonSerializer.Deserialize<AppSettings>(json, JsonOptions) ?? new AppSettings();
+                RestoreMissingCollections(_cached);
                 _savedBolderText = _cached.UiTextWeight == "strong";
             }
             catch (JsonException)
@@ -57,6 +58,29 @@ public class SettingsService
             }
             return _cached;
         }
+    }
+
+    // A file can be valid JSON and still say "servers": null or hold a null entry (hand editing,
+    // another tool). The serializer then replaces the collection the model starts with, and the
+    // first reader at startup threw on every launch. Everything else the file says is kept.
+    private static void RestoreMissingCollections(AppSettings settings)
+    {
+        settings.Servers ??= [];
+        settings.Servers.RemoveAll(server => server is null);
+        foreach (var server in settings.Servers)
+        {
+            server.Url ??= "";
+            server.Name ??= "";
+        }
+        settings.HiddenLibraryIds ??= [];
+        settings.AudiobookPlaybackRates ??= [];
+        foreach (var key in settings.AudiobookPlaybackRates.Where(rate => rate.Value is null).Select(rate => rate.Key).ToList())
+            settings.AudiobookPlaybackRates.Remove(key);
+        settings.TasteSeedDismissedProfileIds ??= [];
+        settings.TasteSeedDismissedProfileIds.RemoveAll(id => id is null);
+        settings.TasteSeedBannerDismissedProfileIds ??= [];
+        settings.TasteSeedBannerDismissedProfileIds.RemoveAll(id => id is null);
+        settings.AdminNavOpenTopics ??= [];
     }
 
     public void Save(AppSettings settings)
