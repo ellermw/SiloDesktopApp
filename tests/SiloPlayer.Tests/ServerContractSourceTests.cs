@@ -132,7 +132,7 @@ public sealed class ServerContractSourceTests
         Assert.Contains("InstallationId", providerModel);
         Assert.Contains("List<AuthProvider>", authApi);
         Assert.Contains("/api/v2/auth/oauth/", authApi);
-        Assert.Contains("/init", authApi);
+        Assert.Contains("/native/start", File.ReadAllText(Path.Combine(root, "src", "SiloPlayer.Core", "Services", "NativeOAuthHandshake.cs")));
         Assert.Contains("/api/v2/auth/oauth/complete", authApi);
         Assert.Contains("CompleteOAuthAsync", loginViewModel);
         Assert.Contains("BeginOAuthAsync", loginPage);
