@@ -294,6 +294,7 @@ public sealed class CurrentLibraryParitySourceTests
         Assert.Contains("GetLibrarySectionItemsAsync", page);
         Assert.Contains("RetryLibrarySectionAsync", page);
         Assert.Contains("LoadPinnedCollectionRowsAsync", page);
+        Assert.Contains("GetLibraryCollectionItemsAsync(libraryId, pin.Id, cancellationToken)", page);
         Assert.Contains("Grid.SetRow(RecommendedPanel, overlay ? 0 : 3)", page);
         Assert.Contains("LibraryHeaderGlassThreshold = 160", page);
         Assert.Contains("ApplyRecommendedHeaderForCurrentScroll();", page);
