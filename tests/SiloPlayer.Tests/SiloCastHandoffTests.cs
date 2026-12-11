@@ -137,6 +137,21 @@ public sealed class SiloCastHandoffTests
     }
 
     [Fact]
+    public async Task AReplyLargerThanTheHandoffLimitFailsWithoutBeingReadWhole()
+    {
+        // Valid JSON, three times the limit: before the limit this was read whole and then
+        // refused for its content ("unsupported_server").
+        var body = new PaddedJsonStream(3 * 1024 * 1024);
+        var handler = new ScriptedHandler { CapabilityContent = () => new StreamContent(body) };
+
+        var error = await Assert.ThrowsAsync<SiloCastHandoffException>(() =>
+            Handoff(handler).PrepareAsync(Offer(), "PC", "id", _ => Task.CompletedTask, default));
+
+        Assert.Equal("handoff_failed", error.Code);
+        Assert.InRange(body.BytesRead, 1, 2 * 1024 * 1024);
+    }
+
+    [Fact]
     public async Task RedirectDoesNotFollowToAnAlternativeOrigin()
     {
         var handler = new ScriptedHandler { RedirectCapability = true };
@@ -249,6 +264,7 @@ public sealed class SiloCastHandoffTests
         public string Identity { get; set; } = "deployment-1";
         public string? UnreachableHost { get; set; }
         public bool RedirectCapability { get; set; }
+        public Func<HttpContent>? CapabilityContent { get; set; }
         public Action? OnPoll { get; set; }
         public JsonObject? StartBody { get; private set; }
         public string? DeviceId { get; private set; }
@@ -268,6 +284,7 @@ public sealed class SiloCastHandoffTests
             if (path == "/api/v2/auth/device/capability")
             {
                 if (RedirectCapability) return new HttpResponseMessage(HttpStatusCode.Redirect) { Headers = { Location = new Uri("https://other.test") } };
+                if (CapabilityContent != null) return new HttpResponseMessage(HttpStatusCode.OK) { Content = CapabilityContent() };
                 return Json(CapabilityResponse);
             }
             if (path == "/api/v2/auth/device/start")
@@ -290,5 +307,32 @@ public sealed class SiloCastHandoffTests
         }
 
         private static HttpResponseMessage Json(string body, HttpStatusCode status = HttpStatusCode.OK) => new(status) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+    }
+
+    /// <summary>A JSON object preceded by enough spaces to reach the requested size.</summary>
+    private sealed class PaddedJsonStream(long length) : Stream
+    {
+        private long _position;
+        public long BytesRead => Interlocked.Read(ref _position);
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => _position; set => throw new NotSupportedException(); }
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            var take = (int)Math.Min(count, length - _position);
+            for (var index = 0; index < take; index++)
+            {
+                var at = _position + index;
+                buffer[offset + index] = at == length - 2 ? (byte)'{' : at == length - 1 ? (byte)'}' : (byte)' ';
+            }
+            Interlocked.Add(ref _position, take);
+            return take;
+        }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 }

@@ -718,7 +718,7 @@ public sealed class EventChannelClient : IDisposable
         ConnectionRecord connection)
     {
         var buffer = new byte[16 * 1024];
-        var messageBuffer = new StringBuilder();
+        var message = new WebSocketTextMessage();
 
         while (!ct.IsCancellationRequested && ws.State == WebSocketState.Open)
         {
@@ -750,11 +750,18 @@ public sealed class EventChannelClient : IDisposable
             }
             if (ReferenceEquals(_accessHandledSocket, ws)) return;
 
-            messageBuffer.Append(Encoding.UTF8.GetString(buffer, 0, result.Count));
+            if (!message.TryAppend(buffer.AsSpan(0, result.Count)))
+            {
+                // Same outcome as a failed receive: drop this connection and let the
+                // channel reconnect, instead of holding an unbounded unfinished message.
+                connection.Abrupt = true;
+                Log($"Message exceeded {WebSocketTextMessage.DefaultMaxBytes} bytes; dropping the connection");
+                try { ws.Abort(); } catch { }
+                return;
+            }
             if (!result.EndOfMessage) continue;
 
-            var json = messageBuffer.ToString();
-            messageBuffer.Clear();
+            var json = message.Take();
 
             // Timestamp hello before dispatch sends the subscribe response.
             var receivedAt = connection.HelloAt ?? MonotonicNow();

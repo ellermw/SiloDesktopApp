@@ -168,7 +168,7 @@ public sealed class PlaybackWebSocket : IDisposable
     private async Task ReceiveLoop(ClientWebSocket ws, CancellationToken ct)
     {
         var buffer = new byte[8192];
-        using var messageBuffer = new MemoryStream();
+        var messageBuffer = new WebSocketTextMessage();
 
         while (!ct.IsCancellationRequested && ws.State == WebSocketState.Open)
         {
@@ -183,17 +183,16 @@ public sealed class PlaybackWebSocket : IDisposable
                     break;
                 }
 
-                messageBuffer.Write(buffer, 0, result.Count);
+                if (!messageBuffer.TryAppend(buffer.AsSpan(0, result.Count)))
+                {
+                    Log($"Message exceeded {WebSocketTextMessage.DefaultMaxBytes} bytes; closing");
+                    break;
+                }
 
                 if (result.EndOfMessage)
                 {
                     if (!_apiClient.IsCurrentContext(_authority)) break;
-                    var message = Encoding.UTF8.GetString(
-                        messageBuffer.GetBuffer(),
-                        0,
-                        checked((int)messageBuffer.Length));
-                    messageBuffer.SetLength(0);
-                    await HandleMessage(message);
+                    await HandleMessage(messageBuffer.Take());
                 }
             }
             catch (OperationCanceledException) { break; }
