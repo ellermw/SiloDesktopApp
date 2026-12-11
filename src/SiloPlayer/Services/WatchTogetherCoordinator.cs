@@ -58,9 +58,12 @@ public sealed partial class WatchTogetherCoordinator
         };
         var auth = App.Services.GetRequiredService<AuthService>();
         _auth = auth;
-        auth.LoggedOut += ClearActiveRoom;
-        auth.ProfileVerificationRequired += ClearActiveRoom;
-        auth.UserChanged += () => EnsureCurrentAuthority();
+        // A refused token refresh raises these from a pool thread. The room view model and the
+        // DispatcherTimer below belong to the UI thread, where a call from elsewhere throws and
+        // leaves the cleanup half done.
+        auth.LoggedOut += () => Dispatch(ClearActiveRoom);
+        auth.ProfileVerificationRequired += () => Dispatch(ClearActiveRoom);
+        auth.UserChanged += () => Dispatch(() => EnsureCurrentAuthority());
         playerService.SessionStarted += session => Dispatch(() => NotifyPlaybackStarted(session));
         playerService.ContentLoaded += () => Dispatch(PushWatchTogetherOverlay);
         playerService.WatchTogetherActionRequested += OnWatchTogetherActionRequested;

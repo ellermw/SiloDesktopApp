@@ -577,6 +577,7 @@ public sealed partial class MainWindow : Window
         {
             if (ContentFrame.Content is SiloPlayer.Views.Admin.AdminShellPage admin && !await admin.CanLeaveAsync()) return;
             if (!await PrepareAppUpdateExitAsync()) return;
+            await DrainPlaybackForCloseAsync();
             try { await App.Services.GetRequiredService<SiloPlayer.Services.SiloCast.SiloCastReceiverService>().ShutdownAsync(); }
             catch (Exception ex) { LocalLog.AppendLine("silocast.txt", $"shutdown_failed | {ex.GetType().Name}"); }
             finally
@@ -591,6 +592,23 @@ public sealed partial class MainWindow : Window
             // A cancelled or failed leave/update guard must allow another close attempt.
             if (!_receiverShutdownComplete) _receiverShutdownStarted = false;
         }
+    }
+
+    // Only an update handoff used to stop playback before the window closed. A plain close left the
+    // final position unsent and the server session open until the server expired it. The wait is
+    // bounded so an unreachable server cannot hold the window open. A SiloCast session is ended by
+    // the receiver shutdown that follows.
+    private async Task DrainPlaybackForCloseAsync()
+    {
+        if (_playerService.HasRemoteAuthority) return;
+        try
+        {
+            using var drain = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            if (_playerService.State != PlayerState.Idle)
+                await _playerService.CloseAsync().WaitAsync(drain.Token);
+            await _playerService.AllPendingProgressSaves.WaitAsync(drain.Token);
+        }
+        catch (Exception ex) { LocalLog.AppendLine("state_trace.txt", $"window_close_playback_drain_failed | {ex.GetType().Name}"); }
     }
 
     private void OnWindowClosed(object sender, WindowEventArgs args)

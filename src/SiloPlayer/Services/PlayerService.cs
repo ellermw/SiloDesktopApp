@@ -2340,11 +2340,17 @@ public partial class PlayerService : IDisposable
         _audiobookSleepTimer?.Dispose();
         _audiobookSleepTimer = new Timer(_ =>
         {
-            var elapsed = AudiobookSleepDeadline.HasValue && DateTimeOffset.UtcNow >= AudiobookSleepDeadline.Value;
-            var reached = AudiobookSleepAtPosition.HasValue && CurrentMediaPosition >= AudiobookSleepAtPosition.Value;
-            if (!elapsed && !reached) return;
-            _mpv?.Pause();
-            ClearAudiobookSleepTimer();
+            // This runs on a pool thread: an exception here would end the process, and the player
+            // can be retired (Pause then throws) between the null check and the call.
+            try
+            {
+                var elapsed = AudiobookSleepDeadline.HasValue && DateTimeOffset.UtcNow >= AudiobookSleepDeadline.Value;
+                var reached = AudiobookSleepAtPosition.HasValue && CurrentMediaPosition >= AudiobookSleepAtPosition.Value;
+                if (!elapsed && !reached) return;
+                try { _mpv?.Pause(); }
+                finally { ClearAudiobookSleepTimer(); }
+            }
+            catch (Exception ex) { LogToFile("state_trace.txt", $"Audiobook sleep timer failed: {ex.GetType().Name}"); }
         }, null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
         InvokeSubscribersSafely(AudiobookSleepChanged, nameof(AudiobookSleepChanged));
     }
@@ -5417,21 +5423,31 @@ public partial class PlayerService : IDisposable
         var mainWindow = App.MainWindowInstance;
         var parentHwnd = WinRT.Interop.WindowNative.GetWindowHandle(mainWindow);
 
-        _videoWindow = new MpvVideoWindow();
-        _videoWindow.Create(parentHwnd);
-        App.Services.GetRequiredService<ToastService>().SetPlaybackSurface(_videoWindow);
-        if (_playbackCts is { } preparationOwner)
-            _videoWindow.SuppressVisibility(preparationOwner);
-        WireVideoWindowEvents();
+        try
+        {
+            _videoWindow = new MpvVideoWindow();
+            _videoWindow.Create(parentHwnd);
+            App.Services.GetRequiredService<ToastService>().SetPlaybackSurface(_videoWindow);
+            if (_playbackCts is { } preparationOwner)
+                _videoWindow.SuppressVisibility(preparationOwner);
+            WireVideoWindowEvents();
 
-        _mpv = new MpvPlayer();
-        _mpv.UpscalingStatusChanged += status => LogToFile("upscaling_log.txt", status);
-        _mpv.InitializeWithWindow(_videoWindow.Hwnd, upscalingMode: upscalingMode);
-        _initializedUpscalingMode = upscalingMode;
-        _videoWindow.SetMpv(_mpv);
-        WireMpvEvents();
-        SendThemeToOsc();
-        PublishOscTextWeight(_mpv);
+            _mpv = new MpvPlayer();
+            _mpv.UpscalingStatusChanged += status => LogToFile("upscaling_log.txt", status);
+            _mpv.InitializeWithWindow(_videoWindow.Hwnd, upscalingMode: upscalingMode);
+            _initializedUpscalingMode = upscalingMode;
+            _videoWindow.SetMpv(_mpv);
+            WireMpvEvents();
+            SendThemeToOsc();
+            PublishOscTextWeight(_mpv);
+        }
+        catch
+        {
+            // A half-built player would satisfy the "_mpv != null" check above on every later
+            // request, so nothing could play until the app restarted. Drop it; the next request rebuilds.
+            ResetFailedMpvInitialization();
+            throw;
+        }
 
         // Restore the persisted volume + mute on this fresh mpv instance so
         // the first track obeys the saved level instead of mpv's default.
