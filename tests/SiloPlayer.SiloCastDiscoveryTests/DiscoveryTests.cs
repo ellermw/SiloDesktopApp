@@ -130,12 +130,28 @@ public class DiscoveryTests
         var networks = SiloCastNetwork.GetEligibleInterfaces();
         Assert.All(networks, network => Assert.All(network.Addresses, address => Assert.False(IPAddress.IsLoopback(address))));
         var selectedAdapters = System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()
-            .Where(adapter => networks.Any(network => network.Index == (uint)(adapter.GetIPProperties().GetIPv4Properties()?.Index ?? adapter.GetIPProperties().GetIPv6Properties()?.Index ?? 0)));
+            .Where(adapter => networks.Any(network => network.Index == (uint)SiloCastNetwork.InterfaceIndex(adapter.GetIPProperties())));
         Assert.All(selectedAdapters, adapter => Assert.True(adapter.SupportsMulticast));
         if (uint.TryParse(Environment.GetEnvironmentVariable("SILOCAST_NATIVE_INTERFACE_INDEX"),out uint expectedIndex))
             Assert.Contains(networks, network => network.Index == expectedIndex);
         if (uint.TryParse(Environment.GetEnvironmentVariable("SILOCAST_NATIVE_EXCLUDED_INTERFACE_INDEX"),out uint excludedIndex))
             Assert.DoesNotContain(networks, network => network.Index == excludedIndex);
+    }
+    [Fact]
+    public void AnAdapterWithoutIPv4IsIdentifiedByItsIPv6Index()
+    {
+        Assert.Equal(12, SiloCastNetwork.InterfaceIndex(new FakeProperties(v4: 12, v6: 34)));
+        Assert.Equal(34, SiloCastNetwork.InterfaceIndex(new FakeProperties(v4: null, v6: 34)));
+        Assert.Equal(34, SiloCastNetwork.InterfaceIndex(new FakeProperties(v4: 0, v6: 34)));
+        Assert.Equal(12, SiloCastNetwork.InterfaceIndex(new FakeProperties(v4: 12, v6: null)));
+        Assert.Equal(0, SiloCastNetwork.InterfaceIndex(new FakeProperties(v4: null, v6: null)));
+    }
+    [Fact]
+    public void EveryAdapterOnThisComputerCanBeAskedForItsIndex()
+    {
+        // Filter, tunnel and Wi-Fi Direct adapters have neither binding; the lookup must not throw for them.
+        foreach (var adapter in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+            Assert.True(SiloCastNetwork.InterfaceIndex(adapter.GetIPProperties()) >= 0);
     }
     [Fact]
     public async Task NativeRegistrationAndWithdrawalSmoke()
@@ -179,5 +195,40 @@ public class DiscoveryTests
         { Interlocked.Increment(ref Deregistrations); Complete(Marshal.PtrToStructure<SiloCastDnsRequest>(request),0); Withdrawn.TrySetResult(); return 9506; }
         public uint Cancel(IntPtr cancel) { Interlocked.Increment(ref Cancellations); return 0; }
         public void Free(IntPtr instance) { Marshal.FreeHGlobal(instance); Interlocked.Decrement(ref LiveInstances); }
+    }
+}
+
+// The framework reports a missing IPv4 or IPv6 binding by throwing, as the real Windows implementation does.
+file sealed class FakeProperties(int? v4, int? v6) : System.Net.NetworkInformation.IPInterfaceProperties
+{
+    public override System.Net.NetworkInformation.IPv4InterfaceProperties GetIPv4Properties() =>
+        v4 is { } index ? new V4(index) : throw new System.Net.NetworkInformation.NetworkInformationException(10043);
+    public override System.Net.NetworkInformation.IPv6InterfaceProperties GetIPv6Properties() =>
+        v6 is { } index ? new V6(index) : throw new System.Net.NetworkInformation.NetworkInformationException(10043);
+    public override bool IsDnsEnabled => false;
+    public override string DnsSuffix => "";
+    public override bool IsDynamicDnsEnabled => false;
+    public override System.Net.NetworkInformation.UnicastIPAddressInformationCollection UnicastAddresses => throw new NotSupportedException();
+    public override System.Net.NetworkInformation.MulticastIPAddressInformationCollection MulticastAddresses => throw new NotSupportedException();
+    public override System.Net.NetworkInformation.IPAddressInformationCollection AnycastAddresses => throw new NotSupportedException();
+    public override System.Net.NetworkInformation.IPAddressCollection DnsAddresses => throw new NotSupportedException();
+    public override System.Net.NetworkInformation.GatewayIPAddressInformationCollection GatewayAddresses => throw new NotSupportedException();
+    public override System.Net.NetworkInformation.IPAddressCollection DhcpServerAddresses => throw new NotSupportedException();
+    public override System.Net.NetworkInformation.IPAddressCollection WinsServersAddresses => throw new NotSupportedException();
+
+    private sealed class V4(int index) : System.Net.NetworkInformation.IPv4InterfaceProperties
+    {
+        public override int Index => index;
+        public override bool UsesWins => false;
+        public override bool IsDhcpEnabled => false;
+        public override bool IsAutomaticPrivateAddressingActive => false;
+        public override bool IsAutomaticPrivateAddressingEnabled => false;
+        public override bool IsForwardingEnabled => false;
+        public override int Mtu => 1500;
+    }
+    private sealed class V6(int index) : System.Net.NetworkInformation.IPv6InterfaceProperties
+    {
+        public override int Index => index;
+        public override int Mtu => 1500;
     }
 }

@@ -23,7 +23,7 @@ public static class SiloCastNetwork
             try
             {
                 var properties = adapter.GetIPProperties();
-                var index = properties.GetIPv4Properties()?.Index ?? properties.GetIPv6Properties()?.Index ?? 0;
+                var index = InterfaceIndex(properties);
                 if (index == 0) continue;
                 var row = new InterfaceRow { InterfaceIndex = (uint)index };
                 if (GetIfEntry2(ref row) != 0 || !IsEligible(row.Type, row.TunnelType, row.Flags, true, row.OperStatus == 1)) continue;
@@ -37,6 +37,17 @@ public static class SiloCastNetwork
             catch (NetworkInformationException) { /* Adapter removed during enumeration. */ }
         }
         return eligible;
+    }
+
+    // .NET throws, rather than returning null, when the adapter has no IPv4 (or no IPv6) binding.
+    // An adapter that only has IPv6 is still identified by its IPv6 index.
+    internal static int InterfaceIndex(IPInterfaceProperties properties)
+    {
+        try { if (properties.GetIPv4Properties() is { Index: > 0 } v4) return v4.Index; }
+        catch (NetworkInformationException) { }
+        try { if (properties.GetIPv6Properties() is { Index: > 0 } v6) return v6.Index; }
+        catch (NetworkInformationException) { }
+        return 0;
     }
 
     internal static bool IsEligible(uint type, uint tunnel, byte flags, bool isPrivate, bool up) =>
