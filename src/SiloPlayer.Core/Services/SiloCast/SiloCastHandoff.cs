@@ -260,15 +260,23 @@ public sealed class SiloCastHandoff
         throw Failure("expired", "Profile handoff expired.");
     }
 
+    /// <summary>Handoff documents are short JSON objects; the largest carries two tokens.</summary>
+    internal const int MaxBootstrapResponseBytes = 1024 * 1024;
+
     private static async Task<JsonObject> BootstrapAsync(HttpClient http, string url, string path, JsonObject? body, CancellationToken ct,
         System.Net.HttpStatusCode expectedStatus = System.Net.HttpStatusCode.OK)
     {
         using var request = new HttpRequestMessage(body == null ? HttpMethod.Get : HttpMethod.Post, url + path);
         request.Headers.Accept.ParseAdd("application/json");
         if (body != null) request.Content = JsonContent.Create(body);
-        using var response = await http.SendAsync(request, ct).ConfigureAwait(false);
+        // The sender names this endpoint before anyone has approved it, so its reply is read under
+        // a size limit and inside the client's own timeout rather than buffered whole.
+        using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         if (response.StatusCode != expectedStatus)
             throw new SiloCastHttpException((int)response.StatusCode);
+        using var bodyDeadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        bodyDeadline.CancelAfter(http.Timeout);
+        await response.Content.LoadIntoBufferAsync(MaxBootstrapResponseBytes, bodyDeadline.Token).ConfigureAwait(false);
         return (await response.Content.ReadFromJsonAsync<JsonObject>(ct).ConfigureAwait(false)) ?? throw Failure("invalid_response", "Empty server response.");
     }
 
