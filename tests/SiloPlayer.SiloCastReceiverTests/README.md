@@ -28,3 +28,8 @@ Scenarios cover superseded queued launches, stale/matching handoff cancellation,
 cross-server local takeover, queued controls after takeover, cancellation without
 disturbing current media, memory-only authority reuse, wire close and TCP loss,
 effective server identity in discovery/hello, and playing/idle TXT transitions.
+They also cover identity reuse: a new connection that copies the approved
+phone's device ID needs a new approval, a reconnected phone reuses the identity
+with its resume token, a phone that did not list `resume_token` is never sent
+one, and a new connection naming the cast server still receives state and
+controls playback.

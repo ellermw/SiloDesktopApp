@@ -49,11 +49,14 @@ public sealed class SiloCastReceiverService(SettingsService settings, AuthServic
     {
         public SiloCastConnection Connection { get; } = connection;
         public CancellationTokenSource Lifetime { get; } = lifetime;
+        /// <summary>This connection, as distinct from the self-reported device ID another device can copy.</summary>
+        public Guid Id { get; } = Guid.NewGuid();
         public string DeviceId { get; set; } = "";
         public string Name { get; set; } = "Phone";
         public string ServerId { get; set; } = "";
         public string? ServerIdentity { get; set; }
         public bool CanControl { get; set; }
+        public bool SupportsResumeToken { get; set; }
         public DateTimeOffset LastPong { get; set; } = DateTimeOffset.UtcNow;
         public CancellationTokenSource? HandoffCancellation { get; set; }
         public CancellationTokenSource? LaunchCancellation { get; set; }
@@ -250,7 +253,8 @@ public sealed class SiloCastReceiverService(SettingsService settings, AuthServic
                 ["role"] = "tv", ["deviceName"] = Environment.MachineName,
                 ["deviceId"] = settings.Load().DeviceId, ["serverId"] = EffectiveServerId,
                 ["serverName"] = _identity?.ServerName ?? _serverName,
-                ["serverIdentity"] = EffectiveServerIdentity, ["supportedVersions"] = new JsonArray(2)
+                ["serverIdentity"] = EffectiveServerIdentity, ["supportedVersions"] = new JsonArray(2),
+                ["features"] = new JsonArray(SiloCastReceiverPolicy.ReceiverFeatures.Select(f => (JsonNode?)f).ToArray())
             };
             await SendAsync(candidate, "hello", "hello", receiverHello);
             using var helloDeadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
@@ -265,6 +269,7 @@ public sealed class SiloCastReceiverService(SettingsService settings, AuthServic
             candidate.ServerId = RequiredText(hello, "serverId");
             candidate.ServerIdentity = hello["serverIdentity"]?.GetValue<string>();
             candidate.CanControl = SameServer(candidate, EffectiveServerId);
+            candidate.SupportsResumeToken = SiloCastReceiverPolicy.ListsFeature(hello, SiloCastReceiverPolicy.ResumeTokenFeature);
             Controller? old;
             lock (_gate) { old = _controller; _controller = candidate; }
             if (old != null) await CloseControllerAsync(old, sendClose: true);
@@ -438,10 +443,15 @@ public sealed class SiloCastReceiverService(SettingsService settings, AuthServic
             entered = true;
             owner.Token.ThrowIfCancellationRequested();
             var active = _identity;
+            // The device ID is self-reported, so a matching offer alone proves nothing: reuse also needs the
+            // connection that completed the approved handoff, or the resume token issued to it.
             if (active != null && active.Auth.IsLoggedIn && active.Auth.SelectedProfileId == active.ProfileId && active.ExpiresAt > DateTimeOffset.UtcNow &&
-                active.ControllerDeviceId == c.DeviceId && active.ProfileId == offer["profileId"]?.GetValue<string>() &&
-                active.ServerId == offer["serverId"]?.GetValue<string>() &&
-                active.ServerId == SiloCastProtocol.ServerId(RequiredText(offer, "serverURL")))
+                SiloCastReceiverPolicy.MayReuseIdentity(
+                    active.ControllerDeviceId == c.DeviceId && active.ProfileId == offer["profileId"]?.GetValue<string>() &&
+                    active.ServerId == offer["serverId"]?.GetValue<string>() &&
+                    active.ServerId == SiloCastProtocol.ServerId(RequiredText(offer, "serverURL")),
+                    active.ControllerConnectionId, c.Id, active.ResumeToken,
+                    offer["resumeToken"] is JsonValue token && token.TryGetValue<string>(out var offered) ? offered : null))
             {
                 lock (_gate)
                 {
@@ -451,6 +461,10 @@ public sealed class SiloCastReceiverService(SettingsService settings, AuthServic
                         throw new InvalidOperationException("Deployment identity changed.");
                     if (!ReferenceEquals(c.PreparedIdentity, active) && !ReferenceEquals(c.PreparedIdentity, _identity)) c.PreparedIdentity?.Dispose();
                     c.PreparedIdentity = active;
+                    // As the official receiver: this connection now holds the identity, and keeps the same token
+                    // if it takes tokens; one that does not clears it, so an earlier token stops working.
+                    active.ControllerConnectionId = c.Id;
+                    active.ResumeToken = c.SupportsResumeToken ? active.ResumeToken ?? SiloCastReceiverPolicy.NewResumeToken() : null;
                     c.ReadyRequest = RequiredText(offer, "requestId");
                 }
                 await SendReadyAsync(c, active, RequiredText(offer, "requestId"), reused: true);
@@ -466,6 +480,8 @@ public sealed class SiloCastReceiverService(SettingsService settings, AuthServic
                 if (!ReferenceEquals(c.PreparedIdentity, _identity)) c.PreparedIdentity?.Dispose();
                 c.PreparedIdentity = prepared;
                 c.PreparedIdentity.ControllerDeviceId = c.DeviceId;
+                c.PreparedIdentity.ControllerConnectionId = c.Id;
+                if (c.SupportsResumeToken) c.PreparedIdentity.ResumeToken = SiloCastReceiverPolicy.NewResumeToken();
                 prepared = null;
                 c.ReadyRequest = RequiredText(offer, "requestId");
             }
@@ -490,11 +506,16 @@ public sealed class SiloCastReceiverService(SettingsService settings, AuthServic
     }
 
     private Task SendReadyAsync(Controller c, SiloCastIdentity identity, string requestId, bool reused)
-        => SendAsync(c, "handoff_ready", "handoffReady", new JsonObject
+    {
+        var ready = new JsonObject
         {
             ["requestId"] = requestId, ["serverId"] = identity.ServerId, ["profileId"] = identity.ProfileId,
             ["sessionExpiresAt"] = identity.ExpiresAt.ToString("O"), ["reused"] = reused
-        });
+        };
+        // Only to a phone that listed the feature, and only over this connection.
+        if (c.SupportsResumeToken && identity.ResumeToken is { } resumeToken) ready["resumeToken"] = resumeToken;
+        return SendAsync(c, "handoff_ready", "handoffReady", ready);
+    }
 
     private async Task LaunchAsync(Controller c, PendingAction action)
     {
