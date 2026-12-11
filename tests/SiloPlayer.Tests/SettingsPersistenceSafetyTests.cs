@@ -21,6 +21,61 @@ public sealed class SettingsPersistenceSafetyTests : IDisposable
     }
 
     [Fact]
+    public void NullCollectionsInAValidFileAreRestoredAndTheRestIsKept()
+    {
+        Directory.CreateDirectory(_directory);
+        File.WriteAllText(SettingsPath, """
+            {"siloCastEnabled":false,"uiTextScale":"large","servers":null,"hiddenLibraryIds":null,
+             "audiobookPlaybackRates":null,"tasteSeedDismissedProfileIds":null,
+             "tasteSeedBannerDismissedProfileIds":null,"adminNavOpenTopics":null}
+            """);
+
+        var service = new SettingsService(_directory);
+        var settings = service.Load();
+
+        // Startup reads Servers.Count before any window exists; a null list stopped every launch.
+        Assert.Empty(settings.Servers);
+        Assert.Empty(settings.HiddenLibraryIds);
+        Assert.Empty(settings.AudiobookPlaybackRates);
+        Assert.Empty(settings.TasteSeedDismissedProfileIds);
+        Assert.Empty(settings.TasteSeedBannerDismissedProfileIds);
+        Assert.Empty(settings.AdminNavOpenTopics);
+        Assert.False(settings.SiloCastEnabled);
+        Assert.Equal("large", settings.UiTextScale);
+        // The file is valid JSON: it is read, not set aside as corrupt.
+        Assert.True(File.Exists(SettingsPath));
+        Assert.False(File.Exists(SettingsPath + ".corrupt"));
+
+        service.AddServer("https://silo.example.test", "Home");
+        Assert.Single(new SettingsService(_directory).Load().Servers);
+    }
+
+    [Fact]
+    public void NullEntriesInsideCollectionsAreDroppedAndRealOnesKept()
+    {
+        Directory.CreateDirectory(_directory);
+        File.WriteAllText(SettingsPath, """
+            {"servers":[null,{"url":null,"name":null},{"url":"https://silo.example.test","name":"Home"}],
+             "audiobookPlaybackRates":{"gone":null,"book":{"rate":1.5}},
+             "tasteSeedDismissedProfileIds":[null,"profile-1"]}
+            """);
+
+        var service = new SettingsService(_directory);
+        var settings = service.Load();
+
+        Assert.Equal(2, settings.Servers.Count);
+        Assert.Equal("", settings.Servers[0].Url);
+        Assert.Equal("", settings.Servers[0].Name);
+        Assert.Equal("https://silo.example.test", settings.Servers[1].Url);
+        Assert.Equal(1.5, Assert.Single(settings.AudiobookPlaybackRates).Value.Rate);
+        Assert.Equal(["profile-1"], settings.TasteSeedDismissedProfileIds);
+        // The server helpers compare every saved address; a null one used to throw there.
+        service.UpdateLastUsed("https://silo.example.test");
+        service.RemoveServer("https://silo.example.test");
+        Assert.Single(service.Load().Servers);
+    }
+
+    [Fact]
     public void FailedReplacementPreservesThePreviousFileAndNextSaveCanRecover()
     {
         var service = new SettingsService(_directory);

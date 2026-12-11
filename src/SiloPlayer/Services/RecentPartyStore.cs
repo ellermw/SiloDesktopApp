@@ -41,7 +41,18 @@ internal static class RecentPartyStore
             CryptographicBuffer.CopyToByteArray(encrypted, out var bytes);
             if (!client.IsCurrentContext(authority)) return;
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            await File.WriteAllBytesAsync(path, bytes);
+            // A complete sibling file, then a rename: an exit mid-write must not leave a file that
+            // cannot be decrypted, which reads back as an empty history.
+            var staging = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                await File.WriteAllBytesAsync(staging, bytes);
+                File.Move(staging, path, overwrite: true);
+            }
+            finally
+            {
+                try { File.Delete(staging); } catch { /* Nothing reads a staging file. */ }
+            }
         }
         catch { /* Optional history must not disrupt joining. */ }
         finally { Gate.Release(); }
