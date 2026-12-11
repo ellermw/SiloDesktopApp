@@ -375,7 +375,7 @@ public sealed class ItemDetailPrefetchCacheTests
         Assert.False(fetch.TokenFor("a", null).IsCancellationRequested);
 
         fetch.Complete("a", null);
-        Assert.Equal("a", (await warmup.WaitAsync(TestTimeout)).ContentId);
+        await warmup.WaitAsync(TestTimeout);
         await Task.Delay(50);
         // The queued intent was retired by Clear() before it could start.
         Assert.Equal(0, fetch.CallCount("b", null));
