@@ -15,17 +15,34 @@ public static class MediaItemCollectionReconciler
     public static bool Apply(
         ObservableCollection<MediaItem> current,
         IReadOnlyList<MediaItem> incoming)
+        => Apply(current, incoming, onCompare: null);
+
+    /// <param name="onCompare">Called once for every full render comparison, so a test can bound the work.</param>
+    internal static bool Apply(
+        ObservableCollection<MediaItem> current,
+        IReadOnlyList<MediaItem> incoming,
+        Action? onCompare)
     {
         ArgumentNullException.ThrowIfNull(current);
         ArgumentNullException.ThrowIfNull(incoming);
 
+        bool Equivalent(MediaItem left, MediaItem right)
+        {
+            onCompare?.Invoke();
+            return RenderEquivalent(left, right);
+        }
+
+        // Positions before targetIndex are placed; what is still waiting is the original tail, in its original
+        // order. Looking a card up in that tail is a dictionary probe, not a scan of the collection per position.
+        var waiting = new ReconcileRemainder(current, StringComparer.Ordinal);
         var changed = false;
         for (var targetIndex = 0; targetIndex < incoming.Count; targetIndex++)
         {
             var next = incoming[targetIndex];
-            if (targetIndex < current.Count && RenderEquivalent(current[targetIndex], next))
+            if (targetIndex < current.Count && Equivalent(current[targetIndex], next))
             {
                 var mounted = current[targetIndex];
+                waiting.Take(waiting.Head);
                 if (RefreshVolatileArtwork(mounted, next))
                 {
                     changed = true;
@@ -33,23 +50,23 @@ public static class MediaItemCollectionReconciler
                 continue;
             }
 
-            var equivalentIndex = FindIndex(current, targetIndex + 1, item => RenderEquivalent(item, next));
-            if (equivalentIndex >= 0)
+            var equivalentSlot = waiting.FindFirst(next.ContentId, item => Equivalent(item, next), skipHead: true);
+            if (equivalentSlot >= 0)
             {
-                current.Move(equivalentIndex, targetIndex);
+                current.Move(targetIndex + waiting.RankOf(equivalentSlot), targetIndex);
+                waiting.Take(equivalentSlot);
                 RefreshVolatileArtwork(current[targetIndex], next);
                 changed = true;
                 continue;
             }
 
-            var sameContentIndex = FindIndex(
-                current,
-                targetIndex,
-                item => string.Equals(item.ContentId, next.ContentId, StringComparison.Ordinal));
-            if (sameContentIndex >= 0)
+            var sameContentSlot = waiting.FindFirst(next.ContentId);
+            if (sameContentSlot >= 0)
             {
+                var sameContentIndex = targetIndex + waiting.RankOf(sameContentSlot);
                 if (sameContentIndex != targetIndex)
                     current.Move(sameContentIndex, targetIndex);
+                waiting.Take(sameContentSlot);
                 current[targetIndex] = next;
             }
             else
@@ -81,17 +98,6 @@ public static class MediaItemCollectionReconciler
         // missing artwork can retry without clearing already decoded artwork.
         if (changed) current.NotifyArtworkUrlsChanged();
         return changed;
-    }
-
-    private static int FindIndex(
-        IReadOnlyList<MediaItem> items,
-        int startIndex,
-        Func<MediaItem, bool> predicate)
-    {
-        for (var i = Math.Max(0, startIndex); i < items.Count; i++)
-            if (predicate(items[i]))
-                return i;
-        return -1;
     }
 
     private static bool RenderEquivalent(MediaItem left, MediaItem right)

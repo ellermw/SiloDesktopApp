@@ -911,23 +911,7 @@ public sealed partial class CatalogPage : Page,
             }
             if (retainedWindowSize != null)
             {
-                for (var index = 0; index < response.Items.Count; index++)
-                {
-                    var item = response.Items[index];
-                    var existingIndex = index;
-                    while (existingIndex < _items.Count && !string.Equals(
-                        _items[existingIndex].ContentId, item.ContentId, StringComparison.OrdinalIgnoreCase))
-                        existingIndex++;
-                    if (existingIndex == _items.Count) _items.Insert(index, item);
-                    else
-                    {
-                        if (existingIndex != index) _items.Move(existingIndex, index);
-                        // Matching IDs do not imply unchanged title/artwork. Replace
-                        // the card snapshot for an explicit metadata reread.
-                        if (refreshMetadata) _items[index] = item;
-                    }
-                }
-                while (_items.Count > response.Items.Count) _items.RemoveAt(_items.Count - 1);
+                CatalogWindowReconciler.Apply(_items, response.Items, refreshMetadata);
                 _selectedIds.IntersectWith(_items.Select(item => item.ContentId));
                 UpdateSelectionUi();
             }

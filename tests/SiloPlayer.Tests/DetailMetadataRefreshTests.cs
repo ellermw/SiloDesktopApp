@@ -855,7 +855,10 @@ public sealed class DetailMetadataRefreshTests
         Assert.Contains("!_api.IsCurrentContext(context)", catalogReceiver);
         Assert.Contains("_debounce?.Stop();", catalogReceiver);
         Assert.Contains("await LoadCatalogAsync(true, Math.Max(PageSize, _items.Count), refreshMetadata: true)", catalogReceiver);
-        Assert.Contains("if (refreshMetadata) _items[index] = item;", catalog);
+        // The reread window is reconciled by CatalogWindowReconciler (an index built once instead of a forward scan per card);
+        // a metadata reread still replaces every matched card snapshot.
+        Assert.Contains("CatalogWindowReconciler.Apply(_items, response.Items, refreshMetadata);", catalog);
+        Assert.Contains("if (replaceMatched) items[index] = item;", Read("src", "SiloPlayer.Core", "Services", "CatalogWindowReconciler.cs"));
         Assert.Contains("RetainedCatalogRead.ReadAsync(ReadWindowAsync, windowSize, PageSize,", catalog);
         Assert.Contains("() => refreshMetadata ? _cardMutationRevision + ProgressSaves.ProgressSaveRevision : 0, loadToken,\n                    refreshMetadata ? WaitForCatalogWritesAsync : null)", catalog);
         Assert.Contains("await _pendingProgressSaves.WaitAsync(ct);", catalog);
