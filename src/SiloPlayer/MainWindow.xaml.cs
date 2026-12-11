@@ -67,7 +67,7 @@ public sealed partial class MainWindow : Window
     private IDisposable? _notificationSubscription;
     private string? _notificationSubscriptionShellKey;
     private CancellationTokenSource? _shellHydrationCts;
-    private string? _pendingActivationArgument;
+    private readonly PendingActivations _pendingActivations = new();
     private bool _navigationHostLoaded;
     private bool _receiverShutdownStarted;
     private bool _receiverShutdownComplete;
@@ -1371,7 +1371,7 @@ public sealed partial class MainWindow : Window
         try
         {
             if (TryConsumePendingActivation()) return;
-            if ((IsResetActivationRoute(_pendingActivationArgument) || InviteDeepLink.IsServerLinkRoute(_pendingActivationArgument)) && string.IsNullOrWhiteSpace(_apiClient.BaseUrl))
+            if (_pendingActivations.HasPending && string.IsNullOrWhiteSpace(_apiClient.BaseUrl))
             {
                 // An account link cannot choose a server or restore an unrelated saved account.
                 HideMainNavigation();
@@ -1398,23 +1398,25 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Receives supported launch arguments from App. Initial activation is
-    /// held until the frame is loaded; later activations are handled in-place.
+    /// Receives launch arguments from App. Startup arguments are held in arrival
+    /// order until the frame is loaded; later activations are handled in-place.
     /// </summary>
     public void ActivateFromArgument(string? argument)
     {
         if (string.IsNullOrWhiteSpace(argument)) return;
-        _pendingActivationArgument = argument;
+        _pendingActivations.Enqueue(argument);
         if (_navigationHostLoaded) TryConsumePendingActivation();
         Activate();
     }
 
-    private bool TryConsumePendingActivation()
+    private bool TryConsumePendingActivation() => _pendingActivations.DrainReady(
+        argument => !string.IsNullOrWhiteSpace(_apiClient.BaseUrl)
+            || !(IsResetActivationRoute(argument) || InviteDeepLink.IsServerLinkRoute(argument)),
+        HandleActivation);
+
+    private bool HandleActivation(string argument)
     {
-        var argument = _pendingActivationArgument;
-        if ((IsResetActivationRoute(argument) || InviteDeepLink.IsServerLinkRoute(argument)) && string.IsNullOrWhiteSpace(_apiClient.BaseUrl)) return false;
-        argument = Interlocked.Exchange(ref _pendingActivationArgument, null);
-        if (Uri.TryCreate(argument?.Trim().Trim('"'), UriKind.Absolute, out var callback) &&
+        if (Uri.TryCreate(argument.Trim().Trim('"'), UriKind.Absolute, out var callback) &&
             callback.Scheme == "org.siloserver.silo" && callback.Host.Length == 0 && callback.AbsolutePath == "/auth/callback")
         {
             _autoLoginAttempted = true;
@@ -1476,7 +1478,7 @@ public sealed partial class MainWindow : Window
 
     private void OnNavigated_ConsumePendingActivation(object? sender, Microsoft.UI.Xaml.Navigation.NavigationEventArgs e)
     {
-        if (e.SourcePageType != typeof(PasswordRecoveryPage) && _pendingActivationArgument != null
+        if (_navigationHostLoaded && e.SourcePageType != typeof(PasswordRecoveryPage) && _pendingActivations.HasPending
             && !string.IsNullOrWhiteSpace(_apiClient.BaseUrl))
             DispatcherQueue.TryEnqueue(() => TryConsumePendingActivation());
     }

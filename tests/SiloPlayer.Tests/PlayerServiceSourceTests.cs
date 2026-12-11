@@ -46,7 +46,9 @@ public sealed class PlayerServiceSourceTests
             var lastCrashWrite = handler.LastIndexOf("\"crash.txt\"", StringComparison.Ordinal);
             Assert.True(lastCrashWrite >= 0 && flush > lastCrashWrite);
         }
-        Assert.Contains(flushLogs, app[close..afterLaunch]);
+        var closeHandler = app[close..afterLaunch];
+        Assert.Contains("PlayerService.FlushLogs(TimeSpan.FromSeconds(2));", closeHandler);
+        Assert.DoesNotContain(flushLogs, closeHandler);
 
         var player = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "SiloPlayer", "Services", "PlayerService.cs"));
         Assert.Contains("Timer _logFlushTimer = new(_ => _queuedLog.TryFlush()", player);
