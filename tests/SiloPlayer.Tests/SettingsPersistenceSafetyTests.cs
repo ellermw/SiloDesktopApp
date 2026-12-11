@@ -121,6 +121,54 @@ public sealed class SettingsPersistenceSafetyTests : IDisposable
         Assert.False(new SettingsService(_directory).Load().SiloCastEnabled);
     }
 
+    [Fact]
+    public async Task ABackgroundSaveReachesTheFileAndLeavesNoTemporaryCopy()
+    {
+        var service = new SettingsService(_directory);
+        var settings = service.Load();
+        settings.PlayerVolume = 37;
+
+        await service.SaveInBackground(settings);
+
+        Assert.Equal(37, new SettingsService(_directory).Load().PlayerVolume);
+        Assert.False(File.Exists(SettingsPath + ".tmp"));
+    }
+
+    [Fact]
+    public async Task AnOlderBackgroundSaveNeverReplacesALaterSave()
+    {
+        // The volume save snapshots on the UI thread and writes later. Whichever write reaches the
+        // disk step second, the later snapshot must be what the file holds.
+        for (var attempt = 0; attempt < 25; attempt++)
+        {
+            var service = new SettingsService(_directory);
+            var settings = service.Load();
+            settings.PlayerVolume = 10;
+            var background = service.SaveInBackground(settings);
+            settings.PlayerVolume = 20;
+            service.Save(settings);
+            await background;
+
+            Assert.Equal(20, new SettingsService(_directory).Load().PlayerVolume);
+        }
+    }
+
+    [Fact]
+    public async Task BackgroundSavesTakenInOrderEndOnTheLastOne()
+    {
+        var service = new SettingsService(_directory);
+        var settings = service.Load();
+        var writes = new List<Task>();
+        for (var volume = 1; volume <= 40; volume++)
+        {
+            settings.PlayerVolume = volume;
+            writes.Add(service.SaveInBackground(settings));
+        }
+        await Task.WhenAll(writes);
+
+        Assert.Equal(40, new SettingsService(_directory).Load().PlayerVolume);
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_directory)) Directory.Delete(_directory, recursive: true);

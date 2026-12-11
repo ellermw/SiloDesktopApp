@@ -21,6 +21,9 @@ public class SettingsService
     private readonly object _lock = new();
     private AppSettings? _cached;
     private bool _savedBolderText;
+    private readonly object _fileLock = new();
+    private long _snapshotRevision;
+    private long _writtenRevision;
 
     public event Action? TextWeightChanged;
 
@@ -85,17 +88,54 @@ public class SettingsService
 
     public void Save(AppSettings settings)
     {
-        bool weightChanged;
+        var (json, revision, bolderText) = TakeSnapshot(settings);
+        WriteIfNewest(json, revision);
+        if (NoteSavedTextWeight(bolderText)) TextWeightChanged?.Invoke();
+    }
+
+    /// <summary>
+    /// Saves like <see cref="Save"/>, but only takes the snapshot on the calling thread; the disk
+    /// write and its flush run on a background thread. For frequent, low-stakes values (the player
+    /// volume) changed from the UI thread. A later save always wins: an older snapshot that reaches
+    /// the disk step after a newer one is dropped. The task fails if the write fails.
+    /// </summary>
+    public Task SaveInBackground(AppSettings settings)
+    {
+        var (json, revision, bolderText) = TakeSnapshot(settings);
+        if (NoteSavedTextWeight(bolderText)) TextWeightChanged?.Invoke();
+        return Task.Run(() => WriteIfNewest(json, revision));
+    }
+
+    private (string Json, long Revision, bool BolderText) TakeSnapshot(AppSettings settings)
+    {
         lock (_lock)
         {
             _cached = settings;
             var json = JsonSerializer.Serialize(settings, JsonOptions);
-            WriteAtomically(json);
-            var bolderText = settings.UiTextWeight == "strong";
-            weightChanged = _savedBolderText != bolderText;
-            _savedBolderText = bolderText;
+            return (json, ++_snapshotRevision, settings.UiTextWeight == "strong");
         }
-        if (weightChanged) TextWeightChanged?.Invoke();
+    }
+
+    private bool NoteSavedTextWeight(bool bolderText)
+    {
+        lock (_lock)
+        {
+            var changed = _savedBolderText != bolderText;
+            _savedBolderText = bolderText;
+            return changed;
+        }
+    }
+
+    // Snapshots are numbered in the order they were taken. The file lock is separate from the
+    // cache lock so a reader on the UI thread never waits for a background flush.
+    private void WriteIfNewest(string json, long revision)
+    {
+        lock (_fileLock)
+        {
+            if (revision <= _writtenRevision) return;
+            WriteAtomically(json);
+            _writtenRevision = revision;
+        }
     }
 
     // Write a complete sibling file, then rename over the original, so a crash

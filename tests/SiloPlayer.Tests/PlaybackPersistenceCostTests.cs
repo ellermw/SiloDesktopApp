@@ -84,6 +84,11 @@ public sealed class PlaybackPersistenceCostTests
         var source = ReadRepoFile("src", "SiloPlayer", "Services", "PlayerService.cs");
         Assert.Contains("_volumeSaveTimer.Interval = TimeSpan.FromMilliseconds(500);", source);
         Assert.Contains("_volumeSaveTimer.IsRepeating = false;", source);
+        // The settled-input save runs on the UI thread: it hands the disk write to a background
+        // thread, and the revision stays pending until that write has finished.
+        Assert.Contains("_volumeSaveTimer.Tick += (_, _) => SaveVolumeStateInBackground();", source);
+        Assert.Contains("_settingsService.SaveInBackground(settings)", source);
+        Assert.Contains("if (write.IsCompletedSuccessfully) MarkVolumeRevisionSaved(revision);", source);
         // Close and shutdown persist the final level immediately.
         Assert.Contains("FlushVolumeStateOnClose();", source);
         Assert.Contains("if (HasPendingVolumeSave)", source);
