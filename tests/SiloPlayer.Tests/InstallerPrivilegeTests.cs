@@ -156,6 +156,10 @@ public sealed class InstallerPrivilegeTests
         Assert.Contains("'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'", acl);
         Assert.Contains("(Acl = 0) or not PrivilegedInstallSid(Owner, False)", acl);
         Assert.Contains("if not Ancestor then Rights := Rights or WriteRights;", acl);
+        // A drive root keeps the grant Windows gives every data drive; a folder does not.
+        Assert.Contains("if Ancestor and (Length(Path) = 3) then Rights := DriveRights;", acl);
+        Assert.Contains("DriveRights = $100C0040;", installer);
+        Assert.Contains("ReplaceRights = $100D0040;", installer);
         Assert.Contains("ProtectedInstallPath(Parent, True, ParentExists)", acl);
         Assert.Contains("not Ancestor or not Exists or ProtectedInstallAcl(Dir, True, False)", acl);
         Assert.Contains("ProtectedInstallContents(Dir, Installing, 0, HasLinks)", acl);

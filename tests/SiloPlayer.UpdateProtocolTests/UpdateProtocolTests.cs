@@ -37,6 +37,29 @@ public sealed class UpdateProtocolTests
     }
 
     [Fact]
+    public void A_drive_above_the_installation_may_grant_delete_on_itself_but_nothing_that_replaces_its_folders()
+    {
+        var system=new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.LocalSystemSid,null);
+        var signedIn=new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.AuthenticatedUserSid,null);
+        // What Windows gives a newly formatted data drive.
+        var acl=new System.Security.AccessControl.DirectorySecurity();
+        acl.SetOwner(system);
+        acl.AddAccessRule(new(system,System.Security.AccessControl.FileSystemRights.FullControl,System.Security.AccessControl.AccessControlType.Allow));
+        acl.AddAccessRule(new(signedIn,System.Security.AccessControl.FileSystemRights.Modify,System.Security.AccessControl.AccessControlType.Allow));
+        Assert.True(UpdateInstallation.IsPrivilegedAcl(acl,ancestor:true,drive:true));
+        // The same grant on a folder lets its holder rename the folder away.
+        Assert.False(UpdateInstallation.IsPrivilegedAcl(acl,ancestor:true));
+        // An installation is never the drive itself.
+        Assert.False(UpdateInstallation.IsPrivilegedAcl(acl,ancestor:false,drive:true));
+        acl.AddAccessRule(new(signedIn,System.Security.AccessControl.FileSystemRights.DeleteSubdirectoriesAndFiles,System.Security.AccessControl.AccessControlType.Allow));
+        Assert.False(UpdateInstallation.IsPrivilegedAcl(acl,ancestor:true,drive:true));
+        acl=new System.Security.AccessControl.DirectorySecurity();
+        acl.SetOwner(signedIn);
+        acl.AddAccessRule(new(system,System.Security.AccessControl.FileSystemRights.FullControl,System.Security.AccessControl.AccessControlType.Allow));
+        Assert.False(UpdateInstallation.IsPrivilegedAcl(acl,ancestor:true,drive:true));
+    }
+
+    [Fact]
     public async Task Pipe_peer_identity_rejects_stale_start_and_different_process()
     {
         using var current=System.Diagnostics.Process.GetCurrentProcess();

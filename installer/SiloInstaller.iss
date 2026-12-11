@@ -104,11 +104,12 @@ Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=
 [Code]
 const
   UninstallCheckBusy = 2; // --silo-check-uninstall exit code in the launcher
-  InstallParentError = 'Windows cannot protect this location. Choose a folder under Program Files or directly on a drive.';
+  InstallParentError = 'Windows cannot protect this location. Choose a folder under Program Files, or a new folder directly on a drive.';
   InstallNotEmptyError = 'This folder is in use and Windows cannot protect it. Uninstall Silo Desktop Player from Windows Settings, then run this installer again and keep the default folder or choose an empty folder.';
   InstallRepairError = 'Setup could not protect the installation folder. Choose the default folder or another empty folder.';
   // Keep these in sync with UpdateInstallation.IsPrivilegedAcl.
   ReplaceRights = $100D0040; // GENERIC_ALL, DELETE, WRITE_DAC, WRITE_OWNER, FILE_DELETE_CHILD
+  DriveRights = $100C0040; // ReplaceRights without DELETE
   WriteRights = $40000116; // GENERIC_WRITE and FILE_GENERIC_WRITE's write-specific rights
 type
   // Inno Setup 6 runs Pascal Script in a 32-bit process in either install mode.
@@ -200,6 +201,9 @@ begin
     if Info.AceCount = 0 then Exit;
     Rights := ReplaceRights;
     if not Ancestor then Rights := Rights or WriteRights;
+    // A drive itself cannot be deleted or renamed, so DELETE on it changes nothing.
+    // Standard data drives grant it to every signed-in user.
+    if Ancestor and (Length(Path) = 3) then Rights := DriveRights;
     for Index := 0 to Info.AceCount - 1 do
     begin
       if GuardGetAce(Acl, Index, Ace) = 0 then Exit;

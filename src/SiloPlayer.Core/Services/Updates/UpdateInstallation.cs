@@ -28,11 +28,14 @@ public static class UpdateInstallation
         }
     }
 
-    public static bool IsPrivilegedAcl(FileSystemSecurity acl,bool ancestor=false)
+    public static bool IsPrivilegedAcl(FileSystemSecurity acl,bool ancestor=false,bool drive=false)
     {
         if(acl.GetOwner(typeof(SecurityIdentifier)) is not SecurityIdentifier owner || !PrivilegedOwners.Contains(owner.Value))return false;
         var dangerous=FileSystemRights.Delete|FileSystemRights.DeleteSubdirectoriesAndFiles|FileSystemRights.ChangePermissions|FileSystemRights.TakeOwnership;
         if(!ancestor)dangerous|=FileSystemRights.Write;
+        // A drive itself cannot be deleted or renamed, so Delete on it changes nothing.
+        // Standard data drives grant it to every signed-in user. Keep in sync with SiloInstaller.iss.
+        if(ancestor && drive)dangerous&=~FileSystemRights.Delete;
         var rules=acl.GetAccessRules(true,true,typeof(SecurityIdentifier));
         if(rules.Count==0)return false; // A null DACL is unrestricted.
         foreach(FileSystemAccessRule rule in rules)
@@ -64,7 +67,7 @@ public static class UpdateInstallation
         for(var directory=new DirectoryInfo(canonical);directory is not null;directory=directory.Parent)
         {
             UpdateManifestValidation.EnsureOrdinaryPath(directory.FullName);
-            if(!IsPrivilegedAcl(directory.GetAccessControl(),directory.FullName!=canonical))throw new InvalidDataException("This installation permits unprivileged changes. Use the full installer to repair its permissions.");
+            if(!IsPrivilegedAcl(directory.GetAccessControl(),directory.FullName!=canonical,directory.Parent is null))throw new InvalidDataException("This installation permits unprivileged changes. Use the full installer to repair its permissions.");
         }
         if (activeOnly)
         {
