@@ -193,12 +193,23 @@ begin
   InstallDir := RemoveBackslashUnlessRoot(ExpandFileName(ExpandConstant('{app}')));
   if CompareText(ExtractFileName(InstallDir), 'registered') = 0 then
   begin
-    if GuardPrepareToInstall(NeedsRestart) = InstallParentError then GuardResult := 'refused'
+    // An upgrade shows no folder page: the registered installation is told to uninstall, not to choose a folder.
+    GuardResult := GuardPrepareToInstall(NeedsRestart);
+    if GuardResult = InstallNotEmptyError then GuardResult := 'refused, told to uninstall first'
+    else if GuardResult = InstallParentError then GuardResult := 'refused, told to choose another folder'
     else GuardResult := 'allowed';
-    SaveProtectionResult('silent prepare under unprotected ancestor', GuardResult, 'refused');
+    SaveProtectionResult('silent upgrade of a registered installation under unprotected ancestor', GuardResult, 'refused, told to uninstall first');
     if GuardInitializeUninstall and not RunOwnedUninstall then GuardResult := 'allowed, launcher skipped'
     else GuardResult := 'failed';
     SaveProtectionResult('unprotected uninstall preflight', GuardResult, 'allowed, launcher skipped');
+  end;
+  if CompareText(ExtractFileName(InstallDir), 'copied-executable') = 0 then
+  begin
+    GuardResult := GuardPrepareToInstall(NeedsRestart);
+    if GuardResult = InstallParentError then GuardResult := 'refused, told to choose another folder'
+    else if GuardResult = InstallNotEmptyError then GuardResult := 'refused, told to uninstall first'
+    else GuardResult := 'allowed';
+    SaveProtectionResult('silent prepare of an unregistered folder under unprotected ancestor', GuardResult, 'refused, told to choose another folder');
   end;
   GuardResult := PrepareFixturePayload(NeedsRestart);
   if GuardResult = '' then SaveStringToFile('$quoted\verdict.txt', 'allowed', False)
