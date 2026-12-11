@@ -1523,13 +1523,7 @@ public sealed partial class MainWindow : Window
         if (!string.Equals(server.Url, savedSession.ServerUrl, StringComparison.Ordinal))
         {
             server.Url = savedSession.ServerUrl;
-            // Sign-in continues with the address in memory. A settings file that cannot be
-            // written right now must not strand startup on an empty window.
-            try { _settingsService.Save(settings); }
-            catch (Exception ex)
-            {
-                LocalLog.AppendLine("auth_startup.txt", $"settings_migration_save_failed | type={ex.GetType().Name}");
-            }
+            SaveRestoreSettings(settings, "address_migration");
         }
         LocalLog.AppendLine(
             "auth_startup.txt",
@@ -1685,6 +1679,17 @@ public sealed partial class MainWindow : Window
             PageTransitionHelper.AnimateEntrance(content);
     }
 
+    private void SaveRestoreSettings(AppSettings settings, string step)
+    {
+        // Keep using the in-memory settings if the file cannot be written. Persistence
+        // must not block navigation or turn a valid restored session into a sign-in error.
+        try { _settingsService.Save(settings); }
+        catch (Exception ex)
+        {
+            LocalLog.AppendLine("auth_startup.txt", $"settings_save_failed | step={step} | type={ex.GetType().Name}");
+        }
+    }
+
     private async Task<bool> CompleteAutoLoginAsync(
         ServerEntry server,
         AppSettings settings,
@@ -1725,7 +1730,7 @@ public sealed partial class MainWindow : Window
 
         if (selectedProfile == null)
         {
-            _settingsService.Save(settings);
+            SaveRestoreSettings(settings, "profile_picker");
             HideMainNavigation();
             _navigationService.Navigate<ProfileSelectPage>();
             return true;
@@ -1737,7 +1742,7 @@ public sealed partial class MainWindow : Window
             if (persistedProfile is null ||
                 !string.Equals(persistedProfile.Value.ProfileId, selectedProfile.Id, StringComparison.Ordinal))
             {
-                _settingsService.Save(settings);
+                SaveRestoreSettings(settings, "profile_pin_required");
                 HideMainNavigation();
                 _navigationService.Navigate<ProfileSelectPage>();
                 return true;
@@ -1769,7 +1774,7 @@ public sealed partial class MainWindow : Window
 
         settings.LastProfileId = selectedProfile.Id;
         server.LastUsed = DateTime.UtcNow;
-        _settingsService.Save(settings);
+        SaveRestoreSettings(settings, "profile_restored");
         if (!TryEnterAuthenticatedPage(typeof(HomePage), null, out var navigationFailure))
         {
             // Authentication and profile restoration already succeeded. A XAML
