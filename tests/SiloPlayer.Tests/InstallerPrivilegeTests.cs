@@ -126,7 +126,7 @@ public sealed class InstallerPrivilegeTests
 
         var prepare = installer[installer.IndexOf("function PrepareToInstall(", StringComparison.Ordinal)
             ..installer.IndexOf("function SharedWithAnotherUninstaller(", StringComparison.Ordinal)];
-        Assert.Matches(@"(?s)Result := InstallDestinationError\(Dir, Exists, NeedsRepair\);\s*if Result <> '' then Exit;\s*if NeedsRepair then.*RepairInstallDirectory\(Dir, Exists\).*ProtectedInstallDirectory\(Dir, True\).*PrepareInstallPayload\(Dir\);", prepare);
+        Assert.Matches(@"(?s)Result := InstallDestinationError\(Dir, Exists, NeedsRepair\);\s*if Result <> '' then Exit;\s*if not EnsurePrivilegedInstallOwner then\s*begin Result := InstallOwnerError; Exit; end;\s*if NeedsRepair then.*RepairInstallDirectory\(Dir, Exists\).*ProtectedInstallDirectory\(Dir, True\).*PrepareInstallPayload\(Dir\);", prepare);
         Assert.DoesNotContain("WizardSilent", prepare);
         Assert.DoesNotContain("MsgBox", prepare);
         var destination = installer[installer.IndexOf("function InstallDestinationError(", StringComparison.Ordinal)

@@ -76,9 +76,69 @@ begin
   if Actual <> Expected then RaiseException(Name + ': expected ' + Expected + ', got ' + Actual);
 end;
 
+function ProbeHasPrivilegedOwner(const Path: String): Boolean;
+var Owner, Acl, Descriptor: TWinPointer;
+begin
+  // SE_FILE_OBJECT and OWNER_SECURITY_INFORMATION.
+  if GuardSecurityInfo(Path, 1, 1, Owner, 0, Acl, 0, Descriptor) <> 0 then
+    RaiseException('Could not read the owner of ' + Path);
+  try
+    Result := PrivilegedInstallSid(Owner, False);
+  finally
+    GuardLocalFree(Descriptor);
+  end;
+end;
+
+procedure ProbeDefaultOwner;
+var Token, AdminSid: TWinPointer; User, Original: TInstallTokenSid; Required: Cardinal;
+    Target, Sample, Verdict, Expected: String;
+begin
+  if GuardOpenProcessToken(GuardCurrentProcess, `$0088, Token) = 0 then
+    RaiseException('Could not open the fixture token');
+  try
+    // TokenUser = 1. SYSTEM does not have an unprivileged user SID to simulate.
+    if (GuardGetTokenInformation(Token, 1, User, SizeOf(User), Required) = 0) or
+       (GuardGetTokenInformation(Token, TokenOwnerInformation, Original, SizeOf(Original), Required) = 0) then
+      RaiseException('Could not read the fixture token');
+    if PrivilegedInstallSid(User.Sid, False) then Exit;
+    if GuardStringToSid('S-1-5-32-544', AdminSid) = 0 then RaiseException('Could not read the Administrators SID');
+    try
+      // The lowest-privilege probe may be launched with or without an elevated token.
+      Expected := 'refused';
+      if GuardSetTokenInformation(Token, TokenOwnerInformation, AdminSid, SizeOf(AdminSid)) <> 0 then
+        Expected := 'privileged';
+      if GuardSetTokenInformation(Token, TokenOwnerInformation, User.Sid, SizeOf(User.Sid)) = 0 then
+        RaiseException('Could not set a user-owned default for the fixture token');
+      Verdict := 'refused';
+      if EnsurePrivilegedInstallOwner then
+      begin
+        Target := '$scratchQuoted\owner-probe';
+        Sample := AddBackslash(Target) + 'payload.txt';
+        if not CreateDir(Target) then RaiseException('Could not create the ownership fixture directory');
+        try
+          if not SaveStringToFile(Sample, 'fixture payload', False) then RaiseException('Could not create the ownership fixture file');
+          if ProbeHasPrivilegedOwner(Target) and ProbeHasPrivilegedOwner(Sample) then Verdict := 'privileged'
+          else Verdict := 'user-owned';
+        finally
+          DeleteFile(Sample);
+          RemoveDir(Target);
+        end;
+      end;
+    finally
+      GuardLocalFree(AdminSid);
+      if GuardSetTokenInformation(Token, TokenOwnerInformation, Original.Sid, SizeOf(Original.Sid)) = 0 then
+        RaiseException('Could not restore the fixture token owner');
+    end;
+  finally
+    GuardCloseHandle(Token);
+  end;
+  SaveProtectionResult('user-owned defaults for new install objects', Verdict, Expected);
+end;
+
 procedure ProbeProtection;
 var ReferenceDir, Verdict: String; Exists, NeedsRepair: Boolean; Start: Cardinal; Index: Integer;
 begin
+  ProbeDefaultOwner;
   ReferenceDir := ExpandConstant('{commonpf64}\Common Files');
   if ProtectedInstallPath(ReferenceDir, False, Exists) and Exists and
      ProtectedInstallAcl(ReferenceDir, False, True) then Verdict := 'protected'

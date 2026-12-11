@@ -107,6 +107,8 @@ const
   InstallParentError = 'Windows cannot protect this location. Choose a folder under Program Files, or a new folder directly on a drive.';
   InstallNotEmptyError = 'This folder is in use and Windows cannot protect it. Uninstall Silo Desktop Player from Windows Settings, then run this installer again and keep the default folder or choose an empty folder.';
   InstallRepairError = 'Setup could not protect the installation folder. Choose the default folder or another empty folder.';
+  InstallOwnerError = 'Setup could not configure Windows to create installation files owned by Administrators. Run Setup using another administrator account or contact your system administrator.';
+  TokenOwnerInformation = 4;
   // Keep these in sync with UpdateInstallation.IsPrivilegedAcl.
   ReplaceRights = $100D0040; // GENERIC_ALL, DELETE, WRITE_DAC, WRITE_OWNER, FILE_DELETE_CHILD
   DriveRights = $100C0040; // ReplaceRights without DELETE
@@ -114,6 +116,11 @@ const
 type
   // Inno Setup 6 runs Pascal Script in a 32-bit process in either install mode.
   TWinPointer = Cardinal;
+  TInstallTokenSid = record
+    Sid: TWinPointer;
+    // Space for a maximum-length SID (68 bytes) and a DWORD for TOKEN_USER.
+    Data: array[0..17] of Cardinal;
+  end;
   TAclSizeInformation = record
     AceCount, BytesInUse, BytesFree: Cardinal;
   end;
@@ -146,6 +153,16 @@ function GuardGetAce(Acl: TWinPointer; Index: Cardinal; var Ace: TWinPointer): I
   external 'GetAce@advapi32.dll stdcall';
 function GuardCurrentProcess: TWinPointer;
   external 'GetCurrentProcess@kernel32.dll stdcall';
+function GuardOpenProcessToken(Process: TWinPointer; Access: Cardinal; var Token: TWinPointer): Integer;
+  external 'OpenProcessToken@advapi32.dll stdcall';
+function GuardGetTokenInformation(Token: TWinPointer; InfoClass: Cardinal; var Info: TInstallTokenSid;
+  Length: Cardinal; var Required: Cardinal): Integer;
+  external 'GetTokenInformation@advapi32.dll stdcall';
+function GuardSetTokenInformation(Token: TWinPointer; InfoClass: Cardinal; var Sid: TWinPointer;
+  Length: Cardinal): Integer;
+  external 'SetTokenInformation@advapi32.dll stdcall';
+function GuardStringToSid(const SidText: String; var Sid: TWinPointer): Integer;
+  external 'ConvertStringSidToSidW@advapi32.dll stdcall';
 function GuardReadAce(Process, Address: TWinPointer; var Access: TAceAccess;
   BytesToRead, BytesRead: TWinPointer): Integer;
   external 'ReadProcessMemory@kernel32.dll stdcall';
@@ -185,6 +202,37 @@ begin
       (AllowCreatorOwner and (GuardCompareSid(SidText, 'S-1-3-0') = 0));
   finally
     GuardLocalFree(SidText);
+  end;
+end;
+
+function EnsurePrivilegedInstallOwner: Boolean;
+var Token, AdminSid: TWinPointer; Owner: TInstallTokenSid; Required: Cardinal;
+begin
+  Result := False;
+  // TOKEN_QUERY on Setup's own process token.
+  if GuardOpenProcessToken(GuardCurrentProcess, $0008, Token) = 0 then Exit;
+  try
+    if GuardGetTokenInformation(Token, TokenOwnerInformation, Owner, SizeOf(Owner), Required) = 0 then Exit;
+    Result := PrivilegedInstallSid(Owner.Sid, False);
+  finally
+    GuardCloseHandle(Token);
+  end;
+  if Result then Exit;
+
+  // Request TOKEN_ADJUST_DEFAULT only if the token's current owner is not suitable.
+  if GuardOpenProcessToken(GuardCurrentProcess, $0080, Token) = 0 then Exit;
+  try
+    if GuardStringToSid('S-1-5-32-544', AdminSid) = 0 then Exit;
+    try
+      // Set the default before Inno creates anything in {app}. Changing an
+      // owner after creation would leave any inherited CREATOR OWNER grants.
+      Result := GuardSetTokenInformation(Token, TokenOwnerInformation, AdminSid, SizeOf(AdminSid)) <> 0;
+      if not Result then Log(Format('Could not set the Setup token owner (Windows error %d).', [DLLGetLastError]));
+    finally
+      GuardLocalFree(AdminSid);
+    end;
+  finally
+    GuardCloseHandle(Token);
   end;
 end;
 
@@ -616,6 +664,8 @@ begin
   if Result <> '' then Exit;
   Result := InstallDestinationError(Dir, Exists, NeedsRepair);
   if Result <> '' then Exit;
+  if not EnsurePrivilegedInstallOwner then
+  begin Result := InstallOwnerError; Exit; end;
   if NeedsRepair then
   begin
     if not RepairInstallDirectory(Dir, Exists) then
