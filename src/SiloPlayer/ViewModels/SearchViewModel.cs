@@ -72,6 +72,8 @@ public partial class SearchViewModel : ObservableObject
     private bool _outsideSearchStarted;
     private CancellationTokenSource? _filtersCts;
     private string? _snapshot;
+    // Rows the server has returned for the shown result set, and the cards already on screen from them.
+    private readonly CatalogWindowContinuation _continuation = new();
     private string? _lastAppliedSearchKey;
     private (string? Key, long Language) _catalogRead;
     private string? _loadedFiltersKey;
@@ -364,6 +366,7 @@ public partial class SearchViewModel : ObservableObject
         _searchCts = searchCts;
         var ct = searchCts.Token;
         _snapshot = null;
+        _continuation.Reset();
         _hasMore = false;
         _outsideSearchStarted = false;
 
@@ -415,6 +418,7 @@ public partial class SearchViewModel : ObservableObject
 
             // Use server results directly — server handles text search
             ReplaceMediaResults(response.Items);
+            _continuation.Begin(response.Items);
             TotalCount = response.Total > 0 ? response.Total : response.Items.Count;
             _snapshot = response.Snapshot;
             _hasMore = response.HasMore || (response.Items.Count == 60 && (response.Total <= 0 || response.Items.Count < response.Total));
@@ -483,6 +487,7 @@ public partial class SearchViewModel : ObservableObject
         IsLoadingMore = false;
         _hasMore = false; // A failed reread must not append using the retired snapshot.
         _snapshot = null;
+        _continuation.Reset();
         // The replaced owner also owned the initial people read. Restart only
         // unfinished companion work; retain already published optional results.
         if (_peopleSearchPending)
@@ -500,6 +505,7 @@ public partial class SearchViewModel : ObservableObject
                 () => CatalogMutationRevision, ct, WaitForCatalogWritesAsync);
             if (!Current()) return false;
             MediaItemCollectionReconciler.Apply(Results, response.Items);
+            _continuation.Begin(response.Items);
             TotalCount = response.Total > 0 ? response.Total : Results.Count;
             _snapshot = response.Snapshot;
             _hasMore = response.HasMore || (response.Items.Count > 0 && Results.Count < response.Total);
@@ -626,14 +632,14 @@ public partial class SearchViewModel : ObservableObject
         var language = _catalogApi.LocalizedReadGeneration;
         try
         {
-            var response = await FetchCatalogPageAsync(Results.Count, _snapshot, ct);
+            // The server counts rows, not cards: a row it repeats is still a row it has returned.
+            var response = await FetchCatalogPageAsync(_continuation.RowsRead, _snapshot, ct);
             if (ct.IsCancellationRequested || generation != _queryGeneration || !IsCurrentSearchQuery(querySnapshot)
                 || language != _catalogApi.LocalizedReadGeneration) return;
-            var existingIds = Results.Select(item => item.ContentId).ToHashSet(StringComparer.Ordinal);
-            Results.AddRange(response.Items.Where(item => existingIds.Add(item.ContentId)));
+            Results.AddRange(_continuation.Accept(response.Items));
             if (response.Total > 0) TotalCount = response.Total;
             _snapshot ??= response.Snapshot;
-            _hasMore = response.HasMore || (response.Items.Count > 0 && (response.Total <= 0 || Results.Count < response.Total));
+            _hasMore = CatalogWindowContinuation.HasMore(response, _continuation.RowsRead);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested || language != _catalogApi.LocalizedReadGeneration)
         {
