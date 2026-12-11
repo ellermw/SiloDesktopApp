@@ -952,12 +952,16 @@ public partial class SiloApiClient
             bool refreshed = false;
             try
             {
+                // The 401 was read with ResponseHeadersRead, so an HTTP/1.1 connection stays out
+                // of the pool until its body is read. Read the short problem body now: the refresh
+                // below uses the same pool, and enough unauthorized responses waiting here would
+                // leave it no connection until the client timeout.
+                await response.Content.LoadIntoBufferAsync(ct).ConfigureAwait(false);
                 await _refreshLock.WaitAsync(ct).ConfigureAwait(false);
             }
             catch
             {
-                // The 401 was read with ResponseHeadersRead; disposing it returns
-                // the pooled connection instead of pinning it until finalization.
+                // Disposing returns the pooled connection instead of pinning it until finalization.
                 response.Dispose();
                 throw;
             }
@@ -1129,11 +1133,36 @@ public partial class SiloApiClient
         using (Services.LibraryPerformanceTrace.Measure(
             browseResponse == null ? null : $"{browseResponse}-body-and-json"))
         {
-            if (!response.IsSuccessStatusCode) await ThrowApiException(response, request, ct).ConfigureAwait(false);
-            if (allowNoContent && response.StatusCode == System.Net.HttpStatusCode.NoContent) return default!;
-            var value = (await response.Content.ReadFromJsonAsync<T>(JsonOptions, ct).ConfigureAwait(false))!;
-            localizedRead?.EnsureCurrent();
-            return value;
+            return await WithBodyDeadlineAsync(ct, async bodyToken =>
+            {
+                if (!response.IsSuccessStatusCode) await ThrowApiException(response, request, bodyToken).ConfigureAwait(false);
+                if (allowNoContent && response.StatusCode == System.Net.HttpStatusCode.NoContent) return default!;
+                var value = (await response.Content.ReadFromJsonAsync<T>(JsonOptions, bodyToken).ConfigureAwait(false))!;
+                localizedRead?.EnsureCurrent();
+                return value;
+            }).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Requests are sent with <see cref="HttpCompletionOption.ResponseHeadersRead"/>, so
+    /// <see cref="HttpClient.Timeout"/> stops counting when the headers arrive. A response that
+    /// stalls after them would otherwise be read for as long as the caller's own token allows,
+    /// which for a caller without one is forever. The body gets the same budget again, and running
+    /// out is reported the way the client reports its own timeout: a
+    /// <see cref="TaskCanceledException"/> carrying a <see cref="TimeoutException"/>.
+    /// </summary>
+    private async Task<TResult> WithBodyDeadlineAsync<TResult>(CancellationToken ct, Func<CancellationToken, Task<TResult>> read)
+    {
+        var budget = _http.Timeout;
+        if (budget == Timeout.InfiniteTimeSpan) return await read(ct).ConfigureAwait(false);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(budget);
+        try { return await read(deadline.Token).ConfigureAwait(false); }
+        catch (OperationCanceledException error) when (deadline.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            throw new TaskCanceledException(
+                $"The response body did not arrive within {budget.TotalSeconds:0} seconds.", new TimeoutException(error.Message, error));
         }
     }
 
@@ -1143,7 +1172,12 @@ public partial class SiloApiClient
         bool allowTokenRefresh = true)
     {
         using var response = await SendWithRetryAsync(request, ct, allowTokenRefresh).ConfigureAwait(false);
-        if (!response.IsSuccessStatusCode) await ThrowApiException(response, request, ct).ConfigureAwait(false);
+        if (response.IsSuccessStatusCode) return;
+        await WithBodyDeadlineAsync(ct, async bodyToken =>
+        {
+            await ThrowApiException(response, request, bodyToken).ConfigureAwait(false);
+            return true;
+        }).ConfigureAwait(false);
     }
 
     private async Task ThrowApiException(
