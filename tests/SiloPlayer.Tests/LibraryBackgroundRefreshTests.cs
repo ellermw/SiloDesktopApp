@@ -652,6 +652,11 @@ public sealed class LibraryBackgroundRefreshTests
                 await filters.WaitAsync(TimeSpan.FromSeconds(3));
                 await wire.Idle();
                 Assert.Equal(2, wire.FilterReads);
+                // The restarted read is applied after its response returns, so wait for the
+                // model's own load instead of a fixed pause. A read that was dropped rather
+                // than applied would start a third one here and fail the count below.
+                await model.EnsureFiltersLoadedAsync().WaitAsync(TimeSpan.FromSeconds(3));
+                Assert.Equal(2, wire.FilterReads);
                 Assert.Contains("Drama", model.Genres);
                 Assert.Contains("Studio", model.Studios);
             }

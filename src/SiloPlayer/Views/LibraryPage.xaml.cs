@@ -3695,7 +3695,7 @@ public sealed partial class LibraryPage : Page,
 
             if (layoutResponse.Sections.Count == 0)
             {
-                await LoadPinnedCollectionRowsAsync(catalogApi, libraryId, version);
+                await LoadPinnedCollectionRowsAsync(catalogApi, libraryId, version, cancellationToken);
                 return;
             }
 
@@ -3761,7 +3761,7 @@ public sealed partial class LibraryPage : Page,
 
             await Task.WhenAll(tasks);
             if (version == _recommendationsVersion && _currentTab == "Recommended")
-                await LoadPinnedCollectionRowsAsync(catalogApi, libraryId, version);
+                await LoadPinnedCollectionRowsAsync(catalogApi, libraryId, version, cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -3883,7 +3883,7 @@ public sealed partial class LibraryPage : Page,
             ApplyRecommendedProjection(libraryId);
             if (confirming)
             {
-                await LoadPinnedCollectionRowsAsync(catalogApi, libraryId, version);
+                await LoadPinnedCollectionRowsAsync(catalogApi, libraryId, version, cancellationToken);
                 if (version != _recommendationsVersion || !_stateSettings.IsCurrentContext(context) ||
                     cancellationToken.IsCancellationRequested || !_isNavigated || _currentTab != "Recommended")
                     return false;
@@ -4223,14 +4223,14 @@ public sealed partial class LibraryPage : Page,
         }
     }
 
-    private async Task LoadPinnedCollectionRowsAsync(CatalogApi catalogApi, int libraryId, int version)
+    private async Task LoadPinnedCollectionRowsAsync(CatalogApi catalogApi, int libraryId, int version, CancellationToken cancellationToken)
     {
         if (App.MainWindowInstance == null) return;
         foreach (var pin in App.MainWindowInstance.GetSidebarPins(libraryId, "collection"))
         {
             try
             {
-                var response = await catalogApi.GetLibraryCollectionItemsAsync(libraryId, pin.Id);
+                var response = await catalogApi.GetLibraryCollectionItemsAsync(libraryId, pin.Id, cancellationToken);
                 if (version != _recommendationsVersion) return;
                 if (response.Items.Count == 0) continue;
                 var section = new HomeSectionWithItems
@@ -4253,6 +4253,7 @@ public sealed partial class LibraryPage : Page,
                     });
                 RecommendedSectionsPanel.Children.Add(row);
             }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { return; }
             catch { }
         }
     }
