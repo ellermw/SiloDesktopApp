@@ -2328,7 +2328,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ==============================================================================
-golang.org/x/crypto v0.59.0
+golang.org/x/crypto v0.60.0
 ==============================================================================
 
 --- LICENSE ---
@@ -2446,7 +2446,7 @@ rights granted to you under this License for this implementation of Go
 shall terminate as of the date such litigation is filed.
 
 ==============================================================================
-golang.org/x/net v0.62.0
+golang.org/x/net v0.64.0
 ==============================================================================
 
 --- LICENSE ---
