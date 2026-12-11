@@ -497,6 +497,10 @@ public partial class SiloApiClient
     {
         get { lock (_authStateGate) return _accessToken; }
     }
+    public string? GetAccessTokenForIdentity(ApiIdentityContext identity)
+    {
+        lock (_authStateGate) return IsCurrentIdentityContext(identity) ? _accessToken : null;
+    }
     public string? ProfileId
     {
         get { lock (_authStateGate) return _profileId; }

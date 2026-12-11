@@ -17,6 +17,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="SiloPlayer.Tests" />
+    <InternalsVisibleTo Include="SiloPlayer.Player" />
     <InternalsVisibleTo Include="SiloPlayer.SideBySideTests" />
     <!-- Links EventAccessTransportTests.cs and runs it against the published assembly. -->
     <InternalsVisibleTo Include="SiloPlayer.PlaybackIntegrationTests" />

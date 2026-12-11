@@ -19,6 +19,8 @@ namespace SiloPlayer.Services;
 public sealed class HlsProxy : IDisposable
 {
     private const int CopyBufferSize = 128 * 1024;
+    internal const int MaxPlaylistBytes = 64 * 1024 * 1024;
+    private const int MaxResourceTableBytes = 128 * 1024 * 1024;
     private static readonly TimeSpan UpstreamIdleTimeout = TimeSpan.FromSeconds(20);
 
     private static readonly Regex PlaylistUriRegex = new(
@@ -30,6 +32,8 @@ public sealed class HlsProxy : IDisposable
     private readonly Func<string?> _accessTokenProvider;
     private readonly HttpClient _http;
     private readonly string _routeToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
+    private readonly Dictionary<string, string> _resources = new(StringComparer.Ordinal);
+    private int _resourceTableBytes;
     private readonly ConcurrentDictionary<int, Task> _clientTasks = new();
     private TcpListener? _listener;
     private CancellationTokenSource? _cts;
@@ -40,15 +44,20 @@ public sealed class HlsProxy : IDisposable
     private bool _everStarted;
     private bool _disposed;
 
-    public HlsProxy(string remoteManifestUrl, string? accessToken)
-        : this(remoteManifestUrl, () => accessToken)
+    public HlsProxy(string remoteManifestUrl)
+        : this(remoteManifestUrl, null, static () => null)
     {
     }
 
-    public HlsProxy(string remoteManifestUrl, Func<string?> accessTokenProvider)
+    public HlsProxy(string remoteManifestUrl, Uri? serverOrigin, Func<string?> accessTokenProvider)
+        : this(remoteManifestUrl, serverOrigin, accessTokenProvider, PlaybackDeliveryHttp.CreateHandler())
+    {
+    }
+
+    internal HlsProxy(string remoteManifestUrl, Uri? serverOrigin, Func<string?> accessTokenProvider, HttpMessageHandler handler)
     {
         if (!Uri.TryCreate(remoteManifestUrl, UriKind.Absolute, out var remoteManifestUri) ||
-            !IsSupportedRemoteUri(remoteManifestUri))
+            !PlaybackDeliveryUrl.IsHttpUrl(remoteManifestUri))
         {
             throw new ArgumentException(
                 "The remote HLS manifest must be an absolute HTTP or HTTPS URL.",
@@ -60,9 +69,9 @@ public sealed class HlsProxy : IDisposable
         // session can let a CDN briefly return the previous playlist, causing
         // its opening 2-second segments to play and then repeat after refresh.
         _remoteManifestUri = AddManifestCacheBuster(remoteManifestUri);
-        _authenticationOrigin = IsSignedNodeUrl(remoteManifestUri) ? null : remoteManifestUri;
+        _authenticationOrigin = serverOrigin;
         _accessTokenProvider = accessTokenProvider ?? throw new ArgumentNullException(nameof(accessTokenProvider));
-        _http = new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
+        _http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
     }
 
     public string Start()
@@ -113,6 +122,11 @@ public sealed class HlsProxy : IDisposable
             try
             {
                 var client = await listener.AcceptTcpClientAsync(ct).ConfigureAwait(false);
+                if (_clientTasks.Count >= LoopbackPlaybackRequest.MaxActiveClients)
+                {
+                    client.Dispose();
+                    continue;
+                }
                 var taskId = Interlocked.Increment(ref _nextClientTaskId);
                 var task = HandleClientAsync(client, ct);
                 _clientTasks[taskId] = task;
@@ -139,17 +153,9 @@ public sealed class HlsProxy : IDisposable
                 // Avoid Nagle-delaying the loopback hop between mpv and the
                 // proxy, especially during startup and after a seek.
                 client.NoDelay = true;
-                client.ReceiveTimeout = 10_000;
                 client.SendTimeout = 60_000;
                 var stream = client.GetStream();
-                using var reader = new StreamReader(
-                    stream,
-                    Encoding.ASCII,
-                    detectEncodingFromByteOrderMarks: false,
-                    bufferSize: 4096,
-                    leaveOpen: true);
-
-                var request = await ReadRequestAsync(reader, ct).ConfigureAwait(false);
+                var request = await LoopbackPlaybackRequest.ReadAsync(stream, ct).ConfigureAwait(false);
                 if (request == null)
                 {
                     await WriteResponseAsync(stream, 400, "Bad Request", "text/plain", null, false, ct).ConfigureAwait(false);
@@ -183,7 +189,7 @@ public sealed class HlsProxy : IDisposable
     private async Task ServeRemoteAsync(
         Socket client,
         NetworkStream stream,
-        string rawRemoteUrl,
+        Uri remoteUri,
         string? range,
         bool headOnly,
         CancellationToken ct)
@@ -192,33 +198,21 @@ public sealed class HlsProxy : IDisposable
         {
             if (attempt > 0 && IsDownstreamDisconnected(client))
                 return;
-            var remoteUrl = ApplyCurrentAuthentication(rawRemoteUrl);
             var responseStarted = false;
             try
             {
-                using var request = new HttpRequestMessage(HttpMethod.Get, remoteUrl);
-                if (!string.IsNullOrWhiteSpace(range) && RangeHeaderValue.TryParse(range, out var parsedRange))
-                    request.Headers.Range = parsedRange;
-                if (IsPlaylistUrl(request.RequestUri))
-                {
-                    request.Headers.CacheControl = new CacheControlHeaderValue
-                    {
-                        NoCache = true,
-                        NoStore = true,
-                    };
-                }
-
-                using var response = await _http.SendAsync(
-                    request,
-                    HttpCompletionOption.ResponseHeadersRead,
-                    ct).ConfigureAwait(false);
+                using var headerDeadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                headerDeadline.CancelAfter(TimeSpan.FromSeconds(60));
+                using var response = await PlaybackDeliveryHttp.SendAsync(_http, remoteUri,
+                    destination => CreateUpstreamRequest(destination, range), headerDeadline.Token).ConfigureAwait(false);
+                var effectiveRemoteUri = response.RequestMessage!.RequestUri!;
 
                 if (ShouldRetryStatus(response.StatusCode) && attempt < 14)
                 {
                     if (attempt == 0)
                     {
                         Log(
-                            $"HTTP {(int)response.StatusCode} waiting for {PlaybackUrlRedactor.Redact(remoteUrl)}");
+                            $"HTTP {(int)response.StatusCode} waiting for {PlaybackUrlRedactor.Redact(effectiveRemoteUri.AbsoluteUri)}");
                     }
 
                     await Task.Delay(GetStatusRetryDelay(response.StatusCode), ct).ConfigureAwait(false);
@@ -239,7 +233,6 @@ public sealed class HlsProxy : IDisposable
                     return;
                 }
 
-                var effectiveRemoteUri = response.RequestMessage?.RequestUri ?? new Uri(remoteUrl);
                 var contentType = response.Content.Headers.ContentType?.MediaType ?? "application/octet-stream";
                 if (IsPlaylist(effectiveRemoteUri.AbsoluteUri, contentType))
                 {
@@ -247,6 +240,7 @@ public sealed class HlsProxy : IDisposable
                         .ConfigureAwait(false);
                     var rewritten = RewritePlaylist(playlist, effectiveRemoteUri);
                     var body = Encoding.UTF8.GetBytes(rewritten);
+                    responseStarted = true;
                     await WriteResponseAsync(
                         stream,
                         (int)response.StatusCode,
@@ -277,6 +271,13 @@ public sealed class HlsProxy : IDisposable
                 return;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+            catch (InvalidDataException ex)
+            {
+                Log(ex.Message);
+                await WriteResponseAsync(stream, 502, "Bad Gateway", "text/plain", null, headOnly, ct)
+                    .ConfigureAwait(false);
+                return;
+            }
             catch (OperationCanceledException ex)
             {
                 if (responseStarted)
@@ -323,6 +324,23 @@ public sealed class HlsProxy : IDisposable
         }
 
         await WriteResponseAsync(stream, 404, "Not Found", "text/plain", null, headOnly, ct).ConfigureAwait(false);
+    }
+
+    private HttpRequestMessage CreateUpstreamRequest(Uri destination, string? range)
+    {
+        var request = PlaybackDeliveryHttp.CreateRequest(
+            HttpMethod.Get, destination, _authenticationOrigin, _accessTokenProvider);
+        if (!string.IsNullOrWhiteSpace(range) && RangeHeaderValue.TryParse(range, out var parsedRange))
+            request.Headers.Range = parsedRange;
+        if (IsPlaylistUrl(request.RequestUri))
+        {
+            request.Headers.CacheControl = new CacheControlHeaderValue
+            {
+                NoCache = true,
+                NoStore = true,
+            };
+        }
+        return request;
     }
 
     private static bool IsDownstreamDisconnected(Socket client)
@@ -390,7 +408,7 @@ public sealed class HlsProxy : IDisposable
         idleCts.CancelAfter(UpstreamIdleTimeout);
         try
         {
-            return await content.ReadAsStringAsync(idleCts.Token).ConfigureAwait(false);
+            return await ReadBoundedPlaylistAsync(content, MaxPlaylistBytes, idleCts.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
@@ -399,29 +417,42 @@ public sealed class HlsProxy : IDisposable
         }
     }
 
-    private string? ResolveRemoteUrl(string target)
+    internal static async Task<string> ReadBoundedPlaylistAsync(HttpContent content, int maxBytes, CancellationToken ct)
+    {
+        try
+        {
+            await content.LoadIntoBufferAsync(maxBytes, ct).ConfigureAwait(false);
+            return await content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        }
+        catch (HttpRequestException ex) when (ex.HttpRequestError == HttpRequestError.ConfigurationLimitExceeded)
+        {
+            throw new InvalidDataException("The HLS playlist exceeded the byte limit.", ex);
+        }
+    }
+
+    private Uri? ResolveRemoteUrl(string target)
     {
         if (!Uri.TryCreate("http://127.0.0.1" + target, UriKind.Absolute, out var localUri))
             return null;
         if (!string.Equals(GetQueryParameter(localUri, "k"), _routeToken, StringComparison.Ordinal))
             return null;
         if (string.Equals(localUri.AbsolutePath, "/master.m3u8", StringComparison.OrdinalIgnoreCase))
-            return _remoteManifestUri.AbsoluteUri;
+            return _remoteManifestUri;
         if (!string.Equals(localUri.AbsolutePath, "/resource", StringComparison.OrdinalIgnoreCase))
             return null;
 
-        var url = GetQueryParameter(localUri, "url");
-        return Uri.TryCreate(url, UriKind.Absolute, out var remoteUri) && IsSupportedRemoteUri(remoteUri)
-            ? remoteUri.AbsoluteUri
-            : null;
+        var id = GetQueryParameter(localUri, "id");
+        lock (_resources)
+            return id is not null && _resources.TryGetValue(id, out var url) ? new Uri(url) : null;
     }
 
     private string RewritePlaylist(string playlist, Uri playlistUri)
     {
-        var builder = new StringBuilder(playlist.Length + 256);
-        foreach (var rawLine in playlist.Split('\n'))
+        var builder = new StringBuilder();
+        var resources = new Dictionary<string, string>(StringComparer.Ordinal);
+        using var reader = new StringReader(playlist);
+        while (reader.ReadLine() is { } line)
         {
-            var line = rawLine.TrimEnd('\r');
             if (line.Length == 0)
             {
                 builder.AppendLine();
@@ -430,89 +461,44 @@ public sealed class HlsProxy : IDisposable
             {
                 builder.AppendLine(PlaylistUriRegex.Replace(
                     line,
-                    match => $"URI=\"{CreateLocalResourceUrl(match.Groups["uri"].Value, playlistUri)}\""));
+                    match => $"URI=\"{CreateLocalResourceUrl(match.Groups["uri"].Value, playlistUri, resources)}\""));
             }
             else
             {
-                builder.AppendLine(CreateLocalResourceUrl(line, playlistUri));
+                builder.AppendLine(CreateLocalResourceUrl(line, playlistUri, resources));
             }
+            if (builder.Length > MaxPlaylistBytes)
+                throw new InvalidDataException("The rewritten HLS playlist exceeded the size limit.");
+        }
+
+        lock (_resources)
+        {
+            // Publish a complete playlist's routes together. A failed rewrite
+            // cannot consume the remaining budget or invalidate playing media.
+            var additionalBytes = resources.Where(pair => !_resources.ContainsKey(pair.Key))
+                .Sum(pair => 256L + pair.Value.Length * 2L);
+            if (_resourceTableBytes + additionalBytes > MaxResourceTableBytes)
+                throw new InvalidDataException("The HLS resource table exceeded the session limit.");
+
+            foreach (var (id, url) in resources)
+                _resources.TryAdd(id, url);
+            _resourceTableBytes += (int)additionalBytes;
         }
         return builder.ToString();
     }
 
-    private string CreateLocalResourceUrl(string value, Uri playlistUri)
+    private string CreateLocalResourceUrl(string value, Uri playlistUri, Dictionary<string, string> resources)
     {
-        value = value.Trim();
-        Uri remote;
-        try
-        {
-            remote = Uri.TryCreate(value, UriKind.Absolute, out var absolute)
-                ? absolute
-                : new Uri(playlistUri, value);
-        }
-        catch (UriFormatException)
-        {
-            return value;
-        }
+        if (!Uri.TryCreate(playlistUri, value.Trim(), out var remote) || !PlaybackDeliveryUrl.IsHttpUrl(remote))
+            throw new InvalidDataException("The HLS playlist contained an invalid media URL.");
 
-        if (!IsSupportedRemoteUri(remote))
-            return value;
-
-        // Integrated manifests often copy their query string into every child
-        // URI. Keep user credentials out of the loopback playlist entirely;
-        // ApplyCurrentAuthentication adds the latest token only at fetch time.
-        if (_authenticationOrigin is not null && HasSameOrigin(remote, _authenticationOrigin))
-        {
-            remote = RemoveQueryParameter(remote, "token");
-        }
-        else if (!IsSignedNodeUrl(remote))
-        {
-            // Silo's distributed node credential is carried in /stream/*/{token},
-            // never in a cross-origin ?token query. Strip every such query value,
-            // including a token from before an account refresh, rather than risk
-            // disclosing a user credential to a playlist-controlled origin.
-            remote = RemoveQueryParameter(remote, "token");
-        }
-
-        return "/resource?k=" + _routeToken + "&url=" + Uri.EscapeDataString(remote.AbsoluteUri);
+        // mpv may log playlist URLs. Keep upstream credentials inside this
+        // proxy and expose only a route that expires when playback stops.
+        var url = PlaybackDeliveryUrl.WithoutAccountToken(remote).AbsoluteUri;
+        var id = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(url)));
+        resources.TryAdd(id, url);
+        return "/resource?k=" + _routeToken + "&id=" + id;
     }
-
-    private string ApplyCurrentAuthentication(string url)
-    {
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
-            !IsSupportedRemoteUri(uri) ||
-            IsSignedNodeUrl(uri) ||
-            _authenticationOrigin is null ||
-            !HasSameOrigin(uri, _authenticationOrigin))
-            return url;
-
-        var token = _accessTokenProvider();
-        if (string.IsNullOrWhiteSpace(token))
-            return url;
-
-        var queryParts = uri.Query.TrimStart('?')
-            .Split('&', StringSplitOptions.RemoveEmptyEntries)
-            .Where(part => !QueryPartHasName(part, "token"))
-            .ToList();
-        queryParts.Add("token=" + Uri.EscapeDataString(token));
-        var builder = new UriBuilder(uri) { Query = string.Join("&", queryParts) };
-        return builder.Uri.AbsoluteUri;
-    }
-
-    private static bool IsSignedNodeUrl(Uri uri) =>
-        uri.AbsolutePath.Contains("/stream/direct/", StringComparison.OrdinalIgnoreCase) ||
-        uri.AbsolutePath.Contains("/stream/remux/", StringComparison.OrdinalIgnoreCase) ||
-        uri.AbsolutePath.Contains("/stream/transcode/", StringComparison.OrdinalIgnoreCase);
-
-    private static bool IsSupportedRemoteUri(Uri uri) =>
-        (string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) ||
-         string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) &&
-        string.IsNullOrEmpty(uri.UserInfo);
-
-    private static bool HasSameOrigin(Uri left, Uri right) =>
-        string.Equals(left.Scheme, right.Scheme, StringComparison.OrdinalIgnoreCase) &&
-        string.Equals(left.IdnHost, right.IdnHost, StringComparison.OrdinalIgnoreCase) &&
-        left.Port == right.Port;
 
     private static string? GetQueryParameter(Uri uri, string name)
     {
@@ -534,31 +520,6 @@ public sealed class HlsProxy : IDisposable
         }
 
         return null;
-    }
-
-    private static Uri RemoveQueryParameter(Uri uri, string name)
-    {
-        var retainedParts = uri.Query.TrimStart('?')
-            .Split('&', StringSplitOptions.RemoveEmptyEntries)
-            .Where(part => !QueryPartHasName(part, name));
-        var builder = new UriBuilder(uri) { Query = string.Join("&", retainedParts) };
-        return builder.Uri;
-    }
-
-    private static bool QueryPartHasName(string part, string name)
-    {
-        var encodedName = part.Split('=', 2)[0];
-        try
-        {
-            return string.Equals(
-                Uri.UnescapeDataString(encodedName),
-                name,
-                StringComparison.OrdinalIgnoreCase);
-        }
-        catch (UriFormatException)
-        {
-            return false;
-        }
     }
 
     private static Dictionary<string, string> GetForwardHeaders(HttpResponseMessage response)
@@ -599,36 +560,6 @@ public sealed class HlsProxy : IDisposable
             Convert.ToHexString(RandomNumberGenerator.GetBytes(6));
         builder.Query = string.IsNullOrEmpty(query) ? cacheBuster : query + "&" + cacheBuster;
         return builder.Uri;
-    }
-
-    private static async Task<ProxyRequest?> ReadRequestAsync(StreamReader reader, CancellationToken ct)
-    {
-        var requestLine = await reader.ReadLineAsync(ct).ConfigureAwait(false);
-        if (string.IsNullOrWhiteSpace(requestLine) || requestLine.Length > 8192)
-            return null;
-
-        var parts = requestLine.Split(' ', 3, StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length != 3)
-            return null;
-
-        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var totalLength = requestLine.Length;
-        for (var count = 0; count < 100; count++)
-        {
-            var line = await reader.ReadLineAsync(ct).ConfigureAwait(false);
-            if (line == null)
-                return null;
-            totalLength += line.Length;
-            if (totalLength > 64 * 1024)
-                return null;
-            if (line.Length == 0)
-                return new ProxyRequest(parts[0], parts[1], headers);
-
-            var separator = line.IndexOf(':');
-            if (separator > 0)
-                headers[line[..separator].Trim()] = line[(separator + 1)..].Trim();
-        }
-        return null;
     }
 
     private static async Task WriteResponseAsync(
@@ -723,8 +654,4 @@ public sealed class HlsProxy : IDisposable
         _acceptLoopTask = null;
     }
 
-    private sealed record ProxyRequest(
-        string Method,
-        string Target,
-        Dictionary<string, string> Headers);
 }

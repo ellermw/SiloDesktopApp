@@ -21,4 +21,39 @@ public static class PlaybackDeliveryUrl
         NativeApiRetirement.RequireCurrentResource(value);
         return baseUrl.TrimEnd('/') + value;
     }
+
+    public static bool AllowsAccountToken(Uri? serverOrigin, Uri destination) =>
+        serverOrigin is not null &&
+        IsHttpUrl(serverOrigin) &&
+        IsHttpUrl(destination) &&
+        serverOrigin.Scheme == destination.Scheme &&
+        string.Equals(serverOrigin.IdnHost, destination.IdnHost, StringComparison.OrdinalIgnoreCase) &&
+        serverOrigin.Port == destination.Port &&
+        !IsSignedNodeUrl(destination);
+
+    internal static bool IsHttpUrl(Uri uri) =>
+        uri.IsAbsoluteUri &&
+        (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps) &&
+        string.IsNullOrEmpty(uri.UserInfo);
+
+    private static bool IsSignedNodeUrl(Uri uri) =>
+        uri.AbsolutePath.Contains("/stream/direct/", StringComparison.OrdinalIgnoreCase) ||
+        uri.AbsolutePath.Contains("/stream/remux/", StringComparison.OrdinalIgnoreCase) ||
+        uri.AbsolutePath.Contains("/stream/transcode/", StringComparison.OrdinalIgnoreCase);
+
+    // The server uses signed paths or st for playback credentials. The token
+    // parameter is the account credential fallback and must never be relayed.
+    internal static Uri WithoutAccountToken(Uri uri)
+    {
+        var parts = uri.Query.TrimStart('?').Split('&');
+        var retained = parts.Where(part =>
+        {
+            var separator = part.IndexOf('=');
+            var name = separator >= 0 ? part[..separator] : part;
+            return !string.Equals(Uri.UnescapeDataString(name), "token", StringComparison.OrdinalIgnoreCase);
+        }).ToArray();
+        return retained.Length == parts.Length
+            ? uri
+            : new UriBuilder(uri) { Query = string.Join("&", retained) }.Uri;
+    }
 }

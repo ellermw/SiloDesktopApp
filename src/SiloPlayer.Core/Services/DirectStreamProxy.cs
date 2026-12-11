@@ -8,8 +8,6 @@ namespace SiloPlayer.Core.Services;
 
 public sealed class DirectStreamProxy : IDisposable
 {
-    private const int MaxRequestHeaderBytes = 32 * 1024;
-
     private readonly TcpListener _listener;
     private readonly CancellationTokenSource _cts = new();
     private readonly DirectStreamRelay _relay;
@@ -26,6 +24,7 @@ public sealed class DirectStreamProxy : IDisposable
 
     public DirectStreamProxy(
         string remoteStreamUrl,
+        Uri serverOrigin,
         Func<string?> accessTokenProvider,
         Action<string>? log = null,
         HttpClient? httpClient = null,
@@ -34,6 +33,9 @@ public sealed class DirectStreamProxy : IDisposable
         if (string.IsNullOrWhiteSpace(remoteStreamUrl))
             throw new ArgumentException("Remote stream URL is required.", nameof(remoteStreamUrl));
         ArgumentNullException.ThrowIfNull(accessTokenProvider);
+        var remoteUri = new Uri(remoteStreamUrl, UriKind.Absolute);
+        if (!PlaybackDeliveryUrl.IsHttpUrl(remoteUri))
+            throw new ArgumentException("Remote stream must be an HTTP or HTTPS URL.", nameof(remoteStreamUrl));
 
         _listener = new TcpListener(IPAddress.Loopback, 0);
         _log = log ?? AppendDefaultLog;
@@ -41,30 +43,13 @@ public sealed class DirectStreamProxy : IDisposable
         _ownsHttpClient = httpClient is null;
         _supportsRanges = supportsRanges;
 
-        var suppliedRemoteUri = new Uri(remoteStreamUrl, UriKind.Absolute);
-        var isSignedNodeUrl = IsSignedNodeUrl(suppliedRemoteUri);
-        var remoteUri = isSignedNodeUrl
-            ? suppliedRemoteUri
-            : RemoveTokenQuery(suppliedRemoteUri);
         _relay = new DirectStreamRelay(
             _httpClient,
             remoteUri,
-            isSignedNodeUrl ? static () => null : accessTokenProvider,
-            _log,
-            supportsRanges: supportsRanges);
-    }
-
-    public DirectStreamProxy(
-        string remoteStreamUrl,
-        Func<string?> accessTokenProvider,
-        bool supportsRanges)
-        : this(
-            remoteStreamUrl,
             accessTokenProvider,
-            log: null,
-            httpClient: null,
-            supportsRanges: supportsRanges)
-    {
+            _log,
+            supportsRanges: supportsRanges,
+            serverOrigin: serverOrigin);
     }
 
     /// <summary>Gets the elapsed time of the active upstream byte-range reconnect.</summary>
@@ -116,6 +101,11 @@ public sealed class DirectStreamProxy : IDisposable
             try
             {
                 var client = await _listener.AcceptTcpClientAsync(_cts.Token);
+                if (_clientTasks.Count >= LoopbackPlaybackRequest.MaxActiveClients)
+                {
+                    client.Dispose();
+                    continue;
+                }
                 var taskId = Interlocked.Increment(ref _nextClientTaskId);
                 var task = HandleClientAsync(client, _cts.Token);
                 _clientTasks[taskId] = task;
@@ -149,7 +139,7 @@ public sealed class DirectStreamProxy : IDisposable
         {
             client.NoDelay = true;
             using var stream = client.GetStream();
-            var request = await ReadRequestAsync(stream, cancellationToken);
+            var request = await LoopbackPlaybackRequest.ReadAsync(stream, cancellationToken);
 
             if (request is null)
             {
@@ -174,8 +164,10 @@ public sealed class DirectStreamProxy : IDisposable
                 return;
             }
 
-            if (!string.Equals(request.Path, "/stream", StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(GetQueryParameter(request.Query, "k"), _routeToken, StringComparison.Ordinal))
+            var queryStart = request.Target.IndexOf('?');
+            if (queryStart < 0 ||
+                !request.Target.AsSpan(0, queryStart).Equals("/stream", StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(GetQueryParameter(request.Target[(queryStart + 1)..], "k"), _routeToken, StringComparison.Ordinal))
             {
                 await WriteSimpleResponseAsync(
                     stream,
@@ -272,74 +264,6 @@ public sealed class DirectStreamProxy : IDisposable
         _cts.Dispose();
     }
 
-    private static async Task<ProxyRequest?> ReadRequestAsync(Stream stream, CancellationToken cancellationToken)
-    {
-        using var buffer = new MemoryStream();
-        var readBuffer = new byte[4096];
-
-        while (buffer.Length < MaxRequestHeaderBytes)
-        {
-            var read = await stream.ReadAsync(readBuffer, cancellationToken);
-            if (read == 0)
-                return null;
-
-            buffer.Write(readBuffer, 0, read);
-
-            if (ContainsHeaderTerminator(buffer.GetBuffer().AsSpan(0, (int)buffer.Length)))
-                break;
-        }
-
-        var requestText = Encoding.ASCII.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
-        var headerEnd = requestText.IndexOf("\r\n\r\n", StringComparison.Ordinal);
-        if (headerEnd < 0)
-            return null;
-
-        var lines = requestText[..headerEnd].Split("\r\n", StringSplitOptions.None);
-        if (lines.Length == 0)
-            return null;
-
-        var requestParts = lines[0].Split(' ', 3, StringSplitOptions.RemoveEmptyEntries);
-        if (requestParts.Length < 2)
-            return null;
-
-        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        for (var i = 1; i < lines.Length; i++)
-        {
-            var separator = lines[i].IndexOf(':');
-            if (separator <= 0)
-                continue;
-
-            headers[lines[i][..separator].Trim()] = lines[i][(separator + 1)..].Trim();
-        }
-
-        var path = requestParts[1];
-        var query = "";
-        var queryIndex = path.IndexOf('?');
-        if (queryIndex >= 0)
-        {
-            query = path[(queryIndex + 1)..];
-            path = path[..queryIndex];
-        }
-
-        return new ProxyRequest(requestParts[0], path, query, headers);
-    }
-
-    private static bool ContainsHeaderTerminator(ReadOnlySpan<byte> bytes)
-    {
-        for (var i = 0; i <= bytes.Length - 4; i++)
-        {
-            if (bytes[i] == (byte)'\r' &&
-                bytes[i + 1] == (byte)'\n' &&
-                bytes[i + 2] == (byte)'\r' &&
-                bytes[i + 3] == (byte)'\n')
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
     private static async Task WriteHeadersAsync(
         Stream stream,
         DirectStreamRelayHeaders headers,
@@ -397,24 +321,10 @@ public sealed class DirectStreamProxy : IDisposable
 
     private static HttpClient CreateHttpClient()
     {
-        return new HttpClient
+        return new HttpClient(PlaybackDeliveryHttp.CreateHandler())
         {
             Timeout = Timeout.InfiniteTimeSpan
         };
-    }
-
-    private static Uri RemoveTokenQuery(Uri uri)
-    {
-        if (string.IsNullOrEmpty(uri.Query))
-            return uri;
-
-        var builder = new UriBuilder(uri);
-        var parts = uri.Query.TrimStart('?')
-            .Split('&', StringSplitOptions.RemoveEmptyEntries)
-            .Where(part => !QueryPartHasName(part, "token"));
-
-        builder.Query = string.Join("&", parts);
-        return builder.Uri;
     }
 
     private static string? GetQueryParameter(string query, string name)
@@ -439,35 +349,8 @@ public sealed class DirectStreamProxy : IDisposable
         return null;
     }
 
-    private static bool QueryPartHasName(string part, string name)
-    {
-        var encodedName = part.Split('=', 2)[0];
-        try
-        {
-            return string.Equals(
-                Uri.UnescapeDataString(encodedName),
-                name,
-                StringComparison.OrdinalIgnoreCase);
-        }
-        catch (UriFormatException)
-        {
-            return false;
-        }
-    }
-
-    private static bool IsSignedNodeUrl(Uri uri) =>
-        uri.AbsolutePath.Contains("/stream/direct/", StringComparison.OrdinalIgnoreCase) ||
-        uri.AbsolutePath.Contains("/stream/remux/", StringComparison.OrdinalIgnoreCase) ||
-        uri.AbsolutePath.Contains("/stream/transcode/", StringComparison.OrdinalIgnoreCase);
-
     private static void AppendDefaultLog(string message)
     {
         LocalLog.AppendLine("direct_stream_proxy.txt", message);
     }
-
-    private sealed record ProxyRequest(
-        string Method,
-        string Path,
-        string Query,
-        Dictionary<string, string> Headers);
 }

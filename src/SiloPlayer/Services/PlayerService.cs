@@ -5336,7 +5336,9 @@ public partial class PlayerService : IDisposable
         }
 
         var streamingApi = _apiClient;
-        _directStreamProxy = new DirectStreamProxy(remoteStreamUrl, () => streamingApi.AccessToken, supportsRanges);
+        var identity = streamingApi.CaptureIdentityContext();
+        _directStreamProxy = new DirectStreamProxy(remoteStreamUrl, new Uri(identity.BaseUrl),
+            () => streamingApi.GetAccessTokenForIdentity(identity), supportsRanges: supportsRanges);
         var localUrl = _directStreamProxy.Start();
         LogToFile(
             "state_trace.txt",
@@ -5353,7 +5355,9 @@ public partial class PlayerService : IDisposable
         RetireDirectStreamProxy();
         StopHlsProxy();
         var streamingApi = _apiClient;
-        _hlsProxy = new HlsProxy(remoteManifestUrl, () => streamingApi.AccessToken);
+        var identity = streamingApi.CaptureIdentityContext();
+        _hlsProxy = new HlsProxy(remoteManifestUrl, new Uri(identity.BaseUrl),
+            () => streamingApi.GetAccessTokenForIdentity(identity));
         var localUrl = _hlsProxy.Start();
         LogToFile("state_trace.txt", $"HLS stream via local proxy: local={PlaybackUrlRedactor.Redact(localUrl)}");
         return localUrl;

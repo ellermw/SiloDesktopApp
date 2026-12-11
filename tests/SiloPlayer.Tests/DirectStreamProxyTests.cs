@@ -13,7 +13,8 @@ public sealed class DirectStreamProxyTests
         var handler = new RecordingHandler(_ => CreateResponse(body));
         using var upstreamClient = new HttpClient(handler);
         using var proxy = new DirectStreamProxy(
-            "https://proxy.example/stream/direct/signed-token?seek=12&token=node-token",
+            "https://proxy.example/stream/direct/signed-token?seek=12&token=stale-token&marker=a%2Fb%2Bc",
+            new Uri("https://server.example"),
             () => "private-user-access-token",
             httpClient: upstreamClient);
         using var localClient = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
@@ -23,7 +24,8 @@ public sealed class DirectStreamProxyTests
         Assert.Equal(body, result);
         Assert.Single(handler.Requests);
         Assert.Null(handler.Requests[0].Headers.Authorization);
-        Assert.Equal("?seek=12&token=node-token", handler.Requests[0].RequestUri?.Query);
+        Assert.Equal("/stream/direct/signed-token", handler.Requests[0].RequestUri?.AbsolutePath);
+        Assert.Equal("?seek=12&marker=a%2Fb%2Bc", handler.Requests[0].RequestUri?.Query);
     }
 
     [Fact]
@@ -32,7 +34,8 @@ public sealed class DirectStreamProxyTests
         var handler = new RecordingHandler(_ => CreateResponse(new byte[] { 5, 6, 7 }));
         using var upstreamClient = new HttpClient(handler);
         using var proxy = new DirectStreamProxy(
-            "https://server.example/stream/v3/session?token=stale-token&seek=5",
+            "https://server.example/api/v2/stream/session?token=stale-token&seek=5",
+            new Uri("https://server.example"),
             () => "fresh-user-access-token",
             httpClient: upstreamClient);
         using var localClient = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
@@ -47,12 +50,64 @@ public sealed class DirectStreamProxyTests
     }
 
     [Fact]
+    public async Task ExternalInitialUrlUsesOnlyItsPlaybackReference()
+    {
+        var handler = new RecordingHandler(_ => CreateResponse([1, 2, 3]));
+        using var upstreamClient = new HttpClient(handler);
+        using var proxy = new DirectStreamProxy("https://media.example/api/v2/stream/session?st=reference&token=stale",
+            new Uri("https://server.example"), () => "current-token", httpClient: upstreamClient);
+        using var localClient = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+
+        Assert.Equal(new byte[] { 1, 2, 3 }, await localClient.GetByteArrayAsync(proxy.Start()));
+
+        var sent = Assert.Single(handler.Requests);
+        Assert.Null(sent.Headers.Authorization);
+        Assert.Equal("?st=reference", sent.RequestUri?.Query);
+    }
+
+    [Fact]
+    public async Task RedirectUsesBearerOnlyOnTheServerOriginAndPreservesRange()
+    {
+        var handler = new RecordingHandler(request => request.RequestUri!.AbsolutePath switch
+        {
+            "/api/v2/stream/session" => Redirect("/media?%74oken=stale-token&st=playback-reference"),
+            "/media" => Redirect("https://cdn.example/asset?TOKEN=stale-token&signature=a%2Fb%2Bc"),
+            _ => CreateResponse([1, 2, 3])
+        });
+        using var upstreamClient = new HttpClient(handler);
+        using var proxy = new DirectStreamProxy("https://server.example/api/v2/stream/session",
+            new Uri("https://server.example"), () => "current-token", httpClient: upstreamClient);
+        using var localClient = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+        using var request = new HttpRequestMessage(HttpMethod.Get, proxy.Start());
+        request.Headers.Range = new RangeHeaderValue(0, null);
+
+        using var response = await localClient.SendAsync(request);
+
+        Assert.Equal(new byte[] { 1, 2, 3 }, await response.Content.ReadAsByteArrayAsync());
+        Assert.Collection(handler.Requests,
+            first => Assert.Equal("current-token", first.Headers.Authorization?.Parameter),
+            sameOrigin =>
+            {
+                Assert.Equal("current-token", sameOrigin.Headers.Authorization?.Parameter);
+                Assert.Equal("?st=playback-reference", sameOrigin.RequestUri?.Query);
+            },
+            cdn =>
+            {
+                Assert.Null(cdn.Headers.Authorization);
+                Assert.Equal("cdn.example", cdn.RequestUri?.Host);
+                Assert.Equal("?signature=a%2Fb%2Bc", cdn.RequestUri?.Query);
+            });
+        Assert.All(handler.Requests, sent => Assert.Equal("bytes=0-", sent.Headers.Range?.ToString()));
+    }
+
+    [Fact]
     public async Task HeadRequest_IsForwardedWithoutAResponseBody()
     {
         var handler = new RecordingHandler(_ => CreateResponse(new byte[] { 8, 9, 10 }));
         using var upstreamClient = new HttpClient(handler);
         using var proxy = new DirectStreamProxy(
             "https://server.example/stream/v3/session",
+            new Uri("https://server.example"),
             () => "access-token",
             httpClient: upstreamClient);
         using var localClient = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
@@ -74,6 +129,7 @@ public sealed class DirectStreamProxyTests
         using var upstreamClient = new HttpClient(handler);
         using var proxy = new DirectStreamProxy(
             "https://proxy.example/stream/remux/signed-token?seek=120",
+            new Uri("https://server.example"),
             () => "private-user-access-token",
             httpClient: upstreamClient,
             supportsRanges: false);
@@ -97,6 +153,7 @@ public sealed class DirectStreamProxyTests
         using var upstreamClient = new HttpClient(handler);
         var proxy = new DirectStreamProxy(
             "https://server.example/stream/v3/session",
+            new Uri("https://server.example"),
             () => "access-token",
             httpClient: upstreamClient);
         using var localClient = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
@@ -120,6 +177,7 @@ public sealed class DirectStreamProxyTests
         using var upstreamClient = new HttpClient(handler);
         using var proxy = new DirectStreamProxy(
             "https://server.example/stream/v3/session",
+            new Uri("https://server.example"),
             () => "access-token",
             httpClient: upstreamClient);
         using var localClient = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
@@ -153,6 +211,9 @@ public sealed class DirectStreamProxyTests
         response.Headers.AcceptRanges.Add("bytes");
         return response;
     }
+
+    private static HttpResponseMessage Redirect(string location) =>
+        new(HttpStatusCode.TemporaryRedirect) { Headers = { Location = new Uri(location, UriKind.RelativeOrAbsolute) } };
 
     private sealed class RecordingHandler : HttpMessageHandler
     {
