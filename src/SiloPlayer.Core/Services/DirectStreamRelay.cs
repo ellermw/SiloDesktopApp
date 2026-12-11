@@ -26,6 +26,7 @@ public sealed class DirectStreamRelay
 
     private readonly HttpClient _httpClient;
     private readonly Uri _remoteUri;
+    private readonly Uri? _serverOrigin;
     private readonly Func<string?> _accessTokenProvider;
     private readonly Action<string>? _log;
     private readonly int _maxRetries;
@@ -42,13 +43,15 @@ public sealed class DirectStreamRelay
         Action<string>? log = null,
         int maxRetries = DefaultMaxRetries,
         bool supportsRanges = true,
-        TimeSpan? upstreamIdleTimeout = null)
+        TimeSpan? upstreamIdleTimeout = null,
+        Uri? serverOrigin = null)
     {
         if (maxRetries < 0)
             throw new ArgumentOutOfRangeException(nameof(maxRetries));
 
         _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
         _remoteUri = remoteUri ?? throw new ArgumentNullException(nameof(remoteUri));
+        _serverOrigin = serverOrigin;
         _accessTokenProvider = accessTokenProvider ?? throw new ArgumentNullException(nameof(accessTokenProvider));
         _log = log;
         _maxRetries = maxRetries;
@@ -123,13 +126,13 @@ public sealed class DirectStreamRelay
                 try
                 {
                     var resumeEntityTag = Volatile.Read(ref _strongEntityTag);
-                    using var request = CreateRequest(
+                    using var response = await SendHeadersAsync(destination => CreateRequest(
+                        destination,
                         nextOffset,
                         endOffset,
                         requestedRange is not null,
                         headOnly,
-                        resumeEntityTag);
-                    using var response = await SendHeadersAsync(request, cancellationToken);
+                        resumeEntityTag), cancellationToken);
 
                     // CDN edges and a just-started server stream can briefly return
                     // 404/429/5xx before media bytes are available. Retry these
@@ -303,13 +306,13 @@ public sealed class DirectStreamRelay
     }
 
     private async Task<HttpResponseMessage> SendHeadersAsync(
-        HttpRequestMessage request, CancellationToken cancellationToken)
+        Func<Uri, HttpRequestMessage> createRequest, CancellationToken cancellationToken)
     {
         using var headerTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         headerTimeout.CancelAfter(_upstreamIdleTimeout);
         try
         {
-            return await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, headerTimeout.Token);
+            return await PlaybackDeliveryHttp.SendAsync(_httpClient, _remoteUri, createRequest, headerTimeout.Token);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -318,25 +321,21 @@ public sealed class DirectStreamRelay
     }
 
     private HttpRequestMessage CreateRequest(
+        Uri destination,
         long from,
         long? to,
         bool rangeWasRequested,
         bool headOnly,
         string? resumeEntityTag)
     {
-        var request = new HttpRequestMessage(headOnly ? HttpMethod.Head : HttpMethod.Get, _remoteUri)
-        {
-            // Keep multi-gigabyte progressive media on HTTP/1.1. The Silo/CDN
-            // HTTP/2 path can reset long-lived response streams after substantial
-            // transfer, while byte-range continuation over HTTP/1.1 is resilient.
-            // Normal API traffic continues to negotiate HTTP/2 independently.
-            Version = HttpVersion.Version11,
-            VersionPolicy = HttpVersionPolicy.RequestVersionExact
-        };
-        var token = _accessTokenProvider();
-
-        if (!string.IsNullOrWhiteSpace(token))
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        var request = PlaybackDeliveryHttp.CreateRequest(
+            headOnly ? HttpMethod.Head : HttpMethod.Get, destination, _serverOrigin, _accessTokenProvider);
+        // Keep multi-gigabyte progressive media on HTTP/1.1. The Silo/CDN
+        // HTTP/2 path can reset long-lived response streams after substantial
+        // transfer, while byte-range continuation over HTTP/1.1 is resilient.
+        // Normal API traffic continues to negotiate HTTP/2 independently.
+        request.Version = HttpVersion.Version11;
+        request.VersionPolicy = HttpVersionPolicy.RequestVersionExact;
 
         if (_supportsRanges && (from > 0 || rangeWasRequested))
         {

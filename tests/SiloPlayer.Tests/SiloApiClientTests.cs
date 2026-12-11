@@ -9,6 +9,22 @@ namespace SiloPlayer.Tests;
 
 public sealed class SiloApiClientTests
 {
+    [Fact]
+    public void PlaybackIdentityUsesRefreshedTokenUntilThatIdentityRetires()
+    {
+        using var http = new HttpClient();
+        var client = new SiloApiClient(http);
+        client.SetBaseUrl("https://server.test");
+        client.BeginAuthenticationSession("first-fixture");
+        var playbackIdentity = client.CaptureIdentityContext();
+
+        client.SetAccessToken("refreshed-fixture");
+        Assert.Equal("refreshed-fixture", client.GetAccessTokenForIdentity(playbackIdentity));
+
+        client.BeginAuthenticationSession("replacement-fixture");
+        Assert.Null(client.GetAccessTokenForIdentity(playbackIdentity));
+    }
+
     [Theory]
     [InlineData(false, "server")]
     [InlineData(true, "server")]

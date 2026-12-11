@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
+using SiloPlayer.Core.Services;
 
 namespace SiloPlayer.Player;
 
@@ -50,6 +51,7 @@ internal sealed class DirectHttpReader : IDisposable
         _diagnostics = diagnostics;
         _handlerFactory = handlerFactory ?? (() => new SocketsHttpHandler
         {
+            AllowAutoRedirect = false,
             AutomaticDecompression = DecompressionMethods.None,
             ConnectTimeout = TimeSpan.FromSeconds(5),
             // Reuse the healthy connection across bounded responses. HTTP/2 is
@@ -205,20 +207,13 @@ internal sealed class DirectHttpReader : IDisposable
             _stop.Token.ThrowIfCancellationRequested();
             try
             {
-                using var request = new HttpRequestMessage(HttpMethod.Get, _uri)
-                {
-                    Version = HttpVersion.Version20,
-                    VersionPolicy = HttpVersionPolicy.RequestVersionOrLower,
-                };
                 var last = _length < 0 ? Position + RangeSize - 1 : Math.Min(Position + RangeSize, _length) - 1;
-                request.Headers.Range = new RangeHeaderValue(Position, last);
                 _requestNumber = Interlocked.Increment(ref s_nextRequest);
                 _requestStarted = Stopwatch.GetTimestamp();
                 _headerMs = 0;
                 _requestFrom = Position; _requestTo = last; _responseBytes = 0; _bodyWaitMs = 0; _longestReadMs = 0;
                 _diagnostics?.Record("request_start", DiagnosticSnapshot());
                 using var trace = _diagnostics == null ? null : PlaybackNetworkDiagnostics.Request(_diagnostics, _requestNumber, _pool);
-                if (_entityTag != null) request.Headers.IfRange = new RangeConditionHeaderValue(new EntityTagHeaderValue(_entityTag));
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
                 // Header and body waits consume the same progress budget.
                 // Giving every range a fresh header deadline lets repeated
@@ -229,7 +224,18 @@ internal sealed class DirectHttpReader : IDisposable
                 BeginIo("headers");
                 try
                 {
-                    response = await _client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token).ConfigureAwait(false);
+                    response = await PlaybackDeliveryHttp.SendAsync(_client, _uri, destination =>
+                    {
+                        var request = new HttpRequestMessage(HttpMethod.Get, destination)
+                        {
+                            Version = HttpVersion.Version20,
+                            VersionPolicy = HttpVersionPolicy.RequestVersionOrLower,
+                        };
+                        request.Headers.Range = new RangeHeaderValue(Position, last);
+                        if (_entityTag != null)
+                            request.Headers.IfRange = new RangeConditionHeaderValue(new EntityTagHeaderValue(_entityTag));
+                        return request;
+                    }, deadline.Token).ConfigureAwait(false);
                 }
                 finally { _headerMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds; _readWaitSeconds += _headerMs / 1000; EndIo(); }
                 try

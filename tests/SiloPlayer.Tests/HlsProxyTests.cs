@@ -1,0 +1,205 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text;
+using SiloPlayer.Services;
+
+namespace SiloPlayer.Tests;
+
+public sealed class HlsProxyTests
+{
+    [Fact]
+    public async Task IntegratedHlsUsesTheCurrentBearerForPlaylistsAndMedia()
+    {
+        const string session = "/api/v2/playback/transcode/session";
+        var handler = new RecordingHandler(uri => uri.AbsolutePath switch
+        {
+            session + "/master.m3u8" when !uri.Query.Contains("silo_rendition=") =>
+                Playlist("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=200\nmaster.m3u8?silo_rendition=video&token=stale&st=reference\n"),
+            session + "/master.m3u8" =>
+                Playlist("#EXTM3U\n#EXT-X-MAP:URI=\"segment/init.mp4?st=reference\"\n" +
+                    session + "/segment/seg_00001.m4s?%74oken=stale&st=reference\n"),
+            _ => Media()
+        });
+        var token = "first-token";
+        using var proxy = new HlsProxy("https://server.test" + session + "/master.m3u8?token=stale&st=reference",
+            new Uri("https://server.test"), () => token, handler);
+        using var player = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+        var root = new Uri(proxy.Start());
+
+        var master = await player.GetStringAsync(root);
+        token = "rotated-token";
+        var variant = await player.GetStringAsync(new Uri(root, ResourceLine(master)));
+        var init = variant.Split('"')[1];
+        Assert.Equal("media", await player.GetStringAsync(new Uri(root, init)));
+        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(root, ResourceLine(variant)));
+        request.Headers.Range = new RangeHeaderValue(0, 4);
+        using var response = await player.SendAsync(request);
+        Assert.Equal("media", await response.Content.ReadAsStringAsync());
+
+        Assert.Equal(4, handler.Requests.Count);
+        Assert.Equal("first-token", handler.Requests[0].Headers.Authorization?.Parameter);
+        Assert.Contains("silo_v=", handler.Requests[0].RequestUri!.Query);
+        Assert.All(handler.Requests.Skip(1), sent => Assert.Equal("rotated-token", sent.Headers.Authorization?.Parameter));
+        Assert.All(handler.Requests, sent =>
+        {
+            Assert.Equal("Bearer", sent.Headers.Authorization?.Scheme);
+            Assert.Contains("st=reference", sent.RequestUri!.Query);
+            Assert.DoesNotContain("token=", sent.RequestUri.Query);
+        });
+        Assert.Equal("bytes=0-4", handler.Requests[^1].Headers.Range?.ToString());
+        Assert.DoesNotContain("reference", master + variant);
+        Assert.DoesNotContain("stale", master + variant);
+    }
+
+    [Theory]
+    [InlineData("https://node.test/stream/transcode/node-signature/master.m3u8", false)]
+    [InlineData("https://server.test/stream/transcode/node-signature/master.m3u8", false)]
+    [InlineData("https://cdn.test/master.m3u8", false)]
+    [InlineData("https://server.test/api/v2/playback/transcode/session/master.m3u8", true)]
+    public async Task RedirectedPlaylistKeepsNodeAndCdnCredentialsInsideTheProxy(string manifest, bool rootUsesBearer)
+    {
+        var handler = new RecordingHandler(uri => uri.Host switch
+        {
+            "edge.test" => uri.AbsolutePath.EndsWith(".m3u8", StringComparison.Ordinal)
+                ? Playlist("#EXTM3U\nsegment.m4s?signature=edge-signature&token=stale\n")
+                : Media(),
+            _ => new HttpResponseMessage(HttpStatusCode.Found)
+            {
+                Headers = { Location = new Uri("https://edge.test/path/master.m3u8?token=stale&signature=a%2Fb") }
+            }
+        });
+        using var proxy = new HlsProxy(manifest + "?token=stale", new Uri("https://server.test"),
+            () => "account-token", handler);
+        using var player = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+        var root = new Uri(proxy.Start());
+
+        var playlist = await player.GetStringAsync(root);
+        var resource = ResourceLine(playlist);
+        Assert.Equal("media", await player.GetStringAsync(new Uri(root, resource)));
+
+        Assert.StartsWith("/resource?", resource);
+        Assert.DoesNotContain("signature", playlist);
+        Assert.DoesNotContain("edge.test", playlist);
+        Assert.Collection(handler.Requests,
+            first => Assert.Equal(rootUsesBearer ? "account-token" : null, first.Headers.Authorization?.Parameter),
+            redirected =>
+            {
+                Assert.Null(redirected.Headers.Authorization);
+                Assert.Equal("?signature=a%2Fb", redirected.RequestUri?.Query);
+            },
+            segment =>
+            {
+                Assert.Null(segment.Headers.Authorization);
+                Assert.Equal("https://edge.test/path/segment.m4s?signature=edge-signature", segment.RequestUri?.AbsoluteUri);
+            });
+        Assert.All(handler.Requests, sent => Assert.DoesNotContain("token=", sent.RequestUri!.Query));
+    }
+
+    [Fact]
+    public async Task SignedNodePlaylistKeepsThePathSignatureForTheSegmentRequest()
+    {
+        const string path = "/stream/transcode/node-signature/";
+        var handler = new RecordingHandler(uri => uri.AbsolutePath.EndsWith(".m3u8", StringComparison.Ordinal)
+            ? Playlist("#EXTM3U\nsegment/seg_00001.m4s?silo_transport=marker\n") : Media());
+        using var proxy = new HlsProxy("https://server.test" + path + "master.m3u8", new Uri("https://server.test"),
+            () => "account-token", handler);
+        using var player = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+        var root = new Uri(proxy.Start());
+
+        var playlist = await player.GetStringAsync(root);
+        Assert.DoesNotContain("node-signature", playlist);
+        Assert.Equal("media", await player.GetStringAsync(new Uri(root, ResourceLine(playlist))));
+
+        Assert.Equal(2, handler.Requests.Count);
+        Assert.All(handler.Requests, sent => Assert.Null(sent.Headers.Authorization));
+        Assert.Equal(path + "segment/seg_00001.m4s", handler.Requests[1].RequestUri?.AbsolutePath);
+        Assert.Equal("?silo_transport=marker", handler.Requests[1].RequestUri?.Query);
+    }
+
+    [Fact]
+    public async Task AnAddressThatIsNotHttpStaysAsThePlaylistWroteIt()
+    {
+        const string key = "#EXT-X-KEY:METHOD=AES-128,URI=\"data:text/plain;base64,AAAA\"";
+        var handler = new RecordingHandler(_ => Playlist("#EXTM3U\n" + key + "\nsegment.ts\n"));
+        using var proxy = new HlsProxy("https://server.test/master.m3u8", new Uri("https://server.test"),
+            () => "account-token", handler);
+        using var player = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+
+        var playlist = await player.GetStringAsync(proxy.Start());
+
+        Assert.Contains(key, playlist);
+        Assert.StartsWith("/resource?k=", ResourceLine(playlist));
+    }
+
+    [Fact]
+    public async Task OversizedPlaylistFailsOnceAndTheProxyStillServesRequests()
+    {
+        var attempts = 0;
+        var handler = new RecordingHandler(_ =>
+        {
+            var response = Playlist("#EXTM3U\n");
+            if (++attempts == 1)
+                response.Content.Headers.ContentLength = HlsProxy.MaxPlaylistBytes + 1;
+            return response;
+        });
+        using var proxy = new HlsProxy("https://server.test/master.m3u8", null, () => null, handler);
+        using var player = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+        var root = proxy.Start();
+
+        using var failure = await player.GetAsync(root);
+        Assert.Equal(HttpStatusCode.BadGateway, failure.StatusCode);
+        Assert.Single(handler.Requests);
+        Assert.StartsWith("#EXTM3U", await player.GetStringAsync(root));
+    }
+
+    [Theory]
+    [InlineData(7, false)]
+    [InlineData(8, true)]
+    public async Task PlaylistByteLimitAppliesWithoutAContentLength(int limit, bool accepted)
+    {
+        using var content = new ChunkedPlaylist();
+        Assert.Null(content.Headers.ContentLength);
+
+        if (accepted)
+            Assert.Equal("#EXTM3U\n", await HlsProxy.ReadBoundedPlaylistAsync(content, limit, CancellationToken.None));
+        else
+            await Assert.ThrowsAsync<InvalidDataException>(() =>
+                HlsProxy.ReadBoundedPlaylistAsync(content, limit, CancellationToken.None));
+    }
+
+    private static string ResourceLine(string playlist) =>
+        Assert.Single(playlist.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .Where(line => !line.StartsWith('#')));
+
+    private static HttpResponseMessage Playlist(string text) =>
+        new(HttpStatusCode.OK) { Content = new StringContent(text, Encoding.UTF8, "application/vnd.apple.mpegurl") };
+
+    private static HttpResponseMessage Media() =>
+        new(HttpStatusCode.OK) { Content = new StringContent("media", new MediaTypeHeaderValue("video/mp4")) };
+
+    private sealed class RecordingHandler(Func<Uri, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        public List<HttpRequestMessage> Requests { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Requests.Add(request);
+            return Task.FromResult(respond(request.RequestUri!));
+        }
+    }
+
+    private sealed class ChunkedPlaylist : HttpContent
+    {
+        protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context)
+        {
+            await stream.WriteAsync("#EXT"u8.ToArray());
+            await stream.WriteAsync("M3U\n"u8.ToArray());
+        }
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = 0;
+            return false;
+        }
+    }
+}

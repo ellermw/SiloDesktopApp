@@ -55,7 +55,7 @@ internal static class ActualTransportReloadNativeFixture
                 firstResponse.TrySetResult();
             }
         });
-        using var proxy = new HlsProxy($"http://{origin}/master.m3u8", (string?)null);
+        using var proxy = new HlsProxy($"http://{origin}/master.m3u8");
         var relayed = new Uri(proxy.Start());
         try
         {

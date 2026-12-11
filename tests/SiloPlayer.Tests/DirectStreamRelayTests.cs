@@ -210,9 +210,10 @@ public sealed class DirectStreamRelayTests
 
         var relay = new DirectStreamRelay(
             new HttpClient(handler),
-            new Uri("https://example.test/stream/v3/session"),
+            new Uri("https://example.test/api/v2/stream/session"),
             () => "access-token",
-            maxRetries: 2);
+            maxRetries: 2,
+            serverOrigin: new Uri("https://example.test"));
 
         using var output = new MemoryStream();
 
