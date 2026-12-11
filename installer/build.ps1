@@ -252,10 +252,10 @@ Write-Host "Using ISCC: $IsccPath ($IsccVersion)"
 
 # Check Windows App SDK runtime installer
 $WinAppSdkInstaller = "$InstallerDir\deps\windowsappruntimeinstall-x64.exe"
-$WinAppSdkInstallerUri = "https://aka.ms/windowsappsdk/1.8/1.8.260317003/windowsappruntimeinstall-x64.exe"
+$WinAppSdkInstallerUri = "https://aka.ms/windowsappsdk/1.8/1.8.260416003/windowsappruntimeinstall-x64.exe"
 $WinAppSdkInstallerSha256 = "8E21F22BF1191D7E347F6718BA8251D30B1E1C01775B9943C8E6239B7AF95EA7"
 if (-not (Test-Path $WinAppSdkInstaller)) {
-    Write-Host "Downloading pinned Windows App SDK 1.8.6 runtime installer..."
+    Write-Host "Downloading pinned Windows App SDK 1.8.7 runtime installer..."
     $null = New-Item -ItemType Directory -Path "$InstallerDir\deps" -Force
     Invoke-WebRequest -Uri $WinAppSdkInstallerUri -OutFile $WinAppSdkInstaller
 }
