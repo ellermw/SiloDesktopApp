@@ -214,9 +214,24 @@ public sealed class FullInstallerFallbackTests
         var gate = schedule.IndexOf("if (!UpdateInstallation.SupportsVersionedFullInstaller(installationRoot))", StringComparison.Ordinal);
         Assert.True(gate >= 0);
         Assert.Contains("throw new InvalidOperationException(UpdateInstallation.ManualFullInstallerMessage);", schedule[gate..]);
-        Assert.True(gate < schedule.IndexOf("File.Copy(helper, script", StringComparison.Ordinal));
+        Assert.True(gate < schedule.IndexOf("\"-File\", helper", StringComparison.Ordinal));
         Assert.True(gate < schedule.IndexOf("Process.Start(start)", StringComparison.Ordinal));
         Assert.Contains("return false;", schedule);
+    }
+
+    [Fact]
+    public void FullSchedulePassesTheProtectedInstalledScriptDirectlyToPowerShell()
+    {
+        var source = File.ReadAllText(Path.Combine(TestRepository.Root, "src", "SiloPlayer", "Services", "WindowsAppUpdateInstaller.cs"));
+        var schedule = source[source.IndexOf("public async Task<bool> ScheduleAsync", StringComparison.Ordinal)
+            ..source.IndexOf("public void ConfirmNormalClose", StringComparison.Ordinal)];
+        Assert.Contains("var helper = Path.Combine(AppContext.BaseDirectory, \"Updates\", \"UpdateOnExit.ps1\");", schedule);
+        Assert.Contains("helper = SideBySideInstallation.VerifyInstalledClientFile(installationRoot, sourceVersion, \"Updates/UpdateOnExit.ps1\");", schedule);
+        var check = schedule.IndexOf("AppUpdateDownloader.EnsureOrdinaryPath(helper);", StringComparison.Ordinal);
+        var argument = schedule.IndexOf("\"-File\", helper", StringComparison.Ordinal);
+        Assert.True(check >= 0 && argument > check && argument < schedule.IndexOf("Process.Start(start)", StringComparison.Ordinal));
+        Assert.DoesNotContain("File.Copy(", schedule);
+        Assert.DoesNotContain("UpdateOnExit-", schedule);
     }
 
     [Fact]

@@ -92,14 +92,14 @@ public sealed partial class WindowsAppUpdateInstaller(string cacheDirectory) : I
                 helper = SideBySideInstallation.VerifyInstalledClientFile(installationRoot, sourceVersion, "Updates/UpdateOnExit.ps1");
             }
             AppUpdateDownloader.EnsureOrdinaryPath(helper);
-            var script = Path.Combine(Path.GetDirectoryName(expected)!, "UpdateOnExit-" + Guid.NewGuid().ToString("N") + ".ps1");
-            File.Copy(helper, script, overwrite: false);
+            // PowerShell loads the protected script before it waits for Silo to
+            // exit or starts Setup, so the update can still replace installed files.
             var powershell = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
             var start = new ProcessStartInfo(powershell)
             { UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden };
             using var current = Process.GetCurrentProcess();
             var handoffToken = Guid.NewGuid().ToString("N");
-            foreach (var arg in new[] { "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script,
+            foreach (var arg in new[] { "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", helper,
                 "-ParentPid", current.Id.ToString(CultureInfo.InvariantCulture), "-ParentStartTicks", current.StartTime.ToUniversalTime().Ticks.ToString(CultureInfo.InvariantCulture),
                 "-Version", release.Version.ToString(), "-Sha256", release.Sha256, "-ExpectedSize", release.Size.ToString(CultureInfo.InvariantCulture), "-AppPath", Environment.ProcessPath!, "-HandoffToken", handoffToken })
                 start.ArgumentList.Add(arg);
