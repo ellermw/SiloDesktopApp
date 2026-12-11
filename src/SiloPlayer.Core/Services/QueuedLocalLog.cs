@@ -25,6 +25,23 @@ public sealed class QueuedLocalLog(string? logDirectory = null, Func<DateTime>? 
         }
     }
 
+    /// <summary>
+    /// An explicit flush for a caller that must not hang, such as the UI thread while the window
+    /// closes. The flush runs on a worker and this waits for it up to <paramref name="limit"/>. A
+    /// flush still running after that is not abandoned: it finishes when the disk answers. False
+    /// means it was still running when the wait ended.
+    /// </summary>
+    public bool Flush(TimeSpan limit)
+    {
+        var flush = Task.Run(Flush);
+        try { return flush.Wait(limit); }
+        catch (AggregateException error) when (error.InnerException != null)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error.InnerException).Throw();
+            throw;
+        }
+    }
+
     /// <summary>Periodic callers skip an active flush instead of occupying another worker while disk I/O stalls.</summary>
     public bool TryFlush()
     {
