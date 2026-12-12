@@ -74,7 +74,7 @@ public sealed partial class EditMetadataDialog
                 {
                     using var read = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
                     read.CancelAfter(TimeSpan.FromSeconds(30));
-                    refreshed = await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(_identityOwner, _item.ContentId, read.Token);
+                    refreshed = await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(_identityOwner, _item.ContentId, LibraryId, read.Token);
                 }
                 if (!CurrentOwner) return;
                 RebaseItem(refreshed);
@@ -147,7 +147,7 @@ public sealed partial class EditMetadataDialog
             }, async ct =>
             {
                 if (!CurrentIdentity()) throw new OperationCanceledException(ct);
-                var refreshed = await catalog.GetItemDetailAsync(owner, itemId, ct);
+                var refreshed = await catalog.GetItemDetailAsync(owner, itemId, LibraryId, ct);
                 if (!CurrentIdentity()) throw new OperationCanceledException(ct);
                 return refreshed;
             }, _lifetime.Token, authority.Token);

@@ -296,7 +296,7 @@ public sealed partial class EditMetadataDialog
 
     private async Task<MediaItemDetail> ReadWorkspaceChildAsync(string id, string type, CancellationToken ct)
     {
-        var detail = await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(_identityOwner, id, ct);
+        var detail = await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(_identityOwner, id, LibraryId, ct);
         if (detail.ContentId != id || detail.Type != type || detail.SeriesId != _item.ContentId)
             throw new InvalidOperationException(ArtworkLoadFailed());
         return detail;
@@ -395,6 +395,7 @@ public sealed partial class EditMetadataDialog
         }
         var editor = new EditMetadataDialog(child.Detail, _api.PendingWrites.Revision, embedded: true)
         {
+            LibraryId = LibraryId,
             _workspaceHost = this,
             _openingCapability = _resetCapability,
         };
@@ -432,7 +433,7 @@ public sealed partial class EditMetadataDialog
             var detail = await RunOwnedWriteAsync(async ct =>
             {
                 var current = await ReadWorkspaceChildAsync(id, type, ct);
-                var parent = await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(_identityOwner, _item.ContentId, ct);
+                var parent = await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(_identityOwner, _item.ContentId, LibraryId, ct);
                 if (parent.ContentId != _item.ContentId || parent.Type != _item.Type)
                     throw new InvalidOperationException(ArtworkLoadFailed());
                 if (parent.LockedFields.Contains(ItemArtworkUpload.AllImagesLock) || current.LockedFields.Contains(ItemArtworkUpload.AllImagesLock))

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using SiloPlayer.Core.Models.MediaMaintenance;
 using System.Text.Json;
@@ -12,11 +13,17 @@ public sealed class MediaMaintenanceApi(SiloApiClient client)
     // MediaMaintenanceApi is a singleton, shared by card/detail editor openings.
     public Services.ItemMetadataWriteRegistry PendingWrites { get; } = new();
 
+    // Servers, per sign-in, that refused the refresh's library_id.
+    private readonly ConcurrentDictionary<(string Server, long Authentication), bool> _serversWithoutRefreshLibrary = new();
+
     public Task<MetadataRefreshReceipt> ResetToProviderAsync(string itemId, CancellationToken ct = default)
         => ResetToProviderAsync(itemId, Array.Empty<int>(), ct);
 
-    public async Task<MetadataRefreshReceipt> ResetToProviderAsync(string itemId, IReadOnlyCollection<int> locksToKeep, CancellationToken ct = default)
-        => await ResetToProviderAsync(await GetResetCapabilityAsync(client.CaptureContext(), ct).ConfigureAwait(false), itemId, locksToKeep, ct).ConfigureAwait(false);
+    public Task<MetadataRefreshReceipt> ResetToProviderAsync(string itemId, IReadOnlyCollection<int> locksToKeep, CancellationToken ct = default)
+        => ResetToProviderAsync(itemId, locksToKeep, libraryId: null, ct);
+
+    public async Task<MetadataRefreshReceipt> ResetToProviderAsync(string itemId, IReadOnlyCollection<int> locksToKeep, int? libraryId, CancellationToken ct = default)
+        => await ResetToProviderAsync(await GetResetCapabilityAsync(client.CaptureContext(), ct).ConfigureAwait(false), itemId, locksToKeep, libraryId, ct).ConfigureAwait(false);
 
     public ApiRequestContext CaptureContext() => client.CaptureContext();
     public bool IsCurrentContext(ApiRequestContext context) => client.IsCurrentContext(context);
@@ -79,8 +86,13 @@ public sealed class MediaMaintenanceApi(SiloApiClient client)
         return page;
     }
 
-    public async Task<MetadataRefreshReceipt> ResetToProviderAsync(MetadataResetCapability capability, string itemId,
+    public Task<MetadataRefreshReceipt> ResetToProviderAsync(MetadataResetCapability capability, string itemId,
         IReadOnlyCollection<int> locksToKeep, CancellationToken ct = default)
+        => ResetToProviderAsync(capability, itemId, locksToKeep, libraryId: null, ct);
+
+    /// <summary><paramref name="libraryId"/> is the library the item was opened in; null outside a library.</summary>
+    public async Task<MetadataRefreshReceipt> ResetToProviderAsync(MetadataResetCapability capability, string itemId,
+        IReadOnlyCollection<int> locksToKeep, int? libraryId, CancellationToken ct = default)
     {
         EnsureSecureBaseUrl();
         var owner = capability.Owner;
@@ -96,18 +108,50 @@ public sealed class MediaMaintenanceApi(SiloApiClient client)
             // A reconnect must not strand the committed unlock without its refresh.
             owner = RequireCommitted(identity, owner, ct);
         }
-        var receipt = await client.SendRequestAsync<MetadataRefreshReceipt>(owner, HttpMethod.Post,
-            path + "/refresh-metadata", new { mode = capability.AtomicReset ? "reset" : "quick" }, ct).ConfigureAwait(false);
+        var receipt = await RefreshInLibraryAsync(identity, owner, capability.AtomicReset ? "reset" : "quick", libraryId,
+            (context, body) => client.SendRequestAsync<MetadataRefreshReceipt>(context, HttpMethod.Post,
+                path + "/refresh-metadata", body, ct), ct).ConfigureAwait(false);
         RequireCommitted(identity, owner, ct);
         return receipt;
     }
 
+    /// <summary>
+    /// Sends one item refresh, restricted to the library the item was opened in (official #6268). A server from
+    /// before it has a closed request schema and refuses <c>library_id</c> with 422 before queueing anything, and
+    /// advertises nothing to ask first: the same refresh is then sent once without it, and later refreshes on that
+    /// server and sign-in leave it out.
+    /// </summary>
+    private async Task<MetadataRefreshReceipt> RefreshInLibraryAsync(ApiIdentityContext identity, ApiRequestContext owner,
+        string mode, int? libraryId, Func<ApiRequestContext, Dictionary<string, object?>, Task<MetadataRefreshReceipt>> send,
+        CancellationToken ct)
+    {
+        var body = new Dictionary<string, object?> { ["mode"] = mode };
+        var server = (owner.BaseUrl, owner.AuthenticationGeneration);
+        if (libraryId is not > 0 || _serversWithoutRefreshLibrary.ContainsKey(server))
+            return await send(owner, body).ConfigureAwait(false);
+        try
+        {
+            return await send(owner, new(body) { ["library_id"] = libraryId.Value.ToString(CultureInfo.InvariantCulture) }).ConfigureAwait(false);
+        }
+        catch (ApiException ex) when (ex.StatusCode == 422
+            && ex.FieldErrors.Any(error => error is { Location: "body.library_id", Code: "unknown_field" }))
+        {
+            _serversWithoutRefreshLibrary[server] = true;
+            // A reconnect between the two sends must not drop the refresh that was asked for.
+            return await send(RequireCommitted(identity, owner, ct), body).ConfigureAwait(false);
+        }
+    }
+
     /// <summary>Wait within the write budget; false means accepted, completion still unknown.</summary>
-    public async Task<bool> ResetToProviderAndWaitAsync(MetadataResetCapability capability, string itemId,
+    public Task<bool> ResetToProviderAndWaitAsync(MetadataResetCapability capability, string itemId,
         IReadOnlyCollection<int> locksToKeep, CancellationToken ct)
+        => ResetToProviderAndWaitAsync(capability, itemId, locksToKeep, libraryId: null, ct);
+
+    public async Task<bool> ResetToProviderAndWaitAsync(MetadataResetCapability capability, string itemId,
+        IReadOnlyCollection<int> locksToKeep, int? libraryId, CancellationToken ct)
     {
         var identity = client.CaptureIdentityContext();
-        var receipt = await ResetToProviderAsync(capability, itemId, locksToKeep, ct).ConfigureAwait(false);
+        var receipt = await ResetToProviderAsync(capability, itemId, locksToKeep, libraryId, ct).ConfigureAwait(false);
         var state = receipt.Status;
         try
         {
@@ -306,16 +350,23 @@ public sealed class MediaMaintenanceApi(SiloApiClient client)
         string itemId,
         string mode = "quick",
         CancellationToken ct = default)
+        => RefreshMetadataAsync(itemId, mode, libraryId: null, ct);
+
+    /// <summary><paramref name="libraryId"/> is the library the item was opened in; null outside a library.</summary>
+    public Task<MetadataRefreshReceipt> RefreshMetadataAsync(
+        string itemId,
+        string mode,
+        int? libraryId,
+        CancellationToken ct = default)
     {
-        if (mode == "reset") return ResetToProviderAsync(itemId, ct);
+        if (mode == "reset") return ResetToProviderAsync(itemId, Array.Empty<int>(), libraryId, ct);
         if (mode is not ("quick" or "complete"))
             throw new ArgumentOutOfRangeException(nameof(mode));
 
         EnsureSecureBaseUrl();
-        return client.SendRequestWithoutRefreshAsync<MetadataRefreshReceipt>(client.CaptureContext(), HttpMethod.Post,
-            $"/api/v2/admin/items/{Uri.EscapeDataString(itemId)}/refresh-metadata",
-            new Dictionary<string, object?> { ["mode"] = mode },
-            ct);
+        var path = $"/api/v2/admin/items/{Uri.EscapeDataString(itemId)}/refresh-metadata";
+        return RefreshInLibraryAsync(client.CaptureIdentityContext(), client.CaptureContext(), mode, libraryId,
+            (context, body) => client.SendRequestWithoutRefreshAsync<MetadataRefreshReceipt>(context, HttpMethod.Post, path, body, ct), ct);
     }
 
     private void EnsureSecureBaseUrl()

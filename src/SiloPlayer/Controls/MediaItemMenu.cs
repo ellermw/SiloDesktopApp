@@ -57,6 +57,8 @@ public static class MediaItemMenu
         var client = App.Services.GetRequiredService<SiloApiClient>();
         var menuOwner = client.CaptureIdentityContext();
         XamlRoot? DialogRoot() => owner?.XamlRoot ?? App.MainWindowInstance?.Content.XamlRoot;
+        // The library the card is shown in; Refresh and Edit Metadata stay in it (official #6268).
+        int? OpenedInLibrary() => owner != null ? MediaNavigationContext.LibraryId(owner) : null;
 
         bool canCurateMetadata = AuthorizationPolicy.CanCurateMetadata(authService);
         var maintenance = ItemMaintenanceActionPolicy.Resolve(canCurateMetadata, item.Type);
@@ -242,7 +244,7 @@ public static class MediaItemMenu
             if (maintenance.CanRefreshMetadata)
             {
                 flyout.Items.Add(BuildItem(() => SiloPlayer.Core.Localization.AppStrings.Get("web.detail.actions.refreshMetadata", fallback: "Refresh Metadata"), "\uE72C", async () =>
-                    await ShowRefreshMetadataDialogAsync(item, maintenanceApi, toast, DialogRoot())));
+                    await ShowRefreshMetadataDialogAsync(item, maintenanceApi, toast, DialogRoot(), OpenedInLibrary())));
             }
 
             if (maintenance.CanMatch)
@@ -261,11 +263,12 @@ public static class MediaItemMenu
                 bool Current() => client.IsCurrentContext(context) && (owner == null || owner.IsLoaded)
                     && AuthorizationPolicy.CanCurateMetadata(authService);
                 var writeRevision = maintenanceApi.PendingWrites.Revision;
+                var library = OpenedInLibrary();
                 try
                 {
-                    var detail = await catalog.GetItemDetailAsync(item.ContentId);
+                    var detail = await catalog.GetItemDetailAsync(item.ContentId, library);
                     if (!Current()) return;
-                    var dialog = new EditMetadataDialog(detail, writeRevision) { XamlRoot = root };
+                    var dialog = new EditMetadataDialog(detail, writeRevision) { XamlRoot = root, LibraryId = library };
                     dialog = await dialog.PrepareWorkspaceAsync(writeRevision);
                     if (!Current()) return;
                     await dialog.ShowAsync();
@@ -376,13 +379,14 @@ public static class MediaItemMenu
         MediaItem item,
         MediaMaintenanceApi maintenanceApi,
         ToastService toast,
-        XamlRoot? root)
+        XamlRoot? root,
+        int? libraryId)
     {
         if (root == null) return;
 
         var dialog = new RefreshMetadataDialog(async mode =>
         {
-            if (await MetadataRefreshFlow.StartAsync(maintenanceApi, toast, item.ContentId, mode) is not { } start) return;
+            if (await MetadataRefreshFlow.StartAsync(maintenanceApi, toast, item.ContentId, mode, libraryId) is not { } start) return;
             // The dialog closes now; the follow is bounded and ends quietly on sign-out.
             _ = FollowMetadataRefreshAsync(item, mode, start, maintenanceApi, toast);
         })
@@ -472,7 +476,7 @@ public static class MediaItemMenu
                 if (!Current()) return;
                 var moved = dialog.AppliedContentId is {} target && target != item.ContentId;
                 if (moved && navigation?.Frame?.Content is ItemDetailPage current && current.ViewModel.Item?.ContentId == item.ContentId)
-                    navigation.NavigateReplacingCurrentEntry<ItemDetailPage>(dialog.AppliedContentId);
+                    navigation.NavigateReplacingCurrentEntry<ItemDetailPage>(MediaNavigationContext.Detail(dialog.AppliedContentId!, library));
                 else stateChanged?.Invoke();
             }
         }

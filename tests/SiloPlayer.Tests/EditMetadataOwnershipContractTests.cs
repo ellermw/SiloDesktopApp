@@ -14,7 +14,7 @@ public sealed class EditMetadataOwnershipContractTests
         var start = code.IndexOf("private async Task OpenFreshEditMetadataAsync(", StringComparison.Ordinal);
         var end = code.IndexOf("private void BuildMoreFlyout()", start, StringComparison.Ordinal);
         var opening = code[start..end];
-        var fetch = opening.IndexOf("GetItemDetailAsync(item.ContentId, loading.Token)", StringComparison.Ordinal);
+        var fetch = opening.IndexOf("GetItemDetailAsync(item.ContentId, libraryId, loading.Token)", StringComparison.Ordinal);
         var guard = opening.IndexOf("if (!Current()) return;", fetch, StringComparison.Ordinal);
         var dialog = opening.IndexOf("EditMetadataDialog(detail, writeRevision)", StringComparison.Ordinal);
         Assert.True(fetch >= 0 && guard > fetch && dialog > guard);

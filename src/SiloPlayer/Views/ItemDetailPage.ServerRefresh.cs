@@ -138,9 +138,11 @@ public sealed partial class ItemDetailPage
         var toast = App.Services.GetRequiredService<Services.ToastService>();
         var api = App.Services.GetRequiredService<MediaMaintenanceApi>();
         var watch = _serverMetadataWatch;
+        // The scan stays in the library this page was opened in (official #6268).
+        var libraryId = ViewModel.LibraryId;
         var dialog = new Controls.RefreshMetadataDialog(async mode =>
         {
-            if (await Services.MetadataRefreshFlow.StartAsync(api, toast, item.ContentId, mode) is not { } start) return;
+            if (await Services.MetadataRefreshFlow.StartAsync(api, toast, item.ContentId, mode, libraryId) is not { } start) return;
             _ = FollowMetadataRefreshAsync(item, mode, start, watch);
         })
         {

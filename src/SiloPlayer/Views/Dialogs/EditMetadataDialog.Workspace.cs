@@ -71,7 +71,7 @@ public sealed partial class EditMetadataDialog
             read.Token.ThrowIfCancellationRequested();
             _openingCapability = capability;
             if (capability.ImageSlotLocks != true) return this;
-            series = await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(_identityOwner, seriesId, read.Token);
+            series = await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(_identityOwner, seriesId, LibraryId, read.Token);
             read.Token.ThrowIfCancellationRequested();
         }
         catch (Exception ex) when (!ct.IsCancellationRequested && CurrentOwner && _api.IsCurrentContext(owner))
@@ -86,6 +86,7 @@ public sealed partial class EditMetadataDialog
         return new EditMetadataDialog(series, writeRevision)
         {
             XamlRoot = XamlRoot,
+            LibraryId = LibraryId,
             _initialSeasonItem = _item,
             _initialSeasonWriteRevision = writeRevision,
             _openingCapability = capability,
@@ -252,7 +253,7 @@ public sealed partial class EditMetadataDialog
         {
             var detail = await RunOwnedWriteAsync(async ct =>
             {
-                receipt = await MetadataRefreshFlow.StartAsync(_api, Toast(), item.ContentId, "quick", ct);
+                receipt = await MetadataRefreshFlow.StartAsync(_api, Toast(), item.ContentId, "quick", LibraryId, ct);
             });
             if (CurrentOwner && detail != null) RebaseItem(detail);
         }

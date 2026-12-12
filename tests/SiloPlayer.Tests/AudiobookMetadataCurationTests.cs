@@ -85,7 +85,7 @@ public sealed class AudiobookMetadataCurationTests
         Assert.Contains("match.Click += MatchButton_Click;", bookLayout);
         Assert.Contains("refresh.Click += async (_, _) => await ShowRefreshMetadataDialogAsync();", bookLayout);
         Assert.Contains("edit.Click += async (_, _) => await OpenFreshEditMetadataAsync(item, edit);", page);
-        Assert.Contains("var detail = await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(item.ContentId, loading.Token);", page);
+        Assert.Contains("var detail = await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(item.ContentId, libraryId, loading.Token);", page);
         Assert.Contains("BuildFields(general, \"general\")", editor);
         Assert.Contains("BuildFields(dates, \"dates\")", editor);
         Assert.Contains("MetadataEditorFormPolicy.FieldsFor(_item.Type, section)", editor);
