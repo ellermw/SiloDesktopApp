@@ -70,18 +70,9 @@ public static class AdminHomeSectionsDescription
 
     private static (string Key, bool NewestAdded) SortKey(JsonObject config)
     {
-        string field, order;
-        if (config["sort"] is JsonObject sort)
-        {
-            field = Str(sort["field"]) ?? "added_at"; order = Str(sort["order"]) is "asc" or "desc" ? Str(sort["order"])! : DefaultOrder(field);
-        }
-        else
-        {
-            field = Str(config["sort"]) ?? "added_at"; order = Str(config["order"]) is "asc" or "desc" ? Str(config["order"])! : DefaultOrder(field);
-        }
+        var (field, order) = AdminHomeSectionsRules.EffectiveSort(config);
         return (field + ":" + order, field == "added_at" && order == "desc");
     }
-    private static string DefaultOrder(string field) => field is "title" or "author" or "series" or "narrator" ? "asc" : "desc";
 
     /// <summary>How a rule row is ordered, as its More options summary names it.</summary>
     public static string RuleSortSummary(JsonObject config)

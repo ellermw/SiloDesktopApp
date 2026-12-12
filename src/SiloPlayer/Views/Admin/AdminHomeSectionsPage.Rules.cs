@@ -135,11 +135,18 @@ public sealed partial class AdminHomeSectionsPage
     private void RuleSortField(StackPanel host)
     {
         var draft = _draft!; var scope = Value(draft.Config, "media_scope"); if (scope == "") scope = Value(draft.Config, "filter_type");
-        var sort = draft.Config["sort"] as JsonObject;
+        var (field, order) = AdminHomeSectionsRules.EffectiveSort(draft.Config);
         var sortFields = new[] { ("added_at", T("native.homeSections.recentlyAdded")), ("title", T("native.homeSections.title")), ("release_date", T("native.homeSections.releaseDate")), ("last_air_date", T("native.homeSections.latestEpisodeAired")), ("latest_episode_added", T("native.homeSections.latestEpisodeAdded")), ("year", T("native.homeSections.year")), ("content_rating", T("native.homeSections.contentRating")), ("rating_imdb", T("native.homeSections.iMDbRating")), ("rating_tmdb", T("native.homeSections.tMDBRating")), ("rating_rt_critic", T("web.common.sort.rtCriticRating")), ("rating_rt_audience", T("web.common.sort.rtAudienceRating")), ("runtime", T("native.homeSections.duration")), ("resolution", T("native.homeSections.resolution")), ("bitrate", T("native.homeSections.bitrate")), ("progress", T("native.homeSections.progress")), ("date_viewed", T("native.homeSections.dateViewed")), ("plays", T("native.homeSections.plays")), ("author", T("native.homeSections.author")), ("narrator", T("native.homeSections.narrator")), ("series", T("native.homeSections.series")) }
-            .Where(option => CatalogRatingSortPolicy.AppliesToScope(option.Item1, scope == "" ? "all" : scope) && CatalogRatingSortPolicy.IsAvailable(option.Item1, _ruleCapabilities?.ShownRatingSources ?? new HashSet<string>(), sort == null ? Value(draft.Config, "sort") : Value(sort, "field"))).ToArray();
-        Field(host, T("web.home.addRow.order"), Select("HomeSectionRuleSort", sortFields, sort == null ? Value(draft.Config, "sort") : Value(sort, "field"), value => { AdminHomeSectionsRules.NormalizeQueryInPlace(draft.Config); var node = draft.Config["sort"] as JsonObject ?? new(); if (draft.Config["sort"] == null) draft.Config["sort"] = node; node["field"] = value; Dirty(); }));
-        Field(host, T("native.homeSections.direction"), Select("HomeSectionRuleDirection", [("asc", T("native.homeSections.ascending")), ("desc", T("native.homeSections.descending"))], sort == null ? Value(draft.Config, "order") : Value(sort, "order"), value => { AdminHomeSectionsRules.NormalizeQueryInPlace(draft.Config); ((JsonObject)draft.Config["sort"]!)["order"] = value; Dirty(); }));
+            .Where(option => CatalogRatingSortPolicy.AppliesToScope(option.Item1, scope == "" ? "all" : scope) && CatalogRatingSortPolicy.IsAvailable(option.Item1, _ruleCapabilities?.ShownRatingSources ?? new HashSet<string>(), field)).ToArray();
+        var direction = Select("HomeSectionRuleDirection", [("asc", T("native.homeSections.ascending")), ("desc", T("native.homeSections.descending"))], order,
+            value => { AdminHomeSectionsRules.NormalizeQueryInPlace(draft.Config); ((JsonObject)draft.Config["sort"]!)["order"] = value; Dirty(); });
+        Field(host, T("web.home.addRow.order"), Select("HomeSectionRuleSort", sortFields, field, value =>
+        {
+            var newOrder = AdminHomeSectionsRules.SetQuerySortFieldInPlace(draft.Config, value);
+            direction.SelectedItem = direction.Items.OfType<ComboBoxItem>().First(item => item.Tag is string tag && tag == newOrder);
+            Dirty();
+        }));
+        Field(host, T("native.homeSections.direction"), direction);
     }
     private static object? NodeValue(JsonNode? node) => node == null ? null : JsonSerializer.Deserialize<JsonElement>(node.ToJsonString());
     private AutoSuggestBox RuleValuePicker(JsonObject rule, QueryFieldDefinition definition, string scope, Action commit, out Action refreshPicker)
