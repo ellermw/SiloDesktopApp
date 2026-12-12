@@ -42,7 +42,9 @@ public static partial class RecipeGalleryDialog
             "next_in_series" => "web.home.rows.kinds.nextInSeries",
             "watchlist" => "web.home.rows.kinds.watchlist",
             "favorites" => "web.home.rows.kinds.favorites",
-            "collection" => "web.home.addRow.collection.label",
+            "requested_by_you" => "web.home.rows.kinds.requestedByYou",
+            "recently_requested" => "web.home.rows.kinds.recentlyRequested",
+            "collection" =>"web.home.addRow.collection.label",
             "collection_posters" => "web.home.rows.kinds.collectionPosters",
             _ => null,
         };

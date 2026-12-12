@@ -25,6 +25,8 @@ public class HomeRecipePresentationTests
     [InlineData("genre_roulette","A different genre every week, rated 6.0+ on TMDB with 100+ votes")]
     [InlineData("short_watches","Movies of 95 minutes or less, rated 6.0+ on TMDB with 100+ votes")]
     [InlineData("recommended_for_you","Picked from your watch history")]
+    [InlineData("requested_by_you","What you requested that is now in the library")]
+    [InlineData("recently_requested","Everyone's requests, now in the library")]
     public void CurrentProfileDescriptionsSayWhatActuallyQualifies(string type,string expected)
         => Assert.Equal(expected,HomeRecipePresentation.Describe(new(){SectionType=type}));
     [Fact] public void CustomFloorsPlayCountsAndCadenceAreReflected()

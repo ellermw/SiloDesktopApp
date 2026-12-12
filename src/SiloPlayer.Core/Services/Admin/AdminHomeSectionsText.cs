@@ -84,6 +84,13 @@ public static class AdminHomeSectionsText
         ["web.home.rows.draft.addCollection"] = "Add a collection to see the row.",
         ["web.home.rows.kindSentences.collectionPosters"] = "Show several collections as posters. Each one opens its collection.",
         ["web.home.rows.kinds.collectionPosters"] = "A row of collections",
+        // #6137: the two request rows. Viewer keys; the catalog's translation wins once it has them.
+        ["web.home.rows.describe.recentlyRequested"] = "Everyone's requests, now in the library",
+        ["web.home.rows.describe.requestedByYou"] = "Each viewer's requests, now in the library",
+        ["web.home.rows.kindSentences.recentlyRequested"] = "Everyone's requests, now in the library.",
+        ["web.home.rows.kindSentences.requestedByYou"] = "Each viewer's requests, now in the library.",
+        ["web.home.rows.kinds.recentlyRequested"] = "Recently requested",
+        ["web.home.rows.kinds.requestedByYou"] = "Your requests",
     };
 
     /// <summary>

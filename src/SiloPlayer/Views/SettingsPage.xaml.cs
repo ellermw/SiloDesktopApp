@@ -180,6 +180,7 @@ public sealed partial class SettingsPage : Page
         ViewModel.WatchProviderCards.CollectionChanged += WatchProviderCards_CollectionChanged;
         ViewModel.PropertyChanged += (_, args) =>
         {
+            if (args.PropertyName == nameof(SettingsViewModel.SelectedScope)) _homeSectionAddOwner = null;
             if (args.PropertyName is nameof(SettingsViewModel.IsLoading) or nameof(SettingsViewModel.ErrorMessage) or nameof(SettingsViewModel.StatusMessage))
                 DispatcherQueue.TryEnqueue(SynchronizeSettingsStatusPresentation);
             if (args.PropertyName is nameof(SettingsViewModel.CanStartImport) or nameof(SettingsViewModel.ImportCapability) or nameof(SettingsViewModel.EffectiveImportEmbyMode)
@@ -1246,6 +1247,7 @@ _webhookPlexAuthCts?.Cancel();
         ++_overlayLoadGeneration;
         _accountPassword.Deactivate();
         _showingSettingsOverview = true;
+        _homeSectionAddOwner = null;
         ActiveSettingsSection = null;
         SettingsSectionChanged?.Invoke("");
         SettingsHeaderSubtitle.Text = AppStrings.Get("web.settings.layout.subtitle");
@@ -1405,6 +1407,7 @@ _webhookPlexAuthCts?.Cancel();
         HomeScreenPanel.Visibility = tag == "HomeScreen" ? Visibility.Visible : Visibility.Collapsed;
         CardOverlaysPanel.Visibility = tag == "Interface" ? Visibility.Visible : Visibility.Collapsed;
         TitlePagesPanel.Visibility = tag == "TitlePages" ? Visibility.Visible : Visibility.Collapsed;
+        if (tag != ActiveSettingsSection) _homeSectionAddOwner = null;
         ActiveSettingsSection = tag;
         if (tag != "WatchProviders") _watchProviderRead?.Cancel();
         if (tag is "Playback" or "Subtitles")
@@ -3393,45 +3396,57 @@ _webhookPlexAuthCts?.Cancel();
         "next_in_series" => L("web.home.rows.kinds.nextInSeries", "Next in Series"),
         "watchlist" => L("web.home.rows.kinds.watchlist", "Watchlist"),
         "favorites" => L("web.home.rows.kinds.favorites", "Favorites"),
-        "collection" => L("web.home.rows.kinds.collection", "Collection"),
+        "requested_by_you" => L("web.home.rows.kinds.requestedByYou", "Your requests"),
+        "recently_requested" => L("web.home.rows.kinds.recentlyRequested", "Recently requested"),
+        "collection" =>L("web.home.rows.kinds.collection", "Collection"),
         "collection_posters" => SiloPlayer.Core.Services.HomeRowText.T("web.home.rows.kinds.collectionPosters"),
         _ => type.Replace('_', ' '),
     };
 
+    private Func<bool>? _homeSectionAddOwner;
+
     private async void HomeSectionsAdd_Click(object sender, RoutedEventArgs e)
+        => await AddHomeSectionAsync();
+
+    private async Task AddHomeSectionAsync()
     {
-        if (!ViewModel.CanEditHomeSections) return;
+        if (!_layoutTransferActive || !IsLoaded || !ViewModel.CanEditHomeSections || XamlRoot is not { } root || _homeSectionAddOwner?.Invoke() == true) return;
         var api = App.Services.GetRequiredService<SettingsApi>(); var context = api.CaptureContext();
         var scope = ViewModel.SelectedScope;
-        RecipeCatalogResponse catalog;
+        var generation = _customizeHomeGeneration;
+        var section = ActiveSettingsSection;
+        Func<bool> ownsEditor = () => _layoutTransferActive && generation == _customizeHomeGeneration && section == ActiveSettingsSection
+            && IsLoaded && XamlRoot == root && api.IsCurrentContext(context) && ViewModel.SelectedScope == scope && ViewModel.CanEditHomeSections;
+        bool Current() => ReferenceEquals(_homeSectionAddOwner, ownsEditor) && ownsEditor();
+
+        _homeSectionAddOwner = ownsEditor;
         try
         {
-            catalog = await LoadAllowedRecipeCatalogAsync();
+            var catalog = await LoadAllowedRecipeCatalogAsync();
+            if (!Current()) return;
+            var selected = await RecipeGalleryDialog.ShowAsync(root, catalog, CurrentHomePageLabel(), Current);
+            if (selected is null || !Current()) return;
+
+            ViewModel.AddHomeSection(new SettingsSectionEntry
+            {
+                Id = Guid.NewGuid().ToString(),
+                SectionType = selected.SectionType,
+                Title = selected.Title,
+                Featured = selected.Featured,
+                ItemLimit = selected.ItemLimit,
+                Hidden = false,
+                IsCustom = true,
+                Customized = true,
+                Position = ViewModel.HomeSections.Count,
+                Config = selected.Config,
+            });
+            await ViewModel.SaveHomeSectionsCommand.ExecuteAsync(null);
         }
         catch (Exception ex)
         {
-            App.Services.GetRequiredService<ToastService>().Error(ex, $"Could not load section recipes: {ex.DisplayMessage()}");
-            return;
+            if (Current()) App.Services.GetRequiredService<ToastService>().Error(ex, $"Could not add row: {ex.DisplayMessage()}");
         }
-
-        var selected = await RecipeGalleryDialog.ShowAsync(XamlRoot, catalog, CurrentHomePageLabel());
-        if (selected is null || !_layoutTransferActive || !api.IsCurrentContext(context) || ViewModel.SelectedScope != scope || !ViewModel.CanEditHomeSections)
-            return;
-
-        ViewModel.AddHomeSection(new SettingsSectionEntry
-        {
-            Id = Guid.NewGuid().ToString(),
-            SectionType = selected.SectionType,
-            Title = selected.Title,
-            Featured = selected.Featured,
-            ItemLimit = selected.ItemLimit,
-            Hidden = false,
-            IsCustom = true,
-            Customized = true,
-            Position = ViewModel.HomeSections.Count,
-            Config = selected.Config,
-        });
-        await ViewModel.SaveHomeSectionsCommand.ExecuteAsync(null);
+        finally { if (ReferenceEquals(_homeSectionAddOwner, ownsEditor)) _homeSectionAddOwner = null; }
     }
 
     private void HomeSectionsAddCustom_Click(object sender, RoutedEventArgs e)
