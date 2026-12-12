@@ -174,7 +174,7 @@ public sealed class CurrentItemCardParityTests
         // BrowseMenuCouplingNativeFixture invokes the actual owner menu and
         // proves Cancel/failure/retry/HasSaved plus one saved broadcast.
         Assert.Contains("AuthorizationPolicy.IsActingAdmin(authService)", code);
-        Assert.Contains("PlayHistoryDialog(item.ContentId)", code);
+        Assert.Contains("PlayHistoryDialog(item.ContentId, item.Type)", code);
     }
 
     [Fact]
