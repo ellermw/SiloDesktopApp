@@ -17,6 +17,18 @@ public sealed class AdminNodesMacPairingTests
     };
     private static Uri U(string url) => new(url);
 
+    [Fact]
+    public void AddTranscodeNodeKindsAndDownloadReadTheOfficialEnglish()
+    {
+        static string T(string key) => AdminPlaybackAdministrationText.T("web.admin.nodes." + key);
+        Assert.Equal("How the node runs", T("addTranscode.kindLabel"));
+        Assert.Equal("Silo container", T("addTranscode.container"));
+        Assert.Equal("Another machine runs the Silo Docker image as a transcode node. You enter its address.", T("addTranscode.containerHint"));
+        Assert.Equal("Mac with Apple silicon", T("addTranscode.mac"));
+        Assert.Equal("The Silo Node app pairs the Mac with this server, and the Mac converts video with its own hardware.", T("addTranscode.macHint"));
+        Assert.Equal("Download Silo Node", T("addMac.downloadApp"));
+    }
+
     // ---- addMacAddresses.test.ts ----
 
     [Fact]

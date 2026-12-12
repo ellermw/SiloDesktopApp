@@ -17,7 +17,7 @@ using SiloPlayer.Services;
 using SiloPlayer.Views.Admin;
 
 /// <summary>
-/// Official 6fe738191: Add a Mac (#6077) and path mappings on a transcode node (#6078) on the Nodes page, against an older server first and then a current one.
+/// Official 7fc2ead30: a Mac added from the Add Transcode Node dialog (#6077, #6203, #6166) and path mappings on a transcode node (#6078) on the Nodes page, against an older server first and then a current one.
 /// Its own server, client and shell. Every address, command and pairing text here is synthetic.
 /// </summary>
 internal static partial class AdminPlaybackAdministrationNativeFixture
@@ -125,10 +125,25 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
                 window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1440, 1000)); await Task.Delay(300);
             }
 
-            // ---- an older server: no Add a Mac, no folder lines, no path mappings, and the member is never sent ----
-            Check(!Has("NodesAddMac") && Has("NodesAdd_transcode"), "[nodes mac] an older server shows no Add a Mac button");
+            bool Offers(DependencyObject root) => All(root).OfType<FrameworkElement>().Any(e => AutomationProperties.GetAutomationId(e) == "NodeKindPicker");
+            // Official #6203: a Mac is added from the Add Transcode Node dialog, which opens on the container choice every time.
+            async Task<ContentDialog> OpenMac(string label)
+            {
+                await OpenDialog(nodes, () => Find<Button>(nodes, "NodesAdd_transcode"), label);
+                var opened = (ContentDialog)Field(nodes, "_dialog")!;
+                Check(Find<RadioButton>(opened, "NodeKind_container").IsChecked == true && Find<RadioButton>(opened, "NodeKind_mac").IsChecked != true && !All(opened).OfType<TextBox>().Any(b => AutomationProperties.GetAutomationId(b) == "AddMacName"), label + ": opens on Silo container");
+                Find<RadioButton>(opened, "NodeKind_mac").IsChecked = true; await Task.Delay(250);
+                return opened;
+            }
+
+            // ---- an older server: no kind choice, no folder lines, no path mappings, and the member is never sent ----
+            Check(!Has("NodesAddMac") && Has("NodesAdd_transcode"), "[nodes mac] the page has no separate Add a Mac button");
             Check(!Has("NodeMissingFolders_n-mac") && !Has("NodeDeniedFolders_n-mac") && !texts().Any(t => t.StartsWith("Library folder")), "[nodes mac] an older server shows no folder lines");
             await CaptureWidths(outer, "nodes-mac-old-server", 1440, 560);
+            await OpenDialog(nodes, () => Find<Button>(nodes, "NodesAdd_transcode"), "[nodes mac] older-server add dialog opened"); var older = (ContentDialog)Field(nodes, "_dialog")!;
+            Check(!Offers(older) && (older.Title as string) == "Add Transcode Node" && older.PrimaryButtonText == "Save", "[nodes mac] an older server's Add Transcode Node dialog offers no kind choice");
+            await CaptureWidths(older, "nodes-mac-old-server-add", 1440, 560);
+            Invoke(DialogButton(older, "Cancel")); await Until(() => !older.IsLoaded, "[nodes mac] older-server add dialog closed");
             await OpenDialog(nodes, () => Find<Button>(nodes, "NodeEdit_n-mac"), "[nodes mac] older-server editor opened"); var dialog = (ContentDialog)Field(nodes, "_dialog")!;
             Check(!All(dialog).OfType<FrameworkElement>().Any(e => AutomationProperties.GetAutomationId(e) == "NodePathMappings"), "[nodes mac] an older server's editor has no path mappings section");
             var puts = server.Count("PUT", "/n-mac"); Invoke(DialogButton(dialog, "Save")); await Until(() => !dialog.IsLoaded && server.Count("PUT", "/n-mac") == puts + 1, "[nodes mac] older-server edit saved");
@@ -137,10 +152,11 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
             await Until(() => NodeIdle(nodes), "[nodes mac] settled after the older-server save");
 
             // ---- a current server ----
-            server.Current = true; await controller().ReloadAsync(); await Until(() => NodeIdle(nodes) && Has("NodesAddMac"), "[nodes mac] a current server shows Add a Mac");
-            var mac = Find<Button>(nodes, "NodesAddMac"); var add = Find<Button>(nodes, "NodesAdd_transcode");
-            Check(mac.Parent is StackPanel buttons && buttons.Children.IndexOf(mac) == 0 && buttons.Children.IndexOf(add) == 1 && mac.Content as string == "Add a Mac", "[nodes mac] the outline Add a Mac sits before Add Transcode Node");
-            Check(!All(nodes).OfType<Button>().Any(b => AutomationProperties.GetAutomationId(b) == "NodesAddMac" && b != mac), "[nodes mac] only the transcode section offers Add a Mac");
+            server.Current = true; await controller().ReloadAsync(); await Until(() => NodeIdle(nodes) && Has("NodeMissingFolders_n-mac"), "[nodes mac] a current server's nodes render");
+            Check(!Has("NodesAddMac"), "[nodes mac] a current server's page has no separate Add a Mac button either");
+            await OpenDialog(nodes, () => Find<Button>(nodes, "NodesAdd_proxy"), "[nodes mac] proxy add dialog opened"); var proxyAdd = (ContentDialog)Field(nodes, "_dialog")!;
+            Check(!Offers(proxyAdd), "[nodes mac] a proxy node offers no kind choice");
+            Invoke(DialogButton(proxyAdd, "Cancel")); await Until(() => !proxyAdd.IsLoaded, "[nodes mac] proxy add dialog closed");
             var missingLine = Find<FrameworkElement>(nodes, "NodeMissingFolders_n-mac"); var deniedLine = Find<FrameworkElement>(nodes, "NodeDeniedFolders_n-mac");
             Check(texts().Contains("Library folder missing on this node:") && texts().Contains("Library folder this node may not read:"), "[nodes mac] the card names one missing and one denied folder in the official words");
             Check(All(missingLine).OfType<TextBlock>().Any(t => t.Text.Contains("tv")) && All(deniedLine).OfType<TextBlock>().Any(t => t.Text.Contains("music")), "[nodes mac] each line lists the node folder it is about");
@@ -153,6 +169,8 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
             // ---- the editor: Library folders on this node ----
             await OpenDialog(nodes, () => Find<Button>(nodes, "NodeEdit_n-mac"), "[nodes mac] editor opened"); dialog = (ContentDialog)Field(nodes, "_dialog")!;
             var section = Find<StackPanel>(dialog, "NodePathMappings");
+            Check(!Offers(dialog), "[nodes mac] editing a transcode node offers no kind choice");
+            await CaptureWidths(dialog, "nodes-mac-editor-no-choice", 1440, 560);
             Check(Shown(section) && All(section).OfType<TextBlock>().Any(t => t.Text == "Library folders on this node"), "[nodes mac] a local-source node shows its path mappings");
             Check(All(section).OfType<AutoSuggestBox>().Count() == 3 && Find<AutoSuggestBox>(section, "NodePathMappingServer_2").Text == "/mnt/media/tv" && Find<TextBox>(section, "NodePathMappingNode_3").Text == "/Volumes/music", "[nodes mac] each stored row is shown");
             Check(Shown(Find<TextBlock>(section, "NodePathMappingMissing_2")) && !Shown(Find<TextBlock>(section, "NodePathMappingMissing_1")) && Shown(Find<TextBlock>(section, "NodePathMappingDenied_3")) && !Shown(Find<TextBlock>(section, "NodePathMappingDenied_2")), "[nodes mac] the missing and denied notes sit on their own rows");
@@ -183,7 +201,18 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
             // A node with no mappings and a create without rows leave the member out; removing every row sends [].
             await OpenDialog(nodes, () => Find<Button>(nodes, "NodesAdd_transcode"), "[nodes mac] create editor opened"); dialog = (ContentDialog)Field(nodes, "_dialog")!;
             Check(Shown(Find<StackPanel>(dialog, "NodePathMappings")) && !All(dialog).OfType<AutoSuggestBox>().Any(), "[nodes mac] a new node starts with no rows");
-            Invoke(DialogButton(dialog, "Cancel")); await Until(() => !dialog.IsLoaded, "[nodes mac] create editor closed");
+            var picker = Find<Grid>(dialog, "NodeKindPicker"); var container = Find<RadioButton>(dialog, "NodeKind_container"); var macKind = Find<RadioButton>(dialog, "NodeKind_mac");
+            Check(AutomationProperties.GetName(picker) == "How the node runs" && AutomationProperties.GetName(container) == "Silo container" && AutomationProperties.GetName(macKind) == "Mac with Apple silicon" && container.IsChecked == true && macKind.IsChecked != true, "[nodes mac] adding a transcode node asks how it runs, Silo container first and chosen");
+            Check(All(picker).OfType<TextBlock>().Any(t => t.Text == "Another machine runs the Silo Docker image as a transcode node. You enter its address.") && All(picker).OfType<TextBlock>().Any(t => t.Text == "The Silo Node app pairs the Mac with this server, and the Mac converts video with its own hardware."), "[nodes mac] each choice carries its official hint");
+            await CaptureWidths(dialog, "nodes-mac-add-container", 1440, 560);
+            Find<TextBox>(dialog, "Node_name").Text = "Typed name"; Find<TextBox>(dialog, "Node_url").Text = "http://10.0.0.9:8082"; await Task.Delay(200);
+            macKind.IsChecked = true; await Task.Delay(250);
+            Check(Shown(Find<TextBox>(dialog, "AddMacName")) && !Shown(Find<TextBox>(dialog, "Node_name")) && (dialog.Title as string) == "Add Transcode Node" && dialog.PrimaryButtonText == "Create pairing", "[nodes mac] the Mac choice shows the Mac form under the same title");
+            container.IsChecked = true; await Task.Delay(300);
+            Check(Shown(Find<TextBox>(dialog, "Node_name")) && !All(dialog).OfType<TextBox>().Any(b => AutomationProperties.GetAutomationId(b) == "AddMacName") && dialog.PrimaryButtonText == "Save" && dialog.IsPrimaryButtonEnabled, "[nodes mac] back on Silo container the container form and Save return");
+            Check(Find<TextBox>(dialog, "Node_name").Text.Length == 0 && Find<TextBox>(dialog, "Node_url").Text.Length == 0, "[nodes mac] the container form starts afresh, as on the web");
+            var nodePosts = server.Count("POST", "/nodes"); Invoke(DialogButton(dialog, "Cancel")); await Until(() => !dialog.IsLoaded, "[nodes mac] create editor closed");
+            Check(server.Count("POST", "/nodes") == nodePosts, "[nodes mac] switching kinds sends nothing");
             await OpenDialog(nodes, () => Find<Button>(nodes, "NodeEdit_n-gpu"), "[nodes mac] plain editor opened"); dialog = (ContentDialog)Field(nodes, "_dialog")!;
             puts = server.Count("PUT", "/n-gpu"); Invoke(DialogButton(dialog, "Save")); await Until(() => !dialog.IsLoaded && server.Count("PUT", "/n-gpu") == puts + 1, "[nodes mac] plain edit saved");
             using (var update = JsonDocument.Parse(server.BodyOf("PUT", "/n-gpu"))) Check(update.RootElement.GetProperty("path_mappings").GetArrayLength() == 0, "[nodes mac] an edit of a node without mappings sends an empty list");
@@ -191,8 +220,9 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
 
             // ---- Add a Mac: the form ----
             server.FailConnections = true;
-            await OpenDialog(nodes, () => Find<Button>(nodes, "NodesAddMac"), "[nodes mac] Add a Mac opened"); dialog = (ContentDialog)Field(nodes, "_dialog")!;
-            Check((dialog.Title as string) == "Add a Mac" && dialog.PrimaryButtonText == "Create pairing" && dialog.CloseButtonText == "Cancel", "[nodes mac] the dialog has the official title and actions");
+            dialog = await OpenMac("[nodes mac] Mac choice opened");
+            Check((dialog.Title as string) == "Add Transcode Node" && dialog.PrimaryButtonText == "Create pairing" && dialog.CloseButtonText == "Cancel", "[nodes mac] the dialog keeps its title and offers Create pairing");
+            Check(!All(dialog).OfType<TextBlock>().Any(t => t.Text.StartsWith("Use a Mac with Apple silicon")) && All(dialog).OfType<TextBlock>().Any(t => t.Text.StartsWith("The Mac needs Apple silicon")), "[nodes mac] the Mac form starts with the requirements and no description");
             await Until(() => Shown(Find<Grid>(dialog, "AddMacConnectionsFailed")), "[nodes mac] a failed address read shows the alert with Retry");
             Check(!dialog.IsPrimaryButtonEnabled && Find<TextBox>(dialog, "AddMacName").Text == "Mac", "[nodes mac] Create waits for the addresses and the name starts as Mac");
             Check(Find<TextBox>(dialog, "AddMacServerAddress").Text == signedIn, "[nodes mac] the local field falls back to the private sign-in address before the connections document is available");
@@ -216,21 +246,32 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
 
             // ---- Add a Mac: created, both tabs and every status ----
             var posts = server.Count("POST", "/node-pairings"); var create = DialogButton(dialog, "Create pairing"); Invoke(create); TryInvoke(create);
-            await Until(() => Shown(Find<TextBox>(dialog, "AddMacCommand")), "[nodes mac] the pairing is created");
+            await Until(() => Shown(Find<TextBox>(dialog, "AddMacPairingText")), "[nodes mac] the pairing is created");
             Check(server.Count("POST", "/node-pairings") == posts + 1, "[nodes mac] a doubled Create sends one request");
+            Check(!Shown(Find<Grid>(dialog, "NodeKindPicker")), "[nodes mac] the kind choice goes once a pairing exists");
             using (var sent = JsonDocument.Parse(server.BodyOf("POST", "/node-pairings")))
                 Check(string.Join(",", sent.RootElement.EnumerateObject().Select(p => p.Name)) == "name,core_url,spki_sha256" && sent.RootElement.GetProperty("core_url").GetString() == "http://192.168.1.20:8090" && sent.RootElement.GetProperty("spki_sha256").GetString() == "synthetic-pin=", "[nodes mac] the local pairing sends the name, the address and the pin");
             var commandBox = Find<TextBox>(dialog, "AddMacCommand"); var appBox = Find<TextBox>(dialog, "AddMacPairingText");
-            Check(commandBox.Text == MacCommand + "1" && commandBox.FontFamily.Source == "Consolas" && commandBox.IsReadOnly && dialog.CloseButtonText == "Done" && dialog.PrimaryButtonText.Length == 0 && dialog.SecondaryButtonText == "Cancel pairing", "[nodes mac] the Terminal tab shows the command, with Cancel pairing and Done");
+            var appTab = Find<Button>(dialog, "AddMacTab_app"); var terminalTab = Find<Button>(dialog, "AddMacTab_terminal"); var tabRow = (StackPanel)appTab.Parent;
+            Check(tabRow.Children.IndexOf(appTab) == 0 && tabRow.Children.IndexOf(terminalTab) == 1 && AutomationProperties.GetItemStatus(appTab) == "Selected", "[nodes mac] the Silo Node app tab comes first and is selected");
+            Check(Shown(appBox) && !Shown(commandBox) && appBox.Text == MacPairingText + "1" && All(dialog).OfType<TextBlock>().Any(t => t.Text.StartsWith("Open the Silo Node app")), "[nodes mac] the Silo Node app tab shows the pairing text");
+            Check(dialog.CloseButtonText == "Done" && dialog.PrimaryButtonText.Length == 0 && dialog.SecondaryButtonText == "Cancel pairing", "[nodes mac] a created pairing offers Cancel pairing and Done");
+            var download = Find<Button>(dialog, "AddMacDownload"); Uri? launched = null;
+            ((AdminNodesPage)nodes).Launcher = uri => { launched = uri; return Task.FromResult(true); };
+            Check(Shown(download) && All(download).OfType<TextBlock>().Any(t => t.Text == "Download Silo Node") && download.Parent is StackPanel app && app.Children.IndexOf(download) == 1 && app.Children.IndexOf(appBox) == 2, "[nodes mac] Download Silo Node sits under the help, above the pairing text");
+            Invoke(download); await Until(() => launched != null, "[nodes mac] the download button opens a link");
+            Check(launched!.AbsoluteUri == "https://github.com/Silo-Server/silo-node-mac/releases/latest", "[nodes mac] it opens the official releases page");
+            await ClearClipboard(); Invoke(Find<Button>(dialog, "AddMacCopy_app"));
+            Check(await ReadClipboard() == MacPairingText + "1", "[nodes mac] Copy puts exactly the pairing text on the clipboard"); await ClearClipboard();
             Check(All(dialog).OfType<TextBlock>().Any(t => t.Text == "Waiting for the Mac…") && All(dialog).OfType<ProgressRing>().Any(r => r.IsActive), "[nodes mac] a pending pairing waits with a spinner");
+            await CaptureWidths(dialog, "nodes-mac-created-app-waiting", 1440, 560);
+            server.State = "redeemed"; await Until(() => All(dialog).OfType<TextBlock>().Any(t => t.Text == "The Mac is installing. The server is checking it can reach it…"), "[nodes mac] a redeemed pairing is being checked");
+            Invoke(terminalTab); await Task.Delay(200);
+            Check(Shown(commandBox) && !Shown(appBox) && commandBox.Text == MacCommand + "1" && commandBox.FontFamily.Source == "Consolas" && commandBox.IsReadOnly, "[nodes mac] the Terminal tab shows the command");
             await ClearClipboard(); Invoke(Find<Button>(dialog, "AddMacCopy_terminal"));
             Check(await ReadClipboard() == MacCommand + "1", "[nodes mac] Copy puts exactly the command on the clipboard"); await ClearClipboard();
             await Until(() => All(Find<Button>(dialog, "AddMacCopy_terminal")).OfType<TextBlock>().Any(t => t.Text == "Copied"), "[nodes mac] Copy turns to Copied");
-            await CaptureWidths(dialog, "nodes-mac-created-terminal-waiting", 1440, 560);
-            server.State = "redeemed"; await Until(() => All(dialog).OfType<TextBlock>().Any(t => t.Text == "The Mac is installing. The server is checking it can reach it…"), "[nodes mac] a redeemed pairing is being checked");
-            Invoke(Find<Button>(dialog, "AddMacTab_app")); await Task.Delay(200);
-            Check(Shown(appBox) && !Shown(commandBox) && appBox.Text == MacPairingText + "1" && All(dialog).OfType<TextBlock>().Any(t => t.Text.StartsWith("Open the Silo Node app")), "[nodes mac] the Silo Node app tab shows the pairing text");
-            await CaptureWidths(dialog, "nodes-mac-created-app-checking", 1440, 560);
+            await CaptureWidths(dialog, "nodes-mac-created-terminal-checking", 1440, 560);
             server.State = "failed"; server.Failure = "address_taken";
             await Until(() => All(dialog).OfType<TextBlock>().Any(t => t.Text == "Another node already uses the Mac's address.") && All(dialog).OfType<TextBlock>().Any(t => t.Text == "The Mac keeps trying until this pairing expires."), "[nodes mac] a failed check names the failure and says the Mac keeps trying");
             await CaptureWidths(dialog, "nodes-mac-created-failed", 1440, 560);
@@ -246,36 +287,37 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
             var reads = server.Count("GET", "/pair-1"); await Task.Delay(2500); Check(server.Count("GET", "/pair-1") == reads, "[nodes mac] a closed dialog reads its pairing no more");
 
             // ---- expired, then confirmed (the node list is read again) ----
-            await OpenDialog(nodes, () => Find<Button>(nodes, "NodesAddMac"), "[nodes mac] Add a Mac reopened"); dialog = (ContentDialog)Field(nodes, "_dialog")!;
+            dialog = await OpenMac("[nodes mac] Mac choice reopened");
             Check(Shown(Find<TextBox>(dialog, "AddMacName")) && !All(dialog).OfType<TextBox>().Any(b => b.Text.Contains(MacCommand)), "[nodes mac] a reopened dialog starts from the form");
             await Until(() => dialog.IsPrimaryButtonEnabled, "[nodes mac] ready to create again"); Invoke(DialogButton(dialog, "Create pairing"));
-            await Until(() => Shown(Find<TextBox>(dialog, "AddMacCommand")), "[nodes mac] second pairing created"); server.State = "expired";
+            await Until(() => Shown(Find<TextBox>(dialog, "AddMacPairingText")), "[nodes mac] second pairing created"); server.State = "expired";
             await Until(() => All(dialog).OfType<TextBlock>().Any(t => t.Text == "This pairing expired. Start again.") && dialog.SecondaryButtonText.Length == 0, "[nodes mac] an expired pairing says to start again");
             await CaptureWidths(dialog, "nodes-mac-created-expired", 1440, 560);
             Invoke(DialogButton(dialog, "Done")); await Until(() => !dialog.IsLoaded, "[nodes mac] expired dialog closed"); await Until(() => NodeIdle(nodes), "[nodes mac] settled after the expired pairing");
-            await OpenDialog(nodes, () => Find<Button>(nodes, "NodesAddMac"), "[nodes mac] Add a Mac opened for a confirmation"); dialog = (ContentDialog)Field(nodes, "_dialog")!;
+            dialog = await OpenMac("[nodes mac] Mac choice opened for a confirmation");
             await Until(() => dialog.IsPrimaryButtonEnabled, "[nodes mac] ready to create a third time"); Invoke(DialogButton(dialog, "Create pairing"));
-            await Until(() => Shown(Find<TextBox>(dialog, "AddMacCommand")), "[nodes mac] third pairing created"); server.State = "confirmed";
+            await Until(() => Shown(Find<TextBox>(dialog, "AddMacPairingText")), "[nodes mac] third pairing created"); server.State = "confirmed";
             await Until(() => All(dialog).OfType<TextBlock>().Any(t => t.Text == "Mac is ready and converts video with VideoToolbox."), "[nodes mac] a confirmed pairing names the node");
             await Until(() => Has("NodeEdit_n-new-mac"), "[nodes mac] the node list is read again when the Mac is confirmed");
             await CaptureWidths(dialog, "nodes-mac-created-confirmed", 1440, 560);
             Invoke(DialogButton(dialog, "Done")); await Until(() => !dialog.IsLoaded, "[nodes mac] confirmed dialog closed"); await Until(() => NodeIdle(nodes), "[nodes mac] settled after the confirmation");
 
             // ---- an answer that arrives after the dialog closed fills nothing ----
-            await OpenDialog(nodes, () => Find<Button>(nodes, "NodesAddMac"), "[nodes mac] Add a Mac opened for a late answer"); dialog = (ContentDialog)Field(nodes, "_dialog")!;
+            dialog = await OpenMac("[nodes mac] Mac choice opened for a late answer");
             await Until(() => dialog.IsPrimaryButtonEnabled, "[nodes mac] ready for a late answer"); var hold = new TaskCompletionSource(); server.HoldCreate = hold; posts = server.Count("POST", "/node-pairings");
             Invoke(DialogButton(dialog, "Create pairing")); await Until(() => server.Count("POST", "/node-pairings") == posts + 1, "[nodes mac] the held create is in flight");
+            Check(Shown(Find<Grid>(dialog, "NodeKindPicker")) && !Find<RadioButton>(dialog, "NodeKind_container").IsEnabled && !Find<RadioButton>(dialog, "NodeKind_mac").IsEnabled, "[nodes mac] the kind choice is held while a pairing is being created");
             Invoke(DialogButton(dialog, "Cancel")); await Until(() => !dialog.IsLoaded, "[nodes mac] the dialog closes while the create is in flight");
             hold.TrySetResult(); server.HoldCreate = null; await Task.Delay(400);
-            await OpenDialog(nodes, () => Find<Button>(nodes, "NodesAddMac"), "[nodes mac] Add a Mac opened after the late answer"); dialog = (ContentDialog)Field(nodes, "_dialog")!; await Task.Delay(300);
-            Check(Shown(Find<TextBox>(dialog, "AddMacName")) && !Shown(Find<TextBox>(dialog, "AddMacCommand")) && !HoldsText(nodes, MacCommand) && !HoldsText(dialog, MacCommand), "[nodes mac] the late answer does not fill the reopened dialog");
+            dialog = await OpenMac("[nodes mac] Mac choice opened after the late answer"); await Task.Delay(300);
+            Check(Shown(Find<TextBox>(dialog, "AddMacName")) && !Shown(Find<TextBox>(dialog, "AddMacPairingText")) && !HoldsText(nodes, MacCommand) && !HoldsText(dialog, MacCommand), "[nodes mac] the late answer does not fill the reopened dialog");
             Invoke(DialogButton(dialog, "Cancel")); await Until(() => !dialog.IsLoaded, "[nodes mac] reopened dialog closed");
 
             // ---- sign-out closes an open pairing and stops its reads ----
             await Until(() => NodeIdle(nodes), "[nodes mac] ready before sign-out");
-            await OpenDialog(nodes, () => Find<Button>(nodes, "NodesAddMac"), "[nodes mac] Add a Mac opened before sign-out"); dialog = (ContentDialog)Field(nodes, "_dialog")!;
+            dialog = await OpenMac("[nodes mac] Mac choice opened before sign-out");
             await Until(() => dialog.IsPrimaryButtonEnabled, "[nodes mac] ready to create before sign-out"); Invoke(DialogButton(dialog, "Create pairing"));
-            await Until(() => Shown(Find<TextBox>(dialog, "AddMacCommand")), "[nodes mac] pairing created before sign-out"); var outCommand = Find<TextBox>(dialog, "AddMacCommand"); var pairingId = "/pair-" + server.Pairings;
+            await Until(() => Shown(Find<TextBox>(dialog, "AddMacPairingText")), "[nodes mac] pairing created before sign-out"); var outCommand = Find<TextBox>(dialog, "AddMacCommand"); var pairingId = "/pair-" + server.Pairings;
             auth.SetCurrentUser(new UserInfo { Id = "1", Username = "synthetic-admin", Role = "user" });
             await Until(() => !dialog.IsLoaded, "[nodes mac] sign-out closes the dialog"); await Task.Delay(300);
             Check(outCommand.Text.Length == 0, "[nodes mac] sign-out empties the command");

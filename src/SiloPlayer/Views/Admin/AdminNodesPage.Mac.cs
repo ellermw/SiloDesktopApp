@@ -14,7 +14,7 @@ using N = SiloPlayer.Core.Services.Admin.AdminPlaybackNodePresentation;
 
 namespace SiloPlayer.Views.Admin;
 
-/// <summary>Official 6fe738191: Add a Mac (#6077) and path mappings on a transcode node (#6078).</summary>
+/// <summary>Official 7fc2ead30: a Mac added from the Add Transcode Node dialog (#6077, #6203, #6166) and path mappings on a transcode node (#6078).</summary>
 public sealed partial class AdminNodesPage
 {
     // Examples, not text: an address or a path reads the same in every language.
@@ -22,7 +22,10 @@ public sealed partial class AdminNodesPage
     private const string ServerPathExample = "/mnt/media", NodePathExample = "/Volumes/media";
     private static readonly Windows.UI.Color Emerald = Windows.UI.Color.FromArgb(255, 0x34, 0xD3, 0x99), Amber = Windows.UI.Color.FromArgb(255, 0xFB, 0xBF, 0x24);
 
+    private const string SiloNodeMacReleases = "https://github.com/Silo-Server/silo-node-mac/releases/latest";
     private bool CanPairMac => _controller?.State.Capabilities is { Available: true, MacPairing: true };
+    /// <summary>Opens a link; the fixture replaces it. Only links that passed the safe-link policy reach it.</summary>
+    public Func<Uri, Task<bool>> Launcher { get; set; } = async uri => await Windows.System.Launcher.LaunchUriAsync(uri);
 
     /// <summary>A text box that fills its row: the dialog fields of this page are full width.</summary>
     private static TextBox Field(string label, string id, string placeholder = "", bool ltr = false)
@@ -97,6 +100,8 @@ public sealed partial class AdminNodesPage
             _incomplete.Visibility = _editor.PathMappings.Any(row => row.IsIncomplete) ? Visibility.Visible : Visibility.Collapsed;
             _rows.Visibility = _editor.PathMappings.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
+        /// <summary>Back to the rows the dialog opened with for a new node: none.</summary>
+        public void Reset() { _editor.PathMappings.Clear(); RenderRows(); _changed(); }
         public void Clear() { _syncing = true; foreach (var (_, server, node) in _inputs) { if (server is AutoSuggestBox box) box.Text = ""; node.Text = ""; } _rows.Children.Clear(); _inputs.Clear(); }
         private void RenderRows()
         {
@@ -155,20 +160,66 @@ public sealed partial class AdminNodesPage
         }
     }
 
+    // ---- Add Transcode Node: how the node runs ----
+
+    /// <summary>
+    /// Official #6203 TranscodeNodeKindPicker: two choice cards, "Silo container" and "Mac with Apple silicon", at the top of the Add Transcode Node dialog.
+    /// Two columns from a 640 px window, one below it.
+    /// </summary>
+    private sealed class NodeKindPicker
+    {
+        private readonly Border[] _cards; private readonly RadioButton[] _radios;
+        public Grid Root { get; } = new() { ColumnSpacing = 8, RowSpacing = 8 };
+        public NodeKindPicker(XamlRoot root, Action<bool> chosen)
+        {
+            _radios = [new() { GroupName = "NodeKind", IsChecked = true }, new() { GroupName = "NodeKind" }];
+            _cards = new Border[2];
+            foreach (var (index, key) in new[] { (0, "container"), (1, "mac") })
+            {
+                var title = T("web.admin.nodes.addTranscode." + key); var hint = T("web.admin.nodes.addTranscode." + key + "Hint");
+                var radio = _radios[index]; _cards[index] = AdminUsersFormKit.ChoiceCard(radio, title, hint);
+                radio.VerticalContentAlignment = VerticalAlignment.Top; radio.Padding = new(8, 0, 0, 0);
+                AutomationProperties.SetName(radio, title); AutomationProperties.SetHelpText(radio, hint); AutomationProperties.SetAutomationId(radio, "NodeKind_" + key);
+                Root.Children.Add(_cards[index]);
+            }
+            AutomationProperties.SetName(Root, T("web.admin.nodes.addTranscode.kindLabel")); AutomationProperties.SetAutomationId(Root, "NodeKindPicker");
+            foreach (var radio in _radios) radio.Checked += (sender, _) => { Paint(); chosen(ReferenceEquals(sender, _radios[1])); };
+            void Lay()
+            {
+                var columns = root.Size.Width >= 640 ? 2 : 1;
+                if (Root.ColumnDefinitions.Count == columns) return;
+                Root.ColumnDefinitions.Clear(); Root.RowDefinitions.Clear();
+                for (var i = 0; i < columns; i++) Root.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+                for (var i = 0; i < 2 / columns; i++) Root.RowDefinitions.Add(new() { Height = GridLength.Auto });
+                for (var i = 0; i < 2; i++) { Grid.SetColumn(_cards[i], i % columns); Grid.SetRow(_cards[i], i / columns); }
+            }
+            Root.SizeChanged += (_, _) => Lay(); Lay(); Paint();
+        }
+        /// <summary>Held while the container form saves or a pairing is being created.</summary>
+        public bool Enabled { set { for (var i = 0; i < 2; i++) { _radios[i].IsEnabled = value; _cards[i].Opacity = value ? 1 : 0.6; } } }
+        private void Paint() { for (var i = 0; i < 2; i++) AdminUsersFormKit.PaintChoice(_cards[i], _radios[i].IsChecked == true); }
+    }
+
     // ---- Add a Mac ----
 
-    private async Task AddMac()
+    private enum MacStage { Form, Creating, Paired }
+
+    /// <summary>The Mac side of the Add Transcode Node dialog: its panel, what the dialog's buttons do while it shows, and how it is forgotten.</summary>
+    private sealed record MacPane(FrameworkElement Root, Func<Task> Create, Func<Task> Revoke, Action Close);
+
+    /// <summary>
+    /// Official AddMacNode, rendered inside the Add Transcode Node dialog. Each showing starts afresh, as on the web; switching back to the container form,
+    /// closing the dialog or losing the authority forgets everything, so a pairing still being created is never shown.
+    /// </summary>
+    private MacPane ShowMacPane(ContentDialog dialog, AdminPlaybackNodesController controller, MonitorAuthorityLease owner, Action<MacStage> stage)
     {
-        var controller = _controller; var owner = controller?.State.Owner;
-        if (_dialog != null || controller == null || owner?.IsCurrent != true || !CanPairMac) return;
         var api = App.Services.GetRequiredService<AdminPlaybackAdministrationApi>();
-        using var session = new AdminNodeMacPairingSession(api, owner);
+        var session = new AdminNodeMacPairingSession(api, owner);
         var form = new AdminNodeMacPairingForm(); try { form.SignedIn = owner.Context.BaseUrl; } catch { }
         var group = _group ?? ""; var closed = false; var syncing = false; var reading = false; var connectionsError = false;
         // The command and pairing text: only here, while this dialog is open. Never in state, a log, a tooltip or an automation property.
         string? command = null, pairingText = null;
         var body = new StackPanel { Spacing = 16 };
-        var description = U.Text(T("web.admin.nodes.addMac.description"), 14, true); body.Children.Add(description);
         // ---- the form ----
         var formPanel = new StackPanel { Spacing = 16 }; body.Children.Add(formPanel);
         formPanel.Children.Add(U.Text(T("web.admin.nodes.addMac.requirements"), 14, true));
@@ -199,18 +250,24 @@ public sealed partial class AdminNodesPage
         // ---- after creation ----
         var createdPanel = new StackPanel { Spacing = 16, Visibility = Visibility.Collapsed };
         var tabs = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
-        var tabTerminal = U.Action(T("web.admin.nodes.addMac.terminalTab"), "AddMacTab_terminal", pill: true); var tabApp = U.Action(T("web.admin.nodes.addMac.appTab"), "AddMacTab_app", pill: true);
-        tabs.Children.Add(tabTerminal); tabs.Children.Add(tabApp); createdPanel.Children.Add(new Border { Child = tabs, Padding = new(3), CornerRadius = new(19), Background = U.Brush("SecondaryBackgroundBrush"), HorizontalAlignment = HorizontalAlignment.Left });
+        var tabApp = U.Action(T("web.admin.nodes.addMac.appTab"), "AddMacTab_app", pill: true); var tabTerminal = U.Action(T("web.admin.nodes.addMac.terminalTab"), "AddMacTab_terminal", pill: true);
+        tabs.Children.Add(tabApp); tabs.Children.Add(tabTerminal); createdPanel.Children.Add(new Border { Child = tabs, Padding = new(3), CornerRadius = new(19), Background = U.Brush("SecondaryBackgroundBrush"), HorizontalAlignment = HorizontalAlignment.Left });
         var (terminalPanel, terminalBox, terminalCopy) = CopyBlock(T("web.admin.nodes.addMac.terminalHelp"), "AddMacCommand", "AddMacCopy_terminal");
         var (appPanel, appBox, appCopy) = CopyBlock(T("web.admin.nodes.addMac.appHelp"), "AddMacPairingText", "AddMacCopy_app");
-        createdPanel.Children.Add(terminalPanel); createdPanel.Children.Add(appPanel);
+        // Official #6166: where to get the app, under the help and above the pairing text.
+        var download = U.Action("", "AddMacDownload"); SetCopyLabel(download, T("web.admin.nodes.addMac.downloadApp"), "download"); download.HorizontalAlignment = HorizontalAlignment.Left;
+        AutomationProperties.SetName(download, T("web.admin.nodes.addMac.downloadApp")); appPanel.Children.Insert(1, download);
+        download.Click += async (_, _) =>
+        {
+            if (closed || !owner.IsCurrent || !ExternalBrowserUrlPolicy.TryGetSafeUri(SiloNodeMacReleases, out var uri)) return;
+            try { await Launcher(uri); } catch (Exception failure) when (failure is not OutOfMemoryException) { }
+        };
+        createdPanel.Children.Add(appPanel); createdPanel.Children.Add(terminalPanel);
         var status = new StackPanel { Spacing = 4 }; AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite); AutomationProperties.SetAutomationId(status, "AddMacStatus"); createdPanel.Children.Add(status);
         var revokeError = U.Text("", 14); revokeError.Foreground = new SolidColorBrush(Danger); AutomationProperties.SetAutomationId(revokeError, "AddMacRevokeError"); createdPanel.Children.Add(revokeError);
         body.Children.Add(createdPanel);
-        var scroll = new ScrollViewer { Content = body, MaxHeight = Math.Max(240, (XamlRoot?.Size.Height ?? 900) - 220), VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
-        var dialog = new ContentDialog { XamlRoot = XamlRoot, Title = T("web.admin.nodes.addMac.title"), Content = scroll, PrimaryButtonText = T("web.admin.nodes.addMac.create"), CloseButtonText = T("common.cancel"), DefaultButton = ContentDialogButton.Primary };
-        dialog.Resources["ContentDialogMaxWidth"] = 576d;
-        var showApp = false;
+        dialog.PrimaryButtonText = T("web.admin.nodes.addMac.create"); dialog.SecondaryButtonText = ""; dialog.CloseButtonText = T("common.cancel"); dialog.DefaultButton = ContentDialogButton.Primary;
+        var showApp = true;
         void SelectTab(bool app)
         {
             showApp = app; terminalPanel.Visibility = app ? Visibility.Collapsed : Visibility.Visible; appPanel.Visibility = app ? Visibility.Visible : Visibility.Collapsed;
@@ -220,7 +277,7 @@ public sealed partial class AdminNodesPage
                 tab.Foreground = U.Brush(active ? "PrimaryTextBrush" : "SecondaryTextBrush"); AutomationProperties.SetItemStatus(tab, active ? "Selected" : "");
             }
         }
-        tabTerminal.Click += (_, _) => SelectTab(false); tabApp.Click += (_, _) => SelectTab(true); SelectTab(false);
+        tabTerminal.Click += (_, _) => SelectTab(false); tabApp.Click += (_, _) => SelectTab(true); SelectTab(showApp);
         terminalCopy.Click += (_, _) => Copy(command, terminalCopy); appCopy.Click += (_, _) => Copy(pairingText, appCopy);
         foreach (var radio in radios) radio.Checked += (_, _) => { if (!syncing && radio.Tag is AdminNodeMacConnection choice) { form.Choose(choice); Refresh(); } };
         name.TextChanged += (_, _) => { if (!syncing) { form.Name = name.Text; Refresh(); } };
@@ -251,13 +308,13 @@ public sealed partial class AdminNodesPage
             macRow.Visibility = form.Connection == AdminNodeMacConnection.Custom ? Visibility.Visible : Visibility.Collapsed;
             publicWarning.Visibility = form.PublicAddress ? Visibility.Visible : Visibility.Collapsed; unencrypted.Visibility = form.Unencrypted ? Visibility.Visible : Visibility.Collapsed;
             connectionsFailed.Visibility = connectionsError ? Visibility.Visible : Visibility.Collapsed; retry.IsEnabled = !reading;
-            if (!session.Created) { dialog.IsPrimaryButtonEnabled = form.CanCreate && !session.Creating; error.Text = session.CreateError ?? ""; }
+            if (!session.Created) { dialog.IsPrimaryButtonEnabled = form.CanCreate && !session.Creating; error.Text = session.CreateError ?? ""; stage(session.Creating ? MacStage.Creating : MacStage.Form); }
             error.Visibility = error.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
         void ShowCreated()
         {
             if (closed || command == null || pairingText == null) return;
-            formPanel.Visibility = Visibility.Collapsed; createdPanel.Visibility = Visibility.Visible; error.Text = ""; error.Visibility = Visibility.Collapsed;
+            formPanel.Visibility = Visibility.Collapsed; createdPanel.Visibility = Visibility.Visible; error.Text = ""; error.Visibility = Visibility.Collapsed; stage(MacStage.Paired);
             terminalBox.Text = command; appBox.Text = pairingText; SelectTab(showApp);
             dialog.PrimaryButtonText = ""; dialog.CloseButtonText = T("common.done"); dialog.DefaultButton = ContentDialogButton.Close;
             ShowStatus();
@@ -278,10 +335,10 @@ public sealed partial class AdminNodesPage
         }
         session.Changed += () => DispatcherQueue.TryEnqueue(() => { if (!closed) { if (session.Created) ShowStatus(); else Refresh(); } });
         session.NodesChanged += () => DispatcherQueue.TryEnqueue(() => { if (!closed && ReferenceEquals(controller, _controller)) _ = controller.ReloadAsync(); });
-        dialog.PrimaryButtonClick += async (_, args) =>
+        async Task Create()
         {
-            args.Cancel = true; if (session.Creating || session.Created || !form.CanCreate || !owner.IsCurrent) return;
-            dialog.IsPrimaryButtonEnabled = false;
+            if (closed || session.Creating || session.Created || !form.CanCreate || !owner.IsCurrent) return;
+            dialog.IsPrimaryButtonEnabled = false; stage(MacStage.Creating);
             // Sent once. The answer reaches this dialog only while it is open; afterwards it changes nothing.
             // Read during the reveal itself: the API blanks the answer's secret as soon as the reveal returns.
             await session.CreateAsync(form, group, created =>
@@ -290,15 +347,11 @@ public sealed partial class AdminNodesPage
                 DispatcherQueue.TryEnqueue(() => { if (closed) return; command = shownCommand; pairingText = shownText; ShowCreated(); });
             });
             Refresh();
-        };
-        dialog.SecondaryButtonClick += async (_, args) => { args.Cancel = true; await session.RevokeAsync(); };
-        Refresh(); _ = ReadConnections();
-        try { await ShowDialog(dialog, owner); }
-        finally
-        {
-            // Closing forgets the pairing's secret: nothing kept here, in the boxes or on the dialog, and the session stops reading.
-            closed = true; session.Dispose(); command = null; pairingText = null; terminalBox.Text = ""; appBox.Text = ""; body.Children.Clear();
         }
+        // Closing forgets the pairing's secret: nothing kept here, in the boxes or on the dialog, and the session stops reading.
+        void Close() { if (closed) return; closed = true; session.Dispose(); command = null; pairingText = null; terminalBox.Text = ""; appBox.Text = ""; body.Children.Clear(); }
+        Refresh(); _ = ReadConnections();
+        return new MacPane(body, Create, async () => { if (!closed) await session.RevokeAsync(); }, Close);
         void Copy(string? value, Button button)
         {
             if (closed || string.IsNullOrEmpty(value) || !owner.IsCurrent) return;
