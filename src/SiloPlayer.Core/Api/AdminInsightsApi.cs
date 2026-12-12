@@ -108,6 +108,12 @@ public sealed class AdminInsightsApi(SiloApiClient client, TimeSpan? readDeadlin
     public static string AiPath(AdminInsightsWindow window, bool refresh = false)
         => Build("/ai", window, Scope.None, refresh);
 
+    /// <summary>
+    /// Problems (official <c>useAdminInsightsProblems</c>, e0fef3293): the window, then the grouping (always sent) and the chosen filters.
+    /// </summary>
+    public static string ProblemsPath(AdminInsightsWindow window, AdminInsightsProblemsView? view = null, bool refresh = false)
+        => Build("/problems", window, Scope.Account, refresh, (view ?? new AdminInsightsProblemsView()).Query().ToArray());
+
     // ── Reads ────────────────────────────────────────────────
 
     /// <summary>
@@ -160,6 +166,11 @@ public sealed class AdminInsightsApi(SiloApiClient client, TimeSpan? readDeadlin
     public Task<AdminInsightsBandwidth> GetBandwidthAsync(MonitorAuthorityLease lease, AdminInsightsWindow window, bool refresh = false,
         CancellationToken ct = default)
         => ReadAsync<AdminInsightsBandwidth>(lease, BandwidthPath(window, refresh), ct);
+
+    /// <summary>Failed, stalled and refused playback. A server without the route answers 404, 405 or 501: <see cref="AdminInsightsUnsupportedException"/>.</summary>
+    public Task<AdminInsightsProblems> GetProblemsAsync(MonitorAuthorityLease lease, AdminInsightsWindow window,
+        AdminInsightsProblemsView? view = null, bool refresh = false, CancellationToken ct = default)
+        => ReadAsync<AdminInsightsProblems>(lease, ProblemsPath(window, view, refresh), ct);
 
     /// <summary>Token and audio usage of the AI providers. A server without the route answers 404, 405 or 501: <see cref="AdminInsightsUnsupportedException"/>.</summary>
     public Task<AdminInsightsAI> GetAiAsync(MonitorAuthorityLease lease, AdminInsightsWindow window, bool refresh = false,

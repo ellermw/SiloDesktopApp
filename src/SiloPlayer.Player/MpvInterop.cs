@@ -16,6 +16,7 @@ public static class MpvInterop
     public const int MPV_FORMAT_FLAG   = 3;
     public const int MPV_FORMAT_INT64  = 4;
     public const int MPV_FORMAT_DOUBLE = 5;
+    public const int MPV_FORMAT_NODE_MAP = 8;
 
     // ── mpv_event_id constants ───────────────────────────────────────────
 
@@ -71,6 +72,22 @@ public static class MpvInterop
     {
         public int Reason;  // mpv_end_file_reason
         public int Error;   // mpv error code (only if reason == ERROR)
+        public long PlaylistEntryId;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MpvNode
+    {
+        public long Value; // int64 or pointer to node list, depending on format
+        public int Format;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MpvNodeList
+    {
+        public int Count;
+        public IntPtr Values;
+        public IntPtr Keys;
     }
 
     /// <summary>
@@ -101,6 +118,12 @@ public static class MpvInterop
     /// </summary>
     [DllImport(LibMpv, CallingConvention = CallingConvention.Cdecl)]
     public static extern int mpv_command(IntPtr ctx, IntPtr[] args);
+
+    [DllImport(LibMpv, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int mpv_command_ret(IntPtr ctx, IntPtr[] args, out MpvNode result);
+
+    [DllImport(LibMpv, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void mpv_free_node_contents(ref MpvNode node);
 
     [DllImport(LibMpv, CallingConvention = CallingConvention.Cdecl)]
     public static extern int mpv_command_async(IntPtr ctx, ulong reply_userdata, IntPtr[] args);

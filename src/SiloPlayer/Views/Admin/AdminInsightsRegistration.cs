@@ -14,6 +14,7 @@ public static class AdminInsightsRegistration
     {
         services.AddSingleton<DashboardLayoutWrites>();
         services.AddSingleton(new AdminInsightsTabRegistration(AdminInsightsTab.Playback, page => new AdminInsightsPlaybackTab(page)));
+        services.AddSingleton(new AdminInsightsTabRegistration(AdminInsightsTab.Problems, page => new AdminInsightsProblemsTab(page)));
         services.AddSingleton(new AdminInsightsTabRegistration(AdminInsightsTab.Titles, page => new AdminInsightsTitlesTab(page)));
         services.AddSingleton(new AdminInsightsTabRegistration(AdminInsightsTab.Library, page => new AdminInsightsLibraryTab(page)));
         services.AddSingleton(new AdminInsightsTabRegistration(AdminInsightsTab.People, page => new AdminInsightsPeopleTab(page)));

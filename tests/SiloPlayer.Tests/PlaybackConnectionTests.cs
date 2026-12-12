@@ -45,8 +45,90 @@ public sealed class PlaybackConnectionTests
         var body = wire.Requests.Single(r => r.Path.EndsWith("/start")).Body;
         Assert.Equal(current, body.TryGetProperty("observed_throughput_kbps", out _));
         Assert.Equal(current, body.GetProperty("client_features").EnumerateArray().Any(v => v.GetString() == "buffering_quality_v1"));
-        await api.ReportRouteEventAsync(new() { SessionId = started.SessionId!, PlanId = "plan", PlaybackAttemptId = "attempt" }, "plan_summary");
-        Assert.Equal(current, wire.Requests.Any(r => r.Path.EndsWith("/route-events")));
+        var session = new PlaybackStartResponse
+        {
+            SessionId = started.SessionId!, PlaybackAttemptId = body.GetProperty("playback_attempt_id").GetString(),
+            PlanId = started.PlaybackPlan!.PlanId, PlanAttemptKey = started.PlaybackPlan.PlanAttemptKey,
+        };
+        await api.ReportRouteEventAsync(session, "plan_summary");
+        await api.ReportRouteEventAsync(session, "plan_failed", failure: PlaybackRouteFailure.MediaLoad);
+        var events = wire.Requests.Where(r => r.Path.EndsWith("/route-events")).Select(r => r.Body).ToArray();
+        Assert.Equal(current ? 1 : 0, events.Count(e => e.GetProperty("event").GetString() == "plan_summary"));
+        var failed = Assert.Single(events, e => e.GetProperty("event").GetString() == "plan_failed");
+        Assert.Equal(session.SessionId, failed.GetProperty("session_id").GetString());
+        Assert.Equal(session.PlaybackAttemptId, failed.GetProperty("playback_attempt_id").GetString());
+        Assert.Equal(session.PlanId, failed.GetProperty("plan_id").GetString());
+        Assert.Equal(session.PlanAttemptKey, failed.GetProperty("plan_attempt_key").GetString());
+        Assert.Equal("file_load_error", failed.GetProperty("failure_classification").GetString());
+    }
+
+    [Theory]
+    [InlineData(PlaybackRouteFailure.StartupTimeout, "startup_timeout")]
+    [InlineData(PlaybackRouteFailure.MediaLoad, "file_load_error")]
+    [InlineData(PlaybackRouteFailure.DirectTransport, "direct_transport_error")]
+    [InlineData(PlaybackRouteFailure.Decoder, "decoder_error")]
+    public async Task PlanFailureSendsAClassifiedEventOncePerPlan(PlaybackRouteFailure failure, string classification)
+    {
+        using var wire = new Wire { Current = true };
+        var api = new PlaybackApi(Client(wire));
+        var started = await api.StartPlaybackV3Async(new() { FileId = 42, ClientFeatures = ["playback_plan_summary_v1"] });
+        PlaybackStartResponse Plan(string id) => new()
+        {
+            SessionId = started.SessionId!, PlanId = id, PlanAttemptKey = "same-key", PlaybackAttemptId = "fixture-attempt",
+            ProtocolVersion = 3,
+        };
+        await api.ReportRouteEventAsync(Plan("plan-a"), "plan_failed", failure: failure);
+        await api.ReportRouteEventAsync(Plan("plan-a"), "plan_failed", failure: PlaybackRouteFailure.Decoder);
+        await api.ReportRouteEventAsync(Plan("plan-b"), "plan_failed", failure: failure);
+
+        var events = wire.Requests.Where(r => r.Path.EndsWith("/route-events")).Select(r => r.Body).ToArray();
+        Assert.Equal(["plan-a", "plan-b"], events.Select(body => body.GetProperty("plan_id").GetString()).ToArray());
+        Assert.NotEqual(events[0].GetProperty("event_id").GetString(), events[1].GetProperty("event_id").GetString());
+        Assert.All(events, body =>
+        {
+            Assert.True(Guid.TryParseExact(body.GetProperty("event_id").GetString(), "D", out _));
+            Assert.Equal("11111111-1111-4111-8111-111111111111", body.GetProperty("installation_id").GetString());
+            Assert.Equal(started.SessionId, body.GetProperty("session_id").GetString());
+            Assert.Equal("fixture-attempt", body.GetProperty("playback_attempt_id").GetString());
+            Assert.Equal("same-key", body.GetProperty("plan_attempt_key").GetString());
+            Assert.Equal("plan_failed", body.GetProperty("event").GetString());
+            Assert.Equal(classification, body.GetProperty("failure_classification").GetString());
+            Assert.Empty(body.GetProperty("diagnostics").EnumerateObject().ToArray());
+        });
+    }
+
+    [Theory] [InlineData(true)] [InlineData(false)]
+    public async Task OnlyDecoderFailuresRemainReportableAfterAPlanProducesOutput(bool current)
+    {
+        using var wire = new Wire { Current = current };
+        var api = new PlaybackApi(Client(wire));
+        var started = await api.StartPlaybackV3Async(new() { FileId = 42, ClientFeatures = ["playback_plan_summary_v1"] });
+        var session = new PlaybackStartResponse { SessionId = started.SessionId!, PlanId = "plan", PlaybackAttemptId = "fixture-attempt" };
+
+        await api.ReportRouteEventAsync(session, "first_frame");
+        await api.ReportRouteEventAsync(session, "plan_failed", failure: PlaybackRouteFailure.StartupTimeout);
+        await api.ReportRouteEventAsync(session, "plan_failed", failure: PlaybackRouteFailure.MediaLoad);
+        await api.ReportRouteEventAsync(session, "plan_failed", failure: PlaybackRouteFailure.DirectTransport);
+        await api.ReportRouteEventAsync(session, "plan_failed", failure: PlaybackRouteFailure.Decoder);
+
+        var events = wire.Requests.Where(r => r.Path.EndsWith("/route-events")).Select(r => r.Body).ToArray();
+        Assert.Equal(2, events.Length);
+        Assert.Equal("first_frame", events[0].GetProperty("event").GetString());
+        Assert.False(events[0].TryGetProperty("failure_classification", out _));
+        Assert.Equal("decoder_error", events[1].GetProperty("failure_classification").GetString());
+    }
+
+    [Theory] [InlineData(true)] [InlineData(false)]
+    public async Task LocalOutputWithoutAFirstFrameEventSuppressesLaterStartupFailures(bool current)
+    {
+        using var wire = new Wire { Current = current };
+        var api = new PlaybackApi(Client(wire));
+        var started = await api.StartPlaybackV3Async(new() { FileId = 42, ClientFeatures = ["playback_plan_summary_v1"] });
+        var session = new PlaybackStartResponse { SessionId = started.SessionId!, PlanId = "audiobook-part", PlaybackAttemptId = "fixture-attempt" };
+        api.MarkRoutePlanFramed(session);
+
+        await api.ReportRouteEventAsync(session, "plan_failed", failure: PlaybackRouteFailure.DirectTransport);
+        Assert.DoesNotContain(wire.Requests, r => r.Path.EndsWith("/route-events"));
     }
     [Theory]
     [InlineData(true)]
