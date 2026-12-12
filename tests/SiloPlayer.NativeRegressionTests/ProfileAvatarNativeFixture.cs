@@ -2,6 +2,7 @@ using System.Net;
 using System.Reflection;
 using System.Runtime.InteropServices.WindowsRuntime;
 using System.Text;
+using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -12,7 +13,7 @@ using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Views;
 
-internal static class ProfileAvatarNativeFixture
+internal static partial class ProfileAvatarNativeFixture
 {
     internal static async Task RunAsync()
     {
@@ -24,7 +25,8 @@ internal static class ProfileAvatarNativeFixture
         var replacements = new Dictionary<Type, object>
         {
             [typeof(AuthApi)] = new AuthApi(client), [typeof(SettingsApi)] = new SettingsApi(client),
-            [typeof(HttpClient)] = http, [typeof(ImageService)] = images,
+            [typeof(HttpClient)] = http, [typeof(ImageService)] = images, [typeof(SiloApiClient)] = client,
+            [typeof(CatalogApi)] = new CatalogApi(client), [typeof(SiloPlayer.Services.ToastService)] = new SiloPlayer.Services.ToastService(),
         };
         field.SetValue(null, new Services(previous, replacements));
         var owner = new StackPanel(); var window = new Window { Content = owner };
@@ -42,10 +44,10 @@ internal static class ProfileAvatarNativeFixture
             if (panel.Children.Count != 4 || error.Visibility != Visibility.Collapsed || error.Text.StartsWith("Failed to load", StringComparison.Ordinal))
                 throw new InvalidOperationException("Relative or malformed avatar aborted actual Settings profile cards.");
             var converter = new UrlToImageSourceConverter();
-            foreach (var url in new[] { "https://avatars.invalid/profile-avatars/preset.svg", "https://api.dicebear.com/9.x/thumbs/svg?seed=fixture", "https://api.dicebear.com/9.x/thumbs/svg?seed=second" })
+            foreach (var url in new[] { "https://avatars.invalid/profile-avatars/preset.svg", "https://avatars.invalid/profile-avatars/first.svg", "https://avatars.invalid/profile-avatars/second.svg" })
             {
                 var realAssets = Environment.GetEnvironmentVariable("SILO_NATIVE_AVATAR_REAL_ASSETS") != null;
-                if (realAssets && url.EndsWith("seed=second", StringComparison.Ordinal)) continue;
+                if (realAssets && url.EndsWith("second.svg", StringComparison.Ordinal)) continue;
                 var source = converter.Convert(url, typeof(ImageSource), null!, "");
                 if (source is not SvgImageSource) throw new InvalidOperationException("SVG avatar was passed to the bitmap decoder.");
                 var outcome = UrlToImageSourceConverter.GetLoadOutcome((ImageSource)source);
@@ -55,7 +57,7 @@ internal static class ProfileAvatarNativeFixture
                 owner.Children.Add(image); await Task.Delay(250); image.UpdateLayout();
                 var raster = new RenderTargetBitmap(); await raster.RenderAsync(image);
                 var pixels = (await raster.GetPixelsAsync()).ToArray(); var matching = 0;
-                var blue = url.EndsWith("seed=second", StringComparison.Ordinal);
+                var blue = url.EndsWith("second.svg", StringComparison.Ordinal);
                 for (var i = 0; i + 3 < pixels.Length; i += 4)
                     if (pixels[i + 3] > 200 && (realAssets || (blue
                         ? pixels[i] > 180 && pixels[i + 2] < 100 && pixels[i + 1] < 150
@@ -71,6 +73,7 @@ internal static class ProfileAvatarNativeFixture
             if (await UrlToImageSourceConverter.GetLoadOutcome(broken)!.WaitAsync(TimeSpan.FromSeconds(3)))
                 throw new InvalidOperationException("Malformed SVG did not publish a failed load outcome for fallback artwork.");
             Program.Log("PASS: actual Settings retains all profiles, malformed avatars do not abort the list, SVG avatars render, and uploaded PNG still decodes.");
+            await FarmPickerAsync(window, owner, wire);
         }
         finally { owner.Children.Clear(); await Task.Delay(100); window.Close(); await Task.Delay(50); field.SetValue(null, previous); }
     }
@@ -80,29 +83,41 @@ internal static class ProfileAvatarNativeFixture
 
     private sealed class Wire : HttpMessageHandler
     {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        /// <summary>Whether the profile list answers <c>farm_avatars_supported</c>.</summary>
+        internal bool Farm { get; set; } = true;
+        internal JsonObject? LastWrite { get; set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var uri = request.RequestUri!;
-            if (uri.Host is not ("avatars.invalid" or "api.dicebear.com")) throw new InvalidOperationException("External avatar fixture request refused.");
+            if (uri.Host != "avatars.invalid") throw new InvalidOperationException("External avatar fixture request refused.");
+            // One picture the server cannot deliver, for the tile that falls back to its name.
+            if (uri.AbsolutePath == "/profile-avatars/farm-hen.png") return new(HttpStatusCode.NotFound);
+            if (uri.AbsolutePath.StartsWith("/profile-avatars/farm-", StringComparison.Ordinal)) return FarmAvatarArt.Response(uri.AbsolutePath);
             byte[] bytes; string contentType;
-            if (uri.AbsolutePath.EndsWith(".svg", StringComparison.Ordinal) || uri.Host == "api.dicebear.com")
+            if (request.Method != HttpMethod.Get)
             {
-                var color = uri.Query.Contains("seed=second", StringComparison.Ordinal) ? "#2244ee" : "#ed3344";
+                LastWrite = JsonNode.Parse(await request.Content!.ReadAsStringAsync(ct))!.AsObject();
+                bytes = Encoding.UTF8.GetBytes("{\"id\":\"p1\",\"name\":\"Avery\"}"); contentType = "application/json";
+            }
+            else if (uri.AbsolutePath.EndsWith(".svg", StringComparison.Ordinal))
+            {
+                var color = uri.AbsolutePath.EndsWith("second.svg", StringComparison.Ordinal) ? "#2244ee" : "#ed3344";
                 bytes = Encoding.UTF8.GetBytes(uri.AbsolutePath == "/broken.svg" ? "not an SVG" : "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\"><rect width=\"64\" height=\"64\" fill=\"" + color + "\"/></svg>"); contentType = "image/svg+xml";
                 if (Environment.GetEnvironmentVariable("SILO_NATIVE_AVATAR_REAL_ASSETS") is { } assets && uri.AbsolutePath != "/broken.svg")
-                    bytes = File.ReadAllBytes(Path.Combine(assets, uri.Host == "api.dicebear.com" ? "dicebear-fixture.svg" : "avatar-3.svg"));
+                    bytes = File.ReadAllBytes(Path.Combine(assets, "avatar-3.svg"));
             }
             else if (uri.AbsolutePath.EndsWith("photo.png", StringComparison.Ordinal))
             { bytes = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a2ioAAAAASUVORK5CYII="); contentType = "image/png"; }
             else
             {
                 var body = uri.AbsolutePath.EndsWith("/profiles", StringComparison.Ordinal)
-                    ? "{\"items\":[{\"id\":\"primary-fixture\",\"name\":\"Preset\",\"avatar_url\":\"/profile-avatars/preset.svg\"},{\"id\":\"generated\",\"name\":\"Generated\",\"avatar_url\":\"https://api.dicebear.com/9.x/thumbs/svg?seed=fixture\"},{\"id\":\"bad\",\"name\":\"Malformed\",\"avatar_url\":\"http://[\"},{\"id\":\"photo\",\"name\":\"Photo\",\"avatar_url\":\"/photo.png\"}]}"
+                    ? "{\"items\":[{\"id\":\"primary-fixture\",\"name\":\"Preset\",\"avatar_url\":\"/profile-avatars/preset.svg\"},{\"id\":\"generated\",\"name\":\"Generated\",\"avatar_url\":\"/profile-avatars/first.svg\"},{\"id\":\"bad\",\"name\":\"Malformed\",\"avatar_url\":\"http://[\"},{\"id\":\"photo\",\"name\":\"Photo\",\"avatar_url\":\"/photo.png\"}],\"avatar_upload_enabled\":true,\"max_profiles\":10,\"farm_avatars_supported\":" + (Farm ? "true" : "false") + "}"
                     : "{\"items\":[]}";
                 bytes = Encoding.UTF8.GetBytes(body); contentType = "application/json";
             }
             var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) };
-            response.Content.Headers.ContentType = new(contentType); return Task.FromResult(response);
+            response.Content.Headers.ContentType = new(contentType); return response;
         }
     }
 }

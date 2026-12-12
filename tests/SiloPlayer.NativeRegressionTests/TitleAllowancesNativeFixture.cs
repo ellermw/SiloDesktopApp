@@ -195,7 +195,6 @@ internal static partial class TitleAllowancesNativeFixture
         var profile = new Profile { Id = "above", Name = "Limited", MaxContentRating = "PG", MaxAdvisoryAge = 10 };
         var editor = typeof(ProfileEditorDialog).GetConstructors(Private).Single().Invoke([parent.XamlRoot, profile,
             Array.Empty<Library>(), false, new AuthApi(client), true, true, false]);
-        foreach (var image in Descendants(Field<Grid>(editor, "_avatarPresetGrid")).OfType<Image>()) image.Source = null;
         var dialog = Field<ContentDialog>(editor, "_dialog"); var showing = dialog.ShowAsync();
         try
         {

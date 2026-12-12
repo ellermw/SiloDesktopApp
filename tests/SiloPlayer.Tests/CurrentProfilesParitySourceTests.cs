@@ -11,7 +11,7 @@ public sealed class CurrentProfilesParitySourceTests
         var request = new CreateProfileRequest
         {
             Name = "Alex",
-            Avatar = "preset:dicebear:identicon:cosmic-otter",
+            Avatar = "preset:farm-cow",
             IsChild = true,
             MaxContentRating = "PG",
             MaxPlaybackQuality = "1080p",
@@ -23,7 +23,7 @@ public sealed class CurrentProfilesParitySourceTests
             PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
         });
 
-        Assert.Contains("\"avatar\":\"preset:dicebear:identicon:cosmic-otter\"", json);
+        Assert.Contains("\"avatar\":\"preset:farm-cow\"", json);
         Assert.Contains("\"max_content_rating\":\"PG\"", json);
         Assert.Contains("\"max_playback_quality\":\"1080p\"", json);
         Assert.Contains("\"library_restrictions_enabled\":true", json);
@@ -36,7 +36,7 @@ public sealed class CurrentProfilesParitySourceTests
     {
         var editor = ReadRepoFile("src", "SiloPlayer", "Views", "Dialogs", "ProfileEditorDialog.cs");
 
-        Assert.Contains("Preset avatars", editor);
+        Assert.Contains("new FarmAvatarPicker(", editor);
         Assert.Contains("Custom upload", editor);
         Assert.Contains("Kids profile", editor);
         Assert.Contains("Maximum content rating", editor);

@@ -8,6 +8,8 @@ public class ProfilesResponse
     public bool MaxAdvisoryAgeSupported { get; set; }
     public bool RequireAdvisoryAgeSupported { get; set; }
     public bool RequestsAllowedSupported { get; set; }
+    /// <summary>Profile writes accept the bundled <c>preset:farm-</c> avatars (official #6220); absent on an older server.</summary>
+    public bool FarmAvatarsSupported { get; set; }
 }
 public class Profile
 {
