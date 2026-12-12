@@ -54,6 +54,7 @@ internal static class UiStallNativeFixture
             [typeof(CollectionsApi)] = () => new CollectionsApi(client),
             [typeof(UICustomizationService)] = () => new UICustomizationService(settingsApi),
             [typeof(TasteSeedViewModel)] = () => new TasteSeedViewModel(new RecommendationsApi(client)),
+            [typeof(RecommendationsViewModel)] = () => new RecommendationsViewModel(catalog, new RecommendationsApi(client)),
             [typeof(AuthService)] = () => auth, [typeof(EventChannelClient)] = () => events,
             [typeof(NavigationService)] = () => navigation,
             [typeof(SettingsService)] = () => settings, [typeof(SettingsApi)] = () => settingsApi,
@@ -173,6 +174,8 @@ internal static class UiStallNativeFixture
             Check(ReferenceEquals(successor, frame.Content) && !settings.Load().TasteSeedDismissedProfileIds.Contains(profileId),
                 "the retired picker redirected the frame or dismissed onboarding");
 
+            await VerifyTourPickerAsync(submit);
+
             auth.SetTokens("synthetic-access", "synthetic-refresh", 86400);
             auth.SetCurrentUser(new UserInfo { Id = "1", Username = "synthetic-admin", Role = "admin" });
             auth.SelectProfile("admin-profile", null, new Profile { Id = "admin-profile", Name = "Primary", IsPrimary = true });
@@ -203,6 +206,45 @@ internal static class UiStallNativeFixture
             frame.Navigate(typeof(Page));
             parent.Children.Remove(frame); await Task.Delay(100);
             field.SetValue(null, previous);
+        }
+
+        async Task VerifyTourPickerAsync(MethodInfo submit)
+        {
+            var previousOwner = client.CaptureIdentityContext();
+            auth.SelectProfile("tour-picker");
+            wire.RecommendationGenre = "Drama";
+            Check(navigation.Navigate<RecommendationsPage>(), "could not warm Recommendations");
+            var recommendations = (RecommendationsPage)frame.Content;
+            bool Showing(string genre) => recommendations.IsLoaded &&
+                recommendations.ViewModel.Rows.FirstOrDefault()?.Label == genre &&
+                recommendations.ViewModel.TasteProfile?.TopGenres.FirstOrDefault() == genre;
+            await Until(() => Showing("Drama"), "Recommendations did not warm both reads");
+
+            Check(navigation.Navigate<TasteSeedPage>(), "the tour picker was refused");
+            await Until(() => frame.Content is TasteSeedPage { IsLoaded: true }, "the tour picker did not mount");
+            typeof(TasteSeedPage).GetMethod("Cancel_Click", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(frame.Content, [frame.Content, new RoutedEventArgs()]);
+            await Until(() => frame.Content is HomePage { IsLoaded: true }, "Skip did not open Home");
+            navigation.GoBack();
+            await Until(() => ReferenceEquals(frame.Content, recommendations) && Showing("Drama"),
+                "Back after Skip did not return to the page before the picker");
+
+            Check(navigation.Navigate<Page>("tour-origin") && navigation.Navigate<TasteSeedPage>(), "could not replay the tour picker");
+            var tour = (TasteSeedPage)frame.Content;
+            await Until(() => tour.IsLoaded && tour.ViewModel.Items.Count == 3, "the tour choices did not load");
+            foreach (var item in tour.ViewModel.Items) tour.ViewModel.Toggle(item);
+            await (Task)submit.Invoke(tour, null)!;
+            await Until(() => ReferenceEquals(frame.Content, recommendations) && Showing("Comedy"),
+                "the tour save reused pre-save discover rows or taste profile");
+            wire.RecommendationGenre = "Mystery";
+            await Until(() => Showing("Mystery"), "the delayed server refresh did not reach both recommendation reads");
+
+            wire.RecommendationGenre = "Other";
+            WeakReferenceMessenger.Default.Send(new RecommendationsInvalidated(previousOwner));
+            await recommendations.ViewModel.LoadCommand.ExecuteAsync(null);
+            Check(Showing("Mystery"), "a retired profile invalidated the current recommendations");
+            navigation.GoBack();
+            Check(frame.Content.GetType() == typeof(Page), "Back after saving reopened the picker or lost its origin");
         }
 
         bool AdminMounted() => frame.Content is AdminShellPage { CurrentRoute: AdminRoute.Activity } shell &&
@@ -686,6 +728,7 @@ internal static class UiStallNativeFixture
         internal HeldResponse HomeUndo = new();
         internal volatile bool HomeSeriesDismissed;
         internal readonly HeldResponse TasteSubmit = new();
+        internal volatile string RecommendationGenre = "Drama";
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -742,10 +785,15 @@ internal static class UiStallNativeFixture
                     await HomeUndo.WaitAsync(ct);
                     HomeSeriesDismissed = false;
                     return new(HttpStatusCode.NoContent);
+                case "/api/v2/recommendations/discover":
+                    return Json($$"""{"items":[{"type":"cluster","title":"{{RecommendationGenre}}","items":[{{Movie}}]}]}""");
+                case "/api/v2/recommendations/taste-profile":
+                    return Json($$"""{"top_genres":["{{RecommendationGenre}}"],"favorite_directors":[],"signal_counts":{} }""");
                 case "/api/v2/recommendations/taste-seed/items":
                     return Json("""{"items":[{"content_id":"a","title":"A","type":"movie"},{"content_id":"b","title":"B","type":"movie"},{"content_id":"c","title":"C","type":"movie"}],"page":{"has_more":false}}""");
                 case "/api/v2/recommendations/taste-seed" when request.Method == HttpMethod.Post:
                     await TasteSubmit.WaitAsync(ct);
+                    RecommendationGenre = "Comedy";
                     return Json("""{"added":3}""");
                 case "/api/v2/events/ticket":
                     return new(HttpStatusCode.ServiceUnavailable); // Never upgrade a synthetic connection.

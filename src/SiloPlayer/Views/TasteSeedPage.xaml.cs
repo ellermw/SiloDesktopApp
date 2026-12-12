@@ -88,11 +88,11 @@ public sealed partial class TasteSeedPage : Page
         }
         else if (completed)
         {
-            App.Services.GetRequiredService<NavigationService>().Navigate<RecommendationsPage>();
+            App.Services.GetRequiredService<NavigationService>().NavigateReplacingCurrentEntry<RecommendationsPage>();
         }
         else
         {
-            App.Services.GetRequiredService<NavigationService>().Navigate<HomePage>();
+            App.Services.GetRequiredService<NavigationService>().NavigateReplacingCurrentEntry<HomePage>();
         }
     }
 

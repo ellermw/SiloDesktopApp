@@ -22,6 +22,9 @@ public sealed record MediaStateInvalidated(
 /// <summary>A captured profile's server-ordered Home preference was accepted.</summary>
 public sealed record HomePreferenceChanged(SiloPlayer.Core.Api.ApiRequestContext Context, bool ReloadLayout = false);
 
+/// <summary>The profile's discover rows and taste summary may have changed after a picker save.</summary>
+public sealed record RecommendationsInvalidated(SiloPlayer.Core.Api.ApiIdentityContext Owner);
+
 /// <summary>
 /// Reason a media surface changed. Used by subscribers to decide what to
 /// refresh. Matches the webui <c>mediaSurfaceRefresh</c> event taxonomy.

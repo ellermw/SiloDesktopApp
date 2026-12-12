@@ -1,14 +1,17 @@
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using CommunityToolkit.Mvvm.Messaging;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Home;
+using SiloPlayer.Messaging;
 
 namespace SiloPlayer.ViewModels;
 
 public partial class TasteSeedViewModel(RecommendationsApi recommendationsApi) : ObservableObject
 {
     private const int MinimumPicks = 3;
+    private static long _refreshGeneration;
     private CancellationTokenSource? _loadCts;
     private CancellationTokenSource? _loadMoreCts;
     private int? _nextOffset;
@@ -141,7 +144,10 @@ public partial class TasteSeedViewModel(RecommendationsApi recommendationsApi) :
         SetLocalizedMessage(nameof(ErrorMessage), () => null, value => ErrorMessage = value);
         try
         {
+            var owner = recommendationsApi.CaptureIdentityContext();
             var result = await recommendationsApi.SubmitTasteSeedAsync(newPicks);
+            if (recommendationsApi.CaptureIdentityContext() == owner)
+                _ = RefreshRecommendationsAsync(recommendationsApi, owner);
             SetLocalizedMessage(nameof(StatusMessage), () => SiloPlayer.Core.Localization.AppStrings.Get("web.home.tasteSeed.added", new Dictionary<string, object?> { ["count"] = result.Added }), value => StatusMessage = value ?? "");
             return true;
         }
@@ -153,6 +159,22 @@ public partial class TasteSeedViewModel(RecommendationsApi recommendationsApi) :
         finally
         {
             IsSaving = false;
+        }
+    }
+
+    // Invalidate before navigation, then cover slower server recomputations at the
+    // web client's offsets. Only the latest save outlives its picker visit.
+    private static async Task RefreshRecommendationsAsync(RecommendationsApi api, ApiIdentityContext owner)
+    {
+        var generation = ++_refreshGeneration;
+        WeakReferenceMessenger.Default.Send(new RecommendationsInvalidated(owner));
+        var previous = 0;
+        foreach (var seconds in new[] { 3, 15, 45, 125, 245 })
+        {
+            await Task.Delay(TimeSpan.FromSeconds(seconds - previous));
+            if (generation != _refreshGeneration || api.CaptureIdentityContext() != owner) return;
+            WeakReferenceMessenger.Default.Send(new RecommendationsInvalidated(owner));
+            previous = seconds;
         }
     }
 

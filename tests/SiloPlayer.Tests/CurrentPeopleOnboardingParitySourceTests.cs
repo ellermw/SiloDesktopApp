@@ -99,8 +99,8 @@ public sealed class CurrentPeopleOnboardingParitySourceTests
         Assert.Contains("Cancel_Click(object sender, RoutedEventArgs e)\n        => ReturnFromPicker(completed: false);", picker);
         Assert.Contains("ReturnFromPicker(completed: true);", picker);
         Assert.Contains("if (_returningFromSettings)\n        {\n            App.Services.GetRequiredService<NavigationService>().NavigateImmediately(typeof(SettingsPage), \"Playback\");", picker);
-        Assert.Contains("else if (completed)\n        {\n            App.Services.GetRequiredService<NavigationService>().Navigate<RecommendationsPage>();", picker);
-        Assert.Contains("else\n        {\n            App.Services.GetRequiredService<NavigationService>().Navigate<HomePage>();", picker);
+        Assert.Contains("else if (completed)\n        {\n            App.Services.GetRequiredService<NavigationService>().NavigateReplacingCurrentEntry<RecommendationsPage>();", picker);
+        Assert.Contains("else\n        {\n            App.Services.GetRequiredService<NavigationService>().NavigateReplacingCurrentEntry<HomePage>();", picker);
     }
 
     [Fact]

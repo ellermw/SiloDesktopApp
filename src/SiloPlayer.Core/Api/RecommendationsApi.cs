@@ -6,6 +6,7 @@ namespace SiloPlayer.Core.Api;
 public class RecommendationsApi(SiloApiClient client)
 {
     public ApiRequestContext CaptureContext() => client.CaptureContext();
+    public ApiIdentityContext CaptureIdentityContext() => client.CaptureIdentityContext();
     public bool IsCurrentContext(ApiRequestContext context) => client.IsCurrentContext(context);
     public async Task<RecommendationsResponse> GetForYouRowsAsync(CancellationToken ct = default)
         => new() { Rows = (await client.GetAsync<BrowseCollection<RecommendationRow>>("/api/v2/recommendations/for-you/rows", ct)).Items };
