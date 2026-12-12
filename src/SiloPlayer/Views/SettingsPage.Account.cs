@@ -789,7 +789,11 @@ public sealed partial class SettingsPage
 
                 foreach (var profile in profiles)
                 {
-                    var profileButton = new Button { Content = profile.Name, MinHeight = 40 };
+                    var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+                    content.Children.Add(SiloPlayer.Controls.ProfilePicture.Create(profile.Name, profile.AvatarUrl, 24));
+                    content.Children.Add(new TextBlock { Text = profile.Name, VerticalAlignment = VerticalAlignment.Center });
+                    var profileButton = new Button { Content = content, MinHeight = 40 };
+                    Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(profileButton, profile.Name);
                     profileButton.Click += (_, _) =>
                     {
                         selectedProfile = profile;

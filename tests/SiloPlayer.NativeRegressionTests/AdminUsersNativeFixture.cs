@@ -140,8 +140,8 @@ internal static class AdminUsersNativeFixture
             if (!path.StartsWith("/api/v2/admin/users/2/", StringComparison.Ordinal) && path != "/api/v2/admin/sessions" && path != "/api/v2/admin/playback-history" && !path.EndsWith("/usage", StringComparison.Ordinal)
                 && path != "/api/v2/settings/contract" && !path.EndsWith("/plugins/installations", StringComparison.Ordinal)) return null;
             if (path.EndsWith("/profiles", StringComparison.Ordinal))
-                return Items("{\"id\":\"p2\",\"name\":\"Primary\",\"is_primary\":true,\"is_child\":false,\"has_pin\":true,\"avatar\":null,\"last_seen_at\":\"" + ProfileSeenA + "\"}," +
-                    "{\"id\":\"p3\",\"name\":\"Kids\",\"is_primary\":false,\"is_child\":true,\"has_pin\":false,\"avatar\":null,\"last_seen_at\":\"" + ProfileSeenB + "\"}," +
+                return Items("{\"id\":\"p2\",\"name\":\"Primary\",\"is_primary\":true,\"is_child\":false,\"has_pin\":true,\"avatar\":null,\"avatar_url\":\"/fixture-pictures/primary.png\",\"last_seen_at\":\"" + ProfileSeenA + "\"}," +
+                    "{\"id\":\"p3\",\"name\":\"Kids\",\"is_primary\":false,\"is_child\":true,\"has_pin\":false,\"avatar\":null,\"avatar_url\":\"/fixture-pictures/missing.png\",\"last_seen_at\":\"" + ProfileSeenB + "\"}," +
                     "{\"id\":\"p4\",\"name\":\"Guest room TV\",\"is_primary\":false,\"is_child\":false,\"has_pin\":true,\"avatar\":null}");
             if (path == "/api/v2/admin/sessions" && LivePositionRows is { } liveRows)
             {
@@ -216,6 +216,7 @@ internal static class AdminUsersNativeFixture
         {
             var path = request.RequestUri!.AbsolutePath;
             Requests.Enqueue(request.Method + " " + request.RequestUri.PathAndQuery);
+            if (ProfilePictureProbe.Answer(request) is { } picture) return picture;
             if (GroupCapability != null && path == "/api/v2/admin/plugins/capabilities")
                 return GroupCapability == "404"
                     ? new(HttpStatusCode.NotFound) { Content = new StringContent("""{"type":"not_found","title":"Not found","status":404}""", Encoding.UTF8, "application/json") }
@@ -452,7 +453,7 @@ internal static class AdminUsersNativeFixture
         var navigation = new NavigationService();
         var clock = new AdminLivePositionFixtureClock();
         var services = new ServiceCollection().AddSingleton(client).AddSingleton(auth).AddSingleton(authority).AddSingleton(monitor).AddSingleton(store)
-            .AddSingleton(navigation).AddSingleton(new ToastService()).AddSingleton(new SettingsService(Program.ResultDirectory)).AddAdminUsers()
+            .AddSingleton(navigation).AddSingleton(new ToastService()).AddSingleton(new SettingsService(Program.ResultDirectory)).AddAdminUsers().AddSingleton(http).AddSingleton(new ImageService(Path.Combine(Program.ResultDirectory, "profile-pictures")))
             .AddSingleton<SettingsApi>().AddSingleton<ThemeService>().AddSingleton<AccessibilityService>()
             .AddSingleton(new AdminUserAvatarImages(http)).AddSingleton(new AuthApi(client)).AddSingleton<TimeProvider>(clock);
         await using var provider = services.BuildServiceProvider();
@@ -1229,6 +1230,14 @@ internal static class AdminUsersNativeFixture
             await SettledAsync(() => Ready(users));
             await Task.Delay(300);
         }
+        // Official InitialAvatar: the profile's picture over its initial, and the initial alone when it cannot be opened.
+        async Task ProfilePicturesAsync(string tab)
+        {
+            await SettledAsync(() => ProfilePictureProbe.Faces(body) is { Length: 2 } faces && faces.Count(ProfilePictureProbe.Opened) == 1);
+            var faces = ProfilePictureProbe.Faces(body);
+            Check(ProfilePictureProbe.Opened(faces[0]) && !ProfilePictureProbe.Opened(faces[1]) && new[] { "K", "G" }.All(initial => Descendants(body).OfType<TextBlock>().Any(text => text.Text == initial)),
+                tab + " draws each profile's picture, with the initial where there is none or it fails");
+        }
         async Task Shot(string name, int width, int height, double scale = 1)
         {
             Resize(window, width, height);
@@ -1313,9 +1322,10 @@ internal static class AdminUsersNativeFixture
             foreach (var tab in new[] { "overview", "profiles", "access", "sign-in", "activity", "downloads", "preferences" })
             {
                 await Show("2", tab);
+                if (tab is "overview" or "profiles") await ProfilePicturesAsync(tab);
                 await Shot("users-detail-" + tab, 1440, 900);
                 await Shot("users-detail-" + tab, 1024, 768);
-                if (tab is "overview" or "access" or "downloads" or "sign-in") await Shot("users-detail-" + tab, 560, 900);
+                if (tab is "overview" or "profiles" or "access" or "downloads" or "sign-in") await Shot("users-detail-" + tab, 560, 900);
             }
             await Show("2", "sign-in");
             var review = (AdminUserReview)Field(users, "_review")!;

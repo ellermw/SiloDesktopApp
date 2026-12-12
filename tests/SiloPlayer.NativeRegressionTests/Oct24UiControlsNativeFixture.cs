@@ -43,7 +43,8 @@ internal static class Oct24UiControlsNativeFixture
             .AddSingleton(vm).AddSingleton(collections).AddSingleton(collectionsVm).AddSingleton(new PeopleApi(client))
             .AddSingleton(new NavigationService()).AddSingleton(new RequestsApi(client)).AddSingleton(new RecommendationsApi(client))
             .AddSingleton(new MediaMaintenanceApi(client)).AddSingleton(new CardOverlayService(settings)).AddSingleton(new UICustomizationService(settings))
-            .AddSingleton(new ToastService()).BuildServiceProvider();
+            .AddSingleton(new ToastService())
+            .AddSingleton(http).AddSingleton(new ImageService(Path.Combine(Program.ResultDirectory, "profile-pictures"))).BuildServiceProvider();
         slot.SetValue(null, new Services(services, previous));
         var attached = new List<FrameworkElement>();
         try
@@ -172,6 +173,19 @@ internal static class Oct24UiControlsNativeFixture
             if (mode == "recovery") Check(texts.Contains("/login?local=1"), "Recovery login route missing when password form is disabled.");
             await MediaParityNativeFixture.CaptureAsync(host, "oct24-connect-apps-" + mode + ".png");
         }
+        // The profile choices of a Jellyfin sign-in: the profile's picture, and its initial when the picture cannot be had.
+        wire.SignInMode = "password"; wire.PictureProfiles = true;
+        await (Task)Call(page, "LoadConnectAppsAsync")!;
+        await Until(() => ProfilePictureProbe.Faces(host) is { Length: 2 } faces && ProfilePictureProbe.Opened(faces[0]));
+        await Task.Delay(400);
+        var choices = ProfilePictureProbe.Faces(host);
+        Check(ProfilePictureProbe.Opened(choices[0]) && !ProfilePictureProbe.Opened(choices[1])
+            && All<TextBlock>(host).Any(t => t.Text == "R") && All<Button>(host).Count(b => AutomationProperties.GetName(b) is "Primary" or "Robin") == 2,
+            "Connect Apps profile buttons do not draw each profile's picture over its initial.");
+        await MediaParityNativeFixture.CaptureAsync(host, "connect-apps-profile-pictures.png");
+        host.Width = 420; await Task.Delay(200);
+        await MediaParityNativeFixture.CaptureAsync(host, "connect-apps-profile-pictures-narrow.png");
+        host.Width = 850; wire.PictureProfiles = false; wire.SignInMode = "oauth";
         var provider = new WatchProviderCardViewModel(new() { Key = "fixture", DisplayName = "Fixture provider" })
             { Connection = new() { Connected = true, Capabilities = new() { ExportUnwatched = true }, ExportUnwatchedEnabled = true }, SettingsExpanded = true };
         var card = (Border)Call(page, "BuildWatchProviderCard", provider)!;
@@ -228,6 +242,7 @@ internal static class Oct24UiControlsNativeFixture
     private sealed class Wire : HttpMessageHandler
     {
         public JsonElement? MetadataPatch; public int UnexpectedWrites; public string SignInMode = "oauth";
+        public bool PictureProfiles;
         public bool HoldProviders, ProviderStarted; public TaskCompletionSource? Release;
         public int ExtraCollections, AggregateReads;
         private static HttpResponseMessage Ok(object body) => new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(body)) };
@@ -235,6 +250,7 @@ internal static class Oct24UiControlsNativeFixture
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var path = request.RequestUri!.AbsolutePath;
+            if (ProfilePictureProbe.Answer(request) is { } picture) return picture;
             if (request.Method == HttpMethod.Patch && path.EndsWith("/metadata")) { MetadataPatch = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct)).RootElement.Clone(); return Ok(new { }); }
             if (request.Method != HttpMethod.Get) { UnexpectedWrites++; return new(HttpStatusCode.BadRequest) { Content = new StringContent("{\"message\":\"Unexpected fixture mutation\"}") }; }
             if (path == "/api/v2/auth/providers")
@@ -244,6 +260,9 @@ internal static class Oct24UiControlsNativeFixture
             }
             if (path == "/api/v2/account/identities") return Ok(new { items = new[] { new { provider_id = SignInMode is "disabled" or "recovery" ? "" : "provider", provider_name = "Fixture provider", username = "directory-user" } } });
             if (path == "/api/v2/compat/connect-info") return Ok(new { account = new { password_login_available = SignInMode is "password" or "recovery" }, jellyfin = new { enabled = true, public_url = "https://compat.fixture.invalid" } });
+            if (path == "/api/v2/profiles" && PictureProfiles) return Ok(new { items = new[] {
+                new { id = "fixture", name = "Primary", is_primary = true, avatar_url = "/fixture-pictures/primary.png" },
+                new { id = "second", name = "Robin", is_primary = false, avatar_url = "/fixture-pictures/missing.png" } } });
             if (path == "/api/v2/profiles") return Ok(new { items = new[] { new { id = "fixture", name = "Primary", is_primary = true } } });
             if (path == "/api/v2/system/identity") return Ok(new { server_id = "same" });
             if (path == "/api/v2/collections/server") { AggregateReads++; return Ok(new { libraries = new[] { new { library_id = 1, library_name = "One", total_count = 25 + ExtraCollections, collections = Entries("one-", 20) }, new { library_id = 2, library_name = "Two", total_count = 25 + ExtraCollections, collections = Entries("two-", 20) } } }); }

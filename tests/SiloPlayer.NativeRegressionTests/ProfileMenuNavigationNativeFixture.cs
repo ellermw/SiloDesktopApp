@@ -88,6 +88,11 @@ internal static class ProfileMenuNavigationNativeFixture
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TRANSPARENT_ON_MONITOR") == "1") TransparentFixtureWindow.Configure(window);
             window.AppWindow.Move(new(x, y)); window.AppWindow.ResizeClient(new(width, height)); window.AppWindow.Show(false);
             await Task.Delay(160); window.RestoreMainPane(); navigation.Navigate<Page>();
+            if (Environment.GetEnvironmentVariable("SILO_PROFILE_MENU_CASE") == "header-picture")
+            {
+                await HeaderPictureAsync(window, auth, wire);
+                return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "audiobook-mini-sidebar")
             {
                 await AudiobookMiniBarNarrowNativeFixture.CaptureSidebarAsync(window, provider.GetRequiredService<PlayerService>());
@@ -277,6 +282,61 @@ internal static class ProfileMenuNavigationNativeFixture
         await Task.Delay(300);
     }
 
+    /// <summary>The narrow header's profile button draws the profile's picture as the wide header does, and its initial without one.</summary>
+    private static async Task HeaderPictureAsync(MainWindow window, AuthService auth, Wire wire)
+    {
+        var root = (FrameworkElement)window.Content;
+        var button = (Button)root.FindName("MobileProfileButton");
+        var face = (Microsoft.UI.Xaml.Shapes.Ellipse)root.FindName("MobileProfileAvatarImage");
+        var wide = (Microsoft.UI.Xaml.Shapes.Ellipse)root.FindName("ProfileAvatarImage");
+        var apply = typeof(MainWindow).GetMethod("ApplyProfileAvatarAsync", Instance)!;
+        ((TextBlock)root.FindName("MobileProfileInitialText")).Text = "F";
+        await Task.Delay(300);
+        if (button.ActualWidth <= 0) throw new InvalidOperationException("The narrow header is not shown at this width.");
+        const string pictures = "https://profile-menu.fixture.invalid/fixture-pictures/";
+        await (Task)apply.Invoke(window, [pictures + "first.png"])!;
+        await Until(() => face.Visibility == Visibility.Visible && ProfilePictureProbe.Opened(face));
+        await MediaParityNativeFixture.CaptureAsync(button, "header-profile-picture.png");
+        await MediaParityNativeFixture.CaptureAsync((FrameworkElement)root.FindName("MobileShellHeader"), "header-picture.png");
+        await (Task)apply.Invoke(window, [pictures + "missing.png"])!;
+        await Task.Delay(400);
+        if (face.Visibility != Visibility.Collapsed || wide.Visibility != Visibility.Collapsed)
+            throw new InvalidOperationException("A picture that cannot be had leaves another profile's picture in the header.");
+        await MediaParityNativeFixture.CaptureAsync(button, "header-profile-initial.png");
+        await MediaParityNativeFixture.CaptureAsync((FrameworkElement)root.FindName("MobileShellHeader"), "header-initial.png");
+
+        var menu = (Microsoft.UI.Xaml.Shapes.Ellipse)root.FindName("ProfileDropdownAvatarImage");
+        void CheckCleared()
+        {
+            if (new[] { face, wide, menu }.Any(image => image.Visibility != Visibility.Collapsed || image.Fill is ImageBrush { ImageSource: not null }))
+                throw new InvalidOperationException("A retired profile picture remains in the shell.");
+        }
+        await (Task)apply.Invoke(window, [pictures + "first.png"])!;
+        await Until(() => ProfilePictureProbe.Opened(face));
+        window.HideMainNavigation();
+        CheckCleared();
+
+        // Re-enter First without a household result that could replace the held picture.
+        wire.ProfileCount = 0;
+        window.ShowMainNavigation();
+        var pending = (Task)apply.Invoke(window, [pictures + $"held-{Guid.NewGuid():N}.png"])!;
+        try
+        {
+            await Until(() => wire.PictureStarted.Task.IsCompleted);
+            window.HideMainNavigation();
+            wire.FailProfiles = true;
+            auth.SelectProfile("second", profile: new() { Id = "second", Name = "Second" });
+            window.ShowMainNavigation();
+            CheckCleared();
+            if (new[] { "MobileProfileInitialText", "ProfileInitialText", "ProfileDropdownInitial" }.Any(name => ((TextBlock)root.FindName(name)).Text != "S"))
+                throw new InvalidOperationException("The new shell did not immediately show Second's initial.");
+            await Until(() => wire.HouseholdFailed.Task.IsCompleted);
+        }
+        finally { wire.ReleasePicture.TrySetResult(); }
+        await pending;
+        CheckCleared();
+        Program.Log("PASS: the narrow header draws the profile's picture, and the initial when it cannot be had.");
+    }
     private static void Click(Button button) => ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)).Invoke();
     private static async Task Until(Func<bool> ready)
     { for (var i = 0; i < 240 && !ready(); i++) await Task.Delay(25); if (!ready()) throw new InvalidOperationException("Profile menu navigation failed to reach its destination."); }
@@ -293,12 +353,26 @@ internal static class ProfileMenuNavigationNativeFixture
         internal int Logouts, ProfileCount = 2;
         internal int? Maximum;
         internal bool PrimaryPin, FailProfiles;
+        internal readonly TaskCompletionSource PictureStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource ReleasePicture = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource HouseholdFailed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private async Task<HttpResponseMessage> HoldPictureAsync(HttpRequestMessage request)
+        {
+            PictureStarted.TrySetResult();
+            await ReleasePicture.Task.ConfigureAwait(false);
+            return ProfilePictureProbe.Answer(request)!;
+        }
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             if (request.RequestUri?.Host != "profile-menu.fixture.invalid") throw new InvalidOperationException("External network access blocked.");
             var path = request.RequestUri.AbsolutePath;
+            if (path.StartsWith("/fixture-pictures/held-", StringComparison.Ordinal)) return HoldPictureAsync(request);
+            if (ProfilePictureProbe.Answer(request) is { } picture) return Task.FromResult(picture);
             if (path == "/api/v2/profiles" && FailProfiles)
+            {
+                HouseholdFailed.TrySetResult();
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("{}") });
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "issues-list" && path.StartsWith("/api/v2/issues", StringComparison.Ordinal))
                 return IssuesListNativeFixture.RespondSidebarAsync(request, ct);
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY")?.StartsWith("sidebar-review-", StringComparison.Ordinal) == true)

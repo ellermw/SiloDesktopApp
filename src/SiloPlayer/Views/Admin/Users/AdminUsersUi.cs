@@ -183,8 +183,8 @@ internal static class AdminUsersUi
         (Color.FromArgb(255, 0x0E, 0xA5, 0xE9), Color.FromArgb(255, 0x25, 0x63, 0xEB)),   // sky-500 → blue-600
     ];
 
-    /// <summary>Official InitialAvatar: the name's first character on one of five gradients picked by <paramref name="seed"/>; "?" when there is none.</summary>
-    internal static Border Avatar(string name, long seed, bool large = false, double? size = null)
+    /// <summary>Official InitialAvatar: the name's first character on one of five gradients picked by <paramref name="seed"/>; "?" when there is none. A picture lies over it once it has opened.</summary>
+    internal static Border Avatar(string name, long seed, bool large = false, double? size = null, string? picture = null)
     {
         var diameter = size ?? (large ? 64 : 32);
         var (start, end) = Gradients[(int)(Math.Abs(seed) % Gradients.Length)];
@@ -196,7 +196,12 @@ internal static class AdminUsersUi
             Text = initial, FontSize = Math.Round(diameter * (large ? 0.42 : 0.44)), FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(Colors.White),
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, IsTextScaleFactorEnabled = false,
         };
-        var avatar = new Border { Width = diameter, Height = diameter, Background = brush, Child = glyph, VerticalAlignment = VerticalAlignment.Center };
+        UIElement child = glyph;
+        if (SiloPlayer.Controls.ProfilePicture.Face(picture, diameter) is { } face)
+        {
+            var layers = new Grid(); layers.Children.Add(glyph); layers.Children.Add(face); child = layers;
+        }
+        var avatar = new Border { Width = diameter, Height = diameter, Background = brush, Child = child, VerticalAlignment = VerticalAlignment.Center };
         RoundedBadge.SetRadius(avatar, 999);
         AutomationProperties.SetAccessibilityView(avatar, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
         return avatar;

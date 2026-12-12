@@ -30,7 +30,7 @@ internal static partial class TitleAllowancesNativeFixture
         auth.SetTokens("fixture-access", "fixture-refresh", 3600);
         auth.SetCurrentUser(new() { Id = "fixture", Role = "user", Username = "Fixture" });
         auth.SelectProfile("primary", "fixture-proof", new() { Id = "primary", Name = "Primary", IsPrimary = true, HasPin = true });
-        var services = new Services(original, client, auth); slot.SetValue(null, services);
+        var services = new Services(original, client, auth, http); slot.SetValue(null, services);
         try
         {
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "title-allowances-header")
@@ -39,6 +39,7 @@ internal static partial class TitleAllowancesNativeFixture
             }
             await Detail(parent, wire, client, auth);
             await Collections(parent, wire, client, auth);
+            await LongProfileNames(parent, wire, client, auth);
             await CollectionEditor(parent, wire);
             // Official #5951 first: the profile Access check below stops at a button text that is not the one it waits for.
             await ServerCollections(parent, wire, client, auth);
@@ -85,6 +86,8 @@ internal static partial class TitleAllowancesNativeFixture
             Toggle(Descendants(dialog).OfType<CheckBox>().Single(check => Equals(check.Tag, "explicit")));
             await Until(() => wire.Writes.Contains("DELETE /api/v2/profiles/explicit/allowed-titles/movie%3Afixture"));
             await Until(() => Descendants(dialog).OfType<CheckBox>().Any(check => Equals(check.Tag, "explicit") && check.IsChecked == false));
+            // The household profile's picture; the rows the household does not name keep their initials.
+            await Until(() => ProfilePictureProbe.Faces(dialog) is [var face] && ProfilePictureProbe.Opened(face));
             await MediaParityNativeFixture.CaptureAsync(dialog, "title-allowances-dialog.png");
             // A visible retained checkbox must not mutate after access retirement.
             var retained = Descendants(dialog).OfType<CheckBox>().Single(check => Equals(check.Tag, "above"));
@@ -137,6 +140,7 @@ internal static partial class TitleAllowancesNativeFixture
         {
             foreach (var kind in new[] { "manual", "smart", "synced" })
             {
+                wire.Picture = kind == "synced" ? "/fixture-pictures/missing.png" : "/fixture-pictures/limited.png";
                 var collection = new Collection { Id = "c-" + kind, Name = "Family " + kind, CreatorProfileId = "primary", CollectionType = kind };
                 var card = (Border)Call(page, "BuildCollectionCard", collection)!;
                 parent.Children.Add(card); await Task.Delay(40);
@@ -172,6 +176,10 @@ internal static partial class TitleAllowancesNativeFixture
                     Check(wire.CopyBodies.Last().GetProperty("collection_id").GetString() == collection.Id, "Copy body differs from collection.");
                     await Until(() => Descendants(dialog).OfType<TextBlock>().Any(text => text.Text == "2 titles newly allowed"));
                 }
+                if (kind == "synced") await Task.Delay(600);
+                else await Until(() => ProfilePictureProbe.Faces(dialog) is [var opened] && ProfilePictureProbe.Opened(opened));
+                Check(ProfilePictureProbe.Faces(dialog) is [var drawn] && ProfilePictureProbe.Opened(drawn) == (kind != "synced")
+                    && Descendants(dialog).OfType<TextBlock>().Any(text => text.Text == "L"), "Collection dialog profile picture or its initial is wrong: " + kind);
                 await MediaParityNativeFixture.CaptureAsync(dialog, "collection-allowance-" + kind + ".png");
                 dialog.Hide(); await Task.Delay(60); parent.Children.Remove(card);
             }
@@ -187,6 +195,52 @@ internal static partial class TitleAllowancesNativeFixture
             Program.Log("PASS native owned collection card menus: live manual PUT/DELETE, smart and synced copy bodies/counts; shared menu excluded.");
         }
         finally { parent.Children.Remove(page); }
+    }
+
+    private const string NamePrefix = "Limited profile with the same long household display name ";
+    private const string NameA = NamePrefix + "East", NameB = NamePrefix + "West";
+
+    private static async Task LongProfileNames(StackPanel parent, Wire wire, SiloApiClient client, AuthService auth)
+    {
+        wire.LongNames = true;
+        try
+        {
+            var session = new TitleAllowanceSession(client, auth.SelectedProfile, () => true);
+            Check(await session.LoadAsync(), "Long-name household was not loaded.");
+            foreach (var dialog in new ContentDialog[]
+            {
+                new AllowTitleDialog(session, "movie:fixture", "Movie"),
+                new AllowCollectionDialog(session, new Collection { Id = "manual", Name = "Live", CreatorProfileId = "primary", CollectionType = "manual" }),
+                new AllowCollectionDialog(session, new Collection { Id = "smart", Name = "Copy", CreatorProfileId = "primary", CollectionType = "smart" }),
+            })
+            {
+                dialog.XamlRoot = parent.XamlRoot;
+                var viewer = (ScrollViewer)dialog.Content;
+                viewer.Width = 300;
+                var showing = dialog.ShowAsync();
+                try
+                {
+                    TextBlock[] Names() => Descendants(viewer).OfType<TextBlock>().Where(text => text.Text is NameA or NameB).ToArray();
+                    await Until(() => Names().Length == 2);
+                    var names = Names();
+                    Check(names[0].Text != names[1].Text, "Allowance recipients lost their distinguishing suffixes.");
+                    foreach (var scale in new[] { 1.0, 1.75 })
+                    {
+                        foreach (var name in names) name.FontSize = 14 * scale;
+                        viewer.UpdateLayout();
+                        foreach (var name in names)
+                        {
+                            var left = name.TransformToVisual(viewer).TransformPoint(new(0, 0)).X;
+                            Check(left >= 0 && name.ActualWidth > 0 && left + name.ActualWidth <= viewer.ActualWidth + 1 &&
+                                name.ActualHeight > name.FontSize * 1.75 && !name.IsTextTrimmed,
+                                $"{dialog.Title}: profile name did not wrap within the narrow dialog at {scale}x.");
+                        }
+                    }
+                }
+                finally { dialog.Hide(); await showing; }
+            }
+        }
+        finally { wire.LongNames = false; }
     }
 
     private static async Task ProfileAccess(StackPanel parent, Wire wire, SiloApiClient client)
@@ -292,11 +346,12 @@ internal static partial class TitleAllowancesNativeFixture
     {
         private readonly IServiceProvider _original;
         private readonly Dictionary<Type, object> _values;
-        internal Services(IServiceProvider original, SiloApiClient client, AuthService auth)
+        internal Services(IServiceProvider original, SiloApiClient client, AuthService auth, HttpClient http)
         {
             _original = original; var catalog = new CatalogApi(client); var collections = new CollectionsApi(client);
             var cache = new ItemDetailPrefetchCache(catalog, auth);
             _values = new() { [typeof(SiloApiClient)] = client, [typeof(AuthService)] = auth, [typeof(AuthApi)] = new AuthApi(client),
+                [typeof(HttpClient)] = http, [typeof(ImageService)] = new ImageService(Path.Combine(Program.ResultDirectory, "profile-pictures")),
                 [typeof(CatalogApi)] = catalog, [typeof(CollectionsApi)] = collections, [typeof(ItemDetailPrefetchCache)] = cache,
                 [typeof(UICustomizationService)] = new UICustomizationService(new SettingsApi(client)),
                 [typeof(CollectionEditorViewModel)] = new CollectionEditorViewModel(collections, catalog, new SettingsApi(client), auth),
@@ -322,6 +377,8 @@ internal static partial class TitleAllowancesNativeFixture
         internal bool FailTitleStates, FailCollections, EmptyFirstTitlePage, HoldStates, FailMutation, FailCopy, FailSearch;
         internal int CapabilityReads, HeldReads; internal TaskCompletionSource? Gate;
         internal List<string> Writes = [], Reads = [];
+        internal string Picture = "/fixture-pictures/limited.png";
+        internal bool LongNames;
         internal List<JsonElement> CopyBodies = [];
         private readonly HashSet<string> _titles = ["explicit"], _pausedRemoved = [];
         private readonly HashSet<(string Profile, string Id)> _collections = [];
@@ -329,6 +386,7 @@ internal static partial class TitleAllowancesNativeFixture
         {
             if (request.RequestUri!.Host != "title-allowances.fixture.invalid") throw new InvalidOperationException("External request blocked.");
             var path = request.RequestUri.AbsolutePath; var query = request.RequestUri.Query;
+            if (ProfilePictureProbe.Answer(request) is { } picture) return picture;
             if (RaceMode) return await RaceResponseAsync(request);
             if (request.Method != HttpMethod.Get)
             {
@@ -370,9 +428,13 @@ internal static partial class TitleAllowancesNativeFixture
                 ++CapabilityReads;
                 return OmitServerCollections ? Json(new { state = Capability }) : Json(new { state = Capability, server_collections = ServerCollections });
             }
-            if (path == "/api/v2/profiles") return Json(new { items = new object[] { new { id = "primary", name = "Primary", is_primary = true }, new { id = "above", name = "Limited", max_content_rating = "PG" } } });
+            if (LongNames && path == "/api/v2/profiles") return Json(new { items = new object[] {
+                new { id = "primary", name = "Primary", is_primary = true }, new { id = "above", name = NameA, max_content_rating = "PG" },
+                new { id = "explicit", name = NameB, max_content_rating = "PG" } } });
+            if (path == "/api/v2/profiles") return Json(new { items = new object[] { new { id = "primary", name = "Primary", is_primary = true }, new { id = "above", name = "Limited", max_content_rating = "PG", avatar_url = Picture } } });
             if (path.EndsWith("title-allowances"))
             {
+                if (LongNames) return Json(new { items = new[] { State("above", NameA, "above_limit"), State("explicit", NameB, "above_limit") } });
                 if (HoldStates && Gate != null) { ++HeldReads; await Gate.Task; }
                 if (FailTitleStates) return Json(new { detail = "Synthetic failed standing" }, HttpStatusCode.InternalServerError);
                 return Json(new { items = new[] { State("within", "Within", "within_limits"), State("above", "Above", _titles.Contains("above") ? "allowed" : "above_limit"),

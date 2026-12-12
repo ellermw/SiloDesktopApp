@@ -21,6 +21,9 @@ public sealed class TitleAllowanceSession
     public bool IsPrimary { get; }
     public bool IsCurrent => IsPrimary && !_ct.IsCancellationRequested && _client.IsCurrentContext(Owner) && _navigationCurrent();
     public IReadOnlyList<Profile> LimitedProfiles { get; private set; } = [];
+    private IReadOnlyList<Profile> _household = [];
+    /// <summary>A household profile's picture address, for a row the server names only by ID.</summary>
+    public string? AvatarUrl(string profileId) => _household.FirstOrDefault(profile => profile.Id == profileId)?.AvatarUrl;
     public bool Available { get; private set; }
     /// <summary>
     /// Official #5951: the server keeps allowances and reports <c>server_collections</c>, so a visible server collection can be
@@ -71,6 +74,7 @@ public sealed class TitleAllowanceSession
         var household = await RunAsync((api, owner, ct) => api.GetProfilesAsync(owner, ct));
         // Revalidate primary against the household read rather than trusting a retained profile model.
         if (!household.Profiles.Any(profile => profile.Id == Owner.ProfileId && profile.IsPrimary)) return false;
+        _household = household.Profiles;
         LimitedProfiles = household.Profiles.Where(profile => profile.Id != Owner.ProfileId && HasLimit(profile)).ToArray();
         if (LimitedProfiles.Count == 0) return false;
         var capability = await RunAsync((api, owner, ct) => api.GetCapabilityAsync(owner, ct));
