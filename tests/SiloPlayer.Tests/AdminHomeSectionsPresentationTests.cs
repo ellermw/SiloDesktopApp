@@ -239,6 +239,27 @@ public sealed partial class AdminHomeSectionsPresentationTests
         Assert.False(AdminHomeSectionsRules.IsMdbListList("https://mdblist.com:8443/lists/a")); Assert.False(AdminHomeSectionsRules.IsMdbListList("https://mdblist.com/other"));
     }
 
+    [Theory]
+    [InlineData("""{"sort":"title"}""", "title", "desc")]
+    [InlineData("""{"sort":"title","order":1}""", "title", "desc")]
+    [InlineData("""{"sort":"title","order":"invalid"}""", "title", "asc")]
+    [InlineData("""{"sort":"title","order":"desc"}""", "title", "desc")]
+    [InlineData("""{"sort":"year","order":"asc"}""", "year", "asc")]
+    [InlineData("""{"sort":{"field":"content_rating"}}""", "content_rating", "asc")]
+    public void ChangingOnlyRuleLibrariesPreservesTheEffectiveSort(string json, string field, string order)
+    {
+        var config = Config(json);
+        config["filter_library_id"] = 1L;
+        AdminHomeSectionsRules.SetQueryLibraryIdsInPlace(config, [2]);
+
+        var saved = AdminHomeSectionsRules.UpdateConfig("custom_filter", config);
+        Assert.Equal("[2]", saved["library_ids"]!.ToJsonString());
+        Assert.False(saved.ContainsKey("filter_library_id"));
+        Assert.False(saved.ContainsKey("order"));
+        Assert.Equal(field, saved["sort"]!["field"]!.GetValue<string>());
+        Assert.Equal(order, saved["sort"]!["order"]!.GetValue<string>());
+    }
+
     [Fact]
     public void ARuleRowsConfigFoldsLegacyKeysInPlaceAndKeepsRecipeMetadata()
     {

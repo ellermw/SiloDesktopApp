@@ -229,7 +229,12 @@ public static class AdminHomeSectionsRules
         foreach (var group in groups.OfType<JsonObject>()) group["match"] = Text(group["match"]) == "any" ? "any" : "all";
         string field, order;
         if (config["sort"] is JsonObject sort) { field = Text(sort["field"]) is { Length: > 0 } f ? f : "added_at"; order = Text(sort["order"]) is "asc" or "desc" ? Text(sort["order"])! : DefaultSortOrder(field); }
-        else { field = Text(config["sort"]) is { Length: > 0 } f ? f : "added_at"; order = Text(config["order"]) is "asc" or "desc" ? Text(config["order"])! : DefaultSortOrder(field); }
+        else
+        {
+            field = Text(config["sort"]) is { Length: > 0 } f ? f : "added_at";
+            order = Text(config["order"]) ?? "desc";
+            if (order is not ("asc" or "desc")) order = DefaultSortOrder(field);
+        }
         config.Remove("filter_type"); config.Remove("filter_library_id"); config.Remove("filter_library_ids"); config.Remove("order");
         config["library_ids"] = new JsonArray(libraries.Select(id => (JsonNode)JsonValue.Create(id)!).ToArray());
         if (scope == null) config.Remove("media_scope"); else config["media_scope"] = scope;
@@ -238,7 +243,7 @@ public static class AdminHomeSectionsRules
         config["sort"] = new JsonObject { ["field"] = field, ["order"] = order };
     }
 
-    public static string DefaultSortOrder(string field) => field is "title" or "author" or "series" or "narrator" ? "asc" : "desc";
+    public static string DefaultSortOrder(string field) => field is "title" or "author" or "series" or "narrator" or "content_rating" ? "asc" : "desc";
 
     // ── Variants ─────────────────────────────────────────────
 
