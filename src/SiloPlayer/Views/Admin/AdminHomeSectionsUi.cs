@@ -149,13 +149,18 @@ internal static class AdminHomeSectionsUi
         tile.Child = icon; return tile;
     }
 
-    /// <summary>A rounded tag next to a row name (h-[22px], text-xs semibold, tinted fill and ring).</summary>
+    /// <summary>
+    /// A rounded tag next to a row name (min-h-[22px], text-xs semibold, tinted fill and ring). It grows with the text size, and its words are
+    /// cut with an ellipsis when the tag is given less width than they need.
+    /// </summary>
     internal static Border Tag(string text, Color tone, string? icon = null)
     {
-        var line = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
-        if (icon != null) line.Children.Add(Icon(icon, 12, Solid(tone)));
-        line.Children.Add(new TextBlock { Text = text, FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Solid(tone), VerticalAlignment = VerticalAlignment.Center });
-        return new Border { Height = 22, CornerRadius = new(11), Padding = new(8, 0, 8, 0), BorderThickness = new(1), BorderBrush = Solid(tone, .30), Background = Solid(tone, .15), Child = line, VerticalAlignment = VerticalAlignment.Center };
+        var line = new Grid { ColumnSpacing = 4, VerticalAlignment = VerticalAlignment.Center };
+        if (icon != null) { line.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); line.Children.Add(Icon(icon, 12, Solid(tone))); }
+        line.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        var words = new TextBlock { Text = text, FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Solid(tone), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+        Grid.SetColumn(words, line.ColumnDefinitions.Count - 1); line.Children.Add(words);
+        return new Border { MinHeight = 22, CornerRadius = new(11), Padding = new(8, 1, 8, 1), BorderThickness = new(1), BorderBrush = Solid(tone, .30), Background = Solid(tone, .15), Child = line, VerticalAlignment = VerticalAlignment.Center };
     }
 
     private static ControlTemplate Template(string normal, string hover, string pressed, string foreground) => (ControlTemplate)XamlReader.Load($$"""
