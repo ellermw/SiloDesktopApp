@@ -30,6 +30,14 @@ public sealed partial class CatalogPage
             "history" => "web.catalog.page.historySubtitle",
             _ => "web.catalog.page.catalogSubtitle"
         });
+        // A Home row's page can't be filtered or counted: no invitation to filter and no count column (official #6141).
+        var homeRow = _source == "section";
+        PageSubtitleText.Visibility = homeRow ? Microsoft.UI.Xaml.Visibility.Collapsed : Microsoft.UI.Xaml.Visibility.Visible;
+        if (homeRow)
+        {
+            CountPanel.Visibility = Microsoft.UI.Xaml.Visibility.Collapsed;
+            HeaderGrid.RowSpacing = 0;
+        }
         if (_headingActive) App.MainWindowInstance?.SetDynamicTitle(PageTitleText.Text);
     }
 
