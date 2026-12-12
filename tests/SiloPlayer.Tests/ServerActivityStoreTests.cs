@@ -267,7 +267,8 @@ public sealed class ServerActivityStoreTests
     public async Task NewPauseStateUsesEventAnchorOrHoldsTheEstimate(string data, bool initiallyPaused, double position, string? updatedAt)
     {
         using var h = new Harness();
-        h.Sessions = $$"""{"items":[{"session_id":"s","is_paused":{{(initiallyPaused ? "true" : "false")}},"lifecycle_seq":1,"position_seconds":100,"position_updated_at":"2026-11-14T11:59:50Z","file_duration":3600}],"page":{"has_more":false}}""";
+        var isPaused = initiallyPaused ? "true" : "false";
+        h.Sessions = $$$"""{"items":[{"session_id":"s","is_paused":{{{isPaused}}},"lifecycle_seq":1,"position_seconds":100,"position_updated_at":"2026-11-14T11:59:50Z","file_duration":3600}],"page":{"has_more":false}}""";
         await h.Store.RefreshSessionsAsync();
         var paused = data.Contains("\"paused\"", StringComparison.Ordinal);
         h.Channel.Event("sessions", paused ? "session.paused" : "session.resumed", data);

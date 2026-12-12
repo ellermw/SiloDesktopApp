@@ -136,10 +136,11 @@ internal static partial class AdminMonitorShellNativeFixture
         Server server, ServerActivityStore store, AdminLivePositionFixtureClock clock)
     {
         var observedAt = clock.Now.AddSeconds(-10).ToString("O");
+        var startedAt = DateTimeOffset.UtcNow.AddMinutes(-5).ToString("O");
         string Row(string id, string title, int position, int duration, bool paused, bool observed)
         {
             var time = observed ? $",\"position_updated_at\":\"{observedAt}\"" : "";
-            return $$"""{"session_id":"{{id}}","user_id":"7","username":"viewer","profile_id":"p1","media_file_id":"42","requested_media_file_id":"42","media_title":"{{title}}","media_type":"movie","play_method":"direct","file_duration":{{duration}},"position_seconds":{{position}},"is_paused":{{(paused ? "true" : "false")}},"started_at":"2026-11-14T10:00:00Z"{{time}} }""";
+            return $$"""{"session_id":"{{id}}","user_id":"7","username":"viewer","profile_id":"p1","media_file_id":"42","requested_media_file_id":"42","media_title":"{{title}}","media_type":"movie","play_method":"direct","file_duration":{{duration}},"position_seconds":{{position}},"is_paused":{{(paused ? "true" : "false")}},"started_at":"{{startedAt}}"{{time}} }""";
         }
         var pausedRow = Row("paused", "Paused feature", 120, 600, true, true);
         var legacyRow = Row("legacy", "Older server feature", 180, 600, false, false);
@@ -169,16 +170,23 @@ internal static partial class AdminMonitorShellNativeFixture
                 .Invoke(page, [AdminActivityLayout.Cards]);
             Grid? Edge(string id) => Descendants(table).OfType<Grid>().FirstOrDefault(grid =>
                 AutomationProperties.GetAutomationId(grid) == $"AdminActivityCard:{id}:Progress");
-            await Until(() => Edge("live")?.IsLoaded == true);
+            await Until(() => AdminLivePositionFixtureClock.Tracks(page, Edge("live")) &&
+                AdminLivePositionFixtureClock.Tracks(page, Label("1:51 / 10:00")?.Parent));
             double Share(Grid? grid) => grid?.ColumnDefinitions[0].Width.Value ?? -1;
             var edge = Edge("live");
+            var cardLabel = Label("1:51 / 10:00");
             Check(Math.Abs(Share(edge) - 111d / 600) < 0.0001 && Share(Edge("short")) == 1,
                 "Live Activity card bars use the estimate and duration cap");
             clock.Now = clock.Now.AddMinutes(5);
             AdminLivePositionFixtureClock.Tick(page);
-            Check(edge != null && ReferenceEquals(edge, Edge("live")) && Math.Abs(Share(edge) - 160d / 600) < 0.0001 &&
-                Share(Edge("paused")) == 0.2 && Share(Edge("legacy")) == 0.3 && Label("2:40 / 10:00") != null,
-                "the same card bar and label stop at 60 seconds while paused and legacy bars stay fixed");
+            var liveShare = Share(edge);
+            var pausedShare = Share(Edge("paused"));
+            var legacyShare = Share(Edge("legacy"));
+            Check(edge != null && ReferenceEquals(edge, Edge("live")) && Math.Abs(liveShare - 160d / 600) < 0.0001 &&
+                cardLabel != null && ReferenceEquals(cardLabel, Label("2:40 / 10:00")),
+                $"the same card bar and label stop at 60 seconds (live fraction {liveShare:R})");
+            Check(Math.Abs(pausedShare - 0.2) < 0.0001 && Math.Abs(legacyShare - 0.3) < 0.0001,
+                $"paused and legacy card bars stay fixed (fractions {pausedShare:R} and {legacyShare:R})");
             foreach (var width in new[] { 1440, 800 })
             {
                 window.AppWindow.ResizeClient(new(width, 1000));

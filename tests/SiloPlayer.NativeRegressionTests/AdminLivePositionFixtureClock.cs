@@ -21,4 +21,11 @@ internal sealed class AdminLivePositionFixtureClock : TimeProvider
         var clock = ClockOf(page);
         return ((DispatcherTimer)clock.GetType().GetField("_timer", PrivateInstance)!.GetValue(clock)!).IsEnabled;
     }
+
+    public static bool Tracks(FrameworkElement page, DependencyObject? view)
+    {
+        var clock = ClockOf(page);
+        var updates = (System.Collections.IDictionary)clock.GetType().GetField("_updates", PrivateInstance)!.GetValue(clock)!;
+        return view != null && updates.Contains(view);
+    }
 }

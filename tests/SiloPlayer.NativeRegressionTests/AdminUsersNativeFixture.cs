@@ -1551,7 +1551,7 @@ internal static class AdminUsersNativeFixture
             var time = observed ? $",\"position_updated_at\":\"{observedAt}\"" : "";
             return $$"""{"session_id":"{{id}}","profile_id":"p2","profile_name":"Primary","media_title":"{{title}}","client_label":"Silo for Windows","effective_play_method":"direct","position_seconds":{{position}},"file_duration":{{duration}},"is_paused":{{(paused ? "true" : "false")}}{{time}} }""";
         }
-        server.LivePositionRows = string.Join(",", Row("live", "Live feature", 109, 300, false, true),
+        server.LivePositionRows = string.Join(",", Row("live", "Live feature", 109, 240, false, true),
             Row("paused", "Paused feature", 180, 600, true, true), Row("legacy", "Older server feature", 240, 600, false, false),
             Row("short", "Short feature", 295, 300, false, true));
         try
@@ -1562,21 +1562,21 @@ internal static class AdminUsersNativeFixture
             await SettledAsync(() => Card()?.IsLoaded == true && AdminLivePositionFixtureClock.IsRunning(users));
             var card = Card() ?? throw new InvalidOperationException("Watching now card did not load");
             TextBlock? Label(string text) => Descendants(card).OfType<TextBlock>().FirstOrDefault(block => block.Text == text);
-            var label = Label("1 of 5 min");
+            var label = Label("1 of 4 min");
             var bars = Descendants(card).OfType<Grid>().Where(grid => grid.Height == 4 && grid.Width == 208).ToArray();
             double Fill(int index) => index < bars.Length && bars[index].Children.LastOrDefault() is Border fill ? fill.Width : -1;
             static double ExpectedFill(int seconds, int duration) => Math.Round(208d * seconds / duration);
-            Check(label != null && Fill(0) == ExpectedFill(119, 300) && Label("3 of 10 min") != null &&
+            Check(label != null && Fill(0) == ExpectedFill(119, 240) && Label("3 of 10 min") != null &&
                 Label("4 of 10 min") != null && Label("5 of 5 min") != null && Fill(3) == 208,
                 "Watching now shows the estimate, paused and legacy positions, and the duration cap");
             var reads = server.LivePositionReads;
             clock.Now = clock.Now.AddSeconds(1);
             AdminLivePositionFixtureClock.Tick(users);
-            Check(label != null && ReferenceEquals(label, Label("2 of 5 min")) && Fill(0) == ExpectedFill(120, 300),
+            Check(label != null && ReferenceEquals(label, Label("2 of 4 min")) && Fill(0) == ExpectedFill(120, 240),
                 "Watching now updates the mounted label and bar on a tick");
             clock.Now = clock.Now.AddMinutes(5);
             AdminLivePositionFixtureClock.Tick(users);
-            Check(ReferenceEquals(card, Card()) && server.LivePositionReads == reads && Fill(0) == ExpectedFill(169, 300) &&
+            Check(ReferenceEquals(card, Card()) && server.LivePositionReads == reads && Fill(0) == ExpectedFill(169, 240) &&
                 Fill(1) == ExpectedFill(180, 600) && Fill(2) == ExpectedFill(240, 600) && Fill(3) == 208,
                 "Watching now caps the estimate at 60 seconds without a read or card rebuild and keeps the other bars fixed");
 
