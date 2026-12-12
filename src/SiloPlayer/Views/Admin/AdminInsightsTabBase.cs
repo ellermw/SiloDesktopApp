@@ -19,6 +19,8 @@ internal abstract class AdminInsightsTabBase<T> : IAdminInsightsTabContent, IDis
     private readonly DispatcherQueue _dispatcher = DispatcherQueue.GetForCurrentThread();
     private readonly MonitorAuthorityLease? _lease;
     private readonly AdminInsightsReader<T>? _reader;
+    private Task _currentRead = Task.CompletedTask;
+    private int _navigation;
     private AdminInsightsFilterState? _filters;
     private (object?, bool, bool, object?, object?, AdminInsightsFilterState?, object?) _rendered;
     private bool _renderQueued;
@@ -38,7 +40,7 @@ internal abstract class AdminInsightsTabBase<T> : IAdminInsightsTabContent, IDis
     public FrameworkElement View => _view;
     protected AdminInsightsFilterState Filters => _filters ?? Page.Filters;
 
-    /// <summary>The result is a placeholder for another window: nothing may navigate from it.</summary>
+    /// <summary>The result is a placeholder for another window, not the requested data.</summary>
     protected bool IsPlaceholder { get; private set; }
 
     /// <summary>Everything this read depends on except the authority: the same key is the same result.</summary>
@@ -76,8 +78,19 @@ internal abstract class AdminInsightsTabBase<T> : IAdminInsightsTabContent, IDis
         var refresh = Page.RefreshGate?.ShouldRefresh ?? false;
         string key;
         try { key = KeyFor(filters); }
-        catch (ArgumentException error) { return _reader.Request("invalid:" + error.Message, _ => Task.FromException<T>(error), force); }
-        return _reader.Request(key, ct => LoadAsync(_lease, filters, refresh, ct), force);
+        catch (ArgumentException error) { return _currentRead = _reader.Request("invalid:" + error.Message, _ => Task.FromException<T>(error), force); }
+        return _currentRead = _reader.Request(key, ct => LoadAsync(_lease, filters, refresh, ct), force);
+    }
+
+    /// <summary>Wait before leaving the tab: navigation disposes its reader. Only the latest click on the same read can proceed.</summary>
+    protected async Task NavigateFromResultAsync(Action<MonitorAuthorityLease, T?> navigate)
+    {
+        var navigation = ++_navigation;
+        var read = _currentRead;
+        await read;
+        if (_disposed || navigation != _navigation || read != _currentRead || _lease is not { IsCurrent: true } ||
+            _reader?.View is not { IsPlaceholder: false } view) return;
+        navigate(_lease, view.Data);
     }
 
     /// <summary>A choice the tab itself owns (the Titles ranking) changed what it reads: read it and draw it again.</summary>

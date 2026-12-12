@@ -139,7 +139,7 @@ public sealed class AdminPlaybackHistoryController : IDisposable
     public int HistoryReadsStarted { get; private set; }
 
     /// <summary>Captures the page owner and loads <paramref name="filter"/>, the account picker and its profiles. False when not acting as admin.</summary>
-    public bool Open(AdminPlaybackHistoryFilter filter, IReadOnlyList<string>? problemSessionIds = null)
+    public bool Open(AdminPlaybackHistoryFilter filter, AdminProblemSessionOrder? problemSessions = null)
     {
         MonitorAuthorityLease lease;
         try { lease = _lifetime.Open(); }
@@ -154,7 +154,7 @@ public sealed class AdminPlaybackHistoryController : IDisposable
             _state = new AdminPlaybackHistoryState
             {
                 IsOpen = true, Filter = _filter, PageSize = _pageSize, Revision = _state.Revision + 1,
-                ProblemSessionIds = _filter.SessionId == null ? null : problemSessionIds,
+                ProblemSessionIds = _filter.SessionId == null ? null : problemSessions?.For(lease),
             };
             StartUsersLocked(lease);
             if (_filter.RequestUserId != null) StartProfilesLocked(lease, _filter.RequestUserId);

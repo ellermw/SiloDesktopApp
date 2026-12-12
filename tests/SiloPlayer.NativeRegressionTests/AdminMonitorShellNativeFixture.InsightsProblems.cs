@@ -8,6 +8,7 @@ using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using SiloPlayer.Core.Models.Auth;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin;
 using SiloPlayer.Helpers;
@@ -383,6 +384,42 @@ internal static partial class AdminMonitorShellNativeFixture
             Check(shell.CurrentRequest.Href == "/admin/insights?tab=problems", $"{width}: Reset keeps only the tab");
         }
 
+        // Keep [1, 2] visible while the filter's [1, 3] is held. Release only after the placeholder click ran.
+        await Open(Request(("tab", "problems"), ("group_by", "platform"), ("range", "7d")));
+        await Loaded();
+        var filtered = data.HoldProblems = new TaskCompletionSource();
+        await Click(() => Find<Button>(insights, "AdminInsightsProblemsGroup_tvos"));
+        await Wait(() => LastRead().Contains("device_platform=tvos", StringComparison.Ordinal));
+        Check(LastRead().Contains("device_platform=tvos", StringComparison.Ordinal) &&
+            Find<Button>(insights, "AdminInsightsProblemsSession_problem-2_failed_start") != null, "the pending filter still shows the old neighbor");
+        Button? FirstProblem() => Find<Button>(insights, "AdminInsightsProblemsSession_problem-1_heavy_buffering");
+        await Wait(() => FirstProblem() is { IsLoaded: true, IsEnabled: true });
+        var trigger = FirstProblem()!;
+        var clicked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        trigger.Click += (_, _) => clicked.TrySetResult();
+        Invoke(trigger);
+        await clicked.Task.WaitAsync(TimeSpan.FromSeconds(8));
+        filtered.SetResult();
+        data.HoldProblems = null;
+        await Wait(() => inner.Content is AdminPlaybackHistoryPage { IsLoaded: true, Controller.State.IsOpen: true });
+        var detail = (AdminPlaybackHistoryPage)inner.Content;
+        Check(shell.CurrentRequest.Get("session") == "problem-1" && detail.Controller?.State.AdjacentSession(1) == "problem-3",
+            "opening the placeholder uses the resolved filter's next session");
+
+        await Open(Request(("tab", "playback")));
+        await Wait(() => insights.IsLoaded);
+        auth.SelectProfile("problems-other", null, new Profile { Id = "problems-other", IsPrimary = true });
+        inner.GoBack();
+        await Wait(() => inner.Content is AdminPlaybackHistoryPage { IsLoaded: true, Controller.State.IsOpen: true });
+        var restored = (inner.Content as AdminPlaybackHistoryPage)?.Controller?.State;
+        Check(restored is { IsOpen: true, Filter.SessionId: "problem-1" } && restored.AdjacentSession(1) == null,
+            "Back under a new primary profile discards the old Problems order");
+        auth.SelectProfile("p1", null, new Profile { Id = "p1", Name = "Primary", IsPrimary = true });
+        inner.GoBack();
+        await Wait(() => inner.Content is AdminInsightsPage);
+        insights = (AdminInsightsPage)inner.Content;
+        await Loaded();
+
         Check(frame.Navigate(typeof(Page)), "Insights can be left through the outer frame after using Problems");
         await Wait(() => !insights.IsLoaded);
         await Resize(1440);
@@ -439,6 +476,12 @@ internal static partial class AdminMonitorShellNativeFixture
                 Problem("failed_start", "problem-3", 5, 0, "Dune", "", null, null, "sam", "Movie Night", "Silo Apple TV", "Apple TV 4K", "remux", "aborted", 0, 0, null),
                 Problem("failed_start", "problem-4", 26, 0, "Arrival", "", null, null, "sam", "sam", "", "Unknown", "", "stopped", 0, 0, null),
                 Problem("ended_before_picture", "problem-5", 49, 9, "Pilot", "Pilot", null, null, "alex", "alex", "Silo Web", "Chrome", "direct", "stopped", 0, 0, null));
+
+            if (full && groupBy == "platform" && query.Contains("range=7d", StringComparison.Ordinal))
+            {
+                var neighbor = query.Contains("device_platform=tvos", StringComparison.Ordinal) ? 2 : 1;
+                problems = new JsonArray(problems[0]!.DeepClone(), problems[neighbor]!.DeepClone());
+            }
 
             JsonObject Refusal(string reason, string kind, long count, double hoursAgo, string title, string user, string profile, string client, string device) => new()
             {

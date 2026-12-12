@@ -199,7 +199,10 @@ public sealed class AdminPlaybackAuditTests
         };
         var controller = harness.History;
         var first = new AdminPlaybackHistoryFilter(SessionId: "s-0000");
-        Assert.True(controller.Open(first, ["s-0000", "s-0002", "s-0030"]));
+        AdminProblemSessionOrder order;
+        using (var source = harness.Authority.Capture())
+            order = new AdminProblemSessionOrder(source, ["s-0000", "s-0002", "s-0030"]);
+        Assert.True(controller.Open(first, order));
         await Until(() => controller.State.Window != null && controller.State.SupportsSessionDetail);
         Assert.Null(controller.State.AdjacentSession(-1));
         Assert.Equal("s-0002", controller.State.AdjacentSession(1));

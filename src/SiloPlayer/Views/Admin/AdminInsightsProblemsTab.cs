@@ -316,12 +316,11 @@ internal sealed class AdminInsightsProblemsTab(AdminInsightsPage page) : AdminIn
         return card;
     }
 
-    private static FrameworkElement RecentTable(IReadOnlyList<AdminInsightsProblemSession> problems)
+    private FrameworkElement RecentTable(IReadOnlyList<AdminInsightsProblemSession> problems)
     {
         var table = Table();
         Header(table, Column("when"), Column("problem"), Column("title"), Column("who"), Column("clientDevice"),
             AdminPlaybackAuditText.T("web.admin.history.column.method"), Column("evidence"));
-        var sessionIds = Array.AsReadOnly(problems.Select(problem => problem.SessionId).ToArray());
         foreach (var problem in problems)
         {
             var id = problem.SessionId;
@@ -330,8 +329,12 @@ internal sealed class AdminInsightsProblemsTab(AdminInsightsPage page) : AdminIn
             open.HorizontalAlignment = HorizontalAlignment.Left;
             open.HorizontalContentAlignment = HorizontalAlignment.Left;
             AutomationProperties.SetAutomationId(open, $"AdminInsightsProblemsSession_{id}_{problem.Kind}");
-            void OpenSession() => AdminShellPage.Open(new AdminRouteRequest(AdminRoute.PlaybackHistory)
-                { ProblemSessionIds = sessionIds }.WithQuery("session", id));
+            void OpenSession() => _ = NavigateFromResultAsync((lease, result) =>
+            {
+                // Keep the clicked id even if it disappeared; a failed or empty result has no neighbors.
+                var order = new AdminProblemSessionOrder(lease, result?.Problems.Select(row => row.SessionId) ?? []);
+                AdminShellPage.Open(new AdminRouteRequest(AdminRoute.PlaybackHistory) { ProblemSessions = order }.WithQuery("session", id));
+            });
             open.Click += (_, _) => OpenSession();
 
             var tone = P.KindTone(problem.Kind);

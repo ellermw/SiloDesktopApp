@@ -119,7 +119,7 @@ public sealed record AdminRouteRequest(AdminRoute Route, IReadOnlyDictionary<str
 
     /// <summary>In-memory detail order for a visit from Insights › Problems. Not part of the URL or location equality.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
-    public IReadOnlyList<string>? ProblemSessionIds { get; init; }
+    public AdminProblemSessionOrder? ProblemSessions { get; init; }
 
     /// <summary>Descendant path segments below the leaf (unescaped).</summary>
     public IReadOnlyList<string> Segments
@@ -184,6 +184,17 @@ public sealed record AdminRouteRequest(AdminRoute Route, IReadOnlyDictionary<str
     }
 
     private static readonly IReadOnlyDictionary<string, string> EmptyQuery = new Dictionary<string, string>();
+}
+
+/// <summary>Survives the Insights page's disposal, but only the same authority generation can reuse its session order.</summary>
+public sealed class AdminProblemSessionOrder(MonitorAuthorityLease source, IEnumerable<string> sessionIds)
+{
+    private readonly WeakReference<AdminMonitorAuthority> _owner = new(source.Owner);
+    private readonly long _epoch = source.Epoch;
+    private readonly IReadOnlyList<string> _ids = Array.AsReadOnly(sessionIds.ToArray());
+
+    internal IReadOnlyList<string>? For(MonitorAuthorityLease lease) =>
+        lease.Epoch == _epoch && _owner.TryGetTarget(out var owner) && ReferenceEquals(owner, lease.Owner) ? _ids : null;
 }
 
 public sealed record AdminNavPage(AdminRoute Route, string Label, string Description, string Icon, IReadOnlyList<string> Keywords);
