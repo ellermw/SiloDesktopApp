@@ -768,6 +768,16 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await PlaybackStartupFailureNativeFixture.RunAsync();
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "playback-startup-abandoned")
+            {
+                await PlaybackStartupFailureNativeFixture.RunAsync("abandoned");
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "playback-startup-timeout")
+            {
+                await PlaybackStartupFailureNativeFixture.RunAsync("timeout");
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "paused-playback-timeout")
             {
                 await PausedPlaybackTimeoutNativeFixture.RunAsync();
