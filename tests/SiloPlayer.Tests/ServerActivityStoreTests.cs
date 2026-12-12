@@ -276,6 +276,20 @@ public sealed class ServerActivityStoreTests
         Assert.Equal((paused, 2L, position, updatedAt), (row.IsPaused, row.LifecycleSeq!.Value, row.PositionSeconds, row.PositionUpdatedAt));
     }
 
+    [Fact]
+    public async Task ResumeAfterMissedPauseReplacesThePlayingAnchor()
+    {
+        using var h = new Harness();
+        h.Sessions = LivePositionPage(false, 1, 100, "2026-11-14T12:00:00Z");
+        await h.Store.RefreshSessionsAsync();
+        h.Scheduler.Advance(TimeSpan.FromSeconds(45));
+        h.Channel.Event("sessions", "session.resumed", """
+            {"session_id":"s","state":"playing","seq":3,"session":{"position_seconds":105,"position_updated_at":"2026-11-14T12:00:45Z"}}
+            """);
+        var row = Assert.Single(h.Store.Current.Sessions);
+        Assert.Equal((false, 3L, 105d, "2026-11-14T12:00:45Z"), (row.IsPaused, row.LifecycleSeq!.Value, row.PositionSeconds, row.PositionUpdatedAt));
+    }
+
     [Theory]
     [InlineData(false, false, true, 110, null)]
     [InlineData(true, false, true, 110, null)]

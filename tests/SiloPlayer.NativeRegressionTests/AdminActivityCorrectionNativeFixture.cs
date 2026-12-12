@@ -12,6 +12,16 @@ internal static partial class AdminMonitorShellNativeFixture
     private static async Task ActivityCorrectionAsync(Window window, Server server, ServerActivityStore store, AdminLivePositionFixtureClock clock)
     {
         MonitorSourceProof.Verify();
+        var rateTrack = typeof(AdminActivityPage).GetMethod("RateTrack", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
+        foreach (var share in new[] { 0d, 0.5, 1, 1.5 })
+        {
+            var track = (Grid)rateTrack.Invoke(null, [share, Microsoft.UI.Colors.Blue, 4d])!;
+            var filled = track.ColumnDefinitions[0].Width;
+            var remaining = track.ColumnDefinitions[1].Width;
+            var expected = Math.Min(share, 1);
+            Check(filled.IsStar && filled.Value == expected && remaining.IsStar && remaining.Value == 1 - expected,
+                $"rate track initializes both star widths for share {share}");
+        }
         server.SessionCount = 3;
         await store.RefreshSessionsAsync();
         var frame = new Frame { Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AppBackgroundBrush"] };

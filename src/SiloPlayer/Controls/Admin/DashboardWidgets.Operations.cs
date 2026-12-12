@@ -184,6 +184,8 @@ internal sealed class NowPlayingWidget : DashboardWidgetView
     private const int MaxRenderedStreams = 40;
     private const int StackedStreamLimit = 4;
     private readonly Dictionary<string, StreamCardView> _streamCards = new(StringComparer.Ordinal);
+    private readonly List<Action<DateTimeOffset>> _livePositions = [];
+    private readonly DispatcherTimer _positionTimer = new() { Interval = TimeSpan.FromSeconds(1) };
     private Grid? _liveRoot;
     private Grid? _liveHeader;
     private Grid? _cards;
@@ -202,8 +204,30 @@ internal sealed class NowPlayingWidget : DashboardWidgetView
         // card container's width. The slot width comes from the grid span, never
         // from the cards, so re-rendering on a threshold crossing cannot feed back.
         SizeChanged += OnWidthChanged;
-        Loaded += (_, _) => Store.SessionPosterUrlsChanged += UpdatePosters;
-        Unloaded += (_, _) => Store.SessionPosterUrlsChanged -= UpdatePosters;
+        _positionTimer.Tick += (_, _) =>
+        {
+            if (!CanTickPositions) { _positionTimer.Stop(); return; }
+            var now = Now;
+            foreach (var update in _livePositions) update(now);
+        };
+        Loaded += (_, _) =>
+        {
+            Store.SessionPosterUrlsChanged += UpdatePosters;
+            SyncPositionTimer();
+        };
+        Unloaded += (_, _) =>
+        {
+            _positionTimer.Stop();
+            Store.SessionPosterUrlsChanged -= UpdatePosters;
+        };
+    }
+
+    private bool CanTickPositions => IsLoaded && Store.IsCurrent && Store.CanPollDashboard && _livePositions.Count > 0;
+
+    internal void SyncPositionTimer()
+    {
+        if (!CanTickPositions) _positionTimer.Stop();
+        else if (!_positionTimer.IsEnabled) _positionTimer.Start();
     }
 
     private void UpdatePosters(IReadOnlyList<DashboardSession> sessions)
@@ -254,7 +278,9 @@ internal sealed class NowPlayingWidget : DashboardWidgetView
         var idle = !state.IsLoading && state.Error == null && sessions.Count == 0;
         C.SetCollapsed(idle);
         var activity = C.Navigate(DashboardDestination.Activity);
+        _livePositions.Clear();
         if (sessions.Count > 0 && state.Error == null) return RenderStreams(sessions, activity);
+        _positionTimer.Stop();
         _streamCards.Clear();
         _liveRoot = _liveHeader = _cards = _viewport = null;
         if (idle)
@@ -363,6 +389,9 @@ internal sealed class NowPlayingWidget : DashboardWidgetView
             }
             card.Update(session);
             card.UpdateElapsed(now);
+            card.UpdatePosition(now);
+            if (AdminActivityPresentation.GetLivePositionObservation(session.IsPaused, session.PositionUpdatedAt) != null)
+                _livePositions.Add(card.UpdatePosition);
             if (Grid.GetColumn(card.Element) != i % Columns || Grid.GetRow(card.Element) != i / Columns)
             {
                 Grid.SetColumn(card.Element, i % Columns);
@@ -370,6 +399,7 @@ internal sealed class NowPlayingWidget : DashboardWidgetView
                 layoutChanged = true;
             }
         }
+        SyncPositionTimer();
         if (layoutChanged) _visible = int.MaxValue;
         if (!_fitQueued)
         {
@@ -413,7 +443,8 @@ internal sealed class NowPlayingWidget : DashboardWidgetView
             cards[i].SetShown(i < visible);
     }
 
-    private sealed record StreamCardView(Border Element, Action<DashboardSession> Update, Action<string?> SetPoster, Action<DateTimeOffset> UpdateElapsed, Action<bool> SetShown);
+    private sealed record StreamCardView(Border Element, Action<DashboardSession> Update, Action<string?> SetPoster,
+        Action<DateTimeOffset> UpdateElapsed, Action<DateTimeOffset> UpdatePosition, Action<bool> SetShown);
 
     private StreamCardView CreateStreamCard()
     {
@@ -513,17 +544,20 @@ internal sealed class NowPlayingWidget : DashboardWidgetView
 
         DashboardSession? previous = null;
         var justNow = T(prefix + "justNow");
+        void UpdatePosition(DateTimeOffset now)
+        {
+            if (previous is not { } session) return;
+            var playback = AdminActivityPresentation.FormatPlaybackPosition(session, now);
+            if (position.Text == playback) return;
+            position.Text = playback;
+            AutomationProperties.SetName(time, playback + elapsed.Text);
+        }
         void UpdateElapsed(DateTimeOffset now)
         {
-            if (previous is { } session)
-            {
-                var playback = AdminActivityPresentation.FormatPlaybackPosition(session, now);
-                if (position.Text != playback) position.Text = playback;
-            }
             var label = " · " + (DashboardFormat.RelativeTime(previous?.StartedAt, now, floor: true, justNow) ?? "");
-            if (elapsed.Text != label) elapsed.Text = label;
-            var name = position.Text + label;
-            if (AutomationProperties.GetName(time) != name) AutomationProperties.SetName(time, name);
+            if (elapsed.Text == label) return;
+            elapsed.Text = label;
+            AutomationProperties.SetName(time, position.Text + label);
         }
 
         void Update(DashboardSession session)
@@ -590,7 +624,7 @@ internal sealed class NowPlayingWidget : DashboardWidgetView
             previous = session;
         }
 
-        return new StreamCardView(card, Update, SetPoster, UpdateElapsed, SetShown);
+        return new StreamCardView(card, Update, SetPoster, UpdateElapsed, UpdatePosition, SetShown);
     }
 
     private static bool SameBadges(DashboardSession before, DashboardSession after)

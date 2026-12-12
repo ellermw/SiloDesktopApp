@@ -452,7 +452,8 @@ public sealed partial class AdminActivityPage
     {
         var fraction = Math.Clamp(share, 0, 1);
         var filled = bar.ColumnDefinitions[0].Width;
-        if (filled.IsStar && filled.Value == fraction) return;
+        var remaining = bar.ColumnDefinitions[1].Width;
+        if (filled.IsStar && filled.Value == fraction && remaining.IsStar && remaining.Value == 1 - fraction) return;
         bar.ColumnDefinitions[0].Width = new GridLength(fraction, GridUnitType.Star);
         bar.ColumnDefinitions[1].Width = new GridLength(1 - fraction, GridUnitType.Star);
     }

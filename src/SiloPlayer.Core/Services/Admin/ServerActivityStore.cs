@@ -414,14 +414,15 @@ public sealed class ServerActivityStore : IDisposable
 
     private static AdminActivitySession SessionAfterPauseEvent(AdminActivitySession row, bool paused, long sequence, JsonElement data, DateTimeOffset now)
     {
-        if (row.IsPaused == paused)
-            return row.WithPauseState(paused, sequence, row.PositionSeconds, row.PositionUpdatedAt, row.HasEventPosition);
-
+        // A missed transition can leave the cached state matching a new observation.
         if (data.TryGetProperty("session", out var session) && session.ValueKind == JsonValueKind.Object &&
             session.TryGetProperty("position_seconds", out var seconds) && seconds.ValueKind == JsonValueKind.Number &&
             seconds.TryGetDouble(out var position) && session.TryGetProperty("position_updated_at", out var at) &&
             at.ValueKind == JsonValueKind.String && at.GetString() is { Length: > 0 } observedAt)
             return row.WithPauseState(paused, sequence, position, observedAt, hasEventPosition: true);
+
+        if (row.IsPaused == paused)
+            return row.WithPauseState(paused, sequence, row.PositionSeconds, row.PositionUpdatedAt, row.HasEventPosition);
 
         var observation = AdminActivityPresentation.GetLivePositionObservation(row.IsPaused, row.PositionUpdatedAt);
         var held = paused ? AdminActivityPresentation.EstimateLivePosition(row.PositionSeconds, row.FileDuration, observation, now)

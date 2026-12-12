@@ -741,6 +741,9 @@ internal static partial class AdminDashboardNativeFixture
         string PositionText(TextBlock text) => text.Inlines.OfType<Microsoft.UI.Xaml.Documents.Run>().First().Text;
         var playingTime = Position(cards[0]);
         var legacyTime = Position(cards[2]);
+        var playingWidget = Descendants(nowPlaying).Single(element => element.GetType().Name == "NowPlayingWidget");
+        var positionTimer = (DispatcherTimer)playingWidget.GetType().GetField("_positionTimer", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(playingWidget)!;
+        Check(positionTimer.IsEnabled && positionTimer.Interval == TimeSpan.FromSeconds(1), "Now Playing schedules a one-second position clock");
         Check(pausedTime != null && PositionText(pausedTime) == "10:00 / 2:00:00" &&
             PositionText(playingTime) == "10:10 / 2:00:00" && PositionText(legacyTime) == "10:00 / 2:00:00",
             "Now Playing estimates an observed session and holds paused and legacy positions");
@@ -752,9 +755,13 @@ internal static partial class AdminDashboardNativeFixture
         try
         {
             clock.Now = originalTime.AddSeconds(1);
-            TickClock();
-            Check(PositionText(playingTime) == "10:11 / 2:00:00" && ReferenceEquals(Position(Cards(nowPlaying)[0]), playingTime),
-                "a Dashboard tick updates the existing position label");
+            await Until(() => PositionText(playingTime) == "10:11 / 2:00:00");
+            Check(PositionText(playingTime) == "10:11 / 2:00:00" && ReferenceEquals(Position(Cards(nowPlaying)[0]), playingTime) &&
+                Name(playingTime)?.StartsWith("10:11 / 2:00:00", StringComparison.Ordinal) == true,
+                "the scheduled tick updates the existing position label and accessible name");
+            clock.Now = originalTime.AddSeconds(51); // The observation was already ten seconds old.
+            await Until(() => PositionText(playingTime) == "11:00 / 2:00:00");
+            Check(PositionText(playingTime) == "11:00 / 2:00:00", "the position clock reaches the cap independently of the label clock");
             clock.Now = originalTime.AddMinutes(12);
             TickClock();
             Check(PositionText(playingTime) == "11:00 / 2:00:00" && PositionText(legacyTime) == "10:00 / 2:00:00",
@@ -813,6 +820,7 @@ internal static partial class AdminDashboardNativeFixture
         server.SessionRows = [Server.Session(1), Server.Session(2), Server.Session(99)];
         await activity.RefreshSessionsAsync();
         await Until(() => !Cards(nowPlaying).Contains(cards[0]));
+        Check(!positionTimer.IsEnabled, "Now Playing stops its position clock when only paused or unobserved sessions remain");
         var updated = Cards(nowPlaying);
         Check(updated.Length == 3 && updated.Contains(cards[1]) && updated.Contains(cards[2]) &&
             !updated.Contains(cards[0]) && updated.Any(card => !cards.Contains(card)),
