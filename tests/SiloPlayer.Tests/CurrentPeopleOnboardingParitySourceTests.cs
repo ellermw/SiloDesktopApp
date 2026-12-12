@@ -90,14 +90,17 @@ public sealed class CurrentPeopleOnboardingParitySourceTests
     {
         var tour = ReadRepoFile("src", "SiloPlayer", "Views", "Dialogs", "FeatureTourDialog.cs");
         var settings = ReadRepoFile("src", "SiloPlayer", "Views", "SettingsPage.xaml.cs");
-        var picker = ReadRepoFile("src", "SiloPlayer", "Views", "TasteSeedPage.xaml.cs");
+        var picker = ReadRepoFile("src", "SiloPlayer", "Views", "TasteSeedPage.xaml.cs").Replace("\r\n", "\n");
 
-        Assert.Contains("case \"/taste-seed\": nav.Navigate<TasteSeedPage>(true); break;", tour);
+        Assert.Contains("case \"/taste-seed\": nav.Navigate<TasteSeedPage>(); break;", tour);
         Assert.Contains("typeof(TasteSeedPage), true, PageTransitionHelper.ForPageChange()", settings);
         Assert.DoesNotContain("TasteSeedDismissedProfileIds", picker);
         Assert.Contains("_returningFromSettings = e.Parameter is true;", picker);
-        Assert.Contains("if (_returningFromSettings)", picker);
-        Assert.Contains("else\n        {\n            App.Services.GetRequiredService<NavigationService>().Navigate<HomePage>();", picker.Replace("\r\n", "\n"));
+        Assert.Contains("Cancel_Click(object sender, RoutedEventArgs e)\n        => ReturnFromPicker(completed: false);", picker);
+        Assert.Contains("ReturnFromPicker(completed: true);", picker);
+        Assert.Contains("if (_returningFromSettings)\n        {\n            App.Services.GetRequiredService<NavigationService>().NavigateImmediately(typeof(SettingsPage), \"Playback\");", picker);
+        Assert.Contains("else if (completed)\n        {\n            App.Services.GetRequiredService<NavigationService>().Navigate<RecommendationsPage>();", picker);
+        Assert.Contains("else\n        {\n            App.Services.GetRequiredService<NavigationService>().Navigate<HomePage>();", picker);
     }
 
     [Fact]

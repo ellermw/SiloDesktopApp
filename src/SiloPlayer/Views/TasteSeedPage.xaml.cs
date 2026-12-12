@@ -50,7 +50,7 @@ public sealed partial class TasteSeedPage : Page
     }
 
     private void Cancel_Click(object sender, RoutedEventArgs e)
-        => ReturnFromPicker();
+        => ReturnFromPicker(completed: false);
 
     private async void Done_Click(object sender, RoutedEventArgs e) => await SubmitAndReturnAsync();
 
@@ -68,7 +68,7 @@ public sealed partial class TasteSeedPage : Page
         ResetDoneLabel();
         if (saved && client.IsCurrentIdentityContext(owner) && auth.SelectedProfileId == profileId &&
             ReferenceEquals(App.Services.GetRequiredService<NavigationService>().Frame, frame))
-            ReturnFromPicker();
+            ReturnFromPicker(completed: true);
     }
 
     private void ResetDoneLabel() =>
@@ -80,11 +80,15 @@ public sealed partial class TasteSeedPage : Page
             _ = ViewModel.LoadMoreAsync();
     }
 
-    private void ReturnFromPicker()
+    private void ReturnFromPicker(bool completed)
     {
         if (_returningFromSettings)
         {
             App.Services.GetRequiredService<NavigationService>().NavigateImmediately(typeof(SettingsPage), "Playback");
+        }
+        else if (completed)
+        {
+            App.Services.GetRequiredService<NavigationService>().Navigate<RecommendationsPage>();
         }
         else
         {
