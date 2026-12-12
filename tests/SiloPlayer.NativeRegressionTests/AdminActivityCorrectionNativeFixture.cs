@@ -9,7 +9,7 @@ internal static partial class AdminMonitorShellNativeFixture
 {
     // Ported deliberately from the stopped writer's test-only candidate. These
     // assertions run through the registered shell/Frame, against production DLLs.
-    private static async Task ActivityCorrectionAsync(Window window, Server server, ServerActivityStore store)
+    private static async Task ActivityCorrectionAsync(Window window, Server server, ServerActivityStore store, AdminLivePositionFixtureClock clock)
     {
         MonitorSourceProof.Verify();
         server.SessionCount = 3;
@@ -129,6 +129,81 @@ internal static partial class AdminMonitorShellNativeFixture
         dialog.Hide();
         await Until(() => Field(page, "_ipDialog") == null);
         Check(((TextBox)Field(page, "_ipBox")!).Text.Length == 0, "closing IP Lookup clears its draft");
+        await VerifyLivePositionsAsync(window, frame, insights, page, server, store, clock);
+    }
+
+    private static async Task VerifyLivePositionsAsync(Window window, Frame frame, AdminInsightsPage insights, AdminActivityPage page,
+        Server server, ServerActivityStore store, AdminLivePositionFixtureClock clock)
+    {
+        var observedAt = clock.Now.AddSeconds(-10).ToString("O");
+        string Row(string id, string title, int position, int duration, bool paused, bool observed)
+        {
+            var time = observed ? $",\"position_updated_at\":\"{observedAt}\"" : "";
+            return $$"""{"session_id":"{{id}}","user_id":"7","username":"viewer","profile_id":"p1","media_file_id":"42","requested_media_file_id":"42","media_title":"{{title}}","media_type":"movie","play_method":"direct","file_duration":{{duration}},"position_seconds":{{position}},"is_paused":{{(paused ? "true" : "false")}},"started_at":"2026-11-14T10:00:00Z"{{time}} }""";
+        }
+        var pausedRow = Row("paused", "Paused feature", 120, 600, true, true);
+        var legacyRow = Row("legacy", "Older server feature", 180, 600, false, false);
+        server.LivePositionRows = string.Join(",", Row("live", "Live feature", 100, 600, false, true), pausedRow, legacyRow,
+            Row("short", "Short feature", 295, 300, false, true));
+        try
+        {
+            await store.RefreshSessionsAsync();
+            await Until(() => page.RenderedSessionIds.Count == 4 && AdminLivePositionFixtureClock.IsRunning(page));
+            var table = (StackPanel)Field(page, "_tableHost")!;
+            TextBlock? Label(string text) => Descendants(table).OfType<TextBlock>().FirstOrDefault(block => block.Text == text);
+            var tableLabel = Label("1:50 / 10:00");
+            Check(tableLabel != null && Label("2:00 / 10:00") != null && Label("3:00 / 10:00") != null && Label("5:00 / 5:00") != null,
+                "Live Activity rows show the estimate, paused and legacy positions, and duration cap");
+            clock.Now = clock.Now.AddSeconds(1);
+            AdminLivePositionFixtureClock.Tick(page);
+            Check(tableLabel != null && ReferenceEquals(tableLabel, Label("1:51 / 10:00")), "the Live Activity tick updates the mounted row label");
+            foreach (var width in new[] { 1440, 800 })
+            {
+                window.AppWindow.ResizeClient(new(width, 1000));
+                await Task.Delay(250);
+                table.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+                await CaptureAsync(frame, $"activity-live-position-rows-{width}.png");
+            }
+
+            typeof(AdminActivityPage).GetMethod("ChooseLayout", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                .Invoke(page, [AdminActivityLayout.Cards]);
+            Grid? Edge(string id) => Descendants(table).OfType<Grid>().FirstOrDefault(grid =>
+                AutomationProperties.GetAutomationId(grid) == $"AdminActivityCard:{id}:Progress");
+            await Until(() => Edge("live")?.IsLoaded == true);
+            double Share(Grid? grid) => grid?.ColumnDefinitions[0].Width.Value ?? -1;
+            var edge = Edge("live");
+            Check(Math.Abs(Share(edge) - 111d / 600) < 0.0001 && Share(Edge("short")) == 1,
+                "Live Activity card bars use the estimate and duration cap");
+            clock.Now = clock.Now.AddMinutes(5);
+            AdminLivePositionFixtureClock.Tick(page);
+            Check(edge != null && ReferenceEquals(edge, Edge("live")) && Math.Abs(Share(edge) - 160d / 600) < 0.0001 &&
+                Share(Edge("paused")) == 0.2 && Share(Edge("legacy")) == 0.3 && Label("2:40 / 10:00") != null,
+                "the same card bar and label stop at 60 seconds while paused and legacy bars stay fixed");
+            foreach (var width in new[] { 1440, 800 })
+            {
+                window.AppWindow.ResizeClient(new(width, 1000));
+                await Task.Delay(250);
+                table.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+                await CaptureAsync(frame, $"activity-live-position-cards-{width}.png");
+            }
+
+            server.LivePositionRows = pausedRow + "," + legacyRow;
+            await store.RefreshSessionsAsync();
+            await Until(() => page.RenderedSessionIds.Count == 2 && !AdminLivePositionFixtureClock.IsRunning(page));
+            Check(!AdminLivePositionFixtureClock.IsRunning(page), "Live Activity stops ticking when no shown session qualifies");
+
+            server.LivePositionRows += "," + Row("live", "Live feature", 100, 600, false, true);
+            await store.RefreshSessionsAsync();
+            await Until(() => AdminLivePositionFixtureClock.IsRunning(page));
+            typeof(AdminInsightsPage).GetMethod("SuspendMonitor", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                .Invoke(insights, [false]);
+            Check(!AdminLivePositionFixtureClock.IsRunning(page), "suspending Insights stops the Live Activity clock");
+        }
+        finally
+        {
+            server.LivePositionRows = null;
+            clock.Now = AdminLivePositionFixtureClock.Start;
+        }
     }
 
     // The synthetic sessions deliver 16000 and 3500 kbps; collapsed stacked cards must show each reading.

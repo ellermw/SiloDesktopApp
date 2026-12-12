@@ -78,6 +78,7 @@ internal static partial class AdminMonitorShellNativeFixture
     private sealed class Server : HttpMessageHandler
     {
         public int SessionCount = 3;
+        public string? LivePositionRows;
         public bool UniformRoutes;
         /// <summary>Every session transcodes on the same node (gpu-1), so the routes do not vary but each uses a node (official #5605).</summary>
         public bool SameTranscodeNode;
@@ -139,6 +140,7 @@ internal static partial class AdminMonitorShellNativeFixture
             if (path == "/api/v2/libraries" && InsightsPickerPages) Interlocked.Increment(ref InsightsLibraryReads);
             string body = path switch
             {
+                "/api/v2/admin/sessions" when LivePositionRows != null => "{\"items\":[" + LivePositionRows + "],\"page\":{\"has_more\":false}}",
                 "/api/v2/admin/sessions" => "{\"items\":[" + string.Join(",", TitleCases ? TitleSessions() : Enumerable.Range(0, SessionCount).Select(i => SameTranscodeNode ? Session(i, true, InsightsPoster != null).Replace("\"routing_execution\":\"api\"", "\"routing_execution\":\"transcode\"", StringComparison.Ordinal) : Session(i, UniformRoutes, InsightsPoster != null))) + "],\"page\":{\"has_more\":false}}",
                 "/api/v2/admin/tasks" => "{\"items\":[{\"key\":\"scan\",\"name\":\"Scan libraries\",\"description\":\"\",\"category\":\"library\",\"state\":\"running\",\"progress\":42.5}]}",
                 "/api/v2/libraries" when InsightsPickerPages && query.Contains("cursor=library-next", StringComparison.Ordinal) =>
@@ -216,11 +218,12 @@ internal static partial class AdminMonitorShellNativeFixture
         var api = new AdminMonitorApi(client);
         using var store = new ServerActivityStore(api, authority, realtime);
         var navigation = new NavigationService();
+        var clock = new AdminLivePositionFixtureClock();
         using var images = new ImageService(Path.Combine(Program.ResultDirectory, "admin-images"));
         var registrations = new ServiceCollection()
             .AddSingleton(client).AddSingleton(auth).AddSingleton(authority).AddSingleton(api).AddSingleton(store)
             .AddSingleton(new AdminUsersApi(client)).AddSingleton(new AdminLibrariesApi(client))
-            .AddSingleton(http).AddSingleton(images).AddSingleton(new SettingsApi(client))
+            .AddSingleton(http).AddSingleton(images).AddSingleton(new SettingsApi(client)).AddSingleton<TimeProvider>(clock)
             .AddSingleton(navigation).AddSingleton(new ToastService()).AddSingleton(new SettingsService(Program.ResultDirectory))
             // The Insights page: its reads, the one refresh window, an in-memory layout cache (the real one lives in the user profile), and the tabs and panels.
             .AddSingleton(new AdminInsightsApi(client)).AddSingleton<AdminInsightsRefreshGate>().AddSingleton(new AdminPlaybackHistoryApi(client))
@@ -249,7 +252,7 @@ internal static partial class AdminMonitorShellNativeFixture
             if (mode is "" or "activity") await RunShellCaseAsync(() => ActivityAsync(window, server, store));
             if (mode is "" or "ownership") await OwnershipAsync(window, server, auth, store);
             if (mode is "" or "activity-scroll") await RunShellCaseAsync(() => ActivityScrollAsync(window, server, store));
-            if (mode is "" or "activity-correction") await RunShellCaseAsync(() => ActivityCorrectionAsync(window, server, store));
+            if (mode is "" or "activity-correction") await RunShellCaseAsync(() => ActivityCorrectionAsync(window, server, store, clock));
             if (mode is "" or "shell-branding") await RunShellCaseAsync(() => ShellBrandingAsync(window, server));
             if (mode is "" or "shell-unload") await ShellUnloadAsync(window, auth);
             if (mode == "sidebar-navigation") await SidebarNavigationAsync(window, server, realtime, store, theme);

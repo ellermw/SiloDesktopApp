@@ -74,13 +74,13 @@ public sealed partial class AdminActivityPage
         Grid.SetColumn(action, 2);
         top.Children.Add(action);
         header.Children.Add(top);
-        if (P.GetPlaybackProgress(session) is { } progress)
+        if (session.FileDuration is > 0)
         {
-            var bar = RateBar(progress, (state.OptimisticPaused ?? session.IsPaused) ? A.Warning : A.Primary, fill: true,
-                width: double.PositiveInfinity, height: 2);
+            var bar = RateTrack(0, (state.OptimisticPaused ?? session.IsPaused) ? A.Warning : A.Primary, height: 2);
             bar.VerticalAlignment = VerticalAlignment.Bottom;
             AutomationProperties.SetAutomationId(bar, id + ":Progress");
             header.Children.Add(bar);
+            BindLivePosition(bar, session, position => SetRateProgress(bar, P.GetPlaybackProgress(session, position) ?? 0));
         }
         card.Children.Add(header);
 

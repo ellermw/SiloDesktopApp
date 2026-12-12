@@ -1435,8 +1435,10 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await AdminMonitorShellNativeFixture.RunAsync(_window);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
-            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "admin-monitor")
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") is "admin-monitor" or "admin-monitor-activity-correction")
             {
+                if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "admin-monitor-activity-correction")
+                    Environment.SetEnvironmentVariable("SILO_NATIVE_ADMIN_CASE", "activity-correction");
                 await AdminMonitorShellNativeFixture.RunAsync(_window);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }

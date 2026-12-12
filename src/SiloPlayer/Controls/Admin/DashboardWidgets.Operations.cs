@@ -469,7 +469,7 @@ internal sealed class NowPlayingWidget : DashboardWidgetView
         var userSlot = new Border { VerticalAlignment = VerticalAlignment.Center };
         Grid.SetColumn(userSlot, 1);
         userRow.Children.Add(userSlot);
-        // The name truncates before the times. Position is the last observed value.
+        // The name truncates before the times.
         var time = Text("", 10, color: MutedForeground);
         var position = new Microsoft.UI.Xaml.Documents.Run();
         var elapsed = new Microsoft.UI.Xaml.Documents.Run();
@@ -515,6 +515,11 @@ internal sealed class NowPlayingWidget : DashboardWidgetView
         var justNow = T(prefix + "justNow");
         void UpdateElapsed(DateTimeOffset now)
         {
+            if (previous is { } session)
+            {
+                var playback = AdminActivityPresentation.FormatPlaybackPosition(session, now);
+                if (position.Text != playback) position.Text = playback;
+            }
             var label = " · " + (DashboardFormat.RelativeTime(previous?.StartedAt, now, floor: true, justNow) ?? "");
             if (elapsed.Text != label) elapsed.Text = label;
             var name = position.Text + label;
@@ -581,7 +586,6 @@ internal sealed class NowPlayingWidget : DashboardWidgetView
                 avatarSlot.Child = avatarView;
                 userSlot.Child = nameView;
             }
-            position.Text = AdminActivityPresentation.FormatPlaybackPosition(session);
             SetLinkFocus();
             previous = session;
         }

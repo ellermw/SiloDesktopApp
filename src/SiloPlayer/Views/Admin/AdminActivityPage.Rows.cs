@@ -410,10 +410,23 @@ public sealed partial class AdminActivityPage
     private FrameworkElement ProgressLine(AdminActivitySession s, RowState state, bool bar = true)
     {
         var row = new LogsWrapPanel { Spacing = 6, RowSpacing = 2 };
-        if (bar && P.GetPlaybackProgress(s) is { } progress)
-            row.Children.Add(RateBar(progress, (state.OptimisticPaused ?? s.IsPaused) ? A.Warning : A.Primary, 56));
-        row.Children.Add(A.Text(P.FormatPlaybackPosition(s), 11, A.Muted));
         var paused = state.OptimisticPaused ?? s.IsPaused;
+        Grid? track = null;
+        if (bar && s.FileDuration is > 0)
+        {
+            track = RateTrack(0, paused ? A.Warning : A.Primary, height: 4);
+            track.Width = 56;
+            track.HorizontalAlignment = HorizontalAlignment.Left;
+            row.Children.Add(track);
+        }
+        var label = A.Text("", 11, A.Muted);
+        row.Children.Add(label);
+        BindLivePosition(row, s, position =>
+        {
+            var text = P.FormatPlaybackPosition(position, s.FileDuration);
+            if (label.Text != text) label.Text = text;
+            if (track != null) SetRateProgress(track, P.GetPlaybackProgress(s, position) ?? 0);
+        });
         var status = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
         status.Children.Add(A.Icon(paused ? "pause" : "play", 12, paused ? A.Warning : A.Muted));
         if (paused) status.Children.Add(A.Text(AdminText.T("web.admin.activity.row.paused"), 11, A.Warning, FontWeights.Medium));
@@ -422,16 +435,35 @@ public sealed partial class AdminActivityPage
         return row;
     }
 
+    private void BindLivePosition(FrameworkElement view, AdminActivitySession session, Action<double> update) =>
+        _livePositions.Bind(view, session.PositionSeconds, session.FileDuration, session.IsPaused, session.PositionUpdatedAt, update);
+
+    private static Grid RateTrack(double share, Color color, double height)
+    {
+        var bar = new Grid { Height = height, VerticalAlignment = VerticalAlignment.Center, Background = A.Solid(A.Border), CornerRadius = new CornerRadius(2) };
+        bar.ColumnDefinitions.Add(new());
+        bar.ColumnDefinitions.Add(new());
+        SetRateProgress(bar, share);
+        bar.Children.Add(new Border { Background = A.Solid(color), CornerRadius = new CornerRadius(2) });
+        return bar;
+    }
+
+    private static void SetRateProgress(Grid bar, double share)
+    {
+        var fraction = Math.Clamp(share, 0, 1);
+        var filled = bar.ColumnDefinitions[0].Width;
+        if (filled.IsStar && filled.Value == fraction) return;
+        bar.ColumnDefinitions[0].Width = new GridLength(fraction, GridUnitType.Star);
+        bar.ColumnDefinitions[1].Width = new GridLength(1 - fraction, GridUnitType.Star);
+    }
+
     /// <summary>
     /// A h-1 rate bar. <paramref name="fill"/> is the bitrate cell's <c>max-w-32</c>: it takes the cell's width up to <paramref name="width"/>; otherwise it is exactly that wide
     /// (the progress line's w-14).
     /// </summary>
     private static FrameworkElement RateBar(double share, Color color, double width = 128, bool fill = false, double height = 4)
     {
-        var bar = new Grid { Height = height, VerticalAlignment = VerticalAlignment.Center, Background = A.Solid(A.Border), CornerRadius = new CornerRadius(2) };
-        bar.ColumnDefinitions.Add(new() { Width = new GridLength(Math.Clamp(share, 0, 1), GridUnitType.Star) });
-        bar.ColumnDefinitions.Add(new() { Width = new GridLength(1 - Math.Clamp(share, 0, 1), GridUnitType.Star) });
-        bar.Children.Add(new Border { Background = A.Solid(color), CornerRadius = new CornerRadius(2) });
+        var bar = RateTrack(share, color, height);
         if (double.IsPositiveInfinity(width)) return bar;
         if (!fill) { bar.Width = width; bar.HorizontalAlignment = HorizontalAlignment.Left; return bar; }
         // A star column capped at the maximum, with a vanishing star column beside it to take the rest, keeps the bar left-aligned (a Stretch element under MaxWidth would centre).
