@@ -64,7 +64,11 @@ internal abstract class AdminInsightsTabBase<T> : IAdminInsightsTabContent, IDis
         Render();
     }
 
-    public Task RefreshAsync() => Request(force: true);
+    public Task RefreshAsync()
+    {
+        if (!_disposed) _reader?.Invalidate();
+        return Request(force: true);
+    }
 
     private Task Request(bool force)
     {

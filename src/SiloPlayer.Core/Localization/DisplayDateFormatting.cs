@@ -3,7 +3,7 @@ using System.Text.RegularExpressions;
 
 namespace SiloPlayer.Core.Localization;
 
-/// <summary>Presentation-only calendar dates; explicit numeric preferences remain invariant.</summary>
+/// <summary>Presentation-only dates and times; explicit numeric preferences remain invariant.</summary>
 public static class DisplayDateFormatting
 {
     public static string Date(DateTime value, string? preference, CultureInfo culture, bool localized, bool medium = false)
@@ -16,6 +16,34 @@ public static class DisplayDateFormatting
             "MM/DD/YYYY" => value.ToString("MM/dd/yyyy", CultureInfo.InvariantCulture),
             _ => value.ToString("d", culture),
         };
+    }
+
+    public static string TimeWithSeconds(DateTimeOffset local, string? preference, CultureInfo culture)
+    {
+        if (preference == "12h") return local.ToString("h:mm:ss tt", CultureInfo.InvariantCulture);
+        if (preference == "24h") return local.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+
+        // Windows allows a long time without seconds. Keep the clock and day period in place,
+        // ignoring quoted or escaped letters when locating the actual time fields.
+        var pattern = culture.DateTimeFormat.LongTimePattern;
+        var hourEnd = 0;
+        var minuteEnd = 0;
+        var separator = ":";
+        foreach (Match field in Regex.Matches(pattern, """\\.|'[^']*'|"[^"]*"|[Hh]+|m+|s+"""))
+        {
+            switch (field.Value[0])
+            {
+                case 'h' or 'H': hourEnd = field.Index + field.Length; break;
+                case 'm':
+                    if (hourEnd > 0 && field.Index > hourEnd) separator = pattern[hourEnd..field.Index];
+                    minuteEnd = field.Index + field.Length;
+                    break;
+                case 's': return local.ToString(field.Length == 1 ? pattern.Insert(field.Index, "s") : pattern, culture);
+            }
+        }
+        var withSeconds = minuteEnd > 0 ? pattern.Insert(minuteEnd, separator + "ss")
+            : hourEnd > 0 ? pattern.Insert(hourEnd, ":mm:ss") : "HH:mm:ss";
+        return local.ToString(withSeconds, culture);
     }
 
     public static string MonthNameDate(DateTime value, string? preference, CultureInfo culture, bool localized, bool year = true)

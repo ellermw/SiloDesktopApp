@@ -1,5 +1,6 @@
 using System.Globalization;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Models.Admin;
 
 namespace SiloPlayer.Core.Services.Admin;
@@ -238,7 +239,7 @@ public static class AdminInsightsRules
         if (format != null) return format(instant);
         var local = instant.ToLocalTime();
         culture ??= CultureInfo.CurrentCulture;
-        return local.ToString("d", culture) + ", " + local.ToString("T", culture);
+        return local.ToString("d", culture) + ", " + DisplayDateFormatting.TimeWithSeconds(local, null, culture);
     }
 
     /// <summary>

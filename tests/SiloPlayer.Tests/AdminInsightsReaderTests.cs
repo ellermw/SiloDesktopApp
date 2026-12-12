@@ -1,3 +1,4 @@
+using SiloPlayer.Core.Models.Admin;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin;
 
@@ -58,17 +59,75 @@ public sealed class AdminInsightsReaderTests : IDisposable
         using var reader = Reader();
         await reader.Request("a", Returns("a1", reads));
         await reader.Request("b", Returns("b1", reads));
+        reader.Invalidate();
         await reader.Request("b", Returns("b2", reads), force: true);
         await reader.Request("a", Returns("a2", reads));
         Assert.Equal(["a1", "b1", "b2", "a2"], reads);
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task RefreshSupersedesSiblingReadsEvenWhenTheyIgnoreCancellation(bool returnBeforeCompletion, bool fail)
+    {
+        using var reader = Reader();
+        var gate = new TaskCompletionSource<Result>();
+        var old = reader.Request("a", _ => gate.Task);
+        await reader.Request("b", Returns("b1"));
+        reader.Invalidate();
+        await reader.Request("b", Returns("b2"), force: true);
+
+        var reads = new List<string>();
+        if (returnBeforeCompletion)
+        {
+            var revisit = reader.Request("a", Returns("new", reads));
+            Assert.Equal(["new"], reads);
+            await revisit;
+        }
+        if (fail) gate.SetException(new HttpRequestException("old failure"));
+        else gate.SetResult(new Result("old"));
+        await old;
+        await reader.Request("a", Returns(returnBeforeCompletion ? "unexpected" : "new", reads));
+        Assert.Equal(["new"], reads);
+        Assert.Equal("new", reader.View.Data!.Name);
+        Assert.Null(reader.View.RefreshError);
+    }
+
     [Fact]
-    public async Task RefreshReadsAgainWhateverTheAgeAndKeepsTheResultOnScreenWhileItRuns()
+    public async Task RetryingAnotherSearchPreservesFreshPeoplePages()
+    {
+        using var reader = new AdminInsightsReader<AdminInsightsPeoplePages>(_authority.Capture(), keepPrevious: true, time: _time);
+        var reads = 0;
+        Task<AdminInsightsPeoplePages> LoadA(CancellationToken _)
+        {
+            reads++;
+            return Task.FromResult(new AdminInsightsPeoplePages(
+                new AdminInsightsPeople { TotalAccounts = 2, Accounts = [new() { UserId = "1" }] },
+                (_, _) => Task.FromResult(new AdminInsightsPeople { TotalAccounts = 2, Accounts = [new() { UserId = "2" }] })));
+        }
+        await reader.Request("a", LoadA);
+        Assert.True(await reader.View.Data!.LoadMoreAsync());
+        await reader.Request("b", _ => throw new HttpRequestException("offline"));
+        Assert.True(reader.View.ShowsError);
+        var other = new AdminInsightsPeoplePages(new AdminInsightsPeople(), (_, _) => throw new InvalidOperationException());
+        await reader.Request("b", _ => Task.FromResult(other), force: true);
+        Assert.Same(other, reader.View.Data);
+        await reader.Request("a", LoadA);
+        Assert.Equal(1, reads);
+        Assert.Equal(["1", "2"], reader.View.Data!.Accounts.Select(account => account.UserId));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RefreshReadsAgainWhateverTheAgeAndKeepsTheResultOnScreenWhileItRuns(bool invalidateTab)
     {
         var gate = new TaskCompletionSource<Result>();
         using var reader = Reader();
         await reader.Request("a", Returns("one"));
+        if (invalidateTab) reader.Invalidate();
         var refresh = reader.Request("a", _ => gate.Task, force: true);
         var during = reader.View;
         Assert.Equal("one", during.Data!.Name);

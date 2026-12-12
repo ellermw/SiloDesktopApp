@@ -1,5 +1,6 @@
 using System.Globalization;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Models.Admin;
 using SiloPlayer.Core.Services.Admin;
 
@@ -425,8 +426,26 @@ public sealed class AdminInsightsRulesTests
         Assert.Equal("—", AdminInsightsRules.FormatShortTimestamp(null, En));
         Assert.Equal("junk", AdminInsightsRules.FormatShortTimestamp("junk", En));
         var local = DateTimeOffset.Parse("2026-11-24T12:00:00Z").ToLocalTime();
-        Assert.Equal(local.ToString("d", En) + ", " + local.ToString("T", En), AdminInsightsRules.FormatShortTimestamp("2026-11-24T12:00:00Z", En));
+        var standard = new CultureInfo("en-US", useUserOverride: false);
+        Assert.Equal(local.ToString("d", standard) + ", " + local.ToString("T", standard), AdminInsightsRules.FormatShortTimestamp("2026-11-24T12:00:00Z", standard));
         Assert.Equal("preferred format", AdminInsightsRules.FormatShortTimestamp("2026-11-24T12:00:00Z", format: _ => "preferred format"));
+    }
+
+    [Theory]
+    [InlineData("HH:mm", ":", "HH:mm:ss")]
+    [InlineData("h:mm tt", ".", "h:mm:ss tt")]
+    [InlineData("tt h.mm", ":", "tt h.mm.ss")]
+    [InlineData("HH:mm 'hours'", ":", "HH:mm:ss 'hours'")]
+    public void AutomaticInsightsTimeIncludesSecondsEvenWhenWindowsOmitsThem(string pattern, string separator, string expectedPattern)
+    {
+        var culture = (CultureInfo)En.Clone();
+        culture.DateTimeFormat.LongTimePattern = pattern;
+        culture.DateTimeFormat.TimeSeparator = separator;
+        const string iso = "2026-11-24T14:23:47Z";
+        var local = DateTimeOffset.Parse(iso, CultureInfo.InvariantCulture).ToLocalTime();
+        var expectedTime = local.ToString(expectedPattern, culture);
+        Assert.Equal(expectedTime, DisplayDateFormatting.TimeWithSeconds(local, "auto", culture));
+        Assert.Equal(local.ToString("d", culture) + ", " + expectedTime, AdminInsightsRules.FormatShortTimestamp(iso, culture));
     }
 
     // ── Heatmap and weekday / hour totals ────────────────────
