@@ -334,6 +334,7 @@
     "src/SiloPlayer/Views/Admin/AdminLibrariesRegistration.cs",
     "src/SiloPlayer/Views/Admin/AdminLibrariesUi.cs",
     "src/SiloPlayer/Views/Admin/AdminLibraryEditorView.cs",
+    "src/SiloPlayer/Views/Admin/AdminLivePositionClock.cs",
     "src/SiloPlayer/Views/Admin/AdminLoggingSettingsPage.cs",
     "src/SiloPlayer/Views/Admin/AdminLoggingSettingsPage.xaml",
     "src/SiloPlayer/Views/Admin/AdminLogsPage.cs",

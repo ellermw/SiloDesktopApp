@@ -42,6 +42,7 @@ public sealed class AdminActivitySession
     public string StartedAt { get; set; } = "";
     public string UpdatedAt { get; set; } = "";
     public double PositionSeconds { get; set; }
+    public string? PositionUpdatedAt { get; set; }
     public bool IsPaused { get; set; }
     public bool HasPlaybackControl { get; set; } = true;
     public string? StreamLocation { get; set; }
@@ -58,11 +59,17 @@ public sealed class AdminActivitySession
     public bool? IsJellyfinClient { get; set; }
     public long? LifecycleSeq { get; set; }
 
-    internal AdminActivitySession WithPauseState(bool paused, long sequence)
+    // A pause or resume can keep an event's position while clearing its observation time.
+    internal bool HasEventPosition { get; private set; }
+
+    internal AdminActivitySession WithPauseState(bool paused, long sequence, double position, string? observedAt, bool hasEventPosition)
     {
         var copy = (AdminActivitySession)MemberwiseClone();
         copy.IsPaused = paused;
         copy.LifecycleSeq = sequence;
+        copy.PositionSeconds = position;
+        copy.PositionUpdatedAt = observedAt;
+        copy.HasEventPosition = hasEventPosition;
         return copy;
     }
 

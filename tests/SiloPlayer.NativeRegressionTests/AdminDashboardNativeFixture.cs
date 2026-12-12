@@ -676,7 +676,12 @@ internal static partial class AdminDashboardNativeFixture
         server.PersistLayout = true;
         server.StoredLayout = """{"version":1,"entries":[{"id":"now-playing","span":12,"rows":5},{"id":"recent-activity","span":6,"rows":3},{"id":"recent-errors","span":6,"rows":2},{"id":"stat-movies","span":6,"rows":1}]}""";
         server.LogVersion = 1;
-        server.SessionRows = [Server.Session(0), Server.Session(1), Server.Session(2)];
+        server.SessionRows =
+        [
+            CurrentSession(0, row => row["position_updated_at"] = clock.Now.AddSeconds(-10).ToString("O")),
+            CurrentSession(1, row => row["position_updated_at"] = clock.Now.AddSeconds(-10).ToString("O")),
+            Server.Session(2),
+        ];
         await activity.RefreshSessionsAsync();
         window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1440, 900));
         var (frame, page) = OpenDashboard(window);
@@ -699,9 +704,11 @@ internal static partial class AdminDashboardNativeFixture
         await Until(() => cards.All(card => Poster(card).Source is BitmapImage { PixelWidth: > 0 }));
         Check(cards.All(card => Poster(card).Source is BitmapImage { PixelWidth: > 0 }), "synthetic poster images decoded before capture");
         await CaptureAsync(frame, "dashboard-posters-1440.png");
+        await CaptureAsync(nowPlaying, "dashboard-live-position-1440.png");
         Resize(800);
         await Task.Delay(400);
         await CaptureAsync(frame, "dashboard-posters-800.png");
+        await CaptureAsync(nowPlaying, "dashboard-live-position-800.png");
         Resize(1440);
         await Task.Delay(400);
 
@@ -730,6 +737,16 @@ internal static partial class AdminDashboardNativeFixture
         var pausedPoster = Poster(cards[1]);
         var beforeTick = page.WidgetRenderCount(DashboardRegistry.NowPlaying);
         void TickClock() => typeof(AdminDashboardPage).GetMethod("RefreshClockLabels", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(page, null);
+        TextBlock Position(FrameworkElement card) => Descendants(card).OfType<TextBlock>().Single(text => Name(text)?.Contains(" / ") == true);
+        string PositionText(TextBlock text) => text.Inlines.OfType<Microsoft.UI.Xaml.Documents.Run>().First().Text;
+        var playingTime = Position(cards[0]);
+        var legacyTime = Position(cards[2]);
+        var playingWidget = Descendants(nowPlaying).Single(element => element.GetType().Name == "NowPlayingWidget");
+        var positionTimer = (DispatcherTimer)playingWidget.GetType().GetField("_positionTimer", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(playingWidget)!;
+        Check(positionTimer.IsEnabled && positionTimer.Interval == TimeSpan.FromSeconds(1), "Now Playing schedules a one-second position clock");
+        Check(pausedTime != null && PositionText(pausedTime) == "10:00 / 2:00:00" &&
+            PositionText(playingTime) == "10:10 / 2:00:00" && PositionText(legacyTime) == "10:00 / 2:00:00",
+            "Now Playing estimates an observed session and holds paused and legacy positions");
         // The 30s tick must leave the card in place: a rebuilt card drops keyboard focus from its header link.
         var errorsView = Descendants(errors).FirstOrDefault(element => element.GetType().Name == "RecentErrorsWidget");
         var errorsScroll = Descendants(errors).OfType<ScrollViewer>().FirstOrDefault();
@@ -737,8 +754,29 @@ internal static partial class AdminDashboardNativeFixture
         var errorsRenders = page.WidgetRenderCount(DashboardRegistry.RecentErrors);
         try
         {
-            clock.Now += TimeSpan.FromMinutes(12);
+            clock.Now = originalTime.AddSeconds(1);
+            await Until(() => PositionText(playingTime) == "10:11 / 2:00:00");
+            Check(PositionText(playingTime) == "10:11 / 2:00:00" && ReferenceEquals(Position(Cards(nowPlaying)[0]), playingTime) &&
+                Name(playingTime)?.StartsWith("10:11 / 2:00:00", StringComparison.Ordinal) == true,
+                "the scheduled tick updates the existing position label and accessible name");
+            int SessionReads() => server.Reads.Count(path => path.StartsWith("/api/v2/admin/sessions", StringComparison.Ordinal));
+            var reads = SessionReads();
+            page.SetHostActivity(visible: true, focused: false);
+            clock.Now = originalTime.AddSeconds(2);
+            await Until(() => PositionText(playingTime) == "10:12 / 2:00:00");
+            Check(positionTimer.IsEnabled && PositionText(playingTime) == "10:12 / 2:00:00" &&
+                Name(playingTime)?.StartsWith("10:12 / 2:00:00", StringComparison.Ordinal) == true && SessionReads() == reads,
+                "visible, unfocused Now Playing advances the label and accessible name without a session read");
+            page.SetHostActivity(visible: false, focused: false);
+            Check(!positionTimer.IsEnabled, "hiding the dashboard stops the position clock");
+            page.SetHostActivity(visible: true, focused: true);
+            clock.Now = originalTime.AddSeconds(51); // The observation was already ten seconds old.
+            await Until(() => PositionText(playingTime) == "11:00 / 2:00:00");
+            Check(PositionText(playingTime) == "11:00 / 2:00:00", "the position clock reaches the cap independently of the label clock");
+            clock.Now = originalTime.AddMinutes(12);
             TickClock();
+            Check(PositionText(playingTime) == "11:00 / 2:00:00" && PositionText(legacyTime) == "10:00 / 2:00:00",
+                "Now Playing stops after 60 seconds and the legacy session remains fixed");
             var age = DashboardFormat.RelativeTime(start, clock.Now, floor: true)!;
             Check(pausedTime != null && originalName != null && Name(pausedTime) == originalName[..^originalAge.Length] + age &&
                 pausedTime.Inlines.OfType<Microsoft.UI.Xaml.Documents.Run>().Last().Text == " · " + age &&
@@ -779,9 +817,21 @@ internal static partial class AdminDashboardNativeFixture
         Check(opened && !closed && Descendants(recent).Contains(action), "the open Recent Activity session menu survives a progress update");
         menu.Hide();
 
+        server.SessionRows[0] = CurrentSession(0, row =>
+        {
+            row["position_seconds"] = 595;
+            row["position_updated_at"] = clock.Now.AddSeconds(-10).ToString("O");
+            row["file_duration"] = 600;
+            row["poster_url"] = "/api/v2/artwork/synthetic-0?sig=renewed";
+        });
+        await activity.RefreshSessionsAsync();
+        await Until(() => PositionText(playingTime) == "10:00 / 10:00");
+        Check(PositionText(playingTime) == "10:00 / 10:00", "Now Playing stops at the file duration");
+
         server.SessionRows = [Server.Session(1), Server.Session(2), Server.Session(99)];
         await activity.RefreshSessionsAsync();
         await Until(() => !Cards(nowPlaying).Contains(cards[0]));
+        Check(!positionTimer.IsEnabled, "Now Playing stops its position clock when only paused or unobserved sessions remain");
         var updated = Cards(nowPlaying);
         Check(updated.Length == 3 && updated.Contains(cards[1]) && updated.Contains(cards[2]) &&
             !updated.Contains(cards[0]) && updated.Any(card => !cards.Contains(card)),

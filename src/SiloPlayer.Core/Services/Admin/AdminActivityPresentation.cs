@@ -36,8 +36,22 @@ public static class AdminActivityPresentation
         Or(Join(" · ", FormatCodec(s.SourceAudioCodec), FormatChannelLayout(s.SourceAudioChannels)), AdminText.T("web.admin.activity.summary.unknownSource")),
         AudioDecision(s) == "transcode" ? FormatDeliveredAudioSummary(s) : null);
 
-    public static double? GetPlaybackProgress(AdminActivitySession s) => s.FileDuration is > 0
-        ? Math.Clamp(s.PositionSeconds / s.FileDuration.Value, 0, 1) : null;
+    public static double? GetPlaybackProgress(AdminActivitySession s) => GetPlaybackProgress(s, s.PositionSeconds);
+
+    public static double? GetPlaybackProgress(AdminActivitySession s, double position) => s.FileDuration is > 0
+        ? Math.Clamp(position / s.FileDuration.Value, 0, 1) : null;
+
+    public static DateTimeOffset? GetLivePositionObservation(bool paused, string? observedAt) =>
+        !paused && DateTimeOffset.TryParse(observedAt, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var at)
+            ? at : null;
+
+    public static double EstimateLivePosition(double position, double? duration, DateTimeOffset? observedAt, DateTimeOffset now)
+    {
+        if (observedAt is not { } at) return position;
+        var elapsed = Math.Clamp((now - at).TotalSeconds, 0, 60);
+        var estimate = position + elapsed;
+        return duration is > 0 ? Math.Min(estimate, Math.Max(position, duration.Value)) : estimate;
+    }
 
     public static string? FormatRequestedSourceSwitch(AdminActivitySession s) =>
         HasRequestedSourceSwitch(s) && FormatRequestedVideoSource(s) is { Length: > 0 } source
@@ -523,6 +537,10 @@ public static class AdminActivityPresentation
 
     /// <summary>The Now Playing tile's position, from the same rule as Activity.</summary>
     public static string FormatPlaybackPosition(DashboardSession s) => FormatPlaybackPosition(s.PositionSeconds, s.FileDuration);
+
+    public static string FormatPlaybackPosition(DashboardSession s, DateTimeOffset now) =>
+        FormatPlaybackPosition(EstimateLivePosition(s.PositionSeconds, s.FileDuration,
+            GetLivePositionObservation(s.IsPaused, s.PositionUpdatedAt), now), s.FileDuration);
 
     /// <summary>Elapsed time since the session started, as "m:ss"/"h:mm:ss".</summary>
     public static string GetElapsed(string startedAt, DateTimeOffset now)
