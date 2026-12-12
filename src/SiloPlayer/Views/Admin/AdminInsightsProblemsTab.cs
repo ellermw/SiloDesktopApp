@@ -223,7 +223,7 @@ internal sealed class AdminInsightsProblemsTab(AdminInsightsPage page) : AdminIn
 
     private FrameworkElement GroupTable(AdminInsightsProblems data)
     {
-        var table = new AdminInsightsTable(7);
+        var table = Table();
         for (var column = 1; column < 7; column++) table.Align(column, HorizontalAlignment.Right);
         // The rows follow the grouping the data was read with, which lags the selector while a new read is in flight.
         Header(table,
@@ -258,6 +258,17 @@ internal sealed class AdminInsightsProblemsTab(AdminInsightsPage page) : AdminIn
     }
 
     // ── Lists ────────────────────────────────────────────────
+
+    /// <summary>
+    /// A seven column table. It reads its column widths on its first measure, before its cells are in the live tree and have the app's
+    /// font, so a long value was cut in a column with room for it: the widths are read again once the table is loaded.
+    /// </summary>
+    private static AdminInsightsTable Table()
+    {
+        var table = new AdminInsightsTable(7);
+        table.Loaded += (_, _) => table.InvalidateMeasure();
+        return table;
+    }
 
     private static void Header(AdminInsightsTable table, params string[] labels) =>
         table.AddHeader(labels.Select(label => (UIElement)AdminInsightsTable.HeaderText(label)).ToArray());
@@ -307,7 +318,7 @@ internal sealed class AdminInsightsProblemsTab(AdminInsightsPage page) : AdminIn
 
     private static FrameworkElement RecentTable(IReadOnlyList<AdminInsightsProblemSession> problems)
     {
-        var table = new AdminInsightsTable(7);
+        var table = Table();
         Header(table, Column("when"), Column("problem"), Column("title"), Column("who"), Column("clientDevice"),
             AdminPlaybackAuditText.T("web.admin.history.column.method"), Column("evidence"));
         foreach (var problem in problems)
@@ -342,7 +353,7 @@ internal sealed class AdminInsightsProblemsTab(AdminInsightsPage page) : AdminIn
     {
         var card = new AdminInsightsCard(I("web.admin.insights.problems.refusedStarts"), null, null, () =>
         {
-            var table = new AdminInsightsTable(7);
+            var table = Table();
             table.Align(3, HorizontalAlignment.Right);
             Header(table, Column("last"), Column("reason"), Column("kind"), Column("times"), Column("title"), Column("who"), Column("clientDevice"));
             foreach (var refusal in data.Refusals)

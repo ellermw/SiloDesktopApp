@@ -228,6 +228,10 @@ internal static partial class AdminMonitorShellNativeFixture
             Check(new[] { "Server error", "HLS not supported by client", "Stream limit reached", "Playback unavailable (brand_new_code)",
                 "That subtitle track can't be used (subtitle_artifact_unavailable)", "Fault", "Not supported", "Policy" }.All(label => Has(refused, label)) &&
                 Has(refused, "Showing the newest 5 rows. Narrow the range or filters to see more."), $"{width}: each refusal names its reason and kind");
+            // Names are cut at their 256px cap; nothing else in a table is cut, since a table too wide for its card scrolls.
+            var cut = new[] { "Groups", "Recent", "Refused" }.SelectMany(id => Descendants(Part(id)!).OfType<TextBlock>())
+                .Where(block => block.IsTextTrimmed && block.ActualWidth < 250).Select(block => block.Text).ToArray();
+            Check(cut.Length == 0, $"{width}: a table cuts only a name at its cap (cut: {string.Join(" | ", cut)})");
             var page = (FrameworkElement)Field(insights, "_body")!;
             foreach (var id in new[] { "Card_problems", "Card_failed", "Card_buffering", "Card_ended", "Card_unsupported", "Groups", "Recent", "Refused" })
             {
