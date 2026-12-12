@@ -75,7 +75,7 @@ public partial class AuthApi(SiloApiClient client)
         }, ct);
 
     public Task<Profile> CreateProfileAsync(CreateProfileRequest request, CancellationToken ct = default)
-        => client.WithResolvedAvatar(() => client.PostAsync<Profile>("/api/v2/profiles", ProfileBody(request, updating: false), ct));
+        => BeginProfileEdit().SaveAsync(null, request, ct);
 
     public Task DeleteProfileAsync(string profileId, CancellationToken ct = default)
         => client.DeleteAsync($"/api/v2/profiles/{Uri.EscapeDataString(profileId)}", ct);
@@ -98,7 +98,7 @@ public partial class AuthApi(SiloApiClient client)
     }
 
     public Task<Profile> UpdateProfileAsync(string profileId, CreateProfileRequest request, CancellationToken ct = default)
-        => client.WithResolvedAvatar(() => client.PatchAsync<Profile>($"/api/v2/profiles/{Uri.EscapeDataString(profileId)}", ProfileBody(request, updating: true), ct));
+        => BeginProfileEdit().SaveAsync(profileId, request, ct);
 
     private static Dictionary<string, object?> ProfileBody(CreateProfileRequest request, bool updating)
     {
@@ -133,46 +133,80 @@ public partial class AuthApi(SiloApiClient client)
         byte[] fileBytes,
         string contentType,
         CancellationToken ct = default)
-        => client.WithResolvedAvatar(() => client.PutMultipartAsync<Profile>(
-            $"/api/v2/profiles/{Uri.EscapeDataString(profileId)}/avatar",
-            "avatar",
-            fileName,
-            fileBytes,
-            contentType,
-            ct));
+        => BeginProfileEdit().UploadProfileAvatarAsync(profileId, fileName, fileBytes, contentType, ct);
 
-    /// <summary>
-    /// Removes a profile's uploaded avatar. The server answers 204 (official <c>deleteProfileAvatar</c>), so the profile is
-    /// read again, as the web does (<c>useDeleteProfileAvatar</c>). The avatar is gone by then: a failed read is not a failed
-    /// removal, and answers <paramref name="profile"/> without its avatar.
-    /// </summary>
-    public async Task<Profile> DeleteProfileAvatarAsync(Profile profile, CancellationToken ct = default)
+    public Task<Profile> DeleteProfileAvatarAsync(Profile profile, CancellationToken ct = default)
+        => BeginProfileEdit().DeleteProfileAvatarAsync(profile, ct);
+
+    public ProfileEditSession BeginProfileEdit() => new(client);
+
+    /// <summary>Reconnects retire requests, not the open editor. Never use the comparison key as request credentials.</summary>
+    public sealed class ProfileEditSession
     {
-        var owner = client.CaptureContext();
-        void EnsureCurrent()
+        private readonly SiloApiClient _client;
+        private readonly ApiRequestContext _authority;
+
+        internal ProfileEditSession(SiloApiClient client)
+        {
+            _client = client;
+            _authority = client.CaptureTransportStableContext().Authority;
+        }
+
+        public bool IsCurrent => _client.CaptureTransportStableContext().Authority == _authority;
+
+        private ApiRequestContext CurrentRequest(CancellationToken ct)
         {
             ct.ThrowIfCancellationRequested();
-            if (!client.IsCurrentContext(owner)) throw new OperationCanceledException("Profile response authority changed.", ct);
+            var (request, authority) = _client.CaptureTransportStableContext();
+            if (authority != _authority) throw new OperationCanceledException("Profile response authority changed.", ct);
+            return request;
         }
 
-        await client.SendNoContentRequestAsync(owner, HttpMethod.Delete, $"/api/v2/profiles/{Uri.EscapeDataString(profile.Id)}/avatar", null, ct);
-        EnsureCurrent();
-        ProfilesResponse? list = null;
-        try
+        private async Task<Profile> WriteAsync(Func<ApiRequestContext, Task<Profile>> send, CancellationToken ct)
         {
-            list = await client.SendRequestAsync<ProfilesResponse>(owner, HttpMethod.Get, "/api/v2/profiles", null, ct);
+            var profile = await send(CurrentRequest(ct)).ConfigureAwait(false);
+            CurrentRequest(ct);
+            profile.AvatarUrl = SiloApiClient.ResolveServerUrl(profile.AvatarUrl, _authority.BaseUrl);
+            return profile;
         }
-        catch (Exception ex) when (ex is ApiException or HttpRequestException or IOException or JsonException
-            or TimeoutException or TaskCanceledException { InnerException: TimeoutException }) { }
 
-        var current = list?.Profiles?.FirstOrDefault(candidate => candidate?.Id == profile.Id);
-        if (current != null) current.AvatarUrl = SiloApiClient.ResolveServerUrl(current.AvatarUrl, owner.BaseUrl);
-        EnsureCurrent();
-        if (current != null) return current;
-        profile.Avatar = "";
-        profile.AvatarUrl = null;
-        profile.AvatarSource = "none";
-        return profile;
+        public Task<Profile> SaveAsync(string? profileId, CreateProfileRequest request, CancellationToken ct = default)
+            => WriteAsync(context => _client.SendRequestAsync<Profile>(context,
+                profileId == null ? HttpMethod.Post : HttpMethod.Patch,
+                profileId == null ? "/api/v2/profiles" : $"/api/v2/profiles/{Uri.EscapeDataString(profileId)}",
+                ProfileBody(request, updating: profileId != null), ct), ct);
+
+        public Task<Profile> UploadProfileAvatarAsync(string profileId, string fileName, byte[] fileBytes,
+            string contentType, CancellationToken ct = default)
+            => WriteAsync(context => _client.PutMultipartAsync<Profile>(context,
+                $"/api/v2/profiles/{Uri.EscapeDataString(profileId)}/avatar", "avatar", fileName, fileBytes, contentType, ct), ct);
+
+        /// <summary>
+        /// The server answers 204 (official <c>deleteProfileAvatar</c>), so read the profile again as the web does.
+        /// A failed read is not a failed removal: return <paramref name="profile"/> without its avatar.
+        /// </summary>
+        public async Task<Profile> DeleteProfileAvatarAsync(Profile profile, CancellationToken ct = default)
+        {
+            await _client.SendNoContentRequestAsync(CurrentRequest(ct), HttpMethod.Delete,
+                $"/api/v2/profiles/{Uri.EscapeDataString(profile.Id)}/avatar", null, ct);
+            ProfilesResponse? list = null;
+            try
+            {
+                list = await _client.SendRequestAsync<ProfilesResponse>(CurrentRequest(ct), HttpMethod.Get, "/api/v2/profiles", null, ct);
+            }
+            catch (Exception ex) when (ex is ApiException or HttpRequestException or IOException or JsonException
+                or InvalidDataException or InvalidOperationException { InnerException: ArgumentException }
+                or TimeoutException or TaskCanceledException { InnerException: TimeoutException }) { }
+
+            var current = list?.Profiles?.FirstOrDefault(candidate => candidate?.Id == profile.Id);
+            if (current != null) current.AvatarUrl = SiloApiClient.ResolveServerUrl(current.AvatarUrl, _authority.BaseUrl);
+            CurrentRequest(ct);
+            if (current != null) return current;
+            profile.Avatar = "";
+            profile.AvatarUrl = null;
+            profile.AvatarSource = "none";
+            return profile;
+        }
     }
 
     // ===== Signup =====

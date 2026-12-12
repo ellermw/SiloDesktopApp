@@ -70,12 +70,19 @@ internal static partial class ProfileAvatarNativeFixture
         Check(body.ContainsKey("avatar") && body["avatar"] is null, "Clearing the picture does not send a null avatar");
         Program.Log("PASS: farm picker shows the five categories, marks, previews, deselects and clears the avatar with null.");
 
-        // An unrelated edit leaves the avatar out of the write.
+        // A reconnect while editing the active profile must not turn the result Settings needs into a cancellation.
+        var client = (SiloApiClient)SiloPlayer.App.Services.GetService(typeof(SiloApiClient))!;
+        client.SetProfile(bea.Id);
         (dialog, closed) = await OpenAsync(owner, wire, bea);
         All<TextBox>(dialog).Single(box => box.Text == "Avery").Text = "Avery Two";
+        All<PasswordBox>(dialog).Single().Password = "1234";
         await Task.Delay(100);
+        Check(client.TryInvalidateAccessContext(client.CaptureContext(), out _, transportCatchUp: true), "Transport catch-up did not run");
         body = await SaveAsync(dialog, closed, wire);
         Check(body["name"]!.GetValue<string>() == "Avery Two" && !body.ContainsKey("avatar"), "An unrelated edit writes the avatar");
+        var result = await closed;
+        Check(result.Profile?.Id == client.ProfileId && result.Pin == "1234", "Reconnect discarded the saved active profile or its submitted PIN");
+        client.ClearProfile();
 
         (dialog, closed) = await OpenAsync(owner, wire, bea);
         await CategoryAsync(dialog, "animals");
@@ -274,9 +281,9 @@ internal static partial class ProfileAvatarNativeFixture
         Program.Log("PASS: admin profile preview shows initials until a picture opens and captions an unaddressable upload as initials.");
     }
 
-    private static async Task<(ContentDialog, Task)> OpenAsync(Panel owner, Wire wire, Profile? profile)
+    private static async Task<(ContentDialog, Task<ProfileEditorResult>)> OpenAsync(Panel owner, Wire wire, Profile? profile)
     {
-        var closed = ProfileEditorDialog.ShowAsync(owner.XamlRoot, profile);
+        var closed = ProfileEditorDialog.ShowWithContextAsync(owner.XamlRoot, profile);
         ContentDialog? dialog = null;
         await UntilAsync(() =>
         {

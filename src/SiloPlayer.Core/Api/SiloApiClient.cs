@@ -841,16 +841,19 @@ public partial class SiloApiClient
     /// PUT a multipart/form-data request with a single file field and deserialize
     /// the JSON response. Profile-avatar uploads return the updated profile.
     /// </summary>
-    public async Task<T> PutMultipartAsync<T>(
+    public Task<T> PutMultipartAsync<T>(
         string path,
         string fieldName,
         string fileName,
         byte[] fileBytes,
         string contentType,
         CancellationToken ct = default)
+        => PutMultipartAsync<T>(CaptureContext(), path, fieldName, fileName, fileBytes, contentType, ct);
+
+    public async Task<T> PutMultipartAsync<T>(ApiRequestContext context, string path, string fieldName,
+        string fileName, byte[] fileBytes, string contentType, CancellationToken ct = default)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Put, BuildUrl(path));
-        AddHeaders(request);
+        using var request = CreateContextBoundRequest(context, HttpMethod.Put, path, null);
         var form = new MultipartFormDataContent();
         var fileContent = new ByteArrayContent(fileBytes);
         fileContent.Headers.ContentType = new MediaTypeHeaderValue(

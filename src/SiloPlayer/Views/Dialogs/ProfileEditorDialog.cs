@@ -52,7 +52,7 @@ public sealed partial class ProfileEditorDialog
     private readonly bool _isPrimary;
     private readonly IReadOnlyList<Library> _libraries;
     private readonly bool _avatarUploadEnabled;
-    private readonly AuthApi _authApi;
+    private readonly AuthApi.ProfileEditSession _editSession;
     private readonly ContentDialog _dialog;
     private readonly TextBox _nameBox = new() { PlaceholderText = "Alex", Height = 36 };
     private readonly PasswordBox _pinBox = new() { PlaceholderText = "4 digits", MaxLength = 4, Height = 36 };
@@ -124,7 +124,7 @@ public sealed partial class ProfileEditorDialog
         _isPrimary = profile?.IsPrimary ?? createsPrimary;
         _libraries = libraries.OrderBy(library => library.SortOrder).ToList();
         _avatarUploadEnabled = avatarUploadEnabled;
-        _authApi = authApi;
+        _editSession = authApi.BeginProfileEdit();
         _ageSupported = ageSupported; _requireAgeSupported = requireAgeSupported;
 
         _dialog = new ContentDialog
@@ -207,10 +207,12 @@ public sealed partial class ProfileEditorDialog
             await libraryTask,
             profileResponse.AvatarUploadEnabled,
             authApi, profileResponse.MaxAdvisoryAgeSupported, profileResponse.RequireAdvisoryAgeSupported, profileResponse.Profiles.Count == 0);
+        // The editor must have captured the same owner that loaded its capabilities.
+        if (!client.IsCurrentContext(owner)) return new(null, "");
         editor.ConfigureRequestsPermission(profileResponse.RequestsAllowedSupported);
         editor.ConfigureFarmAvatars(profileResponse.FarmAvatarsSupported);
         await editor._dialog.ShowAsync();
-        if (!client.IsCurrentContext(owner)) return new(null, "");
+        if (!editor._editSession.IsCurrent) return new(null, "");
         return new ProfileEditorResult(editor.SavedProfile, editor.SubmittedPin);
     }
 
@@ -688,9 +690,7 @@ public sealed partial class ProfileEditorDialog
                 _saving = false; sender.Hide(); return;
             }
 
-            var saved = _profile == null
-                ? await _authApi.CreateProfileAsync(request)
-                : await _authApi.UpdateProfileAsync(_profile.Id, request);
+            var saved = await _editSession.SaveAsync(_profile?.Id, request);
             var toast = App.Services.GetRequiredService<SiloPlayer.Services.ToastService>();
             toast.Success(_profile == null ? "Profile created" : "Profile updated");
 
@@ -698,10 +698,10 @@ public sealed partial class ProfileEditorDialog
             {
                 try
                 {
-                    saved = await _authApi.UploadProfileAvatarAsync(saved.Id, avatar.FileName, avatar.Bytes, avatar.ContentType);
+                    saved = await _editSession.UploadProfileAvatarAsync(saved.Id, avatar.FileName, avatar.Bytes, avatar.ContentType);
                     toast.Success("Avatar updated");
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (_editSession.IsCurrent)
                 {
                     toast.Error(string.IsNullOrWhiteSpace(ex.Message) ? "Failed to upload avatar" : ex.Message);
                 }
@@ -710,10 +710,10 @@ public sealed partial class ProfileEditorDialog
             {
                 try
                 {
-                    saved = await _authApi.DeleteProfileAvatarAsync(saved);
+                    saved = await _editSession.DeleteProfileAvatarAsync(saved);
                     toast.Success("Avatar removed");
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (_editSession.IsCurrent)
                 {
                     toast.Error(string.IsNullOrWhiteSpace(ex.Message) ? "Failed to remove avatar" : ex.Message);
                 }
@@ -727,6 +727,7 @@ public sealed partial class ProfileEditorDialog
         catch (Exception ex)
         {
             if (_addSession is { IsCurrent: false }) { sender.Hide(); return; }
+            if (_addSession == null && !_editSession.IsCurrent) { _saving = false; sender.Hide(); return; }
             if (_addSession?.CreatedProfile != null)
             {
                 ShowValidation("Profile created, but the avatar could not be uploaded. Retry the avatar upload or cancel to keep the profile.");

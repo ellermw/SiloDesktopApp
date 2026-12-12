@@ -1,4 +1,5 @@
 using System.Net;
+using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
 using SiloPlayer.Core.Api;
@@ -150,6 +151,31 @@ public sealed class SiloApiClientTests
     }
 
     [Theory]
+    [InlineData("access")]
+    [InlineData("profile")]
+    [InlineData("account")]
+    public async Task RetiredProfileEditorCannotWriteUnderNewAuthority(string change)
+    {
+        var writes = 0;
+        var client = CreateClient(new DelegateHandler((_, _) =>
+        {
+            writes++;
+            return Task.FromResult<HttpResponseMessage>(JsonResponse(HttpStatusCode.OK, "{}"));
+        }));
+        client.BeginAuthenticationSession("first");
+        client.SetProfile("p1");
+        var edit = new AuthApi(client).BeginProfileEdit();
+        if (change == "access") client.InvalidateAccessContext();
+        else if (change == "profile") client.SetProfile("p2");
+        else client.BeginAuthenticationSession("second");
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => edit.SaveAsync("p1", new() { Name = "Edited" }));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => edit.UploadProfileAvatarAsync("p1", "a.png", [1], "image/png"));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => edit.DeleteProfileAvatarAsync(new() { Id = "p1" }));
+        Assert.Equal(0, writes);
+    }
+
+    [Theory]
     [InlineData(HttpStatusCode.OK, "Read again")]
     [InlineData(HttpStatusCode.ServiceUnavailable, "Given")]
     public async Task DeletingAnUploadedAvatarAcceptsTheServersEmptyAnswer(HttpStatusCode read, string expected)
@@ -173,6 +199,36 @@ public sealed class SiloApiClientTests
         Assert.Equal("DELETE /api/v2/profiles/p1/avatar", sent[0]);
         Assert.Contains("GET /api/v2/profiles", sent);
         Assert.Equal(expected, profile.Name);
+        Assert.Equal("none", profile.AvatarSource);
+        Assert.Equal("", profile.Avatar);
+        Assert.Null(profile.AvatarUrl);
+    }
+
+    [Theory]
+    [InlineData("charset")]
+    [InlineData("gzip")]
+    public async Task AvatarDeletionSurvivesUnreadableProfileResponse(string encoding)
+    {
+        var sent = new List<HttpMethod>();
+        var client = CreateClient(new DelegateHandler((request, _) =>
+        {
+            sent.Add(request.Method);
+            if (request.Method == HttpMethod.Delete) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent));
+            var response = JsonResponse(HttpStatusCode.OK, """{"items":[{"id":"p1","avatar_source":"upload"}]}""");
+            if (encoding == "charset") response.Content.Headers.ContentType!.CharSet = "not-a-real-charset";
+            else
+            {
+                // Supply the same decompression stream an automatically decoded response would expose.
+                response.Content = new StreamContent(new GZipStream(new MemoryStream("not gzip"u8.ToArray()), CompressionMode.Decompress));
+                response.Content.Headers.ContentType = new("application/json");
+            }
+            return Task.FromResult<HttpResponseMessage>(response);
+        }));
+
+        var profile = await new AuthApi(client).DeleteProfileAvatarAsync(
+            new() { Id = "p1", Avatar = "upload:x", AvatarSource = "upload", AvatarUrl = "/photo.png" });
+
+        Assert.Equal(new[] { HttpMethod.Delete, HttpMethod.Get }, sent);
         Assert.Equal("none", profile.AvatarSource);
         Assert.Equal("", profile.Avatar);
         Assert.Null(profile.AvatarUrl);
