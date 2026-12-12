@@ -125,7 +125,7 @@ internal static class Oct24UiControlsNativeFixture
             if (capable && width == 780 && !smartCollection)
             {
                 fields[1].IsDropDownOpen = true; await Task.Delay(250);
-                var popup = VisualTreeHelper.GetOpenPopupsForXamlRoot(parent.XamlRoot).Select(p => p.Child).OfType<FrameworkElement>().Last();
+                var popup = VisualTreeHelper.GetOpenPopupsForXamlRoot(parent.XamlRoot).Select(p => p.Child).OfType<FrameworkElement>().First(child => All<ComboBoxItem>(child).Any());
                 await MediaParityNativeFixture.CaptureAsync(popup, "oct24-query-keyword-field-list.png");
                 fields[1].IsDropDownOpen = false; await Task.Delay(100);
             }
