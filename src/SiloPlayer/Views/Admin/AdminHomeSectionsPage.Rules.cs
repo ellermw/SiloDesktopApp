@@ -45,6 +45,7 @@ public sealed partial class AdminHomeSectionsPage
                     var field = Value(rule, "field"); var op = Value(rule, "op");
                     var row = new StackPanel { Spacing = 6 };
                     ComboBox? fieldChoice = null, opChoice = null;
+                    Action? refreshPicker = null;
                     void RefreshChoices()
                     {
                         var extended = _ruleCapabilities?.ExtendedQueryRules == true;
@@ -64,6 +65,7 @@ public sealed partial class AdminHomeSectionsPage
                         {
                             PopulateSelect(fieldChoice, fields, field);
                             PopulateSelect(opChoice, conditions, op);
+                            refreshPicker?.Invoke();
                             return;
                         }
                         // A saved rule that started read-only may now be supported.
@@ -88,7 +90,7 @@ public sealed partial class AdminHomeSectionsPage
                         if (QueryRuleValues.IsBoolean(field))
                             Field(row, T("native.homeSections.value"), Select("HomeSectionRuleValue_" + at + "_" + ruleAt, [("true", T("web.catalog.rules.yes")), ("false", T("web.catalog.rules.no"))], Value(rule, "value"), value => { rule["value"] = value == "true"; Commit(); }));
                         else if (definition.Kind is "person" or "facet" or "language")
-                            Field(row, T("native.homeSections.value"), RuleValuePicker(rule, definition, scope, Commit));
+                            Field(row, T("native.homeSections.value"), RuleValuePicker(rule, definition, scope, Commit, out refreshPicker));
                         else
                         {
                             var valueBox = Input(T("native.homeSections.value"), "HomeSectionRuleValue_" + at + "_" + ruleAt, QueryRuleValues.Format(NodeValue(rule["value"])), value =>
@@ -140,11 +142,22 @@ public sealed partial class AdminHomeSectionsPage
         Field(host, T("native.homeSections.direction"), Select("HomeSectionRuleDirection", [("asc", T("native.homeSections.ascending")), ("desc", T("native.homeSections.descending"))], sort == null ? Value(draft.Config, "order") : Value(sort, "order"), value => { AdminHomeSectionsRules.NormalizeQueryInPlace(draft.Config); ((JsonObject)draft.Config["sort"]!)["order"] = value; Dirty(); }));
     }
     private static object? NodeValue(JsonNode? node) => node == null ? null : JsonSerializer.Deserialize<JsonElement>(node.ToJsonString());
-    private AutoSuggestBox RuleValuePicker(JsonObject rule, QueryFieldDefinition definition, string scope, Action commit)
+    private AutoSuggestBox RuleValuePicker(JsonObject rule, QueryFieldDefinition definition, string scope, Action commit, out Action refreshPicker)
     {
         var box = new AutoSuggestBox { Text = Value(rule, "value"), DisplayMemberPath = "Label", PlaceholderText = T("native.homeSections.searchValues") };
         var revision = _dialogRevision; var view = _pickerRevision; var token = _editorReads!.Token; var owner = _editorOwner!;
         CancellationTokenSource? pending = null;
+        var focused = false;
+        bool Scoped(AdminHomeRuleCapabilities? caps) => definition.Kind == "person" ? caps?.PeopleMediaScope == true : caps?.FacetValueSearch == true;
+        var capabilities = _ruleCapabilities;
+        refreshPicker = () =>
+        {
+            if (Scoped(capabilities) == Scoped(_ruleCapabilities)) return;
+            capabilities = _ruleCapabilities;
+            var stale = pending; pending = null; stale?.Cancel();
+            box.ItemsSource = null;
+            if (focused && box.IsLoaded) _ = Search(box.Text, false);
+        };
         async Task Search(string text, bool debounce)
         {
             pending?.Cancel(); var request = pending = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -152,7 +165,7 @@ public sealed partial class AdminHomeSectionsPage
             {
                 if (debounce) await Task.Delay(300, request.Token);
                 var ids = (_draft!.Config["library_ids"] as JsonArray ?? _draft.Config["filter_library_ids"] as JsonArray)?.Select(node => node!.ToString()).ToArray() ?? (_scope.LibraryId == null ? [] : new[] { _scope.LibraryId });
-                var values = await _api.RuleValuesAsync(owner, definition.Name, definition.Kind, text, scope, ids, _ruleCapabilities, request.Token);
+                var values = await _api.RuleValuesAsync(owner, definition.Name, definition.Kind, text, scope, ids, capabilities, request.Token);
                 if (EditorCurrent(revision) && view == _pickerRevision && ReferenceEquals(request, pending) && box.IsLoaded) box.ItemsSource = values;
             }
             catch (Exception) { if (EditorCurrent(revision) && view == _pickerRevision && ReferenceEquals(request, pending)) box.ItemsSource = null; }
@@ -164,7 +177,8 @@ public sealed partial class AdminHomeSectionsPage
             rule["value"] = box.Text; commit(); await Search(box.Text, true);
         };
         box.SuggestionChosen += (_, args) => { if (args.SelectedItem is AdminHomeRuleSuggestion suggestion) { rule["value"] = suggestion.Value; box.Text = suggestion.Label; commit(); } };
-        box.GotFocus += async (_, _) => await Search("", false);
+        box.GotFocus += async (_, _) => { focused = true; await Search("", false); };
+        box.LostFocus += (_, _) => focused = false;
         box.Unloaded += (_, _) => pending?.Cancel();
         return box;
     }

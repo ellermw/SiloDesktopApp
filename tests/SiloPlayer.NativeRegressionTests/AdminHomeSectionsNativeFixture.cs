@@ -48,6 +48,7 @@ internal static class AdminHomeSectionsNativeFixture
         private readonly Dictionary<string, int> _versions = new();
         private int _order = 1, _created, _settings = 1;
         internal TaskCompletionSource? GateOrder, GateRuleCapabilities;
+        internal Func<string, CancellationToken, Task<string>>? FacetSearch;
         internal bool FailLibraries, FailList, FailNextDelete412, LoseNextPatch, ConflictNextPatch, LoseNextCreate, RefuseNextCreate, RefuseNextSetting, RefuseDefaultsFor2, RefuseNextPatchCount, TruncateCollections;
         internal bool FailRuleCapabilities;
         internal string? RefusePatchDetail;
@@ -82,8 +83,9 @@ internal static class AdminHomeSectionsNativeFixture
             if (path == "/api/v2/catalog/search/capabilities")
             {
                 if (GateRuleCapabilities is { } discovery) await discovery.Task.WaitAsync(ct);
-                return FailRuleCapabilities ? Problem(404, "Capabilities unavailable.") : Json("{\"extended_query_rules\":true}");
+                return FailRuleCapabilities ? Problem(404, "Capabilities unavailable.") : Json("""{"extended_query_rules":true,"facet_value_search":true}""");
             }
+            if (path == "/api/v2/catalog/filters/search" && FacetSearch is { } search) return Json(await search(request.RequestUri.Query, ct));
             if (path == "/api/v2/sections/recipes")
                 return Json("""
                 {"categories":[{"category":"library_staples","recipes":[ {"type":"recently_added","category":"library_staples","presets":[{"key":"recent","display_name":"Recently added","description_short":"The latest titles.","default_params":{}}]}, {"type":"trending_on_server","category":"popular","presets":[{"key":"tr_24h","display_name":"Trending on this server","description_short":"x","default_params":{"window":"24h"}},{"key":"tr_7d","display_name":"Trending this week","description_short":"x","default_params":{"window":"7d"}}]}, {"type":"collection","category":"custom","presets":[{"key":"collection","display_name":"A collection","description_short":"A collection","default_params":{}}]}, {"type":"collection_posters","category":"custom","presets":[{"key":"collection_posters","display_name":"A row of collections","description_short":"x","default_params":{}}]}, {"type":"custom_filter","category":"custom","presets":[{"key":"rules","display_name":"Rules","description_short":"x","default_params":{"filter_type":"movie","sort":"title","order":"asc"}}]}, {"type":"next_up","category":"x","presets":[{"key":"n","display_name":"Next up","description_short":"x","default_params":{}}]}]}]}
@@ -628,6 +630,56 @@ internal static class AdminHomeSectionsNativeFixture
             await Click(page, "HomeSectionsSelectDelete"); await DialogTexts(window, AdminHomeSectionsText.T("web.home.rows.deleteMany.title", AdminHomeSectionsText.Count(homeTitles.Count))); await Press(window, "Cancel");
             Check(server.Requests.Count(item => item.Method == "DELETE") == deletes, "the delete confirmation counts the selected rows and cancelling sends nothing");
             await Click(page, "HomeSectionsSelectDone"); await Until(() => Find<CheckBox>(page, "HomeSectionsSelectAll") == null && IsFocused(page, "HomeSectionsMore"), "select mode left, focus back on More");
+
+            // A retained genre picker must drop both displayed and in-flight legacy matches on discovery.
+            var facetDiscovery = server.GateRuleCapabilities = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var legacyFacet = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var scopedFacet = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var legacyStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var scopedStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var legacyReturned = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            server.FacetSearch = async (query, ct) =>
+            {
+                var parameters = query.TrimStart('?').Split('&');
+                if (parameters.Contains("q=D")) return """{"matches":["Documentary"]}""";
+                if (!parameters.Contains("facet=genre") || !parameters.Contains("q=Dr")) return "{}";
+                var libraries = parameters.Where(part => part.StartsWith("library_ids=", StringComparison.Ordinal)).ToArray();
+                if (libraries.Length != 0)
+                {
+                    if (libraries is ["library_ids=1"]) scopedStarted.TrySetResult();
+                    await scopedFacet.Task.WaitAsync(ct);
+                    return """{"matches":[],"values":[{"value":"Crime Drama","count":1}]}""";
+                }
+                legacyStarted.TrySetResult();
+                await legacyFacet.Task; // Deliberately return even if the client cancelled the old request.
+                legacyReturned.TrySetResult(ct.IsCancellationRequested);
+                return """{"matches":["Drama"]}""";
+            };
+            server.Add("scoped-genre", "Saved genre", "custom_filter", true, "home", null,
+                """{"media_scope":"movie","library_ids":[1],"groups":[{"match":"all","rules":[{"field":"genre","op":"is","value":"Comedy"}]}]}""");
+            server.Orders["home"].Add("scoped-genre");
+            Check(AdminShellPage.Open(new(AdminRoute.HomeSections, new Dictionary<string, string> { ["page"] = "home", ["edit"] = "scoped-genre" })), "open saved genre row");
+            await Until(() => inner.Content is AdminHomeSectionsPage next && !ReferenceEquals(next, page) && Tree(next).OfType<AutoSuggestBox>().Any(box => box.IsLoaded && box.Text == "Comedy"), "saved genre picker");
+            page = (AdminHomeSectionsPage)inner.Content;
+            var genre = Tree(page).OfType<AutoSuggestBox>().Single(box => box.Text == "Comedy");
+            var genreInput = Tree(genre).OfType<TextBox>().First();
+            bool HasGenre(string value) => genre.Items.Count == 1 && genre.Items[0] is AdminHomeRuleSuggestion suggestion && suggestion.Value == value;
+            Check(genreInput.Focus(FocusState.Programmatic), "focus the genre picker before discovery");
+            genreInput.Text = "D";
+            await Until(() => HasGenre("Documentary"), "legacy genre matches");
+            genreInput.Text = "Dr";
+            await Until(() => legacyStarted.Task.IsCompleted, "unscoped genre request started");
+            facetDiscovery.SetResult();
+            await Until(() => scopedStarted.Task.IsCompleted, "discovery repeats the current prefix in library 1");
+            Check(genre.IsLoaded && genre.Text == "Dr" && genre.Items.Count == 0 && ReferenceEquals(FocusManager.GetFocusedElement(page.XamlRoot), genreInput), "discovery clears legacy choices without replacing or blurring the input");
+            scopedFacet.SetResult();
+            await Until(() => HasGenre("Crime Drama"), "ranked scoped genre");
+            legacyFacet.SetResult();
+            Check(await legacyReturned.Task.WaitAsync(TimeSpan.FromSeconds(10)), "discovery cancelled the unscoped request");
+            await Settled(window);
+            Check(HasGenre("Crime Drama"), "the late legacy response cannot replace or clear scoped results");
+            server.FacetSearch = null;
+            await Click(page, "HomeSectionCancel"); await Dialog(window, "Discard"); await Until(() => Find<FrameworkElement>(page, "HomeSectionEditor") == null && page.Controller!.CanWrite);
 
             // Each link opens a fresh editor, with either a missing keyword flag or a failed capability read.
             foreach (var failed in new[] { false, true })
