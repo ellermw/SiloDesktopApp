@@ -29,6 +29,8 @@ public sealed class AdminInsightsCapabilities
     /// <summary>The Library read is served.</summary>
     [JsonRequired, JsonPropertyName("library")] public bool Library { get; set; }
     [JsonRequired, JsonPropertyName("node_egress_daily")] public bool NodeEgressDaily { get; set; }
+    /// <summary>The Problems read is served (official e0fef3293, #6210). Absent on an older server, which reads as false; not required.</summary>
+    [JsonPropertyName("problems")] public bool Problems { get; set; }
     /// <summary>Activity, Devices, Titles and title detail accept profile_id together with user_id.</summary>
     [JsonRequired, JsonPropertyName("profile_filter")] public bool ProfileFilter { get; set; }
     [JsonRequired, JsonPropertyName("revision")] public string Revision { get; set; } = "";
@@ -691,4 +693,130 @@ public sealed class AdminInsightsAIPoint
     [JsonRequired, JsonPropertyName("tokens_by_model")] public Dictionary<string, long> TokensByModel { get; set; } = new(StringComparer.Ordinal);
     /// <summary>Input plus output tokens keyed by <c>features[].feature</c>.</summary>
     [JsonRequired, JsonPropertyName("tokens_by_feature")] public Dictionary<string, long> TokensByFeature { get; set; } = new(StringComparer.Ordinal);
+}
+
+// ── problems ─────────────────────────────────────────────────
+
+/// <summary>
+/// GET /admin/insights/problems (official e0fef3293, #6210): playback sessions that failed to start, buffered heavily or ended
+/// before a picture, and refused playback starts, over the window.
+/// </summary>
+public sealed class AdminInsightsProblems
+{
+    [JsonRequired, JsonPropertyName("from")] public string From { get; set; } = "";
+    [JsonRequired, JsonPropertyName("to")] public string To { get; set; } = "";
+    [JsonRequired, JsonPropertyName("tz")] public string Tz { get; set; } = "";
+    [JsonRequired, JsonPropertyName("coverage")] public AdminInsightsProblemsCoverage Coverage { get; set; } = new();
+    [JsonRequired, JsonPropertyName("totals")] public AdminInsightsProblemsTotals Totals { get; set; } = new();
+    /// <summary>Each not-supported refusal reason in the window, most frequent first.</summary>
+    [JsonRequired, JsonPropertyName("not_supported_reasons")] public List<AdminInsightsNotSupportedReason> NotSupportedReasons { get; set; } = [];
+    /// <summary>The dimension <see cref="Groups"/> is grouped by: client, platform, device, play_method or adaptation_reason.</summary>
+    [JsonRequired, JsonPropertyName("group_by")] public string GroupBy { get; set; } = "";
+    /// <summary>Most sessions first, at most 200.</summary>
+    [JsonRequired, JsonPropertyName("groups")] public List<AdminInsightsProblemsGroup> Groups { get; set; } = [];
+    [JsonRequired, JsonPropertyName("groups_truncated")] public bool GroupsTruncated { get; set; }
+    /// <summary>The newest 100 problem sessions.</summary>
+    [JsonRequired, JsonPropertyName("problems")] public List<AdminInsightsProblemSession> Problems { get; set; } = [];
+    [JsonRequired, JsonPropertyName("problems_truncated")] public bool ProblemsTruncated { get; set; }
+    /// <summary>The newest 100 refusal groups of every kind.</summary>
+    [JsonRequired, JsonPropertyName("refusals")] public List<AdminInsightsProblemRefusal> Refusals { get; set; } = [];
+    [JsonRequired, JsonPropertyName("refusals_truncated")] public bool RefusalsTruncated { get; set; }
+}
+
+public sealed class AdminInsightsProblemsCoverage
+{
+    [JsonRequired, JsonPropertyName("sessions")] public long Sessions { get; set; }
+    [JsonRequired, JsonPropertyName("reporting_sessions")] public long ReportingSessions { get; set; }
+    [JsonRequired, JsonPropertyName("pictured_sessions")] public long PicturedSessions { get; set; }
+    [JsonRequired, JsonPropertyName("unreported_sessions")] public long UnreportedSessions { get; set; }
+    [JsonRequired, JsonPropertyName("unverified_web_sessions")] public long UnverifiedWebSessions { get; set; }
+    /// <summary>The first session that sent a playback report, or null when none has.</summary>
+    [JsonRequired, JsonPropertyName("reports_since")] public string? ReportsSince { get; set; }
+    /// <summary>How far back refused starts are kept.</summary>
+    [JsonRequired, JsonPropertyName("refusals_since")] public string RefusalsSince { get; set; } = "";
+}
+
+public sealed class AdminInsightsProblemsTotals
+{
+    [JsonRequired, JsonPropertyName("problems")] public long Problems { get; set; }
+    [JsonRequired, JsonPropertyName("failed_starts")] public long FailedStarts { get; set; }
+    [JsonRequired, JsonPropertyName("refused_starts")] public AdminInsightsRefusedStartTotals RefusedStarts { get; set; } = new();
+    [JsonRequired, JsonPropertyName("heavy_buffering")] public long HeavyBuffering { get; set; }
+    [JsonRequired, JsonPropertyName("ended_before_picture")] public long EndedBeforePicture { get; set; }
+}
+
+public sealed class AdminInsightsRefusedStartTotals
+{
+    [JsonRequired, JsonPropertyName("fault")] public long Fault { get; set; }
+    [JsonRequired, JsonPropertyName("not_supported")] public long NotSupported { get; set; }
+    [JsonRequired, JsonPropertyName("policy")] public long Policy { get; set; }
+}
+
+public sealed class AdminInsightsNotSupportedReason
+{
+    [JsonRequired, JsonPropertyName("reason")] public string Reason { get; set; } = "";
+    [JsonRequired, JsonPropertyName("count")] public long Count { get; set; }
+    /// <summary>Up to 10 client names the refusals came from.</summary>
+    [JsonRequired, JsonPropertyName("clients")] public List<string> Clients { get; set; } = [];
+}
+
+public sealed class AdminInsightsProblemsGroup
+{
+    [JsonRequired, JsonPropertyName("key")] public string Key { get; set; } = "";
+    [JsonRequired, JsonPropertyName("sessions")] public long Sessions { get; set; }
+    [JsonRequired, JsonPropertyName("pictured_sessions")] public long PicturedSessions { get; set; }
+    [JsonRequired, JsonPropertyName("failed_starts")] public long FailedStarts { get; set; }
+    [JsonRequired, JsonPropertyName("ended_before_picture")] public long EndedBeforePicture { get; set; }
+    [JsonRequired, JsonPropertyName("heavy_buffering")] public long HeavyBuffering { get; set; }
+    [JsonRequired, JsonPropertyName("unverified_web_sessions")] public long UnverifiedWebSessions { get; set; }
+    [JsonRequired, JsonPropertyName("refused_starts")] public long RefusedStarts { get; set; }
+}
+
+public sealed class AdminInsightsProblemSession
+{
+    /// <summary><c>failed_start</c>, <c>heavy_buffering</c> or <c>ended_before_picture</c>.</summary>
+    [JsonRequired, JsonPropertyName("kind")] public string Kind { get; set; } = "";
+    [JsonRequired, JsonPropertyName("session_id")] public string SessionId { get; set; } = "";
+    [JsonRequired, JsonPropertyName("started_at")] public string StartedAt { get; set; } = "";
+    [JsonRequired, JsonPropertyName("ended_at")] public string EndedAt { get; set; } = "";
+    [JsonRequired, JsonPropertyName("media_item_id")] public string MediaItemId { get; set; } = "";
+    [JsonRequired, JsonPropertyName("media_type")] public string MediaType { get; set; } = "";
+    [JsonRequired, JsonPropertyName("title")] public string Title { get; set; } = "";
+    [JsonRequired, JsonPropertyName("series_title")] public string SeriesTitle { get; set; } = "";
+    [JsonRequired, JsonPropertyName("season_number")] public long? SeasonNumber { get; set; }
+    [JsonRequired, JsonPropertyName("episode_number")] public long? EpisodeNumber { get; set; }
+    [JsonRequired, JsonPropertyName("user_id")] public string UserId { get; set; } = "";
+    [JsonRequired, JsonPropertyName("user_name")] public string UserName { get; set; } = "";
+    [JsonRequired, JsonPropertyName("profile_id")] public string ProfileId { get; set; } = "";
+    [JsonRequired, JsonPropertyName("profile_name")] public string ProfileName { get; set; } = "";
+    [JsonRequired, JsonPropertyName("client_name")] public string ClientName { get; set; } = "";
+    [JsonRequired, JsonPropertyName("device_platform")] public string DevicePlatform { get; set; } = "";
+    [JsonRequired, JsonPropertyName("device_model")] public string DeviceModel { get; set; } = "";
+    [JsonRequired, JsonPropertyName("play_method")] public string PlayMethod { get; set; } = "";
+    /// <summary>Why that plan's route adapts; empty when none or not recorded.</summary>
+    [JsonRequired, JsonPropertyName("adaptation_reasons")] public List<string> AdaptationReasons { get; set; } = [];
+    [JsonRequired, JsonPropertyName("end_reason")] public string EndReason { get; set; } = "";
+    [JsonRequired, JsonPropertyName("played_ms")] public long PlayedMs { get; set; }
+    [JsonRequired, JsonPropertyName("stall_total_ms")] public long StallTotalMs { get; set; }
+    [JsonRequired, JsonPropertyName("stall_count")] public long StallCount { get; set; }
+    [JsonRequired, JsonPropertyName("failure_classification")] public string? FailureClassification { get; set; }
+}
+
+public sealed class AdminInsightsProblemRefusal
+{
+    [JsonRequired, JsonPropertyName("reason")] public string Reason { get; set; } = "";
+    /// <summary><c>fault</c>, <c>not_supported</c> or <c>policy</c>.</summary>
+    [JsonRequired, JsonPropertyName("kind")] public string Kind { get; set; } = "";
+    [JsonRequired, JsonPropertyName("count")] public long Count { get; set; }
+    [JsonRequired, JsonPropertyName("last_at")] public string LastAt { get; set; } = "";
+    [JsonRequired, JsonPropertyName("media_item_id")] public string MediaItemId { get; set; } = "";
+    [JsonRequired, JsonPropertyName("media_type")] public string MediaType { get; set; } = "";
+    [JsonRequired, JsonPropertyName("title")] public string Title { get; set; } = "";
+    [JsonRequired, JsonPropertyName("user_id")] public string UserId { get; set; } = "";
+    [JsonRequired, JsonPropertyName("user_name")] public string UserName { get; set; } = "";
+    [JsonRequired, JsonPropertyName("profile_id")] public string ProfileId { get; set; } = "";
+    [JsonRequired, JsonPropertyName("profile_name")] public string ProfileName { get; set; } = "";
+    [JsonRequired, JsonPropertyName("client_name")] public string ClientName { get; set; } = "";
+    [JsonRequired, JsonPropertyName("device_platform")] public string DevicePlatform { get; set; } = "";
+    [JsonRequired, JsonPropertyName("device_model")] public string DeviceModel { get; set; } = "";
 }

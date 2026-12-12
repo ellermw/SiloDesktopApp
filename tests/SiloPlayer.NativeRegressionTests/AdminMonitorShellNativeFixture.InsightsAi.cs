@@ -96,7 +96,7 @@ internal static partial class AdminMonitorShellNativeFixture
             await Open(Request(("tab", "ai")));
             await AiLoaded();
             Check(AutomationProperties.GetName(Find<Button>(insights, "AdminInsightsTab_ai")!) == "AI usage" &&
-                AdminInsightsTabs.Ordered.Select(tab => tab.Wire()).SequenceEqual(["activity", "playback", "titles", "library", "people", "devices", "bandwidth", "ai"]), $"{width}: AI usage is the eighth tab, after Bandwidth");
+                AdminInsightsTabs.Shown(problems: false).Select(tab => tab.Wire()).SequenceEqual(["activity", "playback", "titles", "library", "people", "devices", "bandwidth", "ai"]), $"{width}: AI usage is the eighth tab, after Bandwidth");
             Check(!HasFilter("allLibraries") && !HasFilter("allAccounts") && !HasFilter("timezone") && Find<Button>(insights, "AdminInsightsRange_30d") != null,
                 $"{width}: AI usage shows the range only");
             Check(new[] { "Total tokens", "Requests", "Audio transcribed", "Most used model" }.All(label => Has(insights, label)), $"{width}: AI usage shows its four KPI cards");

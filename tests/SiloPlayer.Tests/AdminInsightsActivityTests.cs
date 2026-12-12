@@ -48,6 +48,7 @@ public sealed class AdminInsightsActivityTests
     [Theory]
     [InlineData(AdminInsightsTab.Activity, false, false, false, false)]
     [InlineData(AdminInsightsTab.Playback, true, true, true, true)]
+    [InlineData(AdminInsightsTab.Problems, true, true, true, true)]
     [InlineData(AdminInsightsTab.Titles, true, true, true, true)]
     [InlineData(AdminInsightsTab.Library, true, true, true, true)]
     [InlineData(AdminInsightsTab.People, true, true, false, true)]

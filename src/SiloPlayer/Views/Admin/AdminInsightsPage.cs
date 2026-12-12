@@ -83,7 +83,8 @@ public sealed partial class AdminInsightsPage : Page, IAdminGutterScrollPage
         var history = ActionButton("web.admin.insights.action.history", "history", "AdminInsightsHistory", ghost: true);
         history.Click += (_, _) => AdminShellPage.Open(new AdminRouteRequest(AdminRoute.PlaybackHistory));
         _reset = ActionButton("web.admin.insights.filter.reset", "rotate-ccw", "AdminInsightsReset", ghost: true);
-        _reset.Click += (_, _) => ReplaceLocation(AdminInsightsFilters.Reset(Location, Filters.Tab));
+        // Reset keeps the location's own tab, shown or not (official handleReset).
+        _reset.Click += (_, _) => ReplaceLocation(AdminInsightsFilters.Reset(Location, UrlTab));
         _refresh = ActionButton("web.admin.insights.filter.refresh", "refresh-cw", "AdminInsightsRefresh");
         _refresh.MinWidth = 120;
         _refresh.Click += (_, _) => _ = RefreshAsync();
@@ -107,7 +108,16 @@ public sealed partial class AdminInsightsPage : Page, IAdminGutterScrollPage
 
     FrameworkElement IAdminGutterScrollPage.ScrollContent => _body;
     public AdminRouteRequest Location { get; private set; } = new(AdminRoute.Insights);
-    public AdminInsightsFilterState Filters => AdminInsightsFilterState.Parse(Location, LocalTimezone, Today);
+    /// <summary>The location's filters, on the tab actually shown: Problems reads as the live tab until the server reports it.</summary>
+    public AdminInsightsFilterState Filters
+    {
+        get
+        {
+            var filters = AdminInsightsFilterState.Parse(Location, LocalTimezone, Today);
+            var shown = AdminInsightsTabs.Effective(filters.Tab, HasProblems);
+            return shown == filters.Tab ? filters : filters with { Tab = shown };
+        }
+    }
     internal AdminActivityPage? Activity => _content.Content as AdminActivityPage;
 
     protected override void OnNavigatedTo(NavigationEventArgs e)
@@ -132,6 +142,7 @@ public sealed partial class AdminInsightsPage : Page, IAdminGutterScrollPage
         _active = false;
         if (_authority != null) _authority.AvailabilityChanged -= OnAuthorityChanged;
         ClearOptions();
+        ClearCapabilities();
         // WinUI owns visual teardown when the window drops the XAML root.
         Activity?.SuspendMonitor(clearVisuals);
         if (clearVisuals) CloseDetailSheet();
@@ -165,20 +176,22 @@ public sealed partial class AdminInsightsPage : Page, IAdminGutterScrollPage
 
     private void RenderLocation()
     {
+        _ = ReadCapabilitiesAsync();
         var filters = Filters;
         _reset.Visibility = filters.HasNonDefaultFilters(LocalTimezone) ? Visibility.Visible : Visibility.Collapsed;
-        foreach (var (tab, button) in _tabs)
-        {
-            var selected = tab == filters.Tab;
-            var underline = (Border)button.Content;
-            ((TextBlock)underline.Child).Foreground = A.Solid(selected ? A.Foreground : A.Muted);
-            underline.BorderBrush = A.Solid(A.Foreground, selected ? 1 : 0);
-            AutomationProperties.SetItemStatus(button, selected ? "selected" : "");
-            button.IsTabStop = selected;
-        }
-        DispatcherQueue.TryEnqueue(RevealSelectedTab);
+        RenderTabStrip(filters.Tab);
         RenderToolbar(filters);
         _ = ReadOptionsAsync();
+        // A location that names Problems waits for the server's answer before anything is mounted or read for another tab.
+        if (ChecksProblems)
+        {
+            LeaveTab();
+            var skeleton = AdminInsightsLayout.CardSkeleton(256);
+            AutomationProperties.SetAutomationId(skeleton, "AdminInsightsCheckingProblems");
+            _content.Content = skeleton;
+            RenderDetail();
+            return;
+        }
         if (_mountedTab != filters.Tab)
         {
             LeaveTab();
@@ -198,6 +211,23 @@ public sealed partial class AdminInsightsPage : Page, IAdminGutterScrollPage
         }
         _tab?.ApplyFilters(filters);
         RenderDetail();
+    }
+
+    /// <summary>Underlines the selected tab and shows the tabs this server offers.</summary>
+    private void RenderTabStrip(AdminInsightsTab current)
+    {
+        var shown = AdminInsightsTabs.Shown(HasProblems);
+        foreach (var (tab, button) in _tabs)
+        {
+            var selected = tab == current;
+            button.Visibility = shown.Contains(tab) ? Visibility.Visible : Visibility.Collapsed;
+            var underline = (Border)button.Content;
+            ((TextBlock)underline.Child).Foreground = A.Solid(selected ? A.Foreground : A.Muted);
+            underline.BorderBrush = A.Solid(A.Foreground, selected ? 1 : 0);
+            AutomationProperties.SetItemStatus(button, selected ? "selected" : "");
+            button.IsTabStop = selected;
+        }
+        DispatcherQueue.TryEnqueue(RevealSelectedTab);
     }
 
     private void LeaveTab()
@@ -230,12 +260,13 @@ public sealed partial class AdminInsightsPage : Page, IAdminGutterScrollPage
         var started = Stopwatch.GetTimestamp();
         try
         {
-            if (Activity is { } activity) await activity.RefreshAsync();
+            // A capabilities read that failed is tried again; one that answered holds for the visit.
+            if (Activity is { } activity) await Task.WhenAll(activity.RefreshAsync(), ReadCapabilitiesAsync(retryFailed: true));
             else
             {
                 _refreshGate?.Mark();
                 await Task.WhenAll(_tab?.RefreshAsync() ?? Task.CompletedTask, _panel?.RefreshAsync() ?? Task.CompletedTask,
-                    ReadOptionsAsync(retryFailed: true));
+                    ReadOptionsAsync(retryFailed: true), ReadCapabilitiesAsync(retryFailed: true));
             }
         }
         catch (OperationCanceledException) { }
@@ -276,8 +307,10 @@ public sealed partial class AdminInsightsPage : Page, IAdminGutterScrollPage
             button.Click += (_, _) => ReplaceLocation(AdminInsightsFilters.WithTab(Location, tab));
             button.KeyDown += (_, args) =>
             {
-                var index = (int)tab;
-                var last = AdminInsightsTabs.Ordered.Count - 1;
+                // Arrows walk the tabs on screen: a tab the server does not offer has no place among them.
+                var shown = AdminInsightsTabs.Shown(HasProblems).ToList();
+                var index = shown.IndexOf(tab);
+                var last = shown.Count - 1;
                 var next = args.Key switch
                 {
                     VirtualKey.Left => index == 0 ? last : index - 1,
@@ -288,7 +321,7 @@ public sealed partial class AdminInsightsPage : Page, IAdminGutterScrollPage
                 };
                 if (next < 0) return;
                 args.Handled = true;
-                var target = AdminInsightsTabs.Ordered[next];
+                var target = shown[next];
                 ReplaceLocation(AdminInsightsFilters.WithTab(Location, target));
                 _tabs[target].Focus(FocusState.Keyboard);
             };

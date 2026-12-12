@@ -33,6 +33,14 @@ internal static partial class AdminMonitorShellNativeFixture
         public string? Layout;
         public string ETag = "\"L0\"";
         public TaskCompletionSource? HoldTitles, HoldSave, HoldPeople;
+        /// <summary>
+        /// Problems: the capabilities route answers only when it serves the flag or <see cref="ServeCapabilities"/> asks for one without it;
+        /// otherwise it is missing, as on a server older than it.
+        /// </summary>
+        public bool HasProblems, ServeCapabilities, FailCapabilities, FailProblems, ProblemsTruncated;
+        /// <summary><c>full</c>, <c>no-sessions</c>, <c>no-reports</c> or <c>no-problems</c>.</summary>
+        public string ProblemsShape = "full";
+        public TaskCompletionSource? HoldProblems, HoldCapabilities;
         /// <summary>Every Insights read and layout call in order, "GET /path?query" or "PUT /path".</summary>
         public readonly List<string> Calls = [];
         public int Saves;
@@ -103,6 +111,20 @@ internal static partial class AdminMonitorShellNativeFixture
             if (state.Unsupported) return Problem(HttpStatusCode.NotImplemented, "capability_unsupported");
             if (state.Fail) return Json("{\"title\":\"Synthetic read failed\",\"status\":500}", HttpStatusCode.InternalServerError);
             var now = DateTimeOffset.UtcNow;
+            if (path.EndsWith("/capabilities", StringComparison.Ordinal))
+            {
+                if (state.HoldCapabilities is { } holdCapabilities) await holdCapabilities.Task.WaitAsync(ct);
+                if (state.FailCapabilities) return Json("{\"title\":\"Synthetic read failed\",\"status\":500}", HttpStatusCode.InternalServerError);
+                if (!state.HasProblems && !state.ServeCapabilities) return Problem(HttpStatusCode.NotFound, "not_found");
+                return Json("{\"allowed\":true,\"available\":true,\"ai_usage\":true,\"breakdowns\":true,\"library\":true,\"node_egress_daily\":true,\"profile_filter\":true," +
+                    (state.HasProblems ? "\"problems\":true," : "") + "\"revision\":\"fixture\",\"state\":\"available\",\"titles\":true}");
+            }
+            if (path.EndsWith("/problems", StringComparison.Ordinal))
+            {
+                if (state.HoldProblems is { } holdProblems) await holdProblems.Task.WaitAsync(ct);
+                return state.FailProblems ? Json("{\"title\":\"Synthetic read failed\",\"status\":500}", HttpStatusCode.InternalServerError)
+                    : Json(InsightsProblemsData.Problems(now, query, state));
+            }
             if (path.EndsWith("/activity", StringComparison.Ordinal)) return Json(InsightsTabsData.Activity(now, query, state));
             if (path.EndsWith("/titles", StringComparison.Ordinal))
             {
