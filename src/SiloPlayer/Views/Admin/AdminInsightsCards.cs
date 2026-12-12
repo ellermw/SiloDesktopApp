@@ -19,6 +19,9 @@ internal sealed class AdminInsightsGrid : Grid
     internal const double Sm = 640, Xl = 1280;
     private readonly (double MinWidth, int Columns)[] _steps;
 
+    /// <summary>The last child takes what is left of its row (<c>col-span</c> on the last card of a grid).</summary>
+    internal bool FillLastRow { get; init; }
+
     internal AdminInsightsGrid(double gap, params (double MinWidth, int Columns)[] steps)
     {
         _steps = steps;
@@ -63,6 +66,7 @@ internal sealed class AdminInsightsGrid : Grid
             var child = (FrameworkElement)Children[index];
             SetColumn(child, index % columns);
             SetRow(child, index / columns);
+            SetColumnSpan(child, FillLastRow && index == Children.Count - 1 ? columns - index % columns : 1);
         }
     }
 }

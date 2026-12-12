@@ -59,14 +59,19 @@ public sealed record AdminPlaybackHistoryState
         }
     }
 
+    internal IReadOnlyList<string>? ProblemSessionIds { get; init; }
+
     public string? AdjacentSession(int offset)
     {
         if (Filter.SessionId is not { } session) return null;
-        for (var index = 0; index < Rows.Count; index++)
+        // A Problems detail walks the filtered snapshot, even when the session is off the current History page.
+        var count = ProblemSessionIds?.Count ?? Rows.Count;
+        string SessionAt(int index) => ProblemSessionIds == null ? Rows[index].SessionId : ProblemSessionIds[index];
+        for (var index = 0; index < count; index++)
         {
-            if (Rows[index].SessionId != session) continue;
+            if (SessionAt(index) != session) continue;
             var target = index + offset;
-            return target >= 0 && target < Rows.Count ? Rows[target].SessionId : null;
+            return target >= 0 && target < count ? SessionAt(target) : null;
         }
         return null;
     }
@@ -134,7 +139,7 @@ public sealed class AdminPlaybackHistoryController : IDisposable
     public int HistoryReadsStarted { get; private set; }
 
     /// <summary>Captures the page owner and loads <paramref name="filter"/>, the account picker and its profiles. False when not acting as admin.</summary>
-    public bool Open(AdminPlaybackHistoryFilter filter)
+    public bool Open(AdminPlaybackHistoryFilter filter, AdminProblemSessionOrder? problemSessions = null)
     {
         MonitorAuthorityLease lease;
         try { lease = _lifetime.Open(); }
@@ -146,7 +151,11 @@ public sealed class AdminPlaybackHistoryController : IDisposable
             CancelAllLocked();
             _lease = lease;
             _filter = filter.Normalized();
-            _state = new AdminPlaybackHistoryState { IsOpen = true, Filter = _filter, PageSize = _pageSize, Revision = _state.Revision + 1 };
+            _state = new AdminPlaybackHistoryState
+            {
+                IsOpen = true, Filter = _filter, PageSize = _pageSize, Revision = _state.Revision + 1,
+                ProblemSessionIds = _filter.SessionId == null ? null : problemSessions?.For(lease),
+            };
             StartUsersLocked(lease);
             if (_filter.RequestUserId != null) StartProfilesLocked(lease, _filter.RequestUserId);
             StartHistoryLocked(lease);
@@ -243,7 +252,11 @@ public sealed class AdminPlaybackHistoryController : IDisposable
             var previous = _filter;
             if (filter == previous) return filter;
             _filter = filter;
-            _state = _state with { Filter = filter, Revision = _state.Revision + 1 };
+            _state = _state with
+            {
+                Filter = filter, Revision = _state.Revision + 1,
+                ProblemSessionIds = filter.SessionId == null ? null : _state.ProblemSessionIds,
+            };
             if (_state.IsOpen && _lease is { } lease)
             {
                 if (filter.RequestUserId != previous.RequestUserId)

@@ -299,7 +299,7 @@ public sealed partial class AdminPlaybackHistoryPage : Page, IAdminPageSuspensio
             window.VisibilityChanged += OnWindowVisibilityChanged;
             window.AppWindow.Changed += OnAppWindowChanged;
         }
-        _controller.Open(_filter);
+        _controller.Open(_filter, _location.ProblemSessions);
         UpdateVisibility();
         Render();
     }
@@ -349,6 +349,8 @@ public sealed partial class AdminPlaybackHistoryPage : Page, IAdminPageSuspensio
     private void Replace(AdminRouteRequest request)
     {
         if (!_active || request.Equals(_location)) return;
+        if (request.ProblemSessions != null && request.Get("session") == null)
+            request = request with { ProblemSessions = null };
         AdminShellPage.TryReplace(this, request);
         _location = request;
         _filter = AdminPlaybackHistoryFilter.FromQuery(request.Get);

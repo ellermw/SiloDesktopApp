@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using SiloPlayer.Core.Models.Playback;
 
 [assembly: InternalsVisibleTo("SiloPlayer.Tests")]
 
@@ -21,12 +22,20 @@ public sealed partial class MpvPlayer
         public DirectHttpReader? Reader;
     }
 
-    private bool ReportDirectStreamFailure()
+    private bool ReportDirectStreamFailure(long? playlistEntryId = null)
     {
-        var request = Volatile.Read(ref _directRequest);
-        if (request?.Failed != true) return false;
-        if (Interlocked.Exchange(ref request.FailureReported, 1) == 0)
-            InvokeSafely(DirectStreamError, "Direct stream could not recover its byte reads.", nameof(DirectStreamError));
+        long? generation;
+        lock (_ownedInputGate)
+        {
+            var request = Volatile.Read(ref _directRequest);
+            if (request?.Failed != true) return false;
+            if (playlistEntryId is { } entry && _ownedInput is { } input && input.EntryId != entry) return false;
+            if (Interlocked.Exchange(ref request.FailureReported, 1) != 0) return true;
+            generation = _ownedInput?.FileGeneration;
+        }
+        if (generation is { } fileGeneration)
+            InvokeSafely(OwnedInputFailed, (fileGeneration, PlaybackRouteFailure.DirectTransport), nameof(OwnedInputFailed));
+        InvokeSafely(DirectStreamError, "Direct stream could not recover its byte reads.", nameof(DirectStreamError));
         return true;
     }
 

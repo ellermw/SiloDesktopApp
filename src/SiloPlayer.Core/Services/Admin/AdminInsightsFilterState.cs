@@ -4,12 +4,14 @@ using SiloPlayer.Core.Models.Admin;
 
 namespace SiloPlayer.Core.Services.Admin;
 
-/// <summary>The eight Insights tabs in tab-strip order (official <c>INSIGHTS_TABS</c>).</summary>
+/// <summary>The Insights tabs in tab-strip order (official <c>INSIGHTS_TABS</c>).</summary>
 public enum AdminInsightsTab
 {
     /// <summary>Live streams (<c>?tab=activity</c>, the default).</summary>
     Activity,
     Playback,
+    /// <summary>Failed starts, heavy buffering and refused starts (<c>?tab=problems</c>, official e0fef3293); only where the server reports it.</summary>
+    Problems,
     Titles,
     Library,
     People,
@@ -26,13 +28,23 @@ public static class AdminInsightsTabs
     public const AdminInsightsTab Default = AdminInsightsTab.Activity;
 
     public static IReadOnlyList<AdminInsightsTab> Ordered { get; } =
-        [AdminInsightsTab.Activity, AdminInsightsTab.Playback, AdminInsightsTab.Titles, AdminInsightsTab.Library,
-         AdminInsightsTab.People, AdminInsightsTab.Devices, AdminInsightsTab.Bandwidth, AdminInsightsTab.Ai];
+        [AdminInsightsTab.Activity, AdminInsightsTab.Playback, AdminInsightsTab.Problems, AdminInsightsTab.Titles,
+         AdminInsightsTab.Library, AdminInsightsTab.People, AdminInsightsTab.Devices, AdminInsightsTab.Bandwidth, AdminInsightsTab.Ai];
+
+    private static readonly IReadOnlyList<AdminInsightsTab> WithoutProblems = [.. Ordered.Where(tab => tab != AdminInsightsTab.Problems)];
+
+    /// <summary>The tabs a server offers: Problems only when its capabilities report it (official <c>hasProblems</c>).</summary>
+    public static IReadOnlyList<AdminInsightsTab> Shown(bool problems) => problems ? Ordered : WithoutProblems;
+
+    /// <summary>The tab a location renders: the URL's own, except Problems on a server without it, which falls back to the live tab.</summary>
+    public static AdminInsightsTab Effective(AdminInsightsTab tab, bool problems) =>
+        tab == AdminInsightsTab.Problems && !problems ? Default : tab;
 
     public static string Wire(this AdminInsightsTab tab) => tab switch
     {
         AdminInsightsTab.Activity => "activity",
         AdminInsightsTab.Playback => "playback",
+        AdminInsightsTab.Problems => "problems",
         AdminInsightsTab.Titles => "titles",
         AdminInsightsTab.Library => "library",
         AdminInsightsTab.People => "people",
@@ -65,9 +77,9 @@ public static class AdminInsightsTabs
     /// <summary>Everything but Bandwidth and AI usage, which are kept per UTC day for the whole server (official <c>utcServerTab</c>).</summary>
     public static bool ShowsLibraryFilter(this AdminInsightsTab tab) => !tab.IsUtcServerTab();
 
-    /// <summary>Playback, Titles, Library and Devices; People lists the accounts, Bandwidth and AI usage are server-wide.</summary>
+    /// <summary>Playback, Problems, Titles, Library and Devices; People lists the accounts, Bandwidth and AI usage are server-wide.</summary>
     public static bool ShowsAccountFilter(this AdminInsightsTab tab) =>
-        tab is AdminInsightsTab.Playback or AdminInsightsTab.Titles or AdminInsightsTab.Library or AdminInsightsTab.Devices;
+        tab is AdminInsightsTab.Playback or AdminInsightsTab.Problems or AdminInsightsTab.Titles or AdminInsightsTab.Library or AdminInsightsTab.Devices;
 
     public static bool ShowsTimezoneFilter(this AdminInsightsTab tab) => !tab.IsUtcServerTab();
 
