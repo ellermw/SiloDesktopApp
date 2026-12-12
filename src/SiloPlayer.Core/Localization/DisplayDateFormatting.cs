@@ -41,10 +41,16 @@ public static class DisplayDateFormatting
                 case 's': return local.ToString(field.Length == 1 ? pattern.Insert(field.Index, "s") : pattern, culture);
             }
         }
-        // An hour label cannot separate minutes from seconds. Use a numeric clock
-        // rather than guessing the units, even if the culture's ':' expands to a label.
+        // Don't reuse an hour label or move an attached minute label onto seconds.
+        // Unquoted ASCII letters may be format fields (e.g. tt), not unit labels.
+        var minuteLabel = minuteEnd > 0 && pattern.AsSpan(minuteEnd) switch
+        {
+            ['\'' or '"' or '\\', var first, ..] => char.IsLetter(first),
+            [var first, ..] => !char.IsAscii(first) && char.IsLetter(first),
+            _ => false
+        };
         var unitSeparator = culture.DateTimeFormat.TimeSeparator.Any(char.IsLetterOrDigit);
-        if (separator.Any(char.IsLetterOrDigit) || (separator == ":" && unitSeparator))
+        if (minuteLabel || separator.Any(char.IsLetterOrDigit) || (separator == ":" && unitSeparator))
         {
             var numeric = hourEnd > 0 && pattern[hourEnd - 1] == 'h' ? "h:mm:ss tt" : "HH:mm:ss";
             return local.ToString(unitSeparator ? numeric.Replace(":", "':'") : numeric, culture);

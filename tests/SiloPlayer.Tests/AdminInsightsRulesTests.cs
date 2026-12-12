@@ -434,12 +434,18 @@ public sealed class AdminInsightsRulesTests
     [Theory]
     [InlineData("HH:mm", ":", "HH:mm:ss")]
     [InlineData("h:mm tt", ".", "h:mm:ss tt")]
+    [InlineData("h:mmtt", ":", "h:mm:sstt")]
     [InlineData("tt h.mm", ":", "tt h.mm.ss")]
     [InlineData("HH:mm 'hours'", ":", "HH:mm:ss 'hours'")]
     [InlineData("HH:mm 'it\\'s local'", ":", "HH:mm:ss 'it\\'s local'")]
     [InlineData("HH:mm \"a \\\"second\\\"\"", ":", "HH:mm:ss \"a \\\"second\\\"\"")]
     [InlineData("H'時'mm'分'", ":", "HH:mm:ss")]
     [InlineData("HH'h'mm'm'", ".", "HH:mm:ss")]
+    [InlineData("HH:mm'分'", ":", "HH:mm:ss")]
+    [InlineData("h:mm'分' tt", ":", "h:mm:ss tt")]
+    [InlineData("HH:mm\"min\"", ":", "HH:mm:ss")]
+    [InlineData("HH:mm\\m", ":", "HH:mm:ss")]
+    [InlineData("HH:mm分", ":", "HH:mm:ss")]
     [InlineData("h:mm'分' tt", "時", "h':'mm':'ss tt")]
     public void AutomaticInsightsTimeIncludesSecondsEvenWhenWindowsOmitsThem(string pattern, string separator, string expectedPattern)
     {
