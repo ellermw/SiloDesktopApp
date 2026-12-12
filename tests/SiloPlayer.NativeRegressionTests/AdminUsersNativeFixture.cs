@@ -680,7 +680,7 @@ internal static class AdminUsersNativeFixture
             await Task.Delay(300);
             Check(Tile("farm-hen").IsChecked == true && Tiles().Count(tile => tile.IsChecked == true) == 1 && Texts(avatarDialog).Contains("Hen") && !Texts(avatarDialog).Contains("Initials fallback")
                 && Descendants(avatarDialog).OfType<Microsoft.UI.Xaml.Shapes.Ellipse>().Any(picture => picture.Width == 92 && picture.Visibility == Visibility.Visible && picture.Fill is ImageBrush { ImageSource: not null }),
-                "choosing a farm picture from the keyboard or a screen reader marks it and shows it in the preview")
+                "choosing a farm picture from the keyboard or a screen reader marks it and shows it in the preview");
             await CheckAccessFormAsync(window, avatarDialog, "New profile", "profile-new", "Profile", "Access", "Name", "PIN (optional)", "Kids profile", "Maximum content rating", "Maximum playback quality", "Restrict libraries", "Preset avatars");
             await Task.Delay(500);
             Check(server.AvatarReads - readsBefore == 12, "only the shown category's pictures are read (read " + (server.AvatarReads - readsBefore) + ")");
