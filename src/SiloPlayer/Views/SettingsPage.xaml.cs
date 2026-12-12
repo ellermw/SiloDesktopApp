@@ -4216,6 +4216,8 @@ _webhookPlexAuthCts?.Cancel();
                 var run = DeserializeHistoryImportRun(element);
                 if (run != null) ViewModel.ApplyImportRunUpdate(run);
             }
+            // Snapshots contain active runs only, even if a run completed while disconnected.
+            _ = ViewModel.LoadImportRunsCommand.ExecuteAsync(null);
         });
     }
 

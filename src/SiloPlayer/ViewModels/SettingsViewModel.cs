@@ -2223,6 +2223,8 @@ public partial class SettingsViewModel : ObservableObject
     public ObservableCollection<HistoryImportRun> ImportRuns { get; } = [];
     private readonly Dictionary<string, HistoryImportRun> _unconfirmedImportEvents = [];
     private readonly Dictionary<string, bool> _importRunChecks = [];
+    private ApiRequestContext? _importRunAuthority;
+    private bool _reloadImportRuns;
 
     [ObservableProperty] private bool _isImporting;
     [ObservableProperty] private bool _isLoadingImportRuns;
@@ -2517,10 +2519,11 @@ public partial class SettingsViewModel : ObservableObject
     public async Task LoadImportTabAsync()
     {
         if (IsLoadingImportSources) return;
-        var context = _historyImportApi.CaptureContext();
+        var (context, authority) = _historyImportApi.CaptureRunContext();
         if (_importContext != context)
         {
             _importContext = context;
+            _importRunAuthority = authority;
             _unconfirmedImportEvents.Clear();
             _importRunChecks.Clear();
             ImportProfiles.Clear(); ImportRuns.Clear(); DisplayRun = null; SelectedRunId = null;
@@ -2588,29 +2591,54 @@ public partial class SettingsViewModel : ObservableObject
         }
     }
 
+    private ApiRequestContext? CurrentImportRunContext()
+    {
+        var (context, authority) = _historyImportApi.CaptureRunContext();
+        if (_importRunAuthority != authority) return null;
+        // Transport catch-up retires reads, not the account/profile that owns the rows.
+        if (_importContext != context)
+        {
+            _importContext = context;
+            var pending = _importRunChecks.Keys.ToArray();
+            _importRunChecks.Clear();
+            foreach (var id in pending) ScheduleImportRunCheck(context, id);
+        }
+        return context;
+    }
+
     [RelayCommand]
     private async Task LoadImportRunsAsync()
     {
-        if (IsLoadingImportRuns) return;
-        var context = _historyImportApi.CaptureContext();
+        if (CurrentImportRunContext() is not { } context) return;
+        if (IsLoadingImportRuns)
+        {
+            // A reconnect may arrive while a pre-disconnect list is still in flight.
+            _reloadImportRuns = true;
+            return;
+        }
         IsLoadingImportRuns = true;
         try
         {
             var atRequestStart = ImportRuns.ToDictionary(run => run.Id);
             if (DisplayRun is { } previousDisplay) atRequestStart.TryAdd(previousDisplay.Id, previousDisplay);
-            var runs = await _historyImportApi.GetImportRunsAsync();
-            if (!_historyImportApi.IsCurrentContext(context)) return;
+            var runs = await _historyImportApi.GetImportRunsAsync(context);
+            if (_importContext != context || !_historyImportApi.IsCurrentContext(context)) return;
             var current = ImportRuns.ToDictionary(run => run.Id);
             var displayed = DisplayRun;
             if (displayed is not null) current.TryAdd(displayed.Id, displayed);
             // A response can predate a start or an event, or page past the selected row.
-            var merged = current.Values.Where(run => run.Id == SelectedRunId ||
+            var merged = current.Values.Where(run => run.Id == SelectedRunId || _importRunChecks.ContainsKey(run.Id) ||
                 !ReferenceEquals(run, atRequestStart.GetValueOrDefault(run.Id))).ToDictionary(run => run.Id);
             foreach (var run in runs)
             {
-                merged[run.Id] = HistoryImportRun.Latest(current.GetValueOrDefault(run.Id), ConfirmImportRun(run),
+                var latest = HistoryImportRun.Latest(current.GetValueOrDefault(run.Id), ConfirmImportRun(run),
                     atRequestStart.GetValueOrDefault(run.Id));
+                merged[run.Id] = latest;
+                if (NeedsImportRunCheck(latest, run)) ScheduleImportRunCheck(context, run.Id);
             }
+            if (SelectedRunId is { } selected && atRequestStart.TryGetValue(selected, out var previous) &&
+                !previous.IsTerminal && runs.All(run => run.Id != selected))
+                ScheduleImportRunCheck(context, selected);
             ImportRuns.Clear();
             foreach (var run in merged.Values.OrderByDescending(CreatedTime)) ImportRuns.Add(run);
             DisplayRun = SelectedRunId is { } id ? merged.GetValueOrDefault(id) : ImportRuns.FirstOrDefault();
@@ -2622,6 +2650,11 @@ public partial class SettingsViewModel : ObservableObject
         finally
         {
             IsLoadingImportRuns = false;
+            if (_reloadImportRuns)
+            {
+                _reloadImportRuns = false;
+                _ = LoadImportRunsAsync();
+            }
         }
     }
 
@@ -2630,7 +2663,7 @@ public partial class SettingsViewModel : ObservableObject
     /// it matches. Called from the EventChannelClient event handler in the page.</summary>
     public void ApplyImportRunUpdate(HistoryImportRun run)
     {
-        if (_importContext is not { } context || !_historyImportApi.IsCurrentContext(context) ||
+        if (CurrentImportRunContext() is not { } context ||
             string.IsNullOrEmpty(run.Id) || string.IsNullOrEmpty(run.ProfileId) || run.UserId <= 0 ||
             run.UserId.ToString(System.Globalization.CultureInfo.InvariantCulture) != _authService.CurrentUser?.Id ||
             (!CanImportForOthers && run.ProfileId != _authService.SelectedProfileId)) return;
@@ -2648,10 +2681,11 @@ public partial class SettingsViewModel : ObservableObject
         if (!SameOwner(current, run)) return;
         run.Cancelable = current.Cancelable == true && !run.IsTerminal;
         var latest = StoreImportRun(run);
-        if (ReferenceEquals(latest, current) && !current.IsTerminal &&
-            (current.Status, run.Status) is ("running", "queued") or ("queued", "running"))
-            ScheduleImportRunCheck(context, run.Id);
+        if (NeedsImportRunCheck(latest, run)) ScheduleImportRunCheck(context, run.Id);
     }
+
+    private static bool NeedsImportRunCheck(HistoryImportRun latest, HistoryImportRun incoming) =>
+        !latest.IsTerminal && (latest.Status, incoming.Status) is ("running", "queued") or ("queued", "running");
 
     private static bool SameOwner(HistoryImportRun a, HistoryImportRun b) => a.UserId == b.UserId && a.ProfileId == b.ProfileId;
 
@@ -2673,14 +2707,30 @@ public partial class SettingsViewModel : ObservableObject
         try
         {
             // Collapse a burst into one personal read. An event during the read gets a trailing check.
+            var failures = 0;
             do
             {
-                await Task.Delay(250);
+                await Task.Delay(250 << failures);
                 if (_importContext != context || !_historyImportApi.IsCurrentContext(context)) return;
                 var before = FindImportRun(id);
                 if (before?.IsTerminal == true) return;
                 _importRunChecks[id] = false;
-                var run = await _historyImportApi.GetImportRunAsync(context, id);
+                HistoryImportRun run;
+                try
+                {
+                    run = await _historyImportApi.GetImportRunAsync(context, id);
+                }
+                catch (Exception ex)
+                {
+                    if (_importContext != context || !_historyImportApi.IsCurrentContext(context)) return;
+                    // Keep buffered events private through two retries. A new event always gets its trailing read.
+                    if (!_importRunChecks[id] && (failures >= 2 ||
+                        ex is ApiException { StatusCode: >= 400 and < 500 and not (408 or 429) })) return;
+                    failures = Math.Min(failures + 1, 2);
+                    _importRunChecks[id] = true;
+                    continue;
+                }
+                failures = 0;
                 if (_importContext != context || !_historyImportApi.IsCurrentContext(context) || run.Id != id) return;
                 var current = FindImportRun(id);
                 if (current?.IsTerminal == true) return;
@@ -2688,9 +2738,7 @@ public partial class SettingsViewModel : ObservableObject
                 if (owner == null || !SameOwner(owner, run)) return;
                 var latest = StoreImportRun(ConfirmImportRun(run), before);
                 if (latest.IsTerminal) return;
-                // Progress during the read can itself prevent confirmation of a requeue.
-                if (latest.Status == "running" && run.Status == "queued" && !ReferenceEquals(before, current))
-                    _importRunChecks[id] = true;
+                if (NeedsImportRunCheck(latest, run)) _importRunChecks[id] = true;
             } while (_importRunChecks[id]);
         }
         catch (Exception) { /* Best effort: an unconfirmed event is not proof of access. */ }

@@ -5,6 +5,7 @@ namespace SiloPlayer.Core.Api;
 public class HistoryImportApi(SiloApiClient client)
 {
     public ApiRequestContext CaptureContext() => client.CaptureContext();
+    public (ApiRequestContext Request, ApiRequestContext Authority) CaptureRunContext() => client.CaptureTransportStableContext();
     public bool IsCurrentContext(ApiRequestContext context) => client.IsCurrentContext(context);
     public ApiIdentityContext CaptureIdentityContext() => client.CaptureIdentityContext();
     public bool IsCurrentIdentityContext(ApiIdentityContext context) => client.IsCurrentIdentityContext(context);
@@ -33,8 +34,12 @@ public class HistoryImportApi(SiloApiClient client)
     public Task<PlexCheckResponse> PlexAuthCheckAsync(ApiIdentityContext owner, PlexCheckRequest request, CancellationToken ct = default)
         => client.SendIdentityBoundRequestAsync<PlexCheckResponse>(owner, HttpMethod.Post, "/api/v2/history-imports/plex/auth/check", request, ct);
 
-    public async Task<List<HistoryImportRun>> GetImportRunsAsync(int limit = 20, CancellationToken ct = default)
-        => (await client.GetAsync<ApiCollectionPage<HistoryImportRun>>($"/api/v2/history-imports/runs?limit={Math.Clamp(limit, 1, 200)}", ct)).Items;
+    public Task<List<HistoryImportRun>> GetImportRunsAsync(int limit = 20, CancellationToken ct = default)
+        => GetImportRunsAsync(CaptureContext(), limit, ct);
+
+    public async Task<List<HistoryImportRun>> GetImportRunsAsync(ApiRequestContext context, int limit = 20, CancellationToken ct = default)
+        => (await client.SendRequestAsync<ApiCollectionPage<HistoryImportRun>>(context, HttpMethod.Get,
+            $"/api/v2/history-imports/runs?limit={Math.Clamp(limit, 1, 200)}", null, ct)).Items;
 
     public Task<HistoryImportRun> GetImportRunAsync(ApiRequestContext context, string id, CancellationToken ct = default)
         => client.SendRequestAsync<HistoryImportRun>(context, HttpMethod.Get,

@@ -41,8 +41,8 @@ public class HistoryImportRun
         if (current.IsTerminal) return atRequestStart is not null && incoming.IsTerminal ? incoming : current;
         if (incoming.IsTerminal) return incoming;
 
-        // A checkpoint requeue keeps its start time. An event needs a counter change to confirm a restart.
-        if (atRequestStart is null && current.Status == "queued" && !string.IsNullOrEmpty(current.StartedAt) &&
+        // Only an uncontested read can confirm a checkpoint restart without a counter change.
+        if (!ReferenceEquals(current, atRequestStart) && current.Status == "queued" && !string.IsNullOrEmpty(current.StartedAt) &&
             incoming.Status == "running" && Counters(incoming) == Counters(current))
             return current;
 

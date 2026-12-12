@@ -52,9 +52,12 @@ public sealed class HistoryImportRunOrderTests
         var queued = new HistoryImportRun { Status = "queued", StartedAt = "2026-01-01T00:00:00Z", Fetched = 25 };
         var running = new HistoryImportRun { Status = "running", Fetched = 25 };
         Assert.Same(running, HistoryImportRun.Latest(queued, running, queued));
+        var earlierQueue = new HistoryImportRun { Status = "queued", StartedAt = queued.StartedAt, Fetched = 25 };
+        Assert.Same(queued, HistoryImportRun.Latest(queued, running, earlierQueue));
 
         running.Matched = 1;
         Assert.Same(running, HistoryImportRun.Latest(queued, running));
+        Assert.Same(running, HistoryImportRun.Latest(queued, running, earlierQueue));
         running.Matched = 0;
         queued.StartedAt = null;
         Assert.Same(running, HistoryImportRun.Latest(queued, running));
