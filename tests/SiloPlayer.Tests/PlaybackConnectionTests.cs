@@ -131,16 +131,54 @@ public sealed class PlaybackConnectionTests
         Assert.DoesNotContain(wire.Requests, r => r.Path.EndsWith("/route-events"));
     }
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SummaryBodySendsRecoveryFieldsOnlyWhenAdvertised(bool supportsRecovery)
+    {
+        using var wire = new Wire { Current = true, SupportsRecovery = supportsRecovery };
+        var api = new PlaybackApi(Client(wire));
+        var session = await api.StartPlaybackV3Async(new() { FileId = 42, ClientFeatures = ["playback_plan_summary_v1"] });
+        await api.ReportRouteEventAsync(new() { SessionId = session.SessionId!, PlanId = "plan" }, "plan_summary",
+            diagnostics: new Dictionary<string, string>
+            {
+                ["played_ms"] = "125000", ["throughput_kbps"] = "11000",
+                ["clean_played_ms"] = "120000", ["headroom_kbps"] = "10000",
+            });
+        var sent = wire.Requests.Single(r => r.Path.EndsWith("/route-events")).Body.GetProperty("diagnostics");
+        Assert.Equal(supportsRecovery
+            ? """{"played_ms":"125000","throughput_kbps":"11000","clean_played_ms":"120000","headroom_kbps":"10000"}"""
+            : """{"played_ms":"125000","throughput_kbps":"11000"}""", sent.GetRawText());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NoPendingSummaryUsesNoTimer(bool supportsSummary)
+    {
+        var clock = new DashboardManualTime();
+        using var wire = new Wire { Current = supportsSummary };
+        var api = new PlaybackApi(Client(wire)) { PlanSummaryWaitClock = clock };
+        var started = await api.StartPlaybackV3Async(new() { FileId = 42, ClientFeatures = ["playback_plan_summary_v1"] });
+        if (!supportsSummary)
+            await api.ReportRouteEventAsync(new() { SessionId = started.SessionId!, PlanId = "plan" }, "plan_summary");
+        await api.GetConnectionAsync(api.CaptureConnectionOwner());
+        clock.Advance(TimeSpan.FromMilliseconds(1_000));
+        Assert.Equal(0, clock.TimerCallbacks);
+        Assert.DoesNotContain(wire.Requests, r => r.Path.EndsWith("/route-events"));
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task SuccessorStartAndRecoveryReadWaitForEndingSummary(bool start)
     {
+        var clock = new DashboardManualTime();
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var wire = new Wire { Current = true, SummaryResponse = release.Task };
-        var api = new PlaybackApi(Client(wire));
+        var api = new PlaybackApi(Client(wire)) { PlanSummaryWaitClock = clock };
         var session = await api.StartPlaybackV3Async(new() { FileId = 42, ClientFeatures = ["playback_plan_summary_v1"] });
         var summary = api.ReportRouteEventAsync(new() { SessionId = session.SessionId!, PlanId = "plan", PlaybackAttemptId = "attempt" }, "plan_summary");
-        await wire.SummaryStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await wire.SummaryStarted.Task;
         Assert.Contains(wire.Requests, r => r.Path.EndsWith("/route-events"));
         Task next = start ? api.StartPlaybackV3Async(new() { FileId = 43 })
             : PlaybackConnectionService.For(api).PlaybackEndedAsync("fixture", true, "wifi", true);
@@ -148,10 +186,95 @@ public sealed class PlaybackConnectionTests
         Assert.Single(wire.Requests.Where(r => r.Path.EndsWith("/start")));
         Assert.DoesNotContain(wire.Requests, r => r.Path.EndsWith("/connection"));
         release.SetResult();
-        await Task.WhenAll(summary, next).WaitAsync(TimeSpan.FromSeconds(5));
+        await Task.WhenAll(summary, next);
+        clock.Advance(TimeSpan.FromMilliseconds(1_000));
+        Assert.Equal(0, clock.TimerCallbacks);
         Assert.Equal(start ? 2 : 1, wire.Requests.Count(r => r.Path.EndsWith("/start")));
         Assert.Equal(start ? 0 : 1, wire.Requests.Count(r => r.Path.EndsWith("/connection")));
     }
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PendingSummariesShareOneSecondDeadline(bool start)
+    {
+        var clock = new DashboardManualTime();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var wire = new Wire { Current = true, SummaryResponse = release.Task };
+        var api = new PlaybackApi(Client(wire)) { PlanSummaryWaitClock = clock };
+        var session = await api.StartPlaybackV3Async(new() { FileId = 42, ClientFeatures = ["playback_plan_summary_v1"] });
+        var first = api.ReportRouteEventAsync(new() { SessionId = session.SessionId!, PlanId = "first" }, "plan_summary");
+        var second = api.ReportRouteEventAsync(new() { SessionId = session.SessionId!, PlanId = "second" }, "plan_summary");
+        await wire.SummaryStarted.Task;
+        Task next = start ? api.StartPlaybackV3Async(new() { FileId = 43 })
+            : api.GetConnectionAsync(api.CaptureConnectionOwner());
+        clock.Advance(TimeSpan.FromMilliseconds(999));
+        Assert.False(next.IsCompleted);
+        try
+        {
+            clock.Advance(TimeSpan.FromMilliseconds(1));
+            Assert.Equal(1, clock.TimerCallbacks);
+            await next;
+            Assert.False(first.IsCompleted);
+            Assert.False(second.IsCompleted);
+        }
+        finally { release.TrySetResult(); }
+        await Task.WhenAll(first, second);
+    }
+
+    [Fact]
+    public async Task FailedSummaryUnblocksAConnectionRead()
+    {
+        var clock = new DashboardManualTime();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var wire = new Wire { Current = true, SummaryResponse = release.Task };
+        var api = new PlaybackApi(Client(wire)) { PlanSummaryWaitClock = clock };
+        var session = await api.StartPlaybackV3Async(new() { FileId = 42, ClientFeatures = ["playback_plan_summary_v1"] });
+        var summary = api.ReportRouteEventAsync(new() { SessionId = session.SessionId!, PlanId = "plan" }, "plan_summary");
+        await wire.SummaryStarted.Task;
+        var read = api.GetConnectionAsync(api.CaptureConnectionOwner());
+        Assert.False(read.IsCompleted);
+        release.SetException(new HttpRequestException("Simulated route event failure"));
+        await Assert.ThrowsAsync<HttpRequestException>(() => summary);
+        await read;
+        Assert.Equal(0, clock.TimerCallbacks);
+    }
+
+    [Theory]
+    [InlineData("viewer")]
+    [InlineData("signout")]
+    [InlineData("server")]
+    public async Task WaitingStartStopsWhenItsOwnerLeaves(string reason)
+    {
+        var clock = new DashboardManualTime();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var wire = new Wire { Current = true, SummaryResponse = release.Task };
+        var client = Client(wire);
+        var api = new PlaybackApi(client) { PlanSummaryWaitClock = clock };
+        var session = await api.StartPlaybackV3Async(new() { FileId = 42, ClientFeatures = ["playback_plan_summary_v1"] });
+        var summary = api.ReportRouteEventAsync(new() { SessionId = session.SessionId!, PlanId = "plan" }, "plan_summary");
+        await wire.SummaryStarted.Task;
+        using var viewer = new CancellationTokenSource();
+        var next = api.StartPlaybackV3Async(new() { FileId = 43 }, viewer.Token);
+        Assert.False(next.IsCompleted);
+        if (reason == "signout") client.ClearAuth();
+        else if (reason == "server") client.SetBaseUrl("https://next-connection-fixture.invalid");
+        else viewer.Cancel();
+        try
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => next);
+            Assert.Single(wire.Requests.Where(r => r.Path.EndsWith("/start")));
+            if (reason == "server")
+            {
+                await api.GetConnectionAsync(api.CaptureConnectionOwner());
+                Assert.False(summary.IsCompleted);
+            }
+            Assert.Equal(0, clock.TimerCallbacks);
+        }
+        finally { release.TrySetResult(); }
+        if (reason == "viewer") await summary;
+        else await Assert.ThrowsAnyAsync<OperationCanceledException>(() => summary);
+    }
+
     [Fact]
     public async Task NewProfileWaitsForPreviousProfilesSummaryWithoutRelabelingIt()
     {
@@ -334,6 +457,46 @@ public sealed class PlaybackConnectionTests
         state.PlaybackSample = new() { Kbps = 20000, MeasuredAt = now };
         Assert.True(PlaybackConnectionService.ProvesConnection(state, cap, now));
     }
+
+    [Theory]
+    [InlineData(8_000, 10_000, 180_000, 5, false, "wifi", true)]
+    [InlineData(8_000, 9_999, 180_000, 5, false, "wifi", false)]
+    [InlineData(16_000, 30_000, 180_000, 5, false, "wifi", false)]
+    [InlineData(8_000, 30_000, 180_000, 2, false, "wifi", false)]
+    [InlineData(8_000, 30_000, 119_999, 5, false, "wifi", false)]
+    [InlineData(8_000, 30_000, 180_000, 5, true, "wifi", false)]
+    [InlineData(8_000, 30_000, 180_000, 5, false, "ethernet", false)]
+    public async Task KeptProbeIsReplacedOnlyWhenTheCurrentCleanWindowOutgrowsIt(
+        int kbps, int headroom, long cleanMs, int ageMinutes, bool lowerBound, string network, bool replaced)
+    {
+        var clock = new DashboardManualTime();
+        var now = clock.GetUtcNow();
+        var state = new PlaybackConnectionState
+        {
+            Probe = new() { Kbps = kbps, MeasuredAt = now.AddMinutes(-ageMinutes), LowerBound = lowerBound, Transport = "wifi" },
+            PlaybackSample = new() { Kbps = 19_000, MeasuredAt = now.AddMinutes(-1) },
+        };
+        using var wire = new Wire
+        {
+            Current = true, SupportsRecovery = true, ProbeTargetKbps = 16_000,
+            ConnectionJson = JsonSerializer.Serialize(state, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower }),
+        };
+        var api = new PlaybackApi(Client(wire));
+        var service = new PlaybackConnectionService(api, clock);
+        await service.RefreshAsync("wifi", false, "wifi", false);
+
+        service.NotePlaybackRecovery(api.CaptureConnectionOwner(), network, cleanMs, headroom);
+        var probe = Assert.IsType<PlaybackConnectionProbe>(service.State?.Probe);
+        Assert.Equal(replaced ? headroom : kbps, probe.Kbps);
+        Assert.Equal(replaced || lowerBound, probe.LowerBound);
+        Assert.Equal(replaced ? now : now.AddMinutes(-ageMinutes), probe.MeasuredAt);
+        Assert.Equal("wifi", probe.Transport);
+        Assert.Equal(19_000, service.State!.PlaybackSample!.Kbps);
+
+        await service.RefreshAsync("wifi", false, "wifi", false);
+        Assert.Equal(kbps, service.State!.Probe!.Kbps);
+        Assert.Equal(lowerBound, service.State.Probe.LowerBound);
+    }
     internal static string Find(params string[] path)
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
@@ -345,6 +508,8 @@ public sealed class PlaybackConnectionTests
     {
         public bool Current, InterruptReplan, MissingBufferingPreference;
         public bool SupportsRecovery, LimitedStart, ReplaceOnReplan;
+        public string? ConnectionJson { get; init; }
+        public int? ProbeTargetKbps { get; init; }
         public Task? SummaryResponse { get; init; }
         public TaskCompletionSource SummaryStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public List<(string Path, JsonElement Body, string? Profile)> Requests { get; } = [];
@@ -369,7 +534,7 @@ public sealed class PlaybackConnectionTests
                 _ when path.EndsWith("/replan") => File.ReadAllText(Find("PlaybackV2", "playback_replan_reanchored.json")),
                 _ when path.EndsWith("/progress") => """{"outcome":"applied"}""",
                 _ when request.Method == HttpMethod.Delete => """{"outcome":"stopped"}""",
-                "/api/v2/playback/connection" => """{"connection":"local","learned_limit":{"kbps":5600,"observed_at":"2026-10-24T00:00:00Z","expires_at":"2026-10-25T00:00:00Z"}}""",
+                "/api/v2/playback/connection" => ConnectionJson ?? """{"connection":"local","learned_limit":{"kbps":5600,"observed_at":"2026-10-24T00:00:00Z","expires_at":"2026-10-25T00:00:00Z"}}""",
                 "/api/v2/settings/values/effective" => MissingBufferingPreference
                     ? """{"items":[{"key":"playback.preferred_quality","value":"720p"},{"key":"playback.max_bitrate_kbps","value":4000}]}"""
                     : """{"items":[{"key":"playback.buffering_quality_mode","value":"always","source":"default"}]}""",
@@ -379,6 +544,7 @@ public sealed class PlaybackConnectionTests
             {
                 var capability = JsonNode.Parse(payload)!;
                 capability["features"]!.AsArray().Add("connection_recovery_v1");
+                if (ProbeTargetKbps is int target) capability["bandwidth_probe_target_kbps"] = target;
                 payload = capability.ToJsonString();
             }
             if (LimitedStart && path.EndsWith("/start"))

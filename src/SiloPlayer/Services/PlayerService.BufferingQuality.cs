@@ -12,6 +12,9 @@ public partial class PlayerService
     private readonly NativeMediaThroughputMeter _nativeMediaMeter = new();
     private PlaybackManager? _bufferingManager;
     private PlaybackStartResponse? _bufferingSession;
+    private MediaRecoveryMeter? _bufferingRecoveryMeter;
+    private (PlaybackAuthorityScope Authority, ApiIdentityContext Owner, string Network)? _bufferingRecoverySource;
+    private bool _bufferingRecoveryTrouble;
     private (PlaybackAuthorityScope Authority, ApiIdentityContext Owner)? _limitedPlaybackConnection;
     private long _bufferingLastDataAt;
     private int _bufferingActionRunning;
@@ -62,7 +65,16 @@ public partial class PlayerService
         NetworkInformation.NetworkStatusChanged += OnPlaybackNetworkChanged;
         _localAuthority.Auth.LoggedOut += RetireConnectionObservation;
     }
-    private void OnPlaybackNetworkChanged(object sender) => RefreshConnectionObservation();
+    private void OnPlaybackNetworkChanged(object sender)
+    {
+        var network = PlaybackConnectionNetwork.CaptureSafely().Key;
+        lock (_bufferingGate)
+        {
+            if (_bufferingRecoverySource is { } source && source.Network != network)
+                _bufferingRecoverySource = null;
+        }
+        RefreshConnectionObservation();
+    }
     private void RetireConnectionObservation() => PlaybackConnectionService.For(_localAuthority.PlaybackApi).Retire();
     internal IDisposable AcquireThemeMusicActivity() => PlaybackConnectionService.For(_localAuthority.PlaybackApi).AcquireMediaActivity();
     private void SetConnectionMediaActive(bool active)
@@ -91,9 +103,24 @@ public partial class PlayerService
             var manager = _playbackManager;
             if (manager?.CurrentSession is not { } session || !manager.SupportsBufferingQuality) { _bufferingController = null; PublishBufferingPillCore(force: true); return; }
             if (!ReferenceEquals(_bufferingManager, manager) || _bufferingSession?.PlaybackAttemptId != session.PlaybackAttemptId)
-                _bufferingController = new(manager.BufferingQualityMode);
-            _bufferingController ??= new(manager.BufferingQualityMode);
+                _bufferingController = null;
+            _bufferingController ??= new(manager.BufferingQualityMode, () => _bufferingRecoveryMeter?.ResetRecovery());
             _bufferingManager = manager; _bufferingSession = session;
+            _bufferingRecoveryTrouble = false;
+            _bufferingRecoverySource = null;
+            _bufferingRecoveryMeter = null;
+            if (manager.SupportsPlanSummary && manager.SupportsConnectionRecovery)
+            {
+                var network = PlaybackConnectionNetwork.CaptureSafely().Key;
+                if (network is not ("offline" or "unavailable"))
+                {
+                    var authority = _activeAuthority;
+                    _bufferingRecoverySource = (authority, authority.PlaybackApi.CaptureConnectionOwner(), network);
+                    if (_hlsProxy != null || _directStreamProxy != null) _bufferingRecoveryMeter = new();
+                }
+            }
+            if (_hlsProxy != null) _hlsProxy.RecoveryMeter = _bufferingRecoveryMeter;
+            if (_directStreamProxy != null) _directStreamProxy.RecoveryMeter = _bufferingRecoveryMeter;
             var plan = manager.ConnectionPlan;
             var delivered = plan?.EffectiveRecipe.BitrateKbps is > 0 && session.Delivery == "server_transcode_hls"
                 ? plan.EffectiveRecipe.BitrateKbps.Value : plan?.Source.BitrateKbps ?? ActiveVersion?.Bitrate ?? 0;
@@ -132,6 +159,7 @@ public partial class PlayerService
             // gate that UI-thread pill reads and key handling also take.
             var sample = _readBufferingNetwork(mpv);
             var paused = _restorePausedAfterLoad ?? CaptureUserPausedState();
+            var ended = paused && _bufferingManager?.SupportsConnectionRecovery == true && mpv.GetPropertyFlag("eof-reached");
             var position = CurrentMediaPosition;
             var cacheWait = mpv.IsBufferingForCache;
             var now = Environment.TickCount64;
@@ -155,7 +183,8 @@ public partial class PlayerService
                 var outage = NativeBufferingSignalPolicy.IsOutage(wait, sample.TransportFailing, silence, segmented);
                 _bufferingOutage = outage && !paused && !seeking;
                 action = _bufferingController.Observe(new(now, wait, paused, seeking, outage, IsWatchTogetherPlayback,
-                    sample.BufferedSeconds, rate, _bufferingObscured));
+                    sample.BufferedSeconds, rate, _bufferingObscured, _transportHasFirstOutput, ended,
+                    _bufferingRecoveryTrouble || sample.TransportFailing));
                 actionOwner = CaptureBufferingActionOwnerCore();
                 if (_bufferingManager != null) _bufferingManager.KeptBufferingEstimateKbps = _bufferingController.KeptEstimateKbps;
                 PublishBufferingPillCore();
@@ -275,12 +304,37 @@ public partial class PlayerService
             catch (Exception ex) { LogToFile("state_trace.txt", $"Buffering pill publication failed: {ex.GetType().Name}"); }
         }
     }
-    private void FlushBufferingSummaryCore()
+    private void FlushBufferingSummaryBeforeStart(PlaybackStartResponse outgoing)
+    {
+        lock (_bufferingGate)
+            if (_bufferingSession?.SessionId == outgoing.SessionId && _bufferingSession?.PlaybackAttemptId == outgoing.PlaybackAttemptId)
+                FlushBufferingSummaryCore();
+    }
+    private void FlushEndedBufferingSummary()
+    {
+        lock (_bufferingGate)
+            if (_bufferingManager is { SupportsConnectionRecovery: true, SupportsPlanSummary: true })
+                FlushBufferingSummaryCore(ended: true);
+    }
+    private void FlushBufferingSummaryCore(bool ended = false)
     {
         if (_bufferingController?.Plan is not { } plan || _bufferingManager == null || _bufferingSession == null) return;
-        var summary = _bufferingController.Stop(Environment.TickCount64);
+        var summary = _bufferingController.EndSummary(Environment.TickCount64, ended);
+        if (summary == null) return;
         if (IsWatchTogetherPlayback) summary.BufferingAction = "none";
-        _ = _bufferingManager.ReportRouteEventAsync(_bufferingSession, "plan_summary", summary.Diagnostics(plan.DeliveredKbps));
+        var recoveryEnabled = _bufferingRecoverySource is { } source &&
+            source.Authority.PlaybackApi.IsCurrentConnectionOwner(source.Owner) &&
+            PlaybackConnectionNetwork.CaptureSafely().Key == source.Network;
+        int? headroom = null;
+        if (recoveryEnabled && _bufferingRecoverySource is { } openedOn)
+        {
+            headroom = _bufferingRecoveryMeter?.HeadroomKbps(summary.CleanPlayedMs);
+            if (headroom is int rate)
+                PlaybackConnectionService.For(openedOn.Authority.PlaybackApi)
+                    .NotePlaybackRecovery(openedOn.Owner, openedOn.Network, summary.CleanPlayedMs, rate);
+        }
+        _ = _bufferingManager.ReportRouteEventAsync(_bufferingSession, "plan_summary",
+            summary.Diagnostics(plan.DeliveredKbps, recoveryEnabled, headroom));
     }
     private void EndBufferingQuality()
     {
@@ -292,6 +346,8 @@ public partial class PlayerService
             _bufferingController = null;
             _bufferingManager = null;
             _bufferingSession = null;
+            _bufferingRecoverySource = null;
+            _bufferingRecoveryMeter = null;
             PublishBufferingPillCore(force: true);
         }
         // Closing first flushes the summary, then reaches Idle after stopping mpv.
@@ -323,6 +379,12 @@ public partial class PlayerService
 
     private void SetPlaybackOutage(bool outage)
     {
-        lock (_bufferingGate) { _bufferingOutage = outage; PublishBufferingPillCore(); }
+        lock (_bufferingGate)
+        {
+            _bufferingRecoveryTrouble = outage;
+            if (outage) _bufferingController?.SetRecoveryTrouble(true, Environment.TickCount64);
+            _bufferingOutage = outage;
+            PublishBufferingPillCore();
+        }
     }
 }

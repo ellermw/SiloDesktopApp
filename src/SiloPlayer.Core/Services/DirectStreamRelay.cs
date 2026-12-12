@@ -63,6 +63,7 @@ public sealed class DirectStreamRelay
 
     /// <summary>Gets whether at least one relay request is reconnecting upstream.</summary>
     public bool IsRecovering => Volatile.Read(ref _activeRecoveries) > 0;
+    internal MediaRecoveryMeter? RecoveryMeter { get; set; }
 
     /// <summary>Gets the elapsed time of the oldest active upstream reconnect.</summary>
     public TimeSpan? RecoveryElapsed
@@ -238,12 +239,18 @@ public sealed class DirectStreamRelay
                         await output.WriteAsync(
                             new byte[] { (byte)initialByte },
                             cancellationToken);
+                    // Original-file ranges can supply sustained request evidence.
+                    // They are not completed media segments, and a sequential
+                    // remux or a helper's loopback stream cannot measure this link.
+                    using var sample = _supportsRanges && response.IsSuccessStatusCode &&
+                        response.RequestMessage?.RequestUri is { IsLoopback: false }
+                        ? RecoveryMeter?.BeginResponse(isSegment: false) : null;
                     var bytesThisAttempt = await CopyToAsync(
                         input,
                         output,
                         _upstreamIdleTimeout,
                         cancellationToken,
-                        recoveryRegistered ? CompleteRecovery : null) + (initialByte >= 0 ? 1 : 0);
+                        recoveryRegistered ? CompleteRecovery : null, sample) + (initialByte >= 0 ? 1 : 0);
 
                     bytesWritten += bytesThisAttempt;
                     nextOffset += bytesThisAttempt;
@@ -366,7 +373,8 @@ public sealed class DirectStreamRelay
         Stream output,
         TimeSpan upstreamIdleTimeout,
         CancellationToken cancellationToken,
-        Action? onFirstMediaBytes = null)
+        Action? onFirstMediaBytes,
+        MediaRecoveryMeter.Response? sample)
     {
         var buffer = ArrayPool<byte>.Shared.Rent(BufferSize);
         var total = 0L;
@@ -398,12 +406,15 @@ public sealed class DirectStreamRelay
                 if (read == 0)
                     break;
 
+                sample?.Read(read);
                 onFirstMediaBytes?.Invoke();
                 onFirstMediaBytes = null;
 
                 try
                 {
-                    await output.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
+                    var write = output.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
+                    if (sample != null && !write.IsCompletedSuccessfully) sample.MarkBackpressure();
+                    await write;
                 }
                 catch (Exception ex) when (IsTransient(ex))
                 {

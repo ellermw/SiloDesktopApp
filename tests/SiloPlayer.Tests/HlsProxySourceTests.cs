@@ -9,7 +9,7 @@ public sealed class HlsProxySourceTests
             "src", "SiloPlayer", "Services", "HlsProxy.cs"));
 
         Assert.Contains("UpstreamIdleTimeout = TimeSpan.FromSeconds(20)", source);
-        Assert.Contains("CopyWithIdleTimeoutAsync(remoteStream, stream, ct)", source);
+        Assert.Contains("CopyWithIdleTimeoutAsync(remoteStream, stream, ct, sample)", source);
         Assert.Contains("ReadPlaylistWithIdleTimeoutAsync(response.Content, ct)", source);
         Assert.Contains("idleCts.CancelAfter(UpstreamIdleTimeout)", source);
         Assert.Contains("catch (OperationCanceledException) when (!ct.IsCancellationRequested)", source);

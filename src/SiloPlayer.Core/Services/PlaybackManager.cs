@@ -246,14 +246,17 @@ public partial class PlaybackManager : IDisposable
         decision is { Outcome: "adaptation_unavailable", Terminal: { Reason: "replacement_required", Retryable: true } };
 
     private async Task<PlaybackDecisionResponseV3> StartWithReplayReplacementAsync(PlaybackStartRequestV3 request,
-        CancellationToken ct, ApiIdentityContext owner, Func<bool>? canReplace = null)
+        CancellationToken ct, ApiIdentityContext owner, Func<bool>? canReplace = null, CancellationToken? summaryWaitToken = null)
     {
-        var decision = await _playbackApi.StartPlaybackV3Async(request, ct, owner).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        if (SupportsConnectionRecovery && SupportsPlanSummary && CurrentSession is { } current)
+            FlushPlanSummaryBeforeStart?.Invoke(current);
+        var decision = await _playbackApi.StartPlaybackV3Async(request, ct, owner, summaryWaitToken ?? ct).ConfigureAwait(false);
         if (!RequiresReplayReplacement(decision) || canReplace?.Invoke() == false) return decision;
 
         ct.ThrowIfCancellationRequested();
         request.PlaybackAttemptId = Guid.NewGuid().ToString();
-        return await _playbackApi.StartPlaybackV3Async(request, ct, owner).ConfigureAwait(false);
+        return await _playbackApi.StartPlaybackV3Async(request, ct, owner, summaryWaitToken ?? ct).ConfigureAwait(false);
     }
 
     private async Task<PlaybackStartResponse> AcceptStartedDecisionAsync(
@@ -1064,7 +1067,7 @@ public partial class PlaybackManager : IDisposable
                 // Once dispatched, read the bounded START outcome so a canceled
                 // owner can retire a playable allocation rather than lose its ID.
                 using var start = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-                decision = replacementStart = await StartWithReplayReplacementAsync(replacement, start.Token, identity, OwnsReplacement)
+                decision = replacementStart = await StartWithReplayReplacementAsync(replacement, start.Token, identity, OwnsReplacement, ct)
                     .ConfigureAwait(false);
                 playbackAttemptId = replacement.PlaybackAttemptId;
                 if (!OwnsReplacement()) throw new OperationCanceledException("Playback replan owner changed.", ct);

@@ -32,7 +32,8 @@ public sealed class HlsProxy : IDisposable
     private readonly Func<string?> _accessTokenProvider;
     private readonly HttpClient _http;
     private readonly string _routeToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
-    private readonly Dictionary<string, string> _resources = new(StringComparer.Ordinal);
+    private enum ResourceKind { Other, MediaSegment, Subtitle }
+    private readonly Dictionary<string, (string Url, ResourceKind Kind)> _resources = new(StringComparer.Ordinal);
     private int _resourceTableBytes;
     private readonly ConcurrentDictionary<int, Task> _clientTasks = new();
     private TcpListener? _listener;
@@ -43,6 +44,7 @@ public sealed class HlsProxy : IDisposable
     private bool _started;
     private bool _everStarted;
     private bool _disposed;
+    public MediaRecoveryMeter? RecoveryMeter { get; set; }
 
     public HlsProxy(string remoteManifestUrl)
         : this(remoteManifestUrl, null, static () => null)
@@ -170,7 +172,7 @@ public sealed class HlsProxy : IDisposable
                 }
 
                 var headOnly = string.Equals(request.Method, "HEAD", StringComparison.OrdinalIgnoreCase);
-                var remoteUrl = ResolveRemoteUrl(request.Target);
+                var remoteUrl = ResolveRemoteUrl(request.Target, out var kind);
                 if (remoteUrl == null)
                 {
                     await WriteResponseAsync(stream, 404, "Not Found", "text/plain", null, headOnly, ct).ConfigureAwait(false);
@@ -178,7 +180,7 @@ public sealed class HlsProxy : IDisposable
                 }
 
                 request.Headers.TryGetValue("Range", out var range);
-                await ServeRemoteAsync(client.Client, stream, remoteUrl, range, headOnly, ct).ConfigureAwait(false);
+                await ServeRemoteAsync(client.Client, stream, remoteUrl, kind, range, headOnly, ct).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
@@ -190,6 +192,7 @@ public sealed class HlsProxy : IDisposable
         Socket client,
         NetworkStream stream,
         Uri remoteUri,
+        ResourceKind kind,
         string? range,
         bool headOnly,
         CancellationToken ct)
@@ -238,7 +241,7 @@ public sealed class HlsProxy : IDisposable
                 {
                     var playlist = await ReadPlaylistWithIdleTimeoutAsync(response.Content, ct)
                         .ConfigureAwait(false);
-                    var rewritten = RewritePlaylist(playlist, effectiveRemoteUri);
+                    var rewritten = RewritePlaylist(playlist, effectiveRemoteUri, kind == ResourceKind.Subtitle);
                     var body = Encoding.UTF8.GetBytes(rewritten);
                     responseStarted = true;
                     await WriteResponseAsync(
@@ -266,7 +269,12 @@ public sealed class HlsProxy : IDisposable
                 if (!headOnly)
                 {
                     await using var remoteStream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-                    await CopyWithIdleTimeoutAsync(remoteStream, stream, ct).ConfigureAwait(false);
+                    var wholeSegment = response.StatusCode == HttpStatusCode.OK ||
+                        response.Content.Headers.ContentRange is { From: 0, To: long end, Length: long length } && end == length - 1;
+                    using var sample = kind == ResourceKind.MediaSegment && !effectiveRemoteUri.IsLoopback
+                        ? RecoveryMeter?.BeginResponse(isSegment: wholeSegment) : null;
+                    await CopyWithIdleTimeoutAsync(remoteStream, stream, ct, sample).ConfigureAwait(false);
+                    sample?.Complete();
                 }
                 return;
             }
@@ -361,7 +369,8 @@ public sealed class HlsProxy : IDisposable
     private static async Task CopyWithIdleTimeoutAsync(
         Stream input,
         Stream output,
-        CancellationToken ct)
+        CancellationToken ct,
+        MediaRecoveryMeter.Response? sample)
     {
         var buffer = ArrayPool<byte>.Shared.Rent(CopyBufferSize);
         using var idleCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -389,7 +398,10 @@ public sealed class HlsProxy : IDisposable
                 if (read == 0)
                     break;
 
-                await output.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+                sample?.Read(read);
+                var write = output.WriteAsync(buffer.AsMemory(0, read), ct);
+                if (sample != null && !write.IsCompletedSuccessfully) sample.MarkBackpressure();
+                await write.ConfigureAwait(false);
             }
 
             await output.FlushAsync(ct).ConfigureAwait(false);
@@ -430,8 +442,9 @@ public sealed class HlsProxy : IDisposable
         }
     }
 
-    private Uri? ResolveRemoteUrl(string target)
+    private Uri? ResolveRemoteUrl(string target, out ResourceKind kind)
     {
+        kind = ResourceKind.Other;
         if (!Uri.TryCreate("http://127.0.0.1" + target, UriKind.Absolute, out var localUri))
             return null;
         if (!string.Equals(GetQueryParameter(localUri, "k"), _routeToken, StringComparison.Ordinal))
@@ -443,13 +456,19 @@ public sealed class HlsProxy : IDisposable
 
         var id = GetQueryParameter(localUri, "id");
         lock (_resources)
-            return id is not null && _resources.TryGetValue(id, out var url) ? new Uri(url) : null;
+        {
+            if (id == null || !_resources.TryGetValue(id, out var resource)) return null;
+            kind = resource.Kind;
+            return new Uri(resource.Url);
+        }
     }
 
-    private string RewritePlaylist(string playlist, Uri playlistUri)
+    private string RewritePlaylist(string playlist, Uri playlistUri, bool subtitles)
     {
         var builder = new StringBuilder();
-        var resources = new Dictionary<string, string>(StringComparer.Ordinal);
+        var resources = new Dictionary<string, (string Url, ResourceKind Kind)>(StringComparer.Ordinal);
+        var segment = false;
+        var byteRange = false;
         using var reader = new StringReader(playlist);
         while (reader.ReadLine() is { } line)
         {
@@ -459,13 +478,20 @@ public sealed class HlsProxy : IDisposable
             }
             else if (line[0] == '#')
             {
+                if (line.StartsWith("#EXTINF:", StringComparison.Ordinal)) segment = true;
+                if (line.StartsWith("#EXT-X-BYTERANGE:", StringComparison.Ordinal)) byteRange = true;
+                var kind = subtitles || (line.StartsWith("#EXT-X-MEDIA:", StringComparison.Ordinal)
+                    && line.Contains("TYPE=SUBTITLES", StringComparison.Ordinal))
+                    ? ResourceKind.Subtitle : ResourceKind.Other;
                 builder.AppendLine(PlaylistUriRegex.Replace(
                     line,
-                    match => $"URI=\"{CreateLocalResourceUrl(match.Groups["uri"].Value, playlistUri, resources)}\""));
+                    match => $"URI=\"{CreateLocalResourceUrl(match.Groups["uri"].Value, playlistUri, resources, kind)}\""));
             }
             else
             {
-                builder.AppendLine(CreateLocalResourceUrl(line, playlistUri, resources));
+                var kind = subtitles ? ResourceKind.Subtitle : segment && !byteRange ? ResourceKind.MediaSegment : ResourceKind.Other;
+                builder.AppendLine(CreateLocalResourceUrl(line, playlistUri, resources, kind));
+                segment = byteRange = false;
             }
             if (builder.Length > MaxPlaylistBytes)
                 throw new InvalidDataException("The rewritten HLS playlist exceeded the size limit.");
@@ -476,18 +502,22 @@ public sealed class HlsProxy : IDisposable
             // Publish a complete playlist's routes together. A failed rewrite
             // cannot consume the remaining budget or invalidate playing media.
             var additionalBytes = resources.Where(pair => !_resources.ContainsKey(pair.Key))
-                .Sum(pair => 256L + pair.Value.Length * 2L);
+                .Sum(pair => 256L + pair.Value.Url.Length * 2L);
             if (_resourceTableBytes + additionalBytes > MaxResourceTableBytes)
                 throw new InvalidDataException("The HLS resource table exceeded the session limit.");
 
-            foreach (var (id, url) in resources)
-                _resources.TryAdd(id, url);
+            foreach (var (id, resource) in resources)
+            {
+                if (!_resources.TryGetValue(id, out var existing) || existing.Kind < resource.Kind)
+                    _resources[id] = resource;
+            }
             _resourceTableBytes += (int)additionalBytes;
         }
         return builder.ToString();
     }
 
-    private string CreateLocalResourceUrl(string value, Uri playlistUri, Dictionary<string, string> resources)
+    private string CreateLocalResourceUrl(string value, Uri playlistUri,
+        Dictionary<string, (string Url, ResourceKind Kind)> resources, ResourceKind kind)
     {
         // Only http(s) addresses are fetched through this proxy. Anything else
         // stays as the playlist wrote it and never carries a credential.
@@ -499,7 +529,8 @@ public sealed class HlsProxy : IDisposable
         // proxy and expose only a route that expires when playback stops.
         var url = PlaybackDeliveryUrl.WithoutAccountToken(remote).AbsoluteUri;
         var id = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(url)));
-        resources.TryAdd(id, url);
+        if (!resources.TryGetValue(id, out var existing) || existing.Kind < kind)
+            resources[id] = (url, kind);
         return "/resource?k=" + _routeToken + "&id=" + id;
     }
 

@@ -11,7 +11,8 @@ public partial class PlaybackApi
     // sessions still awaiting stop. Never relabel an old session after a server switch.
     private readonly ConcurrentDictionary<string, SessionState> _sessions = new();
     // Profiles share connection readings, but each report keeps its original session authority.
-    private readonly HashSet<Task> _planSummaries = new();
+    private readonly Dictionary<Task, long> _planSummaries = new();
+    internal TimeProvider PlanSummaryWaitClock { get; init; } = TimeProvider.System;
     private readonly ConcurrentQueue<string> _retiredSessions = new();
     private const int RetainedStopAttempts = 64;
 
@@ -30,13 +31,11 @@ public partial class PlaybackApi
     }
 
     private async Task<PlaybackDecisionResponseV3> StartV2Async(PlaybackStartRequestV3 request, CancellationToken ct,
-        ApiIdentityContext? expectedIdentityContext)
+        ApiIdentityContext? expectedIdentityContext, CancellationToken summaryWaitToken)
     {
         var authority = expectedIdentityContext ?? client.CaptureIdentityContext();
         if (!client.IsCurrentIdentityContext(authority))
             throw new OperationCanceledException("Playback start owner changed.", ct);
-        await WaitForPlanSummariesAsync(ct).ConfigureAwait(false);
-        EnsureAuthority(authority);
         // Validate the accepted identity at entry, then bind delivery and retries
         // atomically to this identity. An access/cache refresh is not an account
         // or profile departure and must not abandon an accepted start.
@@ -44,6 +43,7 @@ public partial class PlaybackApi
             client.SendIdentityBoundRequestAsync<T>(authority, method, path, body, token);
         foreach (var entry in _sessions)
             if (entry.Value.Context != authority) _sessions.TryRemove(entry.Key, out _);
+        var waitedForSummaries = false;
         for (var attempt = 0; ; attempt++)
         {
             var capability = attempt == 0 && request.CapabilitySnapshot is { } snapshot && snapshot.Owner == authority
@@ -52,6 +52,11 @@ public partial class PlaybackApi
             if (!capability.Allowed || capability.State != "available" ||
                 !capability.ProtocolVersions.Contains(3) || string.IsNullOrEmpty(capability.InstallationId))
                 throw new InvalidOperationException("This server does not currently support native playback API v2.");
+            if (!waitedForSummaries && capability.Features.Contains("playback_plan_summary_v1"))
+            {
+                waitedForSummaries = true;
+                await WaitForPlanSummariesAsync(authority, summaryWaitToken).ConfigureAwait(false);
+            }
             request.InstallationId = capability.InstallationId;
             // Preserve the viewer's source/timeline through seek and recovery.
             request.AllowAlternateVersions = capability.Features.Contains("fixed_media_file_v1") ? request.AllowAlternateVersions ?? false : null;
@@ -214,6 +219,12 @@ public partial class PlaybackApi
     {
         var state = Session(session.SessionId);
         if (eventName == "plan_summary" && !state.SummaryEnabled) return;
+        if (eventName == "plan_summary" && diagnostics != null && !state.Features.Contains("connection_recovery_v1") &&
+            (diagnostics.ContainsKey("clean_played_ms") || diagnostics.ContainsKey("headroom_kbps")))
+        {
+            diagnostics = diagnostics.Where(pair => pair.Key is not ("clean_played_ms" or "headroom_kbps"))
+                .ToDictionary(pair => pair.Key, pair => pair.Value);
+        }
         string? classification = null;
         if (eventName == "plan_failed")
         {
@@ -259,7 +270,7 @@ public partial class PlaybackApi
         if (eventName == "plan_summary")
         {
             summary = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            lock (_planSummaries) _planSummaries.Add(summary.Task);
+            lock (_planSummaries) _planSummaries.Add(summary.Task, state.Context.AuthenticationGeneration);
         }
         try
         {
@@ -276,16 +287,35 @@ public partial class PlaybackApi
         }
     }
 
-    private async Task WaitForPlanSummariesAsync(CancellationToken ct)
+    private async Task WaitForPlanSummariesAsync(ApiIdentityContext owner, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         Task[] pending;
         lock (_planSummaries)
         {
             if (_planSummaries.Count == 0) return;
-            pending = _planSummaries.ToArray();
+            pending = _planSummaries.Where(entry => entry.Value == owner.AuthenticationGeneration)
+                .Select(entry => entry.Key).ToArray();
         }
-        try { await Task.WhenAll(pending).WaitAsync(TimeSpan.FromSeconds(1), ct).ConfigureAwait(false); }
+        if (pending.Length == 0) return;
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        void RetireWait()
+        {
+            if (client.CaptureIdentityContext().AuthenticationGeneration == owner.AuthenticationGeneration) return;
+            try { lifetime.Cancel(); } catch (ObjectDisposedException) { }
+        }
+        client.PlaybackConnectionAuthorityChanged += RetireWait;
+        try
+        {
+            RetireWait();
+            await Task.WhenAll(pending).WaitAsync(TimeSpan.FromMilliseconds(1_000), PlanSummaryWaitClock, lifetime.Token)
+                .ConfigureAwait(false);
+            lifetime.Token.ThrowIfCancellationRequested();
+        }
         catch (TimeoutException) { /* Diagnostics must not stall playback. */ }
+        finally { client.PlaybackConnectionAuthorityChanged -= RetireWait; }
+        ct.ThrowIfCancellationRequested();
+        EnsureAuthority(owner);
     }
 
     internal void MarkRoutePlanFramed(PlaybackStartResponse session)

@@ -15,7 +15,9 @@ public partial class PlaybackManager
     public int? KeptBufferingEstimateKbps { get; set; }
     public PlaybackPlanV3? ConnectionPlan => _currentPlanV3;
     public bool SupportsBufferingQuality => _connectionFeatures.Contains("buffering_quality_v1") && !IgnoreConnectionMeasurements;
+    public bool SupportsPlanSummary => _connectionFeatures.Contains("playback_plan_summary_v1");
     public bool SupportsConnectionRecovery { get; private set; }
+    public Action<PlaybackStartResponse>? FlushPlanSummaryBeforeStart { get; set; }
     private void AcceptConnectionFeatures(PlaybackStartRequestV3 request)
     {
         _connectionFeatures = request.ClientFeatures.ToArray();

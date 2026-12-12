@@ -246,6 +246,20 @@ public sealed class PlaybackConnectionService
         return state.Probe is { } p && Current(p) && (!p.LowerBound || Enough(p.Kbps)) ||
             state.PlaybackSample is { } s && Current(s) && Enough(s.Kbps);
     }
+    public void NotePlaybackRecovery(ApiIdentityContext owner, string network, long cleanPlayedMs, int headroomKbps)
+    {
+        if (cleanPlayedMs < MediaRecoveryMeter.MinimumCleanPlayedMs || headroomKbps is < 100 or > 1_000_000) return;
+        lock (this)
+        {
+            var target = Capability?.BandwidthProbeTargetKbps;
+            if (!Current(owner, network) || State is not { Probe: { LowerBound: false } probe } state ||
+                probe.Kbps is < 100 or > 1_000_000 || headroomKbps < (probe.Kbps * 5 + 3) / 4 ||
+                (target is > 0 && probe.Kbps >= target.Value)) return;
+            var now = _clock.GetUtcNow();
+            if ((now - probe.MeasuredAt).TotalMilliseconds < cleanPlayedMs) return;
+            state.Probe = new() { Kbps = headroomKbps, LowerBound = true, MeasuredAt = now, Transport = probe.Transport };
+        }
+    }
     private static DateTimeOffset? ScheduledRetest(PlaybackConnectionState? state) =>
         state?.LearnedLimit != null ? state.RetestAfter : null;
     private static bool CanProbeAutomatically(PlaybackCapabilityV3 cap) =>

@@ -7,7 +7,8 @@ public sealed record BufferingQualityPlan(string PlanId, string AdoptionId, stri
     string ActiveQuality, int DeliveredKbps, IReadOnlyList<PlaybackQualityV3> Qualities,
     bool ReductionUnavailable = false);
 public sealed record BufferingObservation(long AtMs, bool Waiting, bool Paused, bool Seeking,
-    bool Outage, bool WatchParty, double BufferedSeconds, int? MeasuredKbps, bool Obscured = false);
+    bool Outage, bool WatchParty, double BufferedSeconds, int? MeasuredKbps, bool Obscured = false,
+    bool HasOutput = true, bool Ended = false, bool TransportTrouble = false);
 public sealed record BufferingQualityAction(string Kind, PlaybackBufferingReplan? Replan = null);
 public sealed class BufferingPlanSummary
 {
@@ -18,19 +19,31 @@ public sealed class BufferingPlanSummary
     public string BufferingMode { get; set; } = "always";
     public string BufferingAction { get; set; } = "none";
     public int? ThroughputKbps { get; set; }
-    public IReadOnlyDictionary<string, string> Diagnostics(int deliveredKbps) => new Dictionary<string,string>
+    public long CleanPlayedMs { get; internal set; }
+    public IReadOnlyDictionary<string, string> Diagnostics(int deliveredKbps, bool recoveryEnabled = false, int? headroomKbps = null)
     {
-        ["played_ms"] = PlayedMs.ToString(CultureInfo.InvariantCulture),
-        ["stall_count"] = StallCount.ToString(CultureInfo.InvariantCulture),
-        ["stall_total_ms"] = StallTotalMs.ToString(CultureInfo.InvariantCulture),
-        ["stall_longest_ms"] = StallLongestMs.ToString(CultureInfo.InvariantCulture),
-        ["delivered_kbps"] = deliveredKbps.ToString(CultureInfo.InvariantCulture),
-        ["buffering_mode"] = BufferingMode, ["buffering_action"] = BufferingAction,
-    }.Concat(ThroughputKbps is int rate ? new Dictionary<string,string> { ["throughput_kbps"] = rate.ToString(CultureInfo.InvariantCulture) } : []).ToDictionary(x => x.Key, x => x.Value);
+        var diagnostics = new Dictionary<string, string>
+        {
+            ["played_ms"] = PlayedMs.ToString(CultureInfo.InvariantCulture),
+            ["stall_count"] = StallCount.ToString(CultureInfo.InvariantCulture),
+            ["stall_total_ms"] = StallTotalMs.ToString(CultureInfo.InvariantCulture),
+            ["stall_longest_ms"] = StallLongestMs.ToString(CultureInfo.InvariantCulture),
+            ["delivered_kbps"] = deliveredKbps.ToString(CultureInfo.InvariantCulture),
+            ["buffering_mode"] = BufferingMode, ["buffering_action"] = BufferingAction,
+        };
+        if (ThroughputKbps is int rate) diagnostics["throughput_kbps"] = rate.ToString(CultureInfo.InvariantCulture);
+        if (recoveryEnabled)
+        {
+            diagnostics["clean_played_ms"] = CleanPlayedMs.ToString(CultureInfo.InvariantCulture);
+            if (CleanPlayedMs >= MediaRecoveryMeter.MinimumCleanPlayedMs && headroomKbps is int headroom)
+                diagnostics["headroom_kbps"] = headroom.ToString(CultureInfo.InvariantCulture);
+        }
+        return diagnostics;
+    }
 }
 
 /// <summary>Replayable native adapter of official buffering-quality v1. Owns no player or timers.</summary>
-public sealed class BufferingQualityController(string mode)
+public sealed class BufferingQualityController(string mode, Action? onCleanWindowRestart = null)
 {
     public string Mode { get; set; } = NormalizeMode(mode);
     public static string NormalizeMode(string? mode) => mode is "ask" or "never" ? mode : "always";
@@ -49,6 +62,9 @@ public sealed class BufferingQualityController(string mode)
     private string? _lastQuality;
     private long? _outageEndedAt;
     private long? _longEnded;
+    private long _cleanAt;
+    private long? _cleanStallAt;
+    private bool _cleanPlaying, _cleanPaused, _cleanOutage, _summarySent;
     private readonly Queue<long> _stalls = new();
     public void Adopt(BufferingQualityPlan plan, long atMs)
     {
@@ -57,6 +73,10 @@ public sealed class BufferingQualityController(string mode)
         if (!pending && _lastQuality != plan.Quality) { _answered = false; KeptEstimateKbps = null; }
         _lastQuality = plan.Quality;
         Plan = plan; Summary = new() { BufferingMode = Mode };
+        _cleanAt = atMs;
+        _cleanStallAt = null;
+        _cleanPlaying = _cleanPaused = _cleanOutage = _summarySent = false;
+        RestartCleanWindow();
         _last = atMs; _grace = atMs + 10000; _stall = null; _stalls.Clear(); _longEnded = null;
         _paused = _waiting = _rendererWait = false; Pill = null; _blocked = 0;
         if (pending && !_pendingRestore)
@@ -72,6 +92,18 @@ public sealed class BufferingQualityController(string mode)
     {
         _lastObservation = sample;
         var now = sample.AtMs; var delta = Math.Max(0, now - _last); _last = now;
+        var recoverySampleCurrent = Plan != null && now >= _cleanAt;
+        if (recoverySampleCurrent)
+        {
+            AdvanceCleanTime(now);
+            if (sample.Ended) _cleanStallAt = null;
+            else
+            {
+                SetRecoveryPaused(sample.Paused, now);
+                SetRecoveryTrouble(sample.Outage || sample.TransportTrouble, now);
+            }
+            _cleanPlaying = sample.HasOutput && !sample.Waiting && !sample.Paused && !sample.Ended;
+        }
         Summary.BufferingMode = Mode;
         if (!_paused && !_waiting && _played) Summary.PlayedMs += delta;
         if (sample.MeasuredKbps is >= 100 and <= 1000000 && !sample.Paused && !sample.Seeking && !sample.Outage)
@@ -100,7 +132,11 @@ public sealed class BufferingQualityController(string mode)
             if (sample.BufferedSeconds >= 5 || (!_waiting && sample.BufferedSeconds > 1))
             { FinishStall(now, false); _rendererWait = true; }
             if (_rendererWait && sample.BufferedSeconds <= 1) _rendererWait = false;
-            if (!_rendererWait && _stall == null) _stall = Math.Max(now, _grace);
+            if (!_rendererWait)
+            {
+                _stall ??= Math.Max(now, _grace);
+                if (recoverySampleCurrent && !sample.Ended && !_cleanOutage) _cleanStallAt ??= now;
+            }
             _waiting = true;
         }
         else
@@ -136,7 +172,57 @@ public sealed class BufferingQualityController(string mode)
         return Lower(now, true);
     }
     public void ReplanFailed(bool unsent) { if (unsent) { _pendingAt = null; KeptEstimateKbps = null; } }
-    public BufferingPlanSummary Stop(long now) { FinishStall(now, true); var result = Summary; Plan = null; Pill = null; return result; }
+    public void SetRecoveryPaused(bool paused, long now)
+    {
+        if (Plan == null || _cleanPaused == paused) return;
+        AdvanceCleanTime(now);
+        _cleanPaused = paused;
+        _cleanPlaying = false;
+        if (paused) _cleanStallAt = null;
+        RestartCleanWindow();
+    }
+    public void SetRecoveryTrouble(bool outage, long now)
+    {
+        if (Plan == null || _cleanOutage == outage) return;
+        AdvanceCleanTime(now);
+        _cleanOutage = outage;
+        if (!outage) return;
+        _cleanStallAt = null;
+        RestartCleanWindow();
+    }
+    public void SetRecoveryPlaying(long now)
+    {
+        if (Plan == null || _cleanPaused) return;
+        AdvanceCleanTime(now);
+        FinishRecoveryStall(now, count: true);
+        _cleanPlaying = true;
+    }
+    public BufferingPlanSummary Stop(long now, bool ended = false)
+    {
+        var result = EndSummary(now, ended) ?? Summary;
+        Plan = null;
+        Pill = null;
+        return result;
+    }
+    public BufferingPlanSummary? EndSummary(long now, bool ended = false)
+    {
+        if (Plan == null || _summarySent) return null;
+        AdvanceCleanTime(now);
+        FinishStall(now, true, countRecoveryStall: !ended);
+        _summarySent = true;
+        if (ended) _cleanPlaying = false;
+        return Summary;
+    }
+    private void AdvanceCleanTime(long now)
+    {
+        if (_cleanPlaying) Summary.CleanPlayedMs += Math.Max(0, now - _cleanAt);
+        _cleanAt = Math.Max(now, _cleanAt);
+    }
+    private void RestartCleanWindow()
+    {
+        Summary.CleanPlayedMs = 0;
+        onCleanWindowRestart?.Invoke();
+    }
     private PlaybackQualityV3? LowerRung()
     {
         var named = Plan?.Qualities.FirstOrDefault(q => q.Label == Plan.ActiveQuality)?.BitrateKbps;
@@ -153,13 +239,20 @@ public sealed class BufferingQualityController(string mode)
         return new("replan", new("auto", KeptEstimateKbps, "observed_rebuffer", Summary.ThroughputKbps));
     }
     private void ResetHistory(long now) { _stalls.Clear(); _longEnded = null; _stall = _waiting ? Math.Max(now, _grace) : null; }
-    private void FinishStall(long now, bool count)
+    private void FinishStall(long now, bool count, bool countRecoveryStall = true)
     {
+        FinishRecoveryStall(now, count && countRecoveryStall);
         if (_stall is not long start) return;
         var duration = Math.Max(0, now - start);
         Summary.StallTotalMs += duration; Summary.StallLongestMs = Math.Max(Summary.StallLongestMs, duration);
         if (duration >= 1000 && count) { Summary.StallCount++; _stalls.Enqueue(now); }
         if (count && duration >= 6000) _longEnded = now;
         _stall = null;
+    }
+    private void FinishRecoveryStall(long now, bool count)
+    {
+        if (now < _cleanAt) return;
+        if (count && _cleanStallAt is long began && now - began >= 1_000) RestartCleanWindow();
+        _cleanStallAt = null;
     }
 }

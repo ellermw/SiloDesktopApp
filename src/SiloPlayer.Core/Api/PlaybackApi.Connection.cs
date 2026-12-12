@@ -18,7 +18,8 @@ public partial class PlaybackApi
     }
     public async Task<PlaybackConnectionState> GetConnectionAsync(ApiIdentityContext owner, CancellationToken ct = default)
     {
-        await WaitForPlanSummariesAsync(ct).ConfigureAwait(false);
+        EnsureAuthority(owner);
+        await WaitForPlanSummariesAsync(owner, ct).ConfigureAwait(false);
         var result = await client.SendIdentityBoundRequestAsync<PlaybackConnectionState>(owner, HttpMethod.Get, "/api/v2/playback/connection", null, ct).ConfigureAwait(false);
         EnsureAuthority(owner); return result;
     }

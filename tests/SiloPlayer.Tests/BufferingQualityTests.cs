@@ -5,6 +5,75 @@ namespace SiloPlayer.Tests;
 
 public class BufferingQualityTests
 {
+    [Fact]
+    public void CleanWindowSkipsBriefWaitsAndRestartsWhenAStallCounts()
+    {
+        var restarts = 0;
+        var c = new BufferingQualityController("never", () => restarts++);
+        c.Adopt(Controller().Plan!, 0);
+        c.SetRecoveryPlaying(0);
+        c.Observe(new(60_000, true, false, false, false, false, 0, null));
+        c.Observe(new(60_500, false, false, false, false, false, 0, null));
+        Assert.Equal(60_000, c.Summary.CleanPlayedMs);
+        Assert.Equal(1, restarts);
+        c.Observe(new(70_500, true, false, false, false, false, 0, null));
+        c.Observe(new(72_000, false, false, false, false, false, 0, null));
+        Assert.Equal(2, restarts);
+        Assert.Equal(125_000, c.Stop(197_000).CleanPlayedMs);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CleanWindowRestartsOnPauseResumeAndTransportOrSilentLinkTrouble(bool silentLink)
+    {
+        var restarts = 0;
+        var c = new BufferingQualityController("never", () => restarts++);
+        c.Adopt(Controller().Plan!, 0);
+        c.SetRecoveryPlaying(0);
+        c.SetRecoveryPaused(true, 150_000);
+        Assert.Equal(0, c.Summary.CleanPlayedMs);
+        c.SetRecoveryPaused(false, 400_000);
+        c.SetRecoveryPlaying(400_000);
+        c.Observe(new(530_000, silentLink, false, false, silentLink, false, 0, null,
+            TransportTrouble: !silentLink));
+        Assert.Equal(4, restarts);
+        c.Observe(new(535_000, false, false, false, false, false, 0, null));
+        Assert.Equal(silentLink ? 5_000 : 10_000, c.Stop(540_000).CleanPlayedMs);
+    }
+
+    [Fact]
+    public void AdoptionDiscardsThePreviousWindowAndNaturalEndKeepsWhatPlayed()
+    {
+        var c = Controller();
+        c.Adopt(c.Plan! with { AdoptionId = "replacement" }, 100_000);
+        c.Observe(new(101_000, false, false, false, false, false, 0, null, HasOutput: false));
+        c.SetRecoveryPlaying(102_000);
+        c.Observe(new(227_000, false, true, false, false, false, 0, null, Ended: true));
+        var summary = c.Stop(230_000, ended: true);
+        Assert.Equal(125_000, summary.CleanPlayedMs);
+        Assert.Equal("125000", summary.Diagnostics(8_000, true)["clean_played_ms"]);
+        Assert.Equal("10000", summary.Diagnostics(8_000, true, 10_000)["headroom_kbps"]);
+    }
+
+    [Fact]
+    public void ShortCleanWindowReportsTimeWithoutHeadroom()
+    {
+        var summary = Controller().Stop(119_999);
+        var diagnostics = summary.Diagnostics(8_000, true, headroomKbps: 10_000);
+        Assert.Equal("119999", diagnostics["clean_played_ms"]);
+        Assert.DoesNotContain("headroom_kbps", diagnostics.Keys);
+    }
+
+    [Fact]
+    public void FlushingBeforeAStartSendsOnlyOnceAndKeepsTheCurrentPlan()
+    {
+        var c = Controller();
+        Assert.Equal(120_000, c.EndSummary(120_000)?.CleanPlayedMs);
+        Assert.NotNull(c.Plan);
+        Assert.Null(c.EndSummary(121_000));
+    }
+
     private static BufferingQualityController Controller(string mode = "always", string quality = "auto")
     {
         var c = new BufferingQualityController(mode);
