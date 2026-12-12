@@ -137,7 +137,7 @@ internal static partial class ProfileAvatarNativeFixture
         await Task.Delay(300);
         var hint = All<TextBlock>(Picker(dialog)!).Single(text => text.Text == Hint);
         var remove = All<Button>(dialog).Single(button => button.Content as string == "Remove");
-        Check(Status(dialog) == "Custom upload selected" && hint.Visibility == Visibility.Collapsed && remove.Visibility == Visibility.Visible && Marked(dialog) == "farm-cow",
+        Check(Status(dialog) == "Custom upload selected" && hint.Visibility == Visibility.Collapsed && remove.Visibility == Visibility.Visible && Marked(dialog) == "",
             "A chosen file is not previewed over the stored picture");
         await CaptureAsync(dialog, "farm-editor-wide-upload.png");
         Toggle(Tile(dialog, "farm-cow")); await Task.Delay(200);

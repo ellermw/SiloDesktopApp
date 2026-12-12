@@ -665,12 +665,11 @@ internal static class AdminUsersNativeFixture
             var deleteProfileConfirm = await OpenConfirmAsync(window, users, "Delete profile", "confirm-delete-profile", "Delete Second?", "Delete profile", true, "", "The profile and what it saved on this account", "This can't be undone.");
             await ConfirmCloseAsync(users, deleteProfileConfirm);
             await Task.Delay(600);
-            var readsBefore = server.AvatarReads;
             await InvokeAsync(FindButton(users, "Add profile"));
             await SettledAsync(() => Field(users, "_dialog") is ContentDialog);
             var avatarDialog = (ContentDialog)Field(users, "_dialog")!;
             ExpectedPrimary = "Save profile";
-            try { await SettledAsync(() => server.AvatarReads - readsBefore >= 12); } catch (TimeoutException) { Check(false, "the farm pictures load as the picker is shown (read " + (server.AvatarReads - readsBefore) + " of 12)"); }
+            try { await SettledAsync(() => server.AvatarReads >= 12); } catch (TimeoutException) { Check(false, "the farm pictures load as the picker is shown (read " + server.AvatarReads + " of 12)"); }
             await Task.Delay(300);
             ToggleButton[] Tiles() => Descendants(avatarDialog).OfType<ToggleButton>().Where(tile => AutomationProperties.GetAutomationId(tile).StartsWith("FarmAvatar_", StringComparison.Ordinal)).ToArray();
             ToggleButton Tile(string id) => Tiles().Single(tile => AutomationProperties.GetAutomationId(tile) == "FarmAvatar_" + id);
@@ -679,11 +678,11 @@ internal static class AdminUsersNativeFixture
             new Microsoft.UI.Xaml.Automation.Peers.ToggleButtonAutomationPeer(Tile("farm-hen")).Toggle();
             await Task.Delay(300);
             Check(Tile("farm-hen").IsChecked == true && Tiles().Count(tile => tile.IsChecked == true) == 1 && Texts(avatarDialog).Contains("Hen") && !Texts(avatarDialog).Contains("Initials fallback")
-                && Descendants(avatarDialog).OfType<Microsoft.UI.Xaml.Shapes.Ellipse>().Any(picture => picture.Width == 92 && picture.Visibility == Visibility.Visible && picture.Fill is ImageBrush { ImageSource: not null }),
+                && Descendants(avatarDialog).OfType<Microsoft.UI.Xaml.Shapes.Ellipse>().Any(picture => picture.Width == 92 && picture.Visibility == Visibility.Visible && picture.Fill is ImageBrush { ImageSource: { } source } && SiloPlayer.Converters.UrlToImageSourceConverter.GetLoadOutcome(source) is { IsCompletedSuccessfully: true, Result: true }),
                 "choosing a farm picture from the keyboard or a screen reader marks it and shows it in the preview");
             await CheckAccessFormAsync(window, avatarDialog, "New profile", "profile-new", "Profile", "Access", "Name", "PIN (optional)", "Kids profile", "Maximum content rating", "Maximum playback quality", "Restrict libraries", "Preset avatars");
             await Task.Delay(500);
-            Check(server.AvatarReads - readsBefore == 12, "only the shown category's pictures are read (read " + (server.AvatarReads - readsBefore) + ")");
+            Check(server.AvatarReads == 12, "each shown picture is read once and then cached, and no other category is read (read " + server.AvatarReads + ")");
             // A real add: a name only; everything the form owns is sent, nothing else.
             Descendants((DependencyObject)avatarDialog.Content).OfType<TextBox>().First(box => AutomationProperties.GetAutomationId(box) == "ProfileName").Text = "Fixture Profile";
             await InvokeAsync(DialogButton(window, "PrimaryButton"));
