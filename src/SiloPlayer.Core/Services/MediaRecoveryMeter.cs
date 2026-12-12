@@ -95,24 +95,30 @@ public sealed class MediaRecoveryMeter
         internal void Read(int bytes, long at)
         {
             var epoch = Volatile.Read(ref _owner._resetAt);
-            if (at < epoch) return;
-            Interlocked.Increment(ref _revision);
-            if (_epoch != epoch)
+            if (at < epoch)
             {
-                _crossedReset = _started;
-                _epoch = epoch;
-                _backpressured = false;
-                _bytes = 0;
+                _started = true;
+                return;
             }
-            if (_bytes == 0) _first = at;
+            Interlocked.Increment(ref _revision);
+            var crossing = _epoch != epoch && _started;
+            if (_epoch != epoch || !_started)
+            {
+                _crossedReset = crossing;
+                _epoch = epoch;
+                _bytes = 0;
+                _first = at;
+            }
             _started = true;
-            _bytes += bytes;
+            // A crossing read may still contain pre-reset bytes from the
+            // socket. Its timestamp anchors the fresh window.
+            if (!crossing) _bytes += bytes;
             _last = at;
             Interlocked.Increment(ref _revision);
         }
 
-        // A blocked loopback write can stretch the span of consecutive
-        // upstream reads. Such a span cannot prove network headroom.
+        // A blocked write can stretch the receiving span and leave buffered
+        // bytes in the socket across a reset. Exclude the response throughout.
         public void MarkBackpressure() => Volatile.Write(ref _backpressured, true);
         public void Complete() => Volatile.Write(ref _complete, true);
         public void Dispose()

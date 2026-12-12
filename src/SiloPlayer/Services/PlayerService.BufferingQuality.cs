@@ -319,8 +319,7 @@ public partial class PlayerService
     private void FlushBufferingSummaryCore(bool ended = false)
     {
         if (_bufferingController?.Plan is not { } plan || _bufferingManager == null || _bufferingSession == null) return;
-        var summary = _bufferingController.EndSummary(Environment.TickCount64, ended);
-        if (summary == null) return;
+        var summary = _bufferingController.Stop(Environment.TickCount64, ended);
         if (IsWatchTogetherPlayback) summary.BufferingAction = "none";
         var recoveryEnabled = _bufferingRecoverySource is { } source &&
             source.Authority.PlaybackApi.IsCurrentConnectionOwner(source.Owner) &&

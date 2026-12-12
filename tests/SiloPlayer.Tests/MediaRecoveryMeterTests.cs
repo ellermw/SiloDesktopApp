@@ -88,8 +88,43 @@ public sealed class MediaRecoveryMeterTests
         for (var i = 0; i < 7; i++) Segment(meter, 500_000, 5_200 + i * 100, 5_220 + i * 100);
         Assert.Null(meter.HeadroomKbps(Clean));
         meter.ResetRecovery(Stamp(6_000));
-        Receive(range, 2_000_000, 6_000, 8_000);
+        range.Read(128_000, Stamp(6_000));
+        range.Read(2_000_000, Stamp(8_000));
         Assert.Equal(8_000, meter.HeadroomKbps(Clean));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FirstReadAfterResetAnchorsSustainedEvidenceWithoutAddingItsBytes(bool firstReadReportedLate)
+    {
+        var meter = new MediaRecoveryMeter();
+        using var range = meter.BeginResponse(isSegment: false);
+        if (!firstReadReportedLate) range.Read(100_000, Stamp(4_900));
+        meter.ResetRecovery(Stamp(5_000));
+        if (firstReadReportedLate) range.Read(100_000, Stamp(4_900));
+        range.Read(128_000, Stamp(5_050));
+        range.Read(500_000, Stamp(5_500));
+        Assert.Null(meter.HeadroomKbps(Clean));
+        range.Read(500_000, Stamp(6_050));
+        Assert.Equal(8_000, meter.HeadroomKbps(Clean));
+    }
+
+    [Fact]
+    public void ResetDoesNotRestoreEvidenceFromABackpressuredResponse()
+    {
+        var meter = new MediaRecoveryMeter();
+        using var blocked = meter.BeginResponse(isSegment: false);
+        blocked.Read(100_000, Stamp(4_900));
+        blocked.MarkBackpressure();
+        meter.ResetRecovery(Stamp(5_000));
+        blocked.Read(128_000, Stamp(5_050));
+        blocked.Read(1_000_000, Stamp(6_050));
+        Assert.Null(meter.HeadroomKbps(Clean));
+
+        using var fresh = meter.BeginResponse(isSegment: false);
+        Receive(fresh, 2_000_000, 7_000, 8_000);
+        Assert.Equal(16_000, meter.HeadroomKbps(Clean));
     }
 
     private static void Segment(MediaRecoveryMeter meter, int bytes, long first, long last, bool complete = true)

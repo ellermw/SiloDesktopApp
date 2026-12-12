@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using SiloPlayer.Core.Models.Playback;
 using SiloPlayer.Core.Services;
 
@@ -20,6 +21,38 @@ public class BufferingQualityTests
         c.Observe(new(72_000, false, false, false, false, false, 0, null));
         Assert.Equal(2, restarts);
         Assert.Equal(125_000, c.Stop(197_000).CleanPlayedMs);
+    }
+
+    [Fact]
+    public void WatchPartyStallRestartsTheCleanWindowAndMeterWithoutQualityActions()
+    {
+        static long Stamp(long ms) => ms * Stopwatch.Frequency / 1_000;
+        var meter = new MediaRecoveryMeter();
+        long now = 0;
+        var c = new BufferingQualityController("always", () => meter.ResetRecovery(Stamp(now)));
+        c.Adopt(Controller().Plan!, now);
+        Assert.Null(c.Observe(new(now, false, false, false, false, true, 0, 3_000)));
+        using (var response = meter.BeginResponse(isSegment: false))
+        {
+            response.Read(100_000, Stamp(1_000));
+            response.Read(900_000, Stamp(2_000));
+        }
+        Assert.Equal(8_000, meter.HeadroomKbps(130_000));
+
+        now = 100_000;
+        Assert.Null(c.Observe(new(now, true, false, false, false, true, 0, 3_000)));
+        now = 105_000;
+        Assert.Null(c.Observe(new(now, false, false, false, false, true, 0, 3_000)));
+        Assert.Null(c.Pill);
+        Assert.Null(c.KeptEstimateKbps);
+        Assert.Null(meter.HeadroomKbps(130_000));
+
+        var summary = c.Stop(135_000);
+        Assert.Equal(30_000, summary.CleanPlayedMs);
+        Assert.Equal("none", summary.BufferingAction);
+        Assert.Equal(0, summary.StallCount);
+        Assert.DoesNotContain("headroom_kbps",
+            summary.Diagnostics(8_000, true, meter.HeadroomKbps(summary.CleanPlayedMs)).Keys);
     }
 
     [Theory]
@@ -66,12 +99,17 @@ public class BufferingQualityTests
     }
 
     [Fact]
-    public void FlushingBeforeAStartSendsOnlyOnceAndKeepsTheCurrentPlan()
+    public void FlushingAPlanClearsThePlanAndItsPill()
     {
-        var c = Controller();
-        Assert.Equal(120_000, c.EndSummary(120_000)?.CleanPlayedMs);
-        Assert.NotNull(c.Plan);
-        Assert.Null(c.EndSummary(121_000));
+        var c = Controller("ask");
+        c.Observe(new(11_000, true, false, false, false, false, 0, 3_000));
+        Assert.Equal("prompt", c.Observe(new(17_001, true, false, false, false, false, 0, 3_000))?.Kind);
+        Assert.NotNull(c.Pill);
+        var summary = c.Stop(17_002);
+        Assert.Equal(1, summary.StallCount);
+        Assert.Null(c.Plan);
+        Assert.Null(c.Pill);
+        Assert.Null(c.Observe(new(25_000, true, false, false, false, false, 0, 3_000)));
     }
 
     private static BufferingQualityController Controller(string mode = "always", string quality = "auto")
@@ -238,6 +276,8 @@ public class BufferingQualityTests
         Assert.Contains("Volatile.Write(ref _bufferingSampling, 0);", method);
         var adopt = source[source.IndexOf("private void AdoptBufferingQualityPlan()", StringComparison.Ordinal)..];
         Assert.Contains("_bufferingPlanGeneration++;", adopt[..adopt.IndexOf("FlushBufferingSummaryCore();", StringComparison.Ordinal)]);
+        var flush = source[source.IndexOf("private void FlushBufferingSummaryCore(", StringComparison.Ordinal)..];
+        Assert.Contains("_bufferingController.Stop(Environment.TickCount64, ended)", flush[..flush.IndexOf("ReportRouteEventAsync", StringComparison.Ordinal)]);
         var end = source[source.IndexOf("private void EndBufferingQuality()", StringComparison.Ordinal)..];
         Assert.Contains("_bufferingPlanGeneration++;", end[..end.IndexOf("SetConnectionMediaActive(false);", StringComparison.Ordinal)]);
     }
