@@ -29,7 +29,7 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
         internal readonly List<(string Method, string Path, string Body)> Requests = [];
         internal readonly Dictionary<string, JsonObject> Rows = new(StringComparer.Ordinal);
         internal bool Current, FailConnections, AddOnConfirm = true; internal string State = "pending"; internal string? Failure; internal int Pairings; internal TaskCompletionSource? HoldCreate;
-        internal bool RefusePairing, DropNodeCreate; internal TaskCompletionSource? HoldList;
+        internal bool RefusePairing, DropNodeCreate; internal TaskCompletionSource? HoldList, HoldEffective, HoldUpdate;
         internal int Count(string method, string suffix) => Requests.Count(request => request.Method == method && request.Path.EndsWith(suffix, StringComparison.Ordinal));
         internal string BodyOf(string method, string suffix) => Requests.Last(request => request.Method == method && request.Path.EndsWith(suffix, StringComparison.Ordinal)).Body;
         internal MacServer()
@@ -47,7 +47,11 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
             var path = request.RequestUri!.AbsolutePath; var body = request.Content == null ? "" : await request.Content.ReadAsStringAsync(ct);
             Requests.Add((request.Method.Method, path, body));
             var segments = path.Split('/', StringSplitOptions.RemoveEmptyEntries); var id = segments.Length >= 5 && segments[3] == "nodes" ? segments[4] : null;
-            if (path.EndsWith("/effective")) return Text("{\"playback.hw_accel\":\"auto\"}");
+            if (path.EndsWith("/effective"))
+            {
+                if (HoldEffective is { } effective) await effective.Task.WaitAsync(ct);
+                return Text("{\"playback.hw_accel\":\"auto\"}");
+            }
             if (path.EndsWith("/sensitive-status")) return Text("{\"configured\":[],\"managed_by_env\":[]}");
             if (path.EndsWith("/restart-keys")) return Text("{\"keys\":[],\"prefixes\":[]}");
             if (path.EndsWith("/nodes/capabilities")) return Text("{\"allowed\":true,\"state\":\"available\",\"revision\":\"1\",\"drain\":true,\"node_keys\":true,\"source_access\":true,\"summary\":true,\"env_declarations\":true,\"deployment_nodes\":true" + (Current ? ",\"mac_pairing\":true,\"path_mappings\":true" : "") + "}");
@@ -79,6 +83,7 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
             if (id == null || !Rows.TryGetValue(id, out var row)) return Text("{\"items\":[]}");
             if (request.Method == HttpMethod.Put)
             {
+                if (HoldUpdate is { } update) await update.Task.WaitAsync(ct);
                 foreach (var property in JsonNode.Parse(body)!.AsObject().ToArray()) row[property.Key] = property.Value?.DeepClone();
                 var tag = "\"" + id + "-v" + Requests.Count + "\""; row["config_etag"] = tag; return Text(Served(row), HttpStatusCode.OK, tag);
             }
@@ -275,6 +280,7 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
             {
                 Invoke(DialogButton(dialog, "Create pairing"));
                 await Until(() => controller().State.Loading && server.Count("GET", "/nodes") > nodeReads && Find<RadioButton>(dialog, "NodeKind_container").IsEnabled, "[nodes mac] refused pairing is refreshing nodes");
+                await Until(() => !dialog.IsPrimaryButtonEnabled, "[nodes mac] pairing also waits for the node refresh");
                 Find<RadioButton>(dialog, "NodeKind_container").IsChecked = true;
                 Find<TextBox>(dialog, "Node_name").Text = "New GPU"; Find<TextBox>(dialog, "Node_url").Text = "http://10.0.0.9:8082";
                 Check(!dialog.IsPrimaryButtonEnabled && dialog.PrimaryButtonText == AdminPlaybackAdministrationText.T("web.admin.nodes.page.loading") && server.Count("POST", "/nodes") == nodePosts, "[nodes mac] container Save waits visibly for the refresh");
@@ -295,6 +301,46 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
             Check(controller().State.ReviewRequired && server.Count("GET", "/nodes") == nodeReads && server.Count("POST", "/node-pairings") == pairingPosts, "[nodes mac] no pairing or automatic reload bypasses review");
             Invoke(Find<Button>(nodes, "NodesReload"));
             await Until(() => !controller().State.ReviewRequired && NodeIdle(nodes) && Find<Button>(nodes, "NodesAdd_transcode").IsEnabled, "[nodes mac] explicit reload releases review");
+
+            // A toggle can start before the editor finishes reading settings. Wait for EditNode itself, not a timer, to verify it backed out.
+            services.GetRequiredService<AdminServerSettingsStore>().Invalidate();
+            var effectiveReads = server.Count("GET", "/effective");
+            var effective = server.HoldEffective = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var toggle = server.HoldUpdate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            try
+            {
+                var opening = (Task)typeof(AdminNodesPage).GetMethod("EditNode", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(nodes, ["transcode", null])!;
+                await Until(() => server.Count("GET", "/effective") > effectiveReads, "[nodes mac] editor is waiting on effective settings");
+                Find<ToggleSwitch>(nodes, "NodeEnabled_n-proxy").IsOn = false;
+                await Until(() => controller().State.Busy && server.Count("PUT", "/n-proxy") > 0, "[nodes mac] toggle overlaps the settings read");
+                effective.TrySetResult();
+                await Until(() => opening.IsCompleted || Field(nodes, "_dialog") != null, "[nodes mac] settings read settled");
+                Check(opening.IsCompletedSuccessfully && Field(nodes, "_dialog") == null && controller().State.Busy, "[nodes mac] editor cannot open during a node write");
+            }
+            finally { server.HoldEffective = server.HoldUpdate = null; effective.TrySetResult(); toggle.TrySetResult(); }
+            await Until(() => NodeIdle(nodes) && Find<Button>(nodes, "NodesAdd_transcode").IsEnabled, "[nodes mac] overlapping toggle settled");
+
+            // Exercise the live dialog subscription independently of the guard that now prevents the opening race.
+            dialog = await OpenMac("[nodes mac] Mac choice opened before a lost toggle acknowledgement");
+            await Until(() => dialog.IsPrimaryButtonEnabled, "[nodes mac] pairing ready before the toggle");
+            container = Find<RadioButton>(dialog, "NodeKind_container"); macKind = Find<RadioButton>(dialog, "NodeKind_mac");
+            toggle = server.HoldUpdate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            try
+            {
+                var gpu = controller().State.Window.Items.Single(row => row.Id == "n-gpu");
+                var updating = controller().UpdateAsync(gpu, new Dictionary<string, object?> { ["enabled"] = false });
+                await Until(() => controller().State.Busy && !dialog.IsPrimaryButtonEnabled && !container.IsEnabled && !macKind.IsEnabled, "[nodes mac] an in-flight update holds pairing and both choices");
+                toggle.TrySetException(new HttpRequestException("synthetic lost acknowledgement"));
+                Check(!await updating, "[nodes mac] the update was not acknowledged");
+            }
+            finally { server.HoldUpdate = null; toggle.TrySetResult(); }
+            var review = Find<TextBlock>(dialog, "AddMacError");
+            await Until(() => controller().State.ReviewRequired && Shown(review) && review.Text == unconfirmed, "[nodes mac] Mac pane shows the controller's review reason");
+            container.IsChecked = true;
+            Check(macKind.IsChecked == true && !container.IsEnabled && !macKind.IsEnabled && !dialog.IsPrimaryButtonEnabled && server.Count("POST", "/node-pairings") == pairingPosts, "[nodes mac] review keeps the Mac selected and prevents pairing");
+            Invoke(DialogButton(dialog, "Cancel")); await Until(() => !dialog.IsLoaded, "[nodes mac] review dialog closed");
+            Invoke(Find<Button>(nodes, "NodesReload"));
+            await Until(() => !controller().State.ReviewRequired && NodeIdle(nodes) && Find<Button>(nodes, "NodesAdd_transcode").IsEnabled, "[nodes mac] reload after unconfirmed toggle");
 
             // ---- Add a Mac: the form ----
             server.FailConnections = true;
@@ -385,6 +431,7 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
             dialog = await OpenMac("[nodes mac] Mac choice opened for a late answer");
             await Until(() => dialog.IsPrimaryButtonEnabled, "[nodes mac] ready for a late answer"); var hold = new TaskCompletionSource(); server.HoldCreate = hold; posts = server.Count("POST", "/node-pairings");
             Invoke(DialogButton(dialog, "Create pairing")); await Until(() => server.Count("POST", "/node-pairings") == posts + 1, "[nodes mac] the held create is in flight");
+            Check(controller().State.Busy, "[nodes mac] pairing holds the controller write gate");
             Check(Shown(Find<Grid>(dialog, "NodeKindPicker")) && !Find<RadioButton>(dialog, "NodeKind_container").IsEnabled && !Find<RadioButton>(dialog, "NodeKind_mac").IsEnabled, "[nodes mac] the kind choice is held while a pairing is being created");
             Invoke(DialogButton(dialog, "Cancel")); await Until(() => !dialog.IsLoaded, "[nodes mac] the dialog closes while the create is in flight");
             hold.TrySetResult(); server.HoldCreate = null; await Task.Delay(400);

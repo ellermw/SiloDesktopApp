@@ -199,6 +199,7 @@ public sealed partial class AdminNodesPage
             _window = root; _resized = (_, _) => Lay(); root.Changed += _resized; Lay(); Paint();
         }
         public void Detach() => _window.Changed -= _resized;
+        public void SelectMac(bool mac) => _radios[mac ? 1 : 0].IsChecked = true;
         /// <summary>Held while the container form saves or a pairing is being created.</summary>
         public bool Enabled { set { for (var i = 0; i < 2; i++) { _radios[i].IsEnabled = value; _cards[i].Opacity = value ? 1 : 0.6; } } }
         private void Paint() { for (var i = 0; i < 2; i++) AdminUsersFormKit.PaintChoice(_cards[i], _radios[i].IsChecked == true); }
@@ -209,7 +210,7 @@ public sealed partial class AdminNodesPage
     private enum MacStage { Form, Creating, Paired }
 
     /// <summary>The Mac side of the Add Transcode Node dialog: its panel, what the dialog's buttons do while it shows, and how it is forgotten.</summary>
-    private sealed record MacPane(FrameworkElement Root, Func<Task> Create, Func<Task> Revoke, Action Close);
+    private sealed record MacPane(FrameworkElement Root, Func<Task> Create, Func<Task> Revoke, Action Refresh, Action Close);
 
     /// <summary>
     /// Official AddMacNode, rendered inside the Add Transcode Node dialog. Each showing starts afresh, as on the web; switching back to the container form,
@@ -312,7 +313,13 @@ public sealed partial class AdminNodesPage
             macRow.Visibility = form.Connection == AdminNodeMacConnection.Custom ? Visibility.Visible : Visibility.Collapsed;
             publicWarning.Visibility = form.PublicAddress ? Visibility.Visible : Visibility.Collapsed; unencrypted.Visibility = form.Unencrypted ? Visibility.Visible : Visibility.Collapsed;
             connectionsFailed.Visibility = connectionsError ? Visibility.Visible : Visibility.Collapsed; retry.IsEnabled = !reading;
-            if (!session.Created) { dialog.IsPrimaryButtonEnabled = form.CanCreate && !session.Creating && !controller.State.ReviewRequired; error.Text = session.CreateError ?? ""; stage(session.Creating ? MacStage.Creating : MacStage.Form); }
+            if (!session.Created)
+            {
+                var state = controller.State;
+                dialog.IsPrimaryButtonEnabled = form.CanCreate && !session.Creating && state.CanWrite;
+                error.Text = (state.ReviewRequired ? state.Error : session.CreateError) ?? "";
+                stage(session.Creating ? MacStage.Creating : MacStage.Form);
+            }
             error.Visibility = error.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
         void ShowCreated()
@@ -341,7 +348,7 @@ public sealed partial class AdminNodesPage
         session.NodesChanged += () => DispatcherQueue.TryEnqueue(() => { if (!closed && owner.IsCurrent && ReferenceEquals(controller, _controller) && !controller.State.ReviewRequired) _ = controller.ReloadAsync(); });
         async Task Create()
         {
-            if (closed || session.Creating || session.Created || !form.CanCreate || !owner.IsCurrent || controller.State.ReviewRequired) return;
+            if (closed || session.Creating || session.Created || !form.CanCreate || !owner.IsCurrent) return;
             dialog.IsPrimaryButtonEnabled = false; stage(MacStage.Creating);
             // Sent once. The answer reaches this dialog only while it is open; afterwards it changes nothing.
             // Read during the reveal itself: the API blanks the answer's secret as soon as the reveal returns.
@@ -349,13 +356,13 @@ public sealed partial class AdminNodesPage
             {
                 var shownCommand = created.Command; var shownText = created.PairingText;
                 DispatcherQueue.TryEnqueue(() => { if (closed) return; command = shownCommand; pairingText = shownText; ShowCreated(); });
-            });
+            }, controller);
             Refresh();
         }
         // Closing forgets the pairing's secret: nothing kept here, in the boxes or on the dialog, and the session stops reading.
         void Close() { if (closed) return; closed = true; session.Dispose(); command = null; pairingText = null; terminalBox.Text = ""; appBox.Text = ""; body.Children.Clear(); }
         Refresh(); _ = ReadConnections();
-        return new MacPane(body, Create, async () => { if (!closed) await session.RevokeAsync(); }, Close);
+        return new MacPane(body, Create, async () => { if (!closed) await session.RevokeAsync(); }, Refresh, Close);
         void Copy(string? value, Button button)
         {
             if (closed || string.IsNullOrEmpty(value) || !owner.IsCurrent) return;

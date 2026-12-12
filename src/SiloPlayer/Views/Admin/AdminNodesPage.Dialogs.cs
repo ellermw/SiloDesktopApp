@@ -58,11 +58,14 @@ public sealed partial class AdminNodesPage
     private async Task EditNode(string type, AdminPlaybackNode? target)
     {
         var controller = _controller; var owner = controller?.State.Owner;
-        if (_dialog != null || controller == null || owner?.IsCurrent != true || controller.State.Busy || controller.State.ReviewRequired) return;
+        if (_dialog != null || controller == null || owner?.IsCurrent != true) return;
+        // A list refresh allows editing and switching forms, but neither form can submit until it finishes.
+        bool CanEdit() => controller.State is { Busy: false, ReviewRequired: false };
+        if (!CanEdit()) return;
         var editor = new AdminPlaybackNodeEditor(type, target, _group ?? "");
         string? clusterHwAccel = null;
         try { clusterHwAccel = (await App.Services.GetRequiredService<AdminServerSettingsStore>().GetEffectiveAsync(owner)).Values.GetValueOrDefault("playback.hw_accel"); } catch { }
-        if (!owner.IsCurrent || _dialog != null || controller.State.ReviewRequired) return;
+        if (!owner.IsCurrent || _dialog != null || !CanEdit()) return;
         var content = new StackPanel { Spacing = 16 }; var error = U.Text("", 13); error.Foreground = new SolidColorBrush(Danger); AutomationProperties.SetLiveSetting(error, AutomationLiveSetting.Polite);
         var fields = new Dictionary<string, Control>(); var locked = new HashSet<Control>(); var picker = new StackPanel { Spacing = 8 }; var syncing = false; var pending = false; var saved = false;
         // What the container form held when it opened: switching to the Mac and back starts it afresh, as the web's remount does.
@@ -106,11 +109,13 @@ public sealed partial class AdminNodesPage
         NodeKindPicker? kinds = null; MacPane? pane = null;
         void UpdateSave()
         {
-            if (dialogRef == null || pending || pane != null) return;
+            if (dialogRef == null || pending) return;
+            if (pane != null) { pane.Refresh(); return; }
             var state = controller.State;
             dialogRef.PrimaryButtonText = T(state.Loading ? "web.admin.nodes.page.loading" : "common.save");
-            dialogRef.IsPrimaryButtonEnabled = !state.Loading && !state.Busy && !state.ReviewRequired && !editor.PathMappingsIncomplete(canPaths);
-            if (kinds != null) kinds.Enabled = !state.ReviewRequired;
+            dialogRef.IsPrimaryButtonEnabled = state.CanWrite && !editor.PathMappingsIncomplete(canPaths);
+            if (state.ReviewRequired) error.Text = state.Error ?? "";
+            if (kinds != null) kinds.Enabled = CanEdit();
         }
         void PathsChanged() { mappings?.Update(); UpdateSave(); }
         if (canSource) Select("source_access", "source_access", T("web.admin.nodes.form.sourceAccess"),editor.SourceAccess,
@@ -166,10 +171,11 @@ public sealed partial class AdminNodesPage
         dialog.Resources["ContentDialogMaxWidth"] = offerMac ? 576d : 512d; dialogRef = dialog; PathsChanged();
         chooseKind = mac =>
         {
-            if (mac == (pane != null) || pending || !owner.IsCurrent || controller.State.ReviewRequired) return;
+            if (mac == (pane != null)) return;
+            if (pending || !owner.IsCurrent || !CanEdit()) { kinds!.SelectMac(pane != null); UpdateSave(); return; }
             if (mac)
             {
-                pane = ShowMacPane(dialog, controller, owner, stage => { kinds!.Enabled = stage != MacStage.Creating && !controller.State.ReviewRequired; kinds.Root.Visibility = stage == MacStage.Paired ? Visibility.Collapsed : Visibility.Visible; });
+                pane = ShowMacPane(dialog, controller, owner, stage => { kinds!.Enabled = stage == MacStage.Form && CanEdit(); kinds.Root.Visibility = stage == MacStage.Paired ? Visibility.Collapsed : Visibility.Visible; });
                 macHost.Children.Add(pane.Root); content.Visibility = Visibility.Collapsed; macHost.Visibility = Visibility.Visible;
                 return;
             }
@@ -181,9 +187,9 @@ public sealed partial class AdminNodesPage
         dialog.Closing += (_, args) => { if (pending && owner.IsCurrent) args.Cancel = true; };
         dialog.PrimaryButtonClick += async (_, args) =>
         {
-            args.Cancel = true; if (pending || !owner.IsCurrent || controller.State.ReviewRequired) return;
+            args.Cancel = true; if (pending || !owner.IsCurrent) return;
+            if (!controller.State.CanWrite) { UpdateSave(); return; }
             if (pane != null) { await pane.Create(); return; }
-            if (controller.State is { Loading: true } or { Busy: true }) { UpdateSave(); return; }
             IReadOnlyDictionary<string, object?> body;
             try { body = editor.Capture(canSource, canPaths); } catch (ArgumentException failure) { error.Text = failure.Message; return; }
             // Every field the node declares is read-only: nothing is left to save, so nothing is sent.
