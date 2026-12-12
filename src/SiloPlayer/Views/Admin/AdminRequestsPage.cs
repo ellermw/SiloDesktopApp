@@ -283,7 +283,7 @@ public sealed partial class AdminRequestsPage : Page, IAdminGutterScrollPage, IA
         {
             if (Current(pageOwner))
             {
-                if (_pendingWriteReview is { } review) await ReconcileWriteAsync(pageOwner!, review);
+                if (_pendingWriteReview is { } review) await ReconcileWriteAsync(pageOwner!, review, deletingServer && !written ? _notice.Text : null);
                 if (Current(pageOwner)) { _busy = false; _writeReview.IsEnabled = true; }
             }
         }
@@ -294,7 +294,7 @@ public sealed partial class AdminRequestsPage : Page, IAdminGutterScrollPage, IA
         _pendingWriteReview = review; _writeReview.Visibility = review == null ? Visibility.Collapsed : Visibility.Visible;
         _writeReview.IsEnabled = !_busy;
     }
-    private async Task ReconcileWriteAsync(MonitorAuthorityLease owner, Func<Task> review)
+    private async Task ReconcileWriteAsync(MonitorAuthorityLease owner, Func<Task> review, string? deletionError = null)
     {
         var generation = _generation;
         try
@@ -302,7 +302,12 @@ public sealed partial class AdminRequestsPage : Page, IAdminGutterScrollPage, IA
             await review();
             if (Current(owner) && generation == _generation && ReferenceEquals(_pendingWriteReview, review)) SetWriteReview(null);
         }
-        catch (Exception error) { if (Current(owner)) Notice(AdminRequestRules.Error(error) + " Reload and review before making another change."); }
+        catch (Exception error)
+        {
+            if (!Current(owner)) return;
+            var failure = AdminRequestRules.Error(error) + " Reload and review before making another change.";
+            Notice(deletionError == null ? failure : deletionError + "\n" + failure);
+        }
     }
     private async Task ReconcileCurrentAsync()
     {
