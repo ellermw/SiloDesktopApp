@@ -267,9 +267,9 @@ public sealed class ServerActivityStoreTests
     public async Task NewPauseStateUsesEventAnchorOrHoldsTheEstimate(string data, bool initiallyPaused, double position, string? updatedAt)
     {
         using var h = new Harness();
-        var isPaused = initiallyPaused ? "true" : "false";
-        h.Sessions = $$$"""{"items":[{"session_id":"s","is_paused":{{{isPaused}}},"lifecycle_seq":1,"position_seconds":100,"position_updated_at":"2026-11-14T11:59:50Z","file_duration":3600}],"page":{"has_more":false}}""";
+        h.Sessions = LivePositionPage(initiallyPaused, 1, 100, "2026-11-14T11:59:50Z");
         await h.Store.RefreshSessionsAsync();
+        Assert.Null(h.Store.Current.SessionsError);
         var paused = data.Contains("\"paused\"", StringComparison.Ordinal);
         h.Channel.Event("sessions", paused ? "session.paused" : "session.resumed", data);
         var row = Assert.Single(h.Store.Current.Sessions);
@@ -277,14 +277,17 @@ public sealed class ServerActivityStoreTests
     }
 
     [Theory]
-    [InlineData(false, false, 110, null)]
-    [InlineData(true, false, 110, null)]
-    [InlineData(true, true, 130, "2026-11-14T12:00:12Z")]
-    public async Task OlderReadKeepsThePositionAndTimeLeftByTheTransitions(bool resume, bool freshAnchor, double position, string? updatedAt)
+    [InlineData(false, false, true, 110, null)]
+    [InlineData(true, false, true, 110, null)]
+    [InlineData(true, false, false, 110, null)]
+    [InlineData(true, true, true, 130, "2026-11-14T12:00:12Z")]
+    public async Task OlderReadKeepsThePositionAndTimeLeftByTheTransitions(bool resume, bool freshAnchor, bool olderReadHasTime, double position, string? updatedAt)
     {
         using var h = new Harness();
-        h.Sessions = """{"items":[{"session_id":"s","is_paused":false,"lifecycle_seq":1,"position_seconds":100,"position_updated_at":"2026-11-14T11:59:50Z","file_duration":3600}],"page":{"has_more":false}}""";
+        const string observation = "2026-11-14T11:59:50Z";
+        h.Sessions = LivePositionPage(false, 1, 100, observation);
         await h.Store.RefreshSessionsAsync();
+        Assert.Null(h.Store.Current.SessionsError);
         var pending = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
         h.Override = _ => pending.Task;
         var read = h.Store.RefreshSessionsAsync();
@@ -295,17 +298,24 @@ public sealed class ServerActivityStoreTests
         if (resume) h.Channel.Event("sessions", "session.resumed", freshAnchor
             ? """{"session_id":"s","state":"playing","seq":3,"session":{"position_seconds":130,"position_updated_at":"2026-11-14T12:00:12Z"}}"""
             : """{"session_id":"s","state":"playing","seq":3}""");
-        pending.SetResult(AdminMonitorKit.Json(h.Sessions));
+        pending.SetResult(AdminMonitorKit.Json(LivePositionPage(false, 1, 100, olderReadHasTime ? observation : null)));
         await read;
 
         var row = Assert.Single(h.Store.Current.Sessions);
         Assert.Equal((!resume, resume ? 3L : 2L, position, updatedAt), (row.IsPaused, row.LifecycleSeq!.Value, row.PositionSeconds, row.PositionUpdatedAt));
 
         h.Override = null;
-        h.Sessions = """{"items":[{"session_id":"s","is_paused":false,"lifecycle_seq":4,"position_seconds":140,"position_updated_at":"2026-11-14T12:00:12Z"}],"page":{"has_more":false}}""";
+        h.Sessions = LivePositionPage(false, 4, 140, "2026-11-14T12:00:12Z");
         await h.Store.RefreshSessionsAsync();
         row = Assert.Single(h.Store.Current.Sessions);
         Assert.Equal((false, 4L, 140d, "2026-11-14T12:00:12Z"), (row.IsPaused, row.LifecycleSeq!.Value, row.PositionSeconds, row.PositionUpdatedAt));
+    }
+
+    private static string LivePositionPage(bool paused, int sequence, int position, string? observation)
+    {
+        var isPaused = paused ? "true" : "false";
+        var time = observation == null ? "" : $",\"position_updated_at\":\"{observation}\"";
+        return $$$"""{"items":[{"session_id":"s","user_id":"7","media_file_id":"1","requested_media_file_id":"1","is_paused":{{{isPaused}}},"lifecycle_seq":{{{sequence}}},"position_seconds":{{{position}}},"file_duration":3600{{{time}}} }],"page":{"has_more":false}}""";
     }
 
     [Fact]
