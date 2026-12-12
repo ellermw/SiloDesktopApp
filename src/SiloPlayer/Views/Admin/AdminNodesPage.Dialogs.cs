@@ -144,7 +144,7 @@ public sealed partial class AdminNodesPage
         var offerMac = target == null && !proxy && CanPairMac && XamlRoot != null;
         var macHost = new StackPanel { Visibility = Visibility.Collapsed }; NodeKindPicker? kinds = null; MacPane? pane = null; Action<bool>? chooseKind = null;
         var body = new StackPanel { Spacing = 16 };
-        if (offerMac) { kinds = new NodeKindPicker(XamlRoot!, mac => chooseKind?.Invoke(mac)); body.Children.Add(kinds.Root); }
+        if (offerMac) { kinds = new NodeKindPicker(XamlRoot!, body, mac => chooseKind?.Invoke(mac)); body.Children.Add(kinds.Root); }
         body.Children.Add(content); body.Children.Add(macHost);
         var scroll = new ScrollViewer { Content = body, MaxHeight = Math.Max(240, (XamlRoot?.Size.Height ?? 900) - 220), VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
         var dialog = new ContentDialog
@@ -187,7 +187,7 @@ public sealed partial class AdminNodesPage
             if (saved || !owner.IsCurrent) dialog.Hide();
         };
         try { await ShowDialog(dialog, owner); }
-        finally { pane?.Close(); pane = null; }
+        finally { pane?.Close(); pane = null; kinds?.Detach(); }
         syncing = true; foreach (var box in fields.Values.OfType<TextBox>()) box.Text = ""; picker.Children.Clear(); mappings?.Clear(); dialogRef = null;
         editor.Name = editor.Url = editor.PublicUrl = editor.Group = editor.HwDeviceOverride = "";
         if (saved && target == null && !proxy && controller.State.Capabilities is { Available: true, NodeKeys: true } && controller.State.CreatedNode is { } created && owner.IsCurrent)

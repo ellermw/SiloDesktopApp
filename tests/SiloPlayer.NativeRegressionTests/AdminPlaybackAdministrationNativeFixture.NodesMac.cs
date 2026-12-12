@@ -205,6 +205,15 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
             Check(AutomationProperties.GetName(picker) == "How the node runs" && AutomationProperties.GetName(container) == "Silo container" && AutomationProperties.GetName(macKind) == "Mac with Apple silicon" && container.IsChecked == true && macKind.IsChecked != true, "[nodes mac] adding a transcode node asks how it runs, Silo container first and chosen");
             Check(All(picker).OfType<TextBlock>().Any(t => t.Text == "Another machine runs the Silo Docker image as a transcode node. You enter its address.") && All(picker).OfType<TextBlock>().Any(t => t.Text == "The Silo Node app pairs the Mac with this server, and the Mac converts video with its own hardware."), "[nodes mac] each choice carries its official hint");
             await CaptureWidths(dialog, "nodes-mac-add-container", 1440, 560);
+            window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(560, 1000)); await Task.Delay(450);
+            Check(Grid.GetRow((FrameworkElement)picker.Children[1]) == 1 && picker.ColumnDefinitions.Count == 1, "[nodes mac] a narrow window stacks the two choices");
+            window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1440, 1000)); await Task.Delay(450);
+            Check(picker.ColumnDefinitions.Count == 2 && Grid.GetColumn((FrameworkElement)picker.Children[1]) == 1, "[nodes mac] a wide window puts them side by side");
+            var chooserWidth = picker.ActualWidth; macKind.IsChecked = true; await Task.Delay(300);
+            Check(Math.Abs(picker.ActualWidth - chooserWidth) < 1, "[nodes mac] the dialog keeps one width for both kinds");
+            window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(560, 1000)); await Task.Delay(450);
+            Check(picker.ColumnDefinitions.Count == 1, "[nodes mac] the choices stack in a narrow window on the Mac side too");
+            window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1440, 1000)); await Task.Delay(450); container.IsChecked = true; await Task.Delay(300);
             Find<TextBox>(dialog, "Node_name").Text = "Typed name"; Find<TextBox>(dialog, "Node_url").Text = "http://10.0.0.9:8082"; await Task.Delay(200);
             macKind.IsChecked = true; await Task.Delay(250);
             Check(Shown(Find<TextBox>(dialog, "AddMacName")) && !Shown(Find<TextBox>(dialog, "Node_name")) && (dialog.Title as string) == "Add Transcode Node" && dialog.PrimaryButtonText == "Create pairing", "[nodes mac] the Mac choice shows the Mac form under the same title");

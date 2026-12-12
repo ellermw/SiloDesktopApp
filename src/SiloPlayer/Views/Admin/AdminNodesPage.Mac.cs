@@ -164,13 +164,14 @@ public sealed partial class AdminNodesPage
 
     /// <summary>
     /// Official #6203 TranscodeNodeKindPicker: two choice cards, "Silo container" and "Mac with Apple silicon", at the top of the Add Transcode Node dialog.
-    /// Two columns from a 640 px window, one below it.
+    /// Two columns from a 640 px window, one below it. It also holds the dialog at the web's one width (sm:max-w-xl) whichever side shows.
     /// </summary>
     private sealed class NodeKindPicker
     {
         private readonly Border[] _cards; private readonly RadioButton[] _radios;
+        private readonly XamlRoot _window; private readonly Windows.Foundation.TypedEventHandler<XamlRoot, XamlRootChangedEventArgs> _resized;
         public Grid Root { get; } = new() { ColumnSpacing = 8, RowSpacing = 8 };
-        public NodeKindPicker(XamlRoot root, Action<bool> chosen)
+        public NodeKindPicker(XamlRoot root, FrameworkElement host, Action<bool> chosen)
         {
             _radios = [new() { GroupName = "NodeKind", IsChecked = true }, new() { GroupName = "NodeKind" }];
             _cards = new Border[2];
@@ -178,7 +179,7 @@ public sealed partial class AdminNodesPage
             {
                 var title = T("web.admin.nodes.addTranscode." + key); var hint = T("web.admin.nodes.addTranscode." + key + "Hint");
                 var radio = _radios[index]; _cards[index] = AdminUsersFormKit.ChoiceCard(radio, title, hint);
-                radio.VerticalContentAlignment = VerticalAlignment.Top; radio.Padding = new(8, 0, 0, 0);
+                radio.VerticalAlignment = VerticalAlignment.Top; radio.VerticalContentAlignment = VerticalAlignment.Top; radio.Padding = new(8, 0, 0, 0);
                 AutomationProperties.SetName(radio, title); AutomationProperties.SetHelpText(radio, hint); AutomationProperties.SetAutomationId(radio, "NodeKind_" + key);
                 Root.Children.Add(_cards[index]);
             }
@@ -186,6 +187,7 @@ public sealed partial class AdminNodesPage
             foreach (var radio in _radios) radio.Checked += (sender, _) => { Paint(); chosen(ReferenceEquals(sender, _radios[1])); };
             void Lay()
             {
+                host.MinWidth = Math.Clamp(root.Size.Width - 52, 0, 525);
                 var columns = root.Size.Width >= 640 ? 2 : 1;
                 if (Root.ColumnDefinitions.Count == columns) return;
                 Root.ColumnDefinitions.Clear(); Root.RowDefinitions.Clear();
@@ -193,8 +195,10 @@ public sealed partial class AdminNodesPage
                 for (var i = 0; i < 2 / columns; i++) Root.RowDefinitions.Add(new() { Height = GridLength.Auto });
                 for (var i = 0; i < 2; i++) { Grid.SetColumn(_cards[i], i % columns); Grid.SetRow(_cards[i], i / columns); }
             }
-            Root.SizeChanged += (_, _) => Lay(); Lay(); Paint();
+            // The window, not the cards: a dialog whose width does not change with it would keep its two columns.
+            _window = root; _resized = (_, _) => Lay(); root.Changed += _resized; Lay(); Paint();
         }
+        public void Detach() => _window.Changed -= _resized;
         /// <summary>Held while the container form saves or a pairing is being created.</summary>
         public bool Enabled { set { for (var i = 0; i < 2; i++) { _radios[i].IsEnabled = value; _cards[i].Opacity = value ? 1 : 0.6; } } }
         private void Paint() { for (var i = 0; i < 2; i++) AdminUsersFormKit.PaintChoice(_cards[i], _radios[i].IsChecked == true); }
