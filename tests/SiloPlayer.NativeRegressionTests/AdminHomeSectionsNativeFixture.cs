@@ -631,6 +631,31 @@ internal static class AdminHomeSectionsNativeFixture
             Check(server.Requests.Count(item => item.Method == "DELETE") == deletes, "the delete confirmation counts the selected rows and cancelling sends nothing");
             await Click(page, "HomeSectionsSelectDone"); await Until(() => Find<CheckBox>(page, "HomeSectionsSelectAll") == null && IsFocused(page, "HomeSectionsMore"), "select mode left, focus back on More");
 
+            // Focus asks for common values, not the saved genre, even before a legacy row has been edited.
+            var commonDiscovery = server.GateRuleCapabilities = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var commonRequest = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            server.FacetSearch = (query, _) =>
+            {
+                commonRequest.TrySetResult(query);
+                return Task.FromResult("""{"matches":[],"values":[{"value":"Adventure","count":3}]}""");
+            };
+            server.Add("legacy-genre", "Legacy genre", "custom_filter", true, "home", null,
+                """{"filter_type":"movie","filter_library_id":1,"groups":[{"match":"all","rules":[{"field":"genre","op":"is","value":"Comedy"}]}]}""");
+            server.Orders["home"].Add("legacy-genre");
+            Check(AdminShellPage.Open(new(AdminRoute.HomeSections, new Dictionary<string, string> { ["page"] = "home", ["edit"] = "legacy-genre" })), "open untouched single-library genre row");
+            await Until(() => inner.Content is AdminHomeSectionsPage next && !ReferenceEquals(next, page) && Tree(next).OfType<AutoSuggestBox>().Any(box => box.IsLoaded && box.Text == "Comedy"), "legacy genre picker");
+            page = (AdminHomeSectionsPage)inner.Content;
+            var untouchedGenre = Tree(page).OfType<AutoSuggestBox>().Single(box => box.Text == "Comedy");
+            Check(Tree(untouchedGenre).OfType<TextBox>().First().Focus(FocusState.Programmatic), "focus the saved genre without typing");
+            commonDiscovery.SetResult();
+            var commonParameters = (await commonRequest.Task.WaitAsync(TimeSpan.FromSeconds(10))).TrimStart('?').Split('&');
+            Check(commonParameters.Contains("facet=genre") && commonParameters.Contains("q=") &&
+                commonParameters.Where(part => part.StartsWith("library_ids=", StringComparison.Ordinal)).ToArray() is ["library_ids=1"],
+                "discovery requests common genres only in the legacy rule's library");
+            await Until(() => untouchedGenre.Items.Count == 1 && untouchedGenre.Items[0] is AdminHomeRuleSuggestion { Value: "Adventure" }, "common genre suggestion");
+            Check(untouchedGenre.Text == "Comedy", "common suggestions leave the saved genre intact");
+            await Click(page, "HomeSectionCancel"); await Until(() => Find<FrameworkElement>(page, "HomeSectionEditor") == null && page.Controller!.CanWrite);
+
             // A retained genre picker must drop both displayed and in-flight legacy matches on discovery.
             var facetDiscovery = server.GateRuleCapabilities = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var legacyFacet = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

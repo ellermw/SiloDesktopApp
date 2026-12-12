@@ -148,6 +148,7 @@ public sealed partial class AdminHomeSectionsPage
         var revision = _dialogRevision; var view = _pickerRevision; var token = _editorReads!.Token; var owner = _editorOwner!;
         CancellationTokenSource? pending = null;
         var focused = false;
+        var activeQuery = "";
         bool Scoped(AdminHomeRuleCapabilities? caps) => definition.Kind == "person" ? caps?.PeopleMediaScope == true : caps?.FacetValueSearch == true;
         var capabilities = _ruleCapabilities;
         refreshPicker = () =>
@@ -156,15 +157,17 @@ public sealed partial class AdminHomeSectionsPage
             capabilities = _ruleCapabilities;
             var stale = pending; pending = null; stale?.Cancel();
             box.ItemsSource = null;
-            if (focused && box.IsLoaded) _ = Search(box.Text, false);
+            if (focused && box.IsLoaded) _ = Search(activeQuery, false);
         };
         async Task Search(string text, bool debounce)
         {
+            activeQuery = text;
             pending?.Cancel(); var request = pending = CancellationTokenSource.CreateLinkedTokenSource(token);
             try
             {
                 if (debounce) await Task.Delay(300, request.Token);
-                var ids = (_draft!.Config["library_ids"] as JsonArray ?? _draft.Config["filter_library_ids"] as JsonArray)?.Select(node => node!.ToString()).ToArray() ?? (_scope.LibraryId == null ? [] : new[] { _scope.LibraryId });
+                var ids = AdminHomeSectionsRules.LibraryFilterIds(_draft!.Config).Select(id => id.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+                if (ids.Length == 0 && _scope.LibraryId is { } libraryId) ids = [libraryId];
                 var values = await _api.RuleValuesAsync(owner, definition.Name, definition.Kind, text, scope, ids, capabilities, request.Token);
                 if (EditorCurrent(revision) && view == _pickerRevision && ReferenceEquals(request, pending) && box.IsLoaded) box.ItemsSource = values;
             }
