@@ -49,6 +49,18 @@ public static class DisplayDateFormatting
             [var first, ..] => !char.IsAscii(first) && char.IsLetter(first),
             _ => false
         };
+        // Remove only a recognized unit, keeping any following annotation or day period.
+        if (minuteEnd > 0 && minuteEnd < pattern.Length)
+        {
+            var suffix = Regex.Match(pattern[minuteEnd..],
+                """^\s*(?:'(?<unit>(?:\\.|[^'\\])*)'|"(?<unit>(?:\\.|[^"\\])*)"|(?<unit>(?:\\.)+|[′ʹ’分분]))""");
+            var unit = suffix.Groups["unit"].Value.Replace("\\", "").Trim().ToLowerInvariant();
+            if (unit is "m" or "min" or "min." or "mins" or "minute" or "minutes" or "分" or "분" or "′" or "ʹ" or "’" or "'")
+            {
+                pattern = pattern.Remove(minuteEnd, suffix.Length);
+                minuteLabel = false;
+            }
+        }
         var unitSeparator = culture.DateTimeFormat.TimeSeparator.Any(char.IsLetterOrDigit);
         if (minuteLabel || separator.Any(char.IsLetterOrDigit) || (separator == ":" && unitSeparator))
         {
