@@ -2226,11 +2226,12 @@ public partial class SettingsViewModel : ObservableObject
     {
         public bool Pending;
         public int Failures;
-        public readonly System.Diagnostics.Stopwatch Clock = System.Diagnostics.Stopwatch.StartNew();
-        public double RetryAtMs;
     }
 
     private readonly Dictionary<string, ImportRunCheck> _importRunChecks = [];
+    // Retry-After belongs to the run, even after a check exhausts its automatic retries.
+    private readonly System.Diagnostics.Stopwatch _importRunClock = System.Diagnostics.Stopwatch.StartNew();
+    private readonly Dictionary<string, double> _importRunRetryAtMs = [];
     private ApiRequestContext? _importRunAuthority;
     private bool _reloadImportRuns;
 
@@ -2535,6 +2536,7 @@ public partial class SettingsViewModel : ObservableObject
                 _importRunAuthority = authority;
                 _unconfirmedImportEvents.Clear();
                 _importRunChecks.Clear();
+                _importRunRetryAtMs.Clear();
                 ImportRuns.Clear(); DisplayRun = null; SelectedRunId = null;
             }
             UpdateImportRunContext(context);
@@ -2723,21 +2725,25 @@ public partial class SettingsViewModel : ObservableObject
 
     private async Task CheckImportRunAsync(ApiRequestContext context, string id, ImportRunCheck check)
     {
+        bool OwnsCheck() => ReferenceEquals(_importRunChecks.GetValueOrDefault(id), check);
+
         try
         {
             // Collapse a burst into one personal read. An event during the read gets a trailing check.
             do
             {
-                // Recheck the deadline if a timer fires early or Retry-After exceeds one timer's range.
-                var nowMs = check.Clock.Elapsed.TotalMilliseconds;
-                var deadlineMs = Math.Max(nowMs + (250 << check.Failures), check.RetryAtMs);
+                // A retired request can extend the cooldown while its replacement is waiting.
+                var nowMs = _importRunClock.Elapsed.TotalMilliseconds;
+                var deadlineMs = Math.Max(nowMs + (250 << check.Failures), _importRunRetryAtMs.GetValueOrDefault(id));
                 var remainingMs = deadlineMs - nowMs;
                 do
                 {
                     await Task.Delay((int)Math.Min(int.MaxValue, Math.Ceiling(remainingMs)));
-                    if (_importContext != context || !_historyImportApi.IsCurrentContext(context)) return;
-                    remainingMs = deadlineMs - check.Clock.Elapsed.TotalMilliseconds;
+                    if (!OwnsCheck() || CurrentImportRunContext() != context) return;
+                    deadlineMs = Math.Max(deadlineMs, _importRunRetryAtMs.GetValueOrDefault(id));
+                    remainingMs = deadlineMs - _importRunClock.Elapsed.TotalMilliseconds;
                 } while (remainingMs > 0);
+                _importRunRetryAtMs.Remove(id);
                 var before = FindImportRun(id);
                 if (before?.IsTerminal == true) return;
                 check.Pending = false;
@@ -2748,20 +2754,25 @@ public partial class SettingsViewModel : ObservableObject
                 }
                 catch (Exception ex)
                 {
-                    if (_importContext != context || !_historyImportApi.IsCurrentContext(context)) return;
+                    if (!OwnsCheck() || CurrentImportRunContext() is not { } activeContext) return;
+                    if (ex is ApiException { StatusCode: 429 or 503, RetryAfterSeconds: double seconds } &&
+                        seconds > 0 && double.IsFinite(seconds))
+                    {
+                        var now = _importRunClock.Elapsed.TotalMilliseconds;
+                        foreach (var (key, deadline) in _importRunRetryAtMs)
+                            if (deadline <= now) _importRunRetryAtMs.Remove(key);
+                        _importRunRetryAtMs[id] = Math.Max(_importRunRetryAtMs.GetValueOrDefault(id), now + seconds * 1000);
+                    }
+                    if (activeContext != context) return;
                     // Keep buffered events private through two retries. A new event always gets its trailing read.
                     if (!check.Pending && (check.Failures >= 2 ||
                         ex is ApiException { StatusCode: >= 400 and < 500 and not (408 or 429) })) return;
                     check.Failures = Math.Min(check.Failures + 1, 2);
-                    if (ex is ApiException { StatusCode: 429 or 503, RetryAfterSeconds: double seconds } &&
-                        seconds > 0 && double.IsFinite(seconds))
-                        check.RetryAtMs = check.Clock.Elapsed.TotalMilliseconds + seconds * 1000;
                     check.Pending = true;
                     continue;
                 }
-                if (_importContext != context || !_historyImportApi.IsCurrentContext(context) || run.Id != id) return;
+                if (!OwnsCheck() || CurrentImportRunContext() != context || run.Id != id) return;
                 check.Failures = 0;
-                check.RetryAtMs = 0;
                 var current = FindImportRun(id);
                 if (current?.IsTerminal == true) return;
                 var owner = current ?? _unconfirmedImportEvents.GetValueOrDefault(id);
@@ -2774,7 +2785,9 @@ public partial class SettingsViewModel : ObservableObject
         catch (Exception) { /* Best effort: an unconfirmed event is not proof of access. */ }
         finally
         {
-            if (_importContext == context)
+            // Catch-up may precede the UI snapshot. Leave the check and its buffered event
+            // with the replacement task if the same authority has a newer transport.
+            if (OwnsCheck() && (CurrentImportRunContext() is not { } active || active == context))
             {
                 _importRunChecks.Remove(id);
                 if (!IsImporting) _unconfirmedImportEvents.Remove(id);

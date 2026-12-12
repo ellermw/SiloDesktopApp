@@ -319,7 +319,7 @@ internal static class HistoryImportEmbyUrlNativeFixture
 
         vm.ApplyImportRunUpdate(new() { Id = "second", UserId = 42, ProfileId = "primary-fixture", Status = "running", Fetched = 12, StartedAt = started });
         handler.DetailResponse = queuedResponse.Replace("\"fetched\":10", "\"fetched\":12");
-        handler.DetailRetryAfter = TimeSpan.FromSeconds(2);
+        handler.RateLimitNextDetail(TimeSpan.FromSeconds(2));
         reads = handler.DetailReads;
         vm.ApplyImportRunUpdate(new() { Id = "second", UserId = 42, ProfileId = "primary-fixture", Status = "queued", Fetched = 12, StartedAt = started });
         await Until(() => handler.DetailReads == reads + 1);
@@ -335,6 +335,60 @@ internal static class HistoryImportEmbyUrlNativeFixture
         await Until(() => vm.DisplayRun is { Status: "queued", Fetched: 12 });
         // The handler returns another 429 for every early read, so exactly one retry must succeed.
         Check(handler.DetailReads == reads + 2, "a requeue honors Retry-After across reconnect when the list omits the selected run");
+
+        void Requeue(int fetched) => vm.ApplyImportRunUpdate(new() { Id = "second", UserId = 42, ProfileId = "primary-fixture",
+            Status = "queued", Fetched = fetched, StartedAt = started });
+
+        foreach (var snapshotFirst in new[] { false, true })
+        {
+            var fetched = snapshotFirst ? 14 : 13;
+            vm.ApplyImportRunUpdate(new() { Id = "second", UserId = 42, ProfileId = "primary-fixture", Status = "running", Fetched = fetched, StartedAt = started });
+            handler.DetailResponse = queuedResponse.Replace("\"fetched\":10", $"\"fetched\":{fetched}");
+            reads = handler.DetailReads;
+            var limited = handler.DetailGate = new RequestGate();
+            Requeue(fetched);
+            await limited.Entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Check(client.TryInvalidateAccessContext(client.CaptureContext(), out _, transportCatchUp: true),
+                "transport catch-up retires an in-flight confirmation");
+            if (snapshotFirst)
+            {
+                var snapshotList = handler.ListGate = new RequestGate();
+                Invoke(page, "OnImportEventSnapshot", "history_import", empty.RootElement);
+                await snapshotList.Entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                handler.ListGate = null;
+                snapshotList.Release.SetResult();
+            }
+            handler.DetailGate = null;
+            handler.RateLimitNextDetail(TimeSpan.FromSeconds(1));
+            limited.Release.SetResult();
+            await Until(() => vm.DisplayRun is { Status: "queued" } run && run.Fetched == fetched);
+            Check(handler.DetailReads == reads + 2, snapshotFirst
+                ? "a replacement already waiting when the retired GET returns 429 honors the new deadline"
+                : "an in-flight 429 hands off its confirmation and deadline without waiting for a reconnect snapshot");
+        }
+
+        vm.ApplyImportRunUpdate(new() { Id = "second", UserId = 42, ProfileId = "primary-fixture", Status = "running", Fetched = 15, StartedAt = started });
+        handler.DetailResponse = queuedResponse.Replace("\"fetched\":10", "\"fetched\":15");
+        reads = handler.DetailReads;
+        var firstFailure = handler.DetailGate = new RequestGate { Status = HttpStatusCode.ServiceUnavailable };
+        Requeue(15);
+        await firstFailure.Entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        var secondFailure = handler.DetailGate = new RequestGate { Status = HttpStatusCode.ServiceUnavailable };
+        firstFailure.Release.SetResult();
+        await secondFailure.Entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        var finalAttempt = handler.DetailGate = new RequestGate();
+        secondFailure.Release.SetResult();
+        await finalAttempt.Entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        handler.DetailGate = null;
+        handler.RateLimitNextDetail(TimeSpan.FromSeconds(1));
+        finalAttempt.Release.SetResult();
+        // Wait for retirement, so the next event starts a new check rather than setting Pending on the last GET.
+        var checks = (System.Collections.IDictionary)typeof(SettingsViewModel).GetField("_importRunChecks", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(vm)!;
+        await Until(() => !checks.Contains("second"));
+        Check(handler.DetailReads == reads + 3 && vm.DisplayRun?.Status == "running", "a final 429 stops automatic confirmation retries");
+        Requeue(15);
+        await Until(() => vm.DisplayRun is { Status: "queued", Fetched: 15 });
+        Check(handler.DetailReads == reads + 4, "a new event respects the final failed attempt's Retry-After");
 
         vm.SelectRunForDisplay(vm.ImportRuns.Single(run => run.Id == "run-fixture"));
         handler.StartResponse = """{"id":"third","user_id":"42","profile_id":"primary-fixture","source_type":"emby","status":"queued","created_at":"2026-12-03T10:00:00Z"}""";
@@ -485,8 +539,13 @@ internal static class HistoryImportEmbyUrlNativeFixture
         public string StartResponse = """{"id":"run-fixture","user_id":"42","profile_id":"primary-fixture","source_type":"emby","status":"queued"}""";
         public string DetailResponse = "{}";
         public int DetailReads;
-        public TimeSpan DetailRetryAfter;
+        private TimeSpan _detailRetryAfter;
         private readonly System.Diagnostics.Stopwatch _detailRateLimit = new();
+        public void RateLimitNextDetail(TimeSpan retryAfter)
+        {
+            _detailRateLimit.Reset();
+            _detailRetryAfter = retryAfter;
+        }
         public RequestGate? ListGate, StartGate, DetailGate;
         public HttpStatusCode RunStatus = HttpStatusCode.Created;
         public string RunDetail = "";
@@ -507,16 +566,16 @@ internal static class HistoryImportEmbyUrlNativeFixture
             if (path.StartsWith("/api/v2/history-imports/runs/", StringComparison.Ordinal) && request.Method == HttpMethod.Get)
             {
                 Interlocked.Increment(ref DetailReads);
-                if (_detailRateLimit.Elapsed < DetailRetryAfter)
-                {
-                    _detailRateLimit.Start();
-                    var limited = Json("{}", HttpStatusCode.TooManyRequests);
-                    limited.Headers.RetryAfter = new(DetailRetryAfter);
-                    return limited;
-                }
                 var body = DetailResponse;
                 var gate = DetailGate;
                 if (gate != null) await gate.WaitAsync(ct);
+                if (_detailRateLimit.Elapsed < _detailRetryAfter)
+                {
+                    _detailRateLimit.Start();
+                    var limited = Json("{}", HttpStatusCode.TooManyRequests);
+                    limited.Headers.RetryAfter = new(_detailRetryAfter);
+                    return limited;
+                }
                 return Json(body, gate?.Status ?? HttpStatusCode.OK);
             }
             if (path == "/api/v2/history-imports/runs" && request.Method == HttpMethod.Post)
