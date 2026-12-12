@@ -7724,6 +7724,7 @@ public sealed partial class ItemDetailPage : Page
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
+        Localized.SetDirection(posterPlaceholder, true);
         MediaItemCardActions.BindText(posterPlaceholder, "Text", element => element.Text = Title());
         posterBorder.Child = posterPlaceholder;
 
@@ -7733,8 +7734,8 @@ public sealed partial class ItemDetailPage : Page
             _ = LoadSeasonPosterAsync(posterBorder, season);
         }
 
-        // Overlay container hosts poster + checkmark badge + progress bar.
-        var posterHost = new Grid { Width = cardWidth, Height = cardWidth * 1.5 };
+        // Artwork corners stay physical even when there are no availability badges.
+        var posterHost = new Grid { Width = cardWidth, Height = cardWidth * 1.5, FlowDirection = FlowDirection.LeftToRight };
         posterHost.Children.Add(posterBorder);
 
         UpdateSeasonPosterState(posterHost, season);
@@ -7816,8 +7817,6 @@ public sealed partial class ItemDetailPage : Page
         bool isCompleted = season.UserData?.Played == true;
         bool hasProgress = !isCompleted && season.UserData != null &&
             (season.UserData.WatchedCount > 0 || season.UserData.InProgressCount > 0);
-        // The poster corner library posters use: a check when watched, the episodes left on a started season (official #6014).
-        AddSeasonWatchStatus(posterHost, season, CardOverlayGeometry.ForPoster(cardWidth, overlays.Preset));
 
         // Season progress bar (3px at bottom): green when completed, accent
         // otherwise. Fills proportional to watched/total episodes.
@@ -7855,6 +7854,8 @@ public sealed partial class ItemDetailPage : Page
         }
 
         AddSeasonAvailabilityBadge(posterHost, season, cardWidth, progressVisible, overlays);
+        // Keep the check or remaining count above the availability band's full-width scrim.
+        AddSeasonWatchStatus(posterHost, season, CardOverlayGeometry.ForPoster(cardWidth, overlays.Preset));
     }
 
     private static void AddSeasonWatchStatus(Grid posterHost, Season season, CardOverlayGeometry geometry)
