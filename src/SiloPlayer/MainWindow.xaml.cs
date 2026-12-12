@@ -1951,7 +1951,7 @@ public sealed partial class MainWindow : Window
             if (_hydratedShellKey != null &&
                 (!CanExposeAuthenticatedNavigation || !string.Equals(_hydratedShellKey, GetAuthenticatedShellKey(), StringComparison.Ordinal)))
             {
-                ResetShellProfile(_authService.SelectedProfile?.Name);
+                ResetShellProfile(_authService.SelectedProfile);
                 RetireSidebarNavigation();
                 CancelShellHydration();
                 _hydratedShellKey = null;
@@ -2036,7 +2036,7 @@ public sealed partial class MainWindow : Window
         var shouldHydrateShell = !string.Equals(_hydratedShellKey, shellKey, StringComparison.Ordinal);
         if (shouldHydrateShell)
         {
-            ResetShellProfile(_authService.SelectedProfile?.Name);
+            ResetShellProfile(_authService.SelectedProfile);
             RetireSidebarNavigation();
             _hydratedShellKey = shellKey;
             CancelShellHydration();
@@ -2909,7 +2909,7 @@ public sealed partial class MainWindow : Window
                     ProfileSwitchButton.Visibility = canSwitch ? Visibility.Visible : Visibility.Collapsed;
                     // Profile management remains available even when there is nobody to switch to.
                     SettingsSidebarProfile.IsEnabled = true;
-                    SetProfileLabels(profile.Name);
+                    SetProfileLabels(profile);
                     _ = ApplyProfileAvatarAsync(profile.AvatarUrl);
                     // Permission changes retire route reads too. Queue their refresh before
                     // RefreshSelectedProfile synchronously raises ProfileChanged and rehydrates the shell.
@@ -2931,15 +2931,16 @@ public sealed partial class MainWindow : Window
     private long _profileAvatarGeneration;
     private string? _profileAvatarAddress;
 
-    private void ResetShellProfile(string? name)
+    private void ResetShellProfile(Core.Models.Auth.Profile? profile)
     {
         Interlocked.Increment(ref _profileAvatarGeneration);
         ClearProfileAvatar();
-        SetProfileLabels(name);
+        SetProfileLabels(profile);
     }
 
-    private void SetProfileLabels(string? name)
+    private void SetProfileLabels(Core.Models.Auth.Profile? profile)
     {
+        var name = profile?.Name;
         if (string.IsNullOrWhiteSpace(name))
         {
             const string key = "web.profiles.streams.profileFallback";
@@ -2953,11 +2954,13 @@ public sealed partial class MainWindow : Window
             Localized.SetText(ProfileDropdownName, null);
             ProfileNameText.Text = ProfileDropdownName.Text = name;
         }
-        ProfileInitialText.Text = MobileProfileInitialText.Text = ProfileDropdownInitial.Text = AvatarInitials.One(name);
+        ProfileInitialText.Text = AvatarInitials.One(name);
+        MobileProfileInitialText.Text = ProfileInitialText.Text;
+        ProfileDropdownInitial.Text = ProfileInitialText.Text;
         var username = _authService.CurrentUser?.Username ?? "";
         ProfileDropdownUsername.Text = username;
         ProfileDropdownUsername.Visibility = string.IsNullOrWhiteSpace(username) ||
-            string.Equals(username, name, StringComparison.Ordinal) ? Visibility.Collapsed : Visibility.Visible;
+            (profile != null && string.Equals(username, profile.Name, StringComparison.Ordinal)) ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private async Task ApplyProfileAvatarAsync(string? avatarUrl)
