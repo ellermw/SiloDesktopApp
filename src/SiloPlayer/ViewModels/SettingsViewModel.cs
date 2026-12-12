@@ -2708,10 +2708,20 @@ public partial class SettingsViewModel : ObservableObject
         {
             // Collapse a burst into one personal read. An event during the read gets a trailing check.
             var failures = 0;
+            var retryAfterMs = 0d;
             do
             {
-                await Task.Delay(250 << failures);
-                if (_importContext != context || !_historyImportApi.IsCurrentContext(context)) return;
+                // Recheck the deadline if a timer fires early or Retry-After exceeds one timer's range.
+                var delayMs = Math.Max(250 << failures, retryAfterMs);
+                var wait = System.Diagnostics.Stopwatch.StartNew();
+                var remainingMs = delayMs;
+                do
+                {
+                    await Task.Delay((int)Math.Min(int.MaxValue, Math.Ceiling(remainingMs)));
+                    if (_importContext != context || !_historyImportApi.IsCurrentContext(context)) return;
+                    remainingMs = delayMs - wait.Elapsed.TotalMilliseconds;
+                } while (remainingMs > 0);
+                retryAfterMs = 0;
                 var before = FindImportRun(id);
                 if (before?.IsTerminal == true) return;
                 _importRunChecks[id] = false;
@@ -2727,6 +2737,9 @@ public partial class SettingsViewModel : ObservableObject
                     if (!_importRunChecks[id] && (failures >= 2 ||
                         ex is ApiException { StatusCode: >= 400 and < 500 and not (408 or 429) })) return;
                     failures = Math.Min(failures + 1, 2);
+                    if (ex is ApiException { StatusCode: 429 or 503, RetryAfterSeconds: double seconds } &&
+                        seconds > 0 && double.IsFinite(seconds))
+                        retryAfterMs = seconds * 1000;
                     _importRunChecks[id] = true;
                     continue;
                 }

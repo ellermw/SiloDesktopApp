@@ -317,6 +317,14 @@ internal static class HistoryImportEmbyUrlNativeFixture
         await Until(() => vm.DisplayRun is { Status: "queued", Fetched: 11 });
         Check(handler.DetailReads == reads + 2, "a failed confirmation honors the queued event that arrived during the read");
 
+        vm.ApplyImportRunUpdate(new() { Id = "second", UserId = 42, ProfileId = "primary-fixture", Status = "running", Fetched = 12, StartedAt = started });
+        handler.DetailResponse = queuedResponse.Replace("\"fetched\":10", "\"fetched\":12");
+        handler.DetailRetryAfter = TimeSpan.FromSeconds(2);
+        reads = handler.DetailReads;
+        vm.ApplyImportRunUpdate(new() { Id = "second", UserId = 42, ProfileId = "primary-fixture", Status = "queued", Fetched = 12, StartedAt = started });
+        await Until(() => vm.DisplayRun is { Status: "queued", Fetched: 12 });
+        Check(handler.DetailReads == reads + 2, "a rate-limited requeue waits for Retry-After and succeeds on the first retry");
+
         vm.SelectRunForDisplay(vm.ImportRuns.Single(run => run.Id == "run-fixture"));
         handler.StartResponse = """{"id":"third","user_id":"42","profile_id":"primary-fixture","source_type":"emby","status":"queued","created_at":"2026-12-03T10:00:00Z"}""";
         handler.DetailResponse = handler.StartResponse;
@@ -466,6 +474,8 @@ internal static class HistoryImportEmbyUrlNativeFixture
         public string StartResponse = """{"id":"run-fixture","user_id":"42","profile_id":"primary-fixture","source_type":"emby","status":"queued"}""";
         public string DetailResponse = "{}";
         public int DetailReads;
+        public TimeSpan DetailRetryAfter;
+        private readonly System.Diagnostics.Stopwatch _detailRateLimit = new();
         public RequestGate? ListGate, StartGate, DetailGate;
         public HttpStatusCode RunStatus = HttpStatusCode.Created;
         public string RunDetail = "";
@@ -486,6 +496,13 @@ internal static class HistoryImportEmbyUrlNativeFixture
             if (path.StartsWith("/api/v2/history-imports/runs/", StringComparison.Ordinal) && request.Method == HttpMethod.Get)
             {
                 Interlocked.Increment(ref DetailReads);
+                if (_detailRateLimit.Elapsed < DetailRetryAfter)
+                {
+                    _detailRateLimit.Start();
+                    var limited = Json("{}", HttpStatusCode.TooManyRequests);
+                    limited.Headers.RetryAfter = new(DetailRetryAfter);
+                    return limited;
+                }
                 var body = DetailResponse;
                 var gate = DetailGate;
                 if (gate != null) await gate.WaitAsync(ct);
