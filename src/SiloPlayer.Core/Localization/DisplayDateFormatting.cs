@@ -41,35 +41,44 @@ public static class DisplayDateFormatting
                 case 's': return local.ToString(field.Length == 1 ? pattern.Insert(field.Index, "s") : pattern, culture);
             }
         }
-        // Don't reuse an hour label or move an attached minute label onto seconds.
-        // Unquoted ASCII letters may be format fields (e.g. tt), not unit labels.
-        var minuteLabel = minuteEnd > 0 && pattern.AsSpan(minuteEnd) switch
-        {
-            ['\'' or '"' or '\\', var first, ..] => char.IsLetter(first),
-            [var first, ..] => !char.IsAscii(first) && char.IsLetter(first),
-            _ => false
-        };
-        // Remove only a recognized unit, keeping any following annotation or day period.
-        if (minuteEnd > 0 && minuteEnd < pattern.Length)
-        {
-            var suffix = Regex.Match(pattern[minuteEnd..],
-                """^\s*(?:'(?<unit>(?:\\.|[^'\\])*)'|"(?<unit>(?:\\.|[^"\\])*)"|(?<unit>(?:\\.)+|[′ʹ’分분]))""");
-            var unit = suffix.Groups["unit"].Value.Replace("\\", "").Trim().ToLowerInvariant();
-            if (unit is "m" or "min" or "min." or "mins" or "minute" or "minutes" or "分" or "분" or "′" or "ʹ" or "’" or "'")
-            {
-                pattern = pattern.Remove(minuteEnd, suffix.Length);
-                minuteLabel = false;
-            }
-        }
+        // Don't reuse an hour label as the minute-to-second separator.
         var unitSeparator = culture.DateTimeFormat.TimeSeparator.Any(char.IsLetterOrDigit);
-        if (minuteLabel || separator.Any(char.IsLetterOrDigit) || (separator == ":" && unitSeparator))
+        if (separator.Any(char.IsLetterOrDigit) || (separator == ":" && unitSeparator))
         {
             var numeric = hourEnd > 0 && pattern[hourEnd - 1] == 'h' ? "h:mm:ss tt" : "HH:mm:ss";
             return local.ToString(unitSeparator ? numeric.Replace(":", "':'") : numeric, culture);
         }
-        var withSeconds = minuteEnd > 0 ? pattern.Insert(minuteEnd, separator + "ss")
+        var withSeconds = minuteEnd > 0 ? WithoutMinuteLabel(pattern, minuteEnd).Insert(minuteEnd, separator + "ss")
             : hourEnd > 0 ? pattern.Insert(hourEnd, ":mm:ss") : "HH:mm:ss";
         return local.ToString(withSeconds, culture);
+    }
+
+    private static string WithoutMinuteLabel(string pattern, int minuteEnd)
+    {
+        if (minuteEnd == pattern.Length) return pattern;
+
+        // Consume a whole label (e.g. 分钟), stopping before an adjacent day period.
+        var suffix = Regex.Match(pattern[minuteEnd..],
+            """^\s*(?:'(?<quoted>(?:\\.|[^'\\])*)'|"(?<quoted>(?:\\.|[^"\\])*)"|(?<bare>(?:\\.|(?!tt\b)[\p{L}\p{M}\p{S}′’])+)\.?)""");
+        if (!suffix.Success || suffix.Groups["bare"].Value is "t" or "z" or "zz" or "zzz" or "K")
+            return pattern;
+
+        var quoted = suffix.Groups["quoted"];
+        if (quoted.Success)
+        {
+            // Keep whole-time annotations and quoted prose. A parenthetical note can also
+            // share the unit's quotes; retain it without moving the unit onto the seconds.
+            var text = quoted.Value.Trim();
+            if (text.ToLowerInvariant() is "hours" or "local" or "utc" or "gmt") return pattern;
+            var label = Regex.Match(text, @"^(?:[\p{L}\p{M}\p{S}′’']+\.?|(?:\\.)+)\s*(?<note>[\[(].*)?$");
+            if (!label.Success) return pattern;
+            if (label.Groups["note"] is { Success: true } note)
+            {
+                var quote = pattern[minuteEnd + quoted.Index - 1];
+                return pattern.Remove(minuteEnd, suffix.Length).Insert(minuteEnd, $" {quote}{note.Value}{quote}");
+            }
+        }
+        return pattern.Remove(minuteEnd, suffix.Length);
     }
 
     public static string MonthNameDate(DateTime value, string? preference, CultureInfo culture, bool localized, bool year = true)
