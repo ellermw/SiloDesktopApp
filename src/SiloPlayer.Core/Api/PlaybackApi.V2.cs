@@ -10,7 +10,8 @@ public partial class PlaybackApi
     // Keep the authority and installation of each attempt, including superseded
     // sessions still awaiting stop. Never relabel an old session after a server switch.
     private readonly ConcurrentDictionary<string, SessionState> _sessions = new();
-    private readonly Dictionary<TaskCompletionSource, ApiIdentityContext> _planSummaries = new();
+    // Profiles share connection readings, but each report keeps its original session authority.
+    private readonly HashSet<Task> _planSummaries = new();
     private readonly ConcurrentQueue<string> _retiredSessions = new();
     private const int RetainedStopAttempts = 64;
 
@@ -32,7 +33,7 @@ public partial class PlaybackApi
         var authority = expectedIdentityContext ?? client.CaptureIdentityContext();
         if (!client.IsCurrentIdentityContext(authority))
             throw new OperationCanceledException("Playback start owner changed.", ct);
-        await WaitForPlanSummariesAsync(authority, ct).ConfigureAwait(false);
+        await WaitForPlanSummariesAsync(ct).ConfigureAwait(false);
         EnsureAuthority(authority);
         // Validate the accepted identity at entry, then bind delivery and retries
         // atomically to this identity. An access/cache refresh is not an account
@@ -227,7 +228,7 @@ public partial class PlaybackApi
         if (eventName == "plan_summary")
         {
             summary = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            lock (_planSummaries) _planSummaries.Add(summary, state.Context);
+            lock (_planSummaries) _planSummaries.Add(summary.Task);
         }
         try
         {
@@ -238,19 +239,19 @@ public partial class PlaybackApi
         {
             if (summary != null)
             {
-                lock (_planSummaries) _planSummaries.Remove(summary);
+                lock (_planSummaries) _planSummaries.Remove(summary.Task);
                 summary.TrySetResult(); // Even a failed report has settled.
             }
         }
     }
 
-    private async Task WaitForPlanSummariesAsync(ApiIdentityContext owner, CancellationToken ct)
+    private async Task WaitForPlanSummariesAsync(CancellationToken ct)
     {
         Task[] pending;
         lock (_planSummaries)
         {
             if (_planSummaries.Count == 0) return;
-            pending = _planSummaries.Where(pair => pair.Value == owner).Select(pair => pair.Key.Task).ToArray();
+            pending = _planSummaries.ToArray();
         }
         try { await Task.WhenAll(pending).WaitAsync(TimeSpan.FromSeconds(1), ct).ConfigureAwait(false); }
         catch (TimeoutException) { /* Diagnostics must not stall playback. */ }

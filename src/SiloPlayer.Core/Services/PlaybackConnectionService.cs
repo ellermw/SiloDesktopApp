@@ -86,7 +86,7 @@ public sealed class PlaybackConnectionService
             if (limitedOwner == owner) _readAfterPlayback = owner;
             if (_readAfterPlayback != owner) return Task.CompletedTask;
         }
-        return RefreshAsync(owner, network, metered, transport, true, default);
+        return RefreshAsync(owner, network, metered, transport, true, default, playbackEnded: true);
     }
     public void Retire()
     {
@@ -114,7 +114,7 @@ public sealed class PlaybackConnectionService
         => RefreshAsync(_api.CaptureConnectionOwner(), network, metered, transport, allowAutomatic, ct);
 
     private async Task RefreshAsync(ApiIdentityContext owner, string network, bool metered, string transport, bool allowAutomatic,
-        CancellationToken ct, CancellationTokenSource? scheduledRetest = null)
+        CancellationToken ct, CancellationTokenSource? scheduledRetest = null, bool playbackEnded = false)
     {
         CancellationTokenSource pending;
         lock (this)
@@ -132,13 +132,15 @@ public sealed class PlaybackConnectionService
             if (allowAutomatic) _automaticTransport = transport;
             pending = CancellationTokenSource.CreateLinkedTokenSource(ct); _pending = pending;
         }
+        var receivedState = false;
         try
         {
             var cap = await _api.GetConnectionCapabilityAsync(owner, pending.Token).ConfigureAwait(false);
             if (!cap.Features.Contains("connection_speed_v1") && !cap.Features.Contains("buffering_quality_v1")) { Install(owner, network, cap, null, pending.Token); return; }
             var state = await _api.GetConnectionAsync(owner, pending.Token).ConfigureAwait(false);
             var now = _clock.GetUtcNow();
-            if (!Install(owner, network, cap, state, pending.Token, now: now)) return;
+            if (!Install(owner, network, cap, state, pending.Token, now: now, playbackEnded: playbackEnded)) return;
+            receivedState = true;
             if (!CanProbeAutomatically(cap) || !allowAutomatic || ProvesConnection(state, cap, now)) return;
             var retestAfter = ScheduledRetest(state);
             lock (this)
@@ -165,8 +167,10 @@ public sealed class PlaybackConnectionService
                 if (ReferenceEquals(_pending, pending))
                 {
                     _pending = null;
-                    // A failed automatic check waits for the next check, not a 1 ms wakeup.
-                    RestoreRetest(includeDue: pending.IsCancellationRequested || !allowAutomatic);
+                    // A replacement read can outlast the timer it canceled. Never immediately
+                    // retry a failed timer wakeup or a probe based on a fresh reading.
+                    RestoreRetest(includeDue: pending.IsCancellationRequested || !allowAutomatic ||
+                        (scheduledRetest == null && !receivedState));
                 }
             }
             pending.Dispose();
@@ -264,14 +268,19 @@ public sealed class PlaybackConnectionService
     }
     private bool Current(ApiIdentityContext owner, string network) { lock(this) return _owner == owner && _network == network && _api.IsCurrentConnectionOwner(owner); }
     private bool Install(ApiIdentityContext owner, string network, PlaybackCapabilityV3 cap, PlaybackConnectionState? state,
-        CancellationToken ct, bool scheduleRetest = true, DateTimeOffset? now = null)
+        CancellationToken ct, bool scheduleRetest = true, DateTimeOffset? now = null, bool playbackEnded = false)
     {
         lock (this)
         {
             if (ct.IsCancellationRequested || !Current(owner, network)) return false;
             Capability = cap;
             State = state;
-            if (scheduleRetest && state != null) _readAfterPlayback = _playerActive && HasRecoveryLimit() ? owner : null;
+            if (scheduleRetest && state != null)
+            {
+                // A pause releases the link, but an ordinary read still precedes the ending summary.
+                if (playbackEnded || state.LearnedLimit == null) _readAfterPlayback = null;
+                if (_playerActive && HasRecoveryLimit()) _readAfterPlayback = owner;
+            }
             if (scheduleRetest) ScheduleRetest(owner, network, cap, state, now ?? _clock.GetUtcNow());
             return true;
         }

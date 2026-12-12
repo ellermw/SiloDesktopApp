@@ -111,6 +111,34 @@ public sealed class ConnectionSpeedTestTests
     }
 
     [Fact]
+    public async Task FailedBackgroundReadRestoresRetestThatBecameDueWhileBlocked()
+    {
+        var clock = new RetestClock();
+        using var wire = new RetestWire(clock) { RetestAfter = clock.GetUtcNow().AddMinutes(10), BlockReadNumber = 2 };
+        using var http = new HttpClient(wire);
+        var service = new PlaybackConnectionService(new PlaybackApi(Client(http)), clock);
+        await service.RefreshAsync("fixture", false, "ethernet", true);
+
+        clock.Advance(TimeSpan.FromSeconds(599));
+        var refresh = service.RefreshAsync("fixture", false, "ethernet", true);
+        await wire.ReadStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        clock.Advance(TimeSpan.FromSeconds(2));
+        wire.FailReads = true;
+        wire.ReleaseRead.SetResult();
+        await Assert.ThrowsAsync<ApiException>(() => refresh);
+        Assert.True(clock.HasTimer);
+        Assert.Equal(0, wire.Probes);
+
+        wire.FailReads = false;
+        var settling = clock.WatchTimer();
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        await settling.WaitAsync(TimeSpan.FromSeconds(5));
+        clock.Advance(TimeSpan.FromSeconds(5));
+        await wire.ProbeStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(1, wire.Probes);
+    }
+
+    [Fact]
     public async Task RefusedElapsedRetestWaitsForAnotherCheckAfterRetryAfter()
     {
         var clock = new RetestClock();
@@ -300,12 +328,34 @@ public sealed class ConnectionSpeedTestTests
     }
 
     [Theory]
+    [InlineData(true, 3)]
+    [InlineData(false, 2)]
+    public async Task SettingsReadDuringPauseKeepsEndReadUnlessLimitWasCleared(bool stillLimited, int expectedReads)
+    {
+        var clock = new RetestClock();
+        using var wire = new RetestWire(clock);
+        using var http = new HttpClient(wire);
+        var service = new PlaybackConnectionService(new PlaybackApi(Client(http)), clock);
+        await service.RefreshAsync("fixture", false, "ethernet", true);
+        service.SetMediaActive(true);
+        service.SetMediaActive(false);
+        wire.HasLimit = stillLimited;
+        await service.RefreshAsync("fixture", false, "ethernet", false);
+        Assert.Equal(2, wire.Reads);
+
+        await service.PlaybackEndedAsync("fixture", false, "ethernet", planLimited: false);
+        Assert.Equal(expectedReads, wire.Reads);
+        await service.PlaybackEndedAsync("fixture", false, "ethernet", planLimited: false);
+        Assert.Equal(expectedReads, wire.Reads);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task UnlimitedSuccessorRetriesInterruptedLimitedReadOnlyForSameOwner(bool changeOwner)
     {
         var clock = new RetestClock();
-        using var wire = new RetestWire(clock) { BlockFirstRead = true, RetestAfter = clock.GetUtcNow().AddMinutes(10) };
+        using var wire = new RetestWire(clock) { BlockReadNumber = 1, RetestAfter = clock.GetUtcNow().AddMinutes(10) };
         using var http = new HttpClient(wire);
         var client = Client(http);
         var service = new PlaybackConnectionService(new PlaybackApi(client), clock);
@@ -330,7 +380,7 @@ public sealed class ConnectionSpeedTestTests
     public async Task ResetSupersedesDelayedLimitedPlaybackRead()
     {
         var clock = new RetestClock();
-        using var wire = new RetestWire(clock) { BlockFirstRead = true, AllowReset = true, RetestAfter = clock.GetUtcNow().AddMinutes(10) };
+        using var wire = new RetestWire(clock) { BlockReadNumber = 1, AllowReset = true, RetestAfter = clock.GetUtcNow().AddMinutes(10) };
         using var http = new HttpClient(wire);
         var service = new PlaybackConnectionService(new PlaybackApi(Client(http)), clock);
         var old = service.PlaybackEndedAsync("fixture", false, "ethernet", true);
@@ -408,7 +458,7 @@ public sealed class ConnectionSpeedTestTests
         public DateTimeOffset? RetestAfter { get; set; }
         public bool HasLimit { get; set; } = true;
         public bool AllowReset { get; init; }
-        public bool BlockFirstRead { get; init; }
+        public int BlockReadNumber { get; init; }
         public TaskCompletionSource ReadStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ReleaseRead { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public bool SupportsRecovery { get; init; } = true;
@@ -439,7 +489,6 @@ public sealed class ConnectionSpeedTestTests
             if (path.EndsWith("/connection"))
             {
                 var read = Interlocked.Increment(ref Reads);
-                if (FailReads) return new(HttpStatusCode.ServiceUnavailable);
                 var now = clock.GetUtcNow();
                 var state = new Dictionary<string, object?>
                 {
@@ -447,12 +496,13 @@ public sealed class ConnectionSpeedTestTests
                 };
                 if (HasLimit) state["learned_limit"] = new { kbps = 5000, observed_at = now.AddMinutes(-1), expires_at = now.AddMinutes(19) };
                 if (RetestAfter is { } at) state["retest_after"] = at;
-                if (BlockFirstRead && read == 1)
+                if (read == BlockReadNumber)
                 {
                     ReadStarted.SetResult();
                     // Deliberately finish the old snapshot even if the caller canceled it.
                     await ReleaseRead.Task.WaitAsync(TimeSpan.FromSeconds(5));
                 }
+                if (FailReads) return new(HttpStatusCode.ServiceUnavailable);
                 return new(HttpStatusCode.OK)
                 {
                     Content = new StringContent(System.Text.Json.JsonSerializer.Serialize(state))

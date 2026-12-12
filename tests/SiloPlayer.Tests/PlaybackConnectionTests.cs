@@ -70,6 +70,27 @@ public sealed class PlaybackConnectionTests
         Assert.Equal(start ? 2 : 1, wire.Requests.Count(r => r.Path.EndsWith("/start")));
         Assert.Equal(start ? 0 : 1, wire.Requests.Count(r => r.Path.EndsWith("/connection")));
     }
+    [Fact]
+    public async Task NewProfileWaitsForPreviousProfilesSummaryWithoutRelabelingIt()
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var wire = new Wire { Current = true, SummaryResponse = release.Task };
+        var client = Client(wire);
+        var api = new PlaybackApi(client);
+        var session = await api.StartPlaybackV3Async(new() { FileId = 42, ClientFeatures = ["playback_plan_summary_v1"] });
+        var summary = api.ReportRouteEventAsync(new() { SessionId = session.SessionId!, PlanId = "plan", PlaybackAttemptId = "attempt" }, "plan_summary");
+        await wire.SummaryStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        client.SetProfile("replacement");
+        var read = api.GetConnectionAsync(api.CaptureConnectionOwner());
+        Assert.False(read.IsCompleted);
+        Assert.DoesNotContain(wire.Requests, r => r.Path.EndsWith("/connection"));
+        release.SetResult();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => summary.WaitAsync(TimeSpan.FromSeconds(5)));
+        await read.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("profile", wire.Requests.Single(r => r.Path.EndsWith("/route-events")).Profile);
+        Assert.Equal("replacement", wire.Requests.Single(r => r.Path.EndsWith("/connection")).Profile);
+    }
     [Fact] public async Task AmbiguousReplanRetriesTheExactBodyAndRequestId()
     {
         using var wire = new Wire { Current = true, InterruptReplan = true };
@@ -244,13 +265,14 @@ public sealed class PlaybackConnectionTests
         public bool SupportsRecovery, LimitedStart, ReplaceOnReplan;
         public Task? SummaryResponse { get; init; }
         public TaskCompletionSource SummaryStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public List<(string Path, JsonElement Body)> Requests { get; } = [];
+        public List<(string Path, JsonElement Body, string? Profile)> Requests { get; } = [];
         public List<(string Path,string Query)> Queries { get; }=[];
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var path = request.RequestUri!.AbsolutePath;
             Queries.Add((path,request.RequestUri.Query));
-            Requests.Add((path, JsonDocument.Parse(request.Content == null ? "{}" : await request.Content.ReadAsStringAsync(ct)).RootElement.Clone()));
+            Requests.Add((path, JsonDocument.Parse(request.Content == null ? "{}" : await request.Content.ReadAsStringAsync(ct)).RootElement.Clone(),
+                request.Headers.TryGetValues("X-Profile-Id", out var profiles) ? profiles.Single() : null));
             if (path.EndsWith("/route-events") && SummaryResponse != null)
             {
                 SummaryStarted.TrySetResult();
