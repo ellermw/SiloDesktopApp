@@ -10,10 +10,15 @@ public static class AdminPlaybackAdministrationText
         ["common.cancel"] = "Cancel",
         ["common.done"] = "Done",
         ["common.retry"] = "Retry",
-        // Add a Mac (official #6077, 6fe738191).
+        // Add a Mac from the Add Transcode Node dialog (official #6077, #6203, #6166; 7fc2ead30).
+        ["web.admin.nodes.addTranscode.container"] = "Silo container",
+        ["web.admin.nodes.addTranscode.containerHint"] = "Another machine runs the Silo Docker image as a transcode node. You enter its address.",
+        ["web.admin.nodes.addTranscode.kindLabel"] = "How the node runs",
+        ["web.admin.nodes.addTranscode.mac"] = "Mac with Apple silicon",
+        ["web.admin.nodes.addTranscode.macHint"] = "The Silo Node app pairs the Mac with this server, and the Mac converts video with its own hardware.",
         ["web.admin.nodes.addMac.appHelp"] = "Open the Silo Node app on the Mac and paste this text into it. It works once, within an hour.",
         ["web.admin.nodes.addMac.appTab"] = "Silo Node app",
-        ["web.admin.nodes.addMac.button"] = "Add a Mac",
+        ["web.admin.nodes.addMac.downloadApp"] = "Download Silo Node",
         ["web.admin.nodes.addMac.cancelPairing"] = "Cancel pairing",
         ["web.admin.nodes.addMac.connection.custom"] = "Custom addresses",
         ["web.admin.nodes.addMac.connection.customHint"] = "Type both addresses yourself, for example behind a reverse proxy.",
@@ -26,7 +31,6 @@ public static class AdminPlaybackAdministrationText
         ["web.admin.nodes.addMac.copied"] = "Copied",
         ["web.admin.nodes.addMac.copy"] = "Copy",
         ["web.admin.nodes.addMac.create"] = "Create pairing",
-        ["web.admin.nodes.addMac.description"] = "Use a Mac with Apple silicon as a transcode node. It converts video with its own hardware.",
         ["web.admin.nodes.addMac.failure.addressNotAllowed"] = "The Mac reported an address outside your network or Tailscale. Use custom addresses.",
         ["web.admin.nodes.addMac.failure.addressTaken"] = "Another node already uses the Mac's address.",
         ["web.admin.nodes.addMac.failure.capabilitiesUnreadable"] = "The server reached the Mac but couldn't read what it can do.",
@@ -46,7 +50,6 @@ public static class AdminPlaybackAdministrationText
         ["web.admin.nodes.addMac.status.waiting"] = "Waiting for the Mac…",
         ["web.admin.nodes.addMac.terminalHelp"] = "Open Terminal on the Mac, paste this command, and press Return. It works once, within an hour.",
         ["web.admin.nodes.addMac.terminalTab"] = "Terminal",
-        ["web.admin.nodes.addMac.title"] = "Add a Mac",
         ["web.admin.nodes.addMac.unencryptedWarning"] = "This connection isn't encrypted. Use it only on a network you trust.",
         // Path mappings on a transcode node (official #6078, 6fe738191).
         ["web.admin.nodes.deniedFolders.line"] = "{count, plural, one {Library folder this node may not read:} other {# library folders this node may not read:} }",

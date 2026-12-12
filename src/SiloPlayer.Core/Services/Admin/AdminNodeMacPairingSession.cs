@@ -48,7 +48,7 @@ public sealed class AdminNodeMacPairingSession : IDisposable
     private bool Live => Volatile.Read(ref _disposed) == 0 && !_life.IsCancellationRequested && _owner.IsCurrent;
 
     /// <summary>Sends the one create request. <paramref name="reveal"/> receives the answer only while this dialog is still open under the same authority.</summary>
-    public async Task<bool> CreateAsync(AdminNodeMacPairingForm form, string? group, Action<AdminNodePairingCreated> reveal)
+    public async Task<bool> CreateAsync(AdminNodeMacPairingForm form, string? group, Action<AdminNodePairingCreated> reveal, AdminPlaybackNodesController? controller = null)
     {
         IReadOnlyDictionary<string, object?> body;
         lock (_gate)
@@ -57,22 +57,25 @@ public sealed class AdminNodeMacPairingSession : IDisposable
             body = form.Body(group); Creating = true; CreateError = null;
         }
         Changed?.Invoke();
-        var shown = false;
+        var shown = false; var admitted = true;
         try
         {
-            await _api.CreatePairingAsync(_owner, body, created =>
+            Task Send() => _api.CreatePairingAsync(_owner, body, created =>
             {
                 if (!Live) return;
                 lock (_gate) { _id = created.Id; Name = created.Name; Pairing = new AdminNodePairing { Id = created.Id, State = created.State, Name = created.Name, Failure = created.Failure }; }
                 reveal(created); shown = true;
-            }, _life.Token).ConfigureAwait(false);
+            }, _life.Token);
+            if (controller == null) await Send().ConfigureAwait(false);
+            else admitted = await controller.SendPairingAsync(_owner, Send).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!Live) { }
         catch (ApiException error) when (error.StatusCode is >= 400 and < 500 and not 408 or 501) { CreateError = AdminPlaybackNodeText.Reason(error, Refused); }
         catch (Exception error) when (error is not OutOfMemoryException) { CreateError = NotCreated; }
         finally { Creating = false; }
         if (!Live) return false;
-        Changed?.Invoke(); NodesChanged?.Invoke();
+        Changed?.Invoke();
+        if (admitted) NodesChanged?.Invoke();
         if (shown) _ = PollAsync();
         return shown;
     }

@@ -58,13 +58,18 @@ public sealed partial class AdminNodesPage
     private async Task EditNode(string type, AdminPlaybackNode? target)
     {
         var controller = _controller; var owner = controller?.State.Owner;
-        if (_dialog != null || controller == null || owner?.IsCurrent != true || controller.State.Busy || controller.State.ReviewRequired) return;
+        if (_dialog != null || controller == null || owner?.IsCurrent != true) return;
+        // A list refresh allows editing and switching forms, but neither form can submit until it finishes.
+        bool CanEdit() => controller.State is { Busy: false, ReviewRequired: false };
+        if (!CanEdit()) return;
         var editor = new AdminPlaybackNodeEditor(type, target, _group ?? "");
         string? clusterHwAccel = null;
         try { clusterHwAccel = (await App.Services.GetRequiredService<AdminServerSettingsStore>().GetEffectiveAsync(owner)).Values.GetValueOrDefault("playback.hw_accel"); } catch { }
-        if (!owner.IsCurrent || _dialog != null) return;
+        if (!owner.IsCurrent || _dialog != null || !CanEdit()) return;
         var content = new StackPanel { Spacing = 16 }; var error = U.Text("", 13); error.Foreground = new SolidColorBrush(Danger); AutomationProperties.SetLiveSetting(error, AutomationLiveSetting.Polite);
         var fields = new Dictionary<string, Control>(); var locked = new HashSet<Control>(); var picker = new StackPanel { Spacing = 8 }; var syncing = false; var pending = false; var saved = false;
+        // What the container form held when it opened: switching to the Mac and back starts it afresh, as the web's remount does.
+        var resets = new List<Action>();
         // Each field is its label, the control, then the help; a field the node declares from its environment is read-only and says so, as on the official form.
         StackPanel Row(string label, string wire, Control control, params string?[] help)
         {
@@ -79,14 +84,14 @@ public sealed partial class AdminNodesPage
             // URLs and paths read left to right; a field whose placeholder is a translated sentence takes that direction only while it holds a value.
             void Direction() => box.FlowDirection = ltr || ltrWhenFilled && box.Text.Length > 0 ? FlowDirection.LeftToRight : FlowDirection;
             Direction(); box.TextChanged += (_, _) => { Direction(); if (!syncing) set(box.Text); };
-            Row(T("web.admin.nodes.form." + key), wire, box, help.Length > 0 ? T("web.admin.nodes.form." + help) : null); fields[key] = box; return box;
+            Row(T("web.admin.nodes.form." + key), wire, box, help.Length > 0 ? T("web.admin.nodes.form." + help) : null); fields[key] = box; resets.Add(() => box.Text = value); return box;
         }
         ComboBox Select(string key, string wire, string label, string value, IEnumerable<(string Value, string Label)> options, Action<string> set, string help, string? extra = null)
         {
             var box = U.Select(label, "Node_" + key, options); box.Width = double.NaN; box.HorizontalAlignment = HorizontalAlignment.Stretch;
             box.SelectedItem = box.Items.OfType<ComboBoxItem>().FirstOrDefault(item => (string)item.Tag == value);
             box.SelectionChanged += (_, _) => { if (!syncing && box.SelectedItem is ComboBoxItem { Tag: string selected }) set(selected); };
-            Row(label, wire, box, help, extra); fields[key] = box; return box;
+            Row(label, wire, box, help, extra); fields[key] = box; var initial = box.SelectedItem; resets.Add(() => box.SelectedItem = initial); return box;
         }
         var proxy = type == "proxy";
         Input("name", "name", editor.Name, value => editor.Name = value, placeholder: T(proxy ? "web.admin.nodes.form.namePlaceholderProxy" : "web.admin.nodes.form.namePlaceholderTranscode"));
@@ -101,7 +106,18 @@ public sealed partial class AdminNodesPage
         // Official #6078: the path mappings follow source access and show only while the node reads its own library mount; rows stay in memory while hidden.
         var canPaths = !proxy && controller.State.Capabilities is { Available: true, PathMappings: true };
         ContentDialog? dialogRef = null; PathMappingsSection? mappings = null; var pathsRequested = false;
-        void PathsChanged() { mappings?.Update(); if (dialogRef != null && !pending) dialogRef.IsPrimaryButtonEnabled = !controller.State.ReviewRequired && !editor.PathMappingsIncomplete(canPaths); }
+        NodeKindPicker? kinds = null; MacPane? pane = null;
+        void UpdateSave()
+        {
+            if (dialogRef == null || pending) return;
+            if (pane != null) { pane.Refresh(); return; }
+            var state = controller.State;
+            dialogRef.PrimaryButtonText = T(state.Loading ? "web.admin.nodes.page.loading" : "common.save");
+            dialogRef.IsPrimaryButtonEnabled = state.CanWrite && !editor.PathMappingsIncomplete(canPaths);
+            if (state.ReviewRequired) error.Text = state.Error ?? "";
+            if (kinds != null) kinds.Enabled = CanEdit();
+        }
+        void PathsChanged() { mappings?.Update(); UpdateSave(); }
         if (canSource) Select("source_access", "source_access", T("web.admin.nodes.form.sourceAccess"),editor.SourceAccess,
             [("local", T("web.admin.nodes.form.sourceAccessLocal")), ("core", T("web.admin.nodes.form.sourceAccessCore"))], value => { editor.SourceAccess = value; PathsChanged(); LoadLibraryPaths(); }, T("web.admin.nodes.form.sourceAccessHelp"));
         void LoadLibraryPaths()
@@ -119,7 +135,7 @@ public sealed partial class AdminNodesPage
         {
             mappings = new PathMappingsSection(editor, canPaths, PathsChanged);
             if (editor.IsLocked("path_mappings")) { mappings.Disabled = true; mappings.Root.Children.Add(U.Text(T("web.admin.nodes.form.envManaged"), 13, true)); }
-            content.Children.Add(mappings.Root); LoadLibraryPaths();
+            content.Children.Add(mappings.Root); LoadLibraryPaths(); resets.Add(mappings.Reset);
         }
         if (target != null && !proxy)
         {
@@ -138,32 +154,61 @@ public sealed partial class AdminNodesPage
             content.Children.Add(devices); RenderDevices();
         }
         content.Children.Add(error);
-        var scroll = new ScrollViewer { Content = content, MaxHeight = Math.Max(240, (XamlRoot?.Size.Height ?? 900) - 220), VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        // Official #6203: adding a transcode node offers a Mac as well, against a server that can pair one.
+        var offerMac = target == null && !proxy && CanPairMac && XamlRoot != null;
+        var macHost = new StackPanel { Visibility = Visibility.Collapsed }; Action<bool>? chooseKind = null;
+        var body = new StackPanel { Spacing = 16 };
+        if (offerMac) { kinds = new NodeKindPicker(XamlRoot!, body, mac => chooseKind?.Invoke(mac)); body.Children.Add(kinds.Root); }
+        body.Children.Add(content); body.Children.Add(macHost);
+        // The scroll indicator sits in the dialog's own right padding: the scroller reaches 16px into it and keeps its content out of that strip,
+        // so no control is under the bar and the fields stay in line with the title and the command row.
+        var scroll = new ScrollViewer { Content = body, MaxHeight = Math.Max(240, (XamlRoot?.Size.Height ?? 900) - 220), VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Padding = new(0, 0, 16, 0), Margin = new(0, 0, -16, 0) };
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot, Title = T(target != null ? "web.admin.nodes.formDialog.editTitle" : proxy ? "web.admin.nodes.formDialog.addProxyTitle" : "web.admin.nodes.formDialog.addTranscodeTitle"),
             Content = scroll, PrimaryButtonText = T("common.save"), CloseButtonText = T("common.cancel"), DefaultButton = ContentDialogButton.Close,
         };
-        dialog.Resources["ContentDialogMaxWidth"] = 512d; dialogRef = dialog; PathsChanged();
+        dialog.Resources["ContentDialogMaxWidth"] = offerMac ? 576d : 512d; dialogRef = dialog; PathsChanged();
+        chooseKind = mac =>
+        {
+            if (mac == (pane != null)) return;
+            if (pending || !owner.IsCurrent || !CanEdit()) { kinds!.SelectMac(pane != null); UpdateSave(); return; }
+            if (mac)
+            {
+                pane = ShowMacPane(dialog, controller, owner, stage => { kinds!.Enabled = stage == MacStage.Form && CanEdit(); kinds.Root.Visibility = stage == MacStage.Paired ? Visibility.Collapsed : Visibility.Visible; });
+                macHost.Children.Add(pane.Root); content.Visibility = Visibility.Collapsed; macHost.Visibility = Visibility.Visible;
+                return;
+            }
+            pane!.Close(); pane = null; macHost.Children.Clear(); macHost.Visibility = Visibility.Collapsed; content.Visibility = Visibility.Visible;
+            foreach (var reset in resets) reset(); error.Text = "";
+            dialog.CloseButtonText = T("common.cancel"); dialog.DefaultButton = ContentDialogButton.Close; PathsChanged();
+        };
+        dialog.SecondaryButtonClick += async (_, args) => { args.Cancel = true; if (pane != null) await pane.Revoke(); };
         dialog.Closing += (_, args) => { if (pending && owner.IsCurrent) args.Cancel = true; };
         dialog.PrimaryButtonClick += async (_, args) =>
         {
             args.Cancel = true; if (pending || !owner.IsCurrent) return;
+            if (!controller.State.CanWrite) { UpdateSave(); return; }
+            if (pane != null) { await pane.Create(); return; }
             IReadOnlyDictionary<string, object?> body;
             try { body = editor.Capture(canSource, canPaths); } catch (ArgumentException failure) { error.Text = failure.Message; return; }
             // Every field the node declares is read-only: nothing is left to save, so nothing is sent.
             if (body.Count == 0) { dialog.Hide(); return; }
-            pending = true; dialog.IsPrimaryButtonEnabled = false; dialog.PrimaryButtonText = T("web.admin.nodes.form.saving"); foreach (var control in fields.Values) control.IsEnabled = false; picker.IsHitTestVisible = false; if (mappings != null) mappings.Root.IsHitTestVisible = false;
+            pending = true; dialog.IsPrimaryButtonEnabled = false; dialog.PrimaryButtonText = T("web.admin.nodes.form.saving"); foreach (var control in fields.Values) control.IsEnabled = false; picker.IsHitTestVisible = false; if (kinds != null) kinds.Enabled = false; if (mappings != null) mappings.Root.IsHitTestVisible = false;
             try
             {
                 saved = target == null ? await controller.CreateAsync(body) : await controller.UpdateAsync(target, body);
                 // A refused write keeps the draft on screen with the server's reason; a saved one closes below.
-                error.Text = saved ? "" : controller.State.Error ?? "";
+                error.Text = saved ? "" : controller.State.Error ?? "Nothing was sent. Reload nodes and reopen the dialog before trying again.";
             }
-            finally { pending = false; dialog.PrimaryButtonText = T("common.save"); dialog.IsPrimaryButtonEnabled = !controller.State.ReviewRequired && !editor.PathMappingsIncomplete(canPaths); foreach (var (_, control) in fields) control.IsEnabled = !locked.Contains(control); picker.IsHitTestVisible = true; if (mappings != null) mappings.Root.IsHitTestVisible = true; }
+            finally { pending = false; UpdateSave(); foreach (var (_, control) in fields) control.IsEnabled = !locked.Contains(control); picker.IsHitTestVisible = true; if (mappings != null) mappings.Root.IsHitTestVisible = true; }
             if (saved || !owner.IsCurrent) dialog.Hide();
         };
-        await ShowDialog(dialog, owner);
+        // A refused pairing can still be refreshing the node list after the Mac pane is gone.
+        void NodesChanged() => DispatcherQueue.TryEnqueue(() => UpdateSave());
+        controller.Changed += NodesChanged;
+        try { await ShowDialog(dialog, owner); }
+        finally { controller.Changed -= NodesChanged; pane?.Close(); pane = null; kinds?.Detach(); }
         syncing = true; foreach (var box in fields.Values.OfType<TextBox>()) box.Text = ""; picker.Children.Clear(); mappings?.Clear(); dialogRef = null;
         editor.Name = editor.Url = editor.PublicUrl = editor.Group = editor.HwDeviceOverride = "";
         if (saved && target == null && !proxy && controller.State.Capabilities is { Available: true, NodeKeys: true } && controller.State.CreatedNode is { } created && owner.IsCurrent)
