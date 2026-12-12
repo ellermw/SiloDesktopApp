@@ -15,7 +15,12 @@ public partial class PlaybackManager
     public int? KeptBufferingEstimateKbps { get; set; }
     public PlaybackPlanV3? ConnectionPlan => _currentPlanV3;
     public bool SupportsBufferingQuality => _connectionFeatures.Contains("buffering_quality_v1") && !IgnoreConnectionMeasurements;
-    public bool SupportsConnectionRecovery => _connectionFeatures.Contains("connection_recovery_v1");
+    public bool SupportsConnectionRecovery { get; private set; }
+    private void AcceptConnectionFeatures(PlaybackStartRequestV3 request)
+    {
+        _connectionFeatures = request.ClientFeatures.ToArray();
+        SupportsConnectionRecovery = request.CapabilitySnapshot?.Capability.Features.Contains("connection_recovery_v1") == true;
+    }
     private async Task ConfigureConnectionStartAsync(PlaybackStartRequestV3 request, PlaybackQualityPreferences preferences, CancellationToken ct,
         ApiIdentityContext owner)
     {
@@ -23,7 +28,6 @@ public partial class PlaybackManager
         var capability = preferences.CapabilitySnapshot is { } snapshot && snapshot.Owner == owner
             ? snapshot.Capability : await _playbackApi.GetConnectionCapabilityAsync(owner, ct).ConfigureAwait(false);
         request.CapabilitySnapshot = (owner, capability);
-        _connectionFeatures = capability.Features.ToArray();
         request.ClientFeatures.AddRange(new[] { "buffering_quality_v1", "connection_speed_v1", "playback_plan_summary_v1" }.Where(capability.Features.Contains));
         // Only a start whose player leaves on the paused timeout's answer may ask for it (official #5180).
         if (LeavesOnPausedTimeout && capability.Features.Contains(PlaybackSessionEndRules.PausedTimeoutFeature))

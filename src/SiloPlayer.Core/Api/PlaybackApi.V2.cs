@@ -61,8 +61,12 @@ public partial class PlaybackApi
                 EnsureAuthority(authority);
                 var session = decision.PlaybackPlan?.SessionId ?? decision.SessionId;
                 if (decision.Outcome == "playable" && !string.IsNullOrEmpty(session))
+                {
+                    // A replacement or installation_changed retry may have fetched a new snapshot.
+                    request.CapabilitySnapshot = (authority, capability);
                     _sessions.TryAdd(session, new SessionState(capability.InstallationId, authority, capability.Features.ToArray(),
                         request.ClientFeatures.Contains("playback_plan_summary_v1")));
+                }
                 return decision;
             }
             catch (ApiException ex) when (ex.ErrorCode == "installation_changed" && attempt == 0)
