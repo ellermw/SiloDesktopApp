@@ -146,7 +146,9 @@ public sealed partial class AdminNodesPage
         var body = new StackPanel { Spacing = 16 };
         if (offerMac) { kinds = new NodeKindPicker(XamlRoot!, body, mac => chooseKind?.Invoke(mac)); body.Children.Add(kinds.Root); }
         body.Children.Add(content); body.Children.Add(macHost);
-        var scroll = new ScrollViewer { Content = body, MaxHeight = Math.Max(240, (XamlRoot?.Size.Height ?? 900) - 220), VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        // The scroll indicator sits in the dialog's own right padding: the scroller reaches 16px into it and keeps its content out of that strip,
+        // so no control is under the bar and the fields stay in line with the title and the command row.
+        var scroll = new ScrollViewer { Content = body, MaxHeight = Math.Max(240, (XamlRoot?.Size.Height ?? 900) - 220), VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Padding = new(0, 0, 16, 0), Margin = new(0, 0, -16, 0) };
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot, Title = T(target != null ? "web.admin.nodes.formDialog.editTitle" : proxy ? "web.admin.nodes.formDialog.addProxyTitle" : "web.admin.nodes.formDialog.addTranscodeTitle"),

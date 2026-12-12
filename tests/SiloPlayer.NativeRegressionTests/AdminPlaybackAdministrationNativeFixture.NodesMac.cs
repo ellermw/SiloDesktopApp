@@ -7,6 +7,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Auth;
@@ -125,6 +126,33 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
                 window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1440, 1000)); await Task.Delay(300);
             }
 
+            // The scroll indicator never covers a control: in a short window, where the form scrolls, every field and kind card ends at or left of it,
+            // and they still line up with the dialog's title and command row.
+            async Task ClearOfIndicator(ContentDialog shown, string label)
+            {
+                foreach (var width in new[] { 1440, 560 })
+                {
+                    window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(width, 520)); await Task.Delay(500);
+                    var scroller = (ScrollViewer)shown.Content;
+                    var bar = All(scroller).OfType<ScrollBar>().Single(candidate => candidate.Name == "VerticalScrollBar" && ScrollerOf(candidate) == scroller);
+                    var controls = All(scroller).OfType<FrameworkElement>().Where(e => e is TextBox or ComboBox || e is Grid && AutomationProperties.GetAutomationId(e) == "NodeKindPicker")
+                        .Where(e => Shown(e) && e.ActualWidth > 0).ToList();
+                    double Left(FrameworkElement e) => e.TransformToVisual(shown).TransformPoint(new Windows.Foundation.Point()).X;
+                    var indicator = Left(bar); var right = controls.Max(e => Left(e) + e.ActualWidth); var left = controls.Min(Left);
+                    var title = All(shown).OfType<ContentControl>().Single(e => e.Name == "Title"); var close = All(shown).OfType<Button>().Single(e => e.Name == "CloseButton");
+                    var closeRight = Left(close) + close.ActualWidth;
+                    Check(scroller.ScrollableHeight > 0 && bar.ActualWidth > 0 && controls.Count > 0 && right <= indicator + 0.5 && Math.Abs(left - Left(title)) < 1 && Math.Abs(right - closeRight) < 1,
+                        $"[nodes mac] {label} at {width}: the scroll indicator covers no control (scrollable {scroller.ScrollableHeight:0}, controls {left:0.#}..{right:0.#}, indicator {indicator:0.#}, title {Left(title):0.#}, Cancel ends {closeRight:0.#})");
+                }
+                window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1440, 1000)); await Task.Delay(400);
+                ((ScrollViewer)shown.Content).ChangeView(null, 0, null, true); await Task.Delay(100);
+            }
+            static ScrollViewer? ScrollerOf(DependencyObject node)
+            {
+                for (var parent = VisualTreeHelper.GetParent(node); parent != null; parent = VisualTreeHelper.GetParent(parent)) if (parent is ScrollViewer scroller) return scroller;
+                return null;
+            }
+
             bool Offers(DependencyObject root) => All(root).OfType<FrameworkElement>().Any(e => AutomationProperties.GetAutomationId(e) == "NodeKindPicker");
             // Official #6203: a Mac is added from the Add Transcode Node dialog, which opens on the container choice every time.
             async Task<ContentDialog> OpenMac(string label)
@@ -143,6 +171,7 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
             await OpenDialog(nodes, () => Find<Button>(nodes, "NodesAdd_transcode"), "[nodes mac] older-server add dialog opened"); var older = (ContentDialog)Field(nodes, "_dialog")!;
             Check(!Offers(older) && (older.Title as string) == "Add Transcode Node" && older.PrimaryButtonText == "Save", "[nodes mac] an older server's Add Transcode Node dialog offers no kind choice");
             await CaptureWidths(older, "nodes-mac-old-server-add", 1440, 560);
+            await ClearOfIndicator(older, "older-server add");
             Invoke(DialogButton(older, "Cancel")); await Until(() => !older.IsLoaded, "[nodes mac] older-server add dialog closed");
             await OpenDialog(nodes, () => Find<Button>(nodes, "NodeEdit_n-mac"), "[nodes mac] older-server editor opened"); var dialog = (ContentDialog)Field(nodes, "_dialog")!;
             Check(!All(dialog).OfType<FrameworkElement>().Any(e => AutomationProperties.GetAutomationId(e) == "NodePathMappings"), "[nodes mac] an older server's editor has no path mappings section");
@@ -156,6 +185,7 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
             Check(!Has("NodesAddMac"), "[nodes mac] a current server's page has no separate Add a Mac button either");
             await OpenDialog(nodes, () => Find<Button>(nodes, "NodesAdd_proxy"), "[nodes mac] proxy add dialog opened"); var proxyAdd = (ContentDialog)Field(nodes, "_dialog")!;
             Check(!Offers(proxyAdd), "[nodes mac] a proxy node offers no kind choice");
+            await ClearOfIndicator(proxyAdd, "proxy add");
             Invoke(DialogButton(proxyAdd, "Cancel")); await Until(() => !proxyAdd.IsLoaded, "[nodes mac] proxy add dialog closed");
             var missingLine = Find<FrameworkElement>(nodes, "NodeMissingFolders_n-mac"); var deniedLine = Find<FrameworkElement>(nodes, "NodeDeniedFolders_n-mac");
             Check(texts().Contains("Library folder missing on this node:") && texts().Contains("Library folder this node may not read:"), "[nodes mac] the card names one missing and one denied folder in the official words");
@@ -171,6 +201,7 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
             var section = Find<StackPanel>(dialog, "NodePathMappings");
             Check(!Offers(dialog), "[nodes mac] editing a transcode node offers no kind choice");
             await CaptureWidths(dialog, "nodes-mac-editor-no-choice", 1440, 560);
+            await ClearOfIndicator(dialog, "Edit Node");
             Check(Shown(section) && All(section).OfType<TextBlock>().Any(t => t.Text == "Library folders on this node"), "[nodes mac] a local-source node shows its path mappings");
             Check(All(section).OfType<AutoSuggestBox>().Count() == 3 && Find<AutoSuggestBox>(section, "NodePathMappingServer_2").Text == "/mnt/media/tv" && Find<TextBox>(section, "NodePathMappingNode_3").Text == "/Volumes/music", "[nodes mac] each stored row is shown");
             Check(Shown(Find<TextBlock>(section, "NodePathMappingMissing_2")) && !Shown(Find<TextBlock>(section, "NodePathMappingMissing_1")) && Shown(Find<TextBlock>(section, "NodePathMappingDenied_3")) && !Shown(Find<TextBlock>(section, "NodePathMappingDenied_2")), "[nodes mac] the missing and denied notes sit on their own rows");
@@ -205,6 +236,7 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
             Check(AutomationProperties.GetName(picker) == "How the node runs" && AutomationProperties.GetName(container) == "Silo container" && AutomationProperties.GetName(macKind) == "Mac with Apple silicon" && container.IsChecked == true && macKind.IsChecked != true, "[nodes mac] adding a transcode node asks how it runs, Silo container first and chosen");
             Check(All(picker).OfType<TextBlock>().Any(t => t.Text == "Another machine runs the Silo Docker image as a transcode node. You enter its address.") && All(picker).OfType<TextBlock>().Any(t => t.Text == "The Silo Node app pairs the Mac with this server, and the Mac converts video with its own hardware."), "[nodes mac] each choice carries its official hint");
             await CaptureWidths(dialog, "nodes-mac-add-container", 1440, 560);
+            await ClearOfIndicator(dialog, "container add");
             window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(560, 1000)); await Task.Delay(450);
             Check(Grid.GetRow((FrameworkElement)picker.Children[1]) == 1 && picker.ColumnDefinitions.Count == 1, "[nodes mac] a narrow window stacks the two choices");
             window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1440, 1000)); await Task.Delay(450);
@@ -240,6 +272,7 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
             await Until(() => !Shown(Find<Grid>(dialog, "AddMacConnectionsFailed")) && Find<TextBox>(dialog, "AddMacServerAddress").Text == "http://192.168.1.20:8090", "[nodes mac] a successful read replaces the untouched private sign-in fallback with the LAN address");
             Check(dialog.IsPrimaryButtonEnabled && !Shown(Find<TextBlock>(dialog, "AddMacPublicWarning")) && !Shown(Find<TextBlock>(dialog, "AddMacUnencryptedWarning")) && !Shown(Find<TextBox>(dialog, "AddMacAddress")), "[nodes mac] the pinned local address needs no warning and no Mac address");
             await CaptureWidths(dialog, "nodes-mac-form-local", 1440, 560);
+            await ClearOfIndicator(dialog, "Mac form");
             Find<RadioButton>(dialog, "AddMacConnection_tailscale").IsChecked = true; await Task.Delay(200);
             Check(Find<TextBox>(dialog, "AddMacServerAddress").Text == "https://silo.tail1234.ts.net" && !Shown(Find<TextBlock>(dialog, "AddMacPublicWarning")) && !Shown(Find<TextBlock>(dialog, "AddMacUnencryptedWarning")), "[nodes mac] Tailscale starts from the tailnet address");
             await CaptureWidths(dialog, "nodes-mac-form-tailscale", 1440, 560);
