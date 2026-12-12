@@ -102,6 +102,8 @@ public sealed partial class ProfileEditorDialog
     private string? _avatarFileName;
     private string? _avatarContentType;
     private ImageSource? _avatarFileImage;
+    /// <summary>The chosen file still being read; a later choice clears it.</summary>
+    private object? _avatarRead;
     /// <summary>The stored avatar is being replaced or removed; until then a save leaves it alone.</summary>
     private bool _avatarChanged;
     private bool _saving;
@@ -463,13 +465,15 @@ public sealed partial class ProfileEditorDialog
     /// <summary>Drops the chosen file; with none chosen, marks the stored upload for removal.</summary>
     private void RemoveAvatarUpload()
     {
-        if (_avatarFileBytes != null) ClearPendingUpload();
-        else if (KeepsUpload) _avatarChanged = true;
+        var pending = _avatarFileBytes != null;
+        ClearPendingUpload();
+        if (!pending && KeepsUpload) _avatarChanged = true;
         UpdateAvatarPreview();
     }
 
     private void ClearPendingUpload()
     {
+        _avatarRead = null;
         _avatarFileBytes = null;
         _avatarFileName = null;
         _avatarContentType = null;
@@ -496,7 +500,7 @@ public sealed partial class ProfileEditorDialog
     /// <summary>A press chooses the icon and drops a pending upload; pressing the chosen one again leaves initials.</summary>
     private void SelectAvatar(FarmAvatar avatar)
     {
-        var hadFile = _avatarFileBytes != null;
+        var hadFile = _avatarFileBytes != null || _avatarRead != null;
         ClearPendingUpload();
         _avatarChanged = true;
         _selectedAvatar = !hadFile && _selectedAvatar == avatar.Id ? "" : avatar.Id;
@@ -564,14 +568,29 @@ public sealed partial class ProfileEditorDialog
             WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindowInstance!));
         StorageFile? file = await picker.PickSingleFileAsync();
         if (file == null) return;
+        await ReadAvatarFileAsync(file);
+    }
+
+    /// <summary>
+    /// Reads the chosen file. A farm picture pressed, a removal or another file chosen while it is still being read is the
+    /// newer choice, and this one is dropped.
+    /// </summary>
+    private async Task ReadAvatarFileAsync(StorageFile file)
+    {
+        var read = _avatarRead = new object();
         // The server refuses larger avatars; do not read and upload them first.
-        if ((await file.GetBasicPropertiesAsync()).Size > ProfileAvatarLimits.MaximumBytes)
+        var size = (await file.GetBasicPropertiesAsync()).Size;
+        if (!ReferenceEquals(_avatarRead, read)) return;
+        if (size > ProfileAvatarLimits.MaximumBytes)
         {
+            _avatarRead = null;
             ShowValidation(ProfileAvatarLimits.OversizeMessage);
             return;
         }
 
         var buffer = await FileIO.ReadBufferAsync(file);
+        if (!ReferenceEquals(_avatarRead, read)) return;
+        _avatarRead = null;
         await UseAvatarFileAsync(file.Name, buffer.ToArray(),
             string.IsNullOrWhiteSpace(file.ContentType) ? "application/octet-stream" : file.ContentType);
     }
@@ -674,7 +693,7 @@ public sealed partial class ProfileEditorDialog
             {
                 try
                 {
-                    saved = await _authApi.DeleteProfileAvatarAsync(saved.Id);
+                    saved = await _authApi.DeleteProfileAvatarAsync(saved);
                     toast.Success("Avatar removed");
                 }
                 catch (Exception ex)
@@ -791,10 +810,7 @@ public sealed partial class ProfileEditorDialog
             _avatarStatus.Text = AppStrings.Get("web.profiles.editor.initialsFallback");
         }
 
-        if (!ReferenceEquals((_avatarPreview.Fill as ImageBrush)?.ImageSource, picture))
-            _avatarPreview.Fill = picture == null ? null : new ImageBrush { ImageSource = picture, Stretch = Stretch.UniformToFill };
-        _avatarPreview.Visibility = picture == null ? Visibility.Collapsed : Visibility.Visible;
-        _avatarFallback.Visibility = picture == null ? Visibility.Visible : Visibility.Collapsed;
+        FarmAvatarPicker.ShowPreview(_avatarPreview, picture, _avatarFallback);
         _avatarFallback.Text = AvatarInitials.One(_nameBox.Text);
     }
     private void ShowValidation(string message)

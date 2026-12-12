@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Runtime.InteropServices.WindowsRuntime;
 using System.Text.Json.Nodes;
+using SiloPlayer.Core.Services.Admin.Users;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
@@ -30,8 +31,10 @@ internal static partial class ProfileAvatarNativeFixture
         // A stored farm picture: its category first, its tile marked, the preview showing it.
         var (dialog, closed) = await OpenAsync(owner, wire, bea);
         Check(Selected(dialog) == "farmers" && Tiles(dialog).Length == 16, "A stored farmer does not open the picker on Farmers with its sixteen pictures");
-        Check(Marked(dialog) == "farm-bea" && Status(dialog) == "Bea with a red headband" && Preview(dialog).Visibility == Visibility.Visible,
-            "The stored picture is not the one marked and previewed");
+        Check(Marked(dialog) == "farm-bea" && Status(dialog) == "Bea with a red headband" && Loaded(Preview(dialog)) && Initials(dialog).Visibility == Visibility.Collapsed,
+            "The stored picture is not the one marked and previewed, loaded");
+        Check(Categories(dialog).All(button => Pattern(button) != null) && Categories(dialog).Count(button => Pattern(button)!.ToggleState == ToggleState.On) == 1,
+            "The category buttons do not report a pressed state");
         Check(Columns(dialog) == 8, "The wide picker does not use eight columns");
         await ShowPickerAsync(dialog);
         Check(Tiles(dialog).All(tile => tile.ActualWidth is > 40 and <= 88 && Math.Abs(tile.ActualWidth - tile.ActualHeight) < 1),
@@ -54,6 +57,11 @@ internal static partial class ProfileAvatarNativeFixture
         Check(Fallback(Tile(dialog, "farm-hen")) is { Visibility: Visibility.Visible, Text: "Hen" }, "A picture that failed to load does not show its name");
         Toggle(Tile(dialog, "farm-hen")); await Task.Delay(200);
         Check(Marked(dialog) == "farm-hen" && Status(dialog) == "Hen", "A picture that failed to load cannot be chosen");
+        await Task.Delay(500);
+        Check(Preview(dialog).Visibility == Visibility.Collapsed && Initials(dialog) is { Visibility: Visibility.Visible, Text: "A" },
+            "A picture that failed to load leaves an empty preview instead of initials");
+        ((ScrollViewer)dialog.Content).ChangeView(null, 0, null, true);
+        await CaptureAsync(dialog, "farm-editor-wide-failed-preview.png");
         Toggle(Tile(dialog, "farm-hen")); await Task.Delay(200);
         Check(Marked(dialog) == "" && Status(dialog) == "Initials fallback" && Preview(dialog).Visibility == Visibility.Collapsed,
             "Pressing the chosen picture again does not leave initials");
@@ -91,6 +99,7 @@ internal static partial class ProfileAvatarNativeFixture
         Program.Log("PASS: farm picker save bodies: unrelated edit omits, chosen and new send preset:farm-*, unknown reference is kept.");
 
         await PendingUploadAsync(owner, wire);
+        await AdminPreviewAsync();
 
         await ResizeAsync(window, owner, 460, 900);
         (dialog, closed) = await OpenAsync(owner, wire, bea);
@@ -121,31 +130,110 @@ internal static partial class ProfileAvatarNativeFixture
         Program.Log("PASS: farm picker wraps in a narrow window and is absent without farm_avatars_supported.");
     }
 
-    /// <summary>A chosen file is previewed until a farm picture is pressed, which drops it.</summary>
-    private static async Task PendingUploadAsync(Panel owner, Wire wire)
+    private const BindingFlags Hidden = BindingFlags.Instance | BindingFlags.NonPublic;
+
+    /// <summary>The editor itself, for what only its own members can start: a chosen file.</summary>
+    private static async Task<(object Editor, ContentDialog Dialog, Task Closed)> ConstructAsync(Panel owner, Profile profile)
     {
-        const BindingFlags hidden = BindingFlags.Instance | BindingFlags.NonPublic;
         var api = (AuthApi)SiloPlayer.App.Services.GetService(typeof(AuthApi))!;
-        var editor = typeof(ProfileEditorDialog).GetConstructors(hidden).Single().Invoke([owner.XamlRoot,
-            new Profile { Id = "p1", Name = "Avery", IsPrimary = true, Avatar = "preset:farm-cow", AvatarSource = "preset" },
-            Array.Empty<Library>(), true, api, false, false, false]);
-        typeof(ProfileEditorDialog).GetMethod("ConfigureFarmAvatars", hidden)!.Invoke(editor, [true]);
-        var dialog = (ContentDialog)typeof(ProfileEditorDialog).GetField("_dialog", hidden)!.GetValue(editor)!;
+        var editor = typeof(ProfileEditorDialog).GetConstructors(Hidden).Single().Invoke([owner.XamlRoot, profile, Array.Empty<Library>(), true, api, false, false, false]);
+        typeof(ProfileEditorDialog).GetMethod("ConfigureFarmAvatars", Hidden)!.Invoke(editor, [true]);
+        var dialog = (ContentDialog)typeof(ProfileEditorDialog).GetField("_dialog", Hidden)!.GetValue(editor)!;
         var closed = dialog.ShowAsync().AsTask();
         await UntilAsync(() => All<Button>(dialog).Any(button => button.Name == "CloseButton"), "The upload editor did not open");
-        await (Task)typeof(ProfileEditorDialog).GetMethod("UseAvatarFileAsync", hidden)!.Invoke(editor, ["photo.png", FarmAvatarArt.Png("photo"), "image/png"])!;
+        await Task.Delay(700);
+        return (editor, dialog, closed);
+    }
+
+    private static Profile Cow() => new() { Id = "p1", Name = "Avery", IsPrimary = true, Avatar = "preset:farm-cow", AvatarSource = "preset" };
+    private static object? Field(object editor, string name) => typeof(ProfileEditorDialog).GetField(name, Hidden)!.GetValue(editor);
+    private static Task UseFileAsync(object editor, byte[] bytes) =>
+        (Task)typeof(ProfileEditorDialog).GetMethod("UseAvatarFileAsync", Hidden)!.Invoke(editor, ["photo.png", bytes, "image/png"])!;
+
+    /// <summary>A chosen file is previewed and uploaded; a farm picture pressed after it, or while it is being read, replaces it.</summary>
+    private static async Task PendingUploadAsync(Panel owner, Wire wire)
+    {
+        var photo = FarmAvatarArt.Png("photo");
+        var (editor, dialog, closed) = await ConstructAsync(owner, Cow());
+        await UseFileAsync(editor, photo);
         await Task.Delay(300);
         var hint = All<TextBlock>(Picker(dialog)!).Single(text => text.Text == Hint);
         var remove = All<Button>(dialog).Single(button => button.Content as string == "Remove");
         Check(Status(dialog) == "Custom upload selected" && hint.Visibility == Visibility.Collapsed && remove.Visibility == Visibility.Visible && Marked(dialog) == "",
             "A chosen file is not previewed over the stored picture");
         await CaptureAsync(dialog, "farm-editor-wide-upload.png");
-        Toggle(Tile(dialog, "farm-cow")); await Task.Delay(200);
+        // Saved with the file: the edit leaves the avatar out, and the file follows it.
+        wire.Upload = null;
+        var body = await SaveAsync(dialog, closed, wire);
+        Check(!body.ContainsKey("avatar") && wire.Upload is { } sent && sent.AsSpan().IndexOf(photo) >= 0, "A chosen file is not uploaded after an edit that leaves the avatar out");
+
+        // A picture pressed after the file replaces it: only the preset is sent.
+        (editor, dialog, closed) = await ConstructAsync(owner, Cow());
+        await UseFileAsync(editor, photo);
+        Toggle(Tile(dialog, "farm-cow")); await Task.Delay(300);
+        hint = All<TextBlock>(Picker(dialog)!).Single(text => text.Text == Hint);
+        remove = All<Button>(dialog).Single(button => button.Content as string == "Remove");
         Check(Status(dialog) == "Cow" && Marked(dialog) == "farm-cow" && hint.Visibility == Visibility.Visible && remove.Visibility != Visibility.Visible
-            && typeof(ProfileEditorDialog).GetField("_avatarFileBytes", hidden)!.GetValue(editor) == null,
-            "Choosing a farm picture does not drop the chosen file");
-        Program.Log("PASS: farm picker replaces a pending upload and keeps the pressed picture chosen.");
+            && Field(editor, "_avatarFileBytes") == null, "Choosing a farm picture does not drop the chosen file");
+        wire.Upload = null;
+        body = await SaveAsync(dialog, closed, wire);
+        Check(body["avatar"]!.GetValue<string>() == "preset:farm-cow" && wire.Upload == null, "A dropped file is still uploaded, or the pressed picture is not sent");
+        Program.Log("PASS: farm picker uploads a chosen file, and a picture pressed after it replaces it.");
+
+        // A press while the file is still being read is the newer choice.
+        var path = System.IO.Path.GetFullPath(System.IO.Path.Combine(Program.ResultDirectory, "chosen-avatar.png"));
+        await File.WriteAllBytesAsync(path, photo);
+        var file = await Windows.Storage.StorageFile.GetFileFromPathAsync(path);
+        var read = typeof(ProfileEditorDialog).GetMethod("ReadAvatarFileAsync", Hidden)!;
+        (editor, dialog, closed) = await ConstructAsync(owner, Cow());
+        var reading = (Task)read.Invoke(editor, [file])!;
+        Check(!reading.IsCompleted, "The file was read before a picture could be pressed");
+        Toggle(Tile(dialog, "farm-pig"));
+        await reading; await Task.Delay(300);
+        Check(Field(editor, "_avatarFileBytes") == null && Marked(dialog) == "farm-pig" && Status(dialog) == "Pig", "A slow file read undoes a later choice");
+        await (Task)read.Invoke(editor, [file])!;
+        await Task.Delay(300);
+        Check(Field(editor, "_avatarFileBytes") is byte[] && Status(dialog) == "Custom upload selected", "A file chosen and left alone is not read");
         await CloseAsync(dialog, closed);
+        Program.Log("PASS: farm picker drops a file read that finishes after a later choice.");
+
+        // Removing a stored upload: the server answers 204 and the editor closes with the avatar gone.
+        (editor, dialog, closed) = await ConstructAsync(owner, new Profile { Id = "p1", Name = "Avery", IsPrimary = true, Avatar = "upload:x", AvatarSource = "upload", AvatarUrl = "https://avatars.invalid/photo.png" });
+        Check(Status(dialog) == "Custom upload" && Loaded(Preview(dialog)), "A stored upload is not previewed");
+        Invoke(All<Button>(dialog).Single(button => button.Content as string == "Remove")); await Task.Delay(200);
+        Check(Status(dialog) == "Initials fallback", "Remove does not preview initials");
+        wire.Deletes = 0;
+        body = await SaveAsync(dialog, closed, wire);
+        var saved = (Profile?)typeof(ProfileEditorDialog).GetProperty("SavedProfile")!.GetValue(editor);
+        Check(!body.ContainsKey("avatar") && wire.Deletes == 1 && saved?.AvatarSource == "none", "Removing an upload reports the profile as it was before");
+        Program.Log("PASS: farm picker removes a stored upload through the 204 delete.");
+    }
+
+    /// <summary>The administrator's preview: the same initials rule, and the web's caption for an upload it cannot address.</summary>
+    private static async Task AdminPreviewAsync()
+    {
+        var type = typeof(SiloPlayer.App).Assembly.GetType("SiloPlayer.Views.Admin.AdminUsersProfileForm", true)!;
+        var client = (SiloApiClient)SiloPlayer.App.Services.GetService(typeof(SiloApiClient))!;
+        foreach (var (avatar, source, url, caption, picture) in new (string, string, string?, string, bool)[]
+                 {
+                     ("upload:x", "upload", null, "Initials fallback", false),
+                     ("upload:x", "upload", "/photo.png", "Custom upload", true),
+                     ("preset:farm-cow", "preset", "/profile-avatars/farm-cow.png", "Cow", true),
+                     ("preset:farm-hen", "preset", "/profile-avatars/farm-hen.png", "Hen", false),
+                 })
+        {
+            var saved = new JsonObject { ["id"] = "p2", ["name"] = "Avery", ["avatar"] = avatar, ["avatar_source"] = source, ["avatar_url"] = url };
+            var form = (IDisposable)type.GetConstructors(Hidden).Single().Invoke([saved, false, Array.Empty<JsonObject>(), new AdminProfileSupport(false, false, false, true), client, null]);
+            object Part(string name) => type.GetField(name, Hidden)!.GetValue(form)!;
+            await Task.Delay(900);
+            var circle = (Ellipse)Part("_previewImage");
+            var initial = (TextBlock)Part("_initial");
+            var shown = circle.Visibility == Visibility.Visible;
+            Check(((TextBlock)Part("_previewLabel")).Text == caption && shown == picture && initial.Visibility == (picture ? Visibility.Collapsed : Visibility.Visible)
+                && (!picture || Loaded(circle)), $"Admin preview of {avatar} ({url ?? "no address"}) is wrong");
+            form.Dispose();
+        }
+        Program.Log("PASS: admin profile preview shows initials until a picture opens and captions an unaddressable upload as initials.");
     }
 
     private static async Task<(ContentDialog, Task)> OpenAsync(Panel owner, Wire wire, Profile? profile)
@@ -198,7 +286,12 @@ internal static partial class ProfileAvatarNativeFixture
 
     private static StackPanel? Picker(ContentDialog dialog) => All<StackPanel>(dialog).SingleOrDefault(panel => panel.Name == "FarmAvatarPicker");
     private static Button[] Categories(ContentDialog dialog) => All<Button>(Picker(dialog)!).Where(button => AutomationProperties.GetAutomationId(button).StartsWith("FarmCategory_", StringComparison.Ordinal)).ToArray();
-    private static string Selected(ContentDialog dialog) => (string)Categories(dialog).Single(button => AutomationProperties.GetItemStatus(button) == "selected").Tag;
+    private static IToggleProvider? Pattern(Button button) => FrameworkElementAutomationPeer.CreatePeerForElement(button).GetPattern(PatternInterface.Toggle) as IToggleProvider;
+    private static string Selected(ContentDialog dialog) => (string)Categories(dialog).Single(button => Pattern(button)?.ToggleState == ToggleState.On).Tag;
+    private static TextBlock Initials(ContentDialog dialog) => All<TextBlock>(Card(dialog)).First();
+    /// <summary>The circle holds a picture that opened.</summary>
+    private static bool Loaded(Ellipse circle) => circle.Visibility == Visibility.Visible && circle.Fill is ImageBrush { ImageSource: { } source }
+        && SiloPlayer.Converters.UrlToImageSourceConverter.GetLoadOutcome(source) is { IsCompletedSuccessfully: true, Result: true };
     private static ToggleButton[] Tiles(ContentDialog dialog) => All<ToggleButton>(Picker(dialog)!).Where(tile => AutomationProperties.GetAutomationId(tile).StartsWith("FarmAvatar_", StringComparison.Ordinal)).ToArray();
     private static string Id(ToggleButton tile) => tile.Tag as string ?? "";
     private static ToggleButton Tile(ContentDialog dialog, string id) => Tiles(dialog).Single(tile => Id(tile) == id);

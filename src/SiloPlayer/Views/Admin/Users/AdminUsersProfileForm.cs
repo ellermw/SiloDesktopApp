@@ -160,15 +160,14 @@ internal sealed class AdminUsersProfileForm : IDisposable
     private void RefreshAvatar()
     {
         var chosen = FarmAvatars.Find(FarmAvatars.ParseId(_draft.Avatar));
-        var upload = !_avatarChanged && _saved?.Text("avatar_source") == "upload";
-        _avatars?.Show(chosen?.Id ?? "", hint: !upload);
-        var address = chosen?.Url(_client.BaseUrl) ?? (upload ? _client.ResolveServerUrl(_saved!.Text("avatar_url")) : null);
+        var kept = !_avatarChanged && _saved?.Text("avatar_source") == "upload";
+        _avatars?.Show(chosen?.Id ?? "", hint: !kept);
+        // An upload the server cannot address (its store is unavailable) reads as initials, as on the web.
+        var uploaded = kept ? _client.ResolveServerUrl(_saved!.Text("avatar_url")) : null;
+        var address = chosen?.Url(_client.BaseUrl) ?? uploaded;
         var picture = address == null ? null : Pictures.Convert(address, typeof(ImageSource), 96d, "") as ImageSource;
-        if (!ReferenceEquals((_previewImage.Fill as ImageBrush)?.ImageSource, picture))
-            _previewImage.Fill = picture == null ? null : new ImageBrush { ImageSource = picture, Stretch = Stretch.UniformToFill };
-        _previewImage.Visibility = picture == null ? Visibility.Collapsed : Visibility.Visible;
-        _initial.Visibility = picture == null ? Visibility.Visible : Visibility.Collapsed;
-        _previewLabel.Text = chosen?.Label ?? (upload ? S("web.profiles.editor.customUpload", "Custom upload") : S("web.profiles.editor.initialsFallback", "Initials fallback"));
+        FarmAvatarPicker.ShowPreview(_previewImage, picture, _initial);
+        _previewLabel.Text = chosen?.Label ?? (uploaded != null ? S("web.profiles.editor.customUpload", "Custom upload") : S("web.profiles.editor.initialsFallback", "Initials fallback"));
     }
 
     private void Refresh()

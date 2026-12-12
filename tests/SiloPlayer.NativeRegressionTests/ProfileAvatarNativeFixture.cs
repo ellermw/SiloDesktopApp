@@ -86,6 +86,8 @@ internal static partial class ProfileAvatarNativeFixture
         /// <summary>Whether the profile list answers <c>farm_avatars_supported</c>.</summary>
         internal bool Farm { get; set; } = true;
         internal JsonObject? LastWrite { get; set; }
+        internal byte[]? Upload { get; set; }
+        internal int Deletes { get; set; }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -95,10 +97,13 @@ internal static partial class ProfileAvatarNativeFixture
             if (uri.AbsolutePath == "/profile-avatars/farm-hen.png") return new(HttpStatusCode.NotFound);
             if (uri.AbsolutePath.StartsWith("/profile-avatars/farm-", StringComparison.Ordinal)) return FarmAvatarArt.Response(uri.AbsolutePath);
             byte[] bytes; string contentType;
+            // The server removes an avatar with a plain 204.
+            if (request.Method == HttpMethod.Delete && uri.AbsolutePath.EndsWith("/avatar", StringComparison.Ordinal)) { Deletes++; return new(HttpStatusCode.NoContent); }
             if (request.Method != HttpMethod.Get)
             {
-                LastWrite = JsonNode.Parse(await request.Content!.ReadAsStringAsync(ct))!.AsObject();
-                bytes = Encoding.UTF8.GetBytes("{\"id\":\"p1\",\"name\":\"Avery\"}"); contentType = "application/json";
+                if (request.Method == HttpMethod.Put && uri.AbsolutePath.EndsWith("/avatar", StringComparison.Ordinal)) Upload = await request.Content!.ReadAsByteArrayAsync(ct);
+                else LastWrite = JsonNode.Parse(await request.Content!.ReadAsStringAsync(ct))!.AsObject();
+                bytes = Encoding.UTF8.GetBytes("{\"id\":\"p1\",\"name\":\"Avery\",\"avatar_source\":\"upload\"}"); contentType = "application/json";
             }
             else if (uri.AbsolutePath.EndsWith(".svg", StringComparison.Ordinal))
             {

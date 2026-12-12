@@ -120,10 +120,12 @@ public sealed class SiloApiClientTests
     public async Task ProfilesLeaveTheApiWithAbsoluteAvatarUrls()
     {
         const string profile = """{"id":"p1","name":"Preset","avatar_url":"/profile-avatars/avatar-3.svg"}""";
-        var handler = new DelegateHandler((request, _) => Task.FromResult<HttpResponseMessage>(JsonResponse(HttpStatusCode.OK,
-            request.Method == HttpMethod.Get
-                ? "{\"items\":[" + profile + """,{"id":"p2","name":"Generated","avatar_url":"https://api.dicebear.com/9.x/thumbs/svg?seed=fox"},{"id":"p3","name":"None"}]}"""
-                : profile)));
+        var handler = new DelegateHandler((request, _) => Task.FromResult<HttpResponseMessage>(request.Method == HttpMethod.Delete
+            ? new HttpResponseMessage(HttpStatusCode.NoContent)
+            : JsonResponse(HttpStatusCode.OK,
+                request.Method == HttpMethod.Get
+                    ? "{\"items\":[" + profile + """,{"id":"p2","name":"Generated","avatar_url":"https://api.dicebear.com/9.x/thumbs/svg?seed=fox"},{"id":"p3","name":"None"}]}"""
+                    : profile)));
         var client = CreateClient(handler);
         client.SetBaseUrl("https://silo.example.test");
         client.SetAccessToken("access");
@@ -140,26 +142,39 @@ public sealed class SiloApiClientTests
                  {
                      await auth.CreateProfileAsync("Preset"),
                      await auth.UpdateProfileAsync("p1", "Preset", null),
-                     await auth.DeleteProfileAvatarAsync("p1"),
+                     await auth.DeleteProfileAvatarAsync(new() { Id = "p1" }),
                      await settings.UpdateProfileAsync("p1", new { name = "Preset" }),
                  })
             Assert.Equal("https://silo.example.test/profile-avatars/avatar-3.svg", updated.AvatarUrl);
     }
 
-    [Fact]
-    public async Task DeletingAnUploadedAvatarAcceptsTheServersEmptyAnswer()
+    [Theory]
+    [InlineData(HttpStatusCode.OK, "Read again")]
+    [InlineData(HttpStatusCode.ServiceUnavailable, "Given")]
+    public async Task DeletingAnUploadedAvatarAcceptsTheServersEmptyAnswer(HttpStatusCode read, string expected)
     {
-        // Official deleteProfileAvatar (/api/v2) is a plain 204.
-        var handler = new DelegateHandler((request, _) => Task.FromResult<HttpResponseMessage>(request.Method == HttpMethod.Delete
-            ? new HttpResponseMessage(HttpStatusCode.NoContent)
-            : JsonResponse(HttpStatusCode.OK, """{"items":[{"id":"p1","name":"Avery","avatar_source":"none"}]}""")));
+        // Official deleteProfileAvatar (/api/v2) is a plain 204; the web reads the list again and clears its copy if it cannot.
+        var sent = new List<string>();
+        var handler = new DelegateHandler((request, _) =>
+        {
+            sent.Add(request.Method + " " + request.RequestUri!.AbsolutePath);
+            return Task.FromResult<HttpResponseMessage>(request.Method == HttpMethod.Delete
+                ? new HttpResponseMessage(HttpStatusCode.NoContent)
+                : JsonResponse(read, """{"items":[{"id":"p1","name":"Read again","avatar_source":"none"}]}"""));
+        });
         var client = CreateClient(handler);
         client.SetBaseUrl("https://silo.example.test");
         client.SetAccessToken("access");
 
-        var profile = await new AuthApi(client).DeleteProfileAvatarAsync("p1");
+        var profile = await new AuthApi(client).DeleteProfileAvatarAsync(
+            new() { Id = "p1", Name = "Given", Avatar = "upload:x", AvatarUrl = "https://silo.example.test/u.jpg", AvatarSource = "upload" });
 
+        Assert.Equal("DELETE /api/v2/profiles/p1/avatar", sent[0]);
+        Assert.Contains("GET /api/v2/profiles", sent);
+        Assert.Equal(expected, profile.Name);
         Assert.Equal("none", profile.AvatarSource);
+        Assert.Equal("", profile.Avatar);
+        Assert.Null(profile.AvatarUrl);
     }
 
     [Theory]

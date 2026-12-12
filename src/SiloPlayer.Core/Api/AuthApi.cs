@@ -141,8 +141,25 @@ public partial class AuthApi(SiloApiClient client)
             contentType,
             ct));
 
-    public Task<Profile> DeleteProfileAvatarAsync(string profileId, CancellationToken ct = default)
-        => client.WithResolvedAvatar(() => client.DeleteReturningAsync<Profile>($"/api/v2/profiles/{Uri.EscapeDataString(profileId)}/avatar", ct));
+    /// <summary>
+    /// Removes a profile's uploaded avatar. The server answers 204 (official <c>deleteProfileAvatar</c>), so the profile is
+    /// read again, as the web does (<c>useDeleteProfileAvatar</c>). The avatar is gone by then: a failed read is not a failed
+    /// removal, and answers <paramref name="profile"/> without its avatar.
+    /// </summary>
+    public async Task<Profile> DeleteProfileAvatarAsync(Profile profile, CancellationToken ct = default)
+    {
+        await client.DeleteAsync($"/api/v2/profiles/{Uri.EscapeDataString(profile.Id)}/avatar", ct);
+        try
+        {
+            var list = await GetProfilesAsync(ct);
+            if (list.Profiles.FirstOrDefault(candidate => candidate.Id == profile.Id) is { } current) return current;
+        }
+        catch (Exception) when (!ct.IsCancellationRequested) { }
+        profile.Avatar = "";
+        profile.AvatarUrl = null;
+        profile.AvatarSource = "none";
+        return profile;
+    }
 
     // ===== Signup =====
 

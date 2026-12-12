@@ -7,6 +7,7 @@ using Microsoft.UI.Xaml.Shapes;
 using SiloPlayer.Converters;
 using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Services;
+using SiloPlayer.Views.Dialogs;
 using Windows.Foundation;
 
 namespace SiloPlayer.Controls;
@@ -47,7 +48,7 @@ internal sealed partial class FarmAvatarPicker
         var heading = new StackPanel { Spacing = 4, Children = { _title, _hint } };
         foreach (var category in FarmAvatars.Categories)
         {
-            var button = new Button { Tag = category.Id, Height = 32, MinHeight = 32, MinWidth = 0, Padding = new(12, 0, 12, 0), FontSize = 14, CornerRadius = new(10) };
+            var button = new PillButton { Tag = category.Id, Height = 32, MinHeight = 32, MinWidth = 0, Padding = new(12, 0, 12, 0), FontSize = 14, CornerRadius = new(10) };
             AutomationProperties.SetAutomationId(button, "FarmCategory_" + category.Id);
             button.Click += (_, _) =>
             {
@@ -64,6 +65,28 @@ internal sealed partial class FarmAvatarPicker
         Root.Loaded += (_, _) => Reflow();
         Root.SizeChanged += (_, _) => Reflow();
         Refresh();
+    }
+
+    /// <summary>
+    /// The preview circle of both editors, as the web's avatar draws it: the initials stay until the picture has opened, and
+    /// stay if it cannot be had.
+    /// </summary>
+    internal static async void ShowPreview(Ellipse circle, ImageSource? source, UIElement initials)
+    {
+        if (!ReferenceEquals((circle.Fill as ImageBrush)?.ImageSource, source))
+            circle.Fill = source == null ? null : new ImageBrush { ImageSource = source, Stretch = Stretch.UniformToFill };
+        Draw(picture: false);
+        if (source == null) return;
+        // A chosen file's picture is already open and reports no outcome.
+        if (UrlToImageSourceConverter.GetLoadOutcome(source) is { } outcome && !await outcome) return;
+        // Another picture may have taken its place meanwhile.
+        if (ReferenceEquals((circle.Fill as ImageBrush)?.ImageSource, source)) Draw(picture: true);
+
+        void Draw(bool picture)
+        {
+            circle.Visibility = picture ? Visibility.Visible : Visibility.Collapsed;
+            initials.Visibility = picture ? Visibility.Collapsed : Visibility.Visible;
+        }
     }
 
     /// <summary>Marks the chosen icon ("" for none) and shows the hint only while no upload is shown.</summary>
@@ -89,14 +112,14 @@ internal sealed partial class FarmAvatarPicker
 
     private void PaintCategories()
     {
-        foreach (var button in _categories.Children.OfType<Button>())
+        foreach (var button in _categories.Children.OfType<PillButton>())
         {
             var category = FarmAvatars.Categories.First(candidate => candidate.Id == (string)button.Tag);
             var chosen = category.Id == _category.Id;
             button.Style = (Style)Application.Current.Resources[chosen ? "AccentButtonStyle" : "OutlineButtonStyle"];
             button.Content = category.Label;
             AutomationProperties.SetName(button, category.Label);
-            AutomationProperties.SetItemStatus(button, chosen ? "selected" : "");
+            button.Pressed = chosen;
         }
     }
 
