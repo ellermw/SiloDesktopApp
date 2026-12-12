@@ -66,6 +66,7 @@ internal static class HomeRowsCollectionsNativeFixture
                 await EditorAsync(parent, width);
                 if (width == 1440) await GutterAsync(parent, window);
                 await ServerRowAsync(parent, width);
+                await RequestRowsAsync(parent, width);
             }
             await TimedOutLoadAsync(parent);
             Program.Log("PASS: row of collections on Home, Settings > Home Screen origin tags, the collections row editor and its library filter.");
@@ -316,6 +317,63 @@ internal static class HomeRowsCollectionsNativeFixture
             Check(All<TextBlock>(root).Any(text => text.Name == "HomeRowServerNote" && text.Text.StartsWith("Managed by this server.")), "a server row's form did not carry the server note");
             Check(!All<TextBlock>(root).Any(text => text.Text == "Yours"), "a server row's form carried the Yours tag");
             await Capture(root, $"editor-server-row-{width}.png");
+        }
+        finally { await CloseAsync(showing, root); }
+    }
+
+    // -- The two request rows (#6137): Settings > Home Screen, the Add row gallery and an existing row's form --
+
+    private static async Task RequestRowsAsync(StackPanel parent, int width)
+    {
+        var page = new SettingsPage { Width = 400, Height = 100, Opacity = 0 };
+        parent.Children.Add(page); await Task.Delay(150);
+        var surface = new Border { Width = Math.Min(width - 48, 768) + 48, Padding = new Thickness(24), Background = (Brush)Application.Current.Resources["AppBackgroundBrush"] };
+        var list = new StackPanel { Spacing = 8 };
+        surface.Child = list; parent.Children.Add(surface);
+        try
+        {
+            page.ViewModel.CanEditHomeSections = true;
+            var build = typeof(SettingsPage).GetMethod("BuildHomeSectionRow", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            foreach (var entry in new[]
+            {
+                new SettingsSectionEntry { Id = "r1", SectionType = "requested_by_you", Title = "Your Requests", ItemLimit = 20, Position = 0, Config = [] },
+                new SettingsSectionEntry { Id = "r2", SectionType = "recently_requested", Title = "Recently Requested", ItemLimit = 20, Position = 1, Config = [] },
+            }) list.Children.Add((Border)build.Invoke(page, [entry])!);
+            await Task.Delay(300); surface.UpdateLayout();
+            var texts = All<TextBlock>(list).Select(text => text.Text).ToList();
+            Check(texts.Contains("What you requested that is now in the library Â· 20 titles") && texts.Contains("Everyone's requests, now in the library Â· 20 titles"), "a request row did not read as the official sentence: " + string.Join("|", texts));
+            await Capture(surface, $"settings-home-rows-requests-{width}.png");
+        }
+        finally { parent.Children.Remove(surface); parent.Children.Remove(page); }
+
+        RecipeDefinition Recipe(string type, string name, string icon, string description) => new() { Type = type, Category = "library_staples",
+            Presets = [new() { Key = type, DisplayName = name, Icon = icon, DescriptionShort = description }] };
+        var catalog = new RecipeCatalogResponse { AllowAdminOnlyRecipes = true, Categories = new() { ["library_staples"] =
+        [
+            Recipe("requested_by_you", "Your Requests", "\U0001F4EC", "Titles you requested that are now in the library."),
+            Recipe("recently_requested", "Recently Requested", "\U0001F4E5", "Titles anyone requested that are now in the library."),
+        ] } };
+        var gallery = RecipeGalleryDialog.ShowAsync(parent.XamlRoot, catalog, "Home");
+        ContentDialog? dialog = null;
+        await Until(() => (dialog = Popups(parent.XamlRoot).SelectMany(popup => All<ContentDialog>(popup)).FirstOrDefault()) != null);
+        try
+        {
+            await Task.Delay(500); dialog!.UpdateLayout();
+            var chips = All<ToggleButton>(dialog).Select(chip => chip.Content as string).Where(text => text != null).ToList();
+            Check(chips.Contains("Keep watching") && chips.Contains("What's new") && !chips.Contains("Moods & themes"), "the request rows were not grouped under Keep watching and What's new: " + string.Join("|", chips));
+            var shown = All<TextBlock>(dialog).Select(text => text.Text).ToList();
+            Check(shown.Any(text => text.Contains("Your Requests")) && shown.Any(text => text.Contains("Recently Requested")), "the gallery lost a request row card: " + string.Join("|", shown));
+            await Capture(dialog, $"gallery-request-rows-{width}.png");
+        }
+        finally { dialog!.Hide(); await gallery; }
+        await Task.Delay(400);
+
+        // A row that exists while the gallery leaves its kind out (requests off) still reads by its official name.
+        var (showing, root) = await OpenEditorAsync(parent, new() { Id = "r1", SectionType = "requested_by_you", Title = "Your Requests", ItemLimit = 20, IsCustom = true, Customized = true, Config = [] });
+        try
+        {
+            Check(All<TextBlock>(root).Any(text => text.Text == "Your requests") && !All<TextBlock>(root).Any(text => text.Text == "requested by you"), "an existing request row's form did not name its kind: " + string.Join("|", All<TextBlock>(root).Select(text => text.Text)));
+            await Capture(root, $"editor-request-row-{width}.png");
         }
         finally { await CloseAsync(showing, root); }
     }

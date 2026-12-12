@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Runtime.InteropServices.WindowsRuntime;
+using CommunityToolkit.Mvvm.Messaging;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -191,7 +192,8 @@ internal static partial class AdminRequestsManagementNativeFixture
         using var authority = new AdminMonitorAuthority(client, auth);
         var navigation = new NavigationService();
         var collection = new ServiceCollection().AddSingleton(client).AddSingleton(auth).AddSingleton(authority)
-            .AddSingleton(navigation).AddSingleton(new ToastService()).AddSingleton(new SettingsService(Program.ResultDirectory));
+            .AddSingleton(navigation).AddSingleton(new ToastService()).AddSingleton(new SettingsService(Program.ResultDirectory))
+            .AddSingleton(new HomeApi(client)).AddSingleton(new SettingsApi(client));
         var registration = typeof(AdminShellPage).Assembly.GetType("SiloPlayer.Views.Admin.AdminRequestsRegistration");
         if (registration == null) throw new InvalidOperationException("Admin Requests registration is missing.");
         registration.GetMethod("AddAdminRequests")!.Invoke(null, [collection]);
@@ -305,6 +307,22 @@ internal static partial class AdminRequestsManagementNativeFixture
             await Until(() => Find(frame, "AdminRequestServerEdit-integration-1") != null);
             Check(Find(frame, "AdminRequestsWatchlist") == null, "older server without watchlist requests hides the optional setting");
             Check(Find(frame, "AdminRequestRoutingMode") == null, "server without routing hides the complete routing group");
+            // Saving request settings re-reads the Add row gallery and tells Home to reload its rows: both follow whether requests are on (#6137).
+            var settingsApi = services.GetRequiredService<SettingsApi>();
+            int RecipeReads() => server.Calls.Count(call => call == "GET /api/v2/sections/recipes");
+            await settingsApi.GetRecipeCatalogAsync(); await settingsApi.GetRecipeCatalogAsync();
+            var recipeReads = RecipeReads(); var homeReloads = 0; var observer = new object();
+            WeakReferenceMessenger.Default.Register<SiloPlayer.Messaging.HomePreferenceChanged>(observer, (_, message) => { if (message.ReloadLayout) homeReloads++; });
+            try
+            {
+                await Until(() => Find(frame, "AdminRequestsEnabled") is ToggleSwitch { IsLoaded: true });
+                var allow = (ToggleSwitch)Find(frame, "AdminRequestsEnabled")!; allow.IsOn = !allow.IsOn;
+                Click(Find(frame, "AdminRequestsGeneralSave")!);
+                await Until(() => homeReloads > 0); await Task.Delay(300);
+                await settingsApi.GetRecipeCatalogAsync();
+                Check(recipeReads == 1 && RecipeReads() == 2 && homeReloads == 1, "a saved request setting re-reads the row gallery and reloads Home's rows once");
+            }
+            finally { WeakReferenceMessenger.Default.UnregisterAll(observer); }
             shell = (AdminShellPage)frame.Content;
             var layoutsBefore = server.Calls.Count(call => call.EndsWith("request-discover/layout"));
             shell.Navigate(new AdminRouteRequest(AdminRoute.RequestDiscover));

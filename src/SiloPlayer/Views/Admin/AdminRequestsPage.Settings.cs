@@ -1,4 +1,6 @@
 using System.Text.Json.Nodes;
+using CommunityToolkit.Mvvm.Messaging;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
@@ -55,6 +57,7 @@ public sealed partial class AdminRequestsPage
                 {
                     var draft = form.Read();
                     await _api.SaveDocumentAsync(action, general, draft); action.ThrowIfRetired();
+                    RefreshRequestRows();
                     if (!Current(owner)) return; _dirty = false; Notice(""); await ReloadAsync();
                 }
                 catch (Exception error)
@@ -91,6 +94,13 @@ public sealed partial class AdminRequestsPage
         }
         catch (Exception error) { if (Current(owner) && generation == _generation) { _settingsRouting.Children.Add(U.Text(AdminRequestRules.Error(error), 13)); _settingsRouting.Children.Add(Button("Try again", "AdminRequestsRoutingRetry", RefreshConfigurationAsync)); } }
         try { var users = await _api.ListUsersAsync(owner); if (Current(owner) && generation == _generation) _users = users; } catch (Exception) { }
+    }
+    // The Add row gallery offers the request rows only while requests are on, and Home's request rows empty or fill with the setting.
+    private static void RefreshRequestRows()
+    {
+        App.Services.GetService<SettingsApi>()?.InvalidateRecipeCatalog();
+        if (App.Services.GetService<HomeApi>() is { } home)
+            WeakReferenceMessenger.Default.Send(new SiloPlayer.Messaging.HomePreferenceChanged(home.CaptureContext(), ReloadLayout: true));
     }
     private static IEnumerable<DependencyObject> Descendants(DependencyObject root)
     {

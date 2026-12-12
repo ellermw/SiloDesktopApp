@@ -26,8 +26,8 @@ public static partial class RecipeGalleryDialog
     ];
     private static string PickerGroup(string type) => type switch
     {
-        "continue_watching" or "next_up" or "next_in_series" or "watchlist" or "favorites" => "keep",
-        "recently_added" or "recently_released" => "new",
+        "continue_watching" or "next_up" or "next_in_series" or "watchlist" or "favorites" or "requested_by_you" => "keep",
+        "recently_added" or "recently_released" or "recently_requested" => "new",
         "trending_on_server" or "most_watched" or "trending_discover" or "profile_activity_feed" => "popular",
         "recommended_for_you" or "because_you_watched" or "similar_users_liked" or "taste_match" => "picked",
         "collection" or "collection_posters" or "custom_filter" => "collections", _ => "moods"
@@ -1220,6 +1220,8 @@ public static partial class RecipeGalleryDialog
         "next_in_series" => "Next in Series",
         "watchlist" => "Watchlist",
         "favorites" => "Favorites",
+        "requested_by_you" => "Your requests",
+        "recently_requested" => "Recently requested",
         "collection" => "Collection",
         // A row of collections starts as, and falls back to, "Collections": its kind's own name, not the preset's.
         "collection_posters" => HomeRowCollections.DefaultRowName,

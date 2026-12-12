@@ -3393,7 +3393,9 @@ _webhookPlexAuthCts?.Cancel();
         "next_in_series" => L("web.home.rows.kinds.nextInSeries", "Next in Series"),
         "watchlist" => L("web.home.rows.kinds.watchlist", "Watchlist"),
         "favorites" => L("web.home.rows.kinds.favorites", "Favorites"),
-        "collection" => L("web.home.rows.kinds.collection", "Collection"),
+        "requested_by_you" => L("web.home.rows.kinds.requestedByYou", "Your requests"),
+        "recently_requested" => L("web.home.rows.kinds.recentlyRequested", "Recently requested"),
+        "collection" =>L("web.home.rows.kinds.collection", "Collection"),
         "collection_posters" => SiloPlayer.Core.Services.HomeRowText.T("web.home.rows.kinds.collectionPosters"),
         _ => type.Replace('_', ' '),
     };
