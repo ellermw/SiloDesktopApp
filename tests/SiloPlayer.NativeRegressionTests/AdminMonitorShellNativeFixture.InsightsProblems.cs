@@ -385,20 +385,40 @@ internal static partial class AdminMonitorShellNativeFixture
         }
 
         // Keep [1, 2] visible while the filter's [1, 3] is held. Release only after the placeholder click ran.
-        await Open(Request(("tab", "problems"), ("group_by", "platform"), ("range", "7d")));
-        await Loaded();
-        var filtered = data.HoldProblems = new TaskCompletionSource();
+        async Task<TaskCompletionSource> ClickPendingProblem()
+        {
+            await Open(Request(("tab", "problems"), ("group_by", "platform"), ("range", "7d")));
+            await Loaded();
+            var hold = data.HoldProblems = new TaskCompletionSource();
+            await Click(() => Find<Button>(insights, "AdminInsightsProblemsGroup_tvos"));
+            await Wait(() => LastRead().Contains("device_platform=tvos", StringComparison.Ordinal));
+            Check(LastRead().Contains("device_platform=tvos", StringComparison.Ordinal) &&
+                Find<Button>(insights, "AdminInsightsProblemsSession_problem-2_failed_start") != null, "the pending filter still shows the old neighbor");
+            Button? FirstProblem() => Find<Button>(insights, "AdminInsightsProblemsSession_problem-1_heavy_buffering");
+            await Wait(() => FirstProblem() is { IsLoaded: true, IsEnabled: true });
+            var trigger = FirstProblem()!;
+            var clicked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            trigger.Click += (_, _) => clicked.TrySetResult();
+            Invoke(trigger);
+            await clicked.Task.WaitAsync(TimeSpan.FromSeconds(8));
+            return hold;
+        }
+
+        var filtered = await ClickPendingProblem();
+        var platformReads = ReadsOf("device_platform=tvos");
+        await Click(() => Find<Button>(insights, "AdminInsightsProblemsRemove_device_platform"));
+        await Wait(() => shell.CurrentRequest.Get("device_platform") == null);
         await Click(() => Find<Button>(insights, "AdminInsightsProblemsGroup_tvos"));
-        await Wait(() => LastRead().Contains("device_platform=tvos", StringComparison.Ordinal));
-        Check(LastRead().Contains("device_platform=tvos", StringComparison.Ordinal) &&
-            Find<Button>(insights, "AdminInsightsProblemsSession_problem-2_failed_start") != null, "the pending filter still shows the old neighbor");
-        Button? FirstProblem() => Find<Button>(insights, "AdminInsightsProblemsSession_problem-1_heavy_buffering");
-        await Wait(() => FirstProblem() is { IsLoaded: true, IsEnabled: true });
-        var trigger = FirstProblem()!;
-        var clicked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        trigger.Click += (_, _) => clicked.TrySetResult();
-        Invoke(trigger);
-        await clicked.Task.WaitAsync(TimeSpan.FromSeconds(8));
+        await Wait(() => shell.CurrentRequest.Get("device_platform") == "tvos");
+        filtered.SetResult();
+        data.HoldProblems = null;
+        await Wait(() => Part("Session_problem-3_failed_start") != null || inner.Content != insights);
+        await Task.Yield();
+        Check(inner.Content == insights && Selected("problems") && shell.CurrentRequest.Get("device_platform") == "tvos" &&
+            Part("Session_problem-3_failed_start") != null && ReadsOf("device_platform=tvos") == platformReads,
+            "reselecting the in-flight filter shows its result without reviving the earlier session click");
+
+        filtered = await ClickPendingProblem();
         filtered.SetResult();
         data.HoldProblems = null;
         await Wait(() => inner.Content is AdminPlaybackHistoryPage { IsLoaded: true, Controller.State.IsOpen: true });

@@ -77,9 +77,20 @@ internal abstract class AdminInsightsTabBase<T> : IAdminInsightsTabContent, IDis
         var filters = _filters;
         var refresh = Page.RefreshGate?.ShouldRefresh ?? false;
         string key;
-        try { key = KeyFor(filters); }
-        catch (ArgumentException error) { return _currentRead = _reader.Request("invalid:" + error.Message, _ => Task.FromException<T>(error), force); }
-        return _currentRead = _reader.Request(key, ct => LoadAsync(_lease, filters, refresh, ct), force);
+        Func<CancellationToken, Task<T>> load;
+        try
+        {
+            key = KeyFor(filters);
+            load = ct => LoadAsync(_lease, filters, refresh, ct);
+        }
+        catch (ArgumentException error)
+        {
+            key = "invalid:" + error.Message;
+            load = _ => Task.FromException<T>(error);
+        }
+        // Returning to a previous key can reuse its in-flight task, but not its pending click.
+        if (key != _reader.Key) _navigation++;
+        return _currentRead = _reader.Request(key, load, force);
     }
 
     /// <summary>Wait before leaving the tab: navigation disposes its reader. Only the latest click on the same read can proceed.</summary>
