@@ -627,8 +627,6 @@ internal static partial class AdminLibrariesNativeFixture
             Check(!shell.RequiresLeaveConfirmation, "a confirmed save releases the leave guard");
 
             await CheckEpisodeOrderAsync(outer, shell, page, server);
-            await CheckSeekPreviewSidecarsAsync(window, outer, shell, page, server);
-            controller = page.Controller!;
 
             // ── Diagnostics ──────────────────────────────────────────────
             await OpenHealthTileAsync(shell, page, "Unmatched");
@@ -769,6 +767,10 @@ internal static partial class AdminLibrariesNativeFixture
             await Until(() => Find<ToggleSwitch>(shell, "LibraryEditorAutoTranslate") is { IsLoaded: true });
             Check(Find<FrameworkElement>(shell, "LibraryEditorEpisodeOrder") == null, "a server omitting episode_ordering hides Episode order");
             await InvokeAsync(Find<Button>(shell, "LibraryEditorCancel"));
+            await Until(() => page.EditorSession == null);
+
+            // Last of the page checks: it re-opens the controller, which resets the diagnostics already read.
+            await CheckSeekPreviewSidecarsAsync(window, outer, shell, page, server);
 
             // ── Retirement ───────────────────────────────────────────────
             await Until(() => Find<Button>(shell, "LibrariesAdd") is { IsLoaded: true, IsEnabled: true });
