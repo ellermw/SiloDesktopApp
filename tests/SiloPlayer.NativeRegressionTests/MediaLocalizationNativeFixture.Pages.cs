@@ -110,7 +110,6 @@ internal static partial class MediaLocalizationNativeFixture
                 CheckInlineChoiceLabels(browse, "SortCombo");
                 Require(Text(home, "HeroErrorTitle") == failedHero.DisplayTitle && ((FrameworkElement)home.FindName("HeroErrorPanel")).Visibility == Visibility.Visible, "Retained Home hero failure title did not refresh.");
                 Require(failedHero.Title == raw && home.ViewModel.FeaturedSections.Contains(failedHero), "Home hero failure localization changed raw title or section identity.");
-                Require(Text(home, "TasteSeedTitle") == AppStrings.Get("web.home.tasteSeed.bannerTitle"), "Home retained title did not refresh");
                 var shuffle = (Button)library.FindName("LibraryShuffleButton");
                 Require(shuffle.Content is StackPanel && Descendants(shuffle).OfType<TextBlock>().Any(text => text.Text == AppStrings.Get("web.library.header.shuffle")), "Library retained templated shuffle action did not refresh");
                 Require(Text(retainedRecommendation, "SectionTitle") == AppStrings.ServerText(updated.TitleKey, updated.TitleArgs, updated.Label), "Mounted recommendation retained a stale title after language switch");

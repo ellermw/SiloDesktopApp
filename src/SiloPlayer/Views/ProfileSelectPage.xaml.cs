@@ -33,7 +33,6 @@ public sealed partial class ProfileSelectPage : Page
         };
 
         ViewModel.ProfileSelected += OnProfileSelected;
-        ViewModel.TasteSeedRequired += OnTasteSeedRequired;
         ViewModel.ManageProfilesSelected += OnManageProfilesSelected;
         ViewModel.PropertyChanged += (_, args) =>
         {
@@ -73,17 +72,6 @@ public sealed partial class ProfileSelectPage : Page
 
         if (!entered)
             await ShowNavigationFailureAsync(failure ?? new InvalidOperationException("The requested page could not be opened."));
-    }
-
-    private void OnTasteSeedRequired()
-    {
-        var navigation = App.Services.GetRequiredService<NavigationService>();
-        if (navigation.Frame?.Content is not HomePage) return;
-
-        var mainWindow = App.MainWindowInstance;
-        Exception? failure = null;
-        if (mainWindow == null || !mainWindow.TryEnterAuthenticatedPage(typeof(TasteSeedPage), false, out failure))
-            LocalLog.AppendLine("navigation_errors.txt", $"taste_seed_navigation_failed | {failure?.Message}");
     }
 
     private async Task ShowNavigationFailureAsync(Exception exception)

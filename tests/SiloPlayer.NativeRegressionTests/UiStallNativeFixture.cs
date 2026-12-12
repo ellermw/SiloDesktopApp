@@ -155,13 +155,10 @@ internal static class UiStallNativeFixture
             await VerifyHomeUndoWithPendingResetAsync(home);
             await VerifySectionUndoAfterReturnAsync(home);
 
-            var personalize = typeof(HomePage).GetMethod("PersonalizeHome_Click", BindingFlags.Instance | BindingFlags.NonPublic)!;
-            await VerifyNavigationAsync(() => personalize.Invoke(home, [home, new RoutedEventArgs()]),
-                NavigationMode.New, "navigation", "navigate", nameof(HomePage), nameof(TasteSeedPage));
-
             var profileId = "stall-picker-" + Guid.NewGuid();
             auth.SelectProfile(profileId);
-            Check(navigation.Navigate<TasteSeedPage>(true), "the Settings-origin picker was refused");
+            await VerifyNavigationAsync(() => Check(navigation.Navigate<TasteSeedPage>(true), "the Settings-origin picker was refused"),
+                NavigationMode.New, "navigation", "navigate", nameof(HomePage), nameof(TasteSeedPage));
             var picker = (TasteSeedPage)frame.Content;
             await Until(() => picker.ViewModel.Items.Count == 3, "the picker did not receive its three choices");
             foreach (var item in picker.ViewModel.Items) picker.ViewModel.Toggle(item);

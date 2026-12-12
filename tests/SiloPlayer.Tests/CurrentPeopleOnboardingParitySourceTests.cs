@@ -72,28 +72,29 @@ public sealed class CurrentPeopleOnboardingParitySourceTests
     }
 
     [Fact]
-    public void ProfileSelectionEntersHomeBeforeOptionalTasteSeedLookupCompletes()
+    public void ProfileSelectionEntersHomeWithoutAFavoritesLookup()
     {
         var viewModel = ReadRepoFile("src", "SiloPlayer", "ViewModels", "ProfileSelectViewModel.cs");
         var page = ReadRepoFile("src", "SiloPlayer", "Views", "ProfileSelectPage.xaml.cs");
 
-        var selected = viewModel.IndexOf("ProfileSelected?.Invoke();", StringComparison.Ordinal);
-        var favorites = viewModel.IndexOf("GetFavoritesAsync(cts.Token)", StringComparison.Ordinal);
-        Assert.True(selected >= 0 && favorites > selected);
-        Assert.Contains("TasteSeedRequired?.Invoke();", viewModel);
-        Assert.Contains("navigation.Frame?.Content is not HomePage", page);
+        // Official #6219: choosing a profile with no favorites no longer opens the picker.
+        Assert.Contains("ProfileSelected?.Invoke();", viewModel);
+        Assert.DoesNotContain("GetFavoritesAsync", viewModel);
+        Assert.DoesNotContain("TasteSeed", viewModel);
+        Assert.DoesNotContain("TasteSeed", page);
         Assert.Contains("ViewModel.CancelProfileLoad();", page);
     }
 
     [Fact]
-    public void HomePersonalizationDoesNotUseTheSettingsTasteSeedOrigin()
+    public void TheFavoritesPickerIsOfferedByTheTourAndSettings()
     {
-        var home = ReadRepoFile("src", "SiloPlayer", "Views", "HomePage.xaml.cs");
+        var tour = ReadRepoFile("src", "SiloPlayer", "Views", "Dialogs", "FeatureTourDialog.cs");
         var settings = ReadRepoFile("src", "SiloPlayer", "Views", "SettingsPage.xaml.cs");
         var picker = ReadRepoFile("src", "SiloPlayer", "Views", "TasteSeedPage.xaml.cs");
 
-        Assert.Contains("private void PersonalizeHome_Click(object sender, RoutedEventArgs e)\n        => App.Services.GetRequiredService<NavigationService>().NavigateImmediately(typeof(TasteSeedPage), null);", home.Replace("\r\n", "\n"));
+        Assert.Contains("case \"/taste-seed\": nav.Navigate<TasteSeedPage>(true); break;", tour);
         Assert.Contains("typeof(TasteSeedPage), true, PageTransitionHelper.ForPageChange()", settings);
+        Assert.DoesNotContain("TasteSeedDismissedProfileIds", picker);
         Assert.Contains("_returningFromSettings = e.Parameter is true;", picker);
         Assert.Contains("if (_returningFromSettings)", picker);
         Assert.Contains("else\n        {\n            App.Services.GetRequiredService<NavigationService>().Navigate<HomePage>();", picker.Replace("\r\n", "\n"));

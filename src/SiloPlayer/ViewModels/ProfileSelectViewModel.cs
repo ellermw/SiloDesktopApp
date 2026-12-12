@@ -16,7 +16,6 @@ public partial class ProfileSelectViewModel : ObservableObject
     private readonly AuthService _authService;
     private readonly SettingsService _settingsService;
     private CancellationTokenSource? _profilesCts;
-    private CancellationTokenSource? _activationCts;
     private int _pinRevision;
     private CancellationTokenSource? _managementCts;
     private ApiRequestContext _managementOwner;
@@ -140,13 +139,10 @@ public partial class ProfileSelectViewModel : ObservableObject
     [ObservableProperty]
     private string? _pinErrorMessage;
 
-    public bool ShouldShowTasteSeed { get; private set; }
-
     /// <summary>
     /// Event raised when a profile is successfully selected (including PIN verification if needed).
     /// </summary>
     public event Action? ProfileSelected;
-    public event Action? TasteSeedRequired;
 
     [RelayCommand]
     private async Task LoadProfilesAsync()
@@ -387,44 +383,16 @@ public partial class ProfileSelectViewModel : ObservableObject
         }
     }
 
-    private async Task ActivateProfileAsync(Profile profile, string? profileToken)
+    // A profile goes straight to Home. The favorites picker is offered only by the
+    // feature tour and Settings (official #6219).
+    private Task ActivateProfileAsync(Profile profile, string? profileToken)
     {
-        var cts = new CancellationTokenSource();
-        var previous = Interlocked.Exchange(ref _activationCts, cts);
-        previous?.Cancel();
-        previous?.Dispose();
-
         _authService.SelectProfile(profile.Id, profileToken, profile);
         _catalogApi.InvalidateLibraryCache();
 
         PersistProfile(profile);
-        var settings = _settingsService.Load();
-
-        // Enter Home immediately while the optional favorites gate resolves.
-        // This mirrors the WebUI, which renders Home while that query is pending.
-        ShouldShowTasteSeed = false;
         ProfileSelected?.Invoke();
-
-        if (!settings.TasteSeedDismissedProfileIds.Contains(profile.Id, StringComparer.Ordinal))
-        {
-            try
-            {
-                var favorites = await _catalogApi.GetFavoritesAsync(cts.Token);
-                if (ReferenceEquals(_activationCts, cts) && favorites.Items.Count == 0)
-                {
-                    ShouldShowTasteSeed = true;
-                    TasteSeedRequired?.Invoke();
-                }
-            }
-            catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
-            catch
-            {
-                // Onboarding is optional. A temporary favorites failure must not
-                // prevent the profile from entering the application.
-            }
-        }
-        Interlocked.CompareExchange(ref _activationCts, null, cts);
-        cts.Dispose();
+        return Task.CompletedTask;
     }
 
     public void CancelProfileLoad()
