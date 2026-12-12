@@ -12,16 +12,16 @@ namespace SiloPlayer.Tests;
 
 public sealed class LocalizationCatalogTests
 {
-    private static readonly string[] Shipped = ["en", "es", "de", "fr", "pt-BR", "nl", "it", "pl", "tr", "sv", "da", "nb", "fi", "cs", "hr", "ru", "uk", "ja", "ko", "zh-Hans", "zh-Hant", "ar"];
+    private static readonly string[] Shipped = ["en", "es", "de", "fr", "pt-BR", "pt-PT", "nl", "it", "pl", "tr", "sv", "da", "nb", "fi", "cs", "hr", "hu", "ro", "sk", "sl", "ca", "lt", "lv", "et", "id", "ms", "vi", "el", "bg", "ru", "uk", "hi", "th", "ja", "ko", "zh-Hans", "zh-Hant", "ar", "he"];
 
     [Fact]
     public void ManifestPinsTheAuthoritativeReleaseAndShipsOnlyImportedLanguages()
     {
         var manifest = MessageCatalog.Manifest;
-        Assert.Equal("2026.12.09-f1af76e", manifest.Release);
-        Assert.Equal("6fe738191e7195535e09c2778cc61d7331702ef6", manifest.SourceCommit);
+        Assert.Equal("2026.12.12-e3b599f", manifest.Release);
+        Assert.Equal("7fc2ead30310e6da9d7721e558b0ffe37088cf0c", manifest.SourceCommit);
         Assert.Equal(Shipped, MessageCatalog.ShippedLanguages.Select(language => language.Tag));
-        Assert.Equal(["ar"], MessageCatalog.ShippedLanguages.Where(language => language.IsRightToLeft).Select(language => language.Tag));
+        Assert.Equal(["ar", "he"], MessageCatalog.ShippedLanguages.Where(language => language.IsRightToLeft).Select(language => language.Tag));
         Assert.Equal("العربية", MessageCatalog.ShippedLanguages.Single(language => language.Tag == "ar").Endonym);
         foreach (var entry in manifest.Entries)
         {
@@ -49,9 +49,9 @@ public sealed class LocalizationCatalogTests
     {
         var directory = Path.Combine(TestRepository.Root, "src", "SiloPlayer.Core", "Localization", "Generated");
         using var manifest = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(directory, "catalog-manifest.json")));
-        Assert.Equal("589b74bf17fa5cf512d6ebe4cb7c1fbb4112b7c5fd5052dc4901a8021aae67c0",
+        Assert.Equal("8cb961beb264b7a68fe4950f1759575ac36999caa4d28881414a10fadd02be4b",
             manifest.RootElement.GetProperty("catalog_release_tarball_sha256").GetString());
-        Assert.Equal("835e5151fb092b10db553c36e58ac3046dbfeb0755e9f01324d401649322ecbf",
+        Assert.Equal("914016134da6b076e7762a8e4c2d40da66df61bd773098ed67bc517cf2ec38df",
             manifest.RootElement.GetProperty("source_keys_sha256").GetString());
         var listed = new HashSet<string>(StringComparer.Ordinal) { "catalog-manifest.json" };
         Assert.Equal("web.admin.", manifest.RootElement.GetProperty("excluded_key_prefixes")[0].GetString());
@@ -96,7 +96,10 @@ public sealed class AppLanguageMatchingTests
     [InlineData("es-MX", "es")]
     [InlineData("es", "es")]
     [InlineData("pt", "pt-BR")]
-    [InlineData("pt-PT", "pt-BR")]
+    [InlineData("pt-PT", "pt-PT")]
+    [InlineData("pt-pt", "pt-PT")]
+    [InlineData("pt-AO", "pt-BR")]
+    [InlineData("pt-Latn-PT", "pt-PT")]
     [InlineData("pt_br", "pt-BR")]
     [InlineData("zh", "zh-Hans")]
     [InlineData("zh-CN", "zh-Hans")]
@@ -132,7 +135,25 @@ public sealed class AppLanguageMatchingTests
     [InlineData("nb-NO", "nb")]
     [InlineData("nn", null)]
     [InlineData("nn-NO", null)]
-    [InlineData("he", null)]
+    [InlineData("he", "he")]
+    [InlineData("iw-IL", "he")]
+    [InlineData("hu-HU", "hu")]
+    [InlineData("ro-MD", "ro")]
+    [InlineData("sk", "sk")]
+    [InlineData("sl-SI", "sl")]
+    [InlineData("ca-ES", "ca")]
+    [InlineData("lt", "lt")]
+    [InlineData("lv-LV", "lv")]
+    [InlineData("et-EE", "et")]
+    [InlineData("in", "id")]
+    [InlineData("ms-MY", "ms")]
+    [InlineData("vi-VN", "vi")]
+    [InlineData("el-CY", "el")]
+    [InlineData("bg-BG", "bg")]
+    [InlineData("hi-IN", "hi")]
+    [InlineData("th-TH", "th")]
+    [InlineData("fa", null)]
+    [InlineData("sr-Cyrl", null)]
     [InlineData("tlh", null)]
     [InlineData("", null)]
     [InlineData("   ", null)]
@@ -183,9 +204,9 @@ public sealed class AppLanguageMatchingTests
     [Fact]
     public void UnsupportedStoredTagIsPreservedButResolvesAsIfNull()
     {
-        var resolution = AppLocaleResolution.Resolve("he", ["ja-JP"], "ja-JP");
+        var resolution = AppLocaleResolution.Resolve("fa", ["ja-JP"], "ja-JP");
         Assert.Equal("ja", resolution.Language);
-        Assert.Equal("he", resolution.StoredTag);
+        Assert.Equal("fa", resolution.StoredTag);
         Assert.True(resolution.StoredTagUnsupported);
         Assert.Equal("ja-JP", resolution.FormatCultureName);
         Assert.True(resolution.LocalizedFormats);
@@ -594,10 +615,10 @@ public sealed class AppLanguagePreferenceTests
         Assert.Null(local.Load().LastAppLanguageOverride);
 
         // An unshipped tag stays stored and resolves as if null.
-        wire.EffectiveValue = "\"he\"";
+        wire.EffectiveValue = "\"fa\"";
         Assert.True(await coordinator.RefreshAsync());
         Assert.Equal("de", locales.Current.Language);
-        Assert.Equal("he", locales.Current.Resolution.StoredTag);
+        Assert.Equal("fa", locales.Current.Resolution.StoredTag);
         Assert.True(locales.Current.Resolution.StoredTagUnsupported);
     }
 

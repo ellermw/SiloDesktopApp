@@ -4,8 +4,9 @@ namespace SiloPlayer.Core.Localization;
 
 /// <summary>
 /// Language-tag canonicalization and the shared client matching rule
-/// (docs/architecture/i18n.md "Matching"): a regional tag matches its
-/// language (<c>es-MX</c> → <c>es</c>, <c>pt</c>/<c>pt-PT</c> → <c>pt-BR</c>),
+/// (docs/architecture/i18n.md "Matching"): a regional tag matches its own
+/// regional variant when one ships (<c>pt-PT</c> → <c>pt-PT</c>) and its
+/// language otherwise (<c>es-MX</c> → <c>es</c>, <c>pt</c>/<c>pt-AO</c> → <c>pt-BR</c>),
 /// and Chinese matches by script (<c>zh</c>, <c>zh-CN</c>, <c>zh-SG</c> →
 /// <c>zh-Hans</c>; <c>zh-TW</c>, <c>zh-HK</c>, <c>zh-MO</c>, <c>zh-Hant</c> →
 /// <c>zh-Hant</c>). Norwegian <c>no</c> matches <c>nb</c>; <c>nn</c> remains
@@ -43,7 +44,13 @@ public static class AppLanguageMatcher
         ["nl"] = "Latn", ["it"] = "Latn", ["pl"] = "Latn", ["tr"] = "Latn", ["sv"] = "Latn",
         ["da"] = "Latn", ["nb"] = "Latn", ["fi"] = "Latn", ["cs"] = "Latn", ["hr"] = "Latn",
         ["ru"] = "Cyrl", ["uk"] = "Cyrl", ["ko"] = "Kore",
+        ["hu"] = "Latn", ["ro"] = "Latn", ["sk"] = "Latn", ["sl"] = "Latn", ["ca"] = "Latn", ["lt"] = "Latn",
+        ["lv"] = "Latn", ["et"] = "Latn", ["id"] = "Latn", ["ms"] = "Latn", ["vi"] = "Latn",
+        ["el"] = "Grek", ["bg"] = "Cyrl", ["hi"] = "Deva", ["th"] = "Thai", ["he"] = "Hebr",
     };
+
+    // CLDR likely regions, only for a language shipped in more than one regional variant: a bare tag maximizes to this one.
+    private static readonly Dictionary<string, string> LikelyRegions = new(StringComparer.Ordinal) { ["pt"] = "BR" };
 
     private static readonly HashSet<string> TraditionalChineseRegions = new(StringComparer.Ordinal) { "TW", "HK", "MO" };
 
@@ -74,17 +81,22 @@ public static class AppLanguageMatcher
         return string.Join('-', result);
     }
 
-    /// <summary>The shipped language a tag selects, or null.</summary>
+    /// <summary>
+    /// The shipped language a tag selects, or null: the one with the same language and script, preferring the one
+    /// for the same region, else the first listed.
+    /// </summary>
     public static string? Match(string? tag, IEnumerable<string> shipped)
     {
         var wanted = Maximize(Canonicalize(tag));
         if (wanted == null) return null;
+        string? first = null;
         foreach (var candidate in shipped)
         {
-            var shippedTag = Maximize(Canonicalize(candidate));
-            if (shippedTag is { } s && s.Language == wanted.Value.Language && s.Script == wanted.Value.Script) return candidate;
+            if (Maximize(Canonicalize(candidate)) is not { } s || s.Language != wanted.Value.Language || s.Script != wanted.Value.Script) continue;
+            if (s.Region == wanted.Value.Region) return candidate;
+            first ??= candidate;
         }
-        return null;
+        return first;
     }
 
     /// <summary>The shipped language a tag selects among the desktop's catalogs, or null.</summary>
@@ -93,7 +105,7 @@ public static class AppLanguageMatcher
     /// <summary>The primary language subtag of a tag, or "" when it is not a tag.</summary>
     public static string LanguageOf(string? tag) => Canonicalize(tag)?.Split('-')[0] ?? "";
 
-    private static (string Language, string Script)? Maximize(string? canonical)
+    private static (string Language, string Script, string? Region)? Maximize(string? canonical)
     {
         if (canonical == null) return null;
         var parts = canonical.Split('-');
@@ -106,7 +118,7 @@ public static class AppLanguageMatcher
             if (language == "zh") script = region != null && TraditionalChineseRegions.Contains(region) ? "Hant" : "Hans";
             else script = LikelyScripts.GetValueOrDefault(language) ?? "";
         }
-        return (language, script);
+        return (language, script, region ?? LikelyRegions.GetValueOrDefault(language));
     }
 
     /// <summary>A culture for a tag when the platform knows it, else null.</summary>
