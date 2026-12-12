@@ -462,7 +462,7 @@ internal sealed class AdminLibraryEditorView : Grid
                 state.BoxSetsInSearch, string.Join(",", state.TrailerKinds), state.ChainLoading, state.ChainFailed, state.ChainDirty, ChainKey(state), state.CanSave,
                 state.IsEditing, owner.Capabilities?.EpisodeOrdering, state.EpisodeOrderChoice, state.EpisodeOrderChanged,
                 translation?.Enabled, translation?.CapabilityLoading, translation?.CapabilityError, translation?.Busy, translation?.Starting, translation?.Cancelling, string.Join(",", translation?.ActiveJobs.Select(job => job.Id + job.Progress + job.ProgressMessage) ?? [])),
-            _ => string.Join("|", _section, _phone, state.Type, state.ChapterThumbnailsEnabled, state.TrickplayEnabled, state.IntroDetectionEnabled, state.CanSave, ChapterSupported(state), TrickplaySupported(state)),
+            _ => string.Join("|", _section, _phone, state.Type, state.ChapterThumbnailsEnabled, state.TrickplayEnabled, state.IntroDetectionEnabled, state.CanSave, ChapterSupported(state), TrickplaySupported(state), state.TrickplayGenerate, TrickplaySidecars(state)),
         };
     }
 
@@ -1275,6 +1275,10 @@ internal sealed class AdminLibraryEditorView : Grid
         return _controller.State.Capabilities is { Trickplay: true } capabilities ? capabilities.TrickplaySupported : null;
     }
 
+    /// <summary>The server ingests seek-preview sidecars: it says so, or this library already carries the setting.</summary>
+    private bool TrickplaySidecars(AdminLibraryEditorState state) =>
+        _controller.State.Capabilities is { TrickplaySidecars: true } || state.Library?.TrickplayGenerate != null;
+
     private StackPanel Advanced(AdminLibraryEditorState state)
     {
         var stack = new StackPanel { Spacing = 12 };
@@ -1296,6 +1300,13 @@ internal sealed class AdminLibraryEditorView : Grid
             toggle.Toggled += (_, _) => Session.SetTrickplay(toggle.IsOn);
             stack.Children.Add(SettingCard(T("web.admin.common.libraryEditor.advanced.trickplay"), T("web.admin.common.libraryEditor.advanced.trickplayDescription"), toggle,
                 trickplaySupported ? null : Unavailable("web.admin.common.libraryEditor.advanced.trickplayUnavailable")));
+        }
+        if (state.Support.Trickplay && state.TrickplayEnabled && TrickplaySidecars(state))
+        {
+            var toggle = Switch(T("web.admin.common.libraryEditor.advanced.trickplayGenerate"), "LibraryEditorTrickplayGenerate", state.TrickplayGenerate);
+            toggle.IsEnabled = state.CanSave;
+            toggle.Toggled += (_, _) => Session.SetTrickplayGenerate(toggle.IsOn);
+            stack.Children.Add(SettingCard(T("web.admin.common.libraryEditor.advanced.trickplayGenerate"), T("web.admin.common.libraryEditor.advanced.trickplayGenerateDescription"), toggle));
         }
         if (state.Support.IntroDetection)
         {
