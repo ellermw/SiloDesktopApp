@@ -31,9 +31,11 @@ internal static class ProfilePicture
         {
             CornerRadius = new CornerRadius(size / 2),
             Background = (Brush)Application.Current.Resources["MutedBrush"],
+            // The edge keeps the circle apart from a button of the same muted colour, as the sidebar's avatar does.
+            BorderBrush = (Brush)Application.Current.Resources["BorderBrush"], BorderThickness = new Thickness(1),
             Child = new TextBlock
             {
-                Text = AvatarInitials.One(name), FontSize = Math.Round(size * 0.42), FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                Text = AvatarInitials.One(name), FontSize = Math.Round(size * 0.45), FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
                 HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, IsTextScaleFactorEnabled = false,
             },
         });

@@ -105,6 +105,8 @@ public sealed class AllowCollectionDialog : ContentDialog
                 {
                     var button = new Button { Content = AppStrings.Get("web.profiles.allow.allowCurrent", fallback: "Allow current titles"), Tag = profile.Id };
                     button.Click += async (_, _) => await ChangeAsync(profile.Id, true);
+                    // The button stands under the text, so the picture keeps to the name rather than the row's middle.
+                    ((FrameworkElement)row.Children[0]).VerticalAlignment = VerticalAlignment.Top;
                     label.Children.Add(button); _rows.Children.Add(row);
                 }
             }
