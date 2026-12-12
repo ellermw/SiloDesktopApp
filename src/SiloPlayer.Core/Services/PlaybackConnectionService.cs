@@ -20,6 +20,7 @@ public sealed class PlaybackConnectionService
     private string? _automaticTransport;
     private DateTimeOffset? _attemptedRetest;
     private bool _mediaActive, _metered;
+    private bool _readAfterPlayback;
     private DateTimeOffset _notBefore;
     internal PlaybackConnectionService(PlaybackApi api, TimeProvider? clock = null)
     {
@@ -34,14 +35,28 @@ public sealed class PlaybackConnectionService
     {
         lock (this)
         {
+            var wasActive = _mediaActive;
             _mediaActive = active;
             if (active)
             {
+                _readAfterPlayback |= HasRecoveryLimit() || _retestPending is { IsCancellationRequested: false };
                 _pending?.Cancel();
                 _manualPending?.Cancel();
                 _retestPending?.Cancel();
             }
+            else if (wasActive) RestoreRetest(includeDue: true);
         }
+    }
+    public Task PlaybackEndedAsync(string network, bool metered, string transport, bool planLimited)
+    {
+        var owner = _api.CaptureConnectionOwner();
+        lock (this)
+        {
+            var needsRead = planLimited || _owner == owner && _readAfterPlayback;
+            _readAfterPlayback = false;
+            if (!needsRead) return Task.CompletedTask;
+        }
+        return RefreshAsync(owner, network, metered, transport, true, default);
     }
     public void Retire()
     {
@@ -55,6 +70,7 @@ public sealed class PlaybackConnectionService
             _owner = null;
             _automaticTransport = null;
             _attemptedRetest = null;
+            _readAfterPlayback = false;
         }
     }
     private void RetireChangedServer()
@@ -86,6 +102,7 @@ public sealed class PlaybackConnectionService
             if (allowAutomatic) _automaticTransport = transport;
             pending = CancellationTokenSource.CreateLinkedTokenSource(ct); _pending = pending;
         }
+        var canceled = false;
         try
         {
             var cap = await _api.GetConnectionCapabilityAsync(owner, pending.Token).ConfigureAwait(false);
@@ -96,12 +113,34 @@ public sealed class PlaybackConnectionService
             if (!CanProbeAutomatically(cap) || !allowAutomatic || !AutomaticAllowed() || ProvesConnection(state, cap, now)) return;
             var retestAfter = ScheduledRetest(state);
             lock (this) { if (retestAfter != null && _attemptedRetest == retestAfter) return; }
-            if (retestAfter == null)
-                await Task.Delay(TimeSpan.FromSeconds(5), _clock, pending.Token).ConfigureAwait(false);
+            await Task.Delay(TimeSpan.FromSeconds(5), _clock, pending.Token).ConfigureAwait(false);
             if (!AutomaticAllowed() || !Current(owner, network)) return;
+            if (retestAfter != null)
+            {
+                state = await _api.GetConnectionAsync(owner, pending.Token).ConfigureAwait(false);
+                now = _clock.GetUtcNow();
+                if (!Install(owner, network, cap, state, pending.Token, now: now) || ProvesConnection(state, cap, now)) return;
+                retestAfter = ScheduledRetest(state);
+            }
             await RunProbeAsync(owner, network, cap, false, transport, pending.Token, retestAfter).ConfigureAwait(false);
         }
-        finally { lock(this) { if (ReferenceEquals(_pending, pending)) _pending = null; } pending.Dispose(); }
+        catch (OperationCanceledException) when (pending.IsCancellationRequested)
+        {
+            canceled = true;
+            throw;
+        }
+        finally
+        {
+            lock (this)
+            {
+                if (ReferenceEquals(_pending, pending))
+                {
+                    _pending = null;
+                    RestoreRetest(includeDue: canceled || scheduledRetest == null);
+                }
+            }
+            pending.Dispose();
+        }
     }
     public async Task<PlaybackProbeResult> TestAsync(string network, bool metered, string transport, CancellationToken ct = default)
     {
@@ -123,7 +162,18 @@ public sealed class PlaybackConnectionService
             if (!Install(owner, network, cap, State, pending.Token, scheduleRetest: false)) throw new OperationCanceledException();
             return await RunProbeAsync(owner, network, cap, true, transport, pending.Token).ConfigureAwait(false);
         }
-        finally { lock(this) { if (ReferenceEquals(_manualPending, pending)) _manualPending = null; } pending.Dispose(); }
+        finally
+        {
+            lock (this)
+            {
+                if (ReferenceEquals(_manualPending, pending))
+                {
+                    _manualPending = null;
+                    RestoreRetest(includeDue: true);
+                }
+            }
+            pending.Dispose();
+        }
     }
     public async Task ResetAsync(CancellationToken ct = default)
     {
@@ -134,11 +184,15 @@ public sealed class PlaybackConnectionService
             network = _network;
             _retestPending?.Cancel();
         }
-        var cap = await _api.GetConnectionCapabilityAsync(owner, ct).ConfigureAwait(false);
-        if (!cap.Features.Contains("buffering_quality_v1")) throw new NotSupportedException("This server does not support learned connection limits.");
-        await _api.ResetLearnedConnectionLimitAsync(owner, ct).ConfigureAwait(false);
-        var state = await _api.GetConnectionAsync(owner, ct).ConfigureAwait(false);
-        Install(owner, network, cap, state, ct);
+        try
+        {
+            var cap = await _api.GetConnectionCapabilityAsync(owner, ct).ConfigureAwait(false);
+            if (!cap.Features.Contains("buffering_quality_v1")) throw new NotSupportedException("This server does not support learned connection limits.");
+            await _api.ResetLearnedConnectionLimitAsync(owner, ct).ConfigureAwait(false);
+            var state = await _api.GetConnectionAsync(owner, ct).ConfigureAwait(false);
+            Install(owner, network, cap, state, ct);
+        }
+        finally { lock (this) RestoreRetest(includeDue: true); }
     }
     public static bool ProvesConnection(PlaybackConnectionState state, PlaybackCapabilityV3 cap, DateTimeOffset now)
     {
@@ -153,6 +207,8 @@ public sealed class PlaybackConnectionService
         state?.LearnedLimit != null ? state.RetestAfter : null;
     private static bool CanProbeAutomatically(PlaybackCapabilityV3 cap) =>
         cap.Features.Contains("connection_speed_v1") && cap.BandwidthProbeAutomatic != false;
+    private bool HasRecoveryLimit() => State?.LearnedLimit != null &&
+        (State.RetestAfter != null || Capability?.Features.Contains("connection_recovery_v1") == true);
     private void SetConnection(ApiIdentityContext owner, string network, bool metered)
     {
         if (_owner != owner || _network != network)
@@ -161,6 +217,7 @@ public sealed class PlaybackConnectionService
             Capability = null;
             _automaticTransport = null;
             _attemptedRetest = null;
+            _readAfterPlayback = false;
         }
         _owner = owner;
         _network = network;
@@ -175,18 +232,29 @@ public sealed class PlaybackConnectionService
             if (ct.IsCancellationRequested || !Current(owner, network)) return false;
             Capability = cap;
             State = state;
+            if (_mediaActive) _readAfterPlayback |= HasRecoveryLimit();
             if (scheduleRetest) ScheduleRetest(owner, network, cap, state, now ?? _clock.GetUtcNow());
             return true;
         }
     }
+    private void RestoreRetest(bool includeDue = false)
+    {
+        if (_pending != null || _manualPending != null || _retestPending is { IsCancellationRequested: false } ||
+            _owner is not { } owner || Capability is not { } cap || !Current(owner, _network)) return;
+        ScheduleRetest(owner, _network, cap, State, _clock.GetUtcNow(), includeDue);
+    }
     private void ScheduleRetest(ApiIdentityContext owner, string network, PlaybackCapabilityV3 cap, PlaybackConnectionState? state,
-        DateTimeOffset now)
+        DateTimeOffset now, bool includeDue = false)
     {
         _retestPending?.Cancel();
         if (_mediaActive || _metered || _automaticTransport is not { } transport || !CanProbeAutomatically(cap) ||
             ScheduledRetest(state) is not { } at || at == _attemptedRetest) return;
         var delay = at - now;
-        if (delay <= TimeSpan.Zero) return;
+        if (delay <= TimeSpan.Zero)
+        {
+            if (!includeDue || state?.LearnedLimit?.ExpiresAt <= now) return;
+            delay = TimeSpan.FromMilliseconds(1);
+        }
         var pending = new CancellationTokenSource();
         _retestPending = pending;
         _ = WaitForRetestAsync(owner, network, transport, delay, pending);
@@ -210,6 +278,8 @@ public sealed class PlaybackConnectionService
         bool manual, string transport, CancellationToken ct, DateTimeOffset? retestAfter = null)
     {
         await _gate.WaitAsync(ct).ConfigureAwait(false);
+        var claimedRetest = false;
+        var saved = false;
         try
         {
             lock (this)
@@ -218,13 +288,18 @@ public sealed class PlaybackConnectionService
                 if (_mediaActive || _metered || !Current(owner, network)) throw new OperationCanceledException("Connection changed or playback began.");
                 if (!manual && (!AutomaticAllowed() || retestAfter != null && _attemptedRetest == retestAfter))
                     throw new OperationCanceledException("An automatic connection test is no longer due.");
-                if (retestAfter != null) _attemptedRetest = retestAfter;
+                if (retestAfter != null)
+                {
+                    _attemptedRetest = retestAfter;
+                    claimedRetest = true;
+                }
             }
             var result = await _api.MeasureConnectionAsync(owner, cap, manual, transport, ct).ConfigureAwait(false)
                 ?? throw new IOException("The connection speed could not be measured.");
             if (!Current(owner, network)) throw new OperationCanceledException();
             try { await _api.ReportConnectionProbeAsync(owner, result, ct).ConfigureAwait(false); }
             catch (Exception ex) when (ex is not OperationCanceledException) { throw new ConnectionProbeNotSavedException(ex); }
+            saved = true;
             // Saving succeeded. A failed follow-up read must not claim the test
             // failed, or leave an older, higher playback sample in use.
             try
@@ -237,6 +312,18 @@ public sealed class PlaybackConnectionService
         }
         catch (ApiException ex) when (ex.StatusCode == 429)
         { lock(this) _notBefore = _clock.GetUtcNow().AddSeconds(ex.RetryAfterSeconds ?? 30); throw; }
+        catch (OperationCanceledException) when (claimedRetest && !saved)
+        {
+            lock (this)
+            {
+                if (Current(owner, network) && _attemptedRetest == retestAfter)
+                {
+                    _attemptedRetest = null;
+                    RestoreRetest(includeDue: true);
+                }
+            }
+            throw;
+        }
         finally { _gate.Release(); }
     }
 }

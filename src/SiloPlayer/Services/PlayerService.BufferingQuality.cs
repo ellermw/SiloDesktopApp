@@ -41,14 +41,19 @@ public partial class PlayerService
     {
         _ = RefreshConnectionObservationCoreAsync(_localAuthority);
     }
-    private async Task RefreshConnectionObservationCoreAsync(PlaybackAuthorityScope authority, ApiIdentityContext? expectedOwner = null)
+    private async Task RefreshConnectionObservationCoreAsync(PlaybackAuthorityScope authority, bool playbackEnded = false,
+        ApiIdentityContext? limitedOwner = null)
     {
         try
         {
-            if (!authority.Auth.IsLoggedIn || authority.Auth.SelectedProfileId == null ||
-                expectedOwner is { } owner && !authority.ApiClient.IsCurrentIdentityContext(owner)) return;
+            if (!authority.Auth.IsLoggedIn || authority.Auth.SelectedProfileId == null) return;
             var network = PlaybackConnectionNetwork.Capture();
-            await PlaybackConnectionService.For(authority.PlaybackApi).RefreshAsync(network.Key, network.Metered, network.Transport, true);
+            var observer = PlaybackConnectionService.For(authority.PlaybackApi);
+            if (playbackEnded)
+                await observer.PlaybackEndedAsync(network.Key, network.Metered, network.Transport,
+                    limitedOwner is { } owner && authority.ApiClient.IsCurrentIdentityContext(owner));
+            else
+                await observer.RefreshAsync(network.Key, network.Metered, network.Transport, true);
         }
         catch (OperationCanceledException) { }
         catch (Exception ex) { LogToFile("state_trace.txt", $"Connection observation unavailable: {ex.GetType().Name}"); }
@@ -289,11 +294,11 @@ public partial class PlayerService
             _bufferingSession = null;
             PublishBufferingPillCore(force: true);
         }
-        SetConnectionMediaActive(false);
         // Closing first flushes the summary, then reaches Idle after stopping mpv.
-        if (State == PlayerState.Idle) RefreshAfterLimitedPlayback();
+        if (!_closing || State == PlayerState.Idle) SetConnectionMediaActive(false);
+        if (State == PlayerState.Idle) RefreshAfterPlayback();
     }
-    private void RefreshAfterLimitedPlayback()
+    private void RefreshAfterPlayback()
     {
         (PlaybackAuthorityScope Authority, ApiIdentityContext Owner)? limitedPlayback;
         lock (_bufferingGate)
@@ -301,8 +306,11 @@ public partial class PlayerService
             limitedPlayback = _limitedPlaybackConnection;
             _limitedPlaybackConnection = null;
         }
-        if (limitedPlayback is { } limited)
-            _ = RefreshConnectionObservationCoreAsync(limited.Authority, limited.Owner);
+        _ = RefreshConnectionObservationCoreAsync(_localAuthority, playbackEnded: true,
+            limitedOwner: limitedPlayback?.Authority == _localAuthority ? limitedPlayback.Value.Owner : null);
+        if (!ReferenceEquals(_activeAuthority, _localAuthority))
+            _ = RefreshConnectionObservationCoreAsync(_activeAuthority, playbackEnded: true,
+                limitedOwner: limitedPlayback?.Authority == _activeAuthority ? limitedPlayback.Value.Owner : null);
     }
     private void RecordLimitedPlaybackConnection()
     {

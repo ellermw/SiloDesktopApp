@@ -2860,6 +2860,7 @@ public partial class PlayerService : IDisposable
             {
                 connectionObserver.SetMediaActive(false);
                 PlaybackConnectionService.For(_localAuthority.PlaybackApi).SetMediaActive(false);
+                RefreshAfterPlayback();
             }
             if (gateEntered)
                 _playRequestGate.Release();
@@ -3000,7 +3001,7 @@ public partial class PlayerService : IDisposable
             var retiringContentId = ContentId;
             var retiringDuration = CurrentMediaDuration;
             _mpv?.Stop();
-            RefreshAfterLimitedPlayback();
+            RefreshAfterPlayback();
             retiringSessionTask = retiringManager.TryRetireSessionAsync(
                 finalPosition > 0 ? ToSessionPosition(finalPosition) : null,
                 isPaused: true);
@@ -3239,6 +3240,7 @@ public partial class PlayerService : IDisposable
                     expectedIdentityContext: progressIdentity);
             }
             EnsureCurrentOwner();
+            RecordLimitedPlaybackConnection();
             var bestVersion = watchDetail.Versions.FirstOrDefault(v => v.FileId == session.MediaFileId)
                 ?? throw new InvalidOperationException("The accepted playback source is missing from the version inventory.");
             EnsureVideoPlaybackRateSession();
@@ -3517,6 +3519,7 @@ public partial class PlayerService : IDisposable
         acceptLoad?.Invoke(fileOwner);
         if (!_sessionHasFramed) RetireNativeMenus();
         EnsureVideoPlaybackRateSession();
+        RecordLimitedPlaybackConnection();
         AdoptBufferingQualityPlan();
         StartPlaybackStallWatchdog();
         _idleRemuxResume.ResetPauseClock();
@@ -6027,7 +6030,6 @@ public partial class PlayerService : IDisposable
                 _mpv?.IsCurrentInput(output.Url) != true) return;
             var loadingOwner = Volatile.Read(ref _mpvLoadingOverlayOwner);
             _transportHasFirstOutput = true;
-            RecordLimitedPlaybackConnection();
             SetPlaybackOutage(false);
             RetireLoadingCover();
             _framedSession = output.SessionCurrent;

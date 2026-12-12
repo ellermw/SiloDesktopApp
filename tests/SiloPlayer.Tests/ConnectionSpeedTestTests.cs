@@ -99,9 +99,14 @@ public sealed class ConnectionSpeedTestTests
         clock.Advance(TimeSpan.FromMinutes(9));
         Assert.Equal(1, wire.Reads);
         Assert.Equal(0, wire.Probes);
+        var settling = clock.WatchTimer();
         clock.Advance(TimeSpan.FromMinutes(1));
-        await wire.ProbeStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await settling.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(2, wire.Reads);
+        Assert.Equal(0, wire.Probes);
+        clock.Advance(TimeSpan.FromSeconds(5));
+        await wire.ProbeStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(3, wire.Reads);
         Assert.Equal(1, wire.Probes);
     }
 
@@ -113,7 +118,11 @@ public sealed class ConnectionSpeedTestTests
         using var http = new HttpClient(wire);
         var service = new PlaybackConnectionService(new PlaybackApi(Client(http)), clock);
 
-        await Assert.ThrowsAsync<ApiException>(() => service.RefreshAsync("fixture", false, "ethernet", true));
+        var refresh = service.RefreshAsync("fixture", false, "ethernet", true);
+        clock.Advance(TimeSpan.FromSeconds(4));
+        Assert.Equal(0, wire.Probes);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await Assert.ThrowsAsync<ApiException>(() => refresh);
         clock.Advance(TimeSpan.FromSeconds(8));
         await service.RefreshAsync("fixture", false, "ethernet", true);
         Assert.Equal(1, wire.Probes);
@@ -144,6 +153,16 @@ public sealed class ConnectionSpeedTestTests
         clock.Advance(TimeSpan.FromMinutes(10));
         Assert.Equal(1, wire.Reads);
         Assert.Equal(0, wire.Probes);
+        if (stop == "playback")
+        {
+            service.SetMediaActive(false);
+            Assert.True(clock.HasTimer);
+            var settling = clock.WatchTimer();
+            clock.Advance(TimeSpan.FromMilliseconds(1));
+            await settling.WaitAsync(TimeSpan.FromSeconds(5));
+            clock.Advance(TimeSpan.FromSeconds(5));
+            await wire.ProbeStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
     }
 
     [Fact]
@@ -160,9 +179,12 @@ public sealed class ConnectionSpeedTestTests
         clock.Advance(TimeSpan.FromMinutes(5));
         Assert.Equal(2, wire.Reads);
         Assert.Equal(0, wire.Probes);
+        var settling = clock.WatchTimer();
         clock.Advance(TimeSpan.FromMinutes(5));
+        await settling.WaitAsync(TimeSpan.FromSeconds(5));
+        clock.Advance(TimeSpan.FromSeconds(5));
         await wire.ProbeStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal(3, wire.Reads);
+        Assert.Equal(4, wire.Reads);
         Assert.Equal(1, wire.Probes);
     }
 
@@ -180,15 +202,81 @@ public sealed class ConnectionSpeedTestTests
         await service.RefreshAsync("fixture", false, "ethernet", true);
         Assert.Equal(1, wire.Probes);
         clock.Advance(TimeSpan.FromSeconds(2));
-        await Assert.ThrowsAsync<ApiException>(() => service.RefreshAsync("fixture", false, "ethernet", true));
+        var refresh = service.RefreshAsync("fixture", false, "ethernet", true);
+        clock.Advance(TimeSpan.FromSeconds(5));
+        await Assert.ThrowsAsync<ApiException>(() => refresh);
         Assert.Equal(2, wire.Probes);
+    }
+
+    [Theory]
+    [InlineData(true, false, 2)]
+    [InlineData(false, true, 2)]
+    [InlineData(false, false, 1)]
+    public async Task PlaybackEndReadsOnceWhenThePlanOrConnectionWasLimited(bool planLimit, bool learnedLimit, int reads)
+    {
+        var clock = new RetestClock();
+        using var wire = new RetestWire(clock) { HasLimit = learnedLimit };
+        using var http = new HttpClient(wire);
+        var service = new PlaybackConnectionService(new PlaybackApi(Client(http)), clock);
+        await service.RefreshAsync("fixture", false, "ethernet", true);
+
+        service.SetMediaActive(true);
+        service.SetMediaActive(false);
+        await service.PlaybackEndedAsync("fixture", false, "ethernet", planLimit);
+        await service.PlaybackEndedAsync("fixture", false, "ethernet", false);
+        Assert.Equal(reads, wire.Reads);
+        Assert.Equal(0, wire.Probes);
+    }
+
+    [Fact]
+    public async Task CancelledMeasurementCanTryTheSameRetestAfterPlayback()
+    {
+        var clock = new RetestClock();
+        using var wire = new RetestWire(clock) { RetestAfter = clock.GetUtcNow(), BlockFirstProbe = true };
+        using var http = new HttpClient(wire);
+        var service = new PlaybackConnectionService(new PlaybackApi(Client(http)), clock);
+        var refresh = service.RefreshAsync("fixture", false, "ethernet", true);
+        clock.Advance(TimeSpan.FromSeconds(5));
+        await wire.ProbeStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        service.SetMediaActive(true);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => refresh);
+
+        service.SetMediaActive(false);
+        var afterPlayback = service.PlaybackEndedAsync("fixture", false, "ethernet", false);
+        clock.Advance(TimeSpan.FromSeconds(5));
+        await Assert.ThrowsAsync<ApiException>(() => afterPlayback);
+        Assert.Equal(2, wire.Probes);
+    }
+
+    [Theory]
+    [InlineData("read")]
+    [InlineData("manual")]
+    [InlineData("reset")]
+    public async Task FailedOperationRestoresTheLastKnownRetest(string operation)
+    {
+        var clock = new RetestClock();
+        using var wire = new RetestWire(clock) { RetestAfter = clock.GetUtcNow().AddMinutes(10) };
+        using var http = new HttpClient(wire);
+        var service = new PlaybackConnectionService(new PlaybackApi(Client(http)), clock);
+        await service.RefreshAsync("fixture", false, "ethernet", true);
+        if (operation == "read") wire.FailReads = true;
+
+        await Assert.ThrowsAsync<ApiException>(() => operation switch
+        {
+            "read" => service.RefreshAsync("fixture", false, "ethernet", false),
+            "manual" => service.TestAsync("fixture", false, "ethernet"),
+            _ => service.ResetAsync(),
+        });
+        Assert.True(clock.HasTimer);
+        Assert.Equal(wire.RetestAfter, service.State!.RetestAfter);
+        service.Retire();
     }
 
     [Fact]
     public async Task OlderConnectionWithAProvenReadingDoesNotScheduleAProbe()
     {
         var clock = new RetestClock();
-        using var wire = new RetestWire(clock);
+        using var wire = new RetestWire(clock) { SupportsRecovery = false };
         using var http = new HttpClient(wire);
         var service = new PlaybackConnectionService(new PlaybackApi(Client(http)), clock);
 
@@ -201,40 +289,49 @@ public sealed class ConnectionSpeedTestTests
     private sealed class RetestWire(RetestClock clock) : HttpMessageHandler
     {
         public DateTimeOffset? RetestAfter { get; set; }
+        public bool HasLimit { get; init; } = true;
+        public bool SupportsRecovery { get; init; } = true;
+        public bool BlockFirstProbe { get; init; }
+        public bool FailReads { get; set; }
         public TaskCompletionSource ProbeStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int Reads;
         public int Probes;
 
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var path = request.RequestUri!.AbsolutePath;
             if (path.EndsWith("/capabilities"))
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                return new(HttpStatusCode.OK)
                 {
-                    Content = new StringContent("""{"features":["connection_speed_v1","buffering_quality_v1"],"bandwidth_probe_url":"/probe"}""")
-                });
+                    Content = new StringContent(SupportsRecovery
+                        ? """{"features":["connection_speed_v1","buffering_quality_v1","connection_recovery_v1"],"bandwidth_probe_url":"/probe"}"""
+                        : """{"features":["connection_speed_v1","buffering_quality_v1"],"bandwidth_probe_url":"/probe"}""")
+                };
+            if (path.EndsWith("/learned-limit")) return new(HttpStatusCode.ServiceUnavailable);
             if (path.EndsWith("/connection"))
             {
                 Interlocked.Increment(ref Reads);
+                if (FailReads) return new(HttpStatusCode.ServiceUnavailable);
                 var now = clock.GetUtcNow();
                 var state = new Dictionary<string, object?>
                 {
                     ["probe"] = new { kbps = 16000, lower_bound = false, measured_at = now },
-                    ["learned_limit"] = new { kbps = 5000, observed_at = now.AddMinutes(-1), expires_at = now.AddMinutes(19) }
                 };
+                if (HasLimit) state["learned_limit"] = new { kbps = 5000, observed_at = now.AddMinutes(-1), expires_at = now.AddMinutes(19) };
                 if (RetestAfter is { } at) state["retest_after"] = at;
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                return new(HttpStatusCode.OK)
                 {
                     Content = new StringContent(System.Text.Json.JsonSerializer.Serialize(state))
-                });
+                };
             }
             Assert.Equal("/probe", path);
-            Interlocked.Increment(ref Probes);
+            var count = Interlocked.Increment(ref Probes);
             ProbeStarted.TrySetResult();
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+            if (BlockFirstProbe && count == 1) await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            return new(HttpStatusCode.TooManyRequests)
             {
                 Headers = { RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromSeconds(7)) }
-            });
+            };
         }
     }
 
@@ -242,14 +339,22 @@ public sealed class ConnectionSpeedTestTests
     {
         private DateTimeOffset _now = new(2026, 12, 12, 12, 0, 0, TimeSpan.Zero);
         private ScheduledTimer? _timer;
+        private TaskCompletionSource? _nextTimer;
 
         public bool HasTimer => _timer is { Disposed: false };
+        public Task WatchTimer()
+        {
+            _nextTimer = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            return _nextTimer.Task;
+        }
         public override DateTimeOffset GetUtcNow() => _now;
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
             Assert.False(HasTimer);
             Assert.Equal(Timeout.InfiniteTimeSpan, period);
-            return _timer = new ScheduledTimer(callback, state, _now + dueTime);
+            var timer = _timer = new ScheduledTimer(callback, state, _now + dueTime);
+            Interlocked.Exchange(ref _nextTimer, null)?.TrySetResult();
+            return timer;
         }
         public void Advance(TimeSpan amount)
         {
