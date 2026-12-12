@@ -280,7 +280,7 @@ public partial class PlaybackManager : IDisposable
             await RetireUnadoptedStartAsync(decision).ConfigureAwait(false);
             throw;
         }
-        _connectionFeatures = request.ClientFeatures.ToArray();
+        AcceptConnectionFeatures(request);
         _recoveryAttemptHistory.Reset();
         _currentPlanV3 = decision.PlaybackPlan;
         _clientCapabilitiesV3 = request.ClientCapabilities;
@@ -1002,7 +1002,7 @@ public partial class PlaybackManager : IDisposable
             if (replacement != null)
             {
                 _playbackAttemptIdV3 = replacement.PlaybackAttemptId;
-                _connectionFeatures = replacement.ClientFeatures.ToArray();
+                AcceptConnectionFeatures(replacement);
                 SessionRetirementPending = false;
                 StartProgressReporting();
             }

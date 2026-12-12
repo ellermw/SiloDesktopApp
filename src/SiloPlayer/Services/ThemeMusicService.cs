@@ -21,6 +21,7 @@ public sealed class ThemeMusicService : IThemeAudioSink, IDisposable
     private readonly PlayerService _playback;
     private readonly ThemeMusicSession _session;
     private MediaPlayer? _audio;
+    private IDisposable? _audioActivity;
     private CancellationTokenSource? _fade;
     private bool _stopImmediately;
     private DispatcherQueue? _dispatcher;
@@ -97,6 +98,7 @@ public sealed class ThemeMusicService : IThemeAudioSink, IDisposable
             }
             if (!Current()) return;
             if (capability.Value.State != "available" || capability.Value.Allowed == false) { Stop(); return; }
+            using var loading = _playback.AcquireThemeMusicActivity();
             await _session.SelectAsync(item.Themes, prefs.Loop, ct);
         }
         catch (OperationCanceledException) { }
@@ -116,19 +118,40 @@ public sealed class ThemeMusicService : IThemeAudioSink, IDisposable
     public void Load(ThemeAudioGrant grant, bool loop)
     {
         // This optional player advertises only formats Windows decodes; the server converts others to AAC.
-        StopAudio(); var player = _audio = new MediaPlayer { Volume = 0, IsLoopingEnabled = loop, IsVideoFrameServerEnabled = false };
+        StopAudio();
+        _audioActivity = _playback.AcquireThemeMusicActivity();
+        var player = _audio = new MediaPlayer { Volume = 0, IsLoopingEnabled = loop, IsVideoFrameServerEnabled = false };
         player.MediaEnded += (_, _) => _dispatcher?.TryEnqueue(async () =>
-        { if (_audio != player) return; try { await _session.EndedAsync(); } catch { Stop(); } });
+        {
+            if (_audio != player || player.IsLoopingEnabled) return;
+            using var loading = _playback.AcquireThemeMusicActivity();
+            ReleaseAudioActivity();
+            try { await _session.EndedAsync(); } catch { Stop(); }
+        });
         player.MediaFailed += (_, _) => _dispatcher?.TryEnqueue(() => { if (_audio == player) Stop(); });
         player.Source = MediaSource.CreateFromUri(new Uri(grant.Url)); player.Play();
         _ = FadeAsync(player, .35);
     }
-    public void Pause() { if (_audio is { } player) _ = FadeAsync(player, 0, () => player.Pause()); }
+    public void Pause() { if (_audio is { } player) _ = FadeAsync(player, 0, () => { player.Pause(); ReleaseAudioActivity(); }); }
     public void SetLoop(bool loop) { if (_audio != null) _audio.IsLoopingEnabled = loop; }
-    public void Resume() { if (_audio is { } player) { player.Play(); _ = FadeAsync(player, .35); } }
+    public void Resume()
+    {
+        if (_audio is not { } player) return;
+        _audioActivity ??= _playback.AcquireThemeMusicActivity();
+        player.Play();
+        _ = FadeAsync(player, .35);
+    }
     public void Suspend() { ++_generation; _session.Suspend(); }
     public void Interrupt() { if (_detailOwner != null) _suppressedOwner = _detailOwner; ++_generation; _stopImmediately = true; try { _session.Interrupt(); } finally { _stopImmediately = false; } }
-    private void StopAudio() { _fade?.Cancel(); var player = _audio; _audio = null; if (player == null) return; player.Pause(); player.Source = null; player.Dispose(); }
+    private void ReleaseAudioActivity() => Interlocked.Exchange(ref _audioActivity, null)?.Dispose();
+    private void StopAudio()
+    {
+        _fade?.Cancel();
+        var player = _audio;
+        _audio = null;
+        try { if (player != null) { player.Pause(); player.Source = null; player.Dispose(); } }
+        finally { ReleaseAudioActivity(); }
+    }
     void IThemeAudioSink.Stop()
     {
         if (_stopImmediately || _audio == null) { StopAudio(); return; }

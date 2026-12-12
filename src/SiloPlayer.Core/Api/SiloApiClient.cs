@@ -49,6 +49,7 @@ public partial class SiloApiClient
     public const string DefaultClientName = "Silo for Windows";
     public const string ClientFamily = "desktop";
     public event Action? ContextInvalidated;
+    internal event Action? ServerChanged;
     private long _requestStatusRevision;
     internal long RequestStatusRevision => Interlocked.Read(ref _requestStatusRevision);
     internal void InvalidateRequestStatus() => Interlocked.Increment(ref _requestStatusRevision);
@@ -400,6 +401,7 @@ public partial class SiloApiClient
             _profileId = null;
             _profileToken = null;
         }
+        ServerChanged?.Invoke();
     }
     public string BaseUrl
     {
