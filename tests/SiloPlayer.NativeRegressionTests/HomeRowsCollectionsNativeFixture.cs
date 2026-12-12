@@ -75,9 +75,11 @@ internal static class HomeRowsCollectionsNativeFixture
             // Route the Home Screen tab's profile reloads through the same wire as the gallery.
             var settings = new SettingsService(Program.ResultDirectory);
             var theme = new ThemeService(settings, settingsApi);
-            overrides[typeof(SettingsViewModel)] = new SettingsViewModel(settingsApi, new CatalogApi(client), new AuthApi(client),
+            var catalog = new CatalogApi(client);
+            overrides[typeof(CatalogApi)] = catalog;
+            overrides[typeof(SettingsViewModel)] = new SettingsViewModel(settingsApi, catalog, new AuthApi(client),
                 new HistoryImportApi(client), new WatchProvidersApi(client), auth, theme, settings, new AccessibilityService(settings, theme));
-            await DelayedAddRowAsync(parent, settingsApi, wire);
+            await DelayedAddRowAsync(parent, settingsApi, catalog, wire);
             Program.Log("PASS: row of collections on Home, Settings > Home Screen origin tags, the collections row editor and its library filter.");
         }
         finally
@@ -393,7 +395,7 @@ internal static class HomeRowsCollectionsNativeFixture
         public override long GetTimestamp() => Minutes * 60 * TimestampFrequency;
     }
 
-    private static async Task DelayedAddRowAsync(StackPanel parent, SettingsApi api, Wire wire)
+    private static async Task DelayedAddRowAsync(StackPanel parent, SettingsApi api, CatalogApi catalog, Wire wire)
     {
         var clock = new CatalogClock();
         typeof(SettingsApi).GetProperty("RecipeCatalogClock", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(api, clock);
@@ -415,6 +417,7 @@ internal static class HomeRowsCollectionsNativeFixture
         }
         var retiredDelay = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var tabDelay = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var libraryDelay = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         parent.Children.Add(page);
         try
         {
@@ -484,9 +487,27 @@ internal static class HomeRowsCollectionsNativeFixture
             Gallery()!.Hide();
             await cached.WaitAsync(TimeSpan.FromSeconds(5));
             await Until(() => Gallery() == null);
+
+            // The gallery closes before Recently Added loads the library choices for its form.
+            var configuring = Add();
+            await Until(ShowsRequestRows);
+            catalog.InvalidateLibraryCache();
+            wire.LibraryDelay = libraryDelay.Task;
+            Press(Gallery()!, "Recently Added");
+            await Until(() => wire.LibraryDelay == null && Gallery() == null);
+            Check(!configuring.IsCompleted, "Add row did not wait for the library lookup");
+            page.SelectSettingsSection("Subtitles");
+            Check(page.ActiveSettingsSection == "Subtitles", "did not leave Home Screen during configuration");
+            await OpenHomeAsync();
+            libraryDelay.SetResult();
+            bool FormOpen() => Popups(parent.XamlRoot).Any(popup => All<Grid>(popup).Any(grid => grid.Name == "HomeRowForm"));
+            await Until(() => configuring.IsCompleted || FormOpen());
+            Check(!FormOpen() && Gallery() == null, "a retired Add opened a dialog after loading libraries");
+            await configuring;
         }
         finally
         {
+            libraryDelay.TrySetResult();
             tabDelay.TrySetResult();
             retiredDelay.TrySetResult();
             wire.CatalogDelay?.TrySetResult();
@@ -672,11 +693,20 @@ internal static class HomeRowsCollectionsNativeFixture
         internal int CatalogReads;
         internal bool IncludeRequestRows;
         internal TaskCompletionSource? CatalogDelay;
+        internal Task? LibraryDelay;
+        private async Task<HttpResponseMessage> LibrariesAsync(CancellationToken cancellationToken)
+        {
+            // Hold only the selected recipe's lookup, not a subsequent tab reload.
+            if (Interlocked.Exchange(ref LibraryDelay, null) is { } delay) await delay.WaitAsync(cancellationToken);
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"items":[]}""", System.Text.Encoding.UTF8, "application/json") };
+        }
+
         private async Task<HttpResponseMessage> CatalogAsync(CancellationToken cancellationToken)
         {
             var delay = CatalogDelay;
             var body = IncludeRequestRows ? """
                 {"categories":[{"category":"library_staples","recipes":[
+                  {"type":"recently_added","category":"library_staples","presets":[{"key":"recently_added","display_name":"Recently Added","default_params":{}}]},
                   {"type":"requested_by_you","category":"library_staples","presets":[{"key":"requested_by_you","display_name":"Your Requests","default_params":{}}]},
                   {"type":"recently_requested","category":"library_staples","presets":[{"key":"recently_requested","display_name":"Recently Requested","default_params":{}}]}
                 ]}]}
@@ -690,6 +720,7 @@ internal static class HomeRowsCollectionsNativeFixture
         {
             var uri = request.RequestUri!;
             if (uri.AbsolutePath == "/api/v2/sections/recipes") return CatalogAsync(cancellationToken);
+            if (uri.AbsolutePath == "/api/v2/user/libraries") return LibrariesAsync(cancellationToken);
             if (uri.AbsolutePath is "/api/v2/profile/sections" or "/api/v2/profile/sections/settings")
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"items":[]}""", System.Text.Encoding.UTF8, "application/json") });
             if (uri.Host == "posters.fixture")

@@ -3424,7 +3424,7 @@ _webhookPlexAuthCts?.Cancel();
         {
             var catalog = await LoadAllowedRecipeCatalogAsync();
             if (!Current()) return;
-            var selected = await RecipeGalleryDialog.ShowAsync(root, catalog, CurrentHomePageLabel());
+            var selected = await RecipeGalleryDialog.ShowAsync(root, catalog, CurrentHomePageLabel(), Current);
             if (selected is null || !Current()) return;
 
             ViewModel.AddHomeSection(new SettingsSectionEntry

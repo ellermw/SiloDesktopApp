@@ -47,15 +47,16 @@ public static partial class RecipeGalleryDialog
 
     public static async Task<RecipeConfigurationResult?> ShowAsync(
         XamlRoot xamlRoot,
-        RecipeCatalogResponse catalog, string pageLabel = "Home")
+        RecipeCatalogResponse catalog, string pageLabel = "Home", Func<bool>? isCurrent = null)
     {
         while (true)
         {
+            if (isCurrent?.Invoke() == false) return null;
             var choice = await ShowGalleryAsync(xamlRoot, catalog);
-            if (choice is null)
+            if (choice is null || isCurrent?.Invoke() == false)
                 return null;
 
-            var configured = await ShowConfigurationAsync(xamlRoot, choice, pageLabel);
+            var configured = await ShowConfigurationAsync(xamlRoot, choice, pageLabel, isCurrent);
             if (configured.BackToGallery)
                 continue;
             return configured.Result;
@@ -514,7 +515,7 @@ public static partial class RecipeGalleryDialog
 
     private static async Task<ConfigurationDialogResult> ShowConfigurationAsync(
         XamlRoot xamlRoot,
-        RecipeChoice choice, string pageLabel)
+        RecipeChoice choice, string pageLabel, Func<bool>? isCurrent)
     {
         var config = new Dictionary<string, object>(choice.Preset.DefaultParams);
         // Saved data: the name starts as the preset's English name, whatever the interface language.
@@ -540,6 +541,7 @@ public static partial class RecipeGalleryDialog
         };
 
         await BuildParameterFieldsAsync(choice.Definition, config, paramHost, validation);
+        if (isCurrent?.Invoke() == false) return new ConfigurationDialogResult(false, null);
 
         using var backCancellation = new CancellationTokenSource();
         var root = new StackPanel { Spacing = 14 };
