@@ -1,5 +1,6 @@
 using System.Net;
 using System.Reflection;
+using System.Runtime.InteropServices.WindowsRuntime;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -8,6 +9,7 @@ using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Helpers;
@@ -34,7 +36,8 @@ internal static class SearchClearNativeFixture
         auth.SelectProfile("primary", profile: new() { Id = "primary", Name = "Primary", IsPrimary = true });
         var local = new SettingsService(Path.Combine(Program.ResultDirectory, "search-clear-settings"));
         var preferences = local.Load(); preferences.SiloCastEnabled = false; local.Save(preferences);
-        await using var services = new ServiceCollection()
+        // Not disposed: the unloaded page still resolves services as the run exits.
+        var services = new ServiceCollection()
             .AddSingleton(client).AddSingleton(http).AddSingleton(auth).AddSingleton(local)
             .AddSingleton<CredentialStore>().AddSingleton<AuthApi>().AddSingleton<SettingsApi>().AddSingleton<CatalogApi>()
             .AddSingleton<RequestsApi>().AddSingleton<NotificationsApi>().AddSingleton<PlaybackApi>()
@@ -63,7 +66,8 @@ internal static class SearchClearNativeFixture
             var own = Descendants(panel).OfType<Button>().Single(button => AutomationProperties.GetName(button) is "Clear search" or "Clear settings search");
             await CheckAsync(panel, box, own, "search-clear-settings", differences);
         }
-        finally { window.Close(); slot.SetValue(null, previous); }
+        // Unload the page while its own services are still in place.
+        finally { host.Children.Clear(); await Task.Delay(300); window.Close(); slot.SetValue(null, previous); }
         if (differences.Count > 0) throw new InvalidOperationException(string.Join("\n", differences));
         Program.Log("PASS: the Settings search shows one clear button for any text and keeps focus after clearing.");
     }
@@ -87,6 +91,8 @@ internal static class SearchClearNativeFixture
             var (builtIn, app) = (BuiltIn(), Own());
             Program.Log($"OBSERVATION {prefix} {name}: built-in clear buttons {builtIn}, app clear buttons {app}.");
             if (builtIn != 0 || app != expected) differences.Add($"{prefix} {name}: expected {expected} app button and no built-in one; drawn app {app}, built-in {builtIn}.");
+            // A button with room but no visible glyph is not a clear button.
+            if (expected == 1 && !await DrawsAsync(own)) differences.Add($"{prefix} {name}: the app's clear button draws nothing.");
             await MediaParityNativeFixture.CaptureAsync(capture, $"{prefix}-{name}.png");
         }
         await State("text", "playback", 1);
@@ -100,6 +106,15 @@ internal static class SearchClearNativeFixture
         ((IInvokeProvider)new ButtonAutomationPeer(own).GetPattern(PatternInterface.Invoke)!).Invoke(); await Task.Delay(300);
         if (box.Text != "" || !ReferenceEquals(Focused(), box))
             differences.Add($"{prefix}: clearing must empty the field and put focus back in it (text '{box.Text}', focused {Focused()?.GetType().Name}).");
+    }
+
+    private static async Task<bool> DrawsAsync(UIElement element)
+    {
+        var bitmap = new RenderTargetBitmap(); await bitmap.RenderAsync(element);
+        if (bitmap.PixelWidth == 0 || bitmap.PixelHeight == 0) return false;
+        var pixels = (await bitmap.GetPixelsAsync()).ToArray();
+        for (var alpha = 3; alpha < pixels.Length; alpha += 4) if (pixels[alpha] > 128) return true;
+        return false;
     }
 
     private static IEnumerable<DependencyObject> Descendants(DependencyObject root)
