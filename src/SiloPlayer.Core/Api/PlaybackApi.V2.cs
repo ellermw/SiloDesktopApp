@@ -10,6 +10,7 @@ public partial class PlaybackApi
     // Keep the authority and installation of each attempt, including superseded
     // sessions still awaiting stop. Never relabel an old session after a server switch.
     private readonly ConcurrentDictionary<string, SessionState> _sessions = new();
+    private readonly Dictionary<TaskCompletionSource, ApiIdentityContext> _planSummaries = new();
     private readonly ConcurrentQueue<string> _retiredSessions = new();
     private const int RetainedStopAttempts = 64;
 
@@ -31,6 +32,8 @@ public partial class PlaybackApi
         var authority = expectedIdentityContext ?? client.CaptureIdentityContext();
         if (!client.IsCurrentIdentityContext(authority))
             throw new OperationCanceledException("Playback start owner changed.", ct);
+        await WaitForPlanSummariesAsync(authority, ct).ConfigureAwait(false);
+        EnsureAuthority(authority);
         // Validate the accepted identity at entry, then bind delivery and retries
         // atomically to this identity. An access/cache refresh is not an account
         // or profile departure and must not abandon an accepted start.
@@ -208,9 +211,7 @@ public partial class PlaybackApi
     {
         var state = Session(session.SessionId);
         if (eventName == "plan_summary" && !state.SummaryEnabled) return;
-        // Best effort telemetry is sent once; 202 is queue acknowledgement, and
-        // retrying a dropped event must never delay playback or teardown.
-        await client.SendIdentityBoundNoContentAsync(state.Context, HttpMethod.Post, "/api/v2/playback/route-events", new Dictionary<string, object?>
+        var body = new Dictionary<string, object?>
         {
             ["installation_id"] = state.InstallationId,
             ["event_id"] = Guid.NewGuid().ToString(),
@@ -221,8 +222,38 @@ public partial class PlaybackApi
             ["plan_attempt_key"] = session.PlanAttemptKey,
             ["event"] = eventName,
             ["diagnostics"] = diagnostics ?? new Dictionary<string, string>(),
-        }, ct).ConfigureAwait(false);
-        EnsureAuthority(state.Context);
+        };
+        TaskCompletionSource? summary = null;
+        if (eventName == "plan_summary")
+        {
+            summary = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            lock (_planSummaries) _planSummaries.Add(summary, state.Context);
+        }
+        try
+        {
+            await client.SendIdentityBoundNoContentAsync(state.Context, HttpMethod.Post, "/api/v2/playback/route-events", body, ct).ConfigureAwait(false);
+            EnsureAuthority(state.Context);
+        }
+        finally
+        {
+            if (summary != null)
+            {
+                lock (_planSummaries) _planSummaries.Remove(summary);
+                summary.TrySetResult(); // Even a failed report has settled.
+            }
+        }
+    }
+
+    private async Task WaitForPlanSummariesAsync(ApiIdentityContext owner, CancellationToken ct)
+    {
+        Task[] pending;
+        lock (_planSummaries)
+        {
+            if (_planSummaries.Count == 0) return;
+            pending = _planSummaries.Where(pair => pair.Value == owner).Select(pair => pair.Key.Task).ToArray();
+        }
+        try { await Task.WhenAll(pending).WaitAsync(TimeSpan.FromSeconds(1), ct).ConfigureAwait(false); }
+        catch (TimeoutException) { /* Diagnostics must not stall playback. */ }
     }
 
     private SessionState Session(string sessionId)

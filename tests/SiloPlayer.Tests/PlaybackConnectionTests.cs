@@ -48,6 +48,28 @@ public sealed class PlaybackConnectionTests
         await api.ReportRouteEventAsync(new() { SessionId = started.SessionId!, PlanId = "plan", PlaybackAttemptId = "attempt" }, "plan_summary");
         Assert.Equal(current, wire.Requests.Any(r => r.Path.EndsWith("/route-events")));
     }
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SuccessorStartAndRecoveryReadWaitForEndingSummary(bool start)
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var wire = new Wire { Current = true, SummaryResponse = release.Task };
+        var api = new PlaybackApi(Client(wire));
+        var session = await api.StartPlaybackV3Async(new() { FileId = 42, ClientFeatures = ["playback_plan_summary_v1"] });
+        var summary = api.ReportRouteEventAsync(new() { SessionId = session.SessionId!, PlanId = "plan", PlaybackAttemptId = "attempt" }, "plan_summary");
+        await wire.SummaryStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Contains(wire.Requests, r => r.Path.EndsWith("/route-events"));
+        Task next = start ? api.StartPlaybackV3Async(new() { FileId = 43 })
+            : PlaybackConnectionService.For(api).PlaybackEndedAsync("fixture", true, "wifi", true);
+        Assert.False(next.IsCompleted);
+        Assert.Single(wire.Requests.Where(r => r.Path.EndsWith("/start")));
+        Assert.DoesNotContain(wire.Requests, r => r.Path.EndsWith("/connection"));
+        release.SetResult();
+        await Task.WhenAll(summary, next).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(start ? 2 : 1, wire.Requests.Count(r => r.Path.EndsWith("/start")));
+        Assert.Equal(start ? 0 : 1, wire.Requests.Count(r => r.Path.EndsWith("/connection")));
+    }
     [Fact] public async Task AmbiguousReplanRetriesTheExactBodyAndRequestId()
     {
         using var wire = new Wire { Current = true, InterruptReplan = true };
@@ -220,6 +242,8 @@ public sealed class PlaybackConnectionTests
     {
         public bool Current, InterruptReplan, MissingBufferingPreference;
         public bool SupportsRecovery, LimitedStart, ReplaceOnReplan;
+        public Task? SummaryResponse { get; init; }
+        public TaskCompletionSource SummaryStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public List<(string Path, JsonElement Body)> Requests { get; } = [];
         public List<(string Path,string Query)> Queries { get; }=[];
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -227,6 +251,11 @@ public sealed class PlaybackConnectionTests
             var path = request.RequestUri!.AbsolutePath;
             Queries.Add((path,request.RequestUri.Query));
             Requests.Add((path, JsonDocument.Parse(request.Content == null ? "{}" : await request.Content.ReadAsStringAsync(ct)).RootElement.Clone()));
+            if (path.EndsWith("/route-events") && SummaryResponse != null)
+            {
+                SummaryStarted.TrySetResult();
+                await SummaryResponse.WaitAsync(ct);
+            }
             if (path.EndsWith("/replan") && InterruptReplan && Requests.Count(r => r.Path.EndsWith("/replan")) == 1) throw new HttpRequestException("Ambiguous response loss");
             var payload = path switch
             {

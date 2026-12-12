@@ -50,8 +50,7 @@ public partial class PlayerService
             var network = PlaybackConnectionNetwork.Capture();
             var observer = PlaybackConnectionService.For(authority.PlaybackApi);
             if (playbackEnded)
-                await observer.PlaybackEndedAsync(network.Key, network.Metered, network.Transport,
-                    limitedOwner is { } owner && authority.ApiClient.IsCurrentIdentityContext(owner));
+                await observer.PlaybackEndedAsync(network.Key, network.Metered, network.Transport, limitedOwner);
             else
                 await observer.RefreshAsync(network.Key, network.Metered, network.Transport, true);
         }
@@ -65,6 +64,7 @@ public partial class PlayerService
     }
     private void OnPlaybackNetworkChanged(object sender) => RefreshConnectionObservation();
     private void RetireConnectionObservation() => PlaybackConnectionService.For(_localAuthority.PlaybackApi).Retire();
+    internal IDisposable AcquireThemeMusicActivity() => PlaybackConnectionService.For(_localAuthority.PlaybackApi).AcquireMediaActivity();
     private void SetConnectionMediaActive(bool active)
     {
         PlaybackConnectionService.For(_localAuthority.PlaybackApi).SetMediaActive(active);
