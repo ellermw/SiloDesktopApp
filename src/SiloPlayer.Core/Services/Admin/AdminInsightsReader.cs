@@ -102,6 +102,9 @@ public sealed class AdminInsightsReader<T> : IDisposable where T : class
     public Task Request(string key, Func<CancellationToken, Task<T>> load, bool force = false)
     {
         if (_disposed || !_lease.IsCurrent) return Task.CompletedTask;
+        if (force)
+            foreach (var (cachedKey, cached) in _entries)
+                if (cachedKey != key && cached.InFlight == null) cached.AttemptedAt = DateTimeOffset.MinValue;
         var keyChanged = _key != key;
         if (_key != null && keyChanged) _placeholder = _keepPrevious ? View.Data : null;
         _key = key;

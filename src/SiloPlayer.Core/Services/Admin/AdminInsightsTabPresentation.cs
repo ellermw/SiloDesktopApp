@@ -49,7 +49,7 @@ public static class AdminInsightsPlaybackPresentation
         ("total_count", coverage.TotalSessions),
     ];
 
-    public static IReadOnlyList<AdminInsightsKpi> Kpis(AdminInsightsActivity data)
+    public static IReadOnlyList<AdminInsightsKpi> Kpis(AdminInsightsActivity data, Func<DateTimeOffset, string>? formatTimestamp = null)
     {
         var summary = data.Summary;
         var partial = AdminInsightsRules.ShowWatchTimeNotice(data.Coverage);
@@ -69,7 +69,7 @@ public static class AdminInsightsPlaybackPresentation
             new(AdminInsightsText.T("web.admin.insights.activity.kpi.peakStreams"), AdminInsightsNumbers.Count(summary.PeakConcurrentStreams),
                 string.IsNullOrEmpty(summary.PeakConcurrentAt)
                     ? AdminInsightsText.T("web.admin.insights.activity.kpi.peakStreamsNone")
-                    : AdminInsightsText.T("web.admin.insights.activity.kpi.peakStreamsAt", ("date", AdminInsightsRules.FormatShortTimestamp(summary.PeakConcurrentAt))),
+                    : AdminInsightsText.T("web.admin.insights.activity.kpi.peakStreamsAt", ("date", AdminInsightsRules.FormatShortTimestamp(summary.PeakConcurrentAt, format: formatTimestamp))),
                 ActivityTone.Info),
         ];
     }

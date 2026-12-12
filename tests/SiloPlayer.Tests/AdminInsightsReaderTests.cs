@@ -52,6 +52,18 @@ public sealed class AdminInsightsReaderTests : IDisposable
     }
 
     [Fact]
+    public async Task RefreshMakesOtherCachedKeysStale()
+    {
+        var reads = new List<string>();
+        using var reader = Reader();
+        await reader.Request("a", Returns("a1", reads));
+        await reader.Request("b", Returns("b1", reads));
+        await reader.Request("b", Returns("b2", reads), force: true);
+        await reader.Request("a", Returns("a2", reads));
+        Assert.Equal(["a1", "b1", "b2", "a2"], reads);
+    }
+
+    [Fact]
     public async Task RefreshReadsAgainWhateverTheAgeAndKeepsTheResultOnScreenWhileItRuns()
     {
         var gate = new TaskCompletionSource<Result>();

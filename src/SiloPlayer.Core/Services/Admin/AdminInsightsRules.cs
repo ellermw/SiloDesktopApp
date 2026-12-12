@@ -231,10 +231,14 @@ public static class AdminInsightsRules
     }
 
     /// <summary>A local date and time for an instant; a dash for none, the input as sent when unparsable (official <c>formatShortTimestamp</c>).</summary>
-    public static string FormatShortTimestamp(string? iso, CultureInfo? culture = null)
+    public static string FormatShortTimestamp(string? iso, CultureInfo? culture = null, Func<DateTimeOffset, string>? format = null)
     {
         if (string.IsNullOrEmpty(iso)) return EmDash;
-        return TryParseInstant(iso, out var instant) ? instant.ToLocalTime().ToString("g", culture ?? CultureInfo.CurrentCulture) : iso;
+        if (!TryParseInstant(iso, out var instant)) return iso;
+        if (format != null) return format(instant);
+        var local = instant.ToLocalTime();
+        culture ??= CultureInfo.CurrentCulture;
+        return local.ToString("d", culture) + ", " + local.ToString("T", culture);
     }
 
     /// <summary>

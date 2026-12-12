@@ -424,7 +424,9 @@ public sealed class AdminInsightsRulesTests
         Assert.Equal("not a date", AdminInsightsRules.FormatShortCalendarDate("not a date", En));
         Assert.Equal("—", AdminInsightsRules.FormatShortTimestamp(null, En));
         Assert.Equal("junk", AdminInsightsRules.FormatShortTimestamp("junk", En));
-        Assert.NotEqual("—", AdminInsightsRules.FormatShortTimestamp("2026-11-24T12:00:00Z", En));
+        var local = DateTimeOffset.Parse("2026-11-24T12:00:00Z").ToLocalTime();
+        Assert.Equal(local.ToString("d", En) + ", " + local.ToString("T", En), AdminInsightsRules.FormatShortTimestamp("2026-11-24T12:00:00Z", En));
+        Assert.Equal("preferred format", AdminInsightsRules.FormatShortTimestamp("2026-11-24T12:00:00Z", format: _ => "preferred format"));
     }
 
     // ── Heatmap and weekday / hour totals ────────────────────
