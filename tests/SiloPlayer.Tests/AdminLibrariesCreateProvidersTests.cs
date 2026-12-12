@@ -2,6 +2,7 @@ using System.Net;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using SiloPlayer.Core.Services.Admin;
+using static SiloPlayer.Tests.AdminLibrariesTests;
 
 namespace SiloPlayer.Tests;
 
