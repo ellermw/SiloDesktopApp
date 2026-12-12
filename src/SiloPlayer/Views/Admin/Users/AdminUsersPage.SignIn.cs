@@ -31,7 +31,7 @@ public sealed partial class AdminUsersPage
         var password = new List<UIElement>
         {
             Text(T(user.Flag("password_login") ? "web.admin.common.adminUserSignIn.password.on" : "web.admin.common.adminUserSignIn.password.off", ("username", username)), 14),
-            Text(T(user.Flag("password_login") ? "web.admin.common.adminUserSignIn.password.connectingTurnsOff" : "web.admin.common.adminUserSignIn.password.settingTurnsOn"), 12, true),
+            Text(T(user.Flag("password_login") ? "web.admin.common.adminUserSignIn.password.connectingTurnsOff" : Manage && !PasswordManage ? "web.admin.common.adminUserSignIn.password.ownerOnly" : "web.admin.common.adminUserSignIn.password.settingTurnsOn"), 12, true),
         };
         if (user.Flag("password_change_required"))
             password.Add(TintedBadge(T("web.admin.users.detail.header.temporaryPassword"), AdminMonitorUi.Amber500, AdminMonitorUi.Amber300));
@@ -39,7 +39,6 @@ public sealed partial class AdminUsersPage
         if (Manage)
         {
             if (PasswordManage) passwordActions.Children.Add(Wire(ActionButton(user.Text("id") == _review.Viewer.Text("id") ? T("admin.native.users.signin.setMyPassword") : T("admin.native.users.signin.setPassword")), SetPasswordAsync));
-            else password.Add(Text(T("admin.native.users.signin.ownerOnly"), 12, true));
             if (_review.Viewer.Flag("is_owner") && user.Text("role") == "admin" && AdminUsersRules.Feature(Document("external-capabilities"), "break_glass"))
                 passwordActions.Children.Add(Wire(ActionButton(T("admin.native.users.signin.breakGlass")), EditBreakGlassAsync));
         }
