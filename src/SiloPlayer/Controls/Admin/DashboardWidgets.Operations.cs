@@ -222,7 +222,7 @@ internal sealed class NowPlayingWidget : DashboardWidgetView
         };
     }
 
-    private bool CanTickPositions => IsLoaded && Store.IsCurrent && Store.CanPollDashboard && _livePositions.Count > 0;
+    private bool CanTickPositions => IsLoaded && Store.IsCurrent && Store.CanApplyRealtimeUpdates && _livePositions.Count > 0;
 
     internal void SyncPositionTimer()
     {

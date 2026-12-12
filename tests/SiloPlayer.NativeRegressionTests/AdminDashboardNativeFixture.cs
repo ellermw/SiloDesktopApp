@@ -759,6 +759,17 @@ internal static partial class AdminDashboardNativeFixture
             Check(PositionText(playingTime) == "10:11 / 2:00:00" && ReferenceEquals(Position(Cards(nowPlaying)[0]), playingTime) &&
                 Name(playingTime)?.StartsWith("10:11 / 2:00:00", StringComparison.Ordinal) == true,
                 "the scheduled tick updates the existing position label and accessible name");
+            int SessionReads() => server.Reads.Count(path => path.StartsWith("/api/v2/admin/sessions", StringComparison.Ordinal));
+            var reads = SessionReads();
+            page.SetHostActivity(visible: true, focused: false);
+            clock.Now = originalTime.AddSeconds(2);
+            await Until(() => PositionText(playingTime) == "10:12 / 2:00:00");
+            Check(positionTimer.IsEnabled && PositionText(playingTime) == "10:12 / 2:00:00" &&
+                Name(playingTime)?.StartsWith("10:12 / 2:00:00", StringComparison.Ordinal) == true && SessionReads() == reads,
+                "visible, unfocused Now Playing advances the label and accessible name without a session read");
+            page.SetHostActivity(visible: false, focused: false);
+            Check(!positionTimer.IsEnabled, "hiding the dashboard stops the position clock");
+            page.SetHostActivity(visible: true, focused: true);
             clock.Now = originalTime.AddSeconds(51); // The observation was already ten seconds old.
             await Until(() => PositionText(playingTime) == "11:00 / 2:00:00");
             Check(PositionText(playingTime) == "11:00 / 2:00:00", "the position clock reaches the cap independently of the label clock");
