@@ -62,7 +62,7 @@ public sealed partial class AdminNodesPage
         var editor = new AdminPlaybackNodeEditor(type, target, _group ?? "");
         string? clusterHwAccel = null;
         try { clusterHwAccel = (await App.Services.GetRequiredService<AdminServerSettingsStore>().GetEffectiveAsync(owner)).Values.GetValueOrDefault("playback.hw_accel"); } catch { }
-        if (!owner.IsCurrent || _dialog != null) return;
+        if (!owner.IsCurrent || _dialog != null || controller.State.ReviewRequired) return;
         var content = new StackPanel { Spacing = 16 }; var error = U.Text("", 13); error.Foreground = new SolidColorBrush(Danger); AutomationProperties.SetLiveSetting(error, AutomationLiveSetting.Polite);
         var fields = new Dictionary<string, Control>(); var locked = new HashSet<Control>(); var picker = new StackPanel { Spacing = 8 }; var syncing = false; var pending = false; var saved = false;
         // What the container form held when it opened: switching to the Mac and back starts it afresh, as the web's remount does.
@@ -103,7 +103,16 @@ public sealed partial class AdminNodesPage
         // Official #6078: the path mappings follow source access and show only while the node reads its own library mount; rows stay in memory while hidden.
         var canPaths = !proxy && controller.State.Capabilities is { Available: true, PathMappings: true };
         ContentDialog? dialogRef = null; PathMappingsSection? mappings = null; var pathsRequested = false;
-        void PathsChanged() { mappings?.Update(); if (dialogRef != null && !pending) dialogRef.IsPrimaryButtonEnabled = !controller.State.ReviewRequired && !editor.PathMappingsIncomplete(canPaths); }
+        NodeKindPicker? kinds = null; MacPane? pane = null;
+        void UpdateSave()
+        {
+            if (dialogRef == null || pending || pane != null) return;
+            var state = controller.State;
+            dialogRef.PrimaryButtonText = T(state.Loading ? "web.admin.nodes.page.loading" : "common.save");
+            dialogRef.IsPrimaryButtonEnabled = !state.Loading && !state.Busy && !state.ReviewRequired && !editor.PathMappingsIncomplete(canPaths);
+            if (kinds != null) kinds.Enabled = !state.ReviewRequired;
+        }
+        void PathsChanged() { mappings?.Update(); UpdateSave(); }
         if (canSource) Select("source_access", "source_access", T("web.admin.nodes.form.sourceAccess"),editor.SourceAccess,
             [("local", T("web.admin.nodes.form.sourceAccessLocal")), ("core", T("web.admin.nodes.form.sourceAccessCore"))], value => { editor.SourceAccess = value; PathsChanged(); LoadLibraryPaths(); }, T("web.admin.nodes.form.sourceAccessHelp"));
         void LoadLibraryPaths()
@@ -142,7 +151,7 @@ public sealed partial class AdminNodesPage
         content.Children.Add(error);
         // Official #6203: adding a transcode node offers a Mac as well, against a server that can pair one.
         var offerMac = target == null && !proxy && CanPairMac && XamlRoot != null;
-        var macHost = new StackPanel { Visibility = Visibility.Collapsed }; NodeKindPicker? kinds = null; MacPane? pane = null; Action<bool>? chooseKind = null;
+        var macHost = new StackPanel { Visibility = Visibility.Collapsed }; Action<bool>? chooseKind = null;
         var body = new StackPanel { Spacing = 16 };
         if (offerMac) { kinds = new NodeKindPicker(XamlRoot!, body, mac => chooseKind?.Invoke(mac)); body.Children.Add(kinds.Root); }
         body.Children.Add(content); body.Children.Add(macHost);
@@ -157,23 +166,24 @@ public sealed partial class AdminNodesPage
         dialog.Resources["ContentDialogMaxWidth"] = offerMac ? 576d : 512d; dialogRef = dialog; PathsChanged();
         chooseKind = mac =>
         {
-            if (mac == (pane != null) || pending || !owner.IsCurrent) return;
+            if (mac == (pane != null) || pending || !owner.IsCurrent || controller.State.ReviewRequired) return;
             if (mac)
             {
-                pane = ShowMacPane(dialog, controller, owner, stage => { kinds!.Enabled = stage != MacStage.Creating; kinds.Root.Visibility = stage == MacStage.Paired ? Visibility.Collapsed : Visibility.Visible; });
+                pane = ShowMacPane(dialog, controller, owner, stage => { kinds!.Enabled = stage != MacStage.Creating && !controller.State.ReviewRequired; kinds.Root.Visibility = stage == MacStage.Paired ? Visibility.Collapsed : Visibility.Visible; });
                 macHost.Children.Add(pane.Root); content.Visibility = Visibility.Collapsed; macHost.Visibility = Visibility.Visible;
                 return;
             }
             pane!.Close(); pane = null; macHost.Children.Clear(); macHost.Visibility = Visibility.Collapsed; content.Visibility = Visibility.Visible;
             foreach (var reset in resets) reset(); error.Text = "";
-            dialog.PrimaryButtonText = T("common.save"); dialog.CloseButtonText = T("common.cancel"); dialog.DefaultButton = ContentDialogButton.Close; PathsChanged();
+            dialog.CloseButtonText = T("common.cancel"); dialog.DefaultButton = ContentDialogButton.Close; PathsChanged();
         };
         dialog.SecondaryButtonClick += async (_, args) => { args.Cancel = true; if (pane != null) await pane.Revoke(); };
         dialog.Closing += (_, args) => { if (pending && owner.IsCurrent) args.Cancel = true; };
         dialog.PrimaryButtonClick += async (_, args) =>
         {
-            args.Cancel = true; if (pending || !owner.IsCurrent) return;
+            args.Cancel = true; if (pending || !owner.IsCurrent || controller.State.ReviewRequired) return;
             if (pane != null) { await pane.Create(); return; }
+            if (controller.State is { Loading: true } or { Busy: true }) { UpdateSave(); return; }
             IReadOnlyDictionary<string, object?> body;
             try { body = editor.Capture(canSource, canPaths); } catch (ArgumentException failure) { error.Text = failure.Message; return; }
             // Every field the node declares is read-only: nothing is left to save, so nothing is sent.
@@ -183,13 +193,16 @@ public sealed partial class AdminNodesPage
             {
                 saved = target == null ? await controller.CreateAsync(body) : await controller.UpdateAsync(target, body);
                 // A refused write keeps the draft on screen with the server's reason; a saved one closes below.
-                error.Text = saved ? "" : controller.State.Error ?? "";
+                error.Text = saved ? "" : controller.State.Error ?? "Nothing was sent. Reload nodes and reopen the dialog before trying again.";
             }
-            finally { pending = false; dialog.PrimaryButtonText = T("common.save"); dialog.IsPrimaryButtonEnabled = !controller.State.ReviewRequired && !editor.PathMappingsIncomplete(canPaths); foreach (var (_, control) in fields) control.IsEnabled = !locked.Contains(control); picker.IsHitTestVisible = true; if (kinds != null) kinds.Enabled = true; if (mappings != null) mappings.Root.IsHitTestVisible = true; }
+            finally { pending = false; UpdateSave(); foreach (var (_, control) in fields) control.IsEnabled = !locked.Contains(control); picker.IsHitTestVisible = true; if (mappings != null) mappings.Root.IsHitTestVisible = true; }
             if (saved || !owner.IsCurrent) dialog.Hide();
         };
+        // A refused pairing can still be refreshing the node list after the Mac pane is gone.
+        void NodesChanged() => DispatcherQueue.TryEnqueue(() => UpdateSave());
+        controller.Changed += NodesChanged;
         try { await ShowDialog(dialog, owner); }
-        finally { pane?.Close(); pane = null; kinds?.Detach(); }
+        finally { controller.Changed -= NodesChanged; pane?.Close(); pane = null; kinds?.Detach(); }
         syncing = true; foreach (var box in fields.Values.OfType<TextBox>()) box.Text = ""; picker.Children.Clear(); mappings?.Clear(); dialogRef = null;
         editor.Name = editor.Url = editor.PublicUrl = editor.Group = editor.HwDeviceOverride = "";
         if (saved && target == null && !proxy && controller.State.Capabilities is { Available: true, NodeKeys: true } && controller.State.CreatedNode is { } created && owner.IsCurrent)

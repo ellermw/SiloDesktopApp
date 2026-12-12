@@ -29,6 +29,7 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
         internal readonly List<(string Method, string Path, string Body)> Requests = [];
         internal readonly Dictionary<string, JsonObject> Rows = new(StringComparer.Ordinal);
         internal bool Current, FailConnections, AddOnConfirm = true; internal string State = "pending"; internal string? Failure; internal int Pairings; internal TaskCompletionSource? HoldCreate;
+        internal bool RefusePairing, DropNodeCreate; internal TaskCompletionSource? HoldList;
         internal int Count(string method, string suffix) => Requests.Count(request => request.Method == method && request.Path.EndsWith(suffix, StringComparison.Ordinal));
         internal string BodyOf(string method, string suffix) => Requests.Last(request => request.Method == method && request.Path.EndsWith(suffix, StringComparison.Ordinal)).Body;
         internal MacServer()
@@ -58,6 +59,7 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
             if (path == "/api/v2/libraries") return Text("{\"items\":[{\"id\":\"1\",\"name\":\"Movies\",\"paths\":[\"/mnt/media/movies\",\"/mnt/media/tv\"]},{\"id\":\"2\",\"name\":\"Music\",\"paths\":[\"/mnt/music\"]}]}");
             if (path == "/api/v2/admin/node-pairings" && request.Method == HttpMethod.Post)
             {
+                if (RefusePairing) return Text("{\"type\":\"https://siloserver.org/docs/api/v2/problems/capability_not_configured\",\"title\":\"Capability not configured\",\"status\":409,\"detail\":\"This server build has no macOS node to install.\"}", HttpStatusCode.Conflict);
                 if (HoldCreate is { } hold) await hold.Task.WaitAsync(ct);
                 Pairings++; State = "pending"; Failure = null; var name = JsonNode.Parse(body)!["name"]!.GetValue<string>();
                 return Text("{\"id\":\"pair-" + Pairings + "\",\"state\":\"pending\",\"name\":\"" + JsonEncodedText.Encode(name) + "\",\"core_url\":\"http://192.168.1.20:8090\",\"address_mode\":\"automatic\",\"binary_sha256\":\"00\",\"expires_at\":\"2026-12-10T12:00:00Z\",\"command\":\"" + MacCommand + Pairings + "\",\"pairing_text\":\"" + MacPairingText + Pairings + "\"}", HttpStatusCode.Created);
@@ -68,7 +70,12 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
                 if (State == "confirmed" && AddOnConfirm && !Rows.ContainsKey("n-new-mac")) Rows["n-new-mac"] = NodesServer.Row("n-new-mac", "Mac", "transcode", ",\"key_issued\":true,\"deployment_managed\":false,\"env_managed\":[],\"source_access\":\"local\"");
                 return Text("{\"id\":\"" + segments[^1] + "\",\"state\":\"" + State + "\",\"name\":\"Mac\",\"core_url\":\"http://192.168.1.20:8090\",\"address_mode\":\"automatic\",\"binary_sha256\":\"00\",\"expires_at\":\"2026-12-10T12:00:00Z\"" + (Failure == null ? "" : ",\"failure\":\"" + Failure + "\"") + "}");
             }
-            if (request.Method == HttpMethod.Get && path.EndsWith("/nodes")) return Text("{\"items\":[" + string.Join(",", Rows.Values.Select(Served)) + "]}");
+            if (request.Method == HttpMethod.Get && path.EndsWith("/nodes"))
+            {
+                if (HoldList is { } list) await list.Task.WaitAsync(ct);
+                return Text("{\"items\":[" + string.Join(",", Rows.Values.Select(Served)) + "]}");
+            }
+            if (DropNodeCreate && request.Method == HttpMethod.Post && path.EndsWith("/nodes")) throw new HttpRequestException("synthetic lost acknowledgement");
             if (id == null || !Rows.TryGetValue(id, out var row)) return Text("{\"items\":[]}");
             if (request.Method == HttpMethod.Put)
             {
@@ -258,6 +265,36 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
             puts = server.Count("PUT", "/n-gpu"); Invoke(DialogButton(dialog, "Save")); await Until(() => !dialog.IsLoaded && server.Count("PUT", "/n-gpu") == puts + 1, "[nodes mac] plain edit saved");
             using (var update = JsonDocument.Parse(server.BodyOf("PUT", "/n-gpu"))) Check(update.RootElement.GetProperty("path_mappings").GetArrayLength() == 0, "[nodes mac] an edit of a node without mappings sends an empty list");
             await Until(() => NodeIdle(nodes), "[nodes mac] settled after the plain save");
+
+            // A refused pairing reloads nodes. Returning to the container must not silently lose a Save during that read.
+            dialog = await OpenMac("[nodes mac] Mac choice opened for a refusal");
+            await Until(() => dialog.IsPrimaryButtonEnabled, "[nodes mac] ready for a refusal");
+            var list = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var nodeReads = server.Count("GET", "/nodes"); server.HoldList = list; server.RefusePairing = true;
+            try
+            {
+                Invoke(DialogButton(dialog, "Create pairing"));
+                await Until(() => controller().State.Loading && server.Count("GET", "/nodes") > nodeReads && Find<RadioButton>(dialog, "NodeKind_container").IsEnabled, "[nodes mac] refused pairing is refreshing nodes");
+                Find<RadioButton>(dialog, "NodeKind_container").IsChecked = true;
+                Find<TextBox>(dialog, "Node_name").Text = "New GPU"; Find<TextBox>(dialog, "Node_url").Text = "http://10.0.0.9:8082";
+                Check(!dialog.IsPrimaryButtonEnabled && dialog.PrimaryButtonText == AdminPlaybackAdministrationText.T("web.admin.nodes.page.loading") && server.Count("POST", "/nodes") == nodePosts, "[nodes mac] container Save waits visibly for the refresh");
+            }
+            finally { server.RefusePairing = false; server.HoldList = null; list.TrySetResult(); }
+            await Until(() => dialog.IsPrimaryButtonEnabled && dialog.PrimaryButtonText == "Save" && !controller().State.Loading, "[nodes mac] Save returns when the refresh settles");
+
+            // An unconfirmed container create locks both kinds, not just Save, until an explicit reload.
+            var pairingPosts = server.Count("POST", "/node-pairings"); nodeReads = server.Count("GET", "/nodes"); server.DropNodeCreate = true;
+            Invoke(DialogButton(dialog, "Save"));
+            var unconfirmed = AdminPlaybackAdministrationText.T("web.admin.nodes.hooks.nodes.changeUnconfirmed");
+            await Until(() => controller().State.ReviewRequired && HoldsText(dialog, unconfirmed), "[nodes mac] lost container acknowledgement requires review");
+            server.DropNodeCreate = false; macKind = Find<RadioButton>(dialog, "NodeKind_mac");
+            Check(server.Count("POST", "/nodes") == nodePosts + 1 && !dialog.IsPrimaryButtonEnabled && !macKind.IsEnabled && !Find<RadioButton>(dialog, "NodeKind_container").IsEnabled, "[nodes mac] review holds Save and both kind choices");
+            macKind.IsChecked = true;
+            Check(dialog.PrimaryButtonText == "Save" && HoldsText(dialog, unconfirmed) && !All(dialog).OfType<TextBox>().Any(b => AutomationProperties.GetAutomationId(b) == "AddMacName"), "[nodes mac] even a programmatic selection cannot replace the review message");
+            Invoke(DialogButton(dialog, "Cancel")); await Until(() => !dialog.IsLoaded, "[nodes mac] unconfirmed editor closed");
+            Check(controller().State.ReviewRequired && server.Count("GET", "/nodes") == nodeReads && server.Count("POST", "/node-pairings") == pairingPosts, "[nodes mac] no pairing or automatic reload bypasses review");
+            Invoke(Find<Button>(nodes, "NodesReload"));
+            await Until(() => !controller().State.ReviewRequired && NodeIdle(nodes) && Find<Button>(nodes, "NodesAdd_transcode").IsEnabled, "[nodes mac] explicit reload releases review");
 
             // ---- Add a Mac: the form ----
             server.FailConnections = true;

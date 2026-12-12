@@ -531,6 +531,10 @@ public sealed class ItemDetailPrefetchCache
 
         var entry = new Entry(key, now, speculative);
         var gate = speculative ? _speculativeTail : null;
+        // Coalesce rapid replacements even if cancelling the previous fetch settles it
+        // inline. The first intent starts immediately and promotion bypasses both waits.
+        if (gate is { IsCompleted: false })
+            gate = Task.WhenAll(gate, Task.Delay(TimeSpan.FromMilliseconds(40), entry.Request!.Token));
         entry.Task = FetchAndObserveAsync(entry, gate, entry.Request!.Token);
         _entries[key] = entry;
         _ = ObserveFetchAsync(entry.Task);
@@ -653,6 +657,8 @@ public sealed class ItemDetailPrefetchCache
             cancellationToken.ThrowIfCancellationRequested();
             lock (_sync)
             {
+                // Retirement clears the request under this lock before cancelling outside it.
+                if (entry.Request == null) throw new OperationCanceledException(cancellationToken);
                 if (entry.Speculative)
                 {
                     counted = true;

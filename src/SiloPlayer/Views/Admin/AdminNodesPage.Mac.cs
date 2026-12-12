@@ -312,7 +312,7 @@ public sealed partial class AdminNodesPage
             macRow.Visibility = form.Connection == AdminNodeMacConnection.Custom ? Visibility.Visible : Visibility.Collapsed;
             publicWarning.Visibility = form.PublicAddress ? Visibility.Visible : Visibility.Collapsed; unencrypted.Visibility = form.Unencrypted ? Visibility.Visible : Visibility.Collapsed;
             connectionsFailed.Visibility = connectionsError ? Visibility.Visible : Visibility.Collapsed; retry.IsEnabled = !reading;
-            if (!session.Created) { dialog.IsPrimaryButtonEnabled = form.CanCreate && !session.Creating; error.Text = session.CreateError ?? ""; stage(session.Creating ? MacStage.Creating : MacStage.Form); }
+            if (!session.Created) { dialog.IsPrimaryButtonEnabled = form.CanCreate && !session.Creating && !controller.State.ReviewRequired; error.Text = session.CreateError ?? ""; stage(session.Creating ? MacStage.Creating : MacStage.Form); }
             error.Visibility = error.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
         void ShowCreated()
@@ -338,10 +338,10 @@ public sealed partial class AdminNodesPage
             revokeError.Text = open ? session.RevokeError ?? "" : ""; revokeError.Visibility = revokeError.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
         session.Changed += () => DispatcherQueue.TryEnqueue(() => { if (!closed) { if (session.Created) ShowStatus(); else Refresh(); } });
-        session.NodesChanged += () => DispatcherQueue.TryEnqueue(() => { if (!closed && ReferenceEquals(controller, _controller)) _ = controller.ReloadAsync(); });
+        session.NodesChanged += () => DispatcherQueue.TryEnqueue(() => { if (!closed && owner.IsCurrent && ReferenceEquals(controller, _controller) && !controller.State.ReviewRequired) _ = controller.ReloadAsync(); });
         async Task Create()
         {
-            if (closed || session.Creating || session.Created || !form.CanCreate || !owner.IsCurrent) return;
+            if (closed || session.Creating || session.Created || !form.CanCreate || !owner.IsCurrent || controller.State.ReviewRequired) return;
             dialog.IsPrimaryButtonEnabled = false; stage(MacStage.Creating);
             // Sent once. The answer reaches this dialog only while it is open; afterwards it changes nothing.
             // Read during the reveal itself: the API blanks the answer's secret as soon as the reveal returns.
