@@ -95,7 +95,13 @@ internal static class PlaybackStartupFailureNativeFixture
                 Check(timeout.Length == 1 && timeout[0].GetProperty("failure_classification").GetString() == "startup_timeout",
                     "The file-load watchdog must report one classified startup timeout.");
                 media.ReleaseHold();
-                Program.Log("PASS: a real pending native load reported one startup_timeout from the file-load watchdog.");
+                var timeoutError = (FrameworkElement)root.FindName("ErrorState");
+                // The watchdog owns the queued close and error presentation.
+                // Let that callback finish before disposing the shell it uses.
+                await Until(() => service.State == PlayerState.Idle && timeoutError.Visibility == Visibility.Visible,
+                    8, "The startup watchdog did not finish closing and presenting its error.");
+                Check(wire.Stops > 0, "The startup watchdog did not release its playback session.");
+                Program.Log("PASS: a real pending native load reported one startup_timeout, closed, and presented its error.");
                 return;
             }
             if (mode == "abandoned")
