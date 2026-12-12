@@ -293,14 +293,16 @@ public sealed partial class AdminHomeSectionsPage
             var onPage = typesOnPage.Contains(type);
             var content = new Grid { ColumnSpacing = 14, Padding = new(14, 14, 16, 14), IsHitTestVisible = false }; content.ColumnDefinitions.Add(new() { Width = new(40) }); content.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
             content.Children.Add(AdminHomeSectionsUi.KindTile(type, group));
-            var texts = new StackPanel { Spacing = 2, Margin = new(0, 0, onPage ? 96 : 0, 0) };
-            var title = U.Text(label, 14.5); title.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold; title.TextWrapping = TextWrapping.NoWrap; title.TextTrimming = TextTrimming.CharacterEllipsis; texts.Children.Add(title);
-            texts.Children.Add(U.Text(sentence, 13, true)); Grid.SetColumn(texts, 1); content.Children.Add(texts);
+            var texts = new StackPanel { Spacing = 2 };
+            var title = U.Text(label, 14.5); title.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold; title.TextWrapping = TextWrapping.Wrap;
             if (onPage)
             {
-                var tag = AdminHomeSectionsUi.Tag(T("web.home.addRow.onPage", new { page = PageLabel }), AdminMonitorUi.Muted, "check"); tag.HorizontalAlignment = HorizontalAlignment.Right; tag.VerticalAlignment = VerticalAlignment.Top; tag.Margin = new(0, -2, -4, 0);
-                Grid.SetColumn(tag, 1); content.Children.Add(tag);
+                // The tag is part of the title's line, so it never covers the title; it drops under it when both don't fit.
+                var line = new AdminHomeSectionsTitleLine(); line.Children.Add(title);
+                line.Children.Add(AdminHomeSectionsUi.Tag(T("web.home.addRow.onPage", new { page = PageLabel }), AdminMonitorUi.Muted, "check")); texts.Children.Add(line);
             }
+            else texts.Children.Add(title);
+            texts.Children.Add(U.Text(sentence, 13, true)); Grid.SetColumn(texts, 1); content.Children.Add(texts);
             host.Children.Add(content);
             var options = AdminHomeSectionsKinds.Family(type)?.Options ?? [];
             if (options.Count >= 2 && !_narrow)

@@ -1,4 +1,5 @@
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Models.Playback;
 using SiloPlayer.Core.Services;
 
 namespace SiloPlayer.Services;
@@ -15,10 +16,43 @@ public partial class PlayerService
     }
     private void ReportFirstOutput()
     {
-        var session = _playbackManager?.CurrentSession;
-        if (session?.ProtocolVersion != 3 || IsAudiobook) return;
+        var manager = _playbackManager;
+        if (manager?.CurrentSession is not { ProtocolVersion: 3 } session) return;
+        manager.MarkRoutePlanFramed(session);
+        if (IsAudiobook) return;
         var data = _startupTelemetry.Observe(session.SessionId + ":" + session.PlanAttemptKey, System.Diagnostics.Stopwatch.GetTimestamp());
-        if (data != null) _ = _playbackManager!.ReportRouteEventAsync(session, "first_frame", data);
+        if (data != null) _ = manager.ReportRouteEventAsync(session, "first_frame", data);
+    }
+    private void ReportNativePlanFailure(PlaybackRouteFailure failure, NativeOutputOwner? output)
+    {
+        var manager = _playbackManager;
+        if (manager == null || output == null) return;
+        PlaybackStartResponse? session;
+        lock (manager.SubtitleInventorySyncRoot)
+        {
+            session = output.Session;
+            if (session is not { ProtocolVersion: 3 } || !ReferenceEquals(manager.CurrentSession, session)) return;
+        }
+        if (!OwnsNativeOutput(output) || State == PlayerState.Idle || _playbackTerminalState != null ||
+            _playbackCts?.IsCancellationRequested == true ||
+            _transportHasFirstOutput && failure != PlaybackRouteFailure.Decoder) return;
+        _ = manager.ReportRouteEventAsync(session, "plan_failed", failure: failure);
+    }
+
+    private bool TryHandleStartupTimeout(NativeOutputOwner? output)
+    {
+        if (output == null || _transportHasFirstOutput || !OwnsNativeOutput(output)) return false;
+        if (TryBufferingStartupRecovery()) return true;
+        ReportNativePlanFailure(PlaybackRouteFailure.StartupTimeout, output);
+        return false;
+    }
+
+    private void ReportOwnedInputFailure((long FileGeneration, PlaybackRouteFailure Failure) failure)
+    {
+        var output = _nativeOutputOwner;
+        if (output?.FileGeneration == failure.FileGeneration &&
+            (!_prematureEofRecoveryActive || !_transportHasFirstOutput))
+            ReportNativePlanFailure(failure.Failure, output);
     }
     private SeekPreferences _seekIntervals = new();
     private readonly object _seekSettingsGate = new();

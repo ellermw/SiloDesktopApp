@@ -29,7 +29,7 @@ internal static class AppLanguageNativeFixture
     {
         var locales = LocaleService.Shared;
         var before = locales.Current;
-        var wire = new Wire { Stored = "he" };
+        var wire = new Wire { Stored = "fa" };
         using var http = new HttpClient(wire);
         var client = new SiloApiClient(http);
         client.SetBaseUrl("https://" + Host);
@@ -112,10 +112,10 @@ internal static class AppLanguageNativeFixture
             await group.EnsureLoadedAsync();
             await Settle(shell);
             Require(group.Visibility == Visibility.Visible, "picker hidden on a server that supports ui.app_language");
-            var expectedTags = new string?[] { null, "he" }.Concat(MessageCatalog.ShippedLanguages.Select(language => language.Tag));
+            var expectedTags = new string?[] { null, "fa" }.Concat(MessageCatalog.ShippedLanguages.Select(language => language.Tag));
             Require(group.OfferedTags.SequenceEqual(expectedTags),
                 "picker offers " + string.Join(",", group.OfferedTags.Select(tag => tag ?? "device")));
-            Require(group.Picker.SelectedIndex == 1 && ItemText(group.Picker, 1) == "Hebrew", "unknown stored tag not selected by name: " + ItemText(group.Picker, 1));
+            Require(group.Picker.SelectedIndex == 1 && ItemText(group.Picker, 1) == "Persian", "unknown stored tag not selected by name: " + ItemText(group.Picker, 1));
             Require(group.UnavailableNote.Visibility == Visibility.Visible, "unknown-tag note hidden");
             Require(group.TitleText.Text == "Language" && group.LabelText.Text == "App language", "English picker labels: " + group.LabelText.Text);
             Require(await coordinator.RefreshAsync(), "effective read for the current owner not applied");
@@ -136,7 +136,7 @@ internal static class AppLanguageNativeFixture
             Require(directionRoot.FlowDirection == FlowDirection.RightToLeft && shell.Language == "ar", "shell direction/language not applied");
             Require(group.LabelText.Text == locales.Current.Get("settings.control.appLanguage") && group.LabelText.Text != "App language",
                 "picker label not refreshed in Arabic: " + group.LabelText.Text);
-            Require(!group.OfferedTags.Contains("he") && group.UnavailableNote.Visibility == Visibility.Collapsed, "replaced unknown tag still offered");
+            Require(!group.OfferedTags.Contains("fa") && group.UnavailableNote.Visibility == Visibility.Collapsed, "replaced unknown tag still offered");
             var title = (TextBlock)row.FindName("SectionTitle");
             Require(title.Text == "أحدث الإضافات في ⁨Movies⁩", "retained SectionRow title: " + title.Text);
             // Official #4294: the pin is named by its translated action and described by the shown row title.

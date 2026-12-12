@@ -11,7 +11,8 @@ public sealed class PlaybackSeekBehaviorTests
         Assert.Contains("\"absolute+keyframes\"", source);
         Assert.Contains("startSeconds", source);
         Assert.Contains("\"start={FormatSeconds(startSeconds)}\"", source);
-        Assert.Contains("Command(\"loadfile\", url, \"replace\", \"-1\",", source);
+        Assert.Contains("[\"loadfile\", url, \"replace\", \"-1\", $\"start={FormatSeconds(startSeconds)}\"]", source);
+        Assert.Contains("CommandCore(args, fileGeneration)", source);
     }
 
     [Fact]

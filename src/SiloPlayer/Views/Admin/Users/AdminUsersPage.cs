@@ -74,6 +74,7 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
     private string _downloadProfile = "";
     private string _downloadStatus = "";
     private AdminUserSettingIdentity? _settingIdentity;
+    private readonly AdminLivePositionClock _livePositions;
 
     private sealed record UserPageRows(string Path, int Limit, bool Unpaged, List<JsonObject> Items, string? Next, HashSet<string> Seen, bool Complete, List<AdminUsersReadback> Baselines);
     private sealed record ReadScope(string Query, int Limit = 0, bool Unpaged = false);
@@ -93,6 +94,8 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
         _api = App.Services.GetRequiredService<AdminUsersApi>();
         _accessibility = App.Services.GetService<AccessibilityService>();
         _workspace = CreateWorkspace();
+        _livePositions = new(App.Services.GetService<TimeProvider>() ?? TimeProvider.System,
+            () => IsLoaded && _activePage && _workspace.IsCurrent(_generation));
         _notice.Visibility = Visibility.Collapsed;
         _notice.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) => _notice.Visibility = string.IsNullOrEmpty(_notice.Text) ? Visibility.Collapsed : Visibility.Visible);
         Content = new ScrollViewer { Content = _body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
@@ -107,6 +110,7 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
             if (_accessibility != null) _accessibility.TextScaleChanged += ApplyWidth;
             _deviceCountObservation ??= new(DispatcherQueue, RefreshDeviceCountsAsync);
             ApplyWidth();
+            _livePositions.Resume();
         };
     }
     private AdminUsersWorkspace CreateWorkspace()
@@ -157,6 +161,7 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
     }
     private void Clear()
     {
+        _livePositions.Stop();
         RetirePageActions();
         _listData = new(); _detailData = new(); _data = new(); _rows = _data.Rows; _detailAccount = null; _dataEpoch = null;
         _listIdentity = null; _listOffset = 0; _pendingRender = 0; _displayPage = 0; _search = "";

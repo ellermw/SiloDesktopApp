@@ -768,6 +768,16 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await PlaybackStartupFailureNativeFixture.RunAsync();
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "playback-startup-abandoned")
+            {
+                await PlaybackStartupFailureNativeFixture.RunAsync("abandoned");
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "playback-startup-timeout")
+            {
+                await PlaybackStartupFailureNativeFixture.RunAsync("timeout");
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "paused-playback-timeout")
             {
                 await PausedPlaybackTimeoutNativeFixture.RunAsync();
@@ -1429,14 +1439,22 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await AdminMonitorLogsNativeFixture.RunAsync(_window);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "admin-insights-problems")
+            {
+                Environment.SetEnvironmentVariable("SILO_NATIVE_ADMIN_CASE", "insights-problems");
+                await AdminMonitorShellNativeFixture.RunAsync(_window);
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "admin-insights-ai")
             {
                 Environment.SetEnvironmentVariable("SILO_NATIVE_ADMIN_CASE", "insights-ai");
                 await AdminMonitorShellNativeFixture.RunAsync(_window);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
-            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "admin-monitor")
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") is "admin-monitor" or "admin-monitor-activity-correction")
             {
+                if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "admin-monitor-activity-correction")
+                    Environment.SetEnvironmentVariable("SILO_NATIVE_ADMIN_CASE", "activity-correction");
                 await AdminMonitorShellNativeFixture.RunAsync(_window);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }

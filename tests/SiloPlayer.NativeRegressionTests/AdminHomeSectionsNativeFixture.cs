@@ -80,7 +80,7 @@ internal static class AdminHomeSectionsNativeFixture
             if (path == "/api/v2/admin/sections/capabilities") return Json("""{"available":true,"preview":true,"reset_profiles":true,"web_only":true}""");
             if (path == "/api/v2/sections/recipes")
                 return Json("""
-                {"categories":[{"category":"library_staples","recipes":[ {"type":"recently_added","category":"library_staples","presets":[{"key":"recent","display_name":"Recently added","description_short":"The latest titles.","default_params":{}}]}, {"type":"trending_on_server","category":"popular","presets":[{"key":"tr_24h","display_name":"Trending on this server","description_short":"x","default_params":{"window":"24h"}},{"key":"tr_7d","display_name":"Trending this week","description_short":"x","default_params":{"window":"7d"}}]}, {"type":"collection","category":"custom","presets":[{"key":"collection","display_name":"A collection","description_short":"A collection","default_params":{}}]}, {"type":"collection_posters","category":"custom","presets":[{"key":"collection_posters","display_name":"A row of collections","description_short":"x","default_params":{}}]}, {"type":"custom_filter","category":"custom","presets":[{"key":"rules","display_name":"Rules","description_short":"x","default_params":{"filter_type":"movie","sort":"title","order":"asc"}}]}, {"type":"next_up","category":"x","presets":[{"key":"n","display_name":"Next up","description_short":"x","default_params":{}}]}]}]}
+                {"categories":[{"category":"library_staples","recipes":[ {"type":"recently_added","category":"library_staples","presets":[{"key":"recent","display_name":"Recently added","description_short":"The latest titles.","default_params":{}}]}, {"type":"trending_on_server","category":"popular","presets":[{"key":"tr_24h","display_name":"Trending on this server","description_short":"x","default_params":{"window":"24h"}},{"key":"tr_7d","display_name":"Trending this week","description_short":"x","default_params":{"window":"7d"}}]}, {"type":"collection","category":"custom","presets":[{"key":"collection","display_name":"A collection","description_short":"A collection","default_params":{}}]}, {"type":"collection_posters","category":"custom","presets":[{"key":"collection_posters","display_name":"A row of collections","description_short":"x","default_params":{}}]}, {"type":"custom_filter","category":"custom","presets":[{"key":"rules","display_name":"Rules","description_short":"x","default_params":{"filter_type":"movie","sort":"title","order":"asc"}}]}, {"type":"next_up","category":"x","presets":[{"key":"n","display_name":"Next up","description_short":"x","default_params":{}}]}, {"type":"requested_by_you","category":"library_staples","presets":[{"key":"requested_by_you","display_name":"Your Requests","description_short":"x","default_params":{}}]}, {"type":"recently_requested","category":"library_staples","presets":[{"key":"recently_requested","display_name":"Recently Requested","description_short":"x","default_params":{}}]}]}]}
                 """);
             if (path == "/api/v2/admin/sections/preview")
             {
@@ -367,6 +367,7 @@ internal static class AdminHomeSectionsNativeFixture
             await Click(page, "HomeSectionsAdd"); await Until(() => Find<Button>(page, "HomeSectionKind_recently_added") != null);
             Check(Find<Button>(page, "HomeSectionKind_next_up") == null, "kinds no longer offered for new rows are not in the picker");
             await CaptureAll(window, "home-sections-add-picker");
+            await OnPageTagAsync(window, page);
             var railEntries = Tree(page).OfType<Button>().Where(button => AutomationProperties.GetAutomationId(button).StartsWith("HomeSectionCategory_", StringComparison.Ordinal)).ToList();
             Check(railEntries.Count >= 2, "the picker's rail lists each group of kinds");
             var railId = AutomationProperties.GetAutomationId(railEntries[1]); railEntries[1].Focus(FocusState.Programmatic); await Until(() => IsFocused(page, railId), "focus on a rail entry");
@@ -608,6 +609,20 @@ internal static class AdminHomeSectionsNativeFixture
             await Until(() => Find<ToggleSwitch>(page, "HomeSectionsNewEpisodesFirst") != null, "the Next Up defaults card on a newly opened page");
             Check(Find<ToggleSwitch>(page, "HomeSectionsNewEpisodesFirst") is { } openedDefault && ShownUpTo(openedDefault, page), "on a newly opened page the Next Up defaults card and every ancestor up to the page are visible");
 
+            // -- The two request rows (#6137): named, described and drawn in the list and in Add row --
+            server.Add("mine", "Your requests", "requested_by_you", true, "home", null, "{}"); server.Add("everyone", "Recently requested", "recently_requested", true, "home", null, "{}");
+            server.Orders["home"].InsertRange(0, ["mine", "everyone"]);
+            await page.Controller!.ReloadAsync(); await Until(() => Texts(page).Contains("Everyone's requests, now in the library · 20 titles"), "request rows listed");
+            Check(Texts(page).Contains("Each viewer's requests, now in the library · 20 titles") && Texts(page).Contains("Your requests") && Texts(page).Contains("Recently requested"), "each request row reads as the official one-line description");
+            await CaptureAll(window, "home-sections-request-rows");
+            await Click(page, "HomeSectionsAdd"); await Until(() => Find<Button>(page, "HomeSectionKind_requested_by_you") != null && Find<Button>(page, "HomeSectionKind_recently_requested") != null, "request kinds in Add row");
+            Check(AutomationProperties.GetName(Find<Button>(page, "HomeSectionKind_requested_by_you")!) == "Your requests. Each viewer's requests, now in the library.", "Add row names and explains Your requests");
+            Check(AutomationProperties.GetName(Find<Button>(page, "HomeSectionKind_recently_requested")!) == "Recently requested. Everyone's requests, now in the library.", "Add row names and explains Recently requested");
+            await CaptureAll(window, "home-sections-request-picker");
+            await Click(page, "HomeSectionClose"); await Until(() => Find<FrameworkElement>(page, "HomeSectionEditor") == null && page.Controller!.CanWrite, "request picker closed");
+            server.Rows.Remove("mine"); server.Rows.Remove("everyone"); server.Orders["home"].RemoveAll(id => id is "mine" or "everyone");
+            await page.Controller!.ReloadAsync(); await Until(() => !Texts(page).Contains("Your requests"), "request rows gone");
+
             // ── A name that tries to fake a line or flip the text reads as one plain line; select mode counts what is shown ──
             server.Add("hostile", "Hostile\u2028name\u202E!", "recently_added", true, "home", null, "{}"); server.Orders["home"].Add("hostile");
             await page.Controller!.ReloadAsync(); await Until(() => Tree(page).OfType<Button>().Any(item => AutomationProperties.GetName(item) == "More for Hostile name !" && item.IsLoaded && item.IsEnabled), "hostile row shown");
@@ -759,6 +774,44 @@ internal static class AdminHomeSectionsNativeFixture
         foreach (var width in new[] { 1440, 1024, 800, 560 }) { await Resize(window, width); await Settled(window); await Capture(window, name + "-" + width + ".png"); }
         await Resize(window, 1280); await Settled(window);
     }
+    /// <summary>
+    /// The "On Home" tag of an Add row card (official #6140, #6158): captured and measured with the words as shipped, with a long title and with a
+    /// long tag. Every case is captured before any of them can fail the run.
+    /// </summary>
+    private static async Task OnPageTagAsync(Window window, AdminHomeSectionsPage page)
+    {
+        const string longTitle = "Recently added movies and episodes from every library on this server";
+        const string longTag = "On Synthetic documentaries, concerts, stand-up specials and other long-named shelves";
+        var faults = new List<string>();
+        foreach (var width in new[] { 1440, 560 })
+        {
+            await Resize(window, width); await Settled(window);
+            foreach (var (name, titleText, tagText) in new (string, string?, string?)[] { ("short", null, null), ("long-title", longTitle, null), ("long-tag", null, longTag), ("both-long", longTitle, longTag) })
+            {
+                var host = (Grid)Find<Button>(page, "HomeSectionKind_recently_added")!.Parent;
+                var tag = Tree(host).OfType<Border>().First(border => Tree(border).OfType<TextBlock>().Any(text => text.Text.StartsWith("On ", StringComparison.Ordinal)));
+                var tagWords = Tree(tag).OfType<TextBlock>().First(text => text.Text.StartsWith("On ", StringComparison.Ordinal));
+                var title = Tree(host).OfType<TextBlock>().First(text => text.FontSize == 14.5);
+                var shipped = (title.Text, tagWords.Text);
+                if (titleText != null) title.Text = titleText;
+                if (tagText != null) tagWords.Text = tagText;
+                await Settled(window);
+                Windows.Foundation.Rect Bounds(FrameworkElement element) => element.TransformToVisual(host).TransformBounds(new(0, 0, element.ActualWidth, element.ActualHeight));
+                var words = Bounds(title); var mark = Bounds(tag);
+                var at = $"{name} at {width}px: title {words}, tag {mark}, card {host.ActualWidth}x{host.ActualHeight}";
+                Program.Log("ON PAGE TAG " + at);
+                await MediaParityNativeFixture.CaptureAsync(host, $"home-sections-on-page-{name}-{width}.png");
+                if (title.IsTextTrimmed) faults.Add("the title is cut, " + at);
+                if (words.Right > mark.Left + .5 && words.Bottom > mark.Top + .5) faults.Add("the tag is over the title, " + at);
+                if (mark.Left < 0 || mark.Right > host.ActualWidth - 8 || mark.Height < 21.5) faults.Add("the tag does not sit inside the card at its height, " + at);
+                if (name == "short" && Math.Abs(words.Top + words.Height / 2 - (mark.Top + mark.Height / 2)) > 2) faults.Add("a short title and its tag are not on one line, " + at);
+                (title.Text, tagWords.Text) = shipped;
+            }
+        }
+        await Resize(window, 1280); await Settled(window);
+        Check(faults.Count == 0, "Add row's On Home tag: " + string.Join(" | ", faults));
+    }
+
     private static async Task Resize(Window window, int width, int height = 900)
     {
         await Until(() => window.Content is FrameworkElement { XamlRoot: not null });

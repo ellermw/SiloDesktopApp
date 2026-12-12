@@ -478,8 +478,9 @@ public sealed record DashboardSession
     [JsonPropertyName("season_number")] public long? SeasonNumber { get; set; }
     [JsonPropertyName("episode_number")] public long? EpisodeNumber { get; set; }
     [JsonPropertyName("started_at")] public DateTimeOffset? StartedAt { get; set; }
-    /// <summary>Seconds into what <see cref="FileDuration"/> measures, as of the last sessions read; never advanced locally.</summary>
+    /// <summary>Observed seconds into what <see cref="FileDuration"/> measures.</summary>
     [JsonPropertyName("position_seconds")] public double PositionSeconds { get; set; }
+    [JsonPropertyName("position_updated_at")] public string? PositionUpdatedAt { get; set; }
     /// <summary>
     /// Seconds of what the position is measured against: the file, or the whole
     /// book for a multi-file audiobook. Null when unknown; null or not positive

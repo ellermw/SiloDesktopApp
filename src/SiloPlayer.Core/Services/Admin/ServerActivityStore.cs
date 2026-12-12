@@ -404,24 +404,49 @@ public sealed class ServerActivityStore : IDisposable
             if (_lease?.IsCurrent != true) return;
             var row = _sessions.FirstOrDefault(session => session.SessionId == sessionId);
             if (row == null || sequence <= (row.LifecycleSeq ?? 0)) return;
+            var updated = SessionAfterPauseEvent(row, paused, sequence, data, _scheduler.UtcNow);
             _sessions = _sessions.Select(session => ReferenceEquals(session, row)
-                ? row.WithPauseState(paused, sequence) : session).ToArray();
+                ? updated : session).ToArray();
             _version++;
         }
         Publish();
     }
 
-    // A list response may have been sampled before a confirmed pause or resume
-    // arrived. Keep the pause state with the higher lifecycle sequence.
+    private static AdminActivitySession SessionAfterPauseEvent(AdminActivitySession row, bool paused, long sequence, JsonElement data, DateTimeOffset now)
+    {
+        // A missed transition can leave the cached state matching a new observation.
+        if (data.TryGetProperty("session", out var session) && session.ValueKind == JsonValueKind.Object &&
+            session.TryGetProperty("position_seconds", out var seconds) && seconds.ValueKind == JsonValueKind.Number &&
+            seconds.TryGetDouble(out var position) && session.TryGetProperty("position_updated_at", out var at) &&
+            at.ValueKind == JsonValueKind.String && at.GetString() is { Length: > 0 } observedAt)
+            return row.WithPauseState(paused, sequence, position, observedAt, hasEventPosition: true);
+
+        if (row.IsPaused == paused)
+            return row.WithPauseState(paused, sequence, row.PositionSeconds, row.PositionUpdatedAt, row.HasEventPosition);
+
+        var observation = AdminActivityPresentation.GetLivePositionObservation(row.IsPaused, row.PositionUpdatedAt);
+        var held = paused ? AdminActivityPresentation.EstimateLivePosition(row.PositionSeconds, row.FileDuration, observation, now)
+            : row.PositionSeconds;
+        return row.WithPauseState(paused, sequence, held, null, row.HasEventPosition || row.PositionUpdatedAt != null);
+    }
+
+    // A list response sampled before a transition must keep the newer position
+    // anchor, even if a pause then resume brought the row back to playing.
     private IReadOnlyList<AdminActivitySession> KeepNewerSessionPauseStates(IReadOnlyList<AdminActivitySession> fetched)
     {
         if (!_sessions.Any(session => session.LifecycleSeq > 0)) return fetched;
         var cached = _sessions.Where(session => session.LifecycleSeq > 0)
             .GroupBy(session => session.SessionId).ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
         return fetched.Select(session =>
-            cached.TryGetValue(session.SessionId, out var previous) && previous.LifecycleSeq is { } sequence &&
-            sequence > (session.LifecycleSeq ?? 0)
-                ? session.WithPauseState(previous.IsPaused, sequence) : session).ToArray();
+        {
+            if (!cached.TryGetValue(session.SessionId, out var previous) || previous.LifecycleSeq is not { } sequence ||
+                sequence <= (session.LifecycleSeq ?? 0)) return session;
+
+            // Legacy rows still use the last server read's position when neither row has had an anchor.
+            var keepPosition = previous.HasEventPosition || previous.PositionUpdatedAt != null || session.PositionUpdatedAt != null;
+            return session.WithPauseState(previous.IsPaused, sequence,
+                keepPosition ? previous.PositionSeconds : session.PositionSeconds, previous.PositionUpdatedAt, keepPosition);
+        }).ToArray();
     }
 
     private bool TryPatchProgress(JsonElement data)

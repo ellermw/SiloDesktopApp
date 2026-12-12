@@ -180,6 +180,24 @@ public sealed class AdminActivityPresentationTests
         Assert.Equal("1:01", P.GetElapsed("2026-11-14T10:00:00Z", DateTimeOffset.Parse("2026-11-14T10:01:01Z")));
     }
 
+    [Theory]
+    [InlineData(100, 3600, false, "2026-01-02T03:04:05Z", 12500, 112.5)]
+    [InlineData(100, 3600, true, "2026-01-02T03:04:05Z", 12500, 100)]
+    [InlineData(100, 3600, false, null, 12500, 100)]
+    [InlineData(100, 3600, false, "nope", 12500, 100)]
+    [InlineData(100, 3600, false, "2026-01-02T03:04:05Z", -5000, 100)]
+    [InlineData(100, 3600, false, "2026-01-02T03:04:05Z", 360000, 160)]
+    [InlineData(3590, 3600, false, "2026-01-02T03:04:05Z", 30000, 3600)]
+    [InlineData(100, null, false, "2026-01-02T03:04:05Z", 10000, 110)]
+    [InlineData(100, 0, false, "2026-01-02T03:04:05Z", 10000, 110)]
+    [InlineData(3700, 3600, false, "2026-01-02T03:04:05Z", 10000, 3700)]
+    public void LivePositionFollowsTheObservedTime(double position, int? duration, bool paused, string? observedAt, int elapsedMs, double expected)
+    {
+        var now = new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero).AddMilliseconds(elapsedMs);
+        var observation = P.GetLivePositionObservation(paused, observedAt);
+        Assert.Equal(expected, P.EstimateLivePosition(position, duration, observation, now));
+    }
+
     [Fact]
     public void FfmpegRowsPreferLineThenEventThenMessage()
     {

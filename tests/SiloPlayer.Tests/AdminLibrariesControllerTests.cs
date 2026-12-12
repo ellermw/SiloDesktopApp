@@ -597,6 +597,34 @@ public sealed partial class AdminLibrariesControllerTests
     }
 
     [Fact]
+    public async Task FfmpegGenerationIsSentOnlyWhenChangedEvenWhilePreviewsAreOff()
+    {
+        var options = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
+        var older = JsonSerializer.Deserialize<AdminLibrary>(Library("1"), options)!;
+        var sidecars = JsonSerializer.Deserialize<AdminLibrary>(Library("1").Replace("\"trickplay_enabled\":false", "\"trickplay_enabled\":false,\"trickplay_generate\":false"), options)!;
+        Assert.Null(older.TrickplayGenerate);
+        Assert.False(sidecars.TrickplayGenerate);
+        Assert.True(JsonSerializer.Deserialize<AdminLibraryCapabilities>("{\"trickplay_sidecars\":true}", options)!.TrickplaySidecars);
+
+        var (kit, authority, controller, _, _, _) = Create();
+        using (kit) using (authority) using (controller)
+        {
+            await controller.OpenAsync();
+            foreach (var (library, saved) in new[] { (older, true), (sidecars, false) })
+            {
+                using var session = AdminLibraryEditorSession.Begin(controller, library);
+                Assert.Equal(saved, session.State.TrickplayGenerate);
+                Assert.False(session.State.IsDirty);
+                Assert.Null(AdminLibraryEditorSession.BuildBody(session.State).TrickplayGenerate);
+                session.SetTrickplayGenerate(!saved);
+                Assert.True(session.State.IsDirty);
+                Assert.False(session.State.TrickplayEnabled);
+                Assert.Equal(!saved, AdminLibraryEditorSession.BuildBody(session.State).TrickplayGenerate);
+            }
+        }
+    }
+
+    [Fact]
     public async Task ChangingANewLibrarysTypeDropsChainEditsAndReadsThatTypesDefaults()
     {
         var (kit, authority, controller, server, _, _) = Create();

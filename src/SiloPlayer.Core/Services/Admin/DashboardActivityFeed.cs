@@ -115,8 +115,8 @@ public sealed class ServerActivityDashboardFeed : IDashboardActivityFeed, IDispo
         SeasonNumber = session.SeasonNumber,
         EpisodeNumber = session.EpisodeNumber,
         StartedAt = DateTimeOffset.TryParse(session.StartedAt, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var started) ? started : null,
-        // Carried as read: the tile shows the last observation and never ticks it.
         PositionSeconds = session.PositionSeconds,
+        PositionUpdatedAt = session.PositionUpdatedAt,
         FileDuration = session.FileDuration,
         IsPaused = session.IsPaused,
         HasPlaybackControl = session.HasPlaybackControl,

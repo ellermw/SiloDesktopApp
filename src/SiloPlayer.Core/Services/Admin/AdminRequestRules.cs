@@ -128,6 +128,7 @@ public static class AdminRequestRules
         ApiException { StatusCode: 403 } => "Permission to manage requests is required. Reload after access is restored.",
         ApiException { StatusCode: 409, ProblemDetail: { } detail } when deletingServer && !string.IsNullOrWhiteSpace(detail) => detail,
         ApiException { StatusCode: 409 } => "The request or its routing changed. Reload and review its current state.",
+        ApiException { StatusCode: 422, ProblemType: "validation_failed", FieldErrors.Count: 0, ProblemDetail: { } detail } when deletingServer && !string.IsNullOrWhiteSpace(detail) => detail,
         ApiException { StatusCode: 422 } => "The server rejected one or more values. Review the marked fields before trying again.",
         ApiException { StatusCode: 429 } => "The server asked you to wait. Try again shortly.",
         ApiException { StatusCode: 404 or 501 or 503 } when !write => "Request administration is unavailable on this server. Reload to try again.",

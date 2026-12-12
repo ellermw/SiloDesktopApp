@@ -19,6 +19,9 @@ public sealed partial class AdminUsersPage
 {
     private Task SetPasswordAsync() => ResetPasswordAsync("password");
 
+    // Setting up password sign-in requires an enabled account, unlike resetting an existing password.
+    private static bool PasswordActionEnabled(JsonObject user) => user.Flag("password_login") || user.Flag("enabled");
+
     private static AdminUsersOperation PasswordResetOperation(string method) => method switch
     {
         "email" => AdminUsersOperation.ResetEmail,
@@ -41,6 +44,8 @@ public sealed partial class AdminUsersPage
         if (_workspace.NeedsReloadReview) { _notice.Text = "Review the pending change before resetting a password."; return; }
         var opened = await FreshReviewAsync(generation);
         var user = opened.User;
+        var canSetPassword = PasswordActionEnabled(user);
+        if (!canSetPassword) { _notice.Text = T("web.admin.users.detail.header.disabledNotice"); return; }
         var account = user.Text("id");
         var username = user.Text("username");
         var email = user.Text("email");
@@ -58,7 +63,7 @@ public sealed partial class AdminUsersPage
         {
             "email" => canEmail,
             "link" => canLink,
-            _ => true,
+            _ => canSetPassword,
         });
         var method = CanUse(preferred) ? preferred : CanUse("email") ? "email" : CanUse("link") ? "link" : "password";
         var mustChange = true;
@@ -207,6 +212,8 @@ public sealed partial class AdminUsersPage
                 AdminUsersWrite write;
                 if (settingPassword)
                 {
+                    canSetPassword = PasswordActionEnabled(fresh.User);
+                    if (!canSetPassword) { Show(error, T("web.admin.users.detail.header.disabledNotice")); return; }
                     body = new JsonObject { ["password"] = submitted };
                     if (mustChange) body["require_password_change"] = true;
                     AdminUsersContract.Validate(AdminUsersContract.Schema("AdminAccountUpdateBody"), body);

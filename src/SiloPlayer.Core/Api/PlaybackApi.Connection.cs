@@ -4,6 +4,11 @@ namespace SiloPlayer.Core.Api;
 
 public partial class PlaybackApi
 {
+    internal event Action? ConnectionServerChanged
+    {
+        add => client.ServerChanged += value;
+        remove => client.ServerChanged -= value;
+    }
     public ApiIdentityContext CaptureConnectionOwner() => client.CaptureIdentityContext();
     public bool IsCurrentConnectionOwner(ApiIdentityContext owner) => client.IsCurrentIdentityContext(owner);
     public async Task<PlaybackCapabilityV3> GetConnectionCapabilityAsync(ApiIdentityContext owner, CancellationToken ct = default)
@@ -13,6 +18,7 @@ public partial class PlaybackApi
     }
     public async Task<PlaybackConnectionState> GetConnectionAsync(ApiIdentityContext owner, CancellationToken ct = default)
     {
+        await WaitForPlanSummariesAsync(ct).ConfigureAwait(false);
         var result = await client.SendIdentityBoundRequestAsync<PlaybackConnectionState>(owner, HttpMethod.Get, "/api/v2/playback/connection", null, ct).ConfigureAwait(false);
         EnsureAuthority(owner); return result;
     }

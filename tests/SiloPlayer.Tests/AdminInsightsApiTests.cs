@@ -199,6 +199,7 @@ public sealed class AdminInsightsApiTests
         {
             (AdminInsightsWire.Capabilities, typeof(AdminInsightsCapabilities)),
             (AdminInsightsWire.Activity, typeof(AdminInsightsActivity)),
+            (AdminInsightsWire.Problems, typeof(AdminInsightsProblems)),
             (AdminInsightsWire.ActivityNulls, typeof(AdminInsightsActivity)),
             (AdminInsightsWire.Titles, typeof(AdminInsightsTitles)),
             (AdminInsightsWire.TitlesNulls, typeof(AdminInsightsTitles)),

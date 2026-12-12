@@ -1,3 +1,4 @@
+using System.Net;
 using System.Reflection;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
@@ -210,6 +211,23 @@ internal static partial class AdminRequestsManagementNativeFixture
                 Check(Walk(frame).OfType<TextBlock>().Any(text => text.Text.Contains("Latest selection")) && !Walk(frame).OfType<TextBlock>().Any(text => text.Text.Contains("Earlier selection")), "the earlier selection cannot overwrite the latest title after its held read settles");
                 Check(server.Calls.Count(call => call == "POST /api/v2/admin/request-routes/preview") == 2, "each title selection sends exactly one preview");
             }, server => { server.OverlapPreviews = true; server.HoldPreviewOptions = holdOptions; });
+        }
+        foreach (var status in new[] { HttpStatusCode.UnprocessableEntity, HttpStatusCode.Conflict })
+        {
+            await Case($"server deletion reason survives unavailable configuration ({(int)status})", async (server, shell, frame) =>
+            {
+                var edit = (Button)Find(frame, "AdminRequestServerEdit-integration-1")!;
+                var dialog = await OpenServer(shell, frame);
+                Click(Find(dialog, "AdminRequestServerDelete")!);
+                await Until(() => Dialog(shell) is { IsLoaded: true } next && !ReferenceEquals(next, dialog));
+                ClickPrimary(Dialog(shell)!);
+                await Until(() => edit.IsEnabled && server.Calls.Contains("DELETE /api/v2/admin/request-integrations/integration-1"));
+                Check(Find(frame, "AdminRequestsNotice") is TextBlock { Visibility: Visibility.Visible } notice && notice.Text.Contains("Routing uses this server."), "the deletion reason remains visible after the editor action finishes");
+                if (status == HttpStatusCode.UnprocessableEntity)
+                    Check(server.FailedConfigurationReads == 0, "a fieldless validation rejection does not trigger a configuration read");
+                else
+                    Check(server.FailedConfigurationReads > 0 && Find(frame, "AdminRequestsWriteReview") is Button { Visibility: Visibility.Visible }, "a failed conflict refresh keeps review available");
+            }, server => server.DeleteRejection = status);
         }
         await Case("closed unknown create retains canonical review barrier", async (server, shell, frame) =>
         {
