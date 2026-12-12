@@ -26,9 +26,14 @@ public partial class PlayerService
     private void ReportNativePlanFailure(PlaybackRouteFailure failure, NativeOutputOwner? output)
     {
         var manager = _playbackManager;
-        if (manager == null || output?.Session is not { ProtocolVersion: 3 } session ||
-            !OwnsNativeOutput(output) || !ReferenceEquals(manager.CurrentSession, session) ||
-            State == PlayerState.Idle || _playbackTerminalState != null ||
+        if (manager == null || output == null) return;
+        PlaybackStartResponse? session;
+        lock (manager.SubtitleInventorySyncRoot)
+        {
+            session = output.Session;
+            if (session is not { ProtocolVersion: 3 } || !ReferenceEquals(manager.CurrentSession, session)) return;
+        }
+        if (!OwnsNativeOutput(output) || State == PlayerState.Idle || _playbackTerminalState != null ||
             _playbackCts?.IsCancellationRequested == true ||
             _transportHasFirstOutput && failure != PlaybackRouteFailure.Decoder) return;
         _ = manager.ReportRouteEventAsync(session, "plan_failed", failure: failure);

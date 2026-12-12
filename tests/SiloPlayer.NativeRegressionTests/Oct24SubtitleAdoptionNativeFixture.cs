@@ -205,16 +205,28 @@ internal static class Oct24SubtitleAdoptionNativeFixture
                 try
                 {
                     await wire.ReplanEntered.Task.WaitAsync(TimeSpan.FromSeconds(4));
+                    PlaybackStartResponse publishedPlan;
                     lock (Get(service, "_subtitleSyncGate")!)
                     {
                         wire.HoldReplan.TrySetResult();
                         Require(SpinWait.SpinUntil(() => !ReferenceEquals(beforeRemap, manager.CurrentSession), TimeSpan.FromSeconds(4)),
                             "The inventory replacement was not published while native application was held.");
+                        publishedPlan = manager.CurrentSession!;
+                        Call(service, "ReportOwnedInputFailure", (retainedGeneration, PlaybackRouteFailure.Decoder));
+                        Call(service, "ReportOwnedInputFailure", (retainedGeneration, PlaybackRouteFailure.Decoder));
                         Set(service, "_seekRestartGeneration", (long)Get(service, "_seekRestartGeneration")! + 1);
                     }
                     await remapping.WaitAsync(TimeSpan.FromSeconds(6));
                     await Until(() => service.ActiveSubtitleServerIndex == 4 && NativeSidMatches(4) &&
                         ((SemaphoreSlim)Get(service, "_subtitleReadyGuard")!).CurrentCount == 1);
+                    await Until(() => wire.Failures.Count >= 2);
+                    var remapFailure = wire.Failures.Skip(1).Single();
+                    Require(remapFailure.GetProperty("session_id").GetString() == publishedPlan.SessionId &&
+                        remapFailure.GetProperty("playback_attempt_id").GetString() == publishedPlan.PlaybackAttemptId &&
+                        remapFailure.GetProperty("plan_id").GetString() == publishedPlan.PlanId &&
+                        remapFailure.GetProperty("plan_attempt_key").GetString() == publishedPlan.PlanAttemptKey &&
+                        remapFailure.GetProperty("failure_classification").GetString() == "decoder_error",
+                        "The retained input's failure during remap was lost or attributed to the wrong plan.");
                     Require(remapFiles.GetValueOrDefault(4) == remapPath && !remapFiles.ContainsKey(0) &&
                         mpv.GetPropertyDouble("sid") == remapSid && Equals(remapFile, Get(service, "_fileLoadGeneration")) &&
                         manager.CurrentSession!.SubtitleUrls.Single(row => row.Id == 77).Index == 0 &&

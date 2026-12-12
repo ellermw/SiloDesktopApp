@@ -25,6 +25,8 @@ public partial class PlayerService
     private sealed record PendingSubtitleInventoryApplication(SubtitleOperationOwner Owner,
         PlaybackStartResponse Session, long NativeFile, long File)
     {
+        // Retried publications can advance the input's plan before its caches are remapped.
+        public PlaybackStartResponse OutputSession = Session;
         public int Failures;
     }
     private PendingSubtitleInventoryApplication? _pendingSubtitleInventoryApplication;
@@ -465,13 +467,29 @@ public partial class PlayerService
             // grant/retained intent (preserving unresolved grants via quality_change)
             // and returns canonical delivery facts.
             var position = CurrentMediaPosition;
+            var keepTransport = false;
             var replacement = await manager.RefreshSubtitleInventoryForOwnerAsync(position,
                 candidate => Current() && SameTransport() && !SubtitleReadyRefreshIsBusy && ReferenceEquals(candidate, session),
-                (previous, next) => next.MediaFileId == fileId && SameTransport() && !SubtitleReadyRefreshIsBusy && owner.TryAdoptSession(previous, next), token)
+                (previous, next) =>
+                {
+                    if (next.MediaFileId != fileId || !SameTransport() || SubtitleReadyRefreshIsBusy) return false;
+                    keepTransport = !SubtitleInventoryRequiresTransportReload(appliedSession, next);
+                    if (!owner.TryAdoptSession(previous, next)) return false;
+
+                    // Publish failure ownership under the manager's inventory gate, not
+                    // after the native cache remap, which may block or be superseded.
+                    var application = _pendingSubtitleInventoryApplication ??= new(owner, appliedSession, nativeFile, file);
+                    if (keepTransport && _nativeOutputOwner is { } output &&
+                        ReferenceEquals(output.Session, application.OutputSession) && OwnsNativeOutput(output))
+                    {
+                        output.Session = application.OutputSession = next;
+                        if (_transportHasFirstOutput) manager.MarkRoutePlanFramed(next);
+                    }
+                    return true;
+                }, token)
                 .ConfigureAwait(false);
             if (replacement != null)
             {
-                _pendingSubtitleInventoryApplication ??= new(owner, appliedSession, nativeFile, file);
                 // Published inventory answers every announcement that failed before it.
                 refreshed = true;
                 _unpublishedSubtitleInventoryRefresh = null;
@@ -481,7 +499,7 @@ public partial class PlayerService
                 RetryIfSuperseded();
                 return;
             }
-            if (!SubtitleInventoryRequiresTransportReload(appliedSession, replacement))
+            if (keepTransport)
             {
                 lock (_subtitleSyncGate)
                 lock (_subtitleTrackStateLock)
@@ -493,13 +511,6 @@ public partial class PlayerService
                         return;
                     }
                     AdoptSubtitleInventoryInPlace(appliedSession, replacement);
-                    // Retain the loaded file and its callbacks, but attribute them to the adopted plan.
-                    if (_nativeOutputOwner is { } output && ReferenceEquals(output.Session, appliedSession) &&
-                        ReferenceEquals(manager.CurrentSession, replacement) && OwnsNativeOutput(output))
-                    {
-                        output.Session = replacement;
-                        if (_transportHasFirstOutput) manager.MarkRoutePlanFramed(replacement);
-                    }
                     _pendingSubtitleInventoryApplication = null;
                 }
                 // The native transport did not change. Keep its stall history,
