@@ -37,7 +37,8 @@ internal static class HomeRowsCollectionsNativeFixture
         var previous = (IServiceProvider)field.GetValue(null)!;
         var posters = new Dictionary<string, byte[]>(StringComparer.Ordinal);
         for (var index = 0; index < PosterKeys.Length; index++) posters[PosterKeys[index]] = await PngAsync(index);
-        using var http = new HttpClient(new Wire(posters));
+        var wire = new Wire(posters);
+        using var http = new HttpClient(wire);
         var client = new SiloApiClient(http); client.SetBaseUrl("https://home-collections.invalid");
         using var auth = new AuthService(client, new AuthApi(client)); auth.SelectProfile("p-me");
         var settingsApi = new SettingsApi(client);
@@ -69,6 +70,7 @@ internal static class HomeRowsCollectionsNativeFixture
                 await RequestRowsAsync(parent, width);
             }
             await TimedOutLoadAsync(parent);
+            await DelayedAddRowAsync(parent, settingsApi, wire);
             Program.Log("PASS: row of collections on Home, Settings > Home Screen origin tags, the collections row editor and its library filter.");
         }
         finally
@@ -378,6 +380,57 @@ internal static class HomeRowsCollectionsNativeFixture
         finally { await CloseAsync(showing, root); }
     }
 
+    private sealed class CatalogClock : TimeProvider
+    {
+        public long Minutes;
+        public override long GetTimestamp() => Minutes * 60 * TimestampFrequency;
+    }
+
+    private static async Task DelayedAddRowAsync(StackPanel parent, SettingsApi api, Wire wire)
+    {
+        var clock = new CatalogClock();
+        typeof(SettingsApi).GetProperty("RecipeCatalogClock", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(api, clock);
+        var page = new SettingsPage { Width = 400, Height = 100 };
+        var add = typeof(SettingsPage).GetMethod("AddHomeSectionAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        Task Add() => (Task)add.Invoke(page, null)!;
+        ContentDialog? Gallery() => Popups(parent.XamlRoot).SelectMany(popup => All<ContentDialog>(popup)).FirstOrDefault();
+        parent.Children.Add(page);
+        try
+        {
+            await Until(() => page.IsLoaded);
+            page.ViewModel.CanEditHomeSections = true;
+            api.InvalidateRecipeCatalog();
+            await api.GetRecipeCatalogAsync();
+            var reads = wire.CatalogReads;
+            clock.Minutes = 5;
+            wire.CatalogDelay = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var first = Add();
+            await Until(() => wire.CatalogReads == reads + 1);
+            Check(Add().IsCompletedSuccessfully && wire.CatalogReads == reads + 1, "a repeated Add row started another catalog read");
+            wire.CatalogDelay.SetResult();
+            await Until(() => Gallery() is { IsLoaded: true });
+            Check(!first.IsCompleted && Add().IsCompletedSuccessfully, "Add row was not guarded for the whole dialog");
+            Gallery()!.Hide();
+            await first.WaitAsync(TimeSpan.FromSeconds(5));
+            await Until(() => Gallery() == null);
+
+            clock.Minutes = 10;
+            wire.CatalogDelay = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var leaving = Add();
+            await Until(() => wire.CatalogReads == reads + 2);
+            page.DeactivateCustomizeHome(); // Navigation retires the editor even while its root is still attached.
+            wire.CatalogDelay.SetResult();
+            await leaving.WaitAsync(TimeSpan.FromSeconds(5));
+            Check(Gallery() == null, "a delayed Add row opened after navigation");
+        }
+        finally
+        {
+            wire.CatalogDelay?.TrySetResult();
+            Gallery()?.Hide();
+            parent.Children.Remove(page);
+        }
+    }
+
     // ── A read that timed out ───────────────────────────────────────────────────────────────────────────────────
 
     private static async Task TimedOutLoadAsync(StackPanel parent)
@@ -552,9 +605,19 @@ internal static class HomeRowsCollectionsNativeFixture
 
     private sealed class Wire(Dictionary<string, byte[]> posters) : HttpMessageHandler
     {
+        internal int CatalogReads;
+        internal TaskCompletionSource? CatalogDelay;
+        private async Task<HttpResponseMessage> CatalogAsync(CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref CatalogReads);
+            if (CatalogDelay != null) await CatalogDelay.Task.WaitAsync(cancellationToken);
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"categories":[]}""", System.Text.Encoding.UTF8, "application/json") };
+        }
+
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var uri = request.RequestUri!;
+            if (uri.AbsolutePath == "/api/v2/sections/recipes") return CatalogAsync(cancellationToken);
             if (uri.Host == "posters.fixture")
             {
                 var key = uri.AbsolutePath.Trim('/');
