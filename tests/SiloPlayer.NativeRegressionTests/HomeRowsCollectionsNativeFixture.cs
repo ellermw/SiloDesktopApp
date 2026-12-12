@@ -393,7 +393,8 @@ internal static class HomeRowsCollectionsNativeFixture
         var page = new SettingsPage { Width = 400, Height = 100 };
         var add = typeof(SettingsPage).GetMethod("AddHomeSectionAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
         Task Add() => (Task)add.Invoke(page, null)!;
-        ContentDialog? Gallery() => Popups(parent.XamlRoot).SelectMany(popup => All<ContentDialog>(popup)).FirstOrDefault();
+        ContentDialog? Gallery() => Popups(parent.XamlRoot).SelectMany(popup => All<ContentDialog>(popup)).SingleOrDefault();
+        var retiredDelay = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         parent.Children.Add(page);
         try
         {
@@ -415,16 +416,31 @@ internal static class HomeRowsCollectionsNativeFixture
             await Until(() => Gallery() == null);
 
             clock.Minutes = 10;
-            wire.CatalogDelay = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            wire.CatalogDelay = retiredDelay;
             var leaving = Add();
             await Until(() => wire.CatalogReads == reads + 2);
             page.DeactivateCustomizeHome(); // Navigation retires the editor even while its root is still attached.
-            wire.CatalogDelay.SetResult();
+
+            // Simulate the cached Settings page returning with editable rows, without loading unrelated settings.
+            typeof(SettingsPage).GetField("_layoutTransferActive", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(page, true);
+            page.ViewModel.CanEditHomeSections = true;
+            wire.CatalogDelay = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var returning = Add();
+            await Until(() => wire.CatalogReads == reads + 3);
+            retiredDelay.SetResult();
             await leaving.WaitAsync(TimeSpan.FromSeconds(5));
             Check(Gallery() == null, "a delayed Add row opened after navigation");
+            Check(!returning.IsCompleted && Add().IsCompletedSuccessfully, "the retired Add row cleared the new visit's guard");
+            wire.CatalogDelay.SetResult();
+            await Until(() => Gallery() is { IsLoaded: true });
+            Check(!returning.IsCompleted && wire.CatalogReads == reads + 3, "the new visit did not open exactly one gallery");
+            Gallery()!.Hide();
+            await returning.WaitAsync(TimeSpan.FromSeconds(5));
+            await Until(() => Gallery() == null);
         }
         finally
         {
+            retiredDelay.TrySetResult();
             wire.CatalogDelay?.TrySetResult();
             Gallery()?.Hide();
             parent.Children.Remove(page);
@@ -609,8 +625,9 @@ internal static class HomeRowsCollectionsNativeFixture
         internal TaskCompletionSource? CatalogDelay;
         private async Task<HttpResponseMessage> CatalogAsync(CancellationToken cancellationToken)
         {
+            var delay = CatalogDelay;
             Interlocked.Increment(ref CatalogReads);
-            if (CatalogDelay != null) await CatalogDelay.Task.WaitAsync(cancellationToken);
+            if (delay != null) await delay.Task.WaitAsync(cancellationToken);
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"categories":[]}""", System.Text.Encoding.UTF8, "application/json") };
         }
 

@@ -180,6 +180,7 @@ public sealed partial class SettingsPage : Page
         ViewModel.WatchProviderCards.CollectionChanged += WatchProviderCards_CollectionChanged;
         ViewModel.PropertyChanged += (_, args) =>
         {
+            if (args.PropertyName == nameof(SettingsViewModel.SelectedScope)) _homeSectionAddOwner = null;
             if (args.PropertyName is nameof(SettingsViewModel.IsLoading) or nameof(SettingsViewModel.ErrorMessage) or nameof(SettingsViewModel.StatusMessage))
                 DispatcherQueue.TryEnqueue(SynchronizeSettingsStatusPresentation);
             if (args.PropertyName is nameof(SettingsViewModel.CanStartImport) or nameof(SettingsViewModel.ImportCapability) or nameof(SettingsViewModel.EffectiveImportEmbyMode)
@@ -3400,22 +3401,23 @@ _webhookPlexAuthCts?.Cancel();
         _ => type.Replace('_', ' '),
     };
 
-    private bool _addingHomeSection;
+    private Func<bool>? _homeSectionAddOwner;
 
     private async void HomeSectionsAdd_Click(object sender, RoutedEventArgs e)
         => await AddHomeSectionAsync();
 
     private async Task AddHomeSectionAsync()
     {
-        if (_addingHomeSection || !_layoutTransferActive || !IsLoaded || !ViewModel.CanEditHomeSections || XamlRoot is not { } root) return;
+        if (!_layoutTransferActive || !IsLoaded || !ViewModel.CanEditHomeSections || XamlRoot is not { } root || _homeSectionAddOwner?.Invoke() == true) return;
         var api = App.Services.GetRequiredService<SettingsApi>(); var context = api.CaptureContext();
         var scope = ViewModel.SelectedScope;
         var generation = _customizeHomeGeneration;
         var section = ActiveSettingsSection;
-        bool Current() => _layoutTransferActive && generation == _customizeHomeGeneration && section == ActiveSettingsSection
+        Func<bool> ownsEditor = () => _layoutTransferActive && generation == _customizeHomeGeneration && section == ActiveSettingsSection
             && IsLoaded && XamlRoot == root && api.IsCurrentContext(context) && ViewModel.SelectedScope == scope && ViewModel.CanEditHomeSections;
+        bool Current() => ReferenceEquals(_homeSectionAddOwner, ownsEditor) && ownsEditor();
 
-        _addingHomeSection = true;
+        _homeSectionAddOwner = ownsEditor;
         try
         {
             var catalog = await LoadAllowedRecipeCatalogAsync();
@@ -3442,7 +3444,7 @@ _webhookPlexAuthCts?.Cancel();
         {
             if (Current()) App.Services.GetRequiredService<ToastService>().Error(ex, $"Could not add row: {ex.DisplayMessage()}");
         }
-        finally { _addingHomeSection = false; }
+        finally { if (ReferenceEquals(_homeSectionAddOwner, ownsEditor)) _homeSectionAddOwner = null; }
     }
 
     private void HomeSectionsAddCustom_Click(object sender, RoutedEventArgs e)
