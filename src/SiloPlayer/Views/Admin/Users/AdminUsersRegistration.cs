@@ -10,7 +10,6 @@ public static class AdminUsersRegistration
     public static IServiceCollection AddAdminUsers(this IServiceCollection services)
     {
         services.AddSingleton<AdminUsersApi>();
-        services.AddSingleton(_ => new AdminUserAvatarImages());
         services.AddSingleton(new AdminPageRegistration(AdminRoute.Users, typeof(AdminUsersPage)));
         return services;
     }

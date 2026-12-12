@@ -46,17 +46,11 @@ public sealed partial class AdminUsersPage
         {
             var saved = id == null ? null : baseline.Body;
             var primary = saved?.Flag("is_primary") ?? (baseline.Body.Items().Count == 0);
-            var support = new AdminProfileSupport(flags.Flag("max_advisory_age_supported"), flags.Flag("require_advisory_age_supported"), flags.Flag("requests_allowed_supported"), AdminUsersRules.Feature(account.Capabilities, "profile_avatars"));
+            var support = new AdminProfileSupport(flags.Flag("max_advisory_age_supported"), flags.Flag("require_advisory_age_supported"), flags.Flag("requests_allowed_supported"), flags.Flag("farm_avatars_supported") && AdminUsersRules.Feature(account.Capabilities, "profile_avatars"));
             // The libraries this account can see are the ones a profile can be limited to.
             var allowed = (account.User["effective_policy"]?["library_ids"] as JsonArray)?.Select(node => node?.ToString()).ToHashSet();
             var libraries = Rows("library-choices").Where(row => allowed == null || allowed.Contains(row["id"]?.ToString())).ToArray();
-            return new(saved, primary, libraries, support, support.Avatars ? (reference, cancellation) => _workspace.ReadAsync(generation, async (lease, token) =>
-            {
-                using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, cancellation);
-                var bytes = await App.Services.GetRequiredService<AdminUserAvatarImages>().ReadAsync(reference, new Uri(lease.Context.BaseUrl), linked.Token);
-                lease.ThrowIfRetired();
-                return bytes;
-            }) : null, _workspace.Token, previous);
+            return new(saved, primary, libraries, support, App.Services.GetRequiredService<SiloApiClient>(), previous);
         }
         var form = MakeForm(review, readback);
         Action? changed = null;

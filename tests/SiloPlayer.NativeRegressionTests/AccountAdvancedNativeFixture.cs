@@ -48,15 +48,17 @@ internal static partial class AccountAdvancedNativeFixture
         var editor = typeof(ProfileEditorDialog).GetConstructors(BindingFlags.NonPublic | BindingFlags.Instance).Single()
             .Invoke([frame.XamlRoot, new Profile { Id = "fixture", Name = "Primary", IsPrimary = true }, Array.Empty<Library>(), false, App.Services.GetRequiredService<AuthApi>(), true, false, false]);
         var dialog = (ContentDialog)Read(editor, "_dialog")!;
-        foreach (var button in ((Grid)Read(editor, "_avatarPresetGrid")!).Children.OfType<Button>())
-            if (button.Content is Image image) image.Source = null;
+        // The farm pictures of a server that offers them; this fixture serves none, so the tiles show their labels.
+        editor.GetType().GetMethod("ConfigureFarmAvatars", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(editor, [true]);
         var showing = dialog.ShowAsync(); await Until(() => All<Button>(dialog).Any(button => button.Name == "CloseButton"));
-        var styleGrid = (Grid)Read(editor, "_avatarStyleGrid")!; var presets = (Grid)Read(editor, "_avatarPresetGrid")!;
+        var farm = Read(editor, "_avatarPicker")!;
+        var picker = (StackPanel)farm.GetType().GetProperty("Root", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(farm)!;
+        var presets = picker.Children.OfType<Grid>().Single();
         foreach (var width in new[] { 900, 460 })
         {
             frame.Width = width; await Layout(frame);
             var client = ((Window)frame.Tag).AppWindow.ClientSize;
-            Program.Log($"TRACE Profile responsive requested={width}x740, WindowClient={client.Width}x{client.Height}, Frame={frame.ActualWidth}x{frame.ActualHeight}, FrameXamlRoot={frame.XamlRoot.Size.Width}x{frame.XamlRoot.Size.Height}, DialogXamlRoot={dialog.XamlRoot.Size.Width}x{dialog.XamlRoot.Size.Height}, DialogRender={dialog.ActualWidth}x{dialog.ActualHeight}, styles={styleGrid.ColumnDefinitions.Count}, presets={presets.ColumnDefinitions.Count}");
+            Program.Log($"TRACE Profile responsive requested={width}x740, WindowClient={client.Width}x{client.Height}, Frame={frame.ActualWidth}x{frame.ActualHeight}, FrameXamlRoot={frame.XamlRoot.Size.Width}x{frame.XamlRoot.Size.Height}, DialogXamlRoot={dialog.XamlRoot.Size.Width}x{dialog.XamlRoot.Size.Height}, DialogRender={dialog.ActualWidth}x{dialog.ActualHeight}, presets={presets.ColumnDefinitions.Count}");
             Check(client.Width == width && client.Height == 740 && Math.Abs(frame.ActualWidth - width) < 1 && Math.Abs(frame.XamlRoot.Size.Width - width) < 1 && Math.Abs(dialog.XamlRoot.Size.Width - width) < 1,
                 "Profile-layout fixture is not operating in the exact requested Window/XamlRoot viewport");
             await Capture(dialog, $"account-profile-editor-matched-{width}.png");
@@ -73,8 +75,7 @@ internal static partial class AccountAdvancedNativeFixture
                 (width < 640 ? Math.Abs(cancelOrigin.Y - primaryOrigin.Y - 44) < 1 && Math.Abs(cancelCommand.ActualWidth - primaryCommand.ActualWidth) < 1 && primaryCommand.ActualWidth > 300
                     : Math.Abs(cancelOrigin.Y - primaryOrigin.Y) < 1 && cancelOrigin.X < primaryOrigin.X),
                 "Profile real commands do not stack Save aboveCancel with8px gap on narrow, or preserve Cancel/Save order on wide");
-            Check(styleGrid.ColumnDefinitions.Count == (width < 640 ? 1 : 2) && presets.ColumnDefinitions.Count == (width < 640 ? 3 : 4),
-                "Profile preset styles/options use content-width columns instead of the pinned viewport breakpoints");
+            Check(presets.ColumnDefinitions.Count == (width < 640 ? 4 : 8), "Profile farm pictures do not use the official four/eight columns");
             var previewCard = All<Border>(dialog).Single(border => border.Name == "ProfileAvatarPreviewCard");
             var fallback = (TextBlock)Read(editor, "_avatarFallback")!;
             var profileSection = All<Border>(dialog).Single(border => border.Name == "ProfileEditorProfileSection");
@@ -90,14 +91,10 @@ internal static partial class AccountAdvancedNativeFixture
             Check(titleLines[0].ActualHeight == 18 && titleLines[1].ActualHeight == 20 && Math.Abs(previewOrigin.Y - 163) <= 1 &&
                 ring.ActualWidth == 100 && ring.ActualHeight == 100 && ring.BorderThickness.Left == 2 && ((ScrollViewer)dialog.Content).Margin.Right == 8,
                 "Profile native max line boxes, inner ring or missing scrollbar gutter shift its matched body geometry");
-            Check(styleGrid.Children.OfType<Button>().All(button => button.CornerRadius.TopLeft == 20 && button.Padding.Left == 16 && button.BorderThickness.Left == 1) &&
-                presets.Children.OfType<Button>().All(button => button.Width == 80 && button.Height == 80 && button.CornerRadius.TopLeft == 20 && button.Content is Image image && image.Width == 64),
-                "Profile styles/options retain the earlier compact square presentation");
-            Check(profileSection.CornerRadius.TopLeft == 10 && ((TextBox)Read(editor, "_nameBox")!).CornerRadius.TopLeft == 10 && ((PasswordBox)Read(editor, "_pinBox")!).CornerRadius.TopLeft == 10 &&
-                presets.Children.OfType<Button>().All(button => button.Content is Image image &&
-                    Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(image).Clip is Microsoft.UI.Composition.CompositionGeometricClip clip &&
-                    clip.Geometry is Microsoft.UI.Composition.CompositionRoundedRectangleGeometry shape && shape.CornerRadius.X == 16),
-                "Profile section/field/preset image corners do not use the current computed10/16px contract");
+            Check(presets.Children.OfType<ToggleButton>().Count() == 12 && presets.Children.OfType<ToggleButton>().All(tile => tile.ActualWidth > 40 && tile.ActualWidth <= 88 && Math.Abs(tile.ActualWidth - tile.ActualHeight) < 1),
+                "Profile farm pictures are not square tiles of at most 88px");
+            Check(profileSection.CornerRadius.TopLeft == 10 && ((TextBox)Read(editor, "_nameBox")!).CornerRadius.TopLeft == 10 && ((PasswordBox)Read(editor, "_pinBox")!).CornerRadius.TopLeft == 10,
+                "Profile section/field corners do not use the current computed10px contract");
             var contentScroll = (ScrollViewer)dialog.Content;
             contentScroll.ChangeView(null, contentScroll.ScrollableHeight, null, true); await Layout(frame);
             await Capture(dialog, $"account-profile-editor-access-matched-{width}.png");
@@ -347,13 +344,8 @@ internal static partial class AccountAdvancedNativeFixture
         var constructor = typeof(ProfileEditorDialog).GetConstructors(BindingFlags.NonPublic | BindingFlags.Instance).Single();
         var editor = constructor.Invoke([frame.XamlRoot, new Profile { Id = "fixture", Name = "Primary", IsPrimary = true, MaxContentRating = "future-ceiling", MaxAdvisoryAge = 12 }, Array.Empty<Library>(), false, App.Services.GetRequiredService<AuthApi>(), true, false, false]);
         var dialog = (ContentDialog)Read(editor, "_dialog")!;
-        // Preset thumbnails use an external artwork source. Clear only fixture
-        // images before showing; acceptance here concerns native geometry/actions.
-        foreach (var button in ((Grid)Read(editor, "_avatarPresetGrid")!).Children.OfType<Button>())
-            if (button.Content is Image image) image.Source = null;
-        ((Image)Read(editor, "_avatarPreview")!).Source = null;
         var showing = dialog.ShowAsync(); await Until(() => All<Button>(dialog).Any(button => button.Name == "PrimaryButton"));
-        var avatar = (Image)Read(editor, "_avatarPreview")!; Check(avatar.Width == 96 && avatar.Height == 96, "Profile avatar is not source96px");
+        var avatar = (Microsoft.UI.Xaml.Shapes.Ellipse)Read(editor, "_avatarPreview")!; Check(avatar.Width == 96 && avatar.Height == 96, "Profile avatar is not source96px");
         await Capture(dialog, "account-profile-editor-wide.png"); frame.Width = 460; await Layout(frame); await Capture(dialog, "account-profile-editor-narrow.png");
         var name = (TextBox)Read(editor, "_nameBox")!; name.Text = "Edited fixture"; wire.ProfileGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
         Click(All<Button>(dialog).Single(button => button.Name == "PrimaryButton")); await Until(() => wire.ProfileWrites == 1);
@@ -367,8 +359,6 @@ internal static partial class AccountAdvancedNativeFixture
         Check(wire.ProfileWrites == 2 && ((Profile?)ReadProperty(editor, "SavedProfile"))?.Name == "Edited fixture", "Profile retry failed to save actual draft");
         Check(wire.ProfilePayload?.GetProperty("max_content_rating").GetString() == "future-ceiling", "Profile Save lost unknown saved rating");
         var cancelEditor = constructor.Invoke([frame.XamlRoot, new Profile { Id = "fixture", Name = "Primary", IsPrimary = true }, Array.Empty<Library>(), false, App.Services.GetRequiredService<AuthApi>(), true, false, false]);
-        foreach (var button in ((Grid)Read(cancelEditor, "_avatarPresetGrid")!).Children.OfType<Button>())
-            if (button.Content is Image image) image.Source = null;
         var cancelDialog = (ContentDialog)Read(cancelEditor, "_dialog")!;
         var cancelShowing = cancelDialog.ShowAsync(); await Until(() => All<Button>(cancelDialog).Any(button => button.Name == "CloseButton"));
         ((TextBox)Read(cancelEditor, "_nameBox")!).Text = "Unsaved fixture";

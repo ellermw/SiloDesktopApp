@@ -1,0 +1,244 @@
+using Microsoft.UI.Text;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Markup;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Shapes;
+using SiloPlayer.Converters;
+using SiloPlayer.Core.Localization;
+using SiloPlayer.Core.Services;
+using SiloPlayer.Views.Dialogs;
+using Windows.Foundation;
+
+namespace SiloPlayer.Controls;
+
+/// <summary>
+/// The preset avatars of both profile editors (official <c>ProfileEditorDialog</c>, #6220): the five farm categories over a grid of
+/// round pictures the server serves. The picker only draws what it is told and reports which icon was pressed; the editor holds the
+/// selection, because a pending upload and a stored one decide what a press means.
+/// </summary>
+internal sealed partial class FarmAvatarPicker
+{
+    /// <summary>The largest picture a tile shows, and the room its selection ring takes around it.</summary>
+    private const double Picture = 80, Ring = 4, TileMaximum = Picture + 2 * Ring;
+    private static readonly UrlToImageSourceConverter Images = new();
+
+    private readonly string _server;
+    private readonly TextBlock _title = new() { FontSize = 14, LineHeight = 20, FontWeight = FontWeights.Medium };
+    private readonly TextBlock _hint = new() { FontSize = 12, LineHeight = 16, TextWrapping = TextWrapping.Wrap };
+    private readonly WrapPanel _categories = new() { HorizontalSpacing = 8, VerticalSpacing = 8 };
+    private readonly Grid _tiles = new() { ColumnSpacing = 4, RowSpacing = 4 };
+    private readonly List<Action> _paint = [];
+    private FarmAvatarCategory _category;
+    private string _selected;
+
+    internal StackPanel Root { get; } = new() { Name = "FarmAvatarPicker", Spacing = 12 };
+    /// <summary>The icon the editor wants chosen was pressed (again, or for the first time).</summary>
+    internal event Action<FarmAvatar>? Pressed;
+
+    /// <param name="server">The signed-in server, which serves the pictures.</param>
+    /// <param name="selected">The chosen icon id, or "" for none; its category is shown first.</param>
+    internal FarmAvatarPicker(string server, string selected)
+    {
+        _server = server;
+        _selected = selected;
+        _category = FarmAvatars.CategoryOf(selected) ?? FarmAvatars.Categories[0];
+        _title.Foreground = Brush("PrimaryTextBrush");
+        _hint.Foreground = Brush("SecondaryTextBrush");
+        var heading = new StackPanel { Spacing = 4, Children = { _title, _hint } };
+        foreach (var category in FarmAvatars.Categories)
+        {
+            var button = new PillButton { Tag = category.Id, Height = 32, MinHeight = 32, MinWidth = 0, Padding = new(12, 0, 12, 0), FontSize = 14, CornerRadius = new(10) };
+            AutomationProperties.SetAutomationId(button, "FarmCategory_" + category.Id);
+            button.Click += (_, _) =>
+            {
+                if (_category.Id == category.Id) return;
+                _category = category;
+                PaintCategories();
+                BuildTiles();
+            };
+            _categories.Children.Add(button);
+        }
+        Root.Children.Add(heading);
+        Root.Children.Add(_categories);
+        Root.Children.Add(_tiles);
+        Root.Loaded += (_, _) => Reflow();
+        Root.SizeChanged += (_, _) => Reflow();
+        Refresh();
+    }
+
+    /// <summary>
+    /// The preview circle of both editors, as the web's avatar draws it: the initials stay until the picture has opened, and
+    /// stay if it cannot be had.
+    /// </summary>
+    internal static async void ShowPreview(Ellipse circle, ImageSource? source, UIElement initials)
+    {
+        if (!ReferenceEquals((circle.Fill as ImageBrush)?.ImageSource, source))
+            circle.Fill = source == null ? null : new ImageBrush { ImageSource = source, Stretch = Stretch.UniformToFill };
+        Draw(picture: false);
+        if (source == null) return;
+        // A chosen file's picture is already open and reports no outcome.
+        if (UrlToImageSourceConverter.GetLoadOutcome(source) is { } outcome && !await outcome) return;
+        // Another picture may have taken its place meanwhile.
+        if (ReferenceEquals((circle.Fill as ImageBrush)?.ImageSource, source)) Draw(picture: true);
+
+        void Draw(bool picture)
+        {
+            circle.Visibility = picture ? Visibility.Visible : Visibility.Collapsed;
+            initials.Visibility = picture ? Visibility.Collapsed : Visibility.Visible;
+        }
+    }
+
+    /// <summary>Marks the chosen icon ("" for none) and shows the hint only while no upload is shown.</summary>
+    internal void Show(string selected, bool hint)
+    {
+        _selected = selected;
+        _hint.Visibility = hint ? Visibility.Visible : Visibility.Collapsed;
+        foreach (var paint in _paint) paint();
+    }
+
+    /// <summary>Reads the interface language again.</summary>
+    internal void Refresh()
+    {
+        _title.Text = AppStrings.Get("web.profiles.editor.presets", fallback: "Preset avatars");
+        const string hint = "Select an avatar or leave it blank to show initials.";
+        var text = AppStrings.Get("web.profiles.editor.presetsHint", fallback: hint);
+        // A catalog imported before official #6220 still describes the generated avatars.
+        _hint.Text = text.Contains("DiceBear", StringComparison.Ordinal) ? hint : text;
+        AutomationProperties.SetName(_categories, _title.Text);
+        PaintCategories();
+        BuildTiles();
+    }
+
+    private void PaintCategories()
+    {
+        foreach (var button in _categories.Children.OfType<PillButton>())
+        {
+            var category = FarmAvatars.Categories.First(candidate => candidate.Id == (string)button.Tag);
+            var chosen = category.Id == _category.Id;
+            button.Style = (Style)Application.Current.Resources[chosen ? "AccentButtonStyle" : "OutlineButtonStyle"];
+            button.Content = category.Label;
+            AutomationProperties.SetName(button, category.Label);
+            button.Pressed = chosen;
+        }
+    }
+
+    private void BuildTiles()
+    {
+        _paint.Clear();
+        _tiles.Children.Clear();
+        AutomationProperties.SetName(_tiles, _category.Label);
+        foreach (var avatar in _category.Avatars) _tiles.Children.Add(Tile(avatar));
+        Reflow(force: true);
+    }
+
+    private ToggleButton Tile(FarmAvatar avatar)
+    {
+        var label = avatar.Label;
+        var backdrop = new Ellipse { Margin = new(Ring), Fill = Brush("MutedBrush") };
+        // Shown only when the picture cannot be had: the tile then reads like the web's broken image, its label, and still selects.
+        var fallback = new TextBlock
+        {
+            Text = label, FontSize = 11, LineHeight = 14, Margin = new(Ring + 6), MaxLines = 3, Visibility = Visibility.Collapsed,
+            TextAlignment = TextAlignment.Center, TextWrapping = TextWrapping.WrapWholeWords, TextTrimming = TextTrimming.CharacterEllipsis,
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Foreground = Brush("PrimaryTextBrush"),
+        };
+        var source = Images.Convert(avatar.Url(_server)!, typeof(ImageSource), Picture, "") as ImageSource;
+        var picture = new Ellipse { Margin = new(Ring), Fill = new ImageBrush { ImageSource = source, Stretch = Stretch.UniformToFill } };
+        var ring = new Ellipse { Stroke = Brush("AccentMarkBrush"), StrokeThickness = 2 };
+        var badge = new Border
+        {
+            Width = 20, Height = 20, CornerRadius = new(10), Background = Brush("AccentBrush"), Margin = new(0, 0, Ring, Ring),
+            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom,
+            Child = new FontIcon { Glyph = "", FontSize = 12, Foreground = Brush("AccentForegroundBrush") },
+        };
+        var face = new SquarePanel(TileMaximum) { Children = { backdrop, fallback, picture, ring, badge } };
+        var tile = new ToggleButton
+        {
+            Tag = avatar.Id, Content = face, Template = TileTemplate.Value, UseSystemFocusVisuals = true, CornerRadius = new(TileMaximum / 2),
+            Padding = new(0), MinWidth = 0, MinHeight = 0, BorderThickness = new(0), HorizontalAlignment = HorizontalAlignment.Center,
+        };
+        AutomationProperties.SetAutomationId(tile, "FarmAvatar_" + avatar.Id);
+        AutomationProperties.SetName(tile, label);
+        ToolTipService.SetToolTip(tile, label);
+        var hovered = false;
+        void Paint()
+        {
+            var chosen = _selected == avatar.Id;
+            tile.IsChecked = chosen;
+            ring.Opacity = chosen ? 1 : hovered ? 0.5 : 0;
+            badge.Visibility = chosen ? Visibility.Visible : Visibility.Collapsed;
+        }
+        tile.PointerEntered += (_, _) => { hovered = true; Paint(); };
+        tile.PointerExited += (_, _) => { hovered = false; Paint(); };
+        // A press (pointer, keyboard or a screen reader's Toggle, which raises no Click) flips the button by itself; the editor
+        // decides what is chosen, so put that back first. A change that already matches the choice is our own painting.
+        void Toggled()
+        {
+            if (tile.IsChecked == true == (_selected == avatar.Id)) return;
+            Paint();
+            Pressed?.Invoke(avatar);
+        }
+        tile.Checked += (_, _) => Toggled();
+        tile.Unchecked += (_, _) => Toggled();
+        _paint.Add(Paint);
+        Paint();
+        _ = SettleAsync(source, backdrop, fallback);
+        return tile;
+    }
+
+    private static async Task SettleAsync(ImageSource? source, UIElement backdrop, UIElement fallback)
+    {
+        var outcome = UrlToImageSourceConverter.GetLoadOutcome(source);
+        if (outcome != null && await outcome) backdrop.Visibility = Visibility.Collapsed;
+        else fallback.Visibility = Visibility.Visible;
+    }
+
+    /// <summary>Four columns, eight from the official <c>sm</c> width on.</summary>
+    private void Reflow() => Reflow(force: false);
+
+    private void Reflow(bool force)
+    {
+        var columns = (Root.XamlRoot?.Size.Width ?? 1024) >= 640 ? 8 : 4;
+        if (!force && _tiles.ColumnDefinitions.Count == columns) return;
+        _tiles.ColumnDefinitions.Clear();
+        _tiles.RowDefinitions.Clear();
+        for (var column = 0; column < columns; column++) _tiles.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+        for (var row = 0; row * columns < _tiles.Children.Count; row++) _tiles.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        for (var index = 0; index < _tiles.Children.Count; index++)
+        {
+            Grid.SetColumn((FrameworkElement)_tiles.Children[index], index % columns);
+            Grid.SetRow((FrameworkElement)_tiles.Children[index], index / columns);
+        }
+    }
+
+    private static Brush Brush(string key) => (Brush)Application.Current.Resources[key];
+
+    // Only the tile's own drawing: the stock ToggleButton paints a filled rectangle behind a checked one.
+    private static readonly Lazy<ControlTemplate> TileTemplate = new(() => (ControlTemplate)XamlReader.Load("""
+        <ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" TargetType="ToggleButton">
+          <Grid Background="Transparent" CornerRadius="{TemplateBinding CornerRadius}">
+            <ContentPresenter Content="{TemplateBinding Content}" />
+          </Grid>
+        </ControlTemplate>
+        """));
+
+    /// <summary>A square as wide as its column, up to <paramref name="maximum"/>.</summary>
+    private sealed partial class SquarePanel(double maximum) : Panel
+    {
+        protected override Size MeasureOverride(Size availableSize)
+        {
+            var side = Math.Min(maximum, availableSize.Width);
+            foreach (var child in Children) child.Measure(new Size(side, side));
+            return new Size(side, side);
+        }
+
+        protected override Size ArrangeOverride(Size finalSize)
+        {
+            var side = Math.Min(maximum, Math.Min(finalSize.Width, finalSize.Height));
+            var square = new Rect((finalSize.Width - side) / 2, (finalSize.Height - side) / 2, side, side);
+            foreach (var child in Children) child.Arrange(square);
+            return finalSize;
+        }
+    }
+}

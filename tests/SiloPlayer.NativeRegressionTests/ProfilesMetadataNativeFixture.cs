@@ -215,8 +215,6 @@ internal static class ProfilesMetadataNativeFixture
         var profile = first ? null : new Profile { Id = "primary", Name = "Before", IsPrimary = primary, LibraryRestrictionsEnabled = true, AllowedLibraryIds = [7] };
         var form = typeof(ProfileEditorDialog).GetConstructors(Private).Single().Invoke([parent.XamlRoot, profile,
             new[] { new Library { Id = 7, Name = "Movies", Type = "movie" } }, false, api, false, false, first]);
-        // Avoid remote avatar preview requests; these checks own only access and form submission.
-        foreach (var image in Descendants(Field<Grid>(form, "_avatarPresetGrid")).OfType<Image>()) image.Source = null;
         var dialog = Field<ContentDialog>(form, "_dialog"); var showing = dialog.ShowAsync();
         try
         {

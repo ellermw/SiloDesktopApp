@@ -63,8 +63,8 @@ public sealed class UserDialogParitySourceTests
         var source = ReadRepoFile("src", "SiloPlayer", "Views", "Dialogs", "ProfileEditorDialog.cs")
             + ReadRepoFile("src", "SiloPlayer", "Views", "Dialogs", "ProfileEditorDialog.Localization.cs");
 
-        Assert.Contains("private readonly Grid _avatarStyleGrid", source);
-        Assert.Contains("AvatarStyleSummary", source);
+        Assert.Contains("private FarmAvatarPicker? _avatarPicker", source);
+        Assert.Contains("_avatarPicker?.Refresh()", source);
         Assert.Contains("private readonly Dictionary<int, ToggleSwitch> _libraryChecks", source);
         Assert.DoesNotContain("private readonly Dictionary<int, CheckBox> _libraryChecks", source);
         Assert.Contains("\"web.profiles.editor.pinRemoved\"", source);

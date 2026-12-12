@@ -1,7 +1,9 @@
 using System.Net;
+using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Models.Auth;
 using SiloPlayer.Core.Models.Playback;
 using SiloPlayer.Core.Services;
 
@@ -120,10 +122,12 @@ public sealed class SiloApiClientTests
     public async Task ProfilesLeaveTheApiWithAbsoluteAvatarUrls()
     {
         const string profile = """{"id":"p1","name":"Preset","avatar_url":"/profile-avatars/avatar-3.svg"}""";
-        var handler = new DelegateHandler((request, _) => Task.FromResult<HttpResponseMessage>(JsonResponse(HttpStatusCode.OK,
-            request.Method == HttpMethod.Get
-                ? "{\"items\":[" + profile + """,{"id":"p2","name":"Generated","avatar_url":"https://api.dicebear.com/9.x/thumbs/svg?seed=fox"},{"id":"p3","name":"None"}]}"""
-                : profile)));
+        var handler = new DelegateHandler((request, _) => Task.FromResult<HttpResponseMessage>(request.Method == HttpMethod.Delete
+            ? new HttpResponseMessage(HttpStatusCode.NoContent)
+            : JsonResponse(HttpStatusCode.OK,
+                request.Method == HttpMethod.Get
+                    ? "{\"items\":[" + profile + """,{"id":"p2","name":"Generated","avatar_url":"https://api.dicebear.com/9.x/thumbs/svg?seed=fox"},{"id":"p3","name":"None"}]}"""
+                    : profile)));
         var client = CreateClient(handler);
         client.SetBaseUrl("https://silo.example.test");
         client.SetAccessToken("access");
@@ -140,10 +144,169 @@ public sealed class SiloApiClientTests
                  {
                      await auth.CreateProfileAsync("Preset"),
                      await auth.UpdateProfileAsync("p1", "Preset", null),
-                     await auth.DeleteProfileAvatarAsync("p1"),
+                     await auth.DeleteProfileAvatarAsync(new() { Id = "p1" }),
                      await settings.UpdateProfileAsync("p1", new { name = "Preset" }),
                  })
             Assert.Equal("https://silo.example.test/profile-avatars/avatar-3.svg", updated.AvatarUrl);
+    }
+
+    [Theory]
+    [InlineData("access")]
+    [InlineData("profile")]
+    [InlineData("account")]
+    public async Task RetiredProfileEditorCannotWriteUnderNewAuthority(string change)
+    {
+        var writes = 0;
+        var client = CreateClient(new DelegateHandler((_, _) =>
+        {
+            writes++;
+            return Task.FromResult<HttpResponseMessage>(JsonResponse(HttpStatusCode.OK, "{}"));
+        }));
+        client.BeginAuthenticationSession("first");
+        client.SetProfile("p1");
+        var edit = new AuthApi(client).BeginProfileEdit();
+        if (change == "access") client.InvalidateAccessContext();
+        else if (change == "profile") client.SetProfile("p2");
+        else client.BeginAuthenticationSession("second");
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => edit.SaveAsync("p1", new() { Name = "Edited" }));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => edit.UploadProfileAvatarAsync("p1", "a.png", [1], "image/png"));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => edit.DeleteProfileAvatarAsync(new() { Id = "p1" }));
+        Assert.Equal(0, writes);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.OK, "Read again")]
+    [InlineData(HttpStatusCode.ServiceUnavailable, "Given")]
+    public async Task DeletingAnUploadedAvatarAcceptsTheServersEmptyAnswer(HttpStatusCode read, string expected)
+    {
+        // Official deleteProfileAvatar (/api/v2) is a plain 204; the web reads the list again and clears its copy if it cannot.
+        var sent = new List<string>();
+        var handler = new DelegateHandler((request, _) =>
+        {
+            sent.Add(request.Method + " " + request.RequestUri!.AbsolutePath);
+            return Task.FromResult<HttpResponseMessage>(request.Method == HttpMethod.Delete
+                ? new HttpResponseMessage(HttpStatusCode.NoContent)
+                : JsonResponse(read, """{"items":[{"id":"p1","name":"Read again","avatar_source":"none"}]}"""));
+        });
+        var client = CreateClient(handler);
+        client.SetBaseUrl("https://silo.example.test");
+        client.SetAccessToken("access");
+
+        var profile = await new AuthApi(client).DeleteProfileAvatarAsync(
+            new() { Id = "p1", Name = "Given", Avatar = "upload:x", AvatarUrl = "https://silo.example.test/u.jpg", AvatarSource = "upload" });
+
+        Assert.Equal("DELETE /api/v2/profiles/p1/avatar", sent[0]);
+        Assert.Contains("GET /api/v2/profiles", sent);
+        Assert.Equal(expected, profile.Name);
+        Assert.Equal("none", profile.AvatarSource);
+        Assert.Equal("", profile.Avatar);
+        Assert.Null(profile.AvatarUrl);
+    }
+
+    [Fact]
+    public async Task AvatarDeletionSurvivesReadbackRetiredByReconnect()
+    {
+        var sent = new List<HttpMethod>();
+        SiloApiClient? client = null;
+        client = CreateClient(new DelegateHandler((request, token) =>
+        {
+            sent.Add(request.Method);
+            if (request.Method == HttpMethod.Delete) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent));
+            var readback = client!.CaptureContext();
+            Assert.True(client.TryInvalidateAccessContext(readback, out _, transportCatchUp: true));
+            throw new OperationCanceledException("API context changed.", token);
+        }));
+        var edit = new AuthApi(client).BeginProfileEdit();
+        var profile = new Profile { Id = "p1", Avatar = "upload:x", AvatarSource = "upload", AvatarUrl = "/photo.png" };
+
+        Assert.Same(profile, await edit.DeleteProfileAvatarAsync(profile));
+        Assert.True(edit.IsCurrent);
+        Assert.Equal(new[] { HttpMethod.Delete, HttpMethod.Get }, sent);
+        Assert.Equal("none", profile.AvatarSource);
+        Assert.Equal("", profile.Avatar);
+        Assert.Null(profile.AvatarUrl);
+    }
+
+    [Theory]
+    [InlineData("charset")]
+    [InlineData("gzip")]
+    [InlineData("malformed-unicode")]
+    public async Task AvatarDeletionSurvivesUnreadableProfileResponse(string encoding)
+    {
+        var sent = new List<HttpMethod>();
+        var client = CreateClient(new DelegateHandler((request, _) =>
+        {
+            sent.Add(request.Method);
+            if (request.Method == HttpMethod.Delete) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent));
+            if (encoding == "malformed-unicode")
+                return Task.FromResult<HttpResponseMessage>(JsonResponse(HttpStatusCode.BadGateway, """{"detail":"\uD800"}"""));
+            var response = JsonResponse(HttpStatusCode.OK, """{"items":[{"id":"p1","avatar_source":"upload"}]}""");
+            if (encoding == "charset") response.Content.Headers.ContentType!.CharSet = "not-a-real-charset";
+            else
+            {
+                // Supply the same decompression stream an automatically decoded response would expose.
+                response.Content = new StreamContent(new GZipStream(new MemoryStream("not gzip"u8.ToArray()), CompressionMode.Decompress));
+                response.Content.Headers.ContentType = new("application/json");
+            }
+            return Task.FromResult<HttpResponseMessage>(response);
+        }));
+
+        var profile = await new AuthApi(client).DeleteProfileAvatarAsync(
+            new() { Id = "p1", Avatar = "upload:x", AvatarSource = "upload", AvatarUrl = "/photo.png" });
+
+        Assert.Equal(new[] { HttpMethod.Delete, HttpMethod.Get }, sent);
+        Assert.Equal("none", profile.AvatarSource);
+        Assert.Equal("", profile.Avatar);
+        Assert.Null(profile.AvatarUrl);
+    }
+
+    [Theory]
+    [InlineData(false, "server")]
+    [InlineData(true, "server")]
+    [InlineData(false, "account")]
+    [InlineData(true, "account")]
+    [InlineData(false, "profile")]
+    [InlineData(true, "profile")]
+    [InlineData(false, "cancel")]
+    [InlineData(true, "cancel")]
+    [InlineData(true, "account-read-error")]
+    public async Task AvatarDeletionCannotOutliveItsOwner(bool duringReadback, string change)
+    {
+        var received = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reads = 0;
+        var client = CreateClient(new DelegateHandler(async (request, _) =>
+        {
+            var read = request.Method == HttpMethod.Get;
+            if (read) reads++;
+            if (read == duringReadback)
+            {
+                received.TrySetResult();
+                await release.Task;
+            }
+            if (!read) return new HttpResponseMessage(HttpStatusCode.NoContent);
+            if (change == "account-read-error") return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+            return JsonResponse(HttpStatusCode.OK, """{"items":[{"id":"p1","name":"Other"}]}""");
+        }));
+        client.SetBaseUrl("https://avatar-a.invalid");
+        client.BeginAuthenticationSession("first-fixture");
+        client.SetProfile("p1");
+        using var cancellation = new CancellationTokenSource();
+        var profile = new Profile { Id = "p1", Avatar = "upload:x", AvatarSource = "upload", AvatarUrl = "/photo.png" };
+        var pending = new AuthApi(client).DeleteProfileAvatarAsync(profile, cancellation.Token);
+        await received.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        if (change == "server") client.SetBaseUrl("https://avatar-b.invalid");
+        else if (change is "account" or "account-read-error") client.BeginAuthenticationSession("other-fixture");
+        else if (change == "profile") client.SetProfile("p2");
+        else cancellation.Cancel();
+        release.SetResult();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+        Assert.Equal(duringReadback ? 1 : 0, reads);
+        Assert.Equal("upload:x", profile.Avatar);
+        Assert.Equal("upload", profile.AvatarSource);
+        Assert.Equal("/photo.png", profile.AvatarUrl);
     }
 
     [Theory]

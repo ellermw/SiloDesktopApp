@@ -4,6 +4,8 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
+using Microsoft.UI.Xaml.Shapes;
+using SiloPlayer.Controls;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Auth;
 using SiloPlayer.Core.Models.Catalog;
@@ -46,40 +48,16 @@ public sealed partial class ProfileEditorDialog
         ("2160p", "4K"),
     ];
 
-    private static (string Id, string Label)[] AvatarStyles =>
-    [
-        ("identicon", AppStrings.Get("web.profiles.helpers.avatar.style.identicon.label", fallback: "Identicon")),
-        ("initials", AppStrings.Get("web.profiles.helpers.avatar.style.initials.label", fallback: "Initials")),
-        ("bottts-neutral", AppStrings.Get("web.profiles.helpers.avatar.style.botttsNeutral.label", fallback: "Bottts Neutral")),
-        ("fun-emoji", AppStrings.Get("web.profiles.helpers.avatar.style.funEmoji.label", fallback: "Fun Emoji")),
-        ("pixel-art-neutral", AppStrings.Get("web.profiles.helpers.avatar.style.pixelArtNeutral.label", fallback: "Pixel Art Neutral")),
-    ];
-
-    private static readonly string[] SeedAdjectives =
-    [
-        "cosmic", "jelly", "starlight", "mango", "bubble", "neon", "marble", "comet",
-        "snappy", "pepper", "glimmer", "ripple", "pocket", "candy", "ember", "mochi",
-        "sprout", "twinkle", "whiz", "plasma", "mint", "velvet", "crunchy", "sunbeam",
-        "toffee", "splash", "boomer", "lunar", "fizzy", "biscuit", "rocket", "cobalt",
-    ];
-
-    private static readonly string[] SeedNouns =
-    [
-        "otter", "rocket", "fox", "cookie", "gecko", "bunny", "penguin", "puffin",
-        "tiger", "panda", "saturn", "wizard", "skater", "nebula", "robot", "pirate",
-        "meteor", "sprite", "pebble", "nova", "dragon", "donut", "parrot", "panther",
-        "goblin", "muffin", "laser", "pickle", "falcon", "sunset", "toaster", "bandit",
-    ];
-
     private readonly Profile? _profile;
     private readonly bool _isPrimary;
     private readonly IReadOnlyList<Library> _libraries;
     private readonly bool _avatarUploadEnabled;
-    private readonly AuthApi _authApi;
+    private readonly AuthApi.ProfileEditSession _editSession;
     private readonly ContentDialog _dialog;
     private readonly TextBox _nameBox = new() { PlaceholderText = "Alex", Height = 36 };
     private readonly PasswordBox _pinBox = new() { PlaceholderText = "4 digits", MaxLength = 4, Height = 36 };
     private readonly TextBlock _pinLabel = new() { FontSize = 14, Height = 14, LineHeight = 14, LineStackingStrategy = LineStackingStrategy.BlockLineHeight, FontWeight = FontWeights.Medium };
+    private readonly Button _removeAvatarButton = new() { Content = "Remove", Padding = new Thickness(12, 6, 12, 6) };
     private readonly Button _clearPinButton = new() { Content = "Remove PIN", Height = 28, MinHeight = 0, FontSize = 12, Padding = new Thickness(8, 3, 8, 3) };
     private readonly ToggleSwitch _kidsToggle = new();
     private readonly ToggleSwitch _requestsAllowed = new();
@@ -100,10 +78,9 @@ public sealed partial class ProfileEditorDialog
     private readonly ComboBox _qualityBox = new() { Height = 36, HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly ToggleSwitch _restrictLibrariesToggle = new();
     private readonly StackPanel _libraryRows = new() { Spacing = 8 };
-    private readonly Grid _avatarStyleGrid = new() { ColumnSpacing = 8, RowSpacing = 8 };
-    private readonly TextBlock _avatarStyleStatus = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap };
-    private readonly Grid _avatarPresetGrid = new() { ColumnSpacing = 12, RowSpacing = 12 };
-    private readonly Image _avatarPreview = new() { Width = 96, Height = 96, Stretch = Stretch.UniformToFill };
+    private readonly StackPanel _presetHost = new() { Visibility = Visibility.Collapsed };
+    private FarmAvatarPicker? _avatarPicker;
+    private readonly Ellipse _avatarPreview = new() { Width = 96, Height = 96, Visibility = Visibility.Collapsed };
     private readonly TextBlock _avatarFallback = new()
     {
         FontSize = 30,
@@ -119,13 +96,16 @@ public sealed partial class ProfileEditorDialog
     private readonly Dictionary<int, ToggleSwitch> _libraryChecks = [];
     private readonly List<Action> _viewportReflows = [];
 
-    private string _activeAvatarStyle = "identicon";
-    private string _selectedAvatarPreset = "";
-    private int _avatarBatch;
+    /// <summary>The chosen farm icon id, or "" for none.</summary>
+    private string _selectedAvatar = "";
     private byte[]? _avatarFileBytes;
     private string? _avatarFileName;
     private string? _avatarContentType;
-    private bool _removeUploadedAvatar;
+    private ImageSource? _avatarFileImage;
+    /// <summary>The chosen file still being read; a later choice clears it.</summary>
+    private object? _avatarRead;
+    /// <summary>The stored avatar is being replaced or removed; until then a save leaves it alone.</summary>
+    private bool _avatarChanged;
     private bool _saving;
     private bool _clearPin;
     private bool _applyingKidsPreset;
@@ -144,7 +124,7 @@ public sealed partial class ProfileEditorDialog
         _isPrimary = profile?.IsPrimary ?? createsPrimary;
         _libraries = libraries.OrderBy(library => library.SortOrder).ToList();
         _avatarUploadEnabled = avatarUploadEnabled;
-        _authApi = authApi;
+        _editSession = authApi.BeginProfileEdit();
         _ageSupported = ageSupported; _requireAgeSupported = requireAgeSupported;
 
         _dialog = new ContentDialog
@@ -167,7 +147,7 @@ public sealed partial class ProfileEditorDialog
         {
             foreach (var text in heading.Children.OfType<TextBlock>()) text.TextAlignment = xamlRoot.Size.Width < 640 ? TextAlignment.Center : TextAlignment.Left;
             _nameBox.FontSize = _pinBox.FontSize = xamlRoot.Size.Width < 768 ? 16 : 14;
-            ReflowAvatarGrids(); foreach (var apply in _viewportReflows) apply();
+            foreach (var apply in _viewportReflows) apply();
             EditorDialogPresentation.ReflowCommands(_dialog, xamlRoot.Size.Width < 640, new Thickness(24), buttonHeight: 36, stackNarrow: true);
             foreach (var button in EditorDialogPresentation.Descendants<Button>(_dialog).Where(button => button.Name is "PrimaryButton" or "CloseButton")) button.CornerRadius = new CornerRadius(10);
             var background = EditorDialogPresentation.Descendants<Border>(_dialog).FirstOrDefault(border => border.Name == "BackgroundElement");
@@ -182,8 +162,6 @@ public sealed partial class ProfileEditorDialog
         _dialog.SizeChanged += (_, _) => Reflow();
         _dialog.Closed += (_, _) => xamlRoot.Changed -= ViewportChanged;
 
-        _avatarPresetGrid.SizeChanged += (_, _) => ReflowAvatarGrids();
-        _avatarStyleGrid.SizeChanged += (_, _) => ReflowAvatarGrids();
         foreach (var control in new Control[] { _nameBox, _pinBox })
         {
             control.Background = Brush("AppBackgroundBrush"); control.BorderBrush = Brush("BorderBrush");
@@ -229,8 +207,12 @@ public sealed partial class ProfileEditorDialog
             await libraryTask,
             profileResponse.AvatarUploadEnabled,
             authApi, profileResponse.MaxAdvisoryAgeSupported, profileResponse.RequireAdvisoryAgeSupported, profileResponse.Profiles.Count == 0);
+        // The editor must have captured the same owner that loaded its capabilities.
+        if (!client.IsCurrentContext(owner)) return new(null, "");
         editor.ConfigureRequestsPermission(profileResponse.RequestsAllowedSupported);
+        editor.ConfigureFarmAvatars(profileResponse.FarmAvatarsSupported);
         await editor._dialog.ShowAsync();
+        if (!editor._editSession.IsCurrent) return new(null, "");
         return new ProfileEditorResult(editor.SavedProfile, editor.SubmittedPin);
     }
 
@@ -242,6 +224,7 @@ public sealed partial class ProfileEditorDialog
             App.Services.GetRequiredService<AuthApi>(), capabilities.MaxAdvisoryAgeSupported, capabilities.RequireAdvisoryAgeSupported)
         { _addSession = session };
         editor.ConfigureRequestsPermission(capabilities.RequestsAllowedSupported);
+        editor.ConfigureFarmAvatars(capabilities.FarmAvatarsSupported);
         using var registration = session.CancellationToken.Register(() => editor._dialog.DispatcherQueue.TryEnqueue(() => editor._dialog.Hide()));
         await editor._dialog.ShowAsync();
         return session.IsCurrent ? new(editor.SavedProfile, editor.SubmittedPin) : new(null, "");
@@ -274,10 +257,7 @@ public sealed partial class ProfileEditorDialog
         _advisoryBox.SelectionChanged += (_, _) => _requireAdvisory.IsEnabled = _advisoryBox.SelectedIndex > 0;
         foreach (var option in QualityOptions) _qualityBox.Items.Add(option.Label);
         _qualityBox.SelectedIndex = CanonicalQualityIndex(_profile?.MaxPlaybackQuality);
-        _selectedAvatarPreset = ParseAvatarPreset(_profile?.Avatar);
-        var avatarParts = _selectedAvatarPreset.Split(':', StringSplitOptions.RemoveEmptyEntries);
-        if (avatarParts.Length == 3 && avatarParts[0] == "dicebear")
-            _activeAvatarStyle = avatarParts[1];
+        _selectedAvatar = FarmAvatars.ParseId(_profile?.Avatar);
         _clearPinButton.Click += (_, _) =>
         {
             _clearPin = !_clearPin;
@@ -310,8 +290,6 @@ public sealed partial class ProfileEditorDialog
         root.Children.Add(_validationText);
 
         BuildLibraryRows();
-        BuildAvatarStyles();
-        BuildAvatarPresets();
         UpdateAvatarPreview();
 
         return SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer
@@ -379,36 +357,7 @@ public sealed partial class ProfileEditorDialog
         basic.SizeChanged += (_, _) => ReflowBasic(); _viewportReflows.Add(ReflowBasic);
         body.Children.Add(basic);
 
-        var presetsSection = new StackPanel { Spacing = 12 };
-        var presetsHeading = new StackPanel { Spacing = 4 };
-        presetsHeading.Children.Add(Label("Preset avatars", "web.profiles.editor.presets"));
-        presetsHeading.Children.Add(RetainedLabel(new TextBlock
-        {
-            Text = AppStrings.Get("web.profiles.editor.presetsHint"),
-            FontSize = 12,
-            LineHeight = 16,
-            Foreground = Brush("SecondaryTextBrush"),
-            TextWrapping = TextWrapping.Wrap,
-        }, "web.profiles.editor.presetsHint"));
-
-        presetsSection.Children.Add(presetsHeading);
-        presetsSection.Children.Add(_avatarStyleGrid);
-        var presetHeader = new Grid { ColumnSpacing = 10 };
-        presetHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        presetHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        _avatarStyleStatus.Foreground = Brush("SecondaryTextBrush");
-        _avatarStyleStatus.VerticalAlignment = VerticalAlignment.Center;
-        presetHeader.Children.Add(_avatarStyleStatus);
-        var moreContent = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { new FontIcon { Glyph = "\uE72C", FontSize = 16 }, RetainedLabel(new TextBlock { FontSize = 14, FontWeight = FontWeights.Medium }, "web.profiles.editor.moreOptions") } };
-        var moreButton = new Button { Content = moreContent, Height = 32, MinHeight = 0, CornerRadius = new CornerRadius(10), Padding = new Thickness(10, 4, 10, 4), Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), BorderBrush = Brush("BorderBrush"), BorderThickness = new Thickness(1) };
-        void RefreshMoreName() => Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(moreButton, AppStrings.Get("web.profiles.editor.moreOptions"));
-        RefreshMoreName(); _localeRefreshers.Add(RefreshMoreName);
-        moreButton.Click += (_, _) => { _avatarBatch++; BuildAvatarPresets(); };
-        Grid.SetColumn(moreButton, 1);
-        presetHeader.Children.Add(moreButton);
-        presetsSection.Children.Add(presetHeader);
-        presetsSection.Children.Add(_avatarPresetGrid);
-        body.Children.Add(presetsSection);
+        body.Children.Add(_presetHost);
         body.Children.Add(BuildUploadRow());
         return section;
     }
@@ -508,24 +457,66 @@ public sealed partial class ProfileEditorDialog
         panel.Children.Add(Label("Custom upload", "web.profiles.editor.customUpload"));
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         var choose = new Button { Content = "Choose image", Padding = new Thickness(12, 6, 12, 6) };
-        var remove = new Button { Content = "Remove", Padding = new Thickness(12, 6, 12, 6) };
+        _removeAvatarButton.Click += (_, _) => RemoveAvatarUpload();
         choose.Click += async (_, _) => await PickAvatarAsync();
-        remove.Click += (_, _) =>
-        {
-            _avatarFileBytes = null;
-            _avatarFileName = null;
-            _avatarContentType = null;
-            _selectedAvatarPreset = "";
-            _removeUploadedAvatar = true;
-            UpdateAvatarPreview();
-            BuildAvatarPresets();
-        };
         row.Children.Add(choose);
-        row.Children.Add(remove);
+        row.Children.Add(_removeAvatarButton);
         panel.Children.Add(row);
         return panel;
     }
 
+    /// <summary>Drops the chosen file; with none chosen, marks the stored upload for removal.</summary>
+    private void RemoveAvatarUpload()
+    {
+        if (_saving) return;
+        var pending = _avatarFileBytes != null;
+        ClearPendingUpload();
+        if (!pending && KeepsUpload) _avatarChanged = true;
+        UpdateAvatarPreview();
+    }
+
+    private void SetAvatarRead(object? read)
+    {
+        _avatarRead = read;
+        _dialog.IsPrimaryButtonEnabled = read == null && !_saving;
+    }
+
+    private void ClearPendingUpload()
+    {
+        SetAvatarRead(null);
+        _avatarFileBytes = null;
+        _avatarFileName = null;
+        _avatarContentType = null;
+        _avatarFileImage = null;
+    }
+
+    private bool KeepsUpload => !_avatarChanged && _profile?.AvatarSource == "upload";
+
+    /// <summary>The farm pictures, only on a server that accepts them (official #6220).</summary>
+    private void ConfigureFarmAvatars(bool supported)
+    {
+        _presetHost.Children.Clear();
+        _avatarPicker = null;
+        _presetHost.Visibility = supported ? Visibility.Visible : Visibility.Collapsed;
+        if (supported)
+        {
+            _avatarPicker = new FarmAvatarPicker(App.Services.GetRequiredService<SiloApiClient>().BaseUrl, _selectedAvatar);
+            _avatarPicker.Pressed += SelectAvatar;
+            _presetHost.Children.Add(_avatarPicker.Root);
+        }
+        UpdateAvatarPreview();
+    }
+
+    /// <summary>A press chooses the icon and drops a pending upload; pressing the chosen one again leaves initials.</summary>
+    private void SelectAvatar(FarmAvatar avatar)
+    {
+        if (_saving) return;
+        var hadFile = _avatarFileBytes != null || _avatarRead != null;
+        ClearPendingUpload();
+        _avatarChanged = true;
+        _selectedAvatar = !hadFile && _selectedAvatar == avatar.Id ? "" : avatar.Id;
+        UpdateAvatarPreview();
+    }
     private void BuildLibraryRows()
     {
         _libraryRows.Children.Clear();
@@ -578,139 +569,9 @@ public sealed partial class ProfileEditorDialog
         }
     }
 
-    private void BuildAvatarStyles()
-    {
-        _avatarStyleGrid.Children.Clear();
-        _avatarStyleGrid.ColumnDefinitions.Clear();
-        _avatarStyleGrid.RowDefinitions.Clear();
-        for (var column = 0; column < 4; column++)
-            _avatarStyleGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        for (var row = 0; row < 2; row++)
-            _avatarStyleGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-
-        for (var index = 0; index < AvatarStyles.Length; index++)
-        {
-            var style = AvatarStyles[index];
-            var content = new StackPanel { Spacing = 4 };
-            content.Children.Add(new TextBlock { Text = style.Label, FontSize = 14, LineHeight = 20, FontWeight = FontWeights.Medium });
-            content.Children.Add(new TextBlock
-            {
-                Text = AvatarStyleSummary(style.Id),
-                FontSize = 12,
-                LineHeight = 16,
-                Foreground = Brush("SecondaryTextBrush"),
-                TextWrapping = TextWrapping.Wrap,
-            });
-            var selected = style.Id == _activeAvatarStyle;
-            var button = new Button
-            {
-                Content = content,
-                Tag = style.Id,
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                HorizontalContentAlignment = HorizontalAlignment.Left,
-                VerticalContentAlignment = VerticalAlignment.Top,
-                Padding = new Thickness(16, 12, 16, 12),
-                CornerRadius = new CornerRadius(20),
-                BorderThickness = new Thickness(1),
-                BorderBrush = selected ? Brush("AccentMarkBrush") : Brush("BorderBrush"),
-                Background = AvatarSelectionBackground(selected, 0.08),
-            };
-            button.Click += (_, _) =>
-            {
-                _activeAvatarStyle = style.Id;
-                _avatarBatch = 0;
-                BuildAvatarStyles();
-                BuildAvatarPresets();
-            };
-            Grid.SetColumn(button, index % 4);
-            Grid.SetRow(button, index / 4);
-            _avatarStyleGrid.Children.Add(button);
-        }
-
-        ReflowAvatarGrids();
-        _avatarStyleStatus.Text = AppStrings.Get("web.profiles.editor.presetsShowing",
-            new Dictionary<string, object?> { ["summary"] = AvatarStyleSummary(_activeAvatarStyle), ["count"] = 18, ["count_text"] = 18.ToString("N0", AppStrings.FormatCulture) },
-            $"{AvatarStyleSummary(_activeAvatarStyle)}. Showing 18 options right now.");
-    }
-
-    private void BuildAvatarPresets()
-    {
-        _avatarPresetGrid.Children.Clear();
-        _avatarPresetGrid.ColumnDefinitions.Clear();
-        _avatarPresetGrid.RowDefinitions.Clear();
-        for (var column = 0; column < 6; column++)
-            _avatarPresetGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        for (var row = 0; row < 3; row++)
-            _avatarPresetGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-
-        for (var index = 0; index < 18; index++)
-        {
-            var seed = BuildSeed(_activeAvatarStyle, _avatarBatch, index);
-            var preset = $"dicebear:{_activeAvatarStyle}:{seed}";
-            var image = new Image
-            {
-                Width = 64,
-                Height = 64,
-                Stretch = Stretch.UniformToFill,
-                Source = (ImageSource)RemoteImageConverter.Convert(
-                    BuildDiceBearUrl(_activeAvatarStyle, seed),
-                    typeof(ImageSource),
-                    null!,
-                    string.Empty),
-            };
-            image.Loaded += (_, _) =>
-            {
-                var visual = Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(image);
-                var shape = visual.Compositor.CreateRoundedRectangleGeometry();
-                shape.Size = new System.Numerics.Vector2(64); shape.CornerRadius = new System.Numerics.Vector2(16);
-                visual.Clip = visual.Compositor.CreateGeometricClip(shape);
-            };
-            var button = new Button
-            {
-                Content = image,
-                Padding = new Thickness(8), Width = 80, Height = 80,
-                CornerRadius = new CornerRadius(20),
-                HorizontalAlignment = HorizontalAlignment.Center,
-                BorderThickness = new Thickness(1),
-                BorderBrush = preset == _selectedAvatarPreset ? Brush("AccentMarkBrush") : Brush("BorderBrush"),
-                Background = AvatarSelectionBackground(preset == _selectedAvatarPreset, 0.05),
-            };
-            ToolTipService.SetToolTip(button, AvatarPresetLabel(seed));
-            button.Click += (_, _) =>
-            {
-                _selectedAvatarPreset = _selectedAvatarPreset == preset ? "" : preset;
-                _avatarFileBytes = null;
-                _avatarFileName = null;
-                _avatarContentType = null;
-                _removeUploadedAvatar = true;
-                UpdateAvatarPreview();
-                BuildAvatarPresets();
-            };
-            Grid.SetColumn(button, index % 6);
-            Grid.SetRow(button, index / 6);
-            _avatarPresetGrid.Children.Add(button);
-        }
-        ReflowAvatarGrids();
-    }
-
-    private void ReflowAvatarGrids()
-    {
-        var width = _dialog.XamlRoot?.Size.Width ?? 900;
-        ReflowAvatarGrid(_avatarStyleGrid, width >= 1280 ? 4 : width >= 640 ? 2 : 1);
-        ReflowAvatarGrid(_avatarPresetGrid, width >= 1280 ? 6 : width >= 1024 ? 5 : width >= 640 ? 4 : 3);
-    }
-    private static void ReflowAvatarGrid(Grid grid, int columns)
-    {
-        var rows = (int)Math.Ceiling(grid.Children.Count / (double)columns);
-        if (grid.ColumnDefinitions.Count == columns && grid.RowDefinitions.Count == rows) return;
-        grid.ColumnDefinitions.Clear(); grid.RowDefinitions.Clear();
-        for (var column = 0; column < columns; column++) grid.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
-        for (var row = 0; row < rows; row++) grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
-        for (var index = 0; index < grid.Children.Count; index++) if (grid.Children[index] is FrameworkElement child) { Grid.SetColumn(child, index % columns); Grid.SetRow(child, index / columns); }
-    }
-
     private async Task PickAvatarAsync()
     {
+        if (_saving) return;
         var picker = new FileOpenPicker();
         foreach (var extension in new[] { ".jpg", ".jpeg", ".png", ".webp" })
             picker.FileTypeFilter.Add(extension);
@@ -719,30 +580,69 @@ public sealed partial class ProfileEditorDialog
             WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindowInstance!));
         StorageFile? file = await picker.PickSingleFileAsync();
         if (file == null) return;
-        // The server refuses larger avatars; do not read and upload them first.
-        if ((await file.GetBasicPropertiesAsync()).Size > ProfileAvatarLimits.MaximumBytes)
-        {
-            ShowValidation(ProfileAvatarLimits.OversizeMessage);
-            return;
-        }
+        await ReadAvatarFileAsync(file);
+    }
 
-        var buffer = await FileIO.ReadBufferAsync(file);
-        _avatarFileBytes = buffer.ToArray();
-        _avatarFileName = file.Name;
-        _avatarContentType = string.IsNullOrWhiteSpace(file.ContentType) ? "application/octet-stream" : file.ContentType;
-        _selectedAvatarPreset = "";
-        _removeUploadedAvatar = true;
-        _avatarPreview.Source = new BitmapImage(new Uri(file.Path));
-        _avatarPreview.Visibility = Visibility.Visible;
-        _avatarFallback.Visibility = Visibility.Collapsed;
-        _avatarStatus.Text = $"Custom upload · {file.Name}";
-        BuildAvatarPresets();
+    /// <summary>
+    /// Reads the chosen file. A farm picture pressed, a removal or another file chosen while it is still being read is the
+    /// newer choice, and this one is dropped.
+    /// </summary>
+    private async Task ReadAvatarFileAsync(StorageFile file)
+    {
+        if (_saving) return;
+        var read = new object();
+        SetAvatarRead(read);
+        try
+        {
+            // The server refuses larger avatars; do not read and upload them first.
+            var size = (await file.GetBasicPropertiesAsync()).Size;
+            if (!ReferenceEquals(_avatarRead, read)) return;
+            if (size > ProfileAvatarLimits.MaximumBytes)
+            {
+                ShowValidation(ProfileAvatarLimits.OversizeMessage);
+                return;
+            }
+
+            var buffer = await FileIO.ReadBufferAsync(file);
+            if (!ReferenceEquals(_avatarRead, read)) return;
+            await UseAvatarFileAsync(file.Name, buffer.ToArray(),
+                string.IsNullOrWhiteSpace(file.ContentType) ? "application/octet-stream" : file.ContentType);
+        }
+        catch (Exception ex)
+        {
+            if (ReferenceEquals(_avatarRead, read)) ShowValidation(ex.DisplayMessage());
+        }
+        finally
+        {
+            if (ReferenceEquals(_avatarRead, read)) SetAvatarRead(null);
+        }
+    }
+
+    /// <summary>Holds a picture to upload after the profile saves; the stored choice stays until then.</summary>
+    private async Task UseAvatarFileAsync(string name, byte[] bytes, string contentType)
+    {
+        _avatarFileBytes = bytes;
+        _avatarFileName = name;
+        _avatarContentType = contentType;
+        _avatarFileImage = null;
+        UpdateAvatarPreview();
+        var image = new BitmapImage { DecodePixelWidth = 192 };
+        try
+        {
+            using var stream = new MemoryStream(bytes);
+            await image.SetSourceAsync(stream.AsRandomAccessStream());
+        }
+        // A file Windows cannot draw still uploads; the server is the judge of it.
+        catch (Exception) { return; }
+        if (!ReferenceEquals(_avatarFileBytes, bytes)) return;
+        _avatarFileImage = image;
+        UpdateAvatarPreview();
     }
 
     private async void SaveButton_Click(ContentDialog sender, ContentDialogButtonClickEventArgs args)
     {
         args.Cancel = true;
-        if (_saving) return;
+        if (_saving || _avatarRead != null) return;
         // Captured picker saves use args.Cancel and manual pending state. A
         // WinUI primary-click deferral blocks the Cancel button until it ends.
         var deferral = _addSession == null ? args.GetDeferral() : null;
@@ -753,12 +653,19 @@ public sealed partial class ProfileEditorDialog
             sender.IsPrimaryButtonEnabled = false;
             sender.PrimaryButtonText = AppStrings.Get("web.profiles.editor.saving");
 
-            var preservingUpload = _profile?.AvatarSource == "upload" &&
-                !_removeUploadedAvatar && _avatarFileBytes == null && string.IsNullOrEmpty(_selectedAvatarPreset);
+            var avatar = _avatarFileBytes != null && _avatarFileName != null
+                ? new ProfileAvatarUpload(_avatarFileName, _avatarFileBytes, _avatarContentType ?? "application/octet-stream") : null;
+            // A stored upload left without a replacement is removed through its own operation.
+            var deleteUpload = _profile?.AvatarSource == "upload" && _avatarChanged &&
+                avatar == null && _selectedAvatar.Length == 0;
+            var preset = avatar == null && _selectedAvatar.Length > 0 ? "preset:" + _selectedAvatar : null;
             var request = new CreateProfileRequest
             {
                 Name = _nameBox.Text.Trim(),
-                Avatar = preservingUpload ? null : (_selectedAvatarPreset.Length == 0 ? "" : $"preset:{_selectedAvatarPreset}"),
+                // A new profile sends its preset. An edit omits the avatar unless it was changed here ("" clears it), and
+                // leaves a stored one in place when a chosen file replaces it by the upload that follows.
+                Avatar = _profile == null ? preset
+                    : avatar != null || deleteUpload || !_avatarChanged ? null : preset ?? "",
                 Pin = _clearPin ? "" : string.IsNullOrWhiteSpace(_pinBox.Password) ? null : _pinBox.Password,
                 IsChild = _kidsToggle.IsOn,
                 MaxContentRating = _ratingValues[Math.Max(0, _ratingBox.SelectedIndex)],
@@ -776,8 +683,6 @@ public sealed partial class ProfileEditorDialog
 
             if (_addSession != null)
             {
-                var avatar = _avatarFileBytes != null && _avatarFileName != null
-                    ? new ProfileAvatarUpload(_avatarFileName, _avatarFileBytes, _avatarContentType ?? "application/octet-stream") : null;
                 var created = await _addSession.SaveAsync(request, avatar);
                 _addSession.EnsureCurrent();
                 SavedProfile = created; SubmittedPin = request.Pin ?? "";
@@ -785,36 +690,30 @@ public sealed partial class ProfileEditorDialog
                 _saving = false; sender.Hide(); return;
             }
 
-            var saved = _profile == null
-                ? await _authApi.CreateProfileAsync(request)
-                : await _authApi.UpdateProfileAsync(_profile.Id, request);
+            var saved = await _editSession.SaveAsync(_profile?.Id, request);
             var toast = App.Services.GetRequiredService<SiloPlayer.Services.ToastService>();
             toast.Success(_profile == null ? "Profile created" : "Profile updated");
 
-            if (_avatarFileBytes != null && _avatarFileName != null)
+            if (avatar != null)
             {
                 try
                 {
-                    saved = await _authApi.UploadProfileAvatarAsync(
-                        saved.Id,
-                        _avatarFileName,
-                        _avatarFileBytes,
-                        _avatarContentType ?? "application/octet-stream");
+                    saved = await _editSession.UploadProfileAvatarAsync(saved.Id, avatar.FileName, avatar.Bytes, avatar.ContentType);
                     toast.Success("Avatar updated");
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (_editSession.IsCurrent)
                 {
                     toast.Error(string.IsNullOrWhiteSpace(ex.Message) ? "Failed to upload avatar" : ex.Message);
                 }
             }
-            else if (_profile?.AvatarSource == "upload" && _removeUploadedAvatar && _selectedAvatarPreset.Length == 0)
+            else if (deleteUpload)
             {
                 try
                 {
-                    saved = await _authApi.DeleteProfileAvatarAsync(saved.Id);
+                    saved = await _editSession.DeleteProfileAvatarAsync(saved);
                     toast.Success("Avatar removed");
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (_editSession.IsCurrent)
                 {
                     toast.Error(string.IsNullOrWhiteSpace(ex.Message) ? "Failed to remove avatar" : ex.Message);
                 }
@@ -828,6 +727,7 @@ public sealed partial class ProfileEditorDialog
         catch (Exception ex)
         {
             if (_addSession is { IsCurrent: false }) { sender.Hide(); return; }
+            if (_addSession == null && !_editSession.IsCurrent) { _saving = false; sender.Hide(); return; }
             if (_addSession?.CreatedProfile != null)
             {
                 ShowValidation("Profile created, but the avatar could not be uploaded. Retry the avatar upload or cancel to keep the profile.");
@@ -901,39 +801,36 @@ public sealed partial class ProfileEditorDialog
     private void UpdateAvatarPreview()
     {
         _avatarNamePreview.Text = string.IsNullOrWhiteSpace(_nameBox.Text) ? AppStrings.Get("web.profiles.editor.preview") : _nameBox.Text.Trim();
-        if (_avatarFileBytes != null) return;
-        var selectedParts = _selectedAvatarPreset.Split(':', StringSplitOptions.RemoveEmptyEntries);
-        if (selectedParts.Length == 3 && selectedParts[0] == "dicebear")
+        var pending = _avatarFileBytes != null;
+        var chosen = FarmAvatars.Find(_selectedAvatar);
+        _avatarPicker?.Show(pending ? "" : _selectedAvatar, hint: !KeepsUpload && !pending);
+        _removeAvatarButton.Visibility = pending || KeepsUpload ? Visibility.Visible : Visibility.Collapsed;
+
+        ImageSource? picture = null;
+        if (pending)
         {
-            _avatarPreview.Source = (ImageSource)RemoteImageConverter.Convert(
-                BuildDiceBearUrl(selectedParts[1], selectedParts[2]),
-                typeof(ImageSource),
-                null!,
-                string.Empty);
-            _avatarPreview.Visibility = Visibility.Visible;
-            _avatarFallback.Visibility = Visibility.Collapsed;
-            _avatarStatus.Text = AvatarPresetLabel(selectedParts[2]);
-            return;
+            picture = _avatarFileImage;
+            _avatarStatus.Text = AppStrings.Get("web.profiles.editor.customUploadSelected", fallback: "Custom upload selected");
         }
-        if (!_removeUploadedAvatar && !string.IsNullOrWhiteSpace(_profile?.AvatarUrl))
+        else if (chosen != null)
         {
-            _avatarPreview.Source = (ImageSource)RemoteImageConverter.Convert(
-                _profile.AvatarUrl,
-                typeof(ImageSource),
-                null!,
-                string.Empty);
-            _avatarPreview.Visibility = Visibility.Visible;
-            _avatarFallback.Visibility = Visibility.Collapsed;
+            // A stored icon is drawn whether or not the server offers the picker, as the web preview does.
+            picture = RemoteImageConverter.Convert(chosen.Url(App.Services.GetRequiredService<SiloApiClient>().BaseUrl)!, typeof(ImageSource), 96d, "") as ImageSource;
+            _avatarStatus.Text = chosen.Label;
+        }
+        else if (KeepsUpload && !string.IsNullOrWhiteSpace(_profile?.AvatarUrl))
+        {
+            picture = (ImageSource)RemoteImageConverter.Convert(_profile.AvatarUrl, typeof(ImageSource), null!, string.Empty);
             _avatarStatus.Text = AppStrings.Get("web.profiles.editor.customUpload");
-            return;
+        }
+        else
+        {
+            _avatarStatus.Text = AppStrings.Get("web.profiles.editor.initialsFallback");
         }
 
-        _avatarPreview.Visibility = Visibility.Collapsed;
-        _avatarFallback.Visibility = Visibility.Visible;
+        FarmAvatarPicker.ShowPreview(_avatarPreview, picture, _avatarFallback);
         _avatarFallback.Text = AvatarInitials.One(_nameBox.Text);
-        _avatarStatus.Text = AppStrings.Get("web.profiles.editor.initialsFallback");
     }
-
     private void ShowValidation(string message)
     {
         _validationText.Text = message;
@@ -944,18 +841,6 @@ public sealed partial class ProfileEditorDialog
     {
         _validationText.Visibility = Visibility.Collapsed;
     }
-
-    private static string AvatarStyleSummary(string style) => style switch
-    {
-        "initials" => AppStrings.Get("web.profiles.helpers.avatar.style.initials.summary"),
-        "bottts-neutral" => AppStrings.Get("web.profiles.helpers.avatar.style.botttsNeutral.summary"),
-        "fun-emoji" => AppStrings.Get("web.profiles.helpers.avatar.style.funEmoji.summary"),
-        "pixel-art-neutral" => AppStrings.Get("web.profiles.helpers.avatar.style.pixelArtNeutral.summary"),
-        _ => AppStrings.Get("web.profiles.helpers.avatar.style.identicon.summary"),
-    };
-
-    private static string AvatarPresetLabel(string seed)
-        => string.Join(" ", seed.Split('-').Select(word => word.Length == 0 ? word : char.ToUpperInvariant(word[0]) + word[1..]));
 
     // English titles keep the section's stable element Name; keys supply the displayed text.
     private static Border Section(string title, string description, string titleKey, string descriptionKey)
@@ -1024,11 +909,6 @@ public sealed partial class ProfileEditorDialog
         return new SolidColorBrush(Microsoft.UI.Colors.Gray);
     }
 
-    private static Brush AvatarSelectionBackground(bool selected, double opacity)
-        => selected && Brush("AccentBrush") is SolidColorBrush accent
-            ? new SolidColorBrush(accent.Color) { Opacity = opacity }
-            : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-
     private static int CanonicalQualityIndex(string? value) => (value ?? "").Trim().ToLowerInvariant() switch
     {
         "2160p" or "4k" or "uhd" or "4320p" => 2,
@@ -1036,21 +916,6 @@ public sealed partial class ProfileEditorDialog
         _ => 0,
     };
 
-    private static string ParseAvatarPreset(string? value)
-    {
-        if (string.IsNullOrWhiteSpace(value)) return "";
-        return value.StartsWith("preset:", StringComparison.OrdinalIgnoreCase) ? value[7..] : value;
-    }
-
-    private static string BuildSeed(string style, int batch, int index)
-    {
-        var adjective = SeedAdjectives[(batch * 7 + index * 3 + style.Length) % SeedAdjectives.Length];
-        var noun = SeedNouns[(batch * 11 + index * 5 + style.Length * 2) % SeedNouns.Length];
-        return $"{adjective}-{noun}";
-    }
-
-    private static string BuildDiceBearUrl(string style, string seed) =>
-        $"https://api.dicebear.com/9.x/{Uri.EscapeDataString(style)}/svg?seed={Uri.EscapeDataString(seed)}&size=128&radius=24&backgroundType=gradientLinear";
 }
 
 public sealed record ProfileEditorResult(Profile? Profile, string Pin);
