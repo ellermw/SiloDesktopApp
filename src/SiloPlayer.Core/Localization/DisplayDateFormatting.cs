@@ -57,9 +57,9 @@ public static class DisplayDateFormatting
     {
         if (minuteEnd == pattern.Length) return pattern;
 
-        // Consume a whole label (e.g. 分钟), stopping before an adjacent day period.
+        // Stop before an adjacent day period or offset, but keep the final t in labels like phút.
         var suffix = Regex.Match(pattern[minuteEnd..],
-            """^\s*(?:'(?<quoted>(?:\\.|[^'\\])*)'|"(?<quoted>(?:\\.|[^"\\])*)"|(?<bare>(?:\\.|(?!tt\b)[\p{L}\p{M}\p{S}′’])+)\.?)""");
+            """^\s*(?:'(?<quoted>(?:\\.|[^'\\])*)'|"(?<quoted>(?:\\.|[^"\\])*)"|(?<bare>(?:\\.|(?!(?<![A-Za-zÀ-ɏḀ-ỿ\p{M}])(?:t{1,2}|z{1,3}|K)(?![\p{L}\p{M}]))[\p{L}\p{M}\p{S}′’])+)\.?)""");
         if (!suffix.Success || suffix.Groups["bare"].Value is "t" or "z" or "zz" or "zzz" or "K")
             return pattern;
 
@@ -69,9 +69,13 @@ public static class DisplayDateFormatting
             // Keep whole-time annotations and quoted prose. A parenthetical note can also
             // share the unit's quotes; retain it without moving the unit onto the seconds.
             var text = quoted.Value.Trim();
-            if (text.ToLowerInvariant() is "hours" or "local" or "utc" or "gmt") return pattern;
-            var label = Regex.Match(text, @"^(?:[\p{L}\p{M}\p{S}′’']+\.?|(?:\\.)+)\s*(?<note>[\[(].*)?$");
-            if (!label.Success) return pattern;
+            if (text.ToLowerInvariant() is "hours" or "local" or "utc" or "gmt" or "uhr" or "uur" or "h" or "hrs"
+                || (text is not ("MIN" or "MINS") && Regex.IsMatch(text, @"^[A-Z]{2,5}$")))
+                return pattern;
+            var label = Regex.Match(text, @"^(?:[\p{L}\p{M}\p{S}′’']+\.?|(?:\\.)+)\s*(?<note>[\p{Ps}\p{Pi}].*)?$");
+            if (!label.Success)
+                return quoted.Index == 1 && quoted.Length > 0 && char.IsLetter(quoted.Value, 0)
+                    ? pattern.Remove(minuteEnd, suffix.Length) : pattern;
             if (label.Groups["note"] is { Success: true } note)
             {
                 var quote = pattern[minuteEnd + quoted.Index - 1];
