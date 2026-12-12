@@ -15,6 +15,7 @@ public partial class PlaybackManager
     public int? KeptBufferingEstimateKbps { get; set; }
     public PlaybackPlanV3? ConnectionPlan => _currentPlanV3;
     public bool SupportsBufferingQuality => _connectionFeatures.Contains("buffering_quality_v1") && !IgnoreConnectionMeasurements;
+    public bool SupportsConnectionRecovery => _connectionFeatures.Contains("connection_recovery_v1");
     private async Task ConfigureConnectionStartAsync(PlaybackStartRequestV3 request, PlaybackQualityPreferences preferences, CancellationToken ct,
         ApiIdentityContext owner)
     {

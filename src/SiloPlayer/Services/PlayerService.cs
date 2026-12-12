@@ -3000,6 +3000,7 @@ public partial class PlayerService : IDisposable
             var retiringContentId = ContentId;
             var retiringDuration = CurrentMediaDuration;
             _mpv?.Stop();
+            RefreshAfterLimitedPlayback();
             retiringSessionTask = retiringManager.TryRetireSessionAsync(
                 finalPosition > 0 ? ToSessionPosition(finalPosition) : null,
                 isPaused: true);
@@ -6026,6 +6027,7 @@ public partial class PlayerService : IDisposable
                 _mpv?.IsCurrentInput(output.Url) != true) return;
             var loadingOwner = Volatile.Read(ref _mpvLoadingOverlayOwner);
             _transportHasFirstOutput = true;
+            RecordLimitedPlaybackConnection();
             SetPlaybackOutage(false);
             RetireLoadingCover();
             _framedSession = output.SessionCurrent;

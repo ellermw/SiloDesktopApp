@@ -64,6 +64,7 @@ public sealed class PlaybackConnectionTests
         var state = await api.GetConnectionAsync(owner);
         Assert.Equal(5600, state.LearnedLimit!.Kbps);
         Assert.Equal(TimeSpan.FromHours(24), state.LearnedLimit.ExpiresAt - state.LearnedLimit.ObservedAt);
+        Assert.Null(state.RetestAfter);
         await api.ReportConnectionProbeAsync(owner, new() { Kbps = 16000, Bytes = 1000000, DurationMs = 500, Manual = true, Transport = "ethernet" });
         await api.ResetLearnedConnectionLimitAsync(owner);
         Assert.True(wire.Requests.Single(r => r.Path.EndsWith("/results")).Body.GetProperty("manual").GetBoolean());
