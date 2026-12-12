@@ -479,7 +479,7 @@ public sealed partial class AdminLibrariesControllerTests
     private const string Defaults = "{\"levels\":[{\"content_level\":\"movie\",\"entries\":[{\"plugin_installation_id\":\"9\",\"capability_id\":\"meta\",\"provider_slug\":\"tmdb\",\"priority\":0,\"enabled\":true,\"local\":false},{\"plugin_installation_id\":\"8\",\"capability_id\":\"meta\",\"provider_slug\":\"omdb\",\"priority\":1,\"enabled\":true,\"local\":false}]}]}";
 
     [Fact]
-    public async Task NewLibraryValidatesThenCreatesAndWritesAnEditedChain()
+    public async Task NewLibraryValidatesThenCreatesWithAnEditedChain()
     {
         var (kit, authority, controller, server, _, _) = Create();
         using (kit) using (authority) using (controller)
@@ -510,7 +510,8 @@ public sealed partial class AdminLibrariesControllerTests
             using var body = JsonDocument.Parse(created!);
             Assert.False(body.RootElement.TryGetProperty("enabled", out _));
             Assert.False(body.RootElement.GetProperty("intro_detection_enabled").GetBoolean()); // movies default off
-            Assert.Contains("PUT /api/v2/libraries/9/providers", kit.Http.Requests);
+            Assert.Equal("8", body.RootElement.GetProperty("providers").GetProperty("levels")[0].GetProperty("entries")[0].GetProperty("plugin_installation_id").GetString());
+            Assert.DoesNotContain("PUT /api/v2/libraries/9/providers", kit.Http.Requests);
             Assert.Equal(1, kit.Http.Requests.Count(request => request == "POST /api/v2/libraries"));
         }
     }
@@ -526,7 +527,9 @@ public sealed partial class AdminLibrariesControllerTests
             server.Override = request => request.RequestUri!.AbsolutePath switch
             {
                 "/api/v2/libraries/provider-defaults" => AdminMonitorKit.Json(Defaults),
-                "/api/v2/libraries" when request.Method == HttpMethod.Post => AdminMonitorKit.Json(Library("9", "New"), HttpStatusCode.Created),
+                // The chain is written after the create only on a server that does not take it in the create.
+                "/api/v2/libraries" when request.Method == HttpMethod.Post => request.Content!.ReadAsStringAsync().Result.Contains("\"providers\"")
+                    ? Refusal("body.providers", "unknown_field") : AdminMonitorKit.Json(Library("9", "New"), HttpStatusCode.Created),
                 "/api/v2/libraries/9" when request.Method == HttpMethod.Patch => AdminMonitorKit.Json(Library("9", "New")),
                 "/api/v2/libraries/9/providers" => chainFails
                     ? AdminMonitorKit.Json("{\"type\":\"https://siloserver.org/docs/api/v2/problems/validation_failed\",\"title\":\"x\",\"status\":422,\"detail\":\"bad chain\"}", HttpStatusCode.UnprocessableEntity)
@@ -544,7 +547,7 @@ public sealed partial class AdminLibrariesControllerTests
             chainFails = false;
             await session.SubmitAsync();
             Assert.True(session.State.Saved);
-            Assert.Equal(1, kit.Http.Requests.Count(request => request == "POST /api/v2/libraries"));
+            Assert.Equal(2, kit.Http.Requests.Count(request => request == "POST /api/v2/libraries")); // the refused one created nothing
             Assert.Equal(1, kit.Http.Requests.Count(request => request == "PATCH /api/v2/libraries/9"));
         }
     }

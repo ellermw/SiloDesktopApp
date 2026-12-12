@@ -586,8 +586,12 @@ internal static partial class AdminLibrariesNativeFixture
             await Until(() => page.EditorSession == null);
             Check(page.EditorSession == null, "a confirmed create closes the editor");
             var create = server.Bodies.GetValueOrDefault("POST /api/v2/libraries") ?? "";
-            Check(create.Contains("\"name\":\"Synthetic Films\"") && !create.Contains("\"enabled\"") && !create.Contains("auto_translate_metadata"), "create sends only LibraryCreate members");
-            Check(server.Requests.Contains("PUT /api/v2/libraries/9/providers"), "the edited chain is written for the created library");
+            using var createBody = JsonDocument.Parse(create);
+            Check(create.Contains("\"name\":\"Synthetic Films\"") && !createBody.RootElement.TryGetProperty("enabled", out _) && !create.Contains("auto_translate_metadata"), "create sends only LibraryCreate members");
+            // Official #6268: the edited chain travels with the create, so the first scan uses it.
+            Check(createBody.RootElement.TryGetProperty("providers", out var createChain)
+                && createChain.GetProperty("levels")[0].GetProperty("entries").EnumerateArray().Select(entry => entry.GetProperty("plugin_installation_id").GetString()).SequenceEqual(["0", "12", "11"]), "the edited chain is sent with the new library");
+            Check(!server.Requests.Contains("PUT /api/v2/libraries/9/providers"), "the chain sent with the new library is not written again");
 
             // ── Editor: edit, translation prewarm, leave guard ───────────
             await Until(() => Find<Button>(shell, "LibrariesEdit_1") is { IsEnabled: true });

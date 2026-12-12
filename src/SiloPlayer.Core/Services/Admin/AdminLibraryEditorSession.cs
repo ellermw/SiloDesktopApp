@@ -403,11 +403,16 @@ public sealed class AdminLibraryEditorSession : IDisposable
         Update(s => s with { Saving = true });
         AdminLibrary saved;
         var editing = state.Library;
+        // A new library's edited chain goes in the create request, so the first scan uses it (official #6268).
+        var chainCreated = false;
         try
         {
-            saved = editing != null
-                ? await _api.UpdateAsync(_lease, editing.Id, body, _lease.Token).ConfigureAwait(false)
-                : await _api.CreateAsync(_lease, body, _lease.Token).ConfigureAwait(false);
+            if (editing != null)
+                saved = await _api.UpdateAsync(_lease, editing.Id, body, _lease.Token).ConfigureAwait(false);
+            else if (chains != null)
+                (saved, chainCreated) = await _api.CreateWithProvidersAsync(_lease, body, chains, _lease.Token).ConfigureAwait(false);
+            else
+                saved = await _api.CreateAsync(_lease, body, _lease.Token).ConfigureAwait(false);
         }
         catch (Exception error)
         {
@@ -436,6 +441,7 @@ public sealed class AdminLibraryEditorSession : IDisposable
         }
         _owner.Announce(AdminLibrariesText.T(editing != null ? "web.admin.libraries.toast.libraryUpdated" : "web.admin.libraries.toast.libraryCreated"), false);
         if (chains == null) { Update(s => s with { Saving = false, Saved = true }); return null; }
+        if (chainCreated) { Update(s => s with { Saving = false, Saved = true, ChainDirty = false }); return null; }
         try
         {
             await _api.SetProvidersAsync(_lease, saved.Id, chains, _lease.Token).ConfigureAwait(false);
