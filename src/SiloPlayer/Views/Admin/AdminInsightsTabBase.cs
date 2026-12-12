@@ -20,7 +20,7 @@ internal abstract class AdminInsightsTabBase<T> : IAdminInsightsTabContent, IDis
     private readonly MonitorAuthorityLease? _lease;
     private readonly AdminInsightsReader<T>? _reader;
     private AdminInsightsFilterState? _filters;
-    private (object?, bool, bool, object?, object?, AdminInsightsFilterState?) _rendered;
+    private (object?, bool, bool, object?, object?, AdminInsightsFilterState?, object?) _rendered;
     private bool _renderQueued;
     private bool _disposed;
 
@@ -46,6 +46,9 @@ internal abstract class AdminInsightsTabBase<T> : IAdminInsightsTabContent, IDis
     protected abstract Task<T> LoadAsync(MonitorAuthorityLease lease, AdminInsightsFilterState filters, bool refresh, CancellationToken ct);
     protected abstract FrameworkElement BuildBody(T data, AdminInsightsFilterState filters);
     protected abstract FrameworkElement BuildSkeleton();
+
+    /// <summary>What the body shows of the location beyond the page's filters (the Problems grouping and filters); a change draws it again.</summary>
+    protected virtual object? OwnState => null;
 
     /// <summary>
     /// The load error of a first read that failed. A tab whose controls must stay on screen to recover (People keeps its search box) draws
@@ -108,7 +111,7 @@ internal abstract class AdminInsightsTabBase<T> : IAdminInsightsTabContent, IDis
         if (_disposed || _filters == null) return;
         var filters = _filters;
         var view = _reader?.View ?? AdminInsightsReadView<T>.Idle;
-        var signature = ((object?)view.Data, view.IsPlaceholder, view.IsLoading, (object?)view.Error, (object?)view.RefreshError, (AdminInsightsFilterState?)filters);
+        var signature = ((object?)view.Data, view.IsPlaceholder, view.IsLoading, (object?)view.Error, (object?)view.RefreshError, (AdminInsightsFilterState?)filters, OwnState);
         if (_rendered.Equals(signature)) return;
         _rendered = signature;
         IsPlaceholder = view.IsPlaceholder;

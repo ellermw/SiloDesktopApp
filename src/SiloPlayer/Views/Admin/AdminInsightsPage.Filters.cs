@@ -174,7 +174,7 @@ public sealed partial class AdminInsightsPage
     private bool OwnsOptions(FilterOptions list) => _active && _optionsLease?.IsCurrent == true &&
         ReferenceEquals(list, list.Accounts ? _accountOptions : _libraries);
 
-    private Button OptionMenu<T>(string key, string label, IEnumerable<(string Label, T Value)> items, T selected, Func<T, AdminRouteRequest> update)
+    internal Button OptionMenu<T>(string key, string label, IEnumerable<(string Label, T Value)> items, T selected, Func<T, AdminRouteRequest> update)
     {
         var content = new Grid { ColumnSpacing = 8 };
         content.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
@@ -269,6 +269,7 @@ public sealed partial class AdminInsightsPage
     {
         if (!_active) return;
         ClearOptions();
+        ClearCapabilities();
         RetirePins(departing: false);
         CloseDetailSheet();
         LeaveTab();
