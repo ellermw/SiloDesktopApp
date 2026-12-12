@@ -30,7 +30,7 @@ internal static partial class TitleAllowancesNativeFixture
         auth.SetTokens("fixture-access", "fixture-refresh", 3600);
         auth.SetCurrentUser(new() { Id = "fixture", Role = "user", Username = "Fixture" });
         auth.SelectProfile("primary", "fixture-proof", new() { Id = "primary", Name = "Primary", IsPrimary = true, HasPin = true });
-        var services = new Services(original, client, auth); slot.SetValue(null, services);
+        var services = new Services(original, client, auth, http); slot.SetValue(null, services);
         try
         {
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "title-allowances-header")
@@ -85,6 +85,8 @@ internal static partial class TitleAllowancesNativeFixture
             Toggle(Descendants(dialog).OfType<CheckBox>().Single(check => Equals(check.Tag, "explicit")));
             await Until(() => wire.Writes.Contains("DELETE /api/v2/profiles/explicit/allowed-titles/movie%3Afixture"));
             await Until(() => Descendants(dialog).OfType<CheckBox>().Any(check => Equals(check.Tag, "explicit") && check.IsChecked == false));
+            // The household profile's picture; the rows the household does not name keep their initials.
+            await Until(() => ProfilePictureProbe.Faces(dialog) is [var face] && ProfilePictureProbe.Opened(face));
             await MediaParityNativeFixture.CaptureAsync(dialog, "title-allowances-dialog.png");
             // A visible retained checkbox must not mutate after access retirement.
             var retained = Descendants(dialog).OfType<CheckBox>().Single(check => Equals(check.Tag, "above"));
@@ -137,6 +139,7 @@ internal static partial class TitleAllowancesNativeFixture
         {
             foreach (var kind in new[] { "manual", "smart", "synced" })
             {
+                wire.Picture = kind == "synced" ? "/fixture-pictures/missing.png" : "/fixture-pictures/limited.png";
                 var collection = new Collection { Id = "c-" + kind, Name = "Family " + kind, CreatorProfileId = "primary", CollectionType = kind };
                 var card = (Border)Call(page, "BuildCollectionCard", collection)!;
                 parent.Children.Add(card); await Task.Delay(40);
@@ -172,6 +175,10 @@ internal static partial class TitleAllowancesNativeFixture
                     Check(wire.CopyBodies.Last().GetProperty("collection_id").GetString() == collection.Id, "Copy body differs from collection.");
                     await Until(() => Descendants(dialog).OfType<TextBlock>().Any(text => text.Text == "2 titles newly allowed"));
                 }
+                if (kind == "synced") await Task.Delay(600);
+                else await Until(() => ProfilePictureProbe.Faces(dialog) is [var opened] && ProfilePictureProbe.Opened(opened));
+                Check(ProfilePictureProbe.Faces(dialog) is [var drawn] && ProfilePictureProbe.Opened(drawn) == (kind != "synced")
+                    && Descendants(dialog).OfType<TextBlock>().Any(text => text.Text == "L"), "Collection dialog profile picture or its initial is wrong: " + kind);
                 await MediaParityNativeFixture.CaptureAsync(dialog, "collection-allowance-" + kind + ".png");
                 dialog.Hide(); await Task.Delay(60); parent.Children.Remove(card);
             }
@@ -292,11 +299,12 @@ internal static partial class TitleAllowancesNativeFixture
     {
         private readonly IServiceProvider _original;
         private readonly Dictionary<Type, object> _values;
-        internal Services(IServiceProvider original, SiloApiClient client, AuthService auth)
+        internal Services(IServiceProvider original, SiloApiClient client, AuthService auth, HttpClient http)
         {
             _original = original; var catalog = new CatalogApi(client); var collections = new CollectionsApi(client);
             var cache = new ItemDetailPrefetchCache(catalog, auth);
             _values = new() { [typeof(SiloApiClient)] = client, [typeof(AuthService)] = auth, [typeof(AuthApi)] = new AuthApi(client),
+                [typeof(HttpClient)] = http, [typeof(ImageService)] = new ImageService(Path.Combine(Program.ResultDirectory, "profile-pictures")),
                 [typeof(CatalogApi)] = catalog, [typeof(CollectionsApi)] = collections, [typeof(ItemDetailPrefetchCache)] = cache,
                 [typeof(UICustomizationService)] = new UICustomizationService(new SettingsApi(client)),
                 [typeof(CollectionEditorViewModel)] = new CollectionEditorViewModel(collections, catalog, new SettingsApi(client), auth),
@@ -322,6 +330,7 @@ internal static partial class TitleAllowancesNativeFixture
         internal bool FailTitleStates, FailCollections, EmptyFirstTitlePage, HoldStates, FailMutation, FailCopy, FailSearch;
         internal int CapabilityReads, HeldReads; internal TaskCompletionSource? Gate;
         internal List<string> Writes = [], Reads = [];
+        internal string Picture = "/fixture-pictures/limited.png";
         internal List<JsonElement> CopyBodies = [];
         private readonly HashSet<string> _titles = ["explicit"], _pausedRemoved = [];
         private readonly HashSet<(string Profile, string Id)> _collections = [];
@@ -329,6 +338,7 @@ internal static partial class TitleAllowancesNativeFixture
         {
             if (request.RequestUri!.Host != "title-allowances.fixture.invalid") throw new InvalidOperationException("External request blocked.");
             var path = request.RequestUri.AbsolutePath; var query = request.RequestUri.Query;
+            if (ProfilePictureProbe.Answer(request) is { } picture) return picture;
             if (RaceMode) return await RaceResponseAsync(request);
             if (request.Method != HttpMethod.Get)
             {
@@ -370,7 +380,7 @@ internal static partial class TitleAllowancesNativeFixture
                 ++CapabilityReads;
                 return OmitServerCollections ? Json(new { state = Capability }) : Json(new { state = Capability, server_collections = ServerCollections });
             }
-            if (path == "/api/v2/profiles") return Json(new { items = new object[] { new { id = "primary", name = "Primary", is_primary = true }, new { id = "above", name = "Limited", max_content_rating = "PG" } } });
+            if (path == "/api/v2/profiles") return Json(new { items = new object[] { new { id = "primary", name = "Primary", is_primary = true }, new { id = "above", name = "Limited", max_content_rating = "PG", avatar_url = Picture } } });
             if (path.EndsWith("title-allowances"))
             {
                 if (HoldStates && Gate != null) { ++HeldReads; await Gate.Task; }

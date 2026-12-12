@@ -58,7 +58,11 @@ public sealed class AllowTitleDialog : ContentDialog
             var labels = new StackPanel { Spacing = 2 };
             labels.Children.Add(new TextBlock { Text = profile.Name, TextWrapping = TextWrapping.Wrap });
             labels.Children.Add(new TextBlock { Text = string.Join(" · ", new[] { TitleAllowanceSession.DescribeLimit(profile.MaxContentRating, profile.MaxAdvisoryAge), state.Note }.Where(text => text.Length > 0)), FontSize = 12, TextWrapping = TextWrapping.Wrap });
-            var check = new CheckBox { Content = labels, IsChecked = state.Checked, IsEnabled = state.Enabled, Tag = profile.ProfileId };
+            var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+            content.Children.Add(ProfilePicture.Create(profile.Name, _owner.AvatarUrl(profile.ProfileId), 32));
+            content.Children.Add(labels);
+            var check = new CheckBox { Content = content, IsChecked = state.Checked, IsEnabled = state.Enabled, Tag = profile.ProfileId };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(check, profile.Name);
             check.Click += async (_, _) =>
             {
                 if (!Current || _busy || !_loaded) { check.IsChecked = state.Checked; return; }

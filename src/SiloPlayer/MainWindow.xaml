@@ -637,20 +637,29 @@
                                 CornerRadius="12"
                                 Click="MobileProfile_Click"
                                 AutomationProperties.Name="Playback settings">
-                                <Border
-                                    Width="36"
-                                    Height="36"
-                                    CornerRadius="12"
-                                    Background="{StaticResource AccentBrush}">
-                                    <TextBlock
-                                        x:Name="MobileProfileInitialText"
-                                        Text="?"
-                                        FontSize="12"
-                                        FontWeight="Bold"
-                                        Foreground="{StaticResource AccentForegroundBrush}"
-                                        HorizontalAlignment="Center"
-                                        VerticalAlignment="Center" />
-                                </Border>
+                                <Grid Width="36" Height="36">
+                                    <Border
+                                        CornerRadius="18"
+                                        Background="{StaticResource AccentBrush}">
+                                        <TextBlock
+                                            x:Name="MobileProfileInitialText"
+                                            Text="?"
+                                            FontSize="12"
+                                            FontWeight="Bold"
+                                            Foreground="{StaticResource AccentForegroundBrush}"
+                                            HorizontalAlignment="Center"
+                                            VerticalAlignment="Center" />
+                                    </Border>
+                                    <Ellipse
+                                        x:Name="MobileProfileAvatarImage"
+                                        Visibility="Collapsed">
+                                        <Ellipse.Fill>
+                                            <ImageBrush
+                                                x:Name="MobileProfileAvatarBrush"
+                                                Stretch="UniformToFill" />
+                                        </Ellipse.Fill>
+                                    </Ellipse>
+                                </Grid>
                             </Button>
                         </StackPanel>
                     </Grid>

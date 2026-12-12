@@ -2941,16 +2941,16 @@ public sealed partial class MainWindow : Window
     }
 
     private long _profileAvatarGeneration;
+    private string? _profileAvatarAddress;
 
     private async Task ApplyProfileAvatarAsync(string? avatarUrl)
     {
         var generation = Interlocked.Increment(ref _profileAvatarGeneration);
+        // Another picture, or none: the initial shows until the new one is here, and stays if it cannot be had.
+        if (avatarUrl != _profileAvatarAddress) ClearProfileAvatar();
         if (!Uri.TryCreate(avatarUrl, UriKind.Absolute, out var avatarUri))
         {
-            ProfileAvatarBrush.ImageSource = null;
-            ProfileDropdownAvatarBrush.ImageSource = null;
-            ProfileAvatarImage.Visibility = Visibility.Collapsed;
-            ProfileDropdownAvatarImage.Visibility = Visibility.Collapsed;
+            ClearProfileAvatar();
             return;
         }
 
@@ -2984,15 +2984,29 @@ public sealed partial class MainWindow : Window
                 if (generation == Volatile.Read(ref _profileAvatarGeneration) &&
                     ReferenceEquals(ProfileAvatarBrush.ImageSource, bitmap))
                 {
-                    ProfileAvatarImage.Visibility = Visibility.Collapsed;
-                    ProfileDropdownAvatarImage.Visibility = Visibility.Collapsed;
+                    ClearProfileAvatar();
                 }
             });
         };
         ProfileAvatarBrush.ImageSource = bitmap;
         ProfileDropdownAvatarBrush.ImageSource = bitmap;
+        MobileProfileAvatarBrush.ImageSource = bitmap;
         ProfileAvatarImage.Visibility = Visibility.Visible;
         ProfileDropdownAvatarImage.Visibility = Visibility.Visible;
+        MobileProfileAvatarImage.Visibility = Visibility.Visible;
+        _profileAvatarAddress = avatarUrl;
+    }
+
+    /// <summary>Both headers and the profile menu go back to the initial.</summary>
+    private void ClearProfileAvatar()
+    {
+        _profileAvatarAddress = null;
+        ProfileAvatarBrush.ImageSource = null;
+        ProfileDropdownAvatarBrush.ImageSource = null;
+        MobileProfileAvatarBrush.ImageSource = null;
+        ProfileAvatarImage.Visibility = Visibility.Collapsed;
+        ProfileDropdownAvatarImage.Visibility = Visibility.Collapsed;
+        MobileProfileAvatarImage.Visibility = Visibility.Collapsed;
     }
 
     public void HideMainNavigation()

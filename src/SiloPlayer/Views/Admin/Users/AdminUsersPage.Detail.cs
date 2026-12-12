@@ -459,7 +459,7 @@ public sealed partial class AdminUsersPage
         UIElement body;
         if (!_rows.ContainsKey("profiles")) body = Failure("profiles", T("web.admin.users.detail.common.loadProfilesFailed"), Wire(ActionButton(T("common.retry")), () => LoadAsync(_location)));
         else if (profiles.Count == 0) body = Empty(T("web.admin.users.detail.common.noProfiles"));
-        else body = RowStack(profiles.Select((profile, index) => ListRow(Avatar(profile.Text("name"), index), profile.Text("name"), null,
+        else body = RowStack(profiles.Select((profile, index) => ListRow(Avatar(profile.Text("name"), index, picture: ProfilePictureAddress(profile)), profile.Text("name"), null,
             Trailing(watchingIds.Contains(profile.Text("id")) ? T("web.admin.users.detail.common.watchingNow") : profile.Text("last_seen_at").Length > 0 ? LastSeen(profile.Text("last_seen_at")) : T("web.admin.users.detail.common.noDeviceActivity")))));
         var manage = Wire(ActionButton(T("web.admin.users.detail.overview.profiles.manage"), null, "GhostButtonStyle", 28), () => { Navigate(_review.User.Text("id"), "profiles"); return Task.CompletedTask; });
         return DetailCard(T("web.admin.users.detail.overview.profiles.title"), _rows.ContainsKey("profiles") ? T("web.admin.users.detail.common.profilesAllowed", ("count", profiles.Count), ("max", max)) : null, manage, body);
@@ -560,6 +560,10 @@ public sealed partial class AdminUsersPage
         return panel;
     }
 
+    /// <summary>The profile's picture (uploaded or preset), which the server may give as a path on itself.</summary>
+    private static string? ProfilePictureAddress(JsonObject profile)
+        => App.Services.GetRequiredService<SiloPlayer.Core.Api.SiloApiClient>().ResolveServerUrl(profile.Text("avatar_url"));
+
     private Border ProfileRow(JsonObject profile, int index, int count)
     {
         var name = profile.Text("name");
@@ -580,7 +584,7 @@ public sealed partial class AdminUsersPage
             if (!profile.Flag("is_primary") && count > 1) items.Add(Wire(MenuButton(T("web.admin.users.detail.profiles.deleteProfile"), destructive: true), () => DeleteProfileAsync(profile)));
             trailing.Children.Add(MenuTrigger(items, T("web.admin.users.detail.profiles.actionsFor", ("name", name))));
         }
-        var row = ListRow(Avatar(name, index), name, null, trailing);
+        var row = ListRow(Avatar(name, index, picture: ProfilePictureAddress(profile)), name, null, trailing);
         if (row.Child is Grid grid && grid.Children.OfType<StackPanel>().FirstOrDefault() is { } copy && badges.Children.Count > 0)
         {
             // The badges sit beside the name (official ProfileRow): a wrapping row holding the name first.
