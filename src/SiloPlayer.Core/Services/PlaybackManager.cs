@@ -1732,12 +1732,13 @@ public partial class PlaybackManager : IDisposable
     private async Task RecordRouteEventAsync(PlaybackStartResponse session, string eventName)
         => await ReportRouteEventAsync(session, eventName);
 
-    public async Task ReportRouteEventAsync(PlaybackStartResponse session, string eventName, IReadOnlyDictionary<string, string>? diagnostics = null)
+    public async Task ReportRouteEventAsync(PlaybackStartResponse session, string eventName, IReadOnlyDictionary<string, string>? diagnostics = null,
+        PlaybackRouteFailure? failure = null)
     {
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-            await _playbackApi.ReportRouteEventAsync(session, eventName, timeout.Token, diagnostics).ConfigureAwait(false);
+            await _playbackApi.ReportRouteEventAsync(session, eventName, timeout.Token, diagnostics, failure).ConfigureAwait(false);
         }
         catch { /* Server route telemetry is best effort; local diagnostics remain authoritative. */ }
     }

@@ -1,4 +1,5 @@
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Models.Playback;
 using SiloPlayer.Core.Services;
 
 namespace SiloPlayer.Services;
@@ -19,6 +20,16 @@ public partial class PlayerService
         if (session?.ProtocolVersion != 3 || IsAudiobook) return;
         var data = _startupTelemetry.Observe(session.SessionId + ":" + session.PlanAttemptKey, System.Diagnostics.Stopwatch.GetTimestamp());
         if (data != null) _ = _playbackManager!.ReportRouteEventAsync(session, "first_frame", data);
+    }
+    private void ReportNativePlanFailure(PlaybackRouteFailure failure)
+    {
+        var manager = _playbackManager;
+        var output = _nativeOutputOwner;
+        if (manager == null || output?.Session is not { ProtocolVersion: 3 } session ||
+            !OwnsNativeOutput(output) || !ReferenceEquals(manager.CurrentSession, session) ||
+            _playbackCts?.IsCancellationRequested == true ||
+            _transportHasFirstOutput && failure != PlaybackRouteFailure.Decoder) return;
+        _ = manager.ReportRouteEventAsync(session, "plan_failed", failure: failure);
     }
     private SeekPreferences _seekIntervals = new();
     private readonly object _seekSettingsGate = new();

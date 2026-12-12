@@ -20,6 +20,8 @@ public partial class PlaybackApi
         public IReadOnlyList<string> Features { get; } = features;
         public bool SummaryEnabled { get; } = summaryEnabled;
         public object Gate { get; } = new();
+        public HashSet<string> FramedPlans { get; } = [];
+        public HashSet<string> FailedPlans { get; } = [];
         public long Sequence;
         public PlaybackAcceptedSample? LastSample;
         public Dictionary<string, object?>? StopBody;
@@ -200,13 +202,38 @@ public partial class PlaybackApi
     }
 
     public async Task ReportRouteEventAsync(PlaybackStartResponse session, string eventName, CancellationToken ct = default,
-        IReadOnlyDictionary<string, string>? diagnostics = null)
+        IReadOnlyDictionary<string, string>? diagnostics = null, PlaybackRouteFailure? failure = null)
     {
         var state = Session(session.SessionId);
-        if (eventName == "plan_summary" && !state.SummaryEnabled) return;
+        if ((eventName is "plan_summary" or "plan_failed") && !state.SummaryEnabled) return;
+        string? classification = null;
+        if (eventName == "plan_failed")
+        {
+            if (failure is not { } kind || string.IsNullOrEmpty(session.PlanId)) return;
+            classification = kind switch
+            {
+                PlaybackRouteFailure.StartupTimeout => "startup_timeout",
+                PlaybackRouteFailure.MediaLoad => "file_load_error",
+                PlaybackRouteFailure.DirectTransport => "direct_transport_error",
+                PlaybackRouteFailure.Decoder => "decoder_error",
+                _ => throw new ArgumentOutOfRangeException(nameof(failure)),
+            };
+            lock (state.Gate)
+            {
+                // A reopened plan may fail before this load's first frame even
+                // though the plan has already produced output. Only a fatal
+                // decoder error is a route failure in that case, as on the Web.
+                if ((kind != PlaybackRouteFailure.Decoder && state.FramedPlans.Contains(session.PlanId)) ||
+                    !state.FailedPlans.Add(session.PlanId)) return;
+            }
+        }
+        else if (eventName == "first_frame" && state.SummaryEnabled && !string.IsNullOrEmpty(session.PlanId))
+        {
+            lock (state.Gate) state.FramedPlans.Add(session.PlanId);
+        }
         // Best effort telemetry is sent once; 202 is queue acknowledgement, and
         // retrying a dropped event must never delay playback or teardown.
-        await client.SendIdentityBoundNoContentAsync(state.Context, HttpMethod.Post, "/api/v2/playback/route-events", new Dictionary<string, object?>
+        var body = new Dictionary<string, object?>
         {
             ["installation_id"] = state.InstallationId,
             ["event_id"] = Guid.NewGuid().ToString(),
@@ -217,7 +244,9 @@ public partial class PlaybackApi
             ["plan_attempt_key"] = session.PlanAttemptKey,
             ["event"] = eventName,
             ["diagnostics"] = diagnostics ?? new Dictionary<string, string>(),
-        }, ct).ConfigureAwait(false);
+        };
+        if (classification != null) body["failure_classification"] = classification;
+        await client.SendIdentityBoundNoContentAsync(state.Context, HttpMethod.Post, "/api/v2/playback/route-events", body, ct).ConfigureAwait(false);
         EnsureAuthority(state.Context);
     }
 

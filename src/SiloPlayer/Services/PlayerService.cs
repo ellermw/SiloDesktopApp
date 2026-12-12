@@ -712,7 +712,7 @@ public partial class PlayerService : IDisposable
     // First-output knowledge belongs to the accepted session, not the player lifetime.
     private Func<bool>? _framedSession;
     private bool _sessionHasFramed => _framedSession?.Invoke() == true;
-    private sealed record NativeOutputOwner(Func<bool> SessionCurrent, long FileGeneration, string Url)
+    private sealed record NativeOutputOwner(Func<bool> SessionCurrent, long FileGeneration, string Url, PlaybackStartResponse? Session)
     {
         internal volatile bool FileLoaded;
     }
@@ -3269,17 +3269,22 @@ public partial class PlayerService : IDisposable
             }
             startPosition = Math.Max(0, session.Position);
 
-            var initialStreamUrl = _playbackManager.StreamUrl;
-            if (string.IsNullOrEmpty(initialStreamUrl))
+            PreparedPlaybackTransport prepared;
+            try
             {
-                throw new InvalidOperationException("No stream URL available.");
+                var initialStreamUrl = _playbackManager.StreamUrl;
+                if (string.IsNullOrEmpty(initialStreamUrl))
+                    throw new InvalidOperationException("No stream URL available.");
+                prepared = await PreparePlaybackTransportAsync(session, bestVersion, initialStreamUrl, startPosition, playbackCts.Token);
             }
-            var prepared = await PreparePlaybackTransportAsync(
-                session,
-                bestVersion,
-                initialStreamUrl,
-                startPosition,
-                playbackCts.Token);
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                if (!_closing && !requestToken.IsCancellationRequested && IsCurrentOwner() &&
+                    requestManager != null && ReferenceEquals(_playbackManager, requestManager) &&
+                    ReferenceEquals(requestManager.CurrentSession, session))
+                    _ = requestManager.ReportRouteEventAsync(session, "plan_failed", failure: PlaybackRouteFailure.MediaLoad);
+                throw;
+            }
 
             EnsureCurrentOwner();
             if (_closing || !ReferenceEquals(_playbackManager?.CurrentSession, session))
@@ -3597,8 +3602,13 @@ public partial class PlayerService : IDisposable
                 ReferenceEquals(manager, _playbackManager) && manager.SessionId == sessionId &&
                 ReferenceEquals(loadingOwner, _playbackCts) && play == Volatile.Read(ref _playRequestGeneration) &&
                 ReferenceEquals(authority, _activeAuthority) && authority.ApiClient.IsCurrentIdentityContext(identity);
-            _nativeOutputOwner = new(SessionCurrent, fileOwner, prepared.LocalUrl);
-            mpv.LoadFile(prepared.LocalUrl, null, prepared.MpvLoadStartSeconds);
+            _nativeOutputOwner = new(SessionCurrent, fileOwner, prepared.LocalUrl, manager.CurrentSession);
+            try { mpv.LoadFile(prepared.LocalUrl, null, prepared.MpvLoadStartSeconds); }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                ReportNativePlanFailure(PlaybackRouteFailure.MediaLoad);
+                throw;
+            }
             // A replan replay can now replace the session as well as its media.
             if (_announcedPlaybackSessionId != sessionId && SessionCurrent())
                 AnnouncePlaybackSession(sessionId);
@@ -3722,6 +3732,7 @@ public partial class PlayerService : IDisposable
                 !string.Equals(ContentId, expectedContentId, StringComparison.Ordinal))
                 return;
 
+            ReportNativePlanFailure(PlaybackRouteFailure.StartupTimeout);
             var attempt = Interlocked.Increment(ref _consecutiveFileLoadTimeouts);
             if (TryBufferingStartupRecovery()) return;
             var mediaPosition = PlaybackRecoveryPosition;
@@ -5697,6 +5708,7 @@ public partial class PlayerService : IDisposable
 
             if (_prematureEofStreak >= 3)
             {
+                ReportNativePlanFailure(PlaybackRouteFailure.MediaLoad);
                 LogToFile("state_trace.txt", $"  -> Premature {trigger} stuck at pos={pos:F1} (streak={_prematureEofStreak}). Waiting for viewer action.");
                 _prematureEofStreak = 0;
                 _prematureEofLastAttemptMs = 0;
@@ -6106,6 +6118,14 @@ public partial class PlayerService : IDisposable
         var mediaDuration = CurrentMediaDuration;
         if (!directTransport && IsAtMediaEnd(mediaPosition, mediaDuration))
             return;
+
+        // A failing transport during reconnect gives no new route evidence.
+        if (!_prematureEofRecoveryActive || !_transportHasFirstOutput)
+        {
+            var failure = directTransport ? PlaybackRouteFailure.DirectTransport :
+                message.Contains("loading failed", StringComparison.OrdinalIgnoreCase) ? PlaybackRouteFailure.MediaLoad : PlaybackRouteFailure.Decoder;
+            ReportNativePlanFailure(failure);
+        }
 
         if (_switchingContent)
         {

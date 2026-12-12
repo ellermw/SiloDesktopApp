@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
@@ -105,6 +106,14 @@ internal static class PlaybackStartupFailureNativeFixture
             Check(service.State == PlayerState.Idle && !IsWindowVisible(video.Hwnd) && error.Visibility == Visibility.Visible,
                 "Startup failure stranded the shell behind a visible native video window without a usable XAML error.");
             await Until(() => wire.Stops > 0, 4, "Failed startup did not release its playback session.");
+            var failures = wire.Failures.ToArray();
+            Check(failures.Length == 1, $"Expected one plan_failed for the failed plan and retry, received {failures.Length}.");
+            var failure = failures[0];
+            Check(failure.GetProperty("plan_id").GetString() == "fixture-plan" &&
+                failure.GetProperty("plan_attempt_key").GetString() == "fixture-key" &&
+                failure.GetProperty("failure_classification").GetString() == "direct_transport_error" &&
+                !failure.GetProperty("diagnostics").EnumerateObject().Any(),
+                "Plan failure must identify the failed native direct route using only a fixed classification.");
             Check(wire.Progress.Count > 0 && wire.Progress.All(p => p >= 647), "Failed resumed startup overwrote watch progress with zero.");
             var dismiss = FindButton(error);
             ((IInvokeProvider)new ButtonAutomationPeer(dismiss).GetPattern(PatternInterface.Invoke)).Invoke();
@@ -112,7 +121,7 @@ internal static class PlaybackStartupFailureNativeFixture
             var frame = (Frame)root.FindName("ContentFrame");
             Check(frame.Navigate(typeof(SiloPlayer.Views.SettingsPage)), "Shell navigation rejected Settings after failed startup."); await Task.Delay(150);
             Check(frame.Content is SiloPlayer.Views.SettingsPage, "Shell navigation remained unusable after failed startup.");
-            Program.Log("PASS: real native initial range failure exits the video popup, presents/dismisses a usable error, releases the session, preserves resume progress and leaves shell navigation working.");
+            Program.Log("PASS: real native initial range failure reports one classified plan_failed, exits the video popup, presents/dismisses a usable error, releases the session, preserves resume progress and leaves shell navigation working.");
         }
         finally
         {
@@ -185,11 +194,19 @@ internal static class PlaybackStartupFailureNativeFixture
     {
         internal int Stops, Starts;
         internal List<double> Progress = [];
+        internal ConcurrentQueue<JsonElement> Failures = new();
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             Check(request.RequestUri!.Host == "startup-failure.fixture.invalid", "Unexpected fixture origin.");
             var path = request.RequestUri.AbsolutePath;
-            if (path.EndsWith("/capabilities") && path.Contains("/playback/")) return Json(new { allowed = true, state = "available", installation_id = "fixture-install", protocol_versions = new[] { 3 }, features = new[] { "fixed_media_file_v1" } });
+            if (path.EndsWith("/capabilities") && path.Contains("/playback/")) return Json(new { allowed = true, state = "available", installation_id = "fixture-install", protocol_versions = new[] { 3 }, features = new[] { "fixed_media_file_v1", "playback_plan_summary_v1" } });
+            if (path.EndsWith("/route-events"))
+            {
+                using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+                if (body.RootElement.GetProperty("event").GetString() == "plan_failed")
+                    Failures.Enqueue(body.RootElement.Clone());
+                return new(HttpStatusCode.Accepted);
+            }
             if (path.EndsWith("/progress"))
             {
                 using var json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
