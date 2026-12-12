@@ -325,7 +325,7 @@ internal sealed class AdminInsightsProblemsTab(AdminInsightsPage page) : AdminIn
         {
             var id = problem.SessionId;
             var (title, detail) = P.RowTitle(problem.Title, problem.SeriesTitle, problem.SeasonNumber, problem.EpisodeNumber, problem.MediaItemId);
-            var open = A.Plain(TwoLines(title, detail), detail.Length > 0 ? title + " · " + detail : title);
+            var open = A.TextRoom(A.Plain(TwoLines(title, detail), detail.Length > 0 ? title + " · " + detail : title));
             open.HorizontalAlignment = HorizontalAlignment.Left;
             open.HorizontalContentAlignment = HorizontalAlignment.Left;
             AutomationProperties.SetAutomationId(open, $"AdminInsightsProblemsSession_{id}_{problem.Kind}");
