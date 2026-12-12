@@ -232,9 +232,8 @@ internal static partial class ProfileAvatarNativeFixture
             // A picture that should fail is given time to fail; one that should open is waited for.
             await Task.Delay(900);
             for (var wait = 0; wait < 100 && !Right(); wait++) await Task.Delay(50);
-            var outcome = circle.Fill is ImageBrush { ImageSource: { } source_ } ? SiloPlayer.Converters.UrlToImageSourceConverter.GetLoadOutcome(source_) : null;
             Check(Right(), $"Admin preview of {avatar} ({url ?? "no address"}) is wrong: caption={((TextBlock)Part("_previewLabel")).Text}, picture={circle.Visibility}, "
-                + $"initials={initial.Visibility}, fill={circle.Fill != null}, outcome={(outcome == null ? "none" : outcome.IsCompletedSuccessfully ? outcome.Result.ToString() : outcome.Status.ToString())}");
+                + $"initials={initial.Visibility}, decoded={(circle.Fill as ImageBrush)?.ImageSource is Microsoft.UI.Xaml.Media.Imaging.BitmapImage { PixelWidth: > 0 }}");
             form.Dispose();
         }
         Program.Log("PASS: admin profile preview shows initials until a picture opens and captions an unaddressable upload as initials.");
@@ -294,8 +293,9 @@ internal static partial class ProfileAvatarNativeFixture
     private static string Selected(ContentDialog dialog) => (string)Categories(dialog).Single(button => Pattern(button)?.ToggleState == ToggleState.On).Tag;
     private static TextBlock Initials(ContentDialog dialog) => All<TextBlock>(Card(dialog)).First();
     /// <summary>The circle holds a picture that opened.</summary>
-    private static bool Loaded(Ellipse circle) => circle.Visibility == Visibility.Visible && circle.Fill is ImageBrush { ImageSource: { } source }
-        && SiloPlayer.Converters.UrlToImageSourceConverter.GetLoadOutcome(source) is { IsCompletedSuccessfully: true, Result: true };
+    // Asked of the bitmap itself: the converter's load outcome is keyed on its managed wrapper, which a re-read need not give back.
+    private static bool Loaded(Ellipse circle) => circle.Visibility == Visibility.Visible
+        && circle.Fill is ImageBrush { ImageSource: Microsoft.UI.Xaml.Media.Imaging.BitmapImage { PixelWidth: > 0 } };
     private static ToggleButton[] Tiles(ContentDialog dialog) => All<ToggleButton>(Picker(dialog)!).Where(tile => AutomationProperties.GetAutomationId(tile).StartsWith("FarmAvatar_", StringComparison.Ordinal)).ToArray();
     private static string Id(ToggleButton tile) => tile.Tag as string ?? "";
     private static ToggleButton Tile(ContentDialog dialog, string id) => Tiles(dialog).Single(tile => Id(tile) == id);
