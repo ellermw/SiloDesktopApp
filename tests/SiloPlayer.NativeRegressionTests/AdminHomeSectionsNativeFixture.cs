@@ -656,6 +656,40 @@ internal static class AdminHomeSectionsNativeFixture
             Check(untouchedGenre.Text == "Comedy", "common suggestions leave the saved genre intact");
             await Click(page, "HomeSectionCancel"); await Until(() => Find<FrameworkElement>(page, "HomeSectionEditor") == null && page.Controller!.CanWrite);
 
+            // Page placement does not scope a rule. Discovery and the first edit must use the same libraries.
+            foreach (var (rowId, filters, expectedLibraries) in new (string, string, string[])[]
+            {
+                ("mixed-genre", "\"library_ids\":[1],\"filter_library_ids\":[3,3],\"filter_library_id\":2", ["library_ids=1", "library_ids=3", "library_ids=2"]),
+                ("all-genre", "\"library_ids\":[]", []),
+                ("other-genre", "\"library_ids\":[2]", ["library_ids=2"])
+            })
+            {
+                var discovery = server.GateRuleCapabilities = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var onFocus = new TaskCompletionSource<string[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var onEdit = new TaskCompletionSource<string[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+                server.FacetSearch = (query, _) =>
+                {
+                    var parts = query.TrimStart('?').Split('&');
+                    var ids = parts.Where(part => part.StartsWith("library_ids=", StringComparison.Ordinal)).ToArray();
+                    if (parts.Contains("q=")) onFocus.TrySetResult(ids);
+                    if (parts.Contains("q=Dr")) onEdit.TrySetResult(ids);
+                    return Task.FromResult("""{"matches":[],"values":[]}""");
+                };
+                server.Add(rowId, rowId, "custom_filter", true, "library", "1",
+                    $$"""{"media_scope":"movie",{{filters}},"groups":[{"match":"all","rules":[{"field":"genre","op":"is","value":"Comedy"}]}]}""");
+                server.Orders["library:1"].Add(rowId);
+                Check(AdminShellPage.Open(new(AdminRoute.HomeSections, new Dictionary<string, string> { ["page"] = "1", ["edit"] = rowId })), "open " + rowId);
+                await Until(() => inner.Content is AdminHomeSectionsPage next && !ReferenceEquals(next, page) && Tree(next).OfType<AutoSuggestBox>().Any(box => box.IsLoaded && box.Text == "Comedy"), rowId);
+                page = (AdminHomeSectionsPage)inner.Content;
+                var input = Tree(Tree(page).OfType<AutoSuggestBox>().Single(box => box.Text == "Comedy")).OfType<TextBox>().First();
+                Check(input.Focus(FocusState.Programmatic), "focus " + rowId);
+                discovery.SetResult();
+                Check((await onFocus.Task.WaitAsync(TimeSpan.FromSeconds(10))).SequenceEqual(expectedLibraries), rowId + " discovery uses the rule's libraries");
+                input.Text = "Dr";
+                Check((await onEdit.Task.WaitAsync(TimeSpan.FromSeconds(10))).SequenceEqual(expectedLibraries), rowId + " typing preserves the rule's libraries");
+                await Click(page, "HomeSectionCancel"); await Dialog(window, "Discard"); await Until(() => Find<FrameworkElement>(page, "HomeSectionEditor") == null && page.Controller!.CanWrite);
+            }
+
             // A retained genre picker must drop both displayed and in-flight legacy matches on discovery.
             var facetDiscovery = server.GateRuleCapabilities = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var legacyFacet = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

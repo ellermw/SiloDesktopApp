@@ -196,6 +196,16 @@ public static class AdminHomeSectionsRules
 
     private static string? Text(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
 
+    /// <summary>Rule queries combine modern and legacy library selections; an empty selection means all libraries.</summary>
+    public static IReadOnlyList<long> QueryLibraryIds(JsonObject config)
+    {
+        var libraries = new List<long>();
+        foreach (var key in new[] { "library_ids", "filter_library_ids" })
+            if (config[key] is JsonArray list) foreach (var item in list) if (WholeNumber(item) is { } id && !libraries.Contains(id)) libraries.Add(id);
+        if (WholeNumber(config["filter_library_id"]) is { } single && !libraries.Contains(single)) libraries.Add(single);
+        return libraries;
+    }
+
     /// <summary>
     /// A rule row's config in the query-definition shape the rule editor saves (<c>withQueryDefinition(config, queryDefinitionFromSectionConfig(config))</c>):
     /// legacy filter_type, filter_library_id(s) and order fold in, and recipe metadata the rules do not own stays. Edits the object in place so
@@ -203,10 +213,7 @@ public static class AdminHomeSectionsRules
     /// </summary>
     public static void NormalizeQueryInPlace(JsonObject config)
     {
-        var libraries = new List<long>();
-        foreach (var key in new[] { "library_ids", "filter_library_ids" })
-            if (config[key] is JsonArray list) foreach (var item in list) if (WholeNumber(item) is { } id && !libraries.Contains(id)) libraries.Add(id);
-        if (WholeNumber(config["filter_library_id"]) is { } single && !libraries.Contains(single)) libraries.Add(single);
+        var libraries = QueryLibraryIds(config);
         string? scope = null;
         foreach (var name in MediaScopes) if (Text(config["media_scope"]) == name || Text(config["filter_type"]) == name) { scope = name; break; }
         scope ??= Text(config["media_scope"]) == "video" ? "video" : null;

@@ -166,8 +166,7 @@ public sealed partial class AdminHomeSectionsPage
             try
             {
                 if (debounce) await Task.Delay(300, request.Token);
-                var ids = AdminHomeSectionsRules.LibraryFilterIds(_draft!.Config).Select(id => id.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToArray();
-                if (ids.Length == 0 && _scope.LibraryId is { } libraryId) ids = [libraryId];
+                var ids = AdminHomeSectionsRules.QueryLibraryIds(_draft!.Config).Select(id => id.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToArray();
                 var values = await _api.RuleValuesAsync(owner, definition.Name, definition.Kind, text, scope, ids, capabilities, request.Token);
                 if (EditorCurrent(revision) && view == _pickerRevision && ReferenceEquals(request, pending) && box.IsLoaded) box.ItemsSource = values;
             }
