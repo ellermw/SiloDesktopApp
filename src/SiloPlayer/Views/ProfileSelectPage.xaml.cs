@@ -30,6 +30,7 @@ public sealed partial class ProfileSelectPage : Page
                 title.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
                 title.CharacterSpacing = -50;
             }
+            LoadFailedTitle.FontSize = args.NewSize.Width >= 640 ? 24 : 20;
         };
 
         ViewModel.ProfileSelected += OnProfileSelected;
@@ -119,9 +120,24 @@ public sealed partial class ProfileSelectPage : Page
 
     private void UpdatePageState()
     {
-        LoadingState.Visibility = ViewModel.IsLoading ? Visibility.Visible : Visibility.Collapsed;
-        ExistingProfilesState.Visibility = !ViewModel.IsLoading && ViewModel.Profiles.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        EmptyProfilesState.Visibility = !ViewModel.IsLoading && ViewModel.Profiles.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        // Until a read succeeds there is no "no profiles" to show. The skeleton covers the
+        // first read; once one fails, the retry screen stays up while Try again runs.
+        var unread = !ViewModel.HasLoadedProfiles && ViewModel.Profiles.Count == 0;
+        var failed = unread && (ViewModel.HasLoadFailed || !ViewModel.IsLoading);
+        var loading = !failed && ViewModel.IsLoading;
+        LoadingState.Visibility = loading ? Visibility.Visible : Visibility.Collapsed;
+        LoadFailedState.Visibility = failed ? Visibility.Visible : Visibility.Collapsed;
+        RetryProfilesButton.IsEnabled = !ViewModel.IsLoading;
+        if (failed)
+            Localized.SetText(LoadFailedDescription, ViewModel.LoadTimedOut ? "web.common.ui.loadError.timeout" : "web.common.ui.loadError.generic");
+        ExistingProfilesState.Visibility = !unread && !loading && ViewModel.Profiles.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        EmptyProfilesState.Visibility = !unread && !loading && ViewModel.Profiles.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private async void RetryProfilesButton_Click(object sender, RoutedEventArgs e)
+    {
+        await ViewModel.LoadProfilesCommand.ExecuteAsync(null);
+        UpdatePageState();
     }
 
     private async Task ShowPinDialogAsync(Profile profile)
