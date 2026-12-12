@@ -2472,10 +2472,9 @@ public partial class SettingsViewModel : ObservableObject
             });
 
             if (!_historyImportApi.IsCurrentContext(context)) return;
-            // Display the new run immediately and put it at the top of the history list.
+            // Display the new run immediately, reusing its row if an event arrived first.
             SelectedRunId = run.Id;
-            DisplayRun = run;
-            ImportRuns.Insert(0, run);
+            StoreImportRun(run, fromEvent: false);
 
             // The run took the credentials: clear them, but not what was typed since (a failed start keeps them for correction).
             if (EmbyDirectPassword == submitted.Direct) EmbyDirectPassword = "";
@@ -2591,11 +2590,20 @@ public partial class SettingsViewModel : ObservableObject
         IsLoadingImportRuns = true;
         try
         {
+            var atRequestStart = ImportRuns.ToDictionary(run => run.Id);
+            if (DisplayRun is { } previousDisplay) atRequestStart.TryAdd(previousDisplay.Id, previousDisplay);
             var runs = await _historyImportApi.GetImportRunsAsync();
             if (!_historyImportApi.IsCurrentContext(context)) return;
+            var current = ImportRuns.ToDictionary(run => run.Id);
+            var displayed = DisplayRun;
+            if (displayed is not null) current.TryAdd(displayed.Id, displayed);
             ImportRuns.Clear();
             foreach (var run in runs.OrderByDescending(r => r.CreatedAt))
-                ImportRuns.Add(run);
+            {
+                var latest = HistoryImportRun.Latest(current.GetValueOrDefault(run.Id), run, atRequestStart.GetValueOrDefault(run.Id));
+                ImportRuns.Add(latest);
+                if (displayed?.Id == latest.Id) DisplayRun = latest;
+            }
             // Default display run = most recent if nothing selected.
             if (DisplayRun == null) DisplayRun = ImportRuns.FirstOrDefault();
         }
@@ -2616,17 +2624,25 @@ public partial class SettingsViewModel : ObservableObject
     {
         if (_importContext == null || !_historyImportApi.IsCurrentContext(_importContext.Value) ||
             (!CanImportForOthers && run.ProfileId != _authService.SelectedProfileId)) return;
-        // Update or insert in recent runs list.
+        StoreImportRun(run, fromEvent: true);
+    }
+
+    private void StoreImportRun(HistoryImportRun incoming, bool fromEvent)
+    {
         var existingIdx = -1;
         for (int i = 0; i < ImportRuns.Count; i++)
         {
-            if (ImportRuns[i].Id == run.Id) { existingIdx = i; break; }
+            if (ImportRuns[i].Id == incoming.Id) { existingIdx = i; break; }
         }
-        if (existingIdx >= 0) ImportRuns[existingIdx] = run;
-        else ImportRuns.Insert(0, run);
+        var current = existingIdx >= 0 ? ImportRuns[existingIdx] : null;
+        if (current is null && DisplayRun?.Id == incoming.Id) current = DisplayRun;
+        if (fromEvent) incoming.Cancelable = current?.Cancelable == true && !incoming.IsTerminal;
+        var latest = HistoryImportRun.Latest(current, incoming);
+        if (existingIdx < 0) ImportRuns.Insert(0, latest);
+        else if (!ReferenceEquals(current, latest)) ImportRuns[existingIdx] = latest;
 
         // Update display run when it's the one being tracked.
-        if (SelectedRunId == run.Id) DisplayRun = run;
+        if (SelectedRunId == latest.Id) DisplayRun = latest;
         else if (SelectedRunId == null && ImportRuns.Count > 0) DisplayRun = ImportRuns[0];
     }
 

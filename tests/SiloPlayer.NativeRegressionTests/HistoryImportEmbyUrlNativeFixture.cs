@@ -200,6 +200,18 @@ internal static class HistoryImportEmbyUrlNativeFixture
             Check(olderTexts.Contains("Favorites") && olderTexts.Contains("Skipped") && !olderTexts.Contains("Ratings"),
                 "an older-server run without ratings_imported hides the Ratings metric card");
 
+            using var completedEvent = JsonDocument.Parse("""{"id":"run-realtime","profile_id":"primary-fixture","source_type":"jellyfin","status":"completed","fetched":10,"matched":8}""");
+            using var lateEvent = JsonDocument.Parse("""{"id":"run-realtime","profile_id":"primary-fixture","source_type":"jellyfin","status":"running","fetched":10,"matched":3}""");
+            Invoke(page, "OnImportEventFrame", "history_import", "history_import.completed", completedEvent.RootElement);
+            Invoke(page, "OnImportEventFrame", "history_import", "history_import.updated", lateEvent.RootElement);
+            var eventProcessed = new TaskCompletionSource();
+            page.DispatcherQueue.TryEnqueue(() => eventProcessed.SetResult());
+            await eventProcessed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Check(vm.DisplayRun is { Id: "run-realtime", Status: "completed", Matched: 8 }
+                && vm.ImportRuns.Single(run => run.Id == "run-realtime") is { Status: "completed", Matched: 8 }
+                && Descendants(summary).OfType<TextBlock>().Any(t => t.Text == "Completed"),
+                "a late running event leaves the finished history import and its progress in place");
+
             Program.Log("History import Server URL: capability, modes, form, request, error scope, cleared password, fallback and ratings count passed.");
         }
         finally
