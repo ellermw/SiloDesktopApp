@@ -1285,6 +1285,29 @@ internal static class AdminUsersNativeFixture
                 await Shot("users-detail-" + tab, 1024, 768);
                 if (tab is "overview" or "access" or "downloads" or "sign-in") await Shot("users-detail-" + tab, 560, 900);
             }
+            await Show("2", "sign-in");
+            var review = (AdminUserReview)Field(users, "_review")!;
+            var viewerId = review.Viewer["id"]!.DeepClone();
+            var viewerOwner = review.Viewer["is_owner"]!.DeepClone();
+            var passwordLogin = review.User["password_login"]!.DeepClone();
+            try
+            {
+                review.Viewer["id"] = "2"; review.Viewer["is_owner"] = false; review.User["password_login"] = false;
+                typeof(AdminUsersPage).GetMethod("RenderAt", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(users, null);
+                foreach (var width in new[] { 1440, 560 })
+                {
+                    Resize(window, width, 900);
+                    await SettledAsync(() => Math.Abs((window.Content.XamlRoot?.Size.Width ?? 0) - width) < 2);
+                    await Task.Delay(500);
+                    var card = Descendants(body).OfType<FrameworkElement>().First(element => AutomationProperties.GetAutomationId(element) == "UsersSignInPassword");
+                    Check(Descendants(card).OfType<TextBlock>().Any(line => line.Text == "Ask the server owner to set a Silo password for your account."), "password card explains the owner-only restriction");
+                    await CaptureAsync(card, $"users-signin-owner-only-{width}.png");
+                }
+            }
+            finally
+            {
+                review.Viewer["id"] = viewerId; review.Viewer["is_owner"] = viewerOwner; review.User["password_login"] = passwordLogin;
+            }
             // Who sets the access group (official #5824): every state of the lines under the Access group value, wide and narrow.
             {
                 const string text = "web.admin.users.detail.access.groupManagement.";
