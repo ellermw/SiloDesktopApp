@@ -2,6 +2,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Models.Auth;
 using SiloPlayer.Core.Models.Playback;
 using SiloPlayer.Core.Services;
 
@@ -175,6 +176,54 @@ public sealed class SiloApiClientTests
         Assert.Equal("none", profile.AvatarSource);
         Assert.Equal("", profile.Avatar);
         Assert.Null(profile.AvatarUrl);
+    }
+
+    [Theory]
+    [InlineData(false, "server")]
+    [InlineData(true, "server")]
+    [InlineData(false, "account")]
+    [InlineData(true, "account")]
+    [InlineData(false, "profile")]
+    [InlineData(true, "profile")]
+    [InlineData(false, "cancel")]
+    [InlineData(true, "cancel")]
+    [InlineData(true, "account-read-error")]
+    public async Task AvatarDeletionCannotOutliveItsOwner(bool duringReadback, string change)
+    {
+        var received = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reads = 0;
+        var client = CreateClient(new DelegateHandler(async (request, _) =>
+        {
+            var read = request.Method == HttpMethod.Get;
+            if (read) reads++;
+            if (read == duringReadback)
+            {
+                received.TrySetResult();
+                await release.Task;
+            }
+            if (!read) return new HttpResponseMessage(HttpStatusCode.NoContent);
+            if (change == "account-read-error") return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+            return JsonResponse(HttpStatusCode.OK, """{"items":[{"id":"p1","name":"Other"}]}""");
+        }));
+        client.SetBaseUrl("https://avatar-a.invalid");
+        client.BeginAuthenticationSession("first-fixture");
+        client.SetProfile("p1");
+        using var cancellation = new CancellationTokenSource();
+        var profile = new Profile { Id = "p1", Avatar = "upload:x", AvatarSource = "upload", AvatarUrl = "/photo.png" };
+        var pending = new AuthApi(client).DeleteProfileAvatarAsync(profile, cancellation.Token);
+        await received.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        if (change == "server") client.SetBaseUrl("https://avatar-b.invalid");
+        else if (change is "account" or "account-read-error") client.BeginAuthenticationSession("other-fixture");
+        else if (change == "profile") client.SetProfile("p2");
+        else cancellation.Cancel();
+        release.SetResult();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+        Assert.Equal(duringReadback ? 1 : 0, reads);
+        Assert.Equal("upload:x", profile.Avatar);
+        Assert.Equal("upload", profile.AvatarSource);
+        Assert.Equal("/photo.png", profile.AvatarUrl);
     }
 
     [Theory]

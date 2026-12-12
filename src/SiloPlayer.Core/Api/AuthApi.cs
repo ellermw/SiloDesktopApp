@@ -148,13 +148,27 @@ public partial class AuthApi(SiloApiClient client)
     /// </summary>
     public async Task<Profile> DeleteProfileAvatarAsync(Profile profile, CancellationToken ct = default)
     {
-        await client.DeleteAsync($"/api/v2/profiles/{Uri.EscapeDataString(profile.Id)}/avatar", ct);
+        var owner = client.CaptureContext();
+        void EnsureCurrent()
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!client.IsCurrentContext(owner)) throw new OperationCanceledException("Profile response authority changed.", ct);
+        }
+
+        await client.SendNoContentRequestAsync(owner, HttpMethod.Delete, $"/api/v2/profiles/{Uri.EscapeDataString(profile.Id)}/avatar", null, ct);
+        EnsureCurrent();
+        ProfilesResponse? list = null;
         try
         {
-            var list = await GetProfilesAsync(ct);
-            if (list.Profiles.FirstOrDefault(candidate => candidate.Id == profile.Id) is { } current) return current;
+            list = await client.SendRequestAsync<ProfilesResponse>(owner, HttpMethod.Get, "/api/v2/profiles", null, ct);
         }
-        catch (Exception) when (!ct.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is ApiException or HttpRequestException or IOException or JsonException
+            or TimeoutException or TaskCanceledException { InnerException: TimeoutException }) { }
+
+        var current = list?.Profiles?.FirstOrDefault(candidate => candidate?.Id == profile.Id);
+        if (current != null) current.AvatarUrl = SiloApiClient.ResolveServerUrl(current.AvatarUrl, owner.BaseUrl);
+        EnsureCurrent();
+        if (current != null) return current;
         profile.Avatar = "";
         profile.AvatarUrl = null;
         profile.AvatarSource = "none";

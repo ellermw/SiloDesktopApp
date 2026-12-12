@@ -189,6 +189,7 @@ internal static partial class ProfileAvatarNativeFixture
         var reading = (Task)read.Invoke(editor, [file])!;
         Check(!reading.IsCompleted, "The file was read before a picture could be pressed");
         Toggle(Tile(dialog, "farm-pig"));
+        Check(dialog.IsPrimaryButtonEnabled, "Superseding the pending file did not restore Save");
         await reading; await Task.Delay(300);
         Check(Field(editor, "_avatarFileBytes") == null && Marked(dialog) == "farm-pig" && Status(dialog) == "Pig", "A slow file read undoes a later choice");
         await (Task)read.Invoke(editor, [file])!;
@@ -196,6 +197,40 @@ internal static partial class ProfileAvatarNativeFixture
         Check(Field(editor, "_avatarFileBytes") is byte[] && Status(dialog) == "Custom upload selected", "A file chosen and left alone is not read");
         await CloseAsync(dialog, closed);
         Program.Log("PASS: farm picker drops a file read that finishes after a later choice.");
+
+        // Hold the image bytes until a click already queued when Save was disabled has reached the editor.
+        (editor, dialog, closed) = await ConstructAsync(owner, Cow());
+        Toggle(Tile(dialog, "farm-pig"));
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var slowFile = await Windows.Storage.StorageFile.CreateStreamedFileAsync("photo.png", async stream =>
+        {
+            using (stream)
+            {
+                await release.Task;
+                await stream.WriteAsync(photo.AsBuffer());
+            }
+        }, null);
+        wire.LastWrite = null; wire.Upload = null; wire.Deletes = 0;
+        reading = (Task)read.Invoke(editor, [slowFile])!;
+        try
+        {
+            Check(!reading.IsCompleted && !dialog.IsPrimaryButtonEnabled, "Save is enabled during the file read");
+            var clicked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            dialog.PrimaryButtonClick += (_, _) => clicked.TrySetResult();
+            // Force delivery to exercise the handler guard as well as the disabled button.
+            dialog.IsPrimaryButtonEnabled = true;
+            Invoke(All<Button>(dialog).Single(button => button.Name == "PrimaryButton"));
+            await clicked.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            dialog.IsPrimaryButtonEnabled = false;
+            Check(!reading.IsCompleted && !closed.IsCompleted && wire.LastWrite == null && wire.Upload == null && wire.Deletes == 0,
+                "Save committed the previous avatar before the file was read");
+        }
+        finally { release.TrySetResult(); }
+        await reading.WaitAsync(TimeSpan.FromSeconds(10));
+        Check(dialog.IsPrimaryButtonEnabled && Status(dialog) == "Custom upload selected", "The completed read did not restore Save with the chosen file");
+        body = await SaveAsync(dialog, closed, wire);
+        Check(!body.ContainsKey("avatar") && wire.Upload is { } uploaded && uploaded.AsSpan().IndexOf(photo) >= 0 && wire.Deletes == 0,
+            "Saving after a delayed read committed the stale preset or lost the upload");
 
         // Removing a stored upload: the server answers 204 and the editor closes with the avatar gone.
         (editor, dialog, closed) = await ConstructAsync(owner, new Profile { Id = "p1", Name = "Avery", IsPrimary = true, Avatar = "upload:x", AvatarSource = "upload", AvatarUrl = "https://avatars.invalid/photo.png" });

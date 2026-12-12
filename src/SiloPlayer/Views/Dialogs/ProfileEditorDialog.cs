@@ -210,6 +210,7 @@ public sealed partial class ProfileEditorDialog
         editor.ConfigureRequestsPermission(profileResponse.RequestsAllowedSupported);
         editor.ConfigureFarmAvatars(profileResponse.FarmAvatarsSupported);
         await editor._dialog.ShowAsync();
+        if (!client.IsCurrentContext(owner)) return new(null, "");
         return new ProfileEditorResult(editor.SavedProfile, editor.SubmittedPin);
     }
 
@@ -465,15 +466,22 @@ public sealed partial class ProfileEditorDialog
     /// <summary>Drops the chosen file; with none chosen, marks the stored upload for removal.</summary>
     private void RemoveAvatarUpload()
     {
+        if (_saving) return;
         var pending = _avatarFileBytes != null;
         ClearPendingUpload();
         if (!pending && KeepsUpload) _avatarChanged = true;
         UpdateAvatarPreview();
     }
 
+    private void SetAvatarRead(object? read)
+    {
+        _avatarRead = read;
+        _dialog.IsPrimaryButtonEnabled = read == null && !_saving;
+    }
+
     private void ClearPendingUpload()
     {
-        _avatarRead = null;
+        SetAvatarRead(null);
         _avatarFileBytes = null;
         _avatarFileName = null;
         _avatarContentType = null;
@@ -500,6 +508,7 @@ public sealed partial class ProfileEditorDialog
     /// <summary>A press chooses the icon and drops a pending upload; pressing the chosen one again leaves initials.</summary>
     private void SelectAvatar(FarmAvatar avatar)
     {
+        if (_saving) return;
         var hadFile = _avatarFileBytes != null || _avatarRead != null;
         ClearPendingUpload();
         _avatarChanged = true;
@@ -560,6 +569,7 @@ public sealed partial class ProfileEditorDialog
 
     private async Task PickAvatarAsync()
     {
+        if (_saving) return;
         var picker = new FileOpenPicker();
         foreach (var extension in new[] { ".jpg", ".jpeg", ".png", ".webp" })
             picker.FileTypeFilter.Add(extension);
@@ -577,22 +587,33 @@ public sealed partial class ProfileEditorDialog
     /// </summary>
     private async Task ReadAvatarFileAsync(StorageFile file)
     {
-        var read = _avatarRead = new object();
-        // The server refuses larger avatars; do not read and upload them first.
-        var size = (await file.GetBasicPropertiesAsync()).Size;
-        if (!ReferenceEquals(_avatarRead, read)) return;
-        if (size > ProfileAvatarLimits.MaximumBytes)
+        if (_saving) return;
+        var read = new object();
+        SetAvatarRead(read);
+        try
         {
-            _avatarRead = null;
-            ShowValidation(ProfileAvatarLimits.OversizeMessage);
-            return;
-        }
+            // The server refuses larger avatars; do not read and upload them first.
+            var size = (await file.GetBasicPropertiesAsync()).Size;
+            if (!ReferenceEquals(_avatarRead, read)) return;
+            if (size > ProfileAvatarLimits.MaximumBytes)
+            {
+                ShowValidation(ProfileAvatarLimits.OversizeMessage);
+                return;
+            }
 
-        var buffer = await FileIO.ReadBufferAsync(file);
-        if (!ReferenceEquals(_avatarRead, read)) return;
-        _avatarRead = null;
-        await UseAvatarFileAsync(file.Name, buffer.ToArray(),
-            string.IsNullOrWhiteSpace(file.ContentType) ? "application/octet-stream" : file.ContentType);
+            var buffer = await FileIO.ReadBufferAsync(file);
+            if (!ReferenceEquals(_avatarRead, read)) return;
+            await UseAvatarFileAsync(file.Name, buffer.ToArray(),
+                string.IsNullOrWhiteSpace(file.ContentType) ? "application/octet-stream" : file.ContentType);
+        }
+        catch (Exception ex)
+        {
+            if (ReferenceEquals(_avatarRead, read)) ShowValidation(ex.DisplayMessage());
+        }
+        finally
+        {
+            if (ReferenceEquals(_avatarRead, read)) SetAvatarRead(null);
+        }
     }
 
     /// <summary>Holds a picture to upload after the profile saves; the stored choice stays until then.</summary>
@@ -619,7 +640,7 @@ public sealed partial class ProfileEditorDialog
     private async void SaveButton_Click(ContentDialog sender, ContentDialogButtonClickEventArgs args)
     {
         args.Cancel = true;
-        if (_saving) return;
+        if (_saving || _avatarRead != null) return;
         // Captured picker saves use args.Cancel and manual pending state. A
         // WinUI primary-click deferral blocks the Cancel button until it ends.
         var deferral = _addSession == null ? args.GetDeferral() : null;
@@ -630,17 +651,19 @@ public sealed partial class ProfileEditorDialog
             sender.IsPrimaryButtonEnabled = false;
             sender.PrimaryButtonText = AppStrings.Get("web.profiles.editor.saving");
 
+            var avatar = _avatarFileBytes != null && _avatarFileName != null
+                ? new ProfileAvatarUpload(_avatarFileName, _avatarFileBytes, _avatarContentType ?? "application/octet-stream") : null;
             // A stored upload left without a replacement is removed through its own operation.
             var deleteUpload = _profile?.AvatarSource == "upload" && _avatarChanged &&
-                _avatarFileBytes == null && _selectedAvatar.Length == 0;
-            var preset = _selectedAvatar.Length > 0 ? "preset:" + _selectedAvatar : null;
+                avatar == null && _selectedAvatar.Length == 0;
+            var preset = avatar == null && _selectedAvatar.Length > 0 ? "preset:" + _selectedAvatar : null;
             var request = new CreateProfileRequest
             {
                 Name = _nameBox.Text.Trim(),
                 // A new profile sends its preset. An edit omits the avatar unless it was changed here ("" clears it), and
                 // leaves a stored one in place when a chosen file replaces it by the upload that follows.
                 Avatar = _profile == null ? preset
-                    : _avatarFileBytes != null || deleteUpload || !_avatarChanged ? null : preset ?? "",
+                    : avatar != null || deleteUpload || !_avatarChanged ? null : preset ?? "",
                 Pin = _clearPin ? "" : string.IsNullOrWhiteSpace(_pinBox.Password) ? null : _pinBox.Password,
                 IsChild = _kidsToggle.IsOn,
                 MaxContentRating = _ratingValues[Math.Max(0, _ratingBox.SelectedIndex)],
@@ -658,8 +681,6 @@ public sealed partial class ProfileEditorDialog
 
             if (_addSession != null)
             {
-                var avatar = _avatarFileBytes != null && _avatarFileName != null
-                    ? new ProfileAvatarUpload(_avatarFileName, _avatarFileBytes, _avatarContentType ?? "application/octet-stream") : null;
                 var created = await _addSession.SaveAsync(request, avatar);
                 _addSession.EnsureCurrent();
                 SavedProfile = created; SubmittedPin = request.Pin ?? "";
@@ -673,15 +694,11 @@ public sealed partial class ProfileEditorDialog
             var toast = App.Services.GetRequiredService<SiloPlayer.Services.ToastService>();
             toast.Success(_profile == null ? "Profile created" : "Profile updated");
 
-            if (_avatarFileBytes != null && _avatarFileName != null)
+            if (avatar != null)
             {
                 try
                 {
-                    saved = await _authApi.UploadProfileAvatarAsync(
-                        saved.Id,
-                        _avatarFileName,
-                        _avatarFileBytes,
-                        _avatarContentType ?? "application/octet-stream");
+                    saved = await _authApi.UploadProfileAvatarAsync(saved.Id, avatar.FileName, avatar.Bytes, avatar.ContentType);
                     toast.Success("Avatar updated");
                 }
                 catch (Exception ex)
