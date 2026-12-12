@@ -172,9 +172,9 @@ public static class AdminInsightsProblemsPresentation
 
     public static IReadOnlyList<string> ProblemsCardLines(AdminInsightsProblems data) =>
     [
-        T("card.inSessions", ("amount", AdminBackupPresentation.ExactAmount(data.Coverage.Sessions)),
+        T("card.inSessions", ("amount", AdminBackupText.ExactAmount(data.Coverage.Sessions)),
             ("count", Number(data.Totals.FailedStarts + data.Totals.HeavyBuffering)), ("sessions", Number(data.Coverage.Sessions))),
-        T("card.refusedStarts", ("amount", AdminBackupPresentation.ExactAmount(data.Totals.RefusedStarts.Fault)),
+        T("card.refusedStarts", ("amount", AdminBackupText.ExactAmount(data.Totals.RefusedStarts.Fault)),
             ("count", Number(data.Totals.RefusedStarts.Fault))),
     ];
 
@@ -189,7 +189,7 @@ public static class AdminInsightsProblemsPresentation
 
     /// <summary>The Heavy buffering card's note, or null when no web session was left out.</summary>
     public static string? WebUnverified(AdminInsightsProblemsCoverage coverage) => coverage.UnverifiedWebSessions > 0
-        ? T("card.webUnverified", ("amount", AdminBackupPresentation.ExactAmount(coverage.UnverifiedWebSessions)),
+        ? T("card.webUnverified", ("amount", AdminBackupText.ExactAmount(coverage.UnverifiedWebSessions)),
             ("count", Number(coverage.UnverifiedWebSessions)))
         : null;
 
@@ -200,9 +200,9 @@ public static class AdminInsightsProblemsPresentation
         var notes = new List<string>(3);
         if (coverage.Sessions > 0 && !string.IsNullOrEmpty(coverage.ReportsSince))
             notes.Add(T("coverage",
-                ("sessions_amount", AdminBackupPresentation.ExactAmount(coverage.Sessions)),
+                ("sessions_amount", AdminBackupText.ExactAmount(coverage.Sessions)),
                 ("pictured", Number(coverage.PicturedSessions)), ("sessions", Number(coverage.Sessions)),
-                ("unreported_amount", AdminBackupPresentation.ExactAmount(coverage.UnreportedSessions)),
+                ("unreported_amount", AdminBackupText.ExactAmount(coverage.UnreportedSessions)),
                 ("unreported", Number(coverage.UnreportedSessions)),
                 ("date", AdminInsightsRules.FormatShortCalendarDate(coverage.ReportsSince, culture))));
         if (data.Totals.RefusedStarts.Policy > 0)
@@ -224,7 +224,7 @@ public static class AdminInsightsProblemsPresentation
 
     /// <summary>Under a list the server cut at its limit: the group table (by session count) or a list ordered by time.</summary>
     public static string Truncated(bool groups, long limit) => T(groups ? "truncated.groups" : "truncated.newest",
-        ("amount", AdminBackupPresentation.ExactAmount(limit)), ("limit", Number(limit)));
+        ("amount", AdminBackupText.ExactAmount(limit)), ("limit", Number(limit)));
 
     // ── Rows ─────────────────────────────────────────────────
 
