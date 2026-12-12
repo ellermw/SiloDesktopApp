@@ -244,13 +244,92 @@ public sealed class ServerActivityStoreTests
         Assert.True(Assert.Single(h.Store.Current.Sessions).IsPaused);
         h.Channel.Event("sessions", "session.resumed", """{"session_id":"s","state":"playing","seq":2}""");
         Assert.True(Assert.Single(h.Store.Current.Sessions).IsPaused);
-        pending.SetResult(AdminMonitorKit.Json(h.Sessions));
+        pending.SetResult(AdminMonitorKit.Json(h.Sessions.Replace("\"is_paused\":false", "\"position_seconds\":54,\"is_paused\":false")));
         await read;
         var row = Assert.Single(h.Store.Current.Sessions);
         Assert.True(row.IsPaused);
         Assert.Equal(3L, row.LifecycleSeq);
+        Assert.Equal(54, row.PositionSeconds); // An older server still gets its position from the read.
         h.Channel.Event("sessions", "session.resumed", """{"session_id":"s","state":"playing","seq":4}""");
         Assert.False(Assert.Single(h.Store.Current.Sessions).IsPaused);
+    }
+
+    [Theory]
+    [InlineData("""
+        {"session_id":"s","state":"playing","seq":2,"session":{"position_seconds":130,"position_updated_at":"2026-11-14T12:00:00Z"}}
+        """, true, 130, "2026-11-14T12:00:00Z")]
+    [InlineData("""{"session_id":"s","state":"playing","seq":2}""", true, 100, null)]
+    [InlineData("""{"session_id":"s","state":"playing","seq":2}""", false, 100, "2026-11-14T11:59:50Z")]
+    [InlineData("""{"session_id":"s","state":"paused","seq":2,"session":{"position_seconds":102}}""", false, 110, null)]
+    [InlineData("""
+        {"session_id":"s","state":"paused","seq":2,"session":{"position_seconds":107,"position_updated_at":"2026-11-14T12:00:00Z"}}
+        """, false, 107, "2026-11-14T12:00:00Z")]
+    public async Task NewPauseStateUsesEventAnchorOrHoldsTheEstimate(string data, bool initiallyPaused, double position, string? updatedAt)
+    {
+        using var h = new Harness();
+        h.Sessions = LivePositionPage(initiallyPaused, 1, 100, "2026-11-14T11:59:50Z");
+        await h.Store.RefreshSessionsAsync();
+        Assert.Null(h.Store.Current.SessionsError);
+        var paused = data.Contains("\"paused\"", StringComparison.Ordinal);
+        h.Channel.Event("sessions", paused ? "session.paused" : "session.resumed", data);
+        var row = Assert.Single(h.Store.Current.Sessions);
+        Assert.Equal((paused, 2L, position, updatedAt), (row.IsPaused, row.LifecycleSeq!.Value, row.PositionSeconds, row.PositionUpdatedAt));
+    }
+
+    [Fact]
+    public async Task ResumeAfterMissedPauseReplacesThePlayingAnchor()
+    {
+        using var h = new Harness();
+        h.Sessions = LivePositionPage(false, 1, 100, "2026-11-14T12:00:00Z");
+        await h.Store.RefreshSessionsAsync();
+        h.Scheduler.Advance(TimeSpan.FromSeconds(45));
+        h.Channel.Event("sessions", "session.resumed", """
+            {"session_id":"s","state":"playing","seq":3,"session":{"position_seconds":105,"position_updated_at":"2026-11-14T12:00:45Z"}}
+            """);
+        var row = Assert.Single(h.Store.Current.Sessions);
+        Assert.Equal((false, 3L, 105d, "2026-11-14T12:00:45Z"), (row.IsPaused, row.LifecycleSeq!.Value, row.PositionSeconds, row.PositionUpdatedAt));
+    }
+
+    [Theory]
+    [InlineData(false, false, true, 110, null)]
+    [InlineData(true, false, true, 110, null)]
+    [InlineData(true, false, false, 110, null)]
+    [InlineData(true, true, true, 130, "2026-11-14T12:00:12Z")]
+    public async Task OlderReadKeepsThePositionAndTimeLeftByTheTransitions(bool resume, bool freshAnchor, bool olderReadHasTime, double position, string? updatedAt)
+    {
+        using var h = new Harness();
+        const string observation = "2026-11-14T11:59:50Z";
+        h.Sessions = LivePositionPage(false, 1, 100, observation);
+        await h.Store.RefreshSessionsAsync();
+        Assert.Null(h.Store.Current.SessionsError);
+        var pending = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        h.Override = _ => pending.Task;
+        var read = h.Store.RefreshSessionsAsync();
+        await Until(() => h.HitCount("/api/v2/admin/sessions") == 2);
+
+        h.Channel.Event("sessions", "session.paused", """{"session_id":"s","state":"paused","seq":2}""");
+        h.Scheduler.Advance(TimeSpan.FromSeconds(12));
+        if (resume) h.Channel.Event("sessions", "session.resumed", freshAnchor
+            ? """{"session_id":"s","state":"playing","seq":3,"session":{"position_seconds":130,"position_updated_at":"2026-11-14T12:00:12Z"}}"""
+            : """{"session_id":"s","state":"playing","seq":3}""");
+        pending.SetResult(AdminMonitorKit.Json(LivePositionPage(false, 1, 100, olderReadHasTime ? observation : null)));
+        await read;
+
+        var row = Assert.Single(h.Store.Current.Sessions);
+        Assert.Equal((!resume, resume ? 3L : 2L, position, updatedAt), (row.IsPaused, row.LifecycleSeq!.Value, row.PositionSeconds, row.PositionUpdatedAt));
+
+        h.Override = null;
+        h.Sessions = LivePositionPage(false, 4, 140, "2026-11-14T12:00:12Z");
+        await h.Store.RefreshSessionsAsync();
+        row = Assert.Single(h.Store.Current.Sessions);
+        Assert.Equal((false, 4L, 140d, "2026-11-14T12:00:12Z"), (row.IsPaused, row.LifecycleSeq!.Value, row.PositionSeconds, row.PositionUpdatedAt));
+    }
+
+    private static string LivePositionPage(bool paused, int sequence, int position, string? observation)
+    {
+        var isPaused = paused ? "true" : "false";
+        var time = observation == null ? "" : $",\"position_updated_at\":\"{observation}\"";
+        return $$$"""{"items":[{"session_id":"s","user_id":"7","media_file_id":"1","requested_media_file_id":"1","is_paused":{{{isPaused}}},"lifecycle_seq":{{{sequence}}},"position_seconds":{{{position}}},"file_duration":3600{{{time}}} }],"page":{"has_more":false}}""";
     }
 
     [Fact]

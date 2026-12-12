@@ -80,6 +80,8 @@ internal static class AdminUsersNativeFixture
         private const string SecondUser = """{"id":"3","username":"Other fixture user","email":"other@example.test","role":"user","is_owner":false,"enabled":true,"password_login":true}""";
         // ── Synthetic data for the layout screenshots (Rich) ───────────────────────────────────────────────────
         internal bool Rich;
+        internal string? LivePositionRows;
+        internal int LivePositionReads;
         internal bool EmptyUsers;
         internal bool MoreUsers;
         internal readonly ConcurrentQueue<string> IdentityQueries = new();
@@ -141,6 +143,11 @@ internal static class AdminUsersNativeFixture
                 return Items("{\"id\":\"p2\",\"name\":\"Primary\",\"is_primary\":true,\"is_child\":false,\"has_pin\":true,\"avatar\":null,\"avatar_url\":\"/fixture-pictures/primary.png\",\"last_seen_at\":\"" + ProfileSeenA + "\"}," +
                     "{\"id\":\"p3\",\"name\":\"Kids\",\"is_primary\":false,\"is_child\":true,\"has_pin\":false,\"avatar\":null,\"avatar_url\":\"/fixture-pictures/missing.png\",\"last_seen_at\":\"" + ProfileSeenB + "\"}," +
                     "{\"id\":\"p4\",\"name\":\"Guest room TV\",\"is_primary\":false,\"is_child\":false,\"has_pin\":true,\"avatar\":null}");
+            if (path == "/api/v2/admin/sessions" && LivePositionRows is { } liveRows)
+            {
+                Interlocked.Increment(ref LivePositionReads);
+                return Items(liveRows);
+            }
             if (path == "/api/v2/admin/sessions")
                 return Items("{\"session_id\":\"s1\",\"profile_id\":\"p2\",\"profile_name\":\"Primary\",\"media_title\":\"Severance\",\"series_title\":\"Severance\",\"season_number\":2,\"episode_number\":4,\"client_label\":\"Silo for Windows\",\"client_ip\":\"192.168.1.20\",\"position_seconds\":1500,\"file_duration\":3300,\"play_method\":\"direct\",\"effective_play_method\":\"direct\"}");
             if (path == "/api/v2/admin/playback-history")
@@ -444,10 +451,11 @@ internal static class AdminUsersNativeFixture
         var monitor = new AdminMonitorApi(client);
         using var store = new ServerActivityStore(monitor, authority, new Realtime());
         var navigation = new NavigationService();
+        var clock = new AdminLivePositionFixtureClock();
         var services = new ServiceCollection().AddSingleton(client).AddSingleton(auth).AddSingleton(authority).AddSingleton(monitor).AddSingleton(store)
             .AddSingleton(navigation).AddSingleton(new ToastService()).AddSingleton(new SettingsService(Program.ResultDirectory)).AddAdminUsers().AddSingleton(http).AddSingleton(new ImageService(Path.Combine(Program.ResultDirectory, "profile-pictures")))
             .AddSingleton<SettingsApi>().AddSingleton<ThemeService>().AddSingleton<AccessibilityService>()
-            .AddSingleton(new AdminUserAvatarImages(http)).AddSingleton(new AuthApi(client));
+            .AddSingleton(new AdminUserAvatarImages(http)).AddSingleton(new AuthApi(client)).AddSingleton<TimeProvider>(clock);
         await using var provider = services.BuildServiceProvider();
         var registration = provider.GetServices<AdminPageRegistration>().Single();
         Check(registration.Route == AdminRoute.Users && registration.PageType == typeof(AdminUsersPage), "production Users registration exposes only its own leaf");
@@ -465,7 +473,7 @@ internal static class AdminUsersNativeFixture
             var inner = (Frame)Field(shell, "_frame")!;
             await SettledAsync(() => inner.Content is AdminUsersPage page && Ready(page));
             var users = (AdminUsersPage)inner.Content;
-            await ScreenshotsAsync(window, users, server);
+            await ScreenshotsAsync(window, users, server, clock);
             await CallAsync(users, "LoadAsync", new AdminRouteRequest(AdminRoute.Users));
             await SettledAsync(() => Ready(users));
             Check(TabStops(users, "UsersTab_") == 3, "every list tab, selected or not, is a keyboard tab stop");
@@ -684,6 +692,27 @@ internal static class AdminUsersNativeFixture
                 && !profileCreate.Flag("library_restrictions_enabled") && profileCreate["allowed_library_ids"] is JsonArray { Count: 0 }, "Add profile sends the name, the kids and library settings, and what was chosen");
             Check(profileCreate.ContainsKey("avatar") && profileCreate.Text("avatar").StartsWith("preset:", StringComparison.Ordinal), "Add profile sends the preset that was picked");
             await InvokeAsync(FindButton(users, "Sign-in")); await SettledAsync(() => Ready(users) && shell.CurrentRequest.Get("tab") == "sign-in");
+            server.Target["break_glass"] = true; server.Target["password_login"] = false; server.Version++;
+            await InvokeAsync(FindButton(users, "Reload / review current server state")); await SettledAsync(() => Ready(users));
+            Check(HasBreakGlassWarning(users), "the owner sees the break-glass warning without opening the editor");
+            await InvokeAsync(FindButton(users, "Set account password"));
+            await SettledAsync(() => Field(users, "_dialog") is ContentDialog);
+            var setupDialog = (ContentDialog)Field(users, "_dialog")!;
+            Descendants((DependencyObject)setupDialog.Content).OfType<PasswordBox>().Single().Password = "Synthetic-Fixture-Password-1!";
+            await SettledAsync(() => setupDialog.IsPrimaryButtonEnabled);
+            var writesBeforeSetup = server.Writes;
+            server.Target["enabled"] = false; server.Version++;
+            await InvokeAsync(DialogButton(window, "PrimaryButton"));
+            await SettledAsync(() => Texts(setupDialog).Contains(AdminUsersText.T("web.admin.users.detail.header.disabledNotice")));
+            Check(!setupDialog.IsPrimaryButtonEnabled && server.Writes == writesBeforeSetup, "disabling the account during password setup prevents the write");
+            await CloseDialogAsync(users, "Password setup on a newly disabled account");
+            await InvokeAsync(FindButton(users, "Reload / review current server state")); await SettledAsync(() => Ready(users));
+            Check(FindButton(users, "Set account password") is { IsEnabled: false }, "Sign-in disables password setup for a disabled account");
+            server.Target["enabled"] = true; server.Target["password_login"] = true; server.Version++;
+            await InvokeAsync(FindButton(users, "Reload / review current server state")); await SettledAsync(() => Ready(users));
+            Check(!HasBreakGlassWarning(users), "the break-glass warning disappears when password login is enabled");
+            server.Target["break_glass"] = false; server.Version++;
+            await InvokeAsync(FindButton(users, "Reload / review current server state")); await SettledAsync(() => Ready(users));
             foreach (var action in new[] { "Configure break-glass", "Link external identity" })
             { await InvokeAsync(FindButton(users, action)); await CloseDialogAsync(users, action); }
             var unlinkConfirm = await OpenConfirmAsync(window, users, "Unlink Synthetic provider", "confirm-unlink", "Unlink Synthetic provider?", "Unlink", true, "", "Target can no longer sign in with this provider account.");
@@ -1182,8 +1211,11 @@ internal static class AdminUsersNativeFixture
         Program.Log("PASS: " + name + " captured (" + bitmap.PixelWidth + "x" + bitmap.PixelHeight + ")");
     }
 
+    private static bool HasBreakGlassWarning(DependencyObject root) => Descendants(root).OfType<TextBlock>()
+        .Any(line => line.Text == "This account can't sign in with a password, so it can't act as break-glass.");
+
     /// <summary>The Users page family at the widths the owner reviews, drawn from synthetic data and written under the run's result directory.</summary>
-    private static async Task ScreenshotsAsync(Window window, AdminUsersPage users, Server server)
+    private static async Task ScreenshotsAsync(Window window, AdminUsersPage users, Server server, AdminLivePositionFixtureClock clock)
     {
         var original = window.AppWindow.Size;
         var body = (FrameworkElement)Field(users, "_body")!;
@@ -1294,6 +1326,34 @@ internal static class AdminUsersNativeFixture
                 await Shot("users-detail-" + tab, 1440, 900);
                 await Shot("users-detail-" + tab, 1024, 768);
                 if (tab is "overview" or "profiles" or "access" or "downloads" or "sign-in") await Shot("users-detail-" + tab, 560, 900);
+            }
+            await Show("2", "sign-in");
+            var review = (AdminUserReview)Field(users, "_review")!;
+            var viewerId = review.Viewer["id"]!.DeepClone();
+            var viewerOwner = review.Viewer["is_owner"]!.DeepClone();
+            var passwordLogin = review.User["password_login"]!.DeepClone();
+            var originalRole = review.User["role"]!.DeepClone();
+            var originalBreakGlass = review.User["break_glass"]!.DeepClone();
+            try
+            {
+                review.Viewer["id"] = "2"; review.Viewer["is_owner"] = false; review.User["password_login"] = false;
+                review.User["role"] = "admin"; review.User["break_glass"] = true;
+                typeof(AdminUsersPage).GetMethod("RenderAt", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(users, null);
+                foreach (var width in new[] { 1440, 560 })
+                {
+                    Resize(window, width, 900);
+                    await SettledAsync(() => Math.Abs((window.Content.XamlRoot?.Size.Width ?? 0) - width) < 2);
+                    await Task.Delay(500);
+                    var card = Descendants(body).OfType<FrameworkElement>().First(element => AutomationProperties.GetAutomationId(element) == "UsersSignInPassword");
+                    Check(Descendants(card).OfType<TextBlock>().Any(line => line.Text == "Ask the server owner to set a Silo password for your account."), "password card explains the owner-only restriction");
+                    Check(HasBreakGlassWarning(card) && FindButton(card, "Configure break-glass") == null, "a non-owner admin sees the break-glass warning but cannot edit break-glass");
+                    await CaptureAsync(card, $"users-signin-owner-only-{width}.png");
+                }
+            }
+            finally
+            {
+                review.Viewer["id"] = viewerId; review.Viewer["is_owner"] = viewerOwner; review.User["password_login"] = passwordLogin;
+                review.User["role"] = originalRole; review.User["break_glass"] = originalBreakGlass;
             }
             // Who sets the access group (official #5824): every state of the lines under the Access group value, wide and narrow.
             {
@@ -1484,6 +1544,7 @@ internal static class AdminUsersNativeFixture
                 await CaptureAsync((FrameworkElement)window.Content, $"sess-admin-{width}-large.png");
             }
             server.LongSessionLabel = false;
+            await VerifyWatchingNowAsync(window, users, server, clock, Show);
             await Show("2", "overview"); await Shot("users-detail-overview", 800, 700);
             Check(Descendants(body).OfType<TextBlock>().Any(text => text.Text.StartsWith("Family group", StringComparison.Ordinal)), "Overview names the account's access group as the source of its limits");
 
@@ -1542,6 +1603,63 @@ internal static class AdminUsersNativeFixture
 
     private static Task CallAsync(AdminUsersPage page, string method, params object?[] args) =>
         (Task)typeof(AdminUsersPage).GetMethod(method, BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(page, args)!;
+
+    private static async Task VerifyWatchingNowAsync(Window window, AdminUsersPage users, Server server, AdminLivePositionFixtureClock clock,
+        Func<string?, string, Task> show)
+    {
+        var observedAt = clock.Now.AddSeconds(-10).ToString("O");
+        string Row(string id, string title, int position, int duration, bool paused, bool observed)
+        {
+            var time = observed ? $",\"position_updated_at\":\"{observedAt}\"" : "";
+            return $$"""{"session_id":"{{id}}","profile_id":"p2","profile_name":"Primary","media_title":"{{title}}","client_label":"Silo for Windows","effective_play_method":"direct","position_seconds":{{position}},"file_duration":{{duration}},"is_paused":{{(paused ? "true" : "false")}}{{time}} }""";
+        }
+        server.LivePositionRows = string.Join(",", Row("live", "Live feature", 109, 240, false, true),
+            Row("paused", "Paused feature", 180, 600, true, true), Row("legacy", "Older server feature", 240, 600, false, false),
+            Row("short", "Short feature", 295, 300, false, true));
+        try
+        {
+            await show("2", "overview");
+            FrameworkElement? Card() => Descendants(users).OfType<FrameworkElement>().FirstOrDefault(element =>
+                AutomationProperties.GetAutomationId(element) == "UsersWatchingNow");
+            await SettledAsync(() => Card()?.IsLoaded == true && AdminLivePositionFixtureClock.IsRunning(users));
+            var card = Card() ?? throw new InvalidOperationException("Watching now card did not load");
+            TextBlock? Label(string text) => Descendants(card).OfType<TextBlock>().FirstOrDefault(block => block.Text == text);
+            var label = Label("1 of 4 min");
+            var bars = Descendants(card).OfType<Grid>().Where(grid => grid.Height == 4 && grid.Width == 208).ToArray();
+            double Fill(int index) => index < bars.Length && bars[index].Children.LastOrDefault() is Border fill ? fill.Width : -1;
+            static double ExpectedFill(int seconds, int duration) => Math.Round(208d * seconds / duration);
+            Check(label != null && Fill(0) == ExpectedFill(119, 240) && Label("3 of 10 min") != null &&
+                Label("4 of 10 min") != null && Label("5 of 5 min") != null && Fill(3) == 208,
+                "Watching now shows the estimate, paused and legacy positions, and the duration cap");
+            var reads = server.LivePositionReads;
+            clock.Now = clock.Now.AddSeconds(1);
+            AdminLivePositionFixtureClock.Tick(users);
+            Check(label != null && ReferenceEquals(label, Label("2 of 4 min")) && Fill(0) == ExpectedFill(120, 240),
+                "Watching now updates the mounted label and bar on a tick");
+            clock.Now = clock.Now.AddMinutes(5);
+            AdminLivePositionFixtureClock.Tick(users);
+            Check(ReferenceEquals(card, Card()) && server.LivePositionReads == reads && Fill(0) == ExpectedFill(169, 240) &&
+                Fill(1) == ExpectedFill(180, 600) && Fill(2) == ExpectedFill(240, 600) && Fill(3) == 208,
+                "Watching now caps the estimate at 60 seconds without a read or card rebuild and keeps the other bars fixed");
+
+            foreach (var width in new[] { 1440, 560 })
+            {
+                Resize(window, width, 900);
+                await SettledAsync(() => Math.Abs((window.Content.XamlRoot?.Size.Width ?? 0) - width) < 2 && Card()?.ActualWidth > 0);
+                await Task.Delay(250);
+                var capture = Card() ?? throw new InvalidOperationException("Watching now card did not survive resize");
+                await CaptureAsync(capture, $"users-watching-now-live-position-{width}.png");
+            }
+
+            await show("2", "profiles");
+            Check(!AdminLivePositionFixtureClock.IsRunning(users), "leaving the Users overview stops its position clock");
+        }
+        finally
+        {
+            server.LivePositionRows = null;
+            clock.Now = AdminLivePositionFixtureClock.Start;
+        }
+    }
 
     private static async Task CreateSaveRefusalChecksAsync(Window window, AdminUsersPage page, Server server)
     {

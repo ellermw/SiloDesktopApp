@@ -143,6 +143,7 @@ internal static class ConnectionTransportOct24NativeFixture
             Call(service,"EndBufferingQuality");
             await Until(()=>wire.Summaries.Count>=2,3,"Adopted native plans did not produce summaries.");
             Check(wire.Summaries.Any(s=>s.GetProperty("diagnostics").TryGetProperty("throughput_kbps",out _)),"Actual native media measurement never reached plan summary.");
+            Check(Volatile.Read(ref wire.FailedPlans)==0,"Playing plans emitted a failed start during normal playback or buffering recovery.");
             var prompt=new BufferingQualityController("ask");prompt.Adopt(new("prompt","prompt","1080p","1080p",1536,[new(){Label="360p",BitrateKbps=512}]),0);
             prompt.Observe(new(0,false,false,false,false,false,0,null));prompt.Observe(new(11000,true,false,false,false,false,0,500));prompt.Observe(new(18000,true,false,false,false,false,0,500));
             Set(service,"_bufferingController",prompt);Property(service,"State",PlayerState.Minimized);
@@ -230,6 +231,7 @@ internal static class ConnectionTransportOct24NativeFixture
     private sealed class Wire(string origin):HttpMessageHandler
     {
         private int _attempt;
+        internal int FailedPlans;
         internal List<JsonElement> Replans=[],Summaries=[];
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken ct)
         {
@@ -238,7 +240,16 @@ internal static class ConnectionTransportOct24NativeFixture
             if(path=="/api/v2/settings/values/effective")return Json(new{items=new[]{new{key="playback.buffering_quality_mode",value="always",source="profile"}}});
             if(path.EndsWith("/progress"))return Json(new{outcome="applied"});
             if(request.Method==HttpMethod.Delete)return Json(new{outcome="stopped"});
-            if(path.EndsWith("/route-events")){using var body=JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));if(body.RootElement.GetProperty("event").GetString()=="plan_summary")Summaries.Add(body.RootElement.Clone());return new(HttpStatusCode.Accepted);}
+            if(path.EndsWith("/route-events"))
+            {
+                using var body=JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+                switch(body.RootElement.GetProperty("event").GetString())
+                {
+                    case "plan_summary": Summaries.Add(body.RootElement.Clone()); break;
+                    case "plan_failed": Interlocked.Increment(ref FailedPlans); break;
+                }
+                return new(HttpStatusCode.Accepted);
+            }
             if(path.EndsWith("/start")||path.EndsWith("/replan"))
             {
                 var lowered=path.EndsWith("/replan");if(lowered){using var body=JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));Replans.Add(body.RootElement.Clone());}else ++_attempt;

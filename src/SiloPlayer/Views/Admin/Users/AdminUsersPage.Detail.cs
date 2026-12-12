@@ -425,11 +425,20 @@ public sealed partial class AdminUsersPage
                 session.Text("client_label", session.Text("client_name")), session.Text("client_ip") }.Where(part => part.Length > 0);
             var duration = session["file_duration"] is JsonValue d && d.TryGetValue<double>(out var length) ? length : 0;
             var position = session["position_seconds"] is JsonValue p && p.TryGetValue<double>(out var at) ? at : 0;
-            var row = ListRow(null, PlayTitle(session), string.Join(" · ", meta),
-                duration > 0 ? Trailing(T("web.admin.users.detail.overview.watching.position", ("position", Math.Max(0, (long)(position / 60))), ("duration", Math.Round(duration / 60)))) : null, heading: PlayTitleHeading(session));
-            if (duration > 0 && row.Child is Grid grid && grid.Children.OfType<StackPanel>().FirstOrDefault() is { } copy)
+            var label = duration > 0 ? Trailing("") : null;
+            var row = ListRow(null, PlayTitle(session), string.Join(" · ", meta), label, heading: PlayTitleHeading(session));
+            if (label != null && row.Child is Grid grid && grid.Children.OfType<StackPanel>().FirstOrDefault() is { } copy)
             {
-                var bar = Bar(position / duration, 208); bar.Margin = new(0, 6, 0, 0); copy.Children.Add(bar);
+                var bar = Bar(0, 208);
+                bar.Margin = new(0, 6, 0, 0);
+                copy.Children.Add(bar);
+                _livePositions.Bind(row, position, duration, session.Flag("is_paused"), session.Text("position_updated_at"), seconds =>
+                {
+                    var text = T("web.admin.users.detail.overview.watching.position", ("position", Math.Max(0, (long)(seconds / 60))),
+                        ("duration", Math.Round(duration / 60)));
+                    if (label.Text != text) label.Text = text;
+                    SetBarProgress(bar, seconds / duration);
+                });
             }
             return row;
         });

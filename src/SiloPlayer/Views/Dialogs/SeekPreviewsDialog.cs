@@ -1,5 +1,6 @@
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Services;
+using SiloPlayer.Core.Services.Admin;
 using SiloPlayer.Helpers;
 using System.Text.Json;
 using SiloPlayer.Core.Localization;
@@ -33,12 +34,14 @@ public sealed class SeekPreviewsDialog : ItemScopedDialog
         foreach (var file in files)
         {
             var state = Value(file, "state"); var failures = Number(file, "failures");
-            var stateText = state == "pending" && failures > 0 ? $"Retrying after {failures:0} {(failures == 1 ? "failure" : "failures")}" : state switch { "off" => "Off for this library", "pending" => "Waiting", "running" => "In progress", "ready" => "Ready", "unusable" => "Failed", _ => state };
+            var sidecar = Value(file, "sidecar_status");
+            var stateText = AdminLibraryPresentation.TrickplayFileState(state, (long)failures, sidecar);
             var row = new StackPanel { Spacing = 4 }; var head = new Grid { ColumnSpacing = 12 };
             head.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) }); head.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
             var id = Value(file, "file_id"); var label = Text(_fileNames.GetValueOrDefault(id, "File " + id)); label.TextTrimming = TextTrimming.CharacterEllipsis; label.TextWrapping = TextWrapping.NoWrap;
             head.Children.Add(label); var status = Text(stateText, 14, true); if (state == "unusable") status.Foreground = Brush("ErrorBrush"); Grid.SetColumn(status, 1); head.Children.Add(status); row.Children.Add(head);
-            var summary = new List<string>(); var count = Number(file, "thumbnail_count"); if (count > 0) { summary.Add($"{count:0} previews"); var width = Number(file, "thumbnail_width"); var interval = Number(file, "interval_ms"); if (width > 0 && interval > 0) summary.Add($"{width:0} px every {interval / 1000:0.###} s"); var bytes = Number(file, "sheet_bytes"); if (bytes > 0) summary.Add(Size(bytes)); }
+            var summary = new List<string>(); var count = Number(file, "thumbnail_count"); if (count > 0) { summary.Add($"{count:0} previews"); var width = Number(file, "thumbnail_width"); var interval = Number(file, "interval_ms"); if (width > 0 && interval > 0) summary.Add($"{width:0} px every {interval / 1000:0.###} s"); var bytes = Number(file, "sheet_bytes"); if (bytes > 0) summary.Add(Size(bytes)); if (AdminLibraryPresentation.TrickplaySource(Value(file, "source")) is { Length: > 0 } source) summary.Add(source); }
+            if (AdminLibraryPresentation.TrickplaySidecarReason(state, (long)failures, sidecar) is { Length: > 0 } reason) summary.Add(reason);
             if (DateTimeOffset.TryParse(Value(file, "generated_at"), out var generated)) summary.Add("made " + DateTimeDisplay.FormatDateTime(generated));
             if (summary.Count > 0) row.Children.Add(Text(string.Join(" · ", summary), 12, true));
             if (file.TryGetProperty("servable", out var available) && available.ValueKind == JsonValueKind.True && state is "pending" or "running") row.Children.Add(Text("Players keep the current previews until the new ones are ready.", 12, true));

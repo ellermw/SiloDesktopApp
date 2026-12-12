@@ -88,7 +88,7 @@ internal static partial class AdminMonitorShellNativeFixture
         Check(started.ElapsedMilliseconds >= 550, "Insights refresh spinner stays visible for at least 600 ms with dispatcher tolerance");
         Check(activity.Layout == AdminActivityLayout.Cards, "three loaded streams default to Cards even after an initial load failure");
         Check(HasFilter("timezone") == false && Find<Border>(insights, "AdminInsightsFilters") == null, "Activity uses its own toolbar");
-        Check(AdminInsightsTabs.Ordered.Select(tab => AutomationProperties.GetName(Tab(tab.Wire()))).SequenceEqual(
+        Check(AdminInsightsTabs.Shown(problems: false).Select(tab => AutomationProperties.GetName(Tab(tab.Wire()))).SequenceEqual(
             ["Activity", "Playback", "Titles", "Library", "People", "Devices & Quality", "Bandwidth", "AI usage"]), "Insights shows eight official tabs in order");
         var paused = Find<Grid>(table, "AdminActivityCard:synthetic-2") ??
             throw new InvalidOperationException("The paused activity card was missing.");

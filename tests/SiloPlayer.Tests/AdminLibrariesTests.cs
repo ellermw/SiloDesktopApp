@@ -112,6 +112,7 @@ public sealed class AdminLibrariesTests
             Assert.DoesNotContain("enabled", names);
             Assert.DoesNotContain("auto_translate_metadata", names);
             Assert.DoesNotContain("trickplay_enabled", names);
+            Assert.DoesNotContain("trickplay_generate", names);
             Assert.DoesNotContain("box_sets_enabled", names);
             Assert.DoesNotContain("episode_order_provider", names);
             Assert.Contains("realtime_monitoring", names);
@@ -452,15 +453,17 @@ public sealed class AdminLibrariesTests
         }
     }
 
-    [Fact]
-    public async Task MatcherDetailBoundsEachListAndRequiresAFreshCursor()
+    [Theory]
+    [InlineData("year_mismatch", "The best result's year is more than 2 years from the item's year.")]
+    [InlineData("runtime_mismatch", "The movie’s runtime differs too much from the length of the video file.")]
+    public async Task MatcherDetailBoundsEachListAndRequiresAFreshCursor(string rejection, string expected)
     {
         var oversized = string.Join(',', Enumerable.Range(1, 11).Select(i => "{\"library_id\":\"1\",\"media_file_id\":\"" + i + "\",\"created_at\":\"2026-11-15T10:00:00Z\",\"updated_at\":\"2026-11-15T10:00:00Z\",\"file_path\":\"/m/" + i + "\"}"));
         var (kit, authority, api) = Setup(request => request.RequestUri!.Query.Contains("cursor=big")
             ? AdminMonitorKit.Json("{\"library_id\":\"1\",\"movies\":[],\"series\":[],\"raw_files\":[" + oversized + "],\"page\":{\"has_more\":false},\"total_count\":11}")
             : request.RequestUri!.Query.Contains("cursor=empty")
                 ? AdminMonitorKit.Json("{\"library_id\":\"1\",\"movies\":[],\"series\":[],\"raw_files\":[],\"page\":{\"has_more\":true,\"next_cursor\":\"x\"},\"total_count\":0}")
-                : AdminMonitorKit.Json("{\"library_id\":\"1\",\"movies\":[{\"library_id\":\"1\",\"media_file_id\":\"5\",\"file_path\":\"/m/a.mkv\",\"state\":\"parked\",\"failure_kind\":\"no_match\",\"failure_detail\":{\"decision\":{\"outcome\":\"candidate_rejected\",\"rejection\":\"year_mismatch\",\"top_candidates\":[{\"title\":\"A\",\"year\":2001,\"score\":0.82,\"reasons\":[\"title\"],\"sources\":[\"tmdb\"]}]}}}],\"series\":[],\"raw_files\":[],\"page\":{\"has_more\":true,\"next_cursor\":\"p2\"},\"total_count\":3}"));
+                : AdminMonitorKit.Json("{\"library_id\":\"1\",\"movies\":[{\"library_id\":\"1\",\"media_file_id\":\"5\",\"file_path\":\"/m/a.mkv\",\"state\":\"parked\",\"failure_kind\":\"no_match\",\"failure_detail\":{\"decision\":{\"outcome\":\"candidate_rejected\",\"rejection\":\"" + rejection + "\",\"top_candidates\":[{\"title\":\"A\",\"year\":2001,\"score\":0.82,\"reasons\":[\"title\"],\"sources\":[\"tmdb\"]}]}}}],\"series\":[],\"raw_files\":[],\"page\":{\"has_more\":true,\"next_cursor\":\"p2\"},\"total_count\":3}"));
         using (kit) using (authority)
         {
             using var lease = authority.Capture();
@@ -469,7 +472,7 @@ public sealed class AdminLibrariesTests
             Assert.Equal("p2", page.NextCursor);
             var entry = P.MatcherEntries(page.Detail).Single();
             Assert.Equal("parked", entry.State);
-            Assert.NotNull(entry.Rejection);
+            Assert.Equal(expected, entry.Rejection);
             Assert.Equal("A (2001)", entry.Candidates.Single().Title);
             await Assert.ThrowsAsync<AdminListInconsistentException>(() => api.GetMatchQueueDetailAsync(lease, "1", "big"));
             await Assert.ThrowsAsync<AdminListInconsistentException>(() => api.GetMatchQueueDetailAsync(lease, "1", "empty"));
@@ -612,6 +615,43 @@ public sealed class AdminLibrariesTests
         Assert.Equal("Previews ready", P.TrickplayLabel(new AdminTrickplayLibrary { Ready = 4 }));
         Assert.Equal("Previews 50%", P.TrickplayLabel(new AdminTrickplayLibrary { Ready = 1, Pending = 1 }));
         Assert.Contains("1 failed", P.TrickplayDetail(new AdminTrickplayLibrary { Ready = 1, Unusable = 1, SheetBytes = 2048 }));
+    }
+
+    [Fact]
+    public void FilesAwaitingASidecarAreNeitherWaitingNorPartOfTheBadgeTotal()
+    {
+        var parked = new AdminTrickplayLibrary { Ready = 3, Pending = 2, AwaitingSidecar = 2, TrickplayGenerate = false };
+        Assert.Equal("Previews ready", P.TrickplayLabel(parked));
+        Assert.Equal("Seek previews: 3 ready · 2 awaiting sidecar · sidecars only · 0 B", P.TrickplayDetail(parked));
+        var mixed = new AdminTrickplayLibrary { Ready = 1, Pending = 3, AwaitingSidecar = 2, TrickplayGenerate = true };
+        Assert.Equal("Previews 50%", P.TrickplayLabel(mixed));
+        Assert.Equal("Seek previews: 1 ready · 1 waiting · 2 awaiting sidecar · 0 B", P.TrickplayDetail(mixed));
+        Assert.Equal("Previews 0%", P.TrickplayLabel(new AdminTrickplayLibrary { Pending = 2, AwaitingSidecar = 2 }));
+    }
+
+    [Theory]
+    [InlineData("pending", 0, null, "Waiting", "")]
+    [InlineData("pending", 0, "awaiting_sidecar", "Awaiting sidecar", "")]
+    [InlineData("pending", 0, "sidecar_stale", "Sidecar stale", "")]
+    [InlineData("pending", 0, "sidecar_invalid", "Invalid sidecar", "")]
+    [InlineData("pending", 2, "sidecar_invalid", "Retrying after 2 failures", "Invalid sidecar")]
+    [InlineData("ready", 0, "sidecar_stale", "Ready", "Sidecar stale")]
+    [InlineData("pending", 0, "sidecar_from_later", "Waiting", "")]
+    [InlineData("unusable", 1, null, "Failed", "")]
+    public void APreviewFileSaysWhyItsSidecarIsNotUsedOnce(string state, long failures, string? sidecar, string label, string reason)
+    {
+        Assert.Equal(label, P.TrickplayFileState(state, failures, sidecar));
+        Assert.Equal(reason, P.TrickplaySidecarReason(state, failures, sidecar));
+    }
+
+    [Fact]
+    public void APreviewFileNamesItsSourceWhenTheServerDoes()
+    {
+        Assert.Equal("Generated", P.TrickplaySource("generated"));
+        Assert.Equal("Sidecar (.trickplay)", P.TrickplaySource("sidecar_trickplay"));
+        Assert.Equal("Sidecar (.bif)", P.TrickplaySource("sidecar_bif"));
+        Assert.Equal("", P.TrickplaySource(""));
+        Assert.Equal("", P.TrickplaySource("from_later"));
     }
 
     [Fact]

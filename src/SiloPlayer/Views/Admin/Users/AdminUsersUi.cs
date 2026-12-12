@@ -316,19 +316,24 @@ internal static class AdminUsersUi
     }
 
     /// <summary>A thin progress bar (<c>h-1 rounded-full</c>, amber fill) for a fraction between 0 and 1.</summary>
-    internal static FrameworkElement Bar(double fraction, double width = 96)
+    internal static Grid Bar(double fraction, double width = 96)
     {
-        fraction = double.IsFinite(fraction) ? Math.Clamp(fraction, 0, 1) : 0;
         var track = new Grid { Width = width, Height = 4, HorizontalAlignment = HorizontalAlignment.Left };
         var back = new Border { Background = Tint("PrimaryTextBrush", 0.10) }; RoundedBadge.SetRadius(back, 999);
+        var fill = new Border { Background = AdminMonitorUi.Solid(AdminMonitorUi.Amber500), HorizontalAlignment = HorizontalAlignment.Left };
+        RoundedBadge.SetRadius(fill, 999);
         track.Children.Add(back);
-        if (fraction > 0)
-        {
-            var fill = new Border { Width = Math.Max(2, Math.Round(width * fraction)), Background = AdminMonitorUi.Solid(AdminMonitorUi.Amber500), HorizontalAlignment = HorizontalAlignment.Left };
-            RoundedBadge.SetRadius(fill, 999);
-            track.Children.Add(fill);
-        }
+        track.Children.Add(fill);
+        SetBarProgress(track, fraction);
         return track;
+    }
+
+    internal static void SetBarProgress(Grid track, double fraction)
+    {
+        fraction = double.IsFinite(fraction) ? Math.Clamp(fraction, 0, 1) : 0;
+        var fill = (Border)track.Children[1];
+        var width = fraction > 0 ? Math.Max(2, Math.Round(track.Width * fraction)) : 0;
+        if (fill.Width != width) fill.Width = width;
     }
 
     // ── Stat strip ────────────────────────────────────────────────────────────────────────────────────

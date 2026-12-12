@@ -280,7 +280,7 @@ public static class MediaItemMenu
             flyout.Items.Add(BuildItem(() => SiloPlayer.Core.Localization.AppStrings.Get("web.item.menu.viewPlayHistory", fallback: "Play History"), "\uE81C", async () =>
             {
                 var root = DialogRoot();
-                if (root != null && AuthorizationPolicy.IsActingAdmin(authService)) await new SiloPlayer.Views.Dialogs.PlayHistoryDialog(item.ContentId) { XamlRoot = root }.ShowAsync();
+                if (root != null && AuthorizationPolicy.IsActingAdmin(authService)) await new SiloPlayer.Views.Dialogs.PlayHistoryDialog(item.ContentId, item.Type) { XamlRoot = root }.ShowAsync();
             }));
 
         var dismissalSeriesId = HomeDismissalPolicy.SeriesIdentity(item);

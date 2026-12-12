@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
+using SiloPlayer.Core.Models.Playback;
 using static SiloPlayer.Player.MpvInterop;
 
 namespace SiloPlayer.Player;
@@ -104,6 +105,9 @@ public sealed partial class MpvPlayer : IDisposable
     /// <summary>Fired when a file fails to load or a playback error occurs (END_FILE with reason=error).</summary>
     public event Action<string>? PlaybackError;
     public event Action<string>? DirectStreamError;
+    public event Action<(long FileGeneration, PlaybackRouteFailure Failure)>? OwnedInputFailed;
+    private readonly object _ownedInputGate = new();
+    private (long EntryId, long FileGeneration)? _ownedInput;
 
     /// <summary>Fired when an error occurs.</summary>
     public event Action<string>? Error;
@@ -565,13 +569,13 @@ public sealed partial class MpvPlayer : IDisposable
     /// </summary>
     /// <param name="url">The URL or file path to load.</param>
     /// <param name="authHeader">Optional Authorization header value (e.g. "Bearer token").</param>
-    public void LoadFile(string url, string? authHeader = null, double startSeconds = 0)
+    public void LoadFile(string url, string? authHeader = null, double startSeconds = 0, long? fileGeneration = null)
     {
         ThrowIfNotInitialized();
-        SubmitSubtitleFileTransition(() => LoadFileAfterSubtitleRetirement(url, authHeader, startSeconds));
+        SubmitSubtitleFileTransition(() => LoadFileAfterSubtitleRetirement(url, authHeader, startSeconds, fileGeneration));
     }
 
-    private void LoadFileAfterSubtitleRetirement(string url, string? authHeader, double startSeconds)
+    private void LoadFileAfterSubtitleRetirement(string url, string? authHeader, double startSeconds, long? fileGeneration)
     {
         RotateLiveLogIfNeeded();
         ResetUpscalingForLoad();
@@ -588,10 +592,11 @@ public sealed partial class MpvPlayer : IDisposable
         if (nativeDirect) url = PrepareNativeDirectInput(url);
         else Volatile.Write(ref _directRequest, null);
 
-        if (startSeconds > 0.001)
-            Command("loadfile", url, "replace", "-1", $"start={FormatSeconds(startSeconds)}");
-        else
-            Command("loadfile", url);
+        string[] args = startSeconds > 0.001
+            ? ["loadfile", url, "replace", "-1", $"start={FormatSeconds(startSeconds)}"]
+            : ["loadfile", url];
+        if (!CommandCore(args, fileGeneration) && fileGeneration is { } generation)
+            InvokeSafely(OwnedInputFailed, (generation, PlaybackRouteFailure.MediaLoad), nameof(OwnedInputFailed));
     }
 
     /// <summary>Signed direct-node URLs need no rotating account-token relay.</summary>
@@ -616,6 +621,7 @@ public sealed partial class MpvPlayer : IDisposable
     public void Stop()
     {
         ThrowIfNotInitialized();
+        lock (_ownedInputGate) _ownedInput = null;
         _diagnostics?.Record("stop_requested", new { position = Position });
         SubmitSubtitleFileTransition(() => Command("stop"));
         // Keep the flight recorder through stop/reload recovery and episode changes.
@@ -915,6 +921,9 @@ public sealed partial class MpvPlayer : IDisposable
     /// pinned, and passed as a null-terminated IntPtr array to mpv_command.
     /// </summary>
     private bool Command(params string[] args)
+        => CommandCore(args, null);
+
+    private bool CommandCore(string[] args, long? fileGeneration)
     {
         ThrowIfNotInitialized();
 
@@ -945,7 +954,30 @@ public sealed partial class MpvPlayer : IDisposable
             using (var lease = EnterNative())
             {
                 if (!lease.Active) throw new ObjectDisposedException(nameof(MpvPlayer));
-                err = mpv_command(_mpvHandle, ptrs);
+                if (fileGeneration is { } generation)
+                {
+                    // An asynchronous end-file event may arrive before the
+                    // command returns. Publish the entry before handing it off.
+                    lock (_ownedInputGate)
+                    {
+                        err = mpv_command_ret(_mpvHandle, ptrs, out var result);
+                        _ownedInput = null;
+                        if (err >= 0)
+                        {
+                            try
+                            {
+                                if (ReadPlaylistEntryId(result) is { } entryId)
+                                    _ownedInput = (entryId, generation);
+                            }
+                            finally { mpv_free_node_contents(ref result); }
+                        }
+                    }
+                }
+                else
+                {
+                    if (args is ["loadfile", ..]) { lock (_ownedInputGate) _ownedInput = null; }
+                    err = mpv_command(_mpvHandle, ptrs);
+                }
             }
             if (err < 0)
             {
@@ -962,6 +994,26 @@ public sealed partial class MpvPlayer : IDisposable
                     handles[i].Free();
             }
         }
+    }
+
+    private static long? ReadPlaylistEntryId(MpvNode result)
+    {
+        if (result.Format != MPV_FORMAT_NODE_MAP || result.Value == 0) return null;
+        var list = Marshal.PtrToStructure<MpvNodeList>(new IntPtr(result.Value));
+        for (var index = 0; index < list.Count; index++)
+        {
+            if (Marshal.PtrToStringUTF8(Marshal.ReadIntPtr(list.Keys, index * IntPtr.Size)) != "playlist_entry_id")
+                continue;
+            var value = Marshal.PtrToStructure<MpvNode>(IntPtr.Add(list.Values, index * Marshal.SizeOf<MpvNode>()));
+            return value.Format == MPV_FORMAT_INT64 && value.Value > 0 ? value.Value : null;
+        }
+        return null;
+    }
+
+    private long? OwnedInputGeneration(long entryId)
+    {
+        lock (_ownedInputGate)
+            return _ownedInput is { } input && input.EntryId == entryId ? input.FileGeneration : null;
     }
 
     private static string FormatSeconds(double seconds) =>
@@ -1078,13 +1130,15 @@ public sealed partial class MpvPlayer : IDisposable
                             _diagnostics?.Record("end_file", new { reason = endFile.Reason, error = endFile.Error, position = Position });
                             if (endFile.Reason == MPV_END_FILE_REASON_ERROR) _diagnostics?.Incident("native_playback_error");
                             if (endFile.Reason is MPV_END_FILE_REASON_ERROR or MPV_END_FILE_REASON_EOF &&
-                                ReportDirectStreamFailure())
+                                ReportDirectStreamFailure(endFile.PlaylistEntryId))
                             {
                                 break;
                             }
                             if (endFile.Reason == MPV_END_FILE_REASON_ERROR)
                             {
                                 var errMsg = GetErrorString(endFile.Error);
+                                if (OwnedInputGeneration(endFile.PlaylistEntryId) is { } generation)
+                                    InvokeSafely(OwnedInputFailed, (generation, PlaybackRouteFailureClassifier.FromMpvError(errMsg)), nameof(OwnedInputFailed));
                                 InvokeSafely(
                                     PlaybackError,
                                     $"Playback failed: {errMsg}",
@@ -1437,6 +1491,7 @@ public sealed partial class MpvPlayer : IDisposable
         Shutdown = null;
         PlaybackError = null;
         DirectStreamError = null;
+        OwnedInputFailed = null;
         EofReached = null;
         FileLoaded = null;
         UpscalingStatusChanged = null;

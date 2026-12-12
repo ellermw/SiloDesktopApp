@@ -12,6 +12,7 @@ namespace SiloPlayer.Views.Dialogs;
 public sealed class PlayHistoryDialog : ContentDialog
 {
     private readonly string _id;
+    private readonly string _queryName;
     private readonly StackPanel _rows = new() { Spacing = 0 };
     private readonly Button _more = new() { Content = AppStrings.Get("web.common.ui.loadMore.button", fallback: "Load more") };
     private readonly TextBlock _status = new() { TextWrapping = TextWrapping.Wrap };
@@ -23,9 +24,10 @@ public sealed class PlayHistoryDialog : ContentDialog
     private bool _loading, _retry;
     private void RefreshPagingLabel() => _more.Content = AppStrings.Get(_loading ? "web.common.ui.loadMore.loading"
         : _retry ? "common.retry" : "web.common.ui.loadMore.button");
-    public PlayHistoryDialog(string contentId)
+    public PlayHistoryDialog(string contentId) : this(contentId, null) { }
+    public PlayHistoryDialog(string contentId, string? type)
     {
-        _id = contentId; _client = App.Services.GetRequiredService<SiloApiClient>(); _context = _client.CaptureContext();
+        _id = contentId; _queryName = PlayHistoryFilter.QueryName(type); _client = App.Services.GetRequiredService<SiloApiClient>(); _context = _client.CaptureContext();
         Title = AppStrings.Get("web.item.menu.viewPlayHistory"); CloseButtonText = AppStrings.Get("web.ui.close"); this.KeyedDialog(title: "web.item.menu.viewPlayHistory", close: "web.ui.close");
         SiloPlayer.Services.AppLocalization.Register(this, RefreshPagingLabel);
         var body = new StackPanel { Spacing = 16, HorizontalAlignment = HorizontalAlignment.Stretch }; body.Children.Add(_status); body.Children.Add(_rows); body.Children.Add(_more);
@@ -41,7 +43,7 @@ public sealed class PlayHistoryDialog : ContentDialog
         try
         {
             if (!_client.IsCurrentContext(_context)) throw new OperationCanceledException();
-            var result = await _client.GetAsync<JsonElement>("/api/v2/admin/playback-history?limit=50&media_item_id=" + Uri.EscapeDataString(_id) + (_cursor == null ? "" : "&cursor=" + Uri.EscapeDataString(_cursor)), _lifetime.Token);
+            var result = await _client.GetAsync<JsonElement>("/api/v2/admin/playback-history?limit=50&" + _queryName + "=" + Uri.EscapeDataString(_id) + (_cursor == null ? "" : "&cursor=" + Uri.EscapeDataString(_cursor)), _lifetime.Token);
             if (!_client.IsCurrentContext(_context)) throw new OperationCanceledException();
             foreach (var row in result.GetProperty("items").EnumerateArray())
             {

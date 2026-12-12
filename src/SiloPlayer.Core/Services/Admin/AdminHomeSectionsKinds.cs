@@ -18,8 +18,10 @@ public static class AdminHomeSectionsKinds
     {
         ["continue_watching"] = new("keep", "Continue watching", "continueWatching"), ["next_up"] = new("keep", "Next up", "nextUp"),
         ["next_in_series"] = new("keep", "Next in series", "nextInSeries"), ["watchlist"] = new("keep", "Watchlist", "watchlist"), ["favorites"] = new("keep", "Favorites", "favorites"),
+        ["requested_by_you"] = new("keep", "Your requests", "requestedByYou"),
         ["recently_added"] = new("new", "Recently added", "recentlyAdded"), ["recently_released"] = new("new", "New releases", "recentlyReleased"),
         ["new_to_library"] = new("new", "New this month", "newToLibrary"), ["returning_shows"] = new("new", "Returning shows", "returningShows"),
+        ["recently_requested"] = new("new", "Recently requested", "recentlyRequested"),
         ["trending_on_server"] = new("popular", "Trending on this server", "trendingOnServer"), ["most_watched"] = new("popular", "Most watched", "mostWatched"),
         ["trending_discover"] = new("popular", "Trending worldwide", "trendingDiscover"), ["profile_activity_feed"] = new("popular", "What others just watched", "profileActivityFeed"),
         ["recommended_for_you"] = new("picked", "Recommended for you", "recommendedForYou"), ["because_you_watched"] = new("picked", "Because you watched", "becauseYouWatched"),

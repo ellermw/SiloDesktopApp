@@ -121,7 +121,7 @@ public sealed partial class ItemDetailPage
         if (MediaInfoOffered(item))
             Add(() => SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.title"), "media-info", "info", () => ShowMediaInfoDialogAsync(), _ => MediaInfoOffered(ViewModel.Item));
         if (ReportIssueOffered(item)) Add(() => SiloPlayer.Core.Localization.AppStrings.Get("web.detail.actions.reportIssue"), "report-problem", "flag", () => ShowReportIssueAsync(item), _ => ReportIssueOffered(item));
-        if (admin) Add(() => SiloPlayer.Core.Localization.AppStrings.Get("web.detail.actions.viewPlayHistory"), "history", "history", async () => await new PlayHistoryDialog(item.ContentId) { XamlRoot = XamlRoot }.ShowAsync(), AuthorizationPolicy.IsActingAdmin);
+        if (admin) Add(() => SiloPlayer.Core.Localization.AppStrings.Get("web.detail.actions.viewPlayHistory"), "history", "history", async () => await new PlayHistoryDialog(item.ContentId, item.Type) { XamlRoot = XamlRoot }.ShowAsync(), AuthorizationPolicy.IsActingAdmin);
         if (admin && item.ContentId.Length > 0 && App.Services.GetService<AdminIssueCountStore>()?.QueueAvailable == true &&
             Admin.AdminShellPage.CanOpenHref("/admin/issues"))
             Add(() => SiloPlayer.Core.Localization.AppStrings.Get("web.issues.actions.viewProblemReports"), "view-issues", "flag",

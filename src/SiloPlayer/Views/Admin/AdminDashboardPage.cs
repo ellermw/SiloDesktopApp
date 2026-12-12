@@ -200,6 +200,8 @@ public sealed partial class AdminDashboardPage : Page, IAdminGutterScrollPage
         _hostVisible = visible;
         _hostFocused = focused;
         _store?.SetActivity(visible, focused);
+        if (_frames.TryGetValue(DashboardRegistry.NowPlaying, out var frame) && frame.View is NowPlayingWidget widget)
+            widget.SyncPositionTimer();
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e)
@@ -242,14 +244,12 @@ public sealed partial class AdminDashboardPage : Page, IAdminGutterScrollPage
 
     private void OnWindowActivated(object sender, WindowActivatedEventArgs args)
     {
-        _hostFocused = args.WindowActivationState != WindowActivationState.Deactivated;
-        _store?.SetActivity(_hostVisible, _hostFocused);
+        SetHostActivity(_hostVisible, args.WindowActivationState != WindowActivationState.Deactivated);
     }
 
     private void OnXamlRootChanged(XamlRoot sender, XamlRootChangedEventArgs args)
     {
-        _hostVisible = sender.IsHostVisible;
-        _store?.SetActivity(_hostVisible, _hostFocused);
+        SetHostActivity(sender.IsHostVisible, _hostFocused);
         UpdateViewport();
     }
 

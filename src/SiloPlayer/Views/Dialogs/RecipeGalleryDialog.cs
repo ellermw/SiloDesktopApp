@@ -26,8 +26,8 @@ public static partial class RecipeGalleryDialog
     ];
     private static string PickerGroup(string type) => type switch
     {
-        "continue_watching" or "next_up" or "next_in_series" or "watchlist" or "favorites" => "keep",
-        "recently_added" or "recently_released" => "new",
+        "continue_watching" or "next_up" or "next_in_series" or "watchlist" or "favorites" or "requested_by_you" => "keep",
+        "recently_added" or "recently_released" or "recently_requested" => "new",
         "trending_on_server" or "most_watched" or "trending_discover" or "profile_activity_feed" => "popular",
         "recommended_for_you" or "because_you_watched" or "similar_users_liked" or "taste_match" => "picked",
         "collection" or "collection_posters" or "custom_filter" => "collections", _ => "moods"
@@ -47,15 +47,16 @@ public static partial class RecipeGalleryDialog
 
     public static async Task<RecipeConfigurationResult?> ShowAsync(
         XamlRoot xamlRoot,
-        RecipeCatalogResponse catalog, string pageLabel = "Home")
+        RecipeCatalogResponse catalog, string pageLabel = "Home", Func<bool>? isCurrent = null)
     {
         while (true)
         {
+            if (isCurrent?.Invoke() == false) return null;
             var choice = await ShowGalleryAsync(xamlRoot, catalog);
-            if (choice is null)
+            if (choice is null || isCurrent?.Invoke() == false)
                 return null;
 
-            var configured = await ShowConfigurationAsync(xamlRoot, choice, pageLabel);
+            var configured = await ShowConfigurationAsync(xamlRoot, choice, pageLabel, isCurrent);
             if (configured.BackToGallery)
                 continue;
             return configured.Result;
@@ -514,7 +515,7 @@ public static partial class RecipeGalleryDialog
 
     private static async Task<ConfigurationDialogResult> ShowConfigurationAsync(
         XamlRoot xamlRoot,
-        RecipeChoice choice, string pageLabel)
+        RecipeChoice choice, string pageLabel, Func<bool>? isCurrent)
     {
         var config = new Dictionary<string, object>(choice.Preset.DefaultParams);
         // Saved data: the name starts as the preset's English name, whatever the interface language.
@@ -540,6 +541,7 @@ public static partial class RecipeGalleryDialog
         };
 
         await BuildParameterFieldsAsync(choice.Definition, config, paramHost, validation);
+        if (isCurrent?.Invoke() == false) return new ConfigurationDialogResult(false, null);
 
         using var backCancellation = new CancellationTokenSource();
         var root = new StackPanel { Spacing = 14 };
@@ -1220,6 +1222,8 @@ public static partial class RecipeGalleryDialog
         "next_in_series" => "Next in Series",
         "watchlist" => "Watchlist",
         "favorites" => "Favorites",
+        "requested_by_you" => "Your requests",
+        "recently_requested" => "Recently requested",
         "collection" => "Collection",
         // A row of collections starts as, and falls back to, "Collections": its kind's own name, not the preset's.
         "collection_posters" => HomeRowCollections.DefaultRowName,

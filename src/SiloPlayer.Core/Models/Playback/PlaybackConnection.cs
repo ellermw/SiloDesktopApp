@@ -7,6 +7,7 @@ public sealed class PlaybackConnectionState
     public int? AutoBudgetKbps { get; set; }
     public string Connection { get; set; } = "";
     public PlaybackLearnedLimit? LearnedLimit { get; set; }
+    public DateTimeOffset? RetestAfter { get; set; }
 }
 public class PlaybackConnectionSample
 {

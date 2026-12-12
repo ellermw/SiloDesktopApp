@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Runtime.InteropServices.WindowsRuntime;
+using CommunityToolkit.Mvvm.Messaging;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -28,10 +29,13 @@ internal static partial class AdminRequestsManagementNativeFixture
         internal readonly List<string> Calls = [];
         internal string? LastValidator, LastWrite;
         internal bool Conflict, Watchlist = true, Routing = true, Discover = true;
+        internal bool LoseSettingsResponse;
+        internal bool RequestsEnabled { get => _settings["requests_enabled"]!.GetValue<bool>(); set => _settings["requests_enabled"] = value; }
         internal bool Corrections, MissingSeriesFallback, Downloading;
         internal bool StoredPluginSecret, FractionalNumbers, PreviewOverrides, RulesForReorder, LoseReorder, FailConfigurationReads, QueuedProgress, ProgressOnTarget;
         internal bool ConditionalPluginSecret, OverlapPreviews, HoldPreviewOptions, LoseCreate, CreateWithoutIdentity, FailEarlierPreview;
         internal bool FailQueueReads, RejectLayoutWrites, PagedQueue, RetiredServerType;
+        internal HttpStatusCode? DeleteRejection;
         internal readonly TaskCompletionSource<bool> PreviewReadStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal readonly TaskCompletionSource<bool> ReleasePreviewRead = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private bool _previewWaitingOptions;
@@ -69,6 +73,14 @@ internal static partial class AdminRequestsManagementNativeFixture
                 {
                     if (LoseReorder) { LoseReorder = false; FailConfigurationReads = true; return Json("{}", HttpStatusCode.ServiceUnavailable); }
                     return Json("{}");
+                }
+                if (request.Method == HttpMethod.Delete && path == "/api/v2/admin/request-integrations/integration-1" && DeleteRejection is { } status)
+                {
+                    FailConfigurationReads = true;
+                    var problem = status == HttpStatusCode.UnprocessableEntity
+                        ? """{"type":"https://siloserver.org/docs/api/v2/problems/validation_failed","title":"Validation failed","status":422,"detail":"Routing uses this server.","instance":"urn:silo:request:synthetic"}"""
+                        : """{"type":"https://siloserver.org/docs/api/v2/problems/conflict","title":"Conflict","status":409,"detail":"Routing uses this server.","instance":"urn:silo:request:synthetic"}""";
+                    return new HttpResponseMessage(status) { Content = new StringContent(problem, Encoding.UTF8, "application/problem+json") };
                 }
                 if (request.Method == HttpMethod.Get && path == "/api/v2/admin/request-integrations" && FailConfigurationReads)
                 { FailedConfigurationReads++; return Json("{}", HttpStatusCode.ServiceUnavailable); }
@@ -143,7 +155,11 @@ internal static partial class AdminRequestsManagementNativeFixture
                 if (Conflict) return Json("{\"type\":\"https://siloserver.org/problems/precondition_failed\",\"title\":\"Changed\",\"status\":412}", HttpStatusCode.PreconditionFailed);
                 if (RejectLayoutWrites && path.EndsWith("request-discover/layout")) return Json("{\"type\":\"https://siloserver.org/problems/validation_failed\",\"title\":\"Invalid\",\"status\":422}", HttpStatusCode.UnprocessableEntity);
                 var written = JsonNode.Parse(LastWrite)!.AsObject();
-                if (path.EndsWith("request-settings")) _settings = written;
+                if (path.EndsWith("request-settings"))
+                {
+                    _settings = written;
+                    if (LoseSettingsResponse) { LoseSettingsResponse = false; throw new HttpRequestException("Lost settings response"); }
+                }
                 if (path.EndsWith("request-routing")) _routing["mode"] = written["mode"]!.DeepClone();
                 if (path.EndsWith("request-discover/layout")) { _layout["rows"] = written["rows"]!.DeepClone(); _layout["customized"] = true; }
             }
@@ -156,6 +172,9 @@ internal static partial class AdminRequestsManagementNativeFixture
                 "/api/v2/admin/requests/7/events" => "{\"items\":[{\"id\":\"9\",\"type\":\"created\",\"created_at\":\"2026-11-17T12:00:00Z\"}],\"page\":{\"has_more\":false}}",
                 "/api/v2/admin/request-discover/layout" => _layout.ToJsonString(),
                 "/api/v2/admin/request-settings" => Settings(),
+                "/api/v2/sections/recipes" => RequestsEnabled
+                    ? """{"categories":[{"category":"library_staples","recipes":[{"type":"requested_by_you","presets":[]},{"type":"recently_requested","presets":[]}]}]}"""
+                    : """{"categories":[{"category":"library_staples","recipes":[]}]}""",
                 "/api/v2/admin/request-routing" => _routing.ToJsonString(),
                 "/api/v2/admin/request-integrations" => "{\"items\":[{\"id\":\"integration-1\"}],\"page\":{\"has_more\":false}}",
                 "/api/v2/admin/request-integrations/integration-1" => Integration,
@@ -191,7 +210,8 @@ internal static partial class AdminRequestsManagementNativeFixture
         using var authority = new AdminMonitorAuthority(client, auth);
         var navigation = new NavigationService();
         var collection = new ServiceCollection().AddSingleton(client).AddSingleton(auth).AddSingleton(authority)
-            .AddSingleton(navigation).AddSingleton(new ToastService()).AddSingleton(new SettingsService(Program.ResultDirectory));
+            .AddSingleton(navigation).AddSingleton(new ToastService()).AddSingleton(new SettingsService(Program.ResultDirectory))
+            .AddSingleton(new HomeApi(client)).AddSingleton(new SettingsApi(client));
         var registration = typeof(AdminShellPage).Assembly.GetType("SiloPlayer.Views.Admin.AdminRequestsRegistration");
         if (registration == null) throw new InvalidOperationException("Admin Requests registration is missing.");
         registration.GetMethod("AddAdminRequests")!.Invoke(null, [collection]);
@@ -305,6 +325,50 @@ internal static partial class AdminRequestsManagementNativeFixture
             await Until(() => Find(frame, "AdminRequestServerEdit-integration-1") != null);
             Check(Find(frame, "AdminRequestsWatchlist") == null, "older server without watchlist requests hides the optional setting");
             Check(Find(frame, "AdminRequestRoutingMode") == null, "server without routing hides the complete routing group");
+            // Saving request settings re-reads the Add row gallery and tells Home to reload its rows: both follow whether requests are on (#6137).
+            var settingsApi = services.GetRequiredService<SettingsApi>();
+            int RecipeReads() => server.Calls.Count(call => call == "GET /api/v2/sections/recipes");
+            async Task CheckRecipes(bool expected)
+            {
+                var rows = (await settingsApi.GetRecipeCatalogAsync()).Categories["library_staples"];
+                Check(rows.Any(row => row.Type == "requested_by_you") == expected && rows.Any(row => row.Type == "recently_requested") == expected,
+                    expected ? "both request recipes are available" : "both request recipes are absent");
+            }
+            await CheckRecipes(true); await CheckRecipes(true);
+            var recipeReads = RecipeReads(); var homeReloads = 0; var observer = new object();
+            WeakReferenceMessenger.Default.Register<SiloPlayer.Messaging.HomePreferenceChanged>(observer, (_, message) => { if (message.ReloadLayout) homeReloads++; });
+            try
+            {
+                await Until(() => Find(frame, "AdminRequestsEnabled") is ToggleSwitch { IsLoaded: true });
+                var allow = (ToggleSwitch)Find(frame, "AdminRequestsEnabled")!; allow.IsOn = !allow.IsOn;
+                Click(Find(frame, "AdminRequestsGeneralSave")!);
+                bool Reloaded(bool expected) => Find(frame, "AdminRequestsEnabled") is ToggleSwitch { IsLoaded: true } current
+                    && !ReferenceEquals(current, allow) && current.IsOn == expected && Find(frame, "AdminRequestServerEdit-integration-1") != null;
+                await Until(() => homeReloads > 0 && Reloaded(false));
+                await CheckRecipes(false);
+                Check(recipeReads == 1 && RecipeReads() == 2 && homeReloads == 1, "a saved request setting re-reads the row gallery and reloads Home's rows once");
+
+                var writes = server.Calls.Count(call => call == "PUT /api/v2/admin/request-settings");
+                server.LoseSettingsResponse = true;
+                allow = (ToggleSwitch)Find(frame, "AdminRequestsEnabled")!; allow.IsOn = true;
+                Click(Find(frame, "AdminRequestsGeneralSave")!);
+                await Until(() => Find(frame, "AdminRequestsNotice") is TextBlock notice && notice.Text.Contains("not confirmed"));
+                Check(server.RequestsEnabled && homeReloads == 2, "a lost response refreshes Home even before review");
+                await CheckRecipes(true);
+                Click(Find(frame, "AdminRequestsGeneralDiscard")!);
+                await Until(() => Reloaded(true));
+                Check(server.Calls.Count(call => call == "PUT /api/v2/admin/request-settings") == writes + 1, "reviewing a committed change does not replay the write");
+                await CheckRecipes(true);
+
+                var beforeReload = homeReloads;
+                server.RequestsEnabled = false;
+                allow = (ToggleSwitch)Find(frame, "AdminRequestsEnabled")!;
+                Click(Find(frame, "AdminRequestsGeneralReload")!);
+                await Until(() => Reloaded(false));
+                Check(homeReloads == beforeReload + 1, "reloading an external request setting change refreshes Home");
+                await CheckRecipes(false);
+            }
+            finally { WeakReferenceMessenger.Default.UnregisterAll(observer); }
             shell = (AdminShellPage)frame.Content;
             var layoutsBefore = server.Calls.Count(call => call.EndsWith("request-discover/layout"));
             shell.Navigate(new AdminRouteRequest(AdminRoute.RequestDiscover));

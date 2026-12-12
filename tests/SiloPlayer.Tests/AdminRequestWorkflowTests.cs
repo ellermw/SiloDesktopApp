@@ -13,9 +13,11 @@ public sealed class AdminRequestWorkflowTests
     [InlineData(409, "Disable the server before deleting it.", false, "The request or its routing changed. Reload and review its current state.")]
     [InlineData(409, " ", true, "The request or its routing changed. Reload and review its current state.")]
     [InlineData(412, "Disable the server before deleting it.", true, "This was changed by another admin. Reload to review the current values before saving again.")]
-    public void ServerDeletionUsesConflictDetailOnlyForThatAction(int status, string detail, bool deletingServer, string expected)
+    [InlineData(422, "Routing uses this server.", true, "Routing uses this server.", false)]
+    [InlineData(422, "Routing uses this server.", true, "The server rejected one or more values. Review the marked fields before trying again.", true)]
+    public void ServerDeletionUsesConflictDetailOnlyForThatAction(int status, string detail, bool deletingServer, string expected, bool fieldErrors = false)
     {
-        var error = new ApiException("conflict", "Generic message", status) { ProblemDetail = detail };
+        var error = new ApiException("conflict", "Generic message", status) { ProblemDetail = detail, ProblemType = status == 422 ? "validation_failed" : "conflict", FieldErrors = fieldErrors ? [new ApiFieldError("body.name", "invalid", "Invalid")] : [] };
         Assert.Equal(expected, AdminRequestRules.Error(error, write: true, deletingServer: deletingServer));
     }
 

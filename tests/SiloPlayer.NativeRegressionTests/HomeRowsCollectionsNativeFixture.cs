@@ -16,6 +16,7 @@ using SiloPlayer.Core.Models.Home;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Helpers;
 using SiloPlayer.Services;
+using SiloPlayer.ViewModels;
 using SiloPlayer.Views;
 using SiloPlayer.Views.Dialogs;
 using Windows.Graphics.Imaging;
@@ -37,7 +38,8 @@ internal static class HomeRowsCollectionsNativeFixture
         var previous = (IServiceProvider)field.GetValue(null)!;
         var posters = new Dictionary<string, byte[]>(StringComparer.Ordinal);
         for (var index = 0; index < PosterKeys.Length; index++) posters[PosterKeys[index]] = await PngAsync(index);
-        using var http = new HttpClient(new Wire(posters));
+        var wire = new Wire(posters);
+        using var http = new HttpClient(wire);
         var client = new SiloApiClient(http); client.SetBaseUrl("https://home-collections.invalid");
         using var auth = new AuthService(client, new AuthApi(client)); auth.SelectProfile("p-me");
         var settingsApi = new SettingsApi(client);
@@ -48,11 +50,12 @@ internal static class HomeRowsCollectionsNativeFixture
             if (type != typeof(CollectionBrowsePage)) throw new InvalidOperationException("A collection card navigated outside the collection page.");
             opened.Add((CollectionBrowsePage.NavArgs)argument!); return true;
         };
-        field.SetValue(null, new Services(previous, new()
+        var overrides = new Dictionary<Type, object>
         {
             [typeof(SiloApiClient)] = client, [typeof(AuthService)] = auth, [typeof(AuthApi)] = new AuthApi(client), [typeof(HttpClient)] = http,
             [typeof(SettingsApi)] = settingsApi, [typeof(NavigationService)] = navigation, [typeof(UICustomizationService)] = new UICustomizationService(settingsApi),
-        }));
+        };
+        field.SetValue(null, new Services(previous, overrides));
         var loader = RecipeGalleryDialog.CollectionOptionsLoader;
         RecipeGalleryDialog.CollectionOptionsLoader = _ => Task.FromResult(Synthetic());
         try
@@ -66,8 +69,17 @@ internal static class HomeRowsCollectionsNativeFixture
                 await EditorAsync(parent, width);
                 if (width == 1440) await GutterAsync(parent, window);
                 await ServerRowAsync(parent, width);
+                await RequestRowsAsync(parent, width);
             }
             await TimedOutLoadAsync(parent);
+            // Route the Home Screen tab's profile reloads through the same wire as the gallery.
+            var settings = new SettingsService(Program.ResultDirectory);
+            var theme = new ThemeService(settings, settingsApi);
+            var catalog = new CatalogApi(client);
+            overrides[typeof(CatalogApi)] = catalog;
+            overrides[typeof(SettingsViewModel)] = new SettingsViewModel(settingsApi, catalog, new AuthApi(client),
+                new HistoryImportApi(client), new WatchProvidersApi(client), auth, theme, settings, new AccessibilityService(settings, theme));
+            await DelayedAddRowAsync(parent, settingsApi, catalog, wire);
             Program.Log("PASS: row of collections on Home, Settings > Home Screen origin tags, the collections row editor and its library filter.");
         }
         finally
@@ -320,6 +332,190 @@ internal static class HomeRowsCollectionsNativeFixture
         finally { await CloseAsync(showing, root); }
     }
 
+    // -- The two request rows (#6137): Settings > Home Screen, the Add row gallery and an existing row's form --
+
+    private static async Task RequestRowsAsync(StackPanel parent, int width)
+    {
+        var page = new SettingsPage { Width = 400, Height = 100, Opacity = 0 };
+        parent.Children.Add(page); await Task.Delay(150);
+        var surface = new Border { Width = Math.Min(width - 48, 768) + 48, Padding = new Thickness(24), Background = (Brush)Application.Current.Resources["AppBackgroundBrush"] };
+        var list = new StackPanel { Spacing = 8 };
+        surface.Child = list; parent.Children.Add(surface);
+        try
+        {
+            page.ViewModel.CanEditHomeSections = true;
+            var build = typeof(SettingsPage).GetMethod("BuildHomeSectionRow", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            foreach (var entry in new[]
+            {
+                new SettingsSectionEntry { Id = "r1", SectionType = "requested_by_you", Title = "Your Requests", ItemLimit = 20, Position = 0, Config = [] },
+                new SettingsSectionEntry { Id = "r2", SectionType = "recently_requested", Title = "Recently Requested", ItemLimit = 20, Position = 1, Config = [] },
+            }) list.Children.Add((Border)build.Invoke(page, [entry])!);
+            await Task.Delay(300); surface.UpdateLayout();
+            var texts = All<TextBlock>(list).Select(text => text.Text).ToList();
+            Check(texts.Contains("What you requested that is now in the library · 20 titles") && texts.Contains("Everyone's requests, now in the library · 20 titles"), "a request row did not read as the official sentence: " + string.Join("|", texts));
+            await Capture(surface, $"settings-home-rows-requests-{width}.png");
+        }
+        finally { parent.Children.Remove(surface); parent.Children.Remove(page); }
+
+        RecipeDefinition Recipe(string type, string name, string icon, string description) => new() { Type = type, Category = "library_staples",
+            Presets = [new() { Key = type, DisplayName = name, Icon = icon, DescriptionShort = description }] };
+        var catalog = new RecipeCatalogResponse { AllowAdminOnlyRecipes = true, Categories = new() { ["library_staples"] =
+        [
+            Recipe("requested_by_you", "Your Requests", "\U0001F4EC", "Titles you requested that are now in the library."),
+            Recipe("recently_requested", "Recently Requested", "\U0001F4E5", "Titles anyone requested that are now in the library."),
+        ] } };
+        var gallery = RecipeGalleryDialog.ShowAsync(parent.XamlRoot, catalog, "Home");
+        ContentDialog? dialog = null;
+        await Until(() => (dialog = Popups(parent.XamlRoot).SelectMany(popup => All<ContentDialog>(popup)).FirstOrDefault()) != null);
+        try
+        {
+            await Task.Delay(500); dialog!.UpdateLayout();
+            var chips = All<ToggleButton>(dialog).Select(chip => chip.Content as string).Where(text => text != null).ToList();
+            Check(chips.Contains("Keep watching") && chips.Contains("What's new") && !chips.Contains("Moods & themes"), "the request rows were not grouped under Keep watching and What's new: " + string.Join("|", chips));
+            var shown = All<TextBlock>(dialog).Select(text => text.Text).ToList();
+            Check(shown.Any(text => text.Contains("Your Requests")) && shown.Any(text => text.Contains("Recently Requested")), "the gallery lost a request row card: " + string.Join("|", shown));
+            await Capture(dialog, $"gallery-request-rows-{width}.png");
+        }
+        finally { dialog!.Hide(); await gallery; }
+        await Task.Delay(400);
+
+        // A row that exists while the gallery leaves its kind out (requests off) still reads by its official name.
+        var (showing, root) = await OpenEditorAsync(parent, new() { Id = "r1", SectionType = "requested_by_you", Title = "Your Requests", ItemLimit = 20, IsCustom = true, Customized = true, Config = [] });
+        try
+        {
+            Check(All<TextBlock>(root).Any(text => text.Text == "Your requests") && !All<TextBlock>(root).Any(text => text.Text == "requested by you"), "an existing request row's form did not name its kind: " + string.Join("|", All<TextBlock>(root).Select(text => text.Text)));
+            await Capture(root, $"editor-request-row-{width}.png");
+        }
+        finally { await CloseAsync(showing, root); }
+    }
+
+    private sealed class CatalogClock : TimeProvider
+    {
+        public long Minutes;
+        public override long GetTimestamp() => Minutes * 60 * TimestampFrequency;
+    }
+
+    private static async Task DelayedAddRowAsync(StackPanel parent, SettingsApi api, CatalogApi catalog, Wire wire)
+    {
+        var clock = new CatalogClock();
+        typeof(SettingsApi).GetProperty("RecipeCatalogClock", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(api, clock);
+        var page = new SettingsPage { Width = 400, Height = 100 };
+        var add = typeof(SettingsPage).GetMethod("AddHomeSectionAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        Task Add() => (Task)add.Invoke(page, null)!;
+        ContentDialog? Gallery() => Popups(parent.XamlRoot).SelectMany(popup => All<ContentDialog>(popup)).SingleOrDefault();
+        bool ShowsRequestRows()
+        {
+            if (Gallery() is not { IsLoaded: true } dialog) return false;
+            var labels = All<TextBlock>(dialog).Select(text => text.Text).ToList();
+            return labels.Any(text => text.Contains("Your Requests")) && labels.Any(text => text.Contains("Recently Requested"));
+        }
+        async Task OpenHomeAsync()
+        {
+            page.SelectSettingsSection("HomeScreen");
+            await page.ViewModel.LoadHomeSectionsCommand.ExecutionTask!.WaitAsync(TimeSpan.FromSeconds(5));
+            Check(page.ActiveSettingsSection == "HomeScreen" && page.ViewModel.HomeRowsLoadedForCurrentScope, "Home Screen did not reload editable rows");
+        }
+        var retiredDelay = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tabDelay = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var libraryDelay = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        parent.Children.Add(page);
+        try
+        {
+            await Until(() => page.IsLoaded);
+            await OpenHomeAsync();
+            api.InvalidateRecipeCatalog();
+            await api.GetRecipeCatalogAsync();
+            var reads = wire.CatalogReads;
+            clock.Minutes = 5;
+            wire.CatalogDelay = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var first = Add();
+            await Until(() => wire.CatalogReads == reads + 1);
+            Check(Add().IsCompletedSuccessfully && wire.CatalogReads == reads + 1, "a repeated Add row started another catalog read");
+            wire.CatalogDelay.SetResult();
+            await Until(() => Gallery() is { IsLoaded: true });
+            Check(!first.IsCompleted && Add().IsCompletedSuccessfully, "Add row was not guarded for the whole dialog");
+            Gallery()!.Hide();
+            await first.WaitAsync(TimeSpan.FromSeconds(5));
+            await Until(() => Gallery() == null);
+
+            clock.Minutes = 10;
+            wire.CatalogDelay = retiredDelay;
+            var leaving = Add();
+            await Until(() => wire.CatalogReads == reads + 2);
+            page.DeactivateCustomizeHome(); // Navigation retires the editor even while its root is still attached.
+
+            // Simulate the cached Settings page returning with editable rows, without loading unrelated settings.
+            typeof(SettingsPage).GetField("_layoutTransferActive", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(page, true);
+            page.ViewModel.CanEditHomeSections = true;
+            wire.CatalogDelay = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var returning = Add();
+            await Until(() => wire.CatalogReads == reads + 3);
+            retiredDelay.SetResult();
+            await leaving.WaitAsync(TimeSpan.FromSeconds(5));
+            Check(Gallery() == null, "a delayed Add row opened after navigation");
+            Check(!returning.IsCompleted && Add().IsCompletedSuccessfully, "the retired Add row cleared the new visit's guard");
+            wire.CatalogDelay.SetResult();
+            await Until(() => Gallery() is { IsLoaded: true });
+            Check(!returning.IsCompleted && wire.CatalogReads == reads + 3, "the new visit did not open exactly one gallery");
+            Gallery()!.Hide();
+            await returning.WaitAsync(TimeSpan.FromSeconds(5));
+            await Until(() => Gallery() == null);
+
+            // Stay on the Settings page. The returning tab gets both recipes before the old empty read completes.
+            clock.Minutes = 15;
+            wire.CatalogDelay = tabDelay;
+            var previousTab = Add();
+            await Until(() => wire.CatalogReads == reads + 4);
+            page.SelectSettingsSection("Subtitles");
+            Check(page.ActiveSettingsSection == "Subtitles", "did not leave Home Screen");
+            await OpenHomeAsync();
+            wire.CatalogDelay = null;
+            wire.IncludeRequestRows = true;
+            var currentTab = Add();
+            await Until(ShowsRequestRows);
+            Check(wire.CatalogReads == reads + 5, "the returning tab did not start a fresh Add");
+            Gallery()!.Hide();
+            await currentTab.WaitAsync(TimeSpan.FromSeconds(5));
+            await Until(() => Gallery() == null);
+            tabDelay.SetResult();
+            await previousTab.WaitAsync(TimeSpan.FromSeconds(5));
+            Check(Gallery() == null, "a delayed Add reopened after switching tabs");
+
+            var cached = Add();
+            await Until(ShowsRequestRows);
+            Check(wire.CatalogReads == reads + 5, "the newer request recipes were not served from cache");
+            Gallery()!.Hide();
+            await cached.WaitAsync(TimeSpan.FromSeconds(5));
+            await Until(() => Gallery() == null);
+
+            // The gallery closes before Recently Added loads the library choices for its form.
+            var configuring = Add();
+            await Until(ShowsRequestRows);
+            catalog.InvalidateLibraryCache();
+            wire.LibraryDelay = libraryDelay.Task;
+            Press(Gallery()!, "Recently Added");
+            await Until(() => wire.LibraryDelay == null && Gallery() == null);
+            Check(!configuring.IsCompleted, "Add row did not wait for the library lookup");
+            page.SelectSettingsSection("Subtitles");
+            Check(page.ActiveSettingsSection == "Subtitles", "did not leave Home Screen during configuration");
+            await OpenHomeAsync();
+            libraryDelay.SetResult();
+            bool FormOpen() => Popups(parent.XamlRoot).Any(popup => All<Grid>(popup).Any(grid => grid.Name == "HomeRowForm"));
+            await Until(() => configuring.IsCompleted || FormOpen());
+            Check(!FormOpen() && Gallery() == null, "a retired Add opened a dialog after loading libraries");
+            await configuring;
+        }
+        finally
+        {
+            libraryDelay.TrySetResult();
+            tabDelay.TrySetResult();
+            retiredDelay.TrySetResult();
+            wire.CatalogDelay?.TrySetResult();
+            Gallery()?.Hide();
+            parent.Children.Remove(page);
+        }
+    }
+
     // ── A read that timed out ───────────────────────────────────────────────────────────────────────────────────
 
     private static async Task TimedOutLoadAsync(StackPanel parent)
@@ -494,9 +690,39 @@ internal static class HomeRowsCollectionsNativeFixture
 
     private sealed class Wire(Dictionary<string, byte[]> posters) : HttpMessageHandler
     {
+        internal int CatalogReads;
+        internal bool IncludeRequestRows;
+        internal TaskCompletionSource? CatalogDelay;
+        internal Task? LibraryDelay;
+        private async Task<HttpResponseMessage> LibrariesAsync(CancellationToken cancellationToken)
+        {
+            // Hold only the selected recipe's lookup, not a subsequent tab reload.
+            if (Interlocked.Exchange(ref LibraryDelay, null) is { } delay) await delay.WaitAsync(cancellationToken);
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"items":[]}""", System.Text.Encoding.UTF8, "application/json") };
+        }
+
+        private async Task<HttpResponseMessage> CatalogAsync(CancellationToken cancellationToken)
+        {
+            var delay = CatalogDelay;
+            var body = IncludeRequestRows ? """
+                {"categories":[{"category":"library_staples","recipes":[
+                  {"type":"recently_added","category":"library_staples","presets":[{"key":"recently_added","display_name":"Recently Added","default_params":{}}]},
+                  {"type":"requested_by_you","category":"library_staples","presets":[{"key":"requested_by_you","display_name":"Your Requests","default_params":{}}]},
+                  {"type":"recently_requested","category":"library_staples","presets":[{"key":"recently_requested","display_name":"Recently Requested","default_params":{}}]}
+                ]}]}
+                """ : """{"categories":[]}""";
+            Interlocked.Increment(ref CatalogReads);
+            if (delay != null) await delay.Task.WaitAsync(cancellationToken);
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json") };
+        }
+
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var uri = request.RequestUri!;
+            if (uri.AbsolutePath == "/api/v2/sections/recipes") return CatalogAsync(cancellationToken);
+            if (uri.AbsolutePath == "/api/v2/user/libraries") return LibrariesAsync(cancellationToken);
+            if (uri.AbsolutePath is "/api/v2/profile/sections" or "/api/v2/profile/sections/settings")
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"items":[]}""", System.Text.Encoding.UTF8, "application/json") });
             if (uri.Host == "posters.fixture")
             {
                 var key = uri.AbsolutePath.Trim('/');

@@ -103,6 +103,33 @@ internal static class MediaToolsDialogsNativeFixture
         dialog = new SeekPreviewsDialog("fixture", new Dictionary<string, string> { ["1"] = "Fixture.mkv" }) { XamlRoot = owner.XamlRoot }; showing = dialog.ShowAsync(); await Task.Delay(130);
         try { Check(dialog.IsPrimaryButtonEnabled, "Ready seek previews cannot regenerate"); Invoke(Descendants<Button>(dialog).Single(button => button.Name == "PrimaryButton")); await Until(() => wire.Writes.Any(write => write.Path.EndsWith("/trickplay/regenerate"))); Check(showing.Status == Windows.Foundation.AsyncStatus.Started, "Seek regeneration unexpectedly closes dialog"); }
         finally { dialog.Hide(); await showing; }
+        await SeekSidecarsAsync(owner, wire);
+    }
+    // Imported seek previews (official #6098): each sidecar status and source a file row can carry.
+    private static async Task SeekSidecarsAsync(FrameworkElement owner, Wire wire)
+    {
+        wire.SeekSidecars = true;
+        var names = new[] { "Generated", "Trickplay", "Bif", "Awaiting", "Stale", "Invalid", "Retrying", "Kept" }
+            .Select((name, index) => (Id: (index + 1).ToString(), Name: $"Fixture.{name}.mkv")).ToDictionary(file => file.Id, file => file.Name);
+        var dialog = new SeekPreviewsDialog("fixture", names) { XamlRoot = owner.XamlRoot }; var showing = dialog.ShowAsync();
+        try
+        {
+            await Until(() => Descendants<TextBlock>(dialog).Any(text => text.Text == "Fixture.Kept.mkv"));
+            await Task.Delay(300); dialog.UpdateLayout();
+            var texts = Descendants<TextBlock>(dialog).Select(text => text.Text).ToList();
+            foreach (var label in new[] { "Awaiting sidecar", "Sidecar stale", "Invalid sidecar", "Retrying after 2 failures" })
+                Check(texts.Contains(label), "Seek previews omit the state " + label);
+            foreach (var ending in new[] { "Generated", "Sidecar (.trickplay)", "Sidecar (.bif)", "Sidecar (.trickplay) · Sidecar stale" })
+                Check(texts.Any(text => text.StartsWith("720 previews · 320 px every 10 s · ", StringComparison.Ordinal) && text.Contains("· " + ending, StringComparison.Ordinal)),
+                    "Seek previews omit the summary ending " + ending);
+            Check(texts.Contains("Invalid sidecar"), "A failed generation hides why the sidecar was refused");
+            Check(texts.Count(text => text == "Awaiting sidecar") == 1, "A parked file repeats its sidecar status in the summary");
+            await MediaParityNativeFixture.CaptureAsync(dialog, "seek-previews-sidecars.png");
+            var scroller = Descendants<ScrollViewer>(dialog).Single(viewer => viewer.MaxHeight == 320);
+            scroller.ChangeView(null, scroller.ScrollableHeight, null, true); await Task.Delay(300); dialog.UpdateLayout();
+            await MediaParityNativeFixture.CaptureAsync(dialog, "seek-previews-sidecars-end.png");
+        }
+        finally { dialog.Hide(); await showing; wire.SeekSidecars = false; }
     }
     private static async Task DetectAsync(FrameworkElement owner, Wire wire)
     {
@@ -428,13 +455,25 @@ internal static class MediaToolsDialogsNativeFixture
     {
         public List<MediaSurfaceChanged> Notices = [];
         public List<string> OrderReads = [];
-        public List<Write> Writes = []; public TaskCompletionSource? Gate; public bool SeekOff; public int FileCount = 2, HistoryCount = 1, SeekFiles = 1, Candidates, Collections, PlayRows;
+        public List<Write> Writes = []; public TaskCompletionSource? Gate; public bool SeekOff, SeekSidecars; public int FileCount = 2, HistoryCount = 1, SeekFiles = 1, Candidates, Collections, PlayRows;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var path = request.RequestUri!.AbsolutePath; var isWrite = request.Method != HttpMethod.Get; JsonElement body = default;
             static HttpResponseMessage Json(object value) => new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(value)) };
             if (path.EndsWith("/history") && HistoryCount > 1)
                 return Json(new { history = Enumerable.Range(0, HistoryCount).Select(index => new { created_at = "2026-10-09T16:04:00Z", username = "Fixture", segment = index % 2 == 0 ? "intro" : "credits", action = "set", before = (object?)null, after = new { start_seconds = 90 + index, end_seconds = 110 + index } }) });
+            if (path.EndsWith("/trickplay") && SeekSidecars)
+                return new(HttpStatusCode.OK) { Content = new StringContent("{\"files\":[" + string.Join(',', new[]
+                {
+                    "\"state\":\"ready\",\"source\":\"generated\",\"generated_at\":\"2026-10-09T16:04:00Z\",\"thumbnail_count\":720,\"thumbnail_width\":320,\"interval_ms\":10000,\"sheet_bytes\":2202009",
+                    "\"state\":\"ready\",\"source\":\"sidecar_trickplay\",\"thumbnail_count\":720,\"thumbnail_width\":320,\"interval_ms\":10000",
+                    "\"state\":\"ready\",\"source\":\"sidecar_bif\",\"thumbnail_count\":720,\"thumbnail_width\":320,\"interval_ms\":10000",
+                    "\"state\":\"pending\",\"sidecar_status\":\"awaiting_sidecar\"",
+                    "\"state\":\"pending\",\"sidecar_status\":\"sidecar_stale\"",
+                    "\"state\":\"pending\",\"sidecar_status\":\"sidecar_invalid\"",
+                    "\"state\":\"pending\",\"failures\":2,\"sidecar_status\":\"sidecar_invalid\",\"last_error\":\"Fixture FFmpeg failure\"",
+                    "\"state\":\"ready\",\"servable\":true,\"source\":\"sidecar_trickplay\",\"sidecar_status\":\"sidecar_stale\",\"thumbnail_count\":720,\"thumbnail_width\":320,\"interval_ms\":10000",
+                }.Select((file, index) => "{\"file_id\":\"" + (index + 1) + "\"," + file + "}")) + "]}") };
             if (path.EndsWith("/trickplay") && SeekFiles > 1)
                 return Json(new { files = Enumerable.Range(1, SeekFiles).Select(index => new { file_id = index.ToString(), state = "ready", thumbnail_count = 100, thumbnail_width = 320, interval_ms = 10000 }) });
             if (path.EndsWith("/match/search") && Candidates > 0)

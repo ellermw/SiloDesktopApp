@@ -3,6 +3,7 @@ using System.Text.Json;
 using SiloPlayer.Core.Models.Collections;
 using SiloPlayer.Core.Models.Home;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Localization;
 
 namespace SiloPlayer.Core.Services;
 
@@ -34,6 +35,8 @@ public static class HomeRecipePresentation
             case "next_in_series": return "The next audiobook in each series you finished";
             case "watchlist": return "What you saved to watch";
             case "favorites": return "Your favorites";
+            case "requested_by_you": return AppStrings.Get("web.home.rows.describe.ownRequestedByYou", null, "What you requested that is now in the library");
+            case "recently_requested": return AppStrings.Get("web.home.rows.describe.recentlyRequested", null, "Everyone's requests, now in the library");
             case "returning_shows": return "Shows you watched that have a new season";
             case "recommended_for_you": return "Picked from your watch history";
             case "because_you_watched": return "More like what you watched last";

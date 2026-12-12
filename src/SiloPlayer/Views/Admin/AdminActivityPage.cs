@@ -32,6 +32,7 @@ public sealed partial class AdminActivityPage : UserControl
     private readonly ToastService? _toasts;
     private readonly AdminActivityListState _list = new();
     private readonly AdminActivityIpLookup? _ipLookup;
+    private readonly AdminLivePositionClock _livePositions;
     private readonly Dictionary<string, RowState> _rowStates = new(StringComparer.Ordinal);
     private readonly StackPanel _page = new() { Spacing = 16 };
     private readonly StackPanel _summaryHost = new() { Spacing = 4 };
@@ -60,6 +61,7 @@ public sealed partial class AdminActivityPage : UserControl
     public AdminActivityPage()
     {
         InitializeComponent();
+        var time = TimeProvider.System;
         try
         {
             _store = App.Services.GetService<ServerActivityStore>();
@@ -68,8 +70,10 @@ public sealed partial class AdminActivityPage : UserControl
             _toasts = App.Services.GetService<ToastService>();
             _settings = App.Services.GetService<SettingsService>();
             _savedLayout = AdminActivityLayoutRules.Parse(_settings?.Load().AdminActivityLayout);
+            time = App.Services.GetService<TimeProvider>() ?? time;
         }
         catch (InvalidOperationException) { }
+        _livePositions = new(time, () => IsLoaded && _active && _lease?.IsCurrent == true);
         if (_api != null)
         {
             _ipLookup = new AdminActivityIpLookup(_api);
@@ -100,8 +104,12 @@ public sealed partial class AdminActivityPage : UserControl
             if (_active) RenderTable();
         };
         BuildFilterControls();
-        Loaded += (_, _) => { if (_navigated) Activate(); };
-        Unloaded += (_, _) => DispatcherQueue.TryEnqueue(() => { if (!IsLoaded) Deactivate(clearVisuals: false); });
+        Loaded += (_, _) => { if (_navigated) Activate(); _livePositions.Resume(); };
+        Unloaded += (_, _) =>
+        {
+            _livePositions.Stop();
+            DispatcherQueue.TryEnqueue(() => { if (!IsLoaded) Deactivate(clearVisuals: false); });
+        };
     }
 
     /// <summary>Test seam: the rows currently rendered, in order.</summary>
@@ -185,6 +193,7 @@ public sealed partial class AdminActivityPage : UserControl
 
     private void RetireLease(bool clearVisuals = true)
     {
+        _livePositions.Stop();
         if (clearVisuals)
         {
             CloseCardDetails(restoreFocus: false);

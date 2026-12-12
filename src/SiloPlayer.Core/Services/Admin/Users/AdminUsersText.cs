@@ -80,7 +80,6 @@ public static class AdminUsersText
         ["admin.native.users.downloads.open"] = "Open Download Management for this account",
         ["admin.native.users.downloads.disclaimer"] = "Device reports are not live storage inspection. A revoked row is not proof the device has deleted its bytes.",
         ["admin.native.users.signin.passwordNote"] = "Setting a password re-enables local password sign-in. Linking a non-network external provider normally turns it off unless this is a break-glass admin. The server refuses removal of the last viable sign-in method or break-glass admin.",
-        ["admin.native.users.signin.ownerOnly"] = "Only the Owner can re-enable their own disabled local password sign-in. Use the active external method or ask the Owner to recover this account.",
         ["admin.native.users.signin.setMyPassword"] = "Set my account password",
         ["admin.native.users.signin.setPassword"] = "Set account password",
         ["admin.native.users.signin.breakGlass"] = "Configure break-glass",
