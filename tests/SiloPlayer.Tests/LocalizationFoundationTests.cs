@@ -98,6 +98,9 @@ public sealed class AppLanguageMatchingTests
     [InlineData("pt", "pt-BR")]
     [InlineData("pt-PT", "pt-PT")]
     [InlineData("pt-pt", "pt-PT")]
+    [InlineData("pt-620", "pt-PT")]
+    [InlineData("por-PT", "pt-PT")]
+    [InlineData("por-Latn-076", "pt-BR")]
     [InlineData("pt-AO", "pt-BR")]
     [InlineData("pt-Latn-PT", "pt-PT")]
     [InlineData("pt_br", "pt-BR")]
@@ -126,6 +129,7 @@ public sealed class AppLanguageMatchingTests
     [InlineData("ko-KR", "ko")]
     [InlineData("English", "en")]
     [InlineData("zh-TW", "zh-Hant")]
+    [InlineData("zho-158", "zh-Hant")]
     [InlineData("zh-HK", "zh-Hant")]
     [InlineData("zh-MO", "zh-Hant")]
     [InlineData("zh-Hant", "zh-Hant")]
@@ -137,6 +141,12 @@ public sealed class AppLanguageMatchingTests
     [InlineData("nn-NO", null)]
     [InlineData("he", "he")]
     [InlineData("iw-IL", "he")]
+    [InlineData("heb-IL", "he")]
+    [InlineData("ron-MD", "ro")]
+    [InlineData("slk-SK", "sk")]
+    [InlineData("slv-SI", "sl")]
+    [InlineData("gre-CY", "el")]
+    [InlineData("hin-IN", "hi")]
     [InlineData("hu-HU", "hu")]
     [InlineData("ro-MD", "ro")]
     [InlineData("sk", "sk")]
@@ -171,6 +181,14 @@ public sealed class AppLanguageMatchingTests
     [InlineData("", null)]
     public void CanonicalizationIsForComparisonOnly(string value, string? expected)
         => Assert.Equal(expected, AppLanguageMatcher.Canonicalize(value));
+
+    [Fact]
+    public void ResolvingAliasesDoesNotRewriteTheStoredTag()
+    {
+        var resolution = AppLocaleResolution.Resolve("POR_Latn_620", ["en"], "en-US");
+        Assert.Equal("pt-PT", resolution.Language);
+        Assert.Equal("POR_Latn_620", resolution.StoredTag);
+    }
 
     [Fact]
     public void NullStoredValueFollowsTheFirstDeviceLanguageWithACatalog()
@@ -245,6 +263,93 @@ public sealed class AppStringsFormattingTests
     [InlineData(103, "103 ثوانٍ")]
     public void ArabicPluralsSelectEveryCldrCategory(int seconds, string expected)
         => Assert.Equal(expected, Locale("ar").Get("player.seekInterval.choice", Args(("seconds", seconds))));
+
+    [Fact]
+    public void EveryShippedLanguageSelectsOneUnlessItHasOnlyOther()
+    {
+        foreach (var language in MessageCatalog.ShippedLanguages)
+        {
+            var onlyOther = language.Tag is "id" or "ms" or "vi" or "th" or "ja" or "ko" or "zh-Hans" or "zh-Hant";
+            Assert.Equal(onlyOther ? "other" : "one", PluralRules.Category(language.Tag, 1));
+        }
+    }
+
+    [Theory]
+    [InlineData("hu", "1 másodperc", "2 másodperc", "3 másodperc", "4 másodperc", "5 másodperc")]
+    [InlineData("ro", "1 secundă", "2 secunde", "3 secunde", "4 secunde", "5 secunde")]
+    [InlineData("sk", "1 sekunda", "2 sekundy", "3 sekundy", "4 sekundy", "5 sekúnd")]
+    [InlineData("sl", "1 sekunda", "2 sekundi", "3 sekunde", "4 sekunde", "5 sekund")]
+    [InlineData("ca", "1 segon", "2 segons", "3 segons", "4 segons", "5 segons")]
+    [InlineData("lt", "1 sekundė", "2 sekundės", "3 sekundės", "4 sekundės", "5 sekundės")]
+    [InlineData("lv", "1 sekunde", "2 sekundes", "3 sekundes", "4 sekundes", "5 sekundes")]
+    [InlineData("et", "1 sekund", "2 sekundit", "3 sekundit", "4 sekundit", "5 sekundit")]
+    [InlineData("id", "1 detik", "2 detik", "3 detik", "4 detik", "5 detik")]
+    [InlineData("ms", "1 saat", "2 saat", "3 saat", "4 saat", "5 saat")]
+    [InlineData("vi", "1 giây", "2 giây", "3 giây", "4 giây", "5 giây")]
+    [InlineData("el", "1 δευτερόλεπτο", "2 δευτερόλεπτα", "3 δευτερόλεπτα", "4 δευτερόλεπτα", "5 δευτερόλεπτα")]
+    [InlineData("bg", "1 секунда", "2 секунди", "3 секунди", "4 секунди", "5 секунди")]
+    [InlineData("hi", "1 सेकंड", "2 सेकंड", "3 सेकंड", "4 सेकंड", "5 सेकंड")]
+    [InlineData("th", "1 วินาที", "2 วินาที", "3 วินาที", "4 วินาที", "5 วินาที")]
+    [InlineData("he", "שנייה אחת", "2 שניות", "3 שניות", "4 שניות", "5 שניות")]
+    [InlineData("pt-PT", "1 segundo", "2 segundos", "3 segundos", "4 segundos", "5 segundos")]
+    public void SeekIntervalChoicesUseCatalogPlurals(string language, string first, string second, string third, string fourth, string fifth)
+    {
+        var locale = Locale(language);
+        Assert.Equal(new[] { first, second, third, fourth, fifth }, Enumerable.Range(1, 5)
+            .Select(seconds => locale.Get("player.seekInterval.choice", Args(("seconds", seconds)))));
+    }
+
+    [Theory]
+    [InlineData("he", 1, "דקה אחת לפני הסוף")]
+    [InlineData("he", 2, "2 דקות לפני הסוף")]
+    [InlineData("sl", 2, "2 minuti pred koncem")]
+    [InlineData("bg", 1, "1 минута преди края")]
+    public void NextUpMinutesUseCatalogPlurals(string language, int count, string expected)
+        => Assert.Equal(expected, Locale(language).Get("settings.nextUp.minutesBeforeEnd", Args(("count", count))));
+
+    [Theory]
+    [InlineData("sl", 101, "rezultat")]
+    [InlineData("sl", 102, "rezultata")]
+    [InlineData("ro", 0, "rezultate")]
+    [InlineData("ro", 19, "rezultate")]
+    [InlineData("ro", 20, "de rezultate")]
+    [InlineData("hi", 0, "नतीजा")]
+    public void ResultNounsUseCatalogPlurals(string language, int count, string expected)
+        => Assert.Equal(expected, Locale(language).Get("web.catalog.page.resultNoun", Args(("count", count))));
+
+    [Theory]
+    [InlineData(0, "resultados", "resultado")]
+    [InlineData(1, "resultado", "resultado")]
+    [InlineData(1.5, "resultados", "resultado")]
+    [InlineData(2, "resultados", "resultados")]
+    [InlineData(1_000_000, "de resultados", "de resultados")]
+    public void PortugueseResultNounsFollowTheCatalogRegion(double count, string european, string brazilian)
+    {
+        var args = Args(("count", count));
+        Assert.Equal(european, Locale("pt-PT").Get("web.catalog.page.resultNoun", args));
+        Assert.Equal(brazilian, Locale("pt-BR").Get("web.catalog.page.resultNoun", args));
+    }
+
+    [Theory]
+    [InlineData("ca", 1_000_000, "many")]
+    [InlineData("he", 0.5, "one")]
+    [InlineData("he", 2, "two")]
+    [InlineData("hi", 0.5, "one")]
+    [InlineData("ro", 20.5, "few")]
+    [InlineData("sk", 2.5, "many")]
+    [InlineData("sl", 5.5, "few")]
+    [InlineData("lt", 11, "other")]
+    [InlineData("lt", 21, "one")]
+    [InlineData("lt", 22, "few")]
+    [InlineData("lt", 2.5, "many")]
+    [InlineData("lv", 10, "zero")]
+    [InlineData("lv", 11, "zero")]
+    [InlineData("lv", 21, "one")]
+    [InlineData("lv", 1.11, "zero")]
+    [InlineData("lv", 1.21, "one")]
+    [InlineData("lv", 1.111, "one")]
+    public void CardinalRulesHandleBoundariesAndFractions(string language, double count, string expected)
+        => Assert.Equal(expected, PluralRules.Category(language, (decimal)count));
 
     [Fact]
     public void EnglishPluralsUseEnglishRulesAndGroupThePoundNumber()

@@ -34,6 +34,21 @@ public static class AppLanguageMatcher
     private static readonly Dictionary<string, string> LanguageAliases = new(StringComparer.Ordinal)
     {
         ["iw"] = "he", ["in"] = "id", ["ji"] = "yi", ["jw"] = "jv", ["mo"] = "ro", ["no"] = "nb",
+        ["eng"] = "en", ["spa"] = "es", ["deu"] = "de", ["ger"] = "de", ["fra"] = "fr", ["fre"] = "fr", ["por"] = "pt",
+        ["nld"] = "nl", ["dut"] = "nl", ["ita"] = "it", ["pol"] = "pl", ["tur"] = "tr", ["swe"] = "sv", ["dan"] = "da",
+        ["nob"] = "nb", ["nor"] = "nb", ["fin"] = "fi", ["ces"] = "cs", ["cze"] = "cs", ["hrv"] = "hr", ["scr"] = "hr",
+        ["hun"] = "hu", ["ron"] = "ro", ["rum"] = "ro", ["mol"] = "ro", ["slk"] = "sk", ["slo"] = "sk", ["slv"] = "sl",
+        ["cat"] = "ca", ["lit"] = "lt", ["lav"] = "lv", ["lvs"] = "lv", ["est"] = "et", ["ekk"] = "et", ["ind"] = "id",
+        ["msa"] = "ms", ["may"] = "ms", ["zsm"] = "ms", ["vie"] = "vi", ["ell"] = "el", ["gre"] = "el", ["bul"] = "bg",
+        ["rus"] = "ru", ["ukr"] = "uk", ["hin"] = "hi", ["tha"] = "th", ["jpn"] = "ja", ["kor"] = "ko", ["heb"] = "he",
+        ["zho"] = "zh", ["chi"] = "zh", ["cmn"] = "zh", ["ara"] = "ar", ["arb"] = "ar",
+    };
+
+    // Numeric territory aliases for languages whose region determines the catalog or script.
+    private static readonly Dictionary<string, string> RegionAliases = new(StringComparer.Ordinal)
+    {
+        ["076"] = "BR", ["620"] = "PT",
+        ["156"] = "CN", ["702"] = "SG", ["158"] = "TW", ["344"] = "HK", ["446"] = "MO",
     };
 
     // CLDR likely scripts for the languages the catalogs ship (and Chinese regions).
@@ -76,7 +91,10 @@ public static class AppLanguageMatcher
             result.Add(char.ToUpperInvariant(parts[index][0]) + parts[index++][1..].ToLowerInvariant());
         if (index < parts.Length && (parts[index].Length == 2 && parts[index].All(char.IsAsciiLetter)
                                      || parts[index].Length == 3 && parts[index].All(char.IsAsciiDigit)))
-            result.Add(parts[index++].ToUpperInvariant());
+        {
+            var region = parts[index++].ToUpperInvariant();
+            result.Add(RegionAliases.GetValueOrDefault(region, region));
+        }
         for (; index < parts.Length; index++) result.Add(parts[index].ToLowerInvariant());
         return string.Join('-', result);
     }
