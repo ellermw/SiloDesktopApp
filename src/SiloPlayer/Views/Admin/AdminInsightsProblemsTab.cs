@@ -321,6 +321,7 @@ internal sealed class AdminInsightsProblemsTab(AdminInsightsPage page) : AdminIn
         var table = Table();
         Header(table, Column("when"), Column("problem"), Column("title"), Column("who"), Column("clientDevice"),
             AdminPlaybackAuditText.T("web.admin.history.column.method"), Column("evidence"));
+        var sessionIds = Array.AsReadOnly(problems.Select(problem => problem.SessionId).ToArray());
         foreach (var problem in problems)
         {
             var id = problem.SessionId;
@@ -329,7 +330,9 @@ internal sealed class AdminInsightsProblemsTab(AdminInsightsPage page) : AdminIn
             open.HorizontalAlignment = HorizontalAlignment.Left;
             open.HorizontalContentAlignment = HorizontalAlignment.Left;
             AutomationProperties.SetAutomationId(open, $"AdminInsightsProblemsSession_{id}_{problem.Kind}");
-            open.Click += (_, _) => OpenSession(id);
+            void OpenSession() => AdminShellPage.Open(new AdminRouteRequest(AdminRoute.PlaybackHistory)
+                { ProblemSessionIds = sessionIds }.WithQuery("session", id));
+            open.Click += (_, _) => OpenSession();
 
             var tone = P.KindTone(problem.Kind);
             var badge = A.Badge(P.KindLabel(problem.Kind), A.ToneColor(tone), fontSize: 12, backgroundAlpha: 0.10, borderAlpha: 0.25,
@@ -344,7 +347,7 @@ internal sealed class AdminInsightsProblemsTab(AdminInsightsPage page) : AdminIn
                 TwoLines(problem.UserName, P.ProfileLine(problem.UserName, problem.ProfileName)),
                 TwoLines(P.DisplayName(problem.ClientName), P.DeviceLine(problem.DeviceModel)),
                 Cell(P.Method(problem.PlayMethod)), evidence]);
-            Clickable(row, () => OpenSession(id));
+            Clickable(row, OpenSession);
         }
         return table;
     }
@@ -373,9 +376,6 @@ internal sealed class AdminInsightsProblemsTab(AdminInsightsPage page) : AdminIn
         AutomationProperties.SetAutomationId(card, "AdminInsightsProblemsRefused");
         return card;
     }
-
-    private static void OpenSession(string sessionId) =>
-        AdminShellPage.Open(new AdminRouteRequest(AdminRoute.PlaybackHistory).WithQuery("session", sessionId));
 
     /// <summary>The whole row opens the session (<c>TableRow onClick</c>); the title is its button for the keyboard.</summary>
     private static void Clickable(Grid row, Action open)

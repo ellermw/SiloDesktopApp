@@ -184,6 +184,39 @@ public sealed class AdminPlaybackAuditTests
         }
     }
 
+    [Fact]
+    public async Task ProblemDetailsSkipSuccessfulPlaysAndNavigateBeyondTheHistoryPageUntilClosed()
+    {
+        using var harness = new Harness();
+        const string history = "/api/v2/admin/playback-history";
+        harness.Server.Respond = path => path switch
+        {
+            history + "/capabilities" => AdminMonitorKit.Json(AdminInsightsWire.HistoryCapabilities),
+            history + "?limit=25" => AdminMonitorKit.Json(HistoryPage(25, hasMore: true, completed: i => i != 0 && i != 2)),
+            history + "/s-0000" => AdminMonitorKit.Json(Entry(0, completed: false)),
+            history + "/s-0030" => AdminMonitorKit.Json(Entry(30, completed: false)),
+            _ => null,
+        };
+        var controller = harness.History;
+        var first = new AdminPlaybackHistoryFilter(SessionId: "s-0000");
+        Assert.True(controller.Open(first, ["s-0000", "s-0002", "s-0030"]));
+        await Until(() => controller.State.Window != null && controller.State.SupportsSessionDetail);
+        Assert.Null(controller.State.AdjacentSession(-1));
+        Assert.Equal("s-0002", controller.State.AdjacentSession(1));
+        controller.ApplyFilter(first with { SessionId = controller.State.AdjacentSession(1) });
+        Assert.Equal("s-0000", controller.State.AdjacentSession(-1));
+        Assert.Equal("s-0030", controller.State.AdjacentSession(1));
+        controller.ApplyFilter(first with { SessionId = controller.State.AdjacentSession(1) });
+        await Until(() => controller.State.Detail?.SessionId == "s-0030");
+        Assert.Equal("s-0002", controller.State.AdjacentSession(-1));
+        Assert.Null(controller.State.AdjacentSession(1));
+
+        controller.ApplyFilter(first with { SessionId = null });
+        controller.ApplyFilter(first);
+        Assert.Equal("s-0001", controller.State.AdjacentSession(1));
+        Assert.Equal(1, controller.HistoryReadsStarted);
+    }
+
     // ── Request shape and bounds ──────────────────────────────
 
     [Fact]

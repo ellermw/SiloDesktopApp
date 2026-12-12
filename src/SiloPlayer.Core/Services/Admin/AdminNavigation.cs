@@ -117,6 +117,10 @@ public sealed record AdminRouteRequest(AdminRoute Route, IReadOnlyDictionary<str
         query is null ? null : new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(
             query.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal));
 
+    /// <summary>In-memory detail order for a visit from Insights › Problems. Not part of the URL or location equality.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyList<string>? ProblemSessionIds { get; init; }
+
     /// <summary>Descendant path segments below the leaf (unescaped).</summary>
     public IReadOnlyList<string> Segments
     {

@@ -322,7 +322,13 @@ internal static partial class AdminMonitorShellNativeFixture
             await Click(() => Find<Button>(insights, "AdminInsightsProblemsSession_problem-1_heavy_buffering"));
             await Wait(() => shell.CurrentRequest.Route == AdminRoute.PlaybackHistory);
             Check(shell.CurrentRequest.Route == AdminRoute.PlaybackHistory && shell.CurrentRequest.Get("session") == "problem-1", $"{width}: a recent problem opens that session in Playback History");
-            var history = inner.Content;
+            var history = (AdminPlaybackHistoryPage)inner.Content;
+            await Click(() => Find<Button>(history, "AdminHistoryDetailNext"));
+            await Wait(() => shell.CurrentRequest.Get("session") == "problem-2");
+            Check(shell.CurrentRequest.Get("session") == "problem-2", $"{width}: Next follows the Problems list outside the History page");
+            await Click(() => Find<Button>(history, "AdminHistoryDetailPrevious"));
+            await Wait(() => shell.CurrentRequest.Get("session") == "problem-1");
+            Check(shell.CurrentRequest.Get("session") == "problem-1", $"{width}: Previous returns to the first problem");
             inner.GoBack();
             await Wait(() => inner.Content is AdminInsightsPage returned && !ReferenceEquals(inner.Content, history));
             insights = (AdminInsightsPage)inner.Content;
