@@ -209,6 +209,7 @@ internal static class AdminUsersNativeFixture
         {
             var path = request.RequestUri!.AbsolutePath;
             Requests.Enqueue(request.Method + " " + request.RequestUri.PathAndQuery);
+            if (ProfilePictureProbe.Answer(request) is { } picture) return picture;
             if (GroupCapability != null && path == "/api/v2/admin/plugins/capabilities")
                 return GroupCapability == "404"
                     ? new(HttpStatusCode.NotFound) { Content = new StringContent("""{"type":"not_found","title":"Not found","status":404}""", Encoding.UTF8, "application/json") }
@@ -236,7 +237,6 @@ internal static class AdminUsersNativeFixture
                 await summary.Task.WaitAsync(token);
             if (path == "/api/v2/admin/access-groups" && HoldGroups is { } groups)
                 await groups.Task.WaitAsync(token);
-            if (ProfilePictureProbe.Answer(request) is { } picture) return picture;
             if (path.EndsWith("/svg", StringComparison.Ordinal) || path.StartsWith("/profile-avatars/", StringComparison.Ordinal))
             {
                 Check(request.Headers.Authorization == null && !request.Headers.Contains("Cookie"), "avatar previews never carry desktop account headers");
@@ -445,10 +445,9 @@ internal static class AdminUsersNativeFixture
         using var store = new ServerActivityStore(monitor, authority, new Realtime());
         var navigation = new NavigationService();
         var services = new ServiceCollection().AddSingleton(client).AddSingleton(auth).AddSingleton(authority).AddSingleton(monitor).AddSingleton(store)
-            .AddSingleton(navigation).AddSingleton(new ToastService()).AddSingleton(new SettingsService(Program.ResultDirectory)).AddAdminUsers()
+            .AddSingleton(navigation).AddSingleton(new ToastService()).AddSingleton(new SettingsService(Program.ResultDirectory)).AddAdminUsers().AddSingleton(http).AddSingleton(new ImageService(Path.Combine(Program.ResultDirectory, "profile-pictures")))
             .AddSingleton<SettingsApi>().AddSingleton<ThemeService>().AddSingleton<AccessibilityService>()
-            .AddSingleton(new AdminUserAvatarImages(http)).AddSingleton(new AuthApi(client))
-            .AddSingleton(http).AddSingleton(new ImageService(Path.Combine(Program.ResultDirectory, "profile-pictures")));
+            .AddSingleton(new AdminUserAvatarImages(http)).AddSingleton(new AuthApi(client));
         await using var provider = services.BuildServiceProvider();
         var registration = provider.GetServices<AdminPageRegistration>().Single();
         Check(registration.Route == AdminRoute.Users && registration.PageType == typeof(AdminUsersPage), "production Users registration exposes only its own leaf");
