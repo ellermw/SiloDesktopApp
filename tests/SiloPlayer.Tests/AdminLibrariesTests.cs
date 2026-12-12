@@ -452,15 +452,17 @@ public sealed class AdminLibrariesTests
         }
     }
 
-    [Fact]
-    public async Task MatcherDetailBoundsEachListAndRequiresAFreshCursor()
+    [Theory]
+    [InlineData("year_mismatch", "The best result's year is more than 2 years from the item's year.")]
+    [InlineData("runtime_mismatch", "The movie’s runtime differs too much from the length of the video file.")]
+    public async Task MatcherDetailBoundsEachListAndRequiresAFreshCursor(string rejection, string expected)
     {
         var oversized = string.Join(',', Enumerable.Range(1, 11).Select(i => "{\"library_id\":\"1\",\"media_file_id\":\"" + i + "\",\"created_at\":\"2026-11-15T10:00:00Z\",\"updated_at\":\"2026-11-15T10:00:00Z\",\"file_path\":\"/m/" + i + "\"}"));
         var (kit, authority, api) = Setup(request => request.RequestUri!.Query.Contains("cursor=big")
             ? AdminMonitorKit.Json("{\"library_id\":\"1\",\"movies\":[],\"series\":[],\"raw_files\":[" + oversized + "],\"page\":{\"has_more\":false},\"total_count\":11}")
             : request.RequestUri!.Query.Contains("cursor=empty")
                 ? AdminMonitorKit.Json("{\"library_id\":\"1\",\"movies\":[],\"series\":[],\"raw_files\":[],\"page\":{\"has_more\":true,\"next_cursor\":\"x\"},\"total_count\":0}")
-                : AdminMonitorKit.Json("{\"library_id\":\"1\",\"movies\":[{\"library_id\":\"1\",\"media_file_id\":\"5\",\"file_path\":\"/m/a.mkv\",\"state\":\"parked\",\"failure_kind\":\"no_match\",\"failure_detail\":{\"decision\":{\"outcome\":\"candidate_rejected\",\"rejection\":\"year_mismatch\",\"top_candidates\":[{\"title\":\"A\",\"year\":2001,\"score\":0.82,\"reasons\":[\"title\"],\"sources\":[\"tmdb\"]}]}}}],\"series\":[],\"raw_files\":[],\"page\":{\"has_more\":true,\"next_cursor\":\"p2\"},\"total_count\":3}"));
+                : AdminMonitorKit.Json("{\"library_id\":\"1\",\"movies\":[{\"library_id\":\"1\",\"media_file_id\":\"5\",\"file_path\":\"/m/a.mkv\",\"state\":\"parked\",\"failure_kind\":\"no_match\",\"failure_detail\":{\"decision\":{\"outcome\":\"candidate_rejected\",\"rejection\":\"" + rejection + "\",\"top_candidates\":[{\"title\":\"A\",\"year\":2001,\"score\":0.82,\"reasons\":[\"title\"],\"sources\":[\"tmdb\"]}]}}}],\"series\":[],\"raw_files\":[],\"page\":{\"has_more\":true,\"next_cursor\":\"p2\"},\"total_count\":3}"));
         using (kit) using (authority)
         {
             using var lease = authority.Capture();
@@ -469,7 +471,7 @@ public sealed class AdminLibrariesTests
             Assert.Equal("p2", page.NextCursor);
             var entry = P.MatcherEntries(page.Detail).Single();
             Assert.Equal("parked", entry.State);
-            Assert.NotNull(entry.Rejection);
+            Assert.Equal(expected, entry.Rejection);
             Assert.Equal("A (2001)", entry.Candidates.Single().Title);
             await Assert.ThrowsAsync<AdminListInconsistentException>(() => api.GetMatchQueueDetailAsync(lease, "1", "big"));
             await Assert.ThrowsAsync<AdminListInconsistentException>(() => api.GetMatchQueueDetailAsync(lease, "1", "empty"));

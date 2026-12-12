@@ -103,6 +103,7 @@ public static class AdminLibrariesText
         ["web.admin.common.libraryEditor.matcher.library"] = "Library",
         ["web.admin.common.libraryEditor.matcher.libraryFallback"] = "Library {id}",
         ["web.admin.common.libraryEditor.matcher.loneCandidate"] = "A single result needs a higher score when nothing else confirms it.",
+        ["web.admin.common.libraryEditor.matcher.runtimeMismatch"] = "The movie’s runtime differs too much from the length of the video file.",
         ["web.admin.common.libraryEditor.matcher.matchedTitle"] = "matched “{title}”",
         ["web.admin.common.libraryEditor.matcher.next"] = "Next",
         ["web.admin.common.libraryEditor.matcher.noDetails"] = "No queued item details.",
