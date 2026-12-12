@@ -20,7 +20,7 @@ using SiloPlayer.Views;
 
 /// <summary>
 /// The detail page's studio and network links (official #5234), the audio tracks flyout leaving a format-only title out (#4589) and a
-/// completed season announced as Watched (#5123), with synthetic data at 1440 and 560 wide. Selector: detail-studio-audio-season.
+/// completed season announced as Watched (#5123), the season watch corner (#6014), with synthetic data at 1440 and 560 wide. Selector: detail-studio-audio-season.
 /// </summary>
 internal static class DetailStudioAudioSeasonNativeFixture
 {
@@ -223,7 +223,7 @@ internal static class DetailStudioAudioSeasonNativeFixture
             vm.Item = new MediaItemDetail { ContentId = "series-fixture", Type = "series", Title = "Foundation", EpisodeCount = 30, UserData = new() { UnplayedCount = 20 }, UserState = new(), PlayContentId = "ep-1" };
             vm.IsSeries = true; vm.SelectedSeasonNumber = 1;
             vm.Seasons.Add(new Season { ContentId = "s1", SeasonNumber = 1, Title = "Season 1", EpisodeCount = 10, UserData = new() { Played = true, WatchedCount = 10 } });
-            vm.Seasons.Add(new Season { ContentId = "s2", SeasonNumber = 2, Title = "Season 2", EpisodeCount = 10, UserData = new() { WatchedCount = 3 } });
+            vm.Seasons.Add(new Season { ContentId = "s2", SeasonNumber = 2, Title = "Season 2", EpisodeCount = 10, UserData = new() { WatchedCount = 3, UnplayedCount = 7 } });
             vm.Seasons.Add(new Season { ContentId = "s3", SeasonNumber = 3, Title = "Season 3", EpisodeCount = 10, UserData = new() { UnplayedCount = 10 } });
             Set(page, "_currentContentId", vm.Item.ContentId);
             page.UpdateLayout(); await Task.Delay(100);
@@ -238,17 +238,20 @@ internal static class DetailStudioAudioSeasonNativeFixture
             if (!names[0].EndsWith(", Watched", StringComparison.Ordinal) || !names[0].StartsWith("Season 1, ", StringComparison.Ordinal))
                 differences.Add($"{width}: the completed season must be announced as Watched; it is '{names[0]}'.");
             if (names[1].Contains("Watched") || names[2].Contains("Watched")) differences.Add($"{width}: a season not completed is not announced as Watched ('{names[1]}', '{names[2]}').");
-            var badges = Descendants<Border>(cards[0]).Where(border => border.Child is FontIcon { Glyph: "" }).ToArray();
-            if (badges.Length != 1) differences.Add($"{width}: the completed season has one check badge; found {badges.Length}.");
-            else
-            {
-                var badge = FrameworkElementAutomationPeer.CreatePeerForElement(badges[0]);
-                if (badge.GetName() != "Watched") differences.Add($"{width}: the check badge is named '{badge.GetName()}', expected 'Watched'.");
-                if (AutomationProperties.GetAccessibilityView((FontIcon)badges[0].Child) != AccessibilityView.Raw) differences.Add($"{width}: the check glyph inside the badge is decoration (Raw view).");
-            }
-            if (Descendants<Border>(cards[1]).Any(border => border.Child is FontIcon { Glyph: "" })) differences.Add($"{width}: an unfinished season has no check badge.");
+            // Official #6014: the corner library posters use. A check when watched, the episodes left on a started season, nothing untouched.
+            string Corner(Button card) => string.Join(" + ", Descendants<SiloPlayer.Controls.CardWatchStatusIndicator>(card)
+                .Where(corner => corner.Visibility == Visibility.Visible)
+                .Select(corner => FrameworkElementAutomationPeer.CreatePeerForElement(corner).GetName() + "|" + string.Concat(Texts(corner))));
+            var corners = cards.Select(Corner).ToArray();
+            if (!corners.SequenceEqual(new[] { "Watched|✓", "7 episodes left|7", "" }))
+                differences.Add($"{width}: the season corners are [{string.Join(" // ", corners)}].");
             await ScrollToAsync(page, (FrameworkElement)page.FindName("SeasonsSection"));
             await MediaParityNativeFixture.CaptureAsync(owner, $"detail-seasons-watched-{width:0}.png");
+            vm.Seasons[1].UserData!.UnplayedCount = 6;
+            Call(page, "BuildSeasonCards"); page.UpdateLayout(); await Task.Delay(100);
+            var after = ((Panel)page.FindName("SeasonsPanel")).Children.OfType<Button>().ToArray();
+            if (!after.SequenceEqual(cards) || Corner(after[1]) != "6 episodes left|6")
+                differences.Add($"{width}: a changed count must redraw on the same card; it is '{Corner(after[1])}'.");
         }
         finally { page.ViewModel.CancelPendingLoads(); owner.Children.Remove(page); }
     }

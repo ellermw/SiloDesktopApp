@@ -76,8 +76,6 @@ internal static class CardOverlayRevisionNativeFixture
             await Task.Delay(100); surface.UpdateLayout();
             Check(Foreground(Status(playedPoster)) == Microsoft.UI.Colors.Black, "a watched poster draws its check in black (was " + Foreground(Status(playedPoster)) + ")");
             Check(Foreground(status) == Microsoft.UI.Colors.White, "the remaining-episodes count stays white");
-            var seasonBadge = SeasonCompletedBadge.Create();
-            Check(((FontIcon)seasonBadge.Child).Foreground is SolidColorBrush { Color: var seasonCheck } && seasonCheck == Microsoft.UI.Colors.Black, "the completed-season check is black");
             surface.Children.Remove(playedPoster);
             await MediaParityNativeFixture.CaptureAsync(surface, "overlay-revisions-rails.png");
 
@@ -212,7 +210,8 @@ internal static class CardOverlayRevisionNativeFixture
             var artwork = (Grid)((StackPanel)card.Content).Children[0];
             var badgeHost = artwork.Children.OfType<StackPanel>().Single(host =>
                 host.HorizontalAlignment == HorizontalAlignment.Left && host.VerticalAlignment == VerticalAlignment.Top);
-            var checkmark = artwork.Children.OfType<Border>().Single(border => border.Child is FontIcon);
+            // The season corner is the same watch indicator posters use (official #6014).
+            var checkmark = artwork.Children.OfType<SiloPlayer.Controls.CardWatchStatusIndicator>().Single();
             CheckCorners(badgeHost, checkmark, "completed season");
         }
         finally
