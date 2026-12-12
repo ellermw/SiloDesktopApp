@@ -32,6 +32,7 @@ internal static partial class AdminRequestsManagementNativeFixture
         internal bool StoredPluginSecret, FractionalNumbers, PreviewOverrides, RulesForReorder, LoseReorder, FailConfigurationReads, QueuedProgress, ProgressOnTarget;
         internal bool ConditionalPluginSecret, OverlapPreviews, HoldPreviewOptions, LoseCreate, CreateWithoutIdentity, FailEarlierPreview;
         internal bool FailQueueReads, RejectLayoutWrites, PagedQueue, RetiredServerType;
+        internal HttpStatusCode? DeleteRejection;
         internal readonly TaskCompletionSource<bool> PreviewReadStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal readonly TaskCompletionSource<bool> ReleasePreviewRead = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private bool _previewWaitingOptions;
@@ -69,6 +70,14 @@ internal static partial class AdminRequestsManagementNativeFixture
                 {
                     if (LoseReorder) { LoseReorder = false; FailConfigurationReads = true; return Json("{}", HttpStatusCode.ServiceUnavailable); }
                     return Json("{}");
+                }
+                if (request.Method == HttpMethod.Delete && path == "/api/v2/admin/request-integrations/integration-1" && DeleteRejection is { } status)
+                {
+                    FailConfigurationReads = true;
+                    var problem = status == HttpStatusCode.UnprocessableEntity
+                        ? """{"type":"https://siloserver.org/docs/api/v2/problems/validation_failed","title":"Validation failed","status":422,"detail":"Routing uses this server.","instance":"urn:silo:request:synthetic"}"""
+                        : """{"type":"https://siloserver.org/docs/api/v2/problems/conflict","title":"Conflict","status":409,"detail":"Routing uses this server.","instance":"urn:silo:request:synthetic"}""";
+                    return new HttpResponseMessage(status) { Content = new StringContent(problem, Encoding.UTF8, "application/problem+json") };
                 }
                 if (request.Method == HttpMethod.Get && path == "/api/v2/admin/request-integrations" && FailConfigurationReads)
                 { FailedConfigurationReads++; return Json("{}", HttpStatusCode.ServiceUnavailable); }

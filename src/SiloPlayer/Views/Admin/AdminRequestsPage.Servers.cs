@@ -183,9 +183,9 @@ public sealed partial class AdminRequestsPage
             if (checking) throw new ArgumentException("Wait for the connection test to finish.");
             if (current == null) await _api.CreateIntegrationAsync(lease, Body()); else await _api.SaveDocumentAsync(lease, current, Body());
         }, reload: id == null ? RefreshConfigurationAsync : () => EditServerAsync(id), errorBox: true);
+        // EditAsync and WriteAsync already refresh when a write needs review. A rejected 422 needs no read.
         if (delete && current != null && Current(owner) && await ConfirmAsync(S("web.admin.settings.requests.serverEditor.deleteTitle", new { server = J.Text(data, "name") }), S("web.admin.settings.requests.serverEditor.deleteDescription"), S("web.admin.settings.requests.shared.delete")))
             await WriteAsync(lease => _api.DeleteDocumentAsync(lease, current), deletingServer: true);
-        if (Current(owner)) await RefreshConfigurationAsync();
     }
 
     /// <summary>Renders every declared plugin control (or JSON-schema property) without a JSON editor or readable secrets.</summary>
