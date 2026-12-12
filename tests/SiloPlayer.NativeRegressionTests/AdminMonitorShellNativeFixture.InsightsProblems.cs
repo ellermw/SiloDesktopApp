@@ -49,6 +49,7 @@ internal static partial class AdminMonitorShellNativeFixture
         Button? Tab(string tab) => Find<Button>(insights, "AdminInsightsTab_" + tab);
         bool Shown(string tab) => Tab(tab) is { Visibility: Visibility.Visible };
         bool Selected(string tab) => Tab(tab) is { } button && AutomationProperties.GetItemStatus(button) == "selected";
+        bool Live() => Descendants(insights).OfType<AdminActivityPage>().Any();
         FrameworkElement? Part(string id) => Find<FrameworkElement>(insights, "AdminInsightsProblems" + id);
         FrameworkElement? Card(string id) => Part("Card_" + id);
         int ReadsOf(string needle) { lock (data.Calls) return data.Calls.Count(call => call.Contains(needle, StringComparison.Ordinal)); }
@@ -135,9 +136,9 @@ internal static partial class AdminMonitorShellNativeFixture
                 var older = served ? "capabilities without the flag" : "no capabilities route";
                 var before = ReadsOf("/insights/problems");
                 await Open(Request(("tab", "problems")));
-                await Wait(() => insights.Activity != null);
+                await Wait(() => Live());
                 await Task.Delay(400);
-                Check(insights.Activity != null && !Shown("problems") && Selected("activity") && Part("Card_problems") == null,
+                Check(Live() && !Shown("problems") && Selected("activity") && Part("Card_problems") == null,
                     $"{width}: {older}: a location naming Problems shows the live tab and no Problems tab");
                 Check(ReadsOf("/insights/problems") == before && shell.CurrentRequest.Get("tab") == "problems", $"{width}: {older}: nothing reads problems and the location is kept");
                 await Open(Request(("tab", "playback")));
@@ -155,9 +156,9 @@ internal static partial class AdminMonitorShellNativeFixture
             data.HasProblems = true;
             data.FailCapabilities = true;
             await Open(Request(("tab", "problems")));
-            await Wait(() => insights.Activity != null);
+            await Wait(() => Live());
             await Task.Delay(400);
-            Check(!Shown("problems") && insights.Activity != null, $"{width}: a failed capabilities read leaves the tab out");
+            Check(!Shown("problems") && Live(), $"{width}: a failed capabilities read leaves the tab out");
             data.FailCapabilities = false;
             var reads = ReadsOf("/insights/capabilities");
             await Click(() => Find<Button>(insights, "AdminInsightsRefresh"));
@@ -170,14 +171,14 @@ internal static partial class AdminMonitorShellNativeFixture
             var problemReads = ReadsOf("/insights/problems?");
             await Open(Request(("tab", "problems")));
             await Wait(() => Find<FrameworkElement>(insights, "AdminInsightsCheckingProblems") != null);
-            Check(Find<FrameworkElement>(insights, "AdminInsightsCheckingProblems") != null && insights.Activity == null && !Shown("problems") && Selected("activity"),
+            Check(Find<FrameworkElement>(insights, "AdminInsightsCheckingProblems") != null && !Live() && !Shown("problems") && Selected("activity"),
                 $"{width}: while the server has not answered, the page waits without mounting another tab");
             await CaptureAsync(frame, $"insights-problems-checking-{width}.png");
             var loading = data.HoldProblems = new TaskCompletionSource();
             held.SetResult();
             data.HoldCapabilities = null;
             await Wait(() => Part("Loading") != null);
-            Check(Part("Loading") != null && insights.Activity == null && Shown("problems") && ReadsOf("/insights/problems?") == problemReads + 1,
+            Check(Part("Loading") != null && !Live() && Shown("problems") && ReadsOf("/insights/problems?") == problemReads + 1,
                 $"{width}: once the server answers, the tab appears and its first read shows the skeleton");
             await CaptureAsync(frame, $"insights-problems-loading-{width}.png");
             loading.SetResult();
