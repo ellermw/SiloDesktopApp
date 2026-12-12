@@ -12,16 +12,16 @@ namespace SiloPlayer.Tests;
 
 public sealed class LocalizationCatalogTests
 {
-    private static readonly string[] Shipped = ["en", "es", "de", "fr", "pt-BR", "nl", "it", "pl", "tr", "sv", "da", "nb", "fi", "cs", "hr", "ru", "uk", "ja", "ko", "zh-Hans", "zh-Hant", "ar"];
+    private static readonly string[] Shipped = ["en", "es", "de", "fr", "pt-BR", "pt-PT", "nl", "it", "pl", "tr", "sv", "da", "nb", "fi", "cs", "hr", "hu", "ro", "sk", "sl", "ca", "lt", "lv", "et", "id", "ms", "vi", "el", "bg", "ru", "uk", "hi", "th", "ja", "ko", "zh-Hans", "zh-Hant", "ar", "he"];
 
     [Fact]
     public void ManifestPinsTheAuthoritativeReleaseAndShipsOnlyImportedLanguages()
     {
         var manifest = MessageCatalog.Manifest;
-        Assert.Equal("2026.12.09-f1af76e", manifest.Release);
-        Assert.Equal("6fe738191e7195535e09c2778cc61d7331702ef6", manifest.SourceCommit);
+        Assert.Equal("2026.12.12-e3b599f", manifest.Release);
+        Assert.Equal("7fc2ead30310e6da9d7721e558b0ffe37088cf0c", manifest.SourceCommit);
         Assert.Equal(Shipped, MessageCatalog.ShippedLanguages.Select(language => language.Tag));
-        Assert.Equal(["ar"], MessageCatalog.ShippedLanguages.Where(language => language.IsRightToLeft).Select(language => language.Tag));
+        Assert.Equal(["ar", "he"], MessageCatalog.ShippedLanguages.Where(language => language.IsRightToLeft).Select(language => language.Tag));
         Assert.Equal("العربية", MessageCatalog.ShippedLanguages.Single(language => language.Tag == "ar").Endonym);
         foreach (var entry in manifest.Entries)
         {
@@ -49,9 +49,9 @@ public sealed class LocalizationCatalogTests
     {
         var directory = Path.Combine(TestRepository.Root, "src", "SiloPlayer.Core", "Localization", "Generated");
         using var manifest = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(directory, "catalog-manifest.json")));
-        Assert.Equal("589b74bf17fa5cf512d6ebe4cb7c1fbb4112b7c5fd5052dc4901a8021aae67c0",
+        Assert.Equal("8cb961beb264b7a68fe4950f1759575ac36999caa4d28881414a10fadd02be4b",
             manifest.RootElement.GetProperty("catalog_release_tarball_sha256").GetString());
-        Assert.Equal("835e5151fb092b10db553c36e58ac3046dbfeb0755e9f01324d401649322ecbf",
+        Assert.Equal("914016134da6b076e7762a8e4c2d40da66df61bd773098ed67bc517cf2ec38df",
             manifest.RootElement.GetProperty("source_keys_sha256").GetString());
         var listed = new HashSet<string>(StringComparer.Ordinal) { "catalog-manifest.json" };
         Assert.Equal("web.admin.", manifest.RootElement.GetProperty("excluded_key_prefixes")[0].GetString());
@@ -96,7 +96,13 @@ public sealed class AppLanguageMatchingTests
     [InlineData("es-MX", "es")]
     [InlineData("es", "es")]
     [InlineData("pt", "pt-BR")]
-    [InlineData("pt-PT", "pt-BR")]
+    [InlineData("pt-PT", "pt-PT")]
+    [InlineData("pt-pt", "pt-PT")]
+    [InlineData("pt-620", "pt-PT")]
+    [InlineData("por-PT", "pt-PT")]
+    [InlineData("por-Latn-076", "pt-BR")]
+    [InlineData("pt-AO", "pt-BR")]
+    [InlineData("pt-Latn-PT", "pt-PT")]
     [InlineData("pt_br", "pt-BR")]
     [InlineData("zh", "zh-Hans")]
     [InlineData("zh-CN", "zh-Hans")]
@@ -123,6 +129,7 @@ public sealed class AppLanguageMatchingTests
     [InlineData("ko-KR", "ko")]
     [InlineData("English", "en")]
     [InlineData("zh-TW", "zh-Hant")]
+    [InlineData("zho-158", "zh-Hant")]
     [InlineData("zh-HK", "zh-Hant")]
     [InlineData("zh-MO", "zh-Hant")]
     [InlineData("zh-Hant", "zh-Hant")]
@@ -132,7 +139,31 @@ public sealed class AppLanguageMatchingTests
     [InlineData("nb-NO", "nb")]
     [InlineData("nn", null)]
     [InlineData("nn-NO", null)]
-    [InlineData("he", null)]
+    [InlineData("he", "he")]
+    [InlineData("iw-IL", "he")]
+    [InlineData("heb-IL", "he")]
+    [InlineData("ron-MD", "ro")]
+    [InlineData("slk-SK", "sk")]
+    [InlineData("slv-SI", "sl")]
+    [InlineData("gre-CY", "el")]
+    [InlineData("hin-IN", "hi")]
+    [InlineData("hu-HU", "hu")]
+    [InlineData("ro-MD", "ro")]
+    [InlineData("sk", "sk")]
+    [InlineData("sl-SI", "sl")]
+    [InlineData("ca-ES", "ca")]
+    [InlineData("lt", "lt")]
+    [InlineData("lv-LV", "lv")]
+    [InlineData("et-EE", "et")]
+    [InlineData("in", "id")]
+    [InlineData("ms-MY", "ms")]
+    [InlineData("vi-VN", "vi")]
+    [InlineData("el-CY", "el")]
+    [InlineData("bg-BG", "bg")]
+    [InlineData("hi-IN", "hi")]
+    [InlineData("th-TH", "th")]
+    [InlineData("fa", null)]
+    [InlineData("sr-Cyrl", null)]
     [InlineData("tlh", null)]
     [InlineData("", null)]
     [InlineData("   ", null)]
@@ -150,6 +181,41 @@ public sealed class AppLanguageMatchingTests
     [InlineData("", null)]
     public void CanonicalizationIsForComparisonOnly(string value, string? expected)
         => Assert.Equal(expected, AppLanguageMatcher.Canonicalize(value));
+
+    [Theory]
+    [InlineData("POR_Latn_620", "pt-PT")]
+    [InlineData("por-PT-u-ca-gregory", "pt-PT")]
+    [InlineData("heb-IL-x-a", "he")]
+    [InlineData("heb-IL-1996-a-test-u-nu-latn-x-local", "he")]
+    [InlineData("por-PT-t-es-419-h0-hybrid", "pt-PT")]
+    public void ResolvingAliasesDoesNotRewriteTheStoredTag(string stored, string expected)
+    {
+        Assert.Equal(expected, AppLanguageMatcher.MatchShipped(stored));
+        var resolution = AppLocaleResolution.Resolve(stored, ["en"], "en-US");
+        Assert.Equal(expected, resolution.Language);
+        Assert.Equal(stored, resolution.StoredTag);
+    }
+
+    [Theory]
+    [InlineData("heb-IL-x")]
+    [InlineData("por-PT-u")]
+    [InlineData("heb-IL-US")]
+    [InlineData("por-PT-Latn")]
+    [InlineData("heb-IL-posix-POSIX")]
+    [InlineData("por-PT-a-x-local")]
+    [InlineData("heb-IL-u-ca-gregory-U-nu-latn")]
+    [InlineData("por-PT-u-12")]
+    [InlineData("heb-IL-t-en-h0")]
+    public void MalformedAliasesAreUnsupportedAndFallBackToTheDevice(string stored)
+    {
+        Assert.Null(AppLanguageMatcher.Canonicalize(stored));
+        Assert.Null(AppLanguageMatcher.MatchShipped(stored));
+        var resolution = AppLocaleResolution.Resolve(stored, ["de-DE"], "de-DE");
+        Assert.Equal("de", resolution.Language);
+        Assert.False(resolution.IsRightToLeft);
+        Assert.True(resolution.StoredTagUnsupported);
+        Assert.Equal(stored, resolution.StoredTag);
+    }
 
     [Fact]
     public void NullStoredValueFollowsTheFirstDeviceLanguageWithACatalog()
@@ -183,9 +249,9 @@ public sealed class AppLanguageMatchingTests
     [Fact]
     public void UnsupportedStoredTagIsPreservedButResolvesAsIfNull()
     {
-        var resolution = AppLocaleResolution.Resolve("he", ["ja-JP"], "ja-JP");
+        var resolution = AppLocaleResolution.Resolve("fa", ["ja-JP"], "ja-JP");
         Assert.Equal("ja", resolution.Language);
-        Assert.Equal("he", resolution.StoredTag);
+        Assert.Equal("fa", resolution.StoredTag);
         Assert.True(resolution.StoredTagUnsupported);
         Assert.Equal("ja-JP", resolution.FormatCultureName);
         Assert.True(resolution.LocalizedFormats);
@@ -224,6 +290,93 @@ public sealed class AppStringsFormattingTests
     [InlineData(103, "103 ثوانٍ")]
     public void ArabicPluralsSelectEveryCldrCategory(int seconds, string expected)
         => Assert.Equal(expected, Locale("ar").Get("player.seekInterval.choice", Args(("seconds", seconds))));
+
+    [Fact]
+    public void EveryShippedLanguageSelectsOneUnlessItHasOnlyOther()
+    {
+        foreach (var language in MessageCatalog.ShippedLanguages)
+        {
+            var onlyOther = language.Tag is "id" or "ms" or "vi" or "th" or "ja" or "ko" or "zh-Hans" or "zh-Hant";
+            Assert.Equal(onlyOther ? "other" : "one", PluralRules.Category(language.Tag, 1));
+        }
+    }
+
+    [Theory]
+    [InlineData("hu", "1 másodperc", "2 másodperc", "3 másodperc", "4 másodperc", "5 másodperc")]
+    [InlineData("ro", "1 secundă", "2 secunde", "3 secunde", "4 secunde", "5 secunde")]
+    [InlineData("sk", "1 sekunda", "2 sekundy", "3 sekundy", "4 sekundy", "5 sekúnd")]
+    [InlineData("sl", "1 sekunda", "2 sekundi", "3 sekunde", "4 sekunde", "5 sekund")]
+    [InlineData("ca", "1 segon", "2 segons", "3 segons", "4 segons", "5 segons")]
+    [InlineData("lt", "1 sekundė", "2 sekundės", "3 sekundės", "4 sekundės", "5 sekundės")]
+    [InlineData("lv", "1 sekunde", "2 sekundes", "3 sekundes", "4 sekundes", "5 sekundes")]
+    [InlineData("et", "1 sekund", "2 sekundit", "3 sekundit", "4 sekundit", "5 sekundit")]
+    [InlineData("id", "1 detik", "2 detik", "3 detik", "4 detik", "5 detik")]
+    [InlineData("ms", "1 saat", "2 saat", "3 saat", "4 saat", "5 saat")]
+    [InlineData("vi", "1 giây", "2 giây", "3 giây", "4 giây", "5 giây")]
+    [InlineData("el", "1 δευτερόλεπτο", "2 δευτερόλεπτα", "3 δευτερόλεπτα", "4 δευτερόλεπτα", "5 δευτερόλεπτα")]
+    [InlineData("bg", "1 секунда", "2 секунди", "3 секунди", "4 секунди", "5 секунди")]
+    [InlineData("hi", "1 सेकंड", "2 सेकंड", "3 सेकंड", "4 सेकंड", "5 सेकंड")]
+    [InlineData("th", "1 วินาที", "2 วินาที", "3 วินาที", "4 วินาที", "5 วินาที")]
+    [InlineData("he", "שנייה אחת", "2 שניות", "3 שניות", "4 שניות", "5 שניות")]
+    [InlineData("pt-PT", "1 segundo", "2 segundos", "3 segundos", "4 segundos", "5 segundos")]
+    public void SeekIntervalChoicesUseCatalogPlurals(string language, string first, string second, string third, string fourth, string fifth)
+    {
+        var locale = Locale(language);
+        Assert.Equal(new[] { first, second, third, fourth, fifth }, Enumerable.Range(1, 5)
+            .Select(seconds => locale.Get("player.seekInterval.choice", Args(("seconds", seconds)))));
+    }
+
+    [Theory]
+    [InlineData("he", 1, "דקה אחת לפני הסוף")]
+    [InlineData("he", 2, "2 דקות לפני הסוף")]
+    [InlineData("sl", 2, "2 minuti pred koncem")]
+    [InlineData("bg", 1, "1 минута преди края")]
+    public void NextUpMinutesUseCatalogPlurals(string language, int count, string expected)
+        => Assert.Equal(expected, Locale(language).Get("settings.nextUp.minutesBeforeEnd", Args(("count", count))));
+
+    [Theory]
+    [InlineData("sl", 101, "rezultat")]
+    [InlineData("sl", 102, "rezultata")]
+    [InlineData("ro", 0, "rezultate")]
+    [InlineData("ro", 19, "rezultate")]
+    [InlineData("ro", 20, "de rezultate")]
+    [InlineData("hi", 0, "नतीजा")]
+    public void ResultNounsUseCatalogPlurals(string language, int count, string expected)
+        => Assert.Equal(expected, Locale(language).Get("web.catalog.page.resultNoun", Args(("count", count))));
+
+    [Theory]
+    [InlineData(0, "resultados", "resultado")]
+    [InlineData(1, "resultado", "resultado")]
+    [InlineData(1.5, "resultados", "resultado")]
+    [InlineData(2, "resultados", "resultados")]
+    [InlineData(1_000_000, "de resultados", "de resultados")]
+    public void PortugueseResultNounsFollowTheCatalogRegion(double count, string european, string brazilian)
+    {
+        var args = Args(("count", count));
+        Assert.Equal(european, Locale("pt-PT").Get("web.catalog.page.resultNoun", args));
+        Assert.Equal(brazilian, Locale("pt-BR").Get("web.catalog.page.resultNoun", args));
+    }
+
+    [Theory]
+    [InlineData("ca", 1_000_000, "many")]
+    [InlineData("he", 0.5, "one")]
+    [InlineData("he", 2, "two")]
+    [InlineData("hi", 0.5, "one")]
+    [InlineData("ro", 20.5, "few")]
+    [InlineData("sk", 2.5, "many")]
+    [InlineData("sl", 5.5, "few")]
+    [InlineData("lt", 11, "other")]
+    [InlineData("lt", 21, "one")]
+    [InlineData("lt", 22, "few")]
+    [InlineData("lt", 2.5, "many")]
+    [InlineData("lv", 10, "zero")]
+    [InlineData("lv", 11, "zero")]
+    [InlineData("lv", 21, "one")]
+    [InlineData("lv", 1.11, "zero")]
+    [InlineData("lv", 1.21, "one")]
+    [InlineData("lv", 1.111, "one")]
+    public void CardinalRulesHandleBoundariesAndFractions(string language, double count, string expected)
+        => Assert.Equal(expected, PluralRules.Category(language, (decimal)count));
 
     [Fact]
     public void EnglishPluralsUseEnglishRulesAndGroupThePoundNumber()
@@ -594,10 +747,10 @@ public sealed class AppLanguagePreferenceTests
         Assert.Null(local.Load().LastAppLanguageOverride);
 
         // An unshipped tag stays stored and resolves as if null.
-        wire.EffectiveValue = "\"he\"";
+        wire.EffectiveValue = "\"fa\"";
         Assert.True(await coordinator.RefreshAsync());
         Assert.Equal("de", locales.Current.Language);
-        Assert.Equal("he", locales.Current.Resolution.StoredTag);
+        Assert.Equal("fa", locales.Current.Resolution.StoredTag);
         Assert.True(locales.Current.Resolution.StoredTagUnsupported);
     }
 

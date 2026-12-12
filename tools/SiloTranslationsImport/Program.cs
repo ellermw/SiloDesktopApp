@@ -54,14 +54,16 @@ var languages = Regex.Matches(keysText,
     .ToList();
 if (languages.Count == 0 || languages[0].Tag != "en") return Fail<int>("keys.ts LOCALES must list English first");
 
-// The release generates catalogs for every platform's languages. The desktop ships the ones the web client offers:
-// SHIPPED_LANGUAGES in web/src/lib/appLocale.ts, of which a picker lists those with a catalog (its hasCatalog).
+// The release generates catalogs for every platform's languages. The desktop ships the ones the web client offers,
+// in the order the web's pickers list them: SHIPPED_LANGUAGES in web/src/lib/appLocale.ts, of which a picker lists
+// those with a catalog (its hasCatalog).
 var appLocaleText = File.ReadAllText(Path.Combine(server, "web", "src", "lib", "appLocale.ts"));
 var shippedTable = Regex.Match(appLocaleText, @"export const SHIPPED_LANGUAGES = \[(?<rows>.*?)\] as const;", RegexOptions.Singleline);
 if (!shippedTable.Success) return Fail<int>("appLocale.ts has no SHIPPED_LANGUAGES table");
 var webShipped = Regex.Matches(shippedTable.Groups["rows"].Value, @"tag:\s*""(?<tag>[^""]+)""")
-    .Select(match => match.Groups["tag"].Value).ToHashSet(StringComparer.Ordinal);
-languages = languages.Where(language => webShipped.Contains(language.Tag)).ToList();
+    .Select(match => match.Groups["tag"].Value).Distinct(StringComparer.Ordinal).ToList();
+languages = languages.Where(language => webShipped.Contains(language.Tag, StringComparer.Ordinal))
+    .OrderBy(language => webShipped.IndexOf(language.Tag)).ToList();
 if (languages.Count == 0 || languages[0].Tag != "en") return Fail<int>("SHIPPED_LANGUAGES must include English");
 
 Directory.CreateDirectory(output);
