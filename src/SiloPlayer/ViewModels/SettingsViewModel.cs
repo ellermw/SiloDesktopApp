@@ -2222,7 +2222,15 @@ public partial class SettingsViewModel : ObservableObject
 
     public ObservableCollection<HistoryImportRun> ImportRuns { get; } = [];
     private readonly Dictionary<string, HistoryImportRun> _unconfirmedImportEvents = [];
-    private readonly Dictionary<string, bool> _importRunChecks = [];
+    private sealed class ImportRunCheck
+    {
+        public bool Pending;
+        public int Failures;
+        public readonly System.Diagnostics.Stopwatch Clock = System.Diagnostics.Stopwatch.StartNew();
+        public double RetryAtMs;
+    }
+
+    private readonly Dictionary<string, ImportRunCheck> _importRunChecks = [];
     private ApiRequestContext? _importRunAuthority;
     private bool _reloadImportRuns;
 
@@ -2522,11 +2530,15 @@ public partial class SettingsViewModel : ObservableObject
         var (context, authority) = _historyImportApi.CaptureRunContext();
         if (_importContext != context)
         {
-            _importContext = context;
-            _importRunAuthority = authority;
-            _unconfirmedImportEvents.Clear();
-            _importRunChecks.Clear();
-            ImportProfiles.Clear(); ImportRuns.Clear(); DisplayRun = null; SelectedRunId = null;
+            if (_importRunAuthority != authority)
+            {
+                _importRunAuthority = authority;
+                _unconfirmedImportEvents.Clear();
+                _importRunChecks.Clear();
+                ImportRuns.Clear(); DisplayRun = null; SelectedRunId = null;
+            }
+            UpdateImportRunContext(context);
+            ImportProfiles.Clear();
             ImportProfileId = _authService.SelectedProfileId ?? "";
             SelectedEmbySavedSource = null; SelectedPlexSavedSource = null;
             EmbyConnectSessionId = null; EmbyConnectServers.Clear();
@@ -2595,15 +2607,16 @@ public partial class SettingsViewModel : ObservableObject
     {
         var (context, authority) = _historyImportApi.CaptureRunContext();
         if (_importRunAuthority != authority) return null;
-        // Transport catch-up retires reads, not the account/profile that owns the rows.
-        if (_importContext != context)
-        {
-            _importContext = context;
-            var pending = _importRunChecks.Keys.ToArray();
-            _importRunChecks.Clear();
-            foreach (var id in pending) ScheduleImportRunCheck(context, id);
-        }
+        UpdateImportRunContext(context);
         return context;
+    }
+
+    private void UpdateImportRunContext(ApiRequestContext context)
+    {
+        if (_importContext == context) return;
+        _importContext = context;
+        // Transport catch-up retires reads, not their owner's retry deadlines or attempt counts.
+        foreach (var (id, check) in _importRunChecks) _ = CheckImportRunAsync(context, id, check);
     }
 
     [RelayCommand]
@@ -2698,33 +2711,36 @@ public partial class SettingsViewModel : ObservableObject
 
     private void ScheduleImportRunCheck(ApiRequestContext context, string id)
     {
-        if (_importRunChecks.TryAdd(id, false)) _ = CheckImportRunAsync(context, id);
-        else _importRunChecks[id] = true;
+        if (_importRunChecks.TryGetValue(id, out var check))
+        {
+            check.Pending = true;
+            return;
+        }
+        check = new ImportRunCheck();
+        _importRunChecks.Add(id, check);
+        _ = CheckImportRunAsync(context, id, check);
     }
 
-    private async Task CheckImportRunAsync(ApiRequestContext context, string id)
+    private async Task CheckImportRunAsync(ApiRequestContext context, string id, ImportRunCheck check)
     {
         try
         {
             // Collapse a burst into one personal read. An event during the read gets a trailing check.
-            var failures = 0;
-            var retryAfterMs = 0d;
             do
             {
                 // Recheck the deadline if a timer fires early or Retry-After exceeds one timer's range.
-                var delayMs = Math.Max(250 << failures, retryAfterMs);
-                var wait = System.Diagnostics.Stopwatch.StartNew();
-                var remainingMs = delayMs;
+                var nowMs = check.Clock.Elapsed.TotalMilliseconds;
+                var deadlineMs = Math.Max(nowMs + (250 << check.Failures), check.RetryAtMs);
+                var remainingMs = deadlineMs - nowMs;
                 do
                 {
                     await Task.Delay((int)Math.Min(int.MaxValue, Math.Ceiling(remainingMs)));
                     if (_importContext != context || !_historyImportApi.IsCurrentContext(context)) return;
-                    remainingMs = delayMs - wait.Elapsed.TotalMilliseconds;
+                    remainingMs = deadlineMs - check.Clock.Elapsed.TotalMilliseconds;
                 } while (remainingMs > 0);
-                retryAfterMs = 0;
                 var before = FindImportRun(id);
                 if (before?.IsTerminal == true) return;
-                _importRunChecks[id] = false;
+                check.Pending = false;
                 HistoryImportRun run;
                 try
                 {
@@ -2734,25 +2750,26 @@ public partial class SettingsViewModel : ObservableObject
                 {
                     if (_importContext != context || !_historyImportApi.IsCurrentContext(context)) return;
                     // Keep buffered events private through two retries. A new event always gets its trailing read.
-                    if (!_importRunChecks[id] && (failures >= 2 ||
+                    if (!check.Pending && (check.Failures >= 2 ||
                         ex is ApiException { StatusCode: >= 400 and < 500 and not (408 or 429) })) return;
-                    failures = Math.Min(failures + 1, 2);
+                    check.Failures = Math.Min(check.Failures + 1, 2);
                     if (ex is ApiException { StatusCode: 429 or 503, RetryAfterSeconds: double seconds } &&
                         seconds > 0 && double.IsFinite(seconds))
-                        retryAfterMs = seconds * 1000;
-                    _importRunChecks[id] = true;
+                        check.RetryAtMs = check.Clock.Elapsed.TotalMilliseconds + seconds * 1000;
+                    check.Pending = true;
                     continue;
                 }
-                failures = 0;
                 if (_importContext != context || !_historyImportApi.IsCurrentContext(context) || run.Id != id) return;
+                check.Failures = 0;
+                check.RetryAtMs = 0;
                 var current = FindImportRun(id);
                 if (current?.IsTerminal == true) return;
                 var owner = current ?? _unconfirmedImportEvents.GetValueOrDefault(id);
                 if (owner == null || !SameOwner(owner, run)) return;
                 var latest = StoreImportRun(ConfirmImportRun(run), before);
                 if (latest.IsTerminal) return;
-                if (NeedsImportRunCheck(latest, run)) _importRunChecks[id] = true;
-            } while (_importRunChecks[id]);
+                if (NeedsImportRunCheck(latest, run)) check.Pending = true;
+            } while (check.Pending);
         }
         catch (Exception) { /* Best effort: an unconfirmed event is not proof of access. */ }
         finally

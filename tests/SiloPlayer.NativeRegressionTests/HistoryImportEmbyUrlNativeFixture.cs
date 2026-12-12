@@ -156,7 +156,7 @@ internal static class HistoryImportEmbyUrlNativeFixture
             using (var body = JsonDocument.Parse(handler.RunBody!))
                 Check(body.RootElement.GetProperty("password").GetString() == "", "an account with no password sends an empty one");
 
-            await CheckRunReconciliationAsync(page, vm, handler, start);
+            await CheckRunReconciliationAsync(page, vm, client, handler, start);
 
             // The server stops supporting it while Server URL is chosen: the page falls back to Connect.
             handler.Capability = """{"state":"available","allowed":true,"revision":4,"plex_connection_fallback":true,"max_plex_connections":8,"emby_custom_server":false}""";
@@ -257,7 +257,7 @@ internal static class HistoryImportEmbyUrlNativeFixture
         }
     }
 
-    private static async Task CheckRunReconciliationAsync(SettingsPage page, SettingsViewModel vm, ImportHandler handler, Button start)
+    private static async Task CheckRunReconciliationAsync(SettingsPage page, SettingsViewModel vm, SiloApiClient client, ImportHandler handler, Button start)
     {
         handler.RunsResponse = """{"items":[{"id":"run-fixture","user_id":"42","profile_id":"primary-fixture","source_type":"emby","status":"running","created_at":"2026-12-01T10:00:00Z"}],"page":{"has_more":false}}""";
         await Reload(vm);
@@ -322,8 +322,19 @@ internal static class HistoryImportEmbyUrlNativeFixture
         handler.DetailRetryAfter = TimeSpan.FromSeconds(2);
         reads = handler.DetailReads;
         vm.ApplyImportRunUpdate(new() { Id = "second", UserId = 42, ProfileId = "primary-fixture", Status = "queued", Fetched = 12, StartedAt = started });
+        await Until(() => handler.DetailReads == reads + 1);
+        handler.RunsResponse = """{"items":[{"id":"run-fixture","user_id":"42","profile_id":"primary-fixture","source_type":"emby","status":"running","fetched":5,"created_at":"2026-12-01T10:00:00Z"}],"page":{"has_more":false}}""";
+        var reconnect = handler.ListGate = new RequestGate();
+        using var empty = JsonDocument.Parse("[]");
+        Check(client.TryInvalidateAccessContext(client.CaptureContext(), out _, transportCatchUp: true),
+            "transport catch-up replaces the pending rate-limited confirmation");
+        Invoke(page, "OnImportEventSnapshot", "history_import", empty.RootElement);
+        await reconnect.Entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        handler.ListGate = null;
+        reconnect.Release.SetResult();
         await Until(() => vm.DisplayRun is { Status: "queued", Fetched: 12 });
-        Check(handler.DetailReads == reads + 2, "a rate-limited requeue waits for Retry-After and succeeds on the first retry");
+        // The handler returns another 429 for every early read, so exactly one retry must succeed.
+        Check(handler.DetailReads == reads + 2, "a requeue honors Retry-After across reconnect when the list omits the selected run");
 
         vm.SelectRunForDisplay(vm.ImportRuns.Single(run => run.Id == "run-fixture"));
         handler.StartResponse = """{"id":"third","user_id":"42","profile_id":"primary-fixture","source_type":"emby","status":"queued","created_at":"2026-12-03T10:00:00Z"}""";
