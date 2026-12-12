@@ -679,10 +679,15 @@ public sealed partial class AdminHomeSectionsPage
     {
         var combo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
         AutomationProperties.SetAutomationId(combo, id);
-        foreach (var (value, label) in options) { var item = new ComboBoxItem { Tag = value, Content = label }; combo.Items.Add(item); if (value == selected) combo.SelectedItem = item; }
+        PopulateSelect(combo, options, selected);
         // The initial selection is reported once more after realization; only a different value is the admin's change.
         var last = selected;
         combo.SelectionChanged += (_, _) => { if (combo.SelectedItem is ComboBoxItem { Tag: string value } && value != last) { last = value; changed(value); } }; return combo;
+    }
+    private static void PopulateSelect(ComboBox combo, IEnumerable<(string Value, string Label)> options, string selected)
+    {
+        combo.Items.Clear();
+        foreach (var (value, label) in options) { var item = new ComboBoxItem { Tag = value, Content = label }; combo.Items.Add(item); if (value == selected) combo.SelectedItem = item; }
     }
     private static void Field(StackPanel panel, string label, FrameworkElement input)
     { var stack = new StackPanel { Spacing = 6 }; stack.Children.Add(U.Text(label, 13)); AutomationProperties.SetName(input, label); stack.Children.Add(input); panel.Children.Add(stack); }
