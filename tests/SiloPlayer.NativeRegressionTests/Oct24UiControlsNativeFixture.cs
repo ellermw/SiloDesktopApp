@@ -124,9 +124,10 @@ internal static class Oct24UiControlsNativeFixture
             await MediaParityNativeFixture.CaptureAsync(editor, $"oct24-query-keyword-{name}.png");
             if (capable && width == 780 && !smartCollection)
             {
-                fields[1].IsDropDownOpen = true; await Task.Delay(250);
-                var popup = VisualTreeHelper.GetOpenPopupsForXamlRoot(parent.XamlRoot).Select(p => p.Child).OfType<FrameworkElement>().First(child => All<ComboBoxItem>(child).Any());
-                await MediaParityNativeFixture.CaptureAsync(popup, "oct24-query-keyword-field-list.png");
+                fields[1].IsDropDownOpen = true; await Task.Delay(600);
+                DependencyObject list = (ComboBoxItem)fields[1].SelectedItem;
+                while (list is not FrameworkElement { Name: "PopupBorder" }) list = VisualTreeHelper.GetParent(list) ?? throw new InvalidOperationException("The field list did not open.");
+                await MediaParityNativeFixture.CaptureAsync((FrameworkElement)list, "oct24-query-keyword-field-list.png");
                 fields[1].IsDropDownOpen = false; await Task.Delay(100);
             }
             values[1].Text = "holiday"; await Task.Delay(60);
