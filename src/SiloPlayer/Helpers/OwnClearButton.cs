@@ -19,13 +19,19 @@ public static class OwnClearButton
     private static void Changed(DependencyObject target, DependencyPropertyChangedEventArgs args)
     {
         if (target is not TextBox box) return;
-        box.Loaded -= OnLoaded;
+        box.Loaded -= OnTemplateReady;
+        box.SizeChanged -= OnTemplateReady;
+        box.GotFocus -= OnTemplateReady;
         if (!(bool)args.NewValue) return;
-        box.Loaded += OnLoaded;
+        // A collapsed search can load before its first measure. Check again when
+        // it gets a size and on focus, when WinUI can show a new template's button.
+        box.Loaded += OnTemplateReady;
+        box.SizeChanged += OnTemplateReady;
+        box.GotFocus += OnTemplateReady;
         if (box.IsLoaded) Remove(box);
     }
 
-    private static void OnLoaded(object sender, RoutedEventArgs args)
+    private static void OnTemplateReady(object sender, object args)
     {
         if (sender is TextBox box) Remove(box);
     }

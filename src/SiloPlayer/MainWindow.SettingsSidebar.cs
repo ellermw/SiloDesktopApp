@@ -157,7 +157,23 @@ public sealed partial class MainWindow
         }
     }
 
-    private void SettingsSidebarSearch_TextChanged(object sender, TextChangedEventArgs e) => RebuildSettingsSidebar();
+    private void SettingsSidebarSearch_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (ClearSettingsSidebarSearchButton is not null)
+        {
+            var hasText = SettingsSidebarSearch.Text.Length > 0;
+            ClearSettingsSidebarSearchButton.Visibility = hasText ? Visibility.Visible : Visibility.Collapsed;
+            SettingsSidebarSearch.Padding = new Thickness(36, 8, hasText ? 40 : 12, 8);
+        }
+        RebuildSettingsSidebar();
+    }
+
+    private void ClearSettingsSidebarSearch_Click(object sender, RoutedEventArgs e)
+    {
+        SettingsSidebarSearch.Focus(FocusState.Programmatic);
+        SettingsSidebarSearch.Text = "";
+    }
+
     public bool FocusSettingsSidebarSearch()
     {
         if (_settingsSidebarPage is null || SettingsSidebarHeader.Visibility != Visibility.Visible) return false;

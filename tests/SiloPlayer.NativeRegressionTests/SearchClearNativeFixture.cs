@@ -56,8 +56,13 @@ internal static class SearchClearNativeFixture
         try
         {
             window.AppWindow.Move(new(-20000, -20000)); window.AppWindow.ResizeClient(new(1200, 800)); window.AppWindow.Show(false);
-            var page = new SettingsPage(); host.Children.Add(page);
+            // Desktop Settings opens on Playback, before the overview search is measured.
+            var page = new SettingsPage();
+            page.SelectSettingsSection("Playback");
+            host.Children.Add(page);
             await Task.Delay(300);
+            if (!page.IsLoaded || ((FrameworkElement)page.FindName("SettingsOverviewPanel")).Visibility != Visibility.Collapsed)
+                throw new InvalidOperationException("Settings must load with the search overview collapsed.");
             typeof(SettingsPage).GetMethod("ShowSettingsOverview", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(page, null);
             await Task.Delay(300);
             var panel = (FrameworkElement)page.FindName("SettingsSearchPanel");
@@ -101,6 +106,7 @@ internal static class SearchClearNativeFixture
         box.Text = "playback"; await Task.Delay(250); capture.UpdateLayout();
         // A real click moves focus to the button first.
         own.Focus(FocusState.Programmatic); await Task.Delay(200);
+        if (!ReferenceEquals(Focused(), own)) differences.Add($"{prefix}: focus did not move to the clear button.");
         if (Own() != 1) differences.Add($"{prefix}: an unfocused field with text must keep its clear button.");
         await MediaParityNativeFixture.CaptureAsync(capture, $"{prefix}-unfocused-text.png");
         ((IInvokeProvider)new ButtonAutomationPeer(own).GetPattern(PatternInterface.Invoke)!).Invoke(); await Task.Delay(300);
