@@ -341,7 +341,7 @@ internal static class HomeRowsCollectionsNativeFixture
             }) list.Children.Add((Border)build.Invoke(page, [entry])!);
             await Task.Delay(300); surface.UpdateLayout();
             var texts = All<TextBlock>(list).Select(text => text.Text).ToList();
-            Check(texts.Contains("What you requested that is now in the library Â· 20 titles") && texts.Contains("Everyone's requests, now in the library Â· 20 titles"), "a request row did not read as the official sentence: " + string.Join("|", texts));
+            Check(texts.Contains("What you requested that is now in the library · 20 titles") && texts.Contains("Everyone's requests, now in the library · 20 titles"), "a request row did not read as the official sentence: " + string.Join("|", texts));
             await Capture(surface, $"settings-home-rows-requests-{width}.png");
         }
         finally { parent.Children.Remove(surface); parent.Children.Remove(page); }

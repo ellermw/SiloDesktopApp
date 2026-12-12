@@ -611,8 +611,8 @@ internal static class AdminHomeSectionsNativeFixture
             // -- The two request rows (#6137): named, described and drawn in the list and in Add row --
             server.Add("mine", "Your requests", "requested_by_you", true, "home", null, "{}"); server.Add("everyone", "Recently requested", "recently_requested", true, "home", null, "{}");
             server.Orders["home"].InsertRange(0, ["mine", "everyone"]);
-            await page.Controller!.ReloadAsync(); await Until(() => Texts(page).Contains("Everyone's requests, now in the library Â· 20 titles"), "request rows listed");
-            Check(Texts(page).Contains("Each viewer's requests, now in the library Â· 20 titles") && Texts(page).Contains("Your requests") && Texts(page).Contains("Recently requested"), "each request row reads as the official one-line description");
+            await page.Controller!.ReloadAsync(); await Until(() => Texts(page).Contains("Everyone's requests, now in the library · 20 titles"), "request rows listed");
+            Check(Texts(page).Contains("Each viewer's requests, now in the library · 20 titles") && Texts(page).Contains("Your requests") && Texts(page).Contains("Recently requested"), "each request row reads as the official one-line description");
             await CaptureAll(window, "home-sections-request-rows");
             await Click(page, "HomeSectionsAdd"); await Until(() => Find<Button>(page, "HomeSectionKind_requested_by_you") != null && Find<Button>(page, "HomeSectionKind_recently_requested") != null, "request kinds in Add row");
             Check(AutomationProperties.GetName(Find<Button>(page, "HomeSectionKind_requested_by_you")!) == "Your requests. Each viewer's requests, now in the library.", "Add row names and explains Your requests");
