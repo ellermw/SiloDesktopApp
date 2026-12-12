@@ -36,6 +36,10 @@ public class HistoryImportApi(SiloApiClient client)
     public async Task<List<HistoryImportRun>> GetImportRunsAsync(int limit = 20, CancellationToken ct = default)
         => (await client.GetAsync<ApiCollectionPage<HistoryImportRun>>($"/api/v2/history-imports/runs?limit={Math.Clamp(limit, 1, 200)}", ct)).Items;
 
+    public Task<HistoryImportRun> GetImportRunAsync(ApiRequestContext context, string id, CancellationToken ct = default)
+        => client.SendRequestAsync<HistoryImportRun>(context, HttpMethod.Get,
+            $"/api/v2/history-imports/runs/{Uri.EscapeDataString(id)}", null, ct);
+
     public Task<HistoryImportRun> CreateImportRunAsync(CreateHistoryImportRunRequest request, CancellationToken ct = default)
         => client.PostAsync<HistoryImportRun>("/api/v2/history-imports/runs", V2Json.Body(request), ct);
 

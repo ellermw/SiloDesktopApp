@@ -31,7 +31,7 @@ internal static class HistoryImportEmbyUrlNativeFixture
         client.SetBaseUrl("https://emby-url-fixture.invalid");
         var auth = new AuthService(client, new AuthApi(client));
         auth.SetTokens("fixture-token", "fixture-refresh", 86400);
-        auth.SetCurrentUser(new() { Id = "fixture", Role = "user" });
+        auth.SetCurrentUser(new() { Id = "42", Role = "user" });
         auth.SelectProfile("primary-fixture", profile: new() { Id = "primary-fixture", Name = "Primary", IsPrimary = true });
         var settings = new SettingsService(Path.Combine(Program.ResultDirectory, "emby-url-settings"));
         var api = new SettingsApi(client);
@@ -156,6 +156,8 @@ internal static class HistoryImportEmbyUrlNativeFixture
             using (var body = JsonDocument.Parse(handler.RunBody!))
                 Check(body.RootElement.GetProperty("password").GetString() == "", "an account with no password sends an empty one");
 
+            await CheckRunReconciliationAsync(page, vm, handler, start);
+
             // The server stops supporting it while Server URL is chosen: the page falls back to Connect.
             handler.Capability = """{"state":"available","allowed":true,"revision":4,"plex_connection_fallback":true,"max_plex_connections":8,"emby_custom_server":false}""";
             await Reload(vm);
@@ -200,17 +202,30 @@ internal static class HistoryImportEmbyUrlNativeFixture
             Check(olderTexts.Contains("Favorites") && olderTexts.Contains("Skipped") && !olderTexts.Contains("Ratings"),
                 "an older-server run without ratings_imported hides the Ratings metric card");
 
-            using var completedEvent = JsonDocument.Parse("""{"id":"run-realtime","profile_id":"primary-fixture","source_type":"jellyfin","status":"completed","fetched":10,"matched":8}""");
-            using var lateEvent = JsonDocument.Parse("""{"id":"run-realtime","profile_id":"primary-fixture","source_type":"jellyfin","status":"running","fetched":10,"matched":3}""");
+            using var completedEvent = JsonDocument.Parse("""{"id":"run-realtime","user_id":42,"profile_id":"primary-fixture","source_type":"jellyfin","status":"completed","fetched":10,"matched":8,"created_at":"2026-12-09T10:00:00Z"}""");
+            using var lateEvent = JsonDocument.Parse("""{"id":"run-realtime","user_id":42,"profile_id":"primary-fixture","source_type":"jellyfin","status":"running","fetched":10,"matched":3,"created_at":"2026-12-09T10:00:00Z"}""");
+            handler.DetailResponse = lateEvent.RootElement.GetRawText();
             Invoke(page, "OnImportEventFrame", "history_import", "history_import.completed", completedEvent.RootElement);
             Invoke(page, "OnImportEventFrame", "history_import", "history_import.updated", lateEvent.RootElement);
             var eventProcessed = new TaskCompletionSource();
             page.DispatcherQueue.TryEnqueue(() => eventProcessed.SetResult());
             await eventProcessed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            await Until(() => vm.DisplayRun?.Id == "run-realtime");
             Check(vm.DisplayRun is { Id: "run-realtime", Status: "completed", Matched: 8 }
                 && vm.ImportRuns.Single(run => run.Id == "run-realtime") is { Status: "completed", Matched: 8 }
                 && Descendants(summary).OfType<TextBlock>().Any(t => t.Text == "Completed"),
                 "a late running event leaves the finished history import and its progress in place");
+
+            auth.SetCurrentUser(new() { Id = "42", Role = "admin" });
+            handler.DetailResponse = """{"id":"own","user_id":"42","profile_id":"primary-fixture","source_type":"plex","status":"running","created_at":"2026-12-10T10:00:00Z"}""";
+            var reads = handler.DetailReads;
+            using var snapshot = JsonDocument.Parse("""[{"id":"own","user_id":42,"profile_id":"primary-fixture","source_type":"plex","status":"running","matched":4,"created_at":"2026-12-10T10:00:00Z"},{"id":"foreign","user_id":77,"profile_id":"primary-fixture","status":"running"}]""");
+            Invoke(page, "OnImportEventSnapshot", "history_import", snapshot.RootElement);
+            await Until(() => vm.DisplayRun?.Id == "own");
+            vm.ApplyImportRunUpdate(new() { Id = "own", UserId = 77, ProfileId = "primary-fixture", Status = "completed" });
+            vm.ApplyImportRunUpdate(new() { Id = "own", UserId = 42, ProfileId = "different", Status = "completed" });
+            Check(vm.DisplayRun is { Id: "own", Status: "running", Matched: 4 } && handler.DetailReads == reads + 1
+                && vm.ImportRuns.All(run => run.Id != "foreign"), "administrator events only update verified personal runs with the same account and profile");
 
             Program.Log("History import Server URL: capability, modes, form, request, error scope, cleared password, fallback and ratings count passed.");
         }
@@ -220,6 +235,60 @@ internal static class HistoryImportEmbyUrlNativeFixture
             await Task.Delay(100);
             field.SetValue(null, previous);
         }
+    }
+
+    private static async Task CheckRunReconciliationAsync(SettingsPage page, SettingsViewModel vm, ImportHandler handler, Button start)
+    {
+        handler.RunsResponse = """{"items":[{"id":"run-fixture","user_id":"42","profile_id":"primary-fixture","source_type":"emby","status":"running","created_at":"2026-12-01T10:00:00Z"}],"page":{"has_more":false}}""";
+        await Reload(vm);
+        handler.RunsResponse = """{"items":[],"page":{"has_more":false}}""";
+        var list = handler.ListGate = new RequestGate();
+        var refresh = vm.LoadImportRunsCommand.ExecuteAsync(null);
+        await list.Entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        handler.StartResponse = """{"id":"second","user_id":"42","profile_id":"primary-fixture","source_type":"emby","status":"queued","created_at":"2026-12-02T10:00:00Z"}""";
+        await vm.StartImportCommand.ExecuteAsync(null);
+        vm.ApplyImportRunUpdate(new() { Id = "run-fixture", UserId = 42, ProfileId = "primary-fixture", SourceType = "emby",
+            Status = "running", Fetched = 5, CreatedAt = "2026-12-01T10:00:00Z" });
+        list.Release.SetResult();
+        await refresh;
+        handler.ListGate = null;
+        Check(vm.ImportRuns.Select(run => run.Id).SequenceEqual(["second", "run-fixture"]) && vm.ImportRuns[1].Fetched == 5
+            && vm.SelectedRunId == "second" && ReferenceEquals(vm.DisplayRun, vm.ImportRuns[0]),
+            "a delayed list keeps the advanced row and the intervening successful start selected and newest first");
+
+        const string started = "2026-12-02T10:01:00Z";
+        vm.ApplyImportRunUpdate(new() { Id = "second", UserId = 42, ProfileId = "primary-fixture", Status = "running", Fetched = 10, StartedAt = started });
+        handler.DetailResponse = """{"id":"second","user_id":"42","profile_id":"primary-fixture","source_type":"emby","status":"queued","fetched":10,"started_at":"2026-12-02T10:01:00Z","created_at":"2026-12-02T10:00:00Z"}""";
+        var reads = handler.DetailReads;
+        for (int i = 0; i < 3; i++)
+            vm.ApplyImportRunUpdate(new() { Id = "second", UserId = 42, ProfileId = "primary-fixture", Status = "queued", Fetched = 10, StartedAt = started });
+        Check(vm.DisplayRun?.Status == "running", "a socket requeue waits for confirmation");
+        await Until(() => vm.DisplayRun?.Status == "queued");
+        var summary = (StackPanel)page.FindName("RunSummaryContainer");
+        Check(handler.DetailReads == reads + 1 && vm.DisplayRun?.StartedAt == started && Descendants(summary).OfType<TextBlock>().Any(t => t.Text == "Queued"),
+            "one personal read confirms a checkpoint requeue without any further events");
+
+        vm.SelectRunForDisplay(vm.ImportRuns.Single(run => run.Id == "run-fixture"));
+        handler.StartResponse = """{"id":"third","user_id":"42","profile_id":"primary-fixture","source_type":"emby","status":"queued","created_at":"2026-12-03T10:00:00Z"}""";
+        handler.DetailResponse = handler.StartResponse;
+        var post = handler.StartGate = new RequestGate();
+        Invoke(page, "StartImport_Click", start, new RoutedEventArgs());
+        await post.Entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        using var early = JsonDocument.Parse("""{"id":"third","user_id":42,"profile_id":"primary-fixture","source_type":"emby","status":"completed","matched":9,"created_at":"2026-12-03T10:00:00Z"}""");
+        Invoke(page, "OnImportEventFrame", "history_import", "history_import.completed", early.RootElement);
+        await Until(() => vm.ImportRuns.Any(run => run.Id == "third" && run.IsTerminal));
+        Check(vm.DisplayRun?.Id == "run-fixture" && Descendants(summary).OfType<TextBlock>().Any(t => t.Text == "Running"),
+            "the historical selection remains visible until the start is acknowledged");
+        post.Release.SetResult();
+        await Until(() => !vm.IsImporting);
+        handler.StartGate = null;
+        var rows = ((Panel)page.FindName("ImportRunsContainer")).Children.OfType<Button>().ToArray();
+        Check(vm.SelectedRunId == "third" && vm.DisplayRun is { Id: "third", Status: "completed", Matched: 9 }
+            && ReferenceEquals(vm.DisplayRun, vm.ImportRuns.Single(run => run.Id == "third")) && vm.ImportRuns[0].Id == "third"
+            && Descendants(summary).OfType<TextBlock>().Any(t => t.Text == "Completed")
+            && rows.Length == 3 && ((Border)rows[0].Content).BorderThickness.Left == 2
+            && rows.Skip(1).All(row => ((Border)row.Content).BorderThickness.Left == 1),
+            "reusing the early completion moves both the rendered summary and active border to the new run");
     }
 
     /// <summary>The colour drawn inside a box, just in from its left border, where no text or placeholder sits.</summary>
@@ -329,10 +398,25 @@ internal static class HistoryImportEmbyUrlNativeFixture
         await encoder.FlushAsync();
     }
 
+    private sealed class RequestGate
+    {
+        public readonly TaskCompletionSource Entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task WaitAsync(CancellationToken ct)
+        {
+            Entered.TrySetResult();
+            return Release.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        }
+    }
+
     private sealed class ImportHandler : HttpMessageHandler
     {
         public string Capability = "{}";
         public string RunsResponse = """{"items":[],"page":{"has_more":false}}""";
+        public string StartResponse = """{"id":"run-fixture","user_id":"42","profile_id":"primary-fixture","source_type":"emby","status":"queued"}""";
+        public string DetailResponse = "{}";
+        public int DetailReads;
+        public RequestGate? ListGate, StartGate;
         public HttpStatusCode RunStatus = HttpStatusCode.Created;
         public string RunDetail = "";
         public string? RunBody;
@@ -344,12 +428,21 @@ internal static class HistoryImportEmbyUrlNativeFixture
             if (path == "/api/v2/history-imports/sources")
                 return Json("""{"items":[{"id":1,"name":"Home Emby","source_type":"emby","enabled":true}],"page":{"has_more":false}}""");
             if (path == "/api/v2/history-imports/runs" && request.Method == HttpMethod.Get)
+            {
+                if (ListGate != null) await ListGate.WaitAsync(ct);
                 return Json(RunsResponse);
+            }
+            if (path.StartsWith("/api/v2/history-imports/runs/", StringComparison.Ordinal) && request.Method == HttpMethod.Get)
+            {
+                Interlocked.Increment(ref DetailReads);
+                return Json(DetailResponse);
+            }
             if (path == "/api/v2/history-imports/runs" && request.Method == HttpMethod.Post)
             {
                 RunBody = await request.Content!.ReadAsStringAsync(ct);
+                if (StartGate != null) await StartGate.WaitAsync(ct);
                 return RunStatus == HttpStatusCode.Created
-                    ? Json("""{"id":"run-fixture","source_type":"emby","status":"queued"}""", RunStatus)
+                    ? Json(StartResponse, RunStatus)
                     : Json(JsonSerializer.Serialize(new { title = "Unprocessable", status = (int)RunStatus, detail = RunDetail }), RunStatus);
             }
             if (path.EndsWith("/profiles", StringComparison.Ordinal))
