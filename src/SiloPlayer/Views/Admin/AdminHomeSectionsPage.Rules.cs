@@ -43,6 +43,11 @@ public sealed partial class AdminHomeSectionsPage
                     var field = Value(rule, "field"); var op = Value(rule, "op");
                     var offered = QueryFieldCatalog.Offered(scope, _ruleCapabilities?.ExtendedQueryRules == true, _ruleCapabilities?.ShownRatingSources ?? new HashSet<string>(), true, _ruleCapabilities?.ShowTitleRules == true, _ruleCapabilities?.KeywordRules == true).ToArray();
                     var definition = offered.FirstOrDefault(entry => entry.Name == field);
+                    if (definition == null && QueryFieldCatalog.Get(field) is { KeywordRule: true } savedKeyword)
+                    {
+                        definition = savedKeyword;
+                        offered = [.. offered, savedKeyword];
+                    }
                     var row = new StackPanel { Spacing = 6 };
                     if (definition != null && QueryFieldCatalog.OfferedOperators(field, op, _ruleCapabilities?.ExtendedQueryRules == true).Contains(op) && rule.All(pair => pair.Key is "field" or "op" or "value"))
                     {

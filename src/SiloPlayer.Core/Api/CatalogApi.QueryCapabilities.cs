@@ -45,9 +45,10 @@ public partial class CatalogApi
         }
         async Task<IReadOnlySet<string>> RatingsAsync()
         {
+            var generation = Volatile.Read(ref _ratingCapabilityGeneration);
             try { return await GetShownRatingSourcesAsync(ct); }
-            catch (OperationCanceledException) { throw; }
-            catch { return NoRatingSources; }
+            catch (Exception) when (!ct.IsCancellationRequested && client.IsCurrentContext(context) && generation == Volatile.Read(ref _ratingCapabilityGeneration))
+            { return NoRatingSources; }
         }
         var rules = RulesAsync(); var ratings = RatingsAsync();
         await Task.WhenAll(rules, ratings);

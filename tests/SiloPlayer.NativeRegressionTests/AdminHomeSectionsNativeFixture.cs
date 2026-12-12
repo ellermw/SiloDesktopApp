@@ -49,6 +49,7 @@ internal static class AdminHomeSectionsNativeFixture
         private int _order = 1, _created, _settings = 1;
         internal TaskCompletionSource? GateOrder;
         internal bool FailLibraries, FailList, FailNextDelete412, LoseNextPatch, ConflictNextPatch, LoseNextCreate, RefuseNextCreate, RefuseNextSetting, RefuseDefaultsFor2, RefuseNextPatchCount, TruncateCollections;
+        internal bool FailRuleCapabilities;
         internal string? RefusePatchDetail;
         internal int PreviewStatus;
         internal string NextUpMode = "\"combined\"", NewFirst = "false";
@@ -78,6 +79,7 @@ internal static class AdminHomeSectionsNativeFixture
             else Requests.Add(("GET", request.RequestUri.PathAndQuery, tag, ""));
             var key = KeyOf(request); var order = Orders[key];
             if (path == "/api/v2/admin/sections/capabilities") return Json("""{"available":true,"preview":true,"reset_profiles":true,"web_only":true}""");
+            if (path == "/api/v2/catalog/search/capabilities") return FailRuleCapabilities ? Problem(404, "Capabilities unavailable.") : Json("{\"extended_query_rules\":true}");
             if (path == "/api/v2/sections/recipes")
                 return Json("""
                 {"categories":[{"category":"library_staples","recipes":[ {"type":"recently_added","category":"library_staples","presets":[{"key":"recent","display_name":"Recently added","description_short":"The latest titles.","default_params":{}}]}, {"type":"trending_on_server","category":"popular","presets":[{"key":"tr_24h","display_name":"Trending on this server","description_short":"x","default_params":{"window":"24h"}},{"key":"tr_7d","display_name":"Trending this week","description_short":"x","default_params":{"window":"7d"}}]}, {"type":"collection","category":"custom","presets":[{"key":"collection","display_name":"A collection","description_short":"A collection","default_params":{}}]}, {"type":"collection_posters","category":"custom","presets":[{"key":"collection_posters","display_name":"A row of collections","description_short":"x","default_params":{}}]}, {"type":"custom_filter","category":"custom","presets":[{"key":"rules","display_name":"Rules","description_short":"x","default_params":{"filter_type":"movie","sort":"title","order":"asc"}}]}, {"type":"next_up","category":"x","presets":[{"key":"n","display_name":"Next up","description_short":"x","default_params":{}}]}]}]}
@@ -622,6 +624,36 @@ internal static class AdminHomeSectionsNativeFixture
             await Click(page, "HomeSectionsSelectDelete"); await DialogTexts(window, AdminHomeSectionsText.T("web.home.rows.deleteMany.title", AdminHomeSectionsText.Count(homeTitles.Count))); await Press(window, "Cancel");
             Check(server.Requests.Count(item => item.Method == "DELETE") == deletes, "the delete confirmation counts the selected rows and cancelling sends nothing");
             await Click(page, "HomeSectionsSelectDone"); await Until(() => Find<CheckBox>(page, "HomeSectionsSelectAll") == null && IsFocused(page, "HomeSectionsMore"), "select mode left, focus back on More");
+
+            // Each link opens a fresh editor, with either a missing keyword flag or a failed capability read.
+            foreach (var failed in new[] { false, true })
+            {
+                server.FailRuleCapabilities = failed;
+                var id = failed ? "keyword-failed" : "keyword-missing";
+                server.Add(id, "Saved keyword", "custom_filter", true, "home", null,
+                    """{"media_scope":"movie","groups":[{"match":"all","rules":[{"field":"keyword","op":"is","value":"christmas"}]}]}""");
+                server.Orders["home"].Add(id);
+                Check(AdminShellPage.Open(new(AdminRoute.HomeSections, new Dictionary<string, string> { ["page"] = "home", ["edit"] = id })), "open saved keyword row");
+                await Until(() => inner.Content is AdminHomeSectionsPage next && !ReferenceEquals(next, page) && Find<TextBox>(next, "HomeSectionRuleValue_0_0") is { IsLoaded: true }, id);
+                page = (AdminHomeSectionsPage)inner.Content;
+                await Until(() => failed ? Texts(page).Contains(AdminHomeSectionsText.T("native.homeSections.extendedRuleOptionsAreUnavailableExisting"))
+                    : Find<ComboBox>(page, "HomeSectionRuleField_0_0")?.Items.OfType<ComboBoxItem>().Any(item => item.Tag is "decade") == true, id + " discovery settled");
+                Check(Find<ComboBox>(page, "HomeSectionRuleField_0_0")?.SelectedItem is ComboBoxItem { Tag: "keyword" } &&
+                    Find<ComboBox>(page, "HomeSectionRuleOp_0_0")?.SelectedItem is ComboBoxItem { Tag: "is" }, id + " keeps the saved field and operator");
+                var value = Find<TextBox>(page, "HomeSectionRuleValue_0_0")!;
+                Check(value.Text == "christmas", id + " shows the saved keyword");
+                var edited = false;
+                value.TextChanged += (_, _) => edited = true;
+                value.Text = "holiday";
+                await Until(() => edited, id + " keyword edit");
+                await Click(page, "HomeSectionRuleAdd_0");
+                await Until(() => Find<ComboBox>(page, "HomeSectionRuleField_0_1") is { IsLoaded: true }, "new rule");
+                Check(Find<TextBox>(page, "HomeSectionRuleValue_0_0")?.Text == "holiday", id + " retains the edit across a rebuild");
+                Check(!Find<ComboBox>(page, "HomeSectionRuleField_0_1")!.Items.OfType<ComboBoxItem>().Any(item => item.Tag is "keyword"), id + " hides Keyword on new rules");
+                await Click(page, "HomeSectionRuleRemove_0_0");
+                await Until(() => Find<ComboBox>(page, "HomeSectionRuleField_0_0")?.SelectedItem is ComboBoxItem { Tag: "genre" } && Find<ComboBox>(page, "HomeSectionRuleField_0_1") == null, id + " removes the keyword");
+                await Click(page, "HomeSectionCancel"); await Dialog(window, "Discard"); await Until(() => Find<FrameworkElement>(page, "HomeSectionEditor") == null && page.Controller!.CanWrite);
+            }
 
             // ── Authority retirement ──
             await Click(page, "HomeSectionsAdd"); await Until(() => Find<FrameworkElement>(page, "HomeSectionEditor") != null);

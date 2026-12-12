@@ -39,8 +39,9 @@ public sealed partial class AdminCollectionsApi
                 foreach (var source in (ratings["sources"] as JsonArray ?? []).OfType<JsonObject>().Take(100))
                     if (source["source"]?.ToString() is { Length: > 0 } key) shown.Add(key);
         }
-        catch (OperationCanceledException) { throw; }
-        catch (Exception) { /* Saved rules survive; new unavailable rating choices stay hidden. */ }
+        catch (Exception) when (lease.IsCurrent && !ct.IsCancellationRequested) { shown.Clear(); }
+        ct.ThrowIfCancellationRequested();
+        lease.ThrowIfRetired();
         return new(body["extended_query_rules"]?.GetValue<bool>() == true, shown, body["show_title_rules"]?.GetValue<bool>() == true, body["keyword_rules"]?.GetValue<bool>() == true);
     }
     /// <summary>Public MDBList lists matching a search. Only asked when the capabilities report mdblist_search; at most 50 results are kept.</summary>
