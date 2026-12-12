@@ -1324,6 +1324,7 @@ public partial class SiloApiClient
                 code = type.Segments.LastOrDefault()?.TrimEnd('/');
         }
         catch (JsonException) { }
+        catch (InvalidOperationException) { } // GetString can reject an unpaired surrogate after parsing succeeds.
         catch (NotSupportedException) { }
         if (response.StatusCode == System.Net.HttpStatusCode.Forbidden &&
             !request.Options.TryGetValue(DetachedProfileOption, out _) &&

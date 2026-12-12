@@ -204,9 +204,34 @@ public sealed class SiloApiClientTests
         Assert.Null(profile.AvatarUrl);
     }
 
+    [Fact]
+    public async Task AvatarDeletionSurvivesReadbackRetiredByReconnect()
+    {
+        var sent = new List<HttpMethod>();
+        SiloApiClient? client = null;
+        client = CreateClient(new DelegateHandler((request, token) =>
+        {
+            sent.Add(request.Method);
+            if (request.Method == HttpMethod.Delete) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent));
+            var readback = client!.CaptureContext();
+            Assert.True(client.TryInvalidateAccessContext(readback, out _, transportCatchUp: true));
+            throw new OperationCanceledException("API context changed.", token);
+        }));
+        var edit = new AuthApi(client).BeginProfileEdit();
+        var profile = new Profile { Id = "p1", Avatar = "upload:x", AvatarSource = "upload", AvatarUrl = "/photo.png" };
+
+        Assert.Same(profile, await edit.DeleteProfileAvatarAsync(profile));
+        Assert.True(edit.IsCurrent);
+        Assert.Equal(new[] { HttpMethod.Delete, HttpMethod.Get }, sent);
+        Assert.Equal("none", profile.AvatarSource);
+        Assert.Equal("", profile.Avatar);
+        Assert.Null(profile.AvatarUrl);
+    }
+
     [Theory]
     [InlineData("charset")]
     [InlineData("gzip")]
+    [InlineData("malformed-unicode")]
     public async Task AvatarDeletionSurvivesUnreadableProfileResponse(string encoding)
     {
         var sent = new List<HttpMethod>();
@@ -214,6 +239,8 @@ public sealed class SiloApiClientTests
         {
             sent.Add(request.Method);
             if (request.Method == HttpMethod.Delete) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent));
+            if (encoding == "malformed-unicode")
+                return Task.FromResult<HttpResponseMessage>(JsonResponse(HttpStatusCode.BadGateway, """{"detail":"\uD800"}"""));
             var response = JsonResponse(HttpStatusCode.OK, """{"items":[{"id":"p1","avatar_source":"upload"}]}""");
             if (encoding == "charset") response.Content.Headers.ContentType!.CharSet = "not-a-real-charset";
             else

@@ -189,10 +189,15 @@ public partial class AuthApi(SiloApiClient client)
         {
             await _client.SendNoContentRequestAsync(CurrentRequest(ct), HttpMethod.Delete,
                 $"/api/v2/profiles/{Uri.EscapeDataString(profile.Id)}/avatar", null, ct);
+            var readback = CurrentRequest(ct);
             ProfilesResponse? list = null;
             try
             {
-                list = await _client.SendRequestAsync<ProfilesResponse>(CurrentRequest(ct), HttpMethod.Get, "/api/v2/profiles", null, ct);
+                list = await _client.SendRequestAsync<ProfilesResponse>(readback, HttpMethod.Get, "/api/v2/profiles", null, ct);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested && !_client.IsCurrentContext(readback) && IsCurrent)
+            {
+                // Reconnect retired the GET, not the editor. The DELETE already succeeded.
             }
             catch (Exception ex) when (ex is ApiException or HttpRequestException or IOException or JsonException
                 or InvalidDataException or InvalidOperationException { InnerException: ArgumentException }
