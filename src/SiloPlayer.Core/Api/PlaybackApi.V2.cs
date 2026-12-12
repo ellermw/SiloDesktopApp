@@ -205,11 +205,12 @@ public partial class PlaybackApi
         IReadOnlyDictionary<string, string>? diagnostics = null, PlaybackRouteFailure? failure = null)
     {
         var state = Session(session.SessionId);
-        if ((eventName is "plan_summary" or "plan_failed") && !state.SummaryEnabled) return;
+        if (eventName == "plan_summary" && !state.SummaryEnabled) return;
         string? classification = null;
         if (eventName == "plan_failed")
         {
-            if (failure is not { } kind || string.IsNullOrEmpty(session.PlanId)) return;
+            if (failure is not { } kind || string.IsNullOrWhiteSpace(session.PlaybackAttemptId) ||
+                string.IsNullOrWhiteSpace(session.PlanId)) return;
             classification = kind switch
             {
                 PlaybackRouteFailure.StartupTimeout => "startup_timeout",
@@ -227,7 +228,7 @@ public partial class PlaybackApi
                     !state.FailedPlans.Add(session.PlanId)) return;
             }
         }
-        else if (eventName == "first_frame" && state.SummaryEnabled && !string.IsNullOrEmpty(session.PlanId))
+        else if (eventName == "first_frame" && !string.IsNullOrEmpty(session.PlanId))
         {
             lock (state.Gate) state.FramedPlans.Add(session.PlanId);
         }
@@ -253,7 +254,7 @@ public partial class PlaybackApi
     internal void MarkRoutePlanFramed(PlaybackStartResponse session)
     {
         if (session.PlanId is not { Length: > 0 } planId ||
-            !_sessions.TryGetValue(session.SessionId, out var state) || !state.SummaryEnabled ||
+            !_sessions.TryGetValue(session.SessionId, out var state) ||
             !client.IsCurrentIdentityContext(state.Context)) return;
         lock (state.Gate) state.FramedPlans.Add(planId);
     }

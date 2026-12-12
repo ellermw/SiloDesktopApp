@@ -712,8 +712,9 @@ public partial class PlayerService : IDisposable
     // First-output knowledge belongs to the accepted session, not the player lifetime.
     private Func<bool>? _framedSession;
     private bool _sessionHasFramed => _framedSession?.Invoke() == true;
-    private sealed record NativeOutputOwner(Func<bool> SessionCurrent, long FileGeneration, string Url, PlaybackStartResponse? Session)
+    private sealed record NativeOutputOwner(Func<bool> SessionCurrent, long FileGeneration, string Url)
     {
+        internal volatile PlaybackStartResponse? Session;
         internal volatile bool FileLoaded;
     }
     private NativeOutputOwner? _nativeOutputOwner;
@@ -3602,7 +3603,7 @@ public partial class PlayerService : IDisposable
                 ReferenceEquals(manager, _playbackManager) && manager.SessionId == sessionId &&
                 ReferenceEquals(loadingOwner, _playbackCts) && play == Volatile.Read(ref _playRequestGeneration) &&
                 ReferenceEquals(authority, _activeAuthority) && authority.ApiClient.IsCurrentIdentityContext(identity);
-            var output = new NativeOutputOwner(SessionCurrent, fileOwner, prepared.LocalUrl, manager.CurrentSession);
+            var output = new NativeOutputOwner(SessionCurrent, fileOwner, prepared.LocalUrl) { Session = manager.CurrentSession };
             _nativeOutputOwner = output;
             try { mpv.LoadFile(prepared.LocalUrl, null, prepared.MpvLoadStartSeconds, fileGeneration: fileOwner); }
             catch (Exception ex) when (ex is not OperationCanceledException)

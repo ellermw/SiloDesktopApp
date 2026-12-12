@@ -493,6 +493,13 @@ public partial class PlayerService
                         return;
                     }
                     AdoptSubtitleInventoryInPlace(appliedSession, replacement);
+                    // Retain the loaded file and its callbacks, but attribute them to the adopted plan.
+                    if (_nativeOutputOwner is { } output && ReferenceEquals(output.Session, appliedSession) &&
+                        ReferenceEquals(manager.CurrentSession, replacement) && OwnsNativeOutput(output))
+                    {
+                        output.Session = replacement;
+                        if (_transportHasFirstOutput) manager.MarkRoutePlanFramed(replacement);
+                    }
                     _pendingSubtitleInventoryApplication = null;
                 }
                 // The native transport did not change. Keep its stall history,

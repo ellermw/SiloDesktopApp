@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
@@ -151,6 +152,7 @@ internal static class Oct24SubtitleAdoptionNativeFixture
                 var meter = (NativeMediaThroughputMeter)Get(service, "_nativeMediaMeter")!;
                 meter.Reset(); meter.Observe(0, 0, false, false); meter.Observe(1000, 1000000, false, false);
                 var previousPlan = manager.CurrentSession!;
+                var retainedGeneration = (long)Get(service, "_playbackFileGeneration")!;
                 wire.RotateStreamQuery = true;
                 await (Task)Call(service, "ApplySubtitleReadyAsync", invalid.RootElement, "fixture")!;
                 wire.RotateStreamQuery = false;
@@ -160,6 +162,17 @@ internal static class Oct24SubtitleAdoptionNativeFixture
                     Equals(inventoryNativeFile, Get(service, "_fileLoadGeneration")) && mpv.GetPropertyDouble("sid") == inventorySid,
                     "A query-token rotation did not publish the new plan in place or preserve the active subtitle SID.");
                 Program.Log("PASS: a new subtitle inventory plan with a fresh stream query kept the loaded mpv file and SID.");
+                var adoptedPlan = manager.CurrentSession!;
+                Call(service, "ReportOwnedInputFailure", (retainedGeneration, PlaybackRouteFailure.Decoder));
+                Call(service, "ReportOwnedInputFailure", (retainedGeneration, PlaybackRouteFailure.Decoder));
+                await Until(() => !wire.Failures.IsEmpty);
+                var failure = wire.Failures.Single();
+                Require(failure.GetProperty("session_id").GetString() == adoptedPlan.SessionId &&
+                    failure.GetProperty("playback_attempt_id").GetString() == adoptedPlan.PlaybackAttemptId &&
+                    failure.GetProperty("plan_id").GetString() == adoptedPlan.PlanId &&
+                    failure.GetProperty("plan_attempt_key").GetString() == adoptedPlan.PlanAttemptKey &&
+                    failure.GetProperty("failure_classification").GetString() == "decoder_error",
+                    "The retained native input did not report its failure against the adopted inventory plan.");
                 Require(wire.Replans.Count == 2 && wire.PreferenceWrites == writes && manager.CaptureLocalSubtitleIntent() == intent,
                     "Invalid optional track metadata did not recover through an intent-preserving authoritative replan.");
                 Require(ReferenceEquals(buffering, Get(service, "_bufferingController")) &&
@@ -921,6 +934,7 @@ internal static class Oct24SubtitleAdoptionNativeFixture
     {
         private int _file = 42, _subtitle = 0;
         public List<JsonElement> Replans = [];
+        public ConcurrentQueue<JsonElement> Failures = new();
         public int PreferenceWrites;
         public int? AutomaticSubtitleSelection;
         public bool DownloadedAvailable;
@@ -935,6 +949,13 @@ internal static class Oct24SubtitleAdoptionNativeFixture
         {
             if (request.RequestUri?.Host != "oct24-adoption.invalid") throw new InvalidOperationException("Native adoption fixture attempted external networking.");
             var path = request.RequestUri.AbsolutePath;
+            if (path.EndsWith("/route-events"))
+            {
+                using var route = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+                if (route.RootElement.GetProperty("event").GetString() == "plan_failed")
+                    Failures.Enqueue(route.RootElement.Clone());
+                return new(HttpStatusCode.Accepted);
+            }
             if (path.Contains("-prefs/", StringComparison.Ordinal)) { PreferenceWrites++; return Json("{}"); }
             if (path == "/api/v2/subtitles/42" && DownloadedAvailable)
             {
