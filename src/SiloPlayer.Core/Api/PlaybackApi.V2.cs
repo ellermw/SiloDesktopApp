@@ -250,6 +250,14 @@ public partial class PlaybackApi
         EnsureAuthority(state.Context);
     }
 
+    internal void MarkRoutePlanFramed(PlaybackStartResponse session)
+    {
+        if (session.PlanId is not { Length: > 0 } planId ||
+            !_sessions.TryGetValue(session.SessionId, out var state) || !state.SummaryEnabled ||
+            !client.IsCurrentIdentityContext(state.Context)) return;
+        lock (state.Gate) state.FramedPlans.Add(planId);
+    }
+
     private SessionState Session(string sessionId)
     {
         if (!_sessions.TryGetValue(sessionId, out var state))

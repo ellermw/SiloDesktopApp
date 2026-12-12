@@ -7,3 +7,12 @@ public enum PlaybackRouteFailure
     DirectTransport,
     Decoder,
 }
+
+internal static class PlaybackRouteFailureClassifier
+{
+    public static PlaybackRouteFailure FromMpvError(string error) =>
+        error.Contains("decoder error", StringComparison.OrdinalIgnoreCase) ||
+        error.Contains("decoding failed", StringComparison.OrdinalIgnoreCase)
+            ? PlaybackRouteFailure.Decoder
+            : PlaybackRouteFailure.MediaLoad;
+}

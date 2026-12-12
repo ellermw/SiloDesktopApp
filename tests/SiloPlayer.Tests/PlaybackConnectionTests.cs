@@ -106,6 +106,19 @@ public sealed class PlaybackConnectionTests
         Assert.False(events[0].TryGetProperty("failure_classification", out _));
         Assert.Equal("decoder_error", events[1].GetProperty("failure_classification").GetString());
     }
+
+    [Fact]
+    public async Task LocalOutputWithoutAFirstFrameEventSuppressesLaterStartupFailures()
+    {
+        using var wire = new Wire { Current = true };
+        var api = new PlaybackApi(Client(wire));
+        var started = await api.StartPlaybackV3Async(new() { FileId = 42, ClientFeatures = ["playback_plan_summary_v1"] });
+        var session = new PlaybackStartResponse { SessionId = started.SessionId!, PlanId = "audiobook-part", PlaybackAttemptId = "fixture-attempt" };
+        api.MarkRoutePlanFramed(session);
+
+        await api.ReportRouteEventAsync(session, "plan_failed", failure: PlaybackRouteFailure.DirectTransport);
+        Assert.DoesNotContain(wire.Requests, r => r.Path.EndsWith("/route-events"));
+    }
     [Fact] public async Task AmbiguousReplanRetriesTheExactBodyAndRequestId()
     {
         using var wire = new Wire { Current = true, InterruptReplan = true };

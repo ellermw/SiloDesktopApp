@@ -3602,11 +3602,12 @@ public partial class PlayerService : IDisposable
                 ReferenceEquals(manager, _playbackManager) && manager.SessionId == sessionId &&
                 ReferenceEquals(loadingOwner, _playbackCts) && play == Volatile.Read(ref _playRequestGeneration) &&
                 ReferenceEquals(authority, _activeAuthority) && authority.ApiClient.IsCurrentIdentityContext(identity);
-            _nativeOutputOwner = new(SessionCurrent, fileOwner, prepared.LocalUrl, manager.CurrentSession);
-            try { mpv.LoadFile(prepared.LocalUrl, null, prepared.MpvLoadStartSeconds); }
+            var output = new NativeOutputOwner(SessionCurrent, fileOwner, prepared.LocalUrl, manager.CurrentSession);
+            _nativeOutputOwner = output;
+            try { mpv.LoadFile(prepared.LocalUrl, null, prepared.MpvLoadStartSeconds, fileGeneration: fileOwner); }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                ReportNativePlanFailure(PlaybackRouteFailure.MediaLoad);
+                ReportNativePlanFailure(PlaybackRouteFailure.MediaLoad, output);
                 throw;
             }
             // A replan replay can now replace the session as well as its media.
@@ -3714,6 +3715,7 @@ public partial class PlayerService : IDisposable
         string? expectedContentId,
         TimeSpan loadDeadline)
     {
+        var output = _nativeOutputOwner;
         try
         {
             await Task.Delay(loadDeadline, ownerCts.Token).ConfigureAwait(false);
@@ -3732,9 +3734,8 @@ public partial class PlayerService : IDisposable
                 !string.Equals(ContentId, expectedContentId, StringComparison.Ordinal))
                 return;
 
-            ReportNativePlanFailure(PlaybackRouteFailure.StartupTimeout);
             var attempt = Interlocked.Increment(ref _consecutiveFileLoadTimeouts);
-            if (TryBufferingStartupRecovery()) return;
+            if (TryHandleStartupTimeout(output)) return;
             var mediaPosition = PlaybackRecoveryPosition;
             LogToFile(
                 "state_trace.txt",
@@ -4008,6 +4009,7 @@ public partial class PlayerService : IDisposable
             if (Volatile.Read(ref _bufferingActionRunning) != 0) return;
             var mpv = _mpv;
             var manager = _playbackManager;
+            var output = _nativeOutputOwner;
             var recoveryInProgress = _closing ||
                 State == PlayerState.Idle ||
                 _switchingContent ||
@@ -4050,6 +4052,7 @@ public partial class PlayerService : IDisposable
             if (_stallRecoveryLastAttemptMs > 0 && nowMs - _stallRecoveryLastAttemptMs < 30_000)
                 return;
 
+            if (output is { FileLoaded: true } && TryHandleStartupTimeout(output)) return;
             _stallRecoveryLastAttemptMs = nowMs;
             LogToFile("state_trace.txt",
                 $"Playback stall detected: reason={decision.Reason} mediaPos={decision.Position:F1} " +
@@ -5588,6 +5591,7 @@ public partial class PlayerService : IDisposable
         if (_mpvPlaybackEndedHandler != null) _mpv.PlaybackEnded -= _mpvPlaybackEndedHandler;
         if (_mpvPlaybackErrorHandler != null) _mpv.PlaybackError -= _mpvPlaybackErrorHandler;
         if (_mpvDirectStreamErrorHandler != null) _mpv.DirectStreamError -= _mpvDirectStreamErrorHandler;
+        _mpv.OwnedInputFailed -= ReportOwnedInputFailure;
         if (_mpvErrorHandler != null) _mpv.Error -= _mpvErrorHandler;
         _mpv.ScriptMessageReceived -= OnScriptMessage;
         UnwireSubtitleDynamicRange();
@@ -5708,7 +5712,8 @@ public partial class PlayerService : IDisposable
 
             if (_prematureEofStreak >= 3)
             {
-                ReportNativePlanFailure(PlaybackRouteFailure.MediaLoad);
+                if (_nativeOutputOwner is { } output && _mpv?.IsCurrentInput(output.Url) == true)
+                    ReportNativePlanFailure(PlaybackRouteFailure.MediaLoad, output);
                 LogToFile("state_trace.txt", $"  -> Premature {trigger} stuck at pos={pos:F1} (streak={_prematureEofStreak}). Waiting for viewer action.");
                 _prematureEofStreak = 0;
                 _prematureEofLastAttemptMs = 0;
@@ -5950,6 +5955,7 @@ public partial class PlayerService : IDisposable
             }
             catch (Exception ex)
             {
+                ReportNativePlanFailure(PlaybackRouteFailure.MediaLoad, output);
                 EnterPlaybackTerminalState(ex, CurrentMediaPosition, "audio-selection-failed", restorePaused);
                 return;
             }
@@ -6065,6 +6071,7 @@ public partial class PlayerService : IDisposable
         _mpv.PlaybackError += _mpvPlaybackErrorHandler;
         _mpvDirectStreamErrorHandler = message => HandleMpvFailure(message, directTransport: true);
         _mpv.DirectStreamError += _mpvDirectStreamErrorHandler;
+        _mpv.OwnedInputFailed += ReportOwnedInputFailure;
 
         _mpv.ScriptMessageReceived += OnScriptMessage;
         _mpvErrorHandler = (msg) => LogToFile("mpv_error.txt", msg);
@@ -6118,14 +6125,6 @@ public partial class PlayerService : IDisposable
         var mediaDuration = CurrentMediaDuration;
         if (!directTransport && IsAtMediaEnd(mediaPosition, mediaDuration))
             return;
-
-        // A failing transport during reconnect gives no new route evidence.
-        if (!_prematureEofRecoveryActive || !_transportHasFirstOutput)
-        {
-            var failure = directTransport ? PlaybackRouteFailure.DirectTransport :
-                message.Contains("loading failed", StringComparison.OrdinalIgnoreCase) ? PlaybackRouteFailure.MediaLoad : PlaybackRouteFailure.Decoder;
-            ReportNativePlanFailure(failure);
-        }
 
         if (_switchingContent)
         {

@@ -1732,6 +1732,8 @@ public partial class PlaybackManager : IDisposable
     private async Task RecordRouteEventAsync(PlaybackStartResponse session, string eventName)
         => await ReportRouteEventAsync(session, eventName);
 
+    public void MarkRoutePlanFramed(PlaybackStartResponse session) => _playbackApi.MarkRoutePlanFramed(session);
+
     public async Task ReportRouteEventAsync(PlaybackStartResponse session, string eventName, IReadOnlyDictionary<string, string>? diagnostics = null,
         PlaybackRouteFailure? failure = null)
     {

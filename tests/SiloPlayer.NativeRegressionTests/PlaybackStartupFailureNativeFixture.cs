@@ -22,10 +22,10 @@ using SiloPlayer.ViewModels;
 internal static class PlaybackStartupFailureNativeFixture
 {
     private const BindingFlags Flags = BindingFlags.Instance | BindingFlags.NonPublic;
-    internal static async Task RunAsync()
+    internal static async Task RunAsync(string? requestedMode = null)
     {
-        var mode = Environment.GetEnvironmentVariable("SILO_NATIVE_STARTUP_FAILURE_MODE") ?? "initial";
-        using var media = new IgnoredRangeServer { ValidMedia = mode != "initial" };
+        var mode = requestedMode ?? Environment.GetEnvironmentVariable("SILO_NATIVE_STARTUP_FAILURE_MODE") ?? "initial";
+        using var media = new IgnoredRangeServer { ValidMedia = mode != "initial", HoldOpen = mode is "abandoned" or "timeout" };
         using var wire = new Wire(media.Origin);
         using var http = new HttpClient(wire);
         var api = new SiloApiClient(http); api.SetBaseUrl("https://startup-failure.fixture.invalid");
@@ -81,6 +81,35 @@ internal static class PlaybackStartupFailureNativeFixture
                 Call(service, "EnterPlaybackTerminalState", new InvalidOperationException("Fixture old attempt"), 0d, "fixture-old", false);
             }
             Call(service, "ApplyPreparedTransport", prepared); Call(service, "BeginMpvLoad", prepared, false);
+            if (mode == "timeout")
+            {
+                await Until(() => media.Requests > 0, 8, "Native media did not open before the startup deadline.");
+                Call(service, "CancelPendingFileLoadTimeout");
+                var watchdog = new CancellationTokenSource();
+                Set(service, "_fileLoadTimeoutCts", watchdog);
+                Set(service, "_consecutiveFileLoadTimeouts", 1);
+                await (Task)Call(service, "MonitorFileLoadAsync", (long)Field(service, "_fileLoadGeneration")!,
+                    watchdog, manager, manager.SessionId, service.ContentId, TimeSpan.Zero)!;
+                await Until(() => wire.Failures.Count > 0, 3, "The file-load watchdog did not report the startup timeout.");
+                var timeout = wire.Failures.ToArray();
+                Check(timeout.Length == 1 && timeout[0].GetProperty("failure_classification").GetString() == "startup_timeout",
+                    "The file-load watchdog must report one classified startup timeout.");
+                media.ReleaseHold();
+                Program.Log("PASS: a real pending native load reported one startup_timeout from the file-load watchdog.");
+                return;
+            }
+            if (mode == "abandoned")
+            {
+                await Until(() => media.Requests > 0, 8, "Native media did not open before the viewer left.");
+                Check(!(bool)Field(service, "_transportHasFirstOutput")!, "Abandoned fixture unexpectedly reached first output.");
+                var close = service.CloseAsync();
+                media.ReleaseHold();
+                await close;
+                await Until(() => wire.Stops > 0, 4, "Abandoned playback did not release its session.");
+                Check(wire.Failures.IsEmpty, "Viewer departure before first output emitted plan_failed.");
+                Program.Log("PASS: viewer departure during a real native load released the session without plan_failed.");
+                return;
+            }
             if (mode != "initial")
             {
                 await Until(() => (bool)Field(service, "_transportHasFirstOutput")!, 8, "Valid native media never produced output.");
@@ -152,6 +181,9 @@ internal static class PlaybackStartupFailureNativeFixture
         internal string Origin { get; }
         internal int Requests;
         internal bool ValidMedia;
+        internal bool HoldOpen;
+        private readonly TaskCompletionSource _releaseHold = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal void ReleaseHold() => _releaseHold.TrySetResult();
         private readonly byte[] _wave = Wave();
         internal IgnoredRangeServer()
         {
@@ -165,6 +197,12 @@ internal static class PlaybackStartupFailureNativeFixture
                 while (_listener.IsListening)
                 {
                     var context = await _listener.GetContextAsync(); Interlocked.Increment(ref Requests);
+                    if (HoldOpen)
+                    {
+                        await _releaseHold.Task;
+                        context.Response.Abort();
+                        continue;
+                    }
                     if (ValidMedia)
                     {
                         var start = long.Parse((context.Request.Headers["Range"] ?? "bytes=0-").Split('=')[1].Split('-')[0]);
@@ -188,7 +226,7 @@ internal static class PlaybackStartupFailureNativeFixture
             writer.Write(16); writer.Write((short)1); writer.Write((short)2); writer.Write(rate); writer.Write(rate * 4); writer.Write((short)4); writer.Write((short)16);
             writer.Write(Encoding.ASCII.GetBytes("data")); writer.Write(size); writer.Write(new byte[size]); return stream.ToArray();
         }
-        public void Dispose() => _listener.Close();
+        public void Dispose() { ReleaseHold(); _listener.Close(); }
     }
     private sealed class Wire(string origin) : HttpMessageHandler
     {
