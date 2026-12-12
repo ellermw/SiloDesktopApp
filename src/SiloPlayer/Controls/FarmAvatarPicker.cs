@@ -66,9 +66,6 @@ internal sealed partial class FarmAvatarPicker
         Refresh();
     }
 
-    /// <summary>The URL-keyed picture of an icon, shared with the editors' previews.</summary>
-    internal ImageSource? PictureOf(FarmAvatar avatar) => Images.Convert(avatar.Url(_server)!, typeof(ImageSource), Picture, "") as ImageSource;
-
     /// <summary>Marks the chosen icon ("" for none) and shows the hint only while no upload is shown.</summary>
     internal void Show(string selected, bool hint)
     {
@@ -123,7 +120,7 @@ internal sealed partial class FarmAvatarPicker
             TextAlignment = TextAlignment.Center, TextWrapping = TextWrapping.WrapWholeWords, TextTrimming = TextTrimming.CharacterEllipsis,
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Foreground = Brush("PrimaryTextBrush"),
         };
-        var source = PictureOf(avatar);
+        var source = Images.Convert(avatar.Url(_server)!, typeof(ImageSource), Picture, "") as ImageSource;
         var picture = new Ellipse { Margin = new(Ring), Fill = new ImageBrush { ImageSource = source, Stretch = Stretch.UniformToFill } };
         var ring = new Ellipse { Stroke = Brush("AccentMarkBrush"), StrokeThickness = 2 };
         var badge = new Border

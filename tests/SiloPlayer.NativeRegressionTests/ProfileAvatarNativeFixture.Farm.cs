@@ -110,7 +110,7 @@ internal static partial class ProfileAvatarNativeFixture
         // A server without the capability gets no picker; uploads are offered as before.
         await ResizeAsync(window, owner, 1440, 1000);
         wire.Farm = false;
-        (dialog, closed) = await OpenAsync(owner, wire, bea);
+        (dialog, closed) = await OpenAsync(owner, wire, new Profile { Id = "p1", Name = "Avery", IsPrimary = true, Avatar = "preset:avatar-3", AvatarSource = "preset" });
         Check(Picker(dialog) == null && All<ToggleButton>(dialog).All(tile => !Id(tile).StartsWith("farm-", StringComparison.Ordinal))
             && All<Button>(dialog).Any(button => button.Content as string == "Choose image") && Status(dialog) == "Initials fallback",
             "A server without farm avatars is still offered the picker");

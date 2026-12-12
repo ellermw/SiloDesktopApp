@@ -777,7 +777,8 @@ public sealed partial class ProfileEditorDialog
         }
         else if (chosen != null)
         {
-            picture = _avatarPicker?.PictureOf(chosen);
+            // A stored icon is drawn whether or not the server offers the picker, as the web preview does.
+            picture = RemoteImageConverter.Convert(chosen.Url(App.Services.GetRequiredService<SiloApiClient>().BaseUrl)!, typeof(ImageSource), 96d, "") as ImageSource;
             _avatarStatus.Text = chosen.Label;
         }
         else if (KeepsUpload && !string.IsNullOrWhiteSpace(_profile?.AvatarUrl))
