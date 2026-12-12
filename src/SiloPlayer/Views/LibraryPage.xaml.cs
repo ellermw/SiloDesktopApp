@@ -298,6 +298,8 @@ public sealed partial class LibraryPage : Page,
         // WebUI: px-4, sm:px-6, lg:px-10, xl:px-12.
         var width = WebUiViewport.Width(this, e.NewSize.Width);
         var horizontalGutter = width >= 1280 ? 48d : width >= 1024 ? 40d : width >= 640 ? 24d : 16d;
+        LibraryUnavailableState.MinHeight = e.NewSize.Height * 0.6;
+        LibraryUnavailableTitle.FontSize = width >= 640 ? 24 : 20;
 
         HeaderGrid.Margin = new Thickness(horizontalGutter, 0, horizontalGutter, 0);
         HeaderGrid.Height = width >= 1024 ? 81 : width >= 640 ? 77 : 74;

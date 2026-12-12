@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Catalog;
 using SiloPlayer.Core.Services;
+using SiloPlayer.Helpers;
 using SiloPlayer.Services;
 
 namespace SiloPlayer.Views;
@@ -39,7 +40,17 @@ public sealed partial class LibraryPage
         LibraryUnavailableState.Visibility = Visibility.Visible;
         HeaderGrid.Visibility = FilterBar.Visibility = ActiveFiltersBar.Visibility = Visibility.Collapsed;
         LibraryContentArea.Visibility = RecommendedPanel.Visibility = CollectionsPanel.Visibility = AudiobookGroupsPanel.Visibility = Visibility.Collapsed;
+        // Back only when there is a page behind this one; without it Go home leads.
+        var canGoBack = App.Services.GetRequiredService<NavigationService>().CanGoBack;
+        LibraryUnavailableBackButton.Visibility = canGoBack ? Visibility.Visible : Visibility.Collapsed;
+        LibraryUnavailableHomeButton.Style = (Style)Application.Current.Resources[canGoBack ? "OutlineButtonStyle" : "AccentButtonStyle"];
     }
+
+    private void LibraryUnavailableBack_Click(object sender, RoutedEventArgs e)
+        => App.Services.GetRequiredService<NavigationService>().GoBack();
+
+    private void LibraryUnavailableHome_Click(object sender, RoutedEventArgs e)
+        => App.Services.GetRequiredService<NavigationService>().Navigate<HomePage>();
 
     private void LibraryFlagsChanged()
     {
