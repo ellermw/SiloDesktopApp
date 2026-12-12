@@ -146,6 +146,22 @@ public sealed class SiloApiClientTests
             Assert.Equal("https://silo.example.test/profile-avatars/avatar-3.svg", updated.AvatarUrl);
     }
 
+    [Fact]
+    public async Task DeletingAnUploadedAvatarAcceptsTheServersEmptyAnswer()
+    {
+        // Official deleteProfileAvatar (/api/v2) is a plain 204.
+        var handler = new DelegateHandler((request, _) => Task.FromResult<HttpResponseMessage>(request.Method == HttpMethod.Delete
+            ? new HttpResponseMessage(HttpStatusCode.NoContent)
+            : JsonResponse(HttpStatusCode.OK, """{"items":[{"id":"p1","name":"Avery","avatar_source":"none"}]}""")));
+        var client = CreateClient(handler);
+        client.SetBaseUrl("https://silo.example.test");
+        client.SetAccessToken("access");
+
+        var profile = await new AuthApi(client).DeleteProfileAvatarAsync("p1");
+
+        Assert.Equal("none", profile.AvatarSource);
+    }
+
     [Theory]
     [InlineData("https://silo.example.test/profile-avatars/avatar-3.svg", true)]
     [InlineData("https://silo.example.test/profile-avatars/AVATAR-3.SVG?v=2", true)]
