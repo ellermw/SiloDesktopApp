@@ -206,6 +206,13 @@ public static class AdminHomeSectionsRules
         return libraries;
     }
 
+    /// <summary>Replace the merged rule selection without letting legacy IDs reappear on the next edit.</summary>
+    public static void SetQueryLibraryIdsInPlace(JsonObject config, IEnumerable<long> ids)
+    {
+        NormalizeQueryInPlace(config);
+        config["library_ids"] = new JsonArray(ids.Distinct().Select(id => (JsonNode)JsonValue.Create(id)!).ToArray());
+    }
+
     /// <summary>
     /// A rule row's config in the query-definition shape the rule editor saves (<c>withQueryDefinition(config, queryDefinitionFromSectionConfig(config))</c>):
     /// legacy filter_type, filter_library_id(s) and order fold in, and recipe metadata the rules do not own stays. Edits the object in place so

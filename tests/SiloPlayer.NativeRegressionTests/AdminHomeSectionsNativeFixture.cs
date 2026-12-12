@@ -660,6 +660,7 @@ internal static class AdminHomeSectionsNativeFixture
             foreach (var (rowId, filters, expectedLibraries) in new (string, string, string[])[]
             {
                 ("mixed-genre", "\"library_ids\":[1],\"filter_library_ids\":[3,3],\"filter_library_id\":2", ["library_ids=1", "library_ids=3", "library_ids=2"]),
+                ("overlap-genre", "\"library_ids\":[1,2],\"filter_library_ids\":[2,3],\"filter_library_id\":2", ["library_ids=1", "library_ids=3"]),
                 ("all-genre", "\"library_ids\":[]", []),
                 ("other-genre", "\"library_ids\":[2]", ["library_ids=2"])
             })
@@ -681,12 +682,30 @@ internal static class AdminHomeSectionsNativeFixture
                 Check(AdminShellPage.Open(new(AdminRoute.HomeSections, new Dictionary<string, string> { ["page"] = "1", ["edit"] = rowId })), "open " + rowId);
                 await Until(() => inner.Content is AdminHomeSectionsPage next && !ReferenceEquals(next, page) && Tree(next).OfType<AutoSuggestBox>().Any(box => box.IsLoaded && box.Text == "Comedy"), rowId);
                 page = (AdminHomeSectionsPage)inner.Content;
+                if (rowId == "overlap-genre")
+                {
+                    Check(Enumerable.Range(1, 3).All(id => Find<CheckBox>(page, "HomeSectionLibrary_" + id)?.IsChecked == true),
+                        "the rule selector shows the union of modern and legacy libraries");
+                    Toggle(Find<CheckBox>(page, "HomeSectionLibrary_2")!);
+                    await Until(() => Find<CheckBox>(page, "HomeSectionLibrary_2") is { IsLoaded: true, IsChecked: false } &&
+                        Tree(page).OfType<AutoSuggestBox>().Any(box => box.IsLoaded && box.Text == "Comedy"), "uncheck the overlapping library");
+                    Check(Find<CheckBox>(page, "HomeSectionLibrary_1")?.IsChecked == true && Find<CheckBox>(page, "HomeSectionLibrary_3")?.IsChecked == true &&
+                        Find<CheckBox>(page, "HomeSectionLibraryAll")?.IsChecked == false, "only libraries 1 and 3 remain selected");
+                }
                 var input = Tree(Tree(page).OfType<AutoSuggestBox>().Single(box => box.Text == "Comedy")).OfType<TextBox>().First();
                 Check(input.Focus(FocusState.Programmatic), "focus " + rowId);
                 discovery.SetResult();
                 Check((await onFocus.Task.WaitAsync(TimeSpan.FromSeconds(10))).SequenceEqual(expectedLibraries), rowId + " discovery uses the rule's libraries");
                 input.Text = "Dr";
                 Check((await onEdit.Task.WaitAsync(TimeSpan.FromSeconds(10))).SequenceEqual(expectedLibraries), rowId + " typing preserves the rule's libraries");
+                if (rowId == "overlap-genre")
+                {
+                    await Click(page, "HomeSectionSave"); await Until(() => Find<FrameworkElement>(page, "HomeSectionEditor") == null && page.Controller!.CanWrite);
+                    var savedRuleConfig = server.Rows[rowId]["config"]!.AsObject();
+                    Check(savedRuleConfig["library_ids"]?.ToJsonString() == "[1,3]" && !savedRuleConfig.ContainsKey("filter_library_ids") && !savedRuleConfig.ContainsKey("filter_library_id"),
+                        "saving the edited rule keeps only the checked libraries in the query definition");
+                    continue;
+                }
                 await Click(page, "HomeSectionCancel"); await Dialog(window, "Discard"); await Until(() => Find<FrameworkElement>(page, "HomeSectionEditor") == null && page.Controller!.CanWrite);
             }
 

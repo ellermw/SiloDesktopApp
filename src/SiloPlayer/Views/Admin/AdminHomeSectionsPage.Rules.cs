@@ -26,7 +26,7 @@ public sealed partial class AdminHomeSectionsPage
             var scope = Value(draft.Config, "media_scope"); if (scope == "") scope = Value(draft.Config, "filter_type");
             Field(host, T("native.homeSections.show"), Select("HomeSectionRuleScope", [("", T("native.homeSections.everything")), ("video", T("native.homeSections.moviesAndShows")), ("movie", T("native.homeSections.movies")), ("series", T("native.homeSections.shows")), ("episode", T("native.homeSections.episodes")), ("audiobook", T("native.homeSections.audiobooks")), ("ebook", T("native.homeSections.ebooks")), ("manga", T("native.homeSections.manga"))], scope,
                 value => { AdminHomeSectionsRules.NormalizeQueryInPlace(draft.Config); SetConfig("media_scope", value == "" ? null : JsonValue.Create(value)); RenderRules(); }));
-            LibrarySelector(host);
+            LibrarySelector(host, rule: true);
             var groups = draft.Config["groups"] as JsonArray ?? new();
             Field(host, T("native.homeSections.howGroupsCombine"), Select("HomeSectionGroupsMatch", [("all", T("native.homeSections.allGroupsAnd")), ("any", T("native.homeSections.anyGroupOr"))], Value(draft.Config, "match") == "any" ? "any" : "all", value => { AdminHomeSectionsRules.NormalizeQueryInPlace(draft.Config); SetConfig("match", JsonValue.Create(value)); }));
             if (groups.Count == 0) host.Children.Add(U.Text(T("native.homeSections.noRulesYetAddARule"), 13, true));

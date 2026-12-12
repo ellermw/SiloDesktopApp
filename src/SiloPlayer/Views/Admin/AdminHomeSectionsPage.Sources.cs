@@ -214,20 +214,30 @@ public sealed partial class AdminHomeSectionsPage
         Dirty();
     }
 
-    /// <summary>"From": the libraries a row takes titles from (official LibraryFilterField): every library, or a pick of them, read and written with the backend's precedence.</summary>
-    private void LibrarySelector(StackPanel panel)
+    private static IReadOnlyList<long> SelectedLibraryIds(JsonObject config, bool rule) =>
+        rule ? AdminHomeSectionsRules.QueryLibraryIds(config) : AdminHomeSectionsRules.LibraryFilterIds(config);
+
+    private void SetSelectedLibraryIds(JsonObject config, bool rule, IEnumerable<long> ids)
     {
-        if (_libraries.Count == 0) { LibrarySelectorSearch(panel); return; }
+        if (!rule) { ApplyConfig(AdminHomeSectionsRules.WithLibraryFilterIds(config, ids)); return; }
+        AdminHomeSectionsRules.SetQueryLibraryIdsInPlace(config, ids);
+        Dirty();
+    }
+
+    /// <summary>"From": rule rows use the same selection as suggestions; other rows follow flat-filter precedence.</summary>
+    private void LibrarySelector(StackPanel panel, bool rule = false)
+    {
+        if (_libraries.Count == 0) { LibrarySelectorSearch(panel, rule); return; }
         var draft = _draft!; var list = new StackPanel { Spacing = 2 }; var updating = false;
         void Build()
         {
             updating = true;
             try
             {
-                list.Children.Clear(); var chosen = AdminHomeSectionsRules.LibraryFilterIds(draft.Config);
+                list.Children.Clear(); var chosen = SelectedLibraryIds(draft.Config, rule);
                 var all = new CheckBox { Content = T("web.home.addRow.params.allLibraries"), IsChecked = chosen.Count == 0, MinWidth = 0 }; AutomationProperties.SetAutomationId(all, "HomeSectionLibraryAll");
                 // Every library is the absence of a pick: unchecking it does nothing until a library is checked.
-                all.Checked += (_, _) => { if (updating) return; _libraryFocus = "HomeSectionLibraryAll"; ApplyConfig(AdminHomeSectionsRules.WithLibraryFilterIds(draft.Config, [])); Build(); RenderAfterLibraryChange(); };
+                all.Checked += (_, _) => { if (updating) return; _libraryFocus = "HomeSectionLibraryAll"; SetSelectedLibraryIds(draft.Config, rule, []); Build(); RenderAfterLibraryChange(); };
                 all.Unchecked += (_, _) => { if (updating) return; _libraryFocus = "HomeSectionLibraryAll"; Build(); };
                 FocusWhenBuilt(all, "HomeSectionLibraryAll");
                 list.Children.Add(all);
@@ -238,8 +248,8 @@ public sealed partial class AdminHomeSectionsPage
                     var box = new CheckBox { Content = label, IsChecked = chosen.Contains(id), MinWidth = 0 }; AutomationProperties.SetAutomationId(box, "HomeSectionLibrary_" + id);
                     var libraryId = id;
                     FocusWhenBuilt(box, "HomeSectionLibrary_" + id);
-                    box.Checked += (_, _) => { if (updating) return; _libraryFocus = "HomeSectionLibrary_" + libraryId; var next = AdminHomeSectionsRules.LibraryFilterIds(draft.Config).ToList(); if (!next.Contains(libraryId) && next.Count < 1000) next.Add(libraryId); ApplyConfig(AdminHomeSectionsRules.WithLibraryFilterIds(draft.Config, next)); Build(); RenderAfterLibraryChange(); };
-                    box.Unchecked += (_, _) => { if (updating) return; _libraryFocus = "HomeSectionLibrary_" + libraryId; ApplyConfig(AdminHomeSectionsRules.WithLibraryFilterIds(draft.Config, AdminHomeSectionsRules.LibraryFilterIds(draft.Config).Where(other => other != libraryId))); Build(); RenderAfterLibraryChange(); };
+                    box.Checked += (_, _) => { if (updating) return; _libraryFocus = "HomeSectionLibrary_" + libraryId; var next = SelectedLibraryIds(draft.Config, rule).ToList(); if (!next.Contains(libraryId) && next.Count < 1000) next.Add(libraryId); SetSelectedLibraryIds(draft.Config, rule, next); Build(); RenderAfterLibraryChange(); };
+                    box.Unchecked += (_, _) => { if (updating) return; _libraryFocus = "HomeSectionLibrary_" + libraryId; SetSelectedLibraryIds(draft.Config, rule, SelectedLibraryIds(draft.Config, rule).Where(other => other != libraryId)); Build(); RenderAfterLibraryChange(); };
                     list.Children.Add(box);
                 }
             }
@@ -251,18 +261,18 @@ public sealed partial class AdminHomeSectionsPage
     }
 
     /// <summary>The earlier search over the libraries, used only when the page could not read the library list.</summary>
-    private void LibrarySelectorSearch(StackPanel panel)
+    private void LibrarySelectorSearch(StackPanel panel, bool rule = false)
     {
         var draft = _draft!; var selection = new StackPanel { Spacing = 6 };
         void Refresh()
         {
-            selection.Children.Clear(); var chosen = AdminHomeSectionsRules.LibraryFilterIds(draft.Config);
+            selection.Children.Clear(); var chosen = SelectedLibraryIds(draft.Config, rule);
             selection.Children.Add(U.Text(chosen.Count == 0 ? T("web.home.addRow.params.allLibraries") : T("web.home.addRow.libraries"), 13));
             foreach (var id in chosen.ToArray())
             {
                 var name = _libraries.FirstOrDefault(library => library.Id == id.ToString())?.Label ?? _choiceLabels.GetValueOrDefault("library:" + id) ?? AdminHomeSectionsText.T("web.admin.homeRows.restore.libraryFallback", new { id });
                 var remove = Action(T("native.homeSections.removeName", new { name }), "HomeSectionLibraryRemove_" + id);
-                remove.Click += (_, _) => { ApplyConfig(AdminHomeSectionsRules.WithLibraryFilterIds(draft.Config, chosen.Where(other => other != id))); Refresh(); RenderAfterLibraryChange(); };
+                remove.Click += (_, _) => { SetSelectedLibraryIds(draft.Config, rule, chosen.Where(other => other != id)); Refresh(); RenderAfterLibraryChange(); };
                 selection.Children.Add(remove);
             }
         }
@@ -270,9 +280,9 @@ public sealed partial class AdminHomeSectionsPage
         ChoicePicker(field, "libraries", choice =>
         {
             _choiceLabels["library:" + choice.Id] = choice.Label;
-            var chosen = AdminHomeSectionsRules.LibraryFilterIds(draft.Config).ToList();
+            var chosen = SelectedLibraryIds(draft.Config, rule).ToList();
             if (long.TryParse(choice.Id, out var id) && id > 0 && !chosen.Contains(id) && chosen.Count < 1000) chosen.Add(id);
-            ApplyConfig(AdminHomeSectionsRules.WithLibraryFilterIds(draft.Config, chosen)); Refresh(); RenderAfterLibraryChange();
+            SetSelectedLibraryIds(draft.Config, rule, chosen); Refresh(); RenderAfterLibraryChange();
         });
         field.Children.Add(U.Text(T("web.home.addRow.params.fromHint"), 12, true));
         Field(panel, T("web.home.addRow.params.from"), field);
