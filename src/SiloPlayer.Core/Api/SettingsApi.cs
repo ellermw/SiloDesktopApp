@@ -558,8 +558,10 @@ public partial class SettingsApi(SiloApiClient client)
     public Task<SettingsSectionsResponse> GetProfileSectionSettingsAsync(string scope = "home", string? libraryId = null, CancellationToken ct = default)
         => client.GetAsync<SettingsSectionsResponse>($"/api/v2/profile/sections/settings{SectionQuery(scope, libraryId)}", ct);
 
+    // The server may omit both request recipes even on a successful read. Match the profile gallery's five-minute freshness window.
+    internal TimeProvider RecipeCatalogClock { get; init; } = TimeProvider.System;
     private readonly object _recipeCatalogGate = new();
-    private ((ApiIdentityContext Identity, long Language) Scope, RecipeCatalogResponse Value)? _recipeCatalog;
+    private ((ApiIdentityContext Identity, long Language) Scope, RecipeCatalogResponse Value, long ReadAt)? _recipeCatalog;
     private long _recipeCatalogRevision;
 
     public void InvalidateRecipeCatalog()
@@ -579,7 +581,8 @@ public partial class SettingsApi(SiloApiClient client)
         long revision;
         lock (_recipeCatalogGate)
         {
-            if (_recipeCatalog is { } cached && cached.Scope == scope && client.IsCurrentContext(context))
+            if (_recipeCatalog is { } cached && cached.Scope == scope && client.IsCurrentContext(context)
+                && RecipeCatalogClock.GetElapsedTime(cached.ReadAt) < TimeSpan.FromMinutes(5))
                 return cached.Value;
             revision = _recipeCatalogRevision;
         }
@@ -595,7 +598,7 @@ public partial class SettingsApi(SiloApiClient client)
         {
             if (scope != (client.CaptureIdentityContext(), client.LocalizedReads.Generation) || !client.IsCurrentContext(context))
                 throw new OperationCanceledException("Recipe catalog authority changed.", ct);
-            if (revision == _recipeCatalogRevision) _recipeCatalog = (scope, catalog);
+            if (revision == _recipeCatalogRevision) _recipeCatalog = (scope, catalog, RecipeCatalogClock.GetTimestamp());
         }
         return catalog;
     }
