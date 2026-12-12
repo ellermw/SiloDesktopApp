@@ -89,14 +89,16 @@ public sealed class AllowCollectionDialog : ContentDialog
             {
                 var label = new StackPanel { Spacing = 2 };
                 label.Children.Add(new TextBlock { Text = profile.Name, TextWrapping = TextWrapping.Wrap });
-                label.Children.Add(new TextBlock { Text = TitleAllowanceSession.DescribeLimit(profile.MaxContentRating, profile.MaxAdvisoryAge), FontSize = 12 });
-                if (_added.TryGetValue(profile.Id, out var added)) label.Children.Add(new TextBlock { Text = $"{added} titles newly allowed", FontSize = 12 });
-                var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
-                row.Children.Add(ProfilePicture.Create(profile.Name, profile.AvatarUrl, 32));
-                row.Children.Add(label);
+                label.Children.Add(new TextBlock { Text = TitleAllowanceSession.DescribeLimit(profile.MaxContentRating, profile.MaxAdvisoryAge), FontSize = 12, TextWrapping = TextWrapping.Wrap });
+                if (_added.TryGetValue(profile.Id, out var added)) label.Children.Add(new TextBlock { Text = $"{added} titles newly allowed", FontSize = 12, TextWrapping = TextWrapping.Wrap });
+                var row = ProfilePicture.AllowanceRow(profile.Name, profile.AvatarUrl, label);
                 if (_collection.Live)
                 {
-                    var check = new CheckBox { Content = row, IsChecked = standing[profile.Id], Tag = profile.Id };
+                    var check = new CheckBox
+                    {
+                        Content = row, IsChecked = standing[profile.Id], Tag = profile.Id,
+                        HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                    };
                     Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(check, profile.Name);
                     check.Click += async (_, _) => { var desired = check.IsChecked == true; check.IsChecked = standing[profile.Id]; await ChangeAsync(profile.Id, desired); };
                     _rows.Children.Add(check);

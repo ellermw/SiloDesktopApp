@@ -17,6 +17,17 @@ internal static class ProfilePicture
 {
     private static readonly UrlToImageSourceConverter Pictures = new();
 
+    internal static Grid AllowanceRow(string name, string? address, StackPanel labels)
+    {
+        var row = new Grid { ColumnSpacing = 10 };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.Children.Add(Create(name, address, 32));
+        Grid.SetColumn(labels, 1);
+        row.Children.Add(labels);
+        return row;
+    }
+
     /// <summary>The picture alone, clear until it has opened; null without an absolute address.</summary>
     internal static Ellipse? Face(string? address, double size)
         => Pictures.Convert(address!, typeof(ImageSource), size, "") is ImageSource picture

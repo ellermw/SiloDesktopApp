@@ -39,6 +39,7 @@ internal static partial class TitleAllowancesNativeFixture
             }
             await Detail(parent, wire, client, auth);
             await Collections(parent, wire, client, auth);
+            await LongProfileNames(parent, wire, client, auth);
             await CollectionEditor(parent, wire);
             // Official #5951 first: the profile Access check below stops at a button text that is not the one it waits for.
             await ServerCollections(parent, wire, client, auth);
@@ -196,6 +197,52 @@ internal static partial class TitleAllowancesNativeFixture
         finally { parent.Children.Remove(page); }
     }
 
+    private const string NamePrefix = "Limited profile with the same long household display name ";
+    private const string NameA = NamePrefix + "East", NameB = NamePrefix + "West";
+
+    private static async Task LongProfileNames(StackPanel parent, Wire wire, SiloApiClient client, AuthService auth)
+    {
+        wire.LongNames = true;
+        try
+        {
+            var session = new TitleAllowanceSession(client, auth.SelectedProfile, () => true);
+            Check(await session.LoadAsync(), "Long-name household was not loaded.");
+            foreach (var dialog in new ContentDialog[]
+            {
+                new AllowTitleDialog(session, "movie:fixture", "Movie"),
+                new AllowCollectionDialog(session, new Collection { Id = "manual", Name = "Live", CreatorProfileId = "primary", CollectionType = "manual" }),
+                new AllowCollectionDialog(session, new Collection { Id = "smart", Name = "Copy", CreatorProfileId = "primary", CollectionType = "smart" }),
+            })
+            {
+                dialog.XamlRoot = parent.XamlRoot;
+                var viewer = (ScrollViewer)dialog.Content;
+                viewer.Width = 300;
+                var showing = dialog.ShowAsync();
+                try
+                {
+                    TextBlock[] Names() => Descendants(viewer).OfType<TextBlock>().Where(text => text.Text is NameA or NameB).ToArray();
+                    await Until(() => Names().Length == 2);
+                    var names = Names();
+                    Check(names[0].Text != names[1].Text, "Allowance recipients lost their distinguishing suffixes.");
+                    foreach (var scale in new[] { 1.0, 1.75 })
+                    {
+                        foreach (var name in names) name.FontSize = 14 * scale;
+                        viewer.UpdateLayout();
+                        foreach (var name in names)
+                        {
+                            var left = name.TransformToVisual(viewer).TransformPoint(new(0, 0)).X;
+                            Check(left >= 0 && name.ActualWidth > 0 && left + name.ActualWidth <= viewer.ActualWidth + 1 &&
+                                name.ActualHeight > name.FontSize * 1.75 && !name.IsTextTrimmed,
+                                $"{dialog.Title}: profile name did not wrap within the narrow dialog at {scale}x.");
+                        }
+                    }
+                }
+                finally { dialog.Hide(); await showing; }
+            }
+        }
+        finally { wire.LongNames = false; }
+    }
+
     private static async Task ProfileAccess(StackPanel parent, Wire wire, SiloApiClient client)
     {
         wire.EmptyFirstTitlePage = true; wire.FailCollections = true;
@@ -331,6 +378,7 @@ internal static partial class TitleAllowancesNativeFixture
         internal int CapabilityReads, HeldReads; internal TaskCompletionSource? Gate;
         internal List<string> Writes = [], Reads = [];
         internal string Picture = "/fixture-pictures/limited.png";
+        internal bool LongNames;
         internal List<JsonElement> CopyBodies = [];
         private readonly HashSet<string> _titles = ["explicit"], _pausedRemoved = [];
         private readonly HashSet<(string Profile, string Id)> _collections = [];
@@ -380,9 +428,13 @@ internal static partial class TitleAllowancesNativeFixture
                 ++CapabilityReads;
                 return OmitServerCollections ? Json(new { state = Capability }) : Json(new { state = Capability, server_collections = ServerCollections });
             }
+            if (LongNames && path == "/api/v2/profiles") return Json(new { items = new object[] {
+                new { id = "primary", name = "Primary", is_primary = true }, new { id = "above", name = NameA, max_content_rating = "PG" },
+                new { id = "explicit", name = NameB, max_content_rating = "PG" } } });
             if (path == "/api/v2/profiles") return Json(new { items = new object[] { new { id = "primary", name = "Primary", is_primary = true }, new { id = "above", name = "Limited", max_content_rating = "PG", avatar_url = Picture } } });
             if (path.EndsWith("title-allowances"))
             {
+                if (LongNames) return Json(new { items = new[] { State("above", NameA, "above_limit"), State("explicit", NameB, "above_limit") } });
                 if (HoldStates && Gate != null) { ++HeldReads; await Gate.Task; }
                 if (FailTitleStates) return Json(new { detail = "Synthetic failed standing" }, HttpStatusCode.InternalServerError);
                 return Json(new { items = new[] { State("within", "Within", "within_limits"), State("above", "Above", _titles.Contains("above") ? "allowed" : "above_limit"),

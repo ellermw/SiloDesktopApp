@@ -1951,6 +1951,7 @@ public sealed partial class MainWindow : Window
             if (_hydratedShellKey != null &&
                 (!CanExposeAuthenticatedNavigation || !string.Equals(_hydratedShellKey, GetAuthenticatedShellKey(), StringComparison.Ordinal)))
             {
+                ResetShellProfile(_authService.SelectedProfile?.Name);
                 RetireSidebarNavigation();
                 CancelShellHydration();
                 _hydratedShellKey = null;
@@ -2035,6 +2036,7 @@ public sealed partial class MainWindow : Window
         var shouldHydrateShell = !string.Equals(_hydratedShellKey, shellKey, StringComparison.Ordinal);
         if (shouldHydrateShell)
         {
+            ResetShellProfile(_authService.SelectedProfile?.Name);
             RetireSidebarNavigation();
             _hydratedShellKey = shellKey;
             CancelShellHydration();
@@ -2907,21 +2909,7 @@ public sealed partial class MainWindow : Window
                     ProfileSwitchButton.Visibility = canSwitch ? Visibility.Visible : Visibility.Collapsed;
                     // Profile management remains available even when there is nobody to switch to.
                     SettingsSidebarProfile.IsEnabled = true;
-                    Localized.SetText(ProfileNameText, null);
-                    Localized.SetText(ProfileDropdownName, null);
-                    ProfileNameText.Text = profile.Name;
-                    ProfileInitialText.Text = SiloPlayer.Core.Localization.AvatarInitials.One(profile.Name);
-                    MobileProfileInitialText.Text = ProfileInitialText.Text;
-                    // Populate dropdown header
-                    ProfileDropdownInitial.Text = ProfileInitialText.Text;
-                    ProfileDropdownName.Text = profile.Name;
-                    var username = _authService.CurrentUser?.Username ?? "";
-                    ProfileDropdownUsername.Text = username;
-                    ProfileDropdownUsername.Visibility =
-                        string.IsNullOrWhiteSpace(username) ||
-                        string.Equals(username, profile.Name, StringComparison.Ordinal)
-                            ? Visibility.Collapsed
-                            : Visibility.Visible;
+                    SetProfileLabels(profile.Name);
                     _ = ApplyProfileAvatarAsync(profile.AvatarUrl);
                     // Permission changes retire route reads too. Queue their refresh before
                     // RefreshSelectedProfile synchronously raises ProfileChanged and rehydrates the shell.
@@ -2943,8 +2931,39 @@ public sealed partial class MainWindow : Window
     private long _profileAvatarGeneration;
     private string? _profileAvatarAddress;
 
+    private void ResetShellProfile(string? name)
+    {
+        Interlocked.Increment(ref _profileAvatarGeneration);
+        ClearProfileAvatar();
+        SetProfileLabels(name);
+    }
+
+    private void SetProfileLabels(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            const string key = "web.profiles.streams.profileFallback";
+            ProfileNameText.Text = ProfileDropdownName.Text = AppStrings.Get(key, fallback: "Profile");
+            Localized.SetText(ProfileNameText, key);
+            Localized.SetText(ProfileDropdownName, key);
+        }
+        else
+        {
+            Localized.SetText(ProfileNameText, null);
+            Localized.SetText(ProfileDropdownName, null);
+            ProfileNameText.Text = ProfileDropdownName.Text = name;
+        }
+        ProfileInitialText.Text = MobileProfileInitialText.Text = ProfileDropdownInitial.Text = AvatarInitials.One(name);
+        var username = _authService.CurrentUser?.Username ?? "";
+        ProfileDropdownUsername.Text = username;
+        ProfileDropdownUsername.Visibility = string.IsNullOrWhiteSpace(username) ||
+            string.Equals(username, name, StringComparison.Ordinal) ? Visibility.Collapsed : Visibility.Visible;
+    }
+
     private async Task ApplyProfileAvatarAsync(string? avatarUrl)
     {
+        if (_hydratedShellKey is not { } shellKey) return;
+        var cancellationToken = _shellHydrationCts?.Token ?? CancellationToken.None;
         var generation = Interlocked.Increment(ref _profileAvatarGeneration);
         // Another picture, or none: the initial shows until the new one is here, and stays if it cannot be had.
         if (avatarUrl != _profileAvatarAddress) ClearProfileAvatar();
@@ -2961,7 +2980,7 @@ public sealed partial class MainWindow : Window
                 avatarUri.AbsolutePath,
                 "profile-avatar",
                 avatarUrl!,
-                App.Services.GetRequiredService<HttpClient>());
+                App.Services.GetRequiredService<HttpClient>(), cancellationToken);
             if (string.IsNullOrWhiteSpace(path) || generation != Volatile.Read(ref _profileAvatarGeneration))
                 return;
             bitmap = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri(path))
@@ -2974,7 +2993,7 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        if (generation != Volatile.Read(ref _profileAvatarGeneration))
+        if (generation != Volatile.Read(ref _profileAvatarGeneration) || !IsCurrentShellHydration(shellKey, cancellationToken))
             return;
 
         bitmap.ImageFailed += (_, _) =>
@@ -3011,6 +3030,7 @@ public sealed partial class MainWindow : Window
 
     public void HideMainNavigation()
     {
+        ResetShellProfile(null);
         RestoreAppSidebar();
         ApplyMainNavigationHidden();
         RetireSidebarNavigation();
