@@ -31,6 +31,7 @@ public sealed class AdminHomeRuleCapabilities
 {
     public bool ExtendedQueryRules { get; set; }
     public bool ShowTitleRules { get; set; }
+    public bool KeywordRules { get; set; }
     public bool FacetValueSearch { get; set; }
     public bool PeopleMediaScope { get; set; }
     [System.Text.Json.Serialization.JsonIgnore] public IReadOnlySet<string> ShownRatingSources { get; set; } = new HashSet<string>();

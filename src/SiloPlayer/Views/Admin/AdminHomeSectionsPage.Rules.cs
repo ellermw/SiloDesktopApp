@@ -41,7 +41,7 @@ public sealed partial class AdminHomeSectionsPage
                     var ruleAt = ruleIndex;
                     if (rules[ruleIndex] is not JsonObject rule) { groupPanel.Children.Add(U.Text(T("native.homeSections.savedRuleReadOnly"), 13)); continue; }
                     var field = Value(rule, "field"); var op = Value(rule, "op");
-                    var offered = QueryFieldCatalog.Offered(scope, _ruleCapabilities?.ExtendedQueryRules == true, _ruleCapabilities?.ShownRatingSources ?? new HashSet<string>(), true, _ruleCapabilities?.ShowTitleRules == true).ToArray();
+                    var offered = QueryFieldCatalog.Offered(scope, _ruleCapabilities?.ExtendedQueryRules == true, _ruleCapabilities?.ShownRatingSources ?? new HashSet<string>(), true, _ruleCapabilities?.ShowTitleRules == true, _ruleCapabilities?.KeywordRules == true).ToArray();
                     var definition = offered.FirstOrDefault(entry => entry.Name == field);
                     var row = new StackPanel { Spacing = 6 };
                     if (definition != null && QueryFieldCatalog.OfferedOperators(field, op, _ruleCapabilities?.ExtendedQueryRules == true).Contains(op) && rule.All(pair => pair.Key is "field" or "op" or "value"))

@@ -54,5 +54,22 @@ public sealed class Oct24UiContractTests
             Assert.DoesNotContain(field, QueryFieldCatalog.Offered(scope, true, null, showTitleRules: true));
     }
 
+    [Fact]
+    public void KeywordComparesAWholeValueAndIsOfferedOnlyWhereTheServerTakesIt()
+    {
+        var field = QueryFieldCatalog.Get("keyword");
+        Assert.NotNull(field);
+        Assert.Equal(("Keyword", "Title", "text"), (field.Label, field.Group, field.Kind));
+        Assert.Equal(new[] { "is", "is_not" }, field.Operators);
+        foreach (var op in field.Operators) Assert.Equal("00123", QueryRuleValues.Parse("keyword", op, "00123"));
+        Assert.DoesNotContain(field, QueryFieldCatalog.Offered("movie", true, null, showTitleRules: true));
+        // Like the web rule builder it does not wait for the extended rules, and every scope takes it.
+        foreach (var scope in new string?[] { null, "all", "video", "movie", "series", "episode" })
+            Assert.Contains(field, QueryFieldCatalog.Offered(scope, false, null, keywordRules: true));
+        var names = QueryFieldCatalog.Offered("movie", true, null, keywordRules: true).Select(entry => entry.Name).ToList();
+        var at = names.IndexOf("keyword");
+        Assert.Equal(("content_rating", "original_language"), (names[at - 1], names[at + 1]));
+    }
+
     private static HomeLayoutTarget Target(string server) => new(server, [], new Dictionary<string, bool>(), true, new HashSet<string>(), new HashSet<string>());
 }

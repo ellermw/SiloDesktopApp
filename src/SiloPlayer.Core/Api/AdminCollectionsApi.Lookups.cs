@@ -41,7 +41,7 @@ public sealed partial class AdminCollectionsApi
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception) { /* Saved rules survive; new unavailable rating choices stay hidden. */ }
-        return new(body["extended_query_rules"]?.GetValue<bool>() == true, shown, body["show_title_rules"]?.GetValue<bool>() == true);
+        return new(body["extended_query_rules"]?.GetValue<bool>() == true, shown, body["show_title_rules"]?.GetValue<bool>() == true, body["keyword_rules"]?.GetValue<bool>() == true);
     }
     /// <summary>Public MDBList lists matching a search. Only asked when the capabilities report mdblist_search; at most 50 results are kept.</summary>
     public async Task<AdminMdbListSearch> MdbListSearchAsync(MonitorAuthorityLease lease, string query, CancellationToken ct)

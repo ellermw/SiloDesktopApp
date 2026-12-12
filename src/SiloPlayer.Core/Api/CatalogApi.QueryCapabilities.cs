@@ -1,10 +1,10 @@
 namespace SiloPlayer.Core.Api;
 
-public sealed record QueryEditorCapabilities(bool ExtendedRules, IReadOnlySet<string> ShownRatingSources, bool ShowTitleRules = false);
+public sealed record QueryEditorCapabilities(bool ExtendedRules, IReadOnlySet<string> ShownRatingSources, bool ShowTitleRules = false, bool KeywordRules = false);
 
 public partial class CatalogApi
 {
-    private sealed class SearchRuleCapabilities { public bool ExtendedQueryRules { get; set; } public bool FacetValueSearch { get; set; } public bool ShowTitleRules { get; set; } public bool LetterIndex { get; set; } }
+    private sealed class SearchRuleCapabilities { public bool ExtendedQueryRules { get; set; } public bool FacetValueSearch { get; set; } public bool ShowTitleRules { get; set; } public bool KeywordRules { get; set; } public bool LetterIndex { get; set; } }
     private sealed record SearchRuleCache(ApiRequestContext Context, DateTime LoadedAt, SearchRuleCapabilities Value);
     private SearchRuleCache? _searchRuleCache;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<ApiRequestContext, SemaphoreSlim> _searchRuleGates = new();
@@ -53,6 +53,6 @@ public partial class CatalogApi
         await Task.WhenAll(rules, ratings);
         ct.ThrowIfCancellationRequested();
         if (!client.IsCurrentContext(context)) throw new OperationCanceledException("Query capability context changed.", ct);
-        return new((await rules).ExtendedQueryRules, await ratings, (await rules).ShowTitleRules);
+        return new((await rules).ExtendedQueryRules, await ratings, (await rules).ShowTitleRules, (await rules).KeywordRules);
     }
 }

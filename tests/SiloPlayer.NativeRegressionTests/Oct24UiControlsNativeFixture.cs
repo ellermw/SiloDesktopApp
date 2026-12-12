@@ -54,6 +54,7 @@ internal static class Oct24UiControlsNativeFixture
             if (only == null)
             {
                 await QueryEditor(parent, attached);
+                await KeywordRule(parent, attached);
                 await Metadata(parent, wire);
                 await History(parent);
                 await CollectionGrid(parent, collectionsVm, catalog, wire, attached);
@@ -88,6 +89,51 @@ internal static class Oct24UiControlsNativeFixture
             Check(values.Any(i => Equals(i.Tag, "title") && Equals(i.Content, "Episode title")), "Episode Title label missing.");
             Check(JsonSerializer.Serialize(query) == original, "Loading capability choices rewrote a saved unknown rule.");
             await MediaParityNativeFixture.CaptureAsync(editor, $"oct24-query-episode-{capable}.png");
+            parent.Children.Remove(editor); attached.Remove(editor);
+        }
+    }
+
+    private static async Task KeywordRule(StackPanel parent, List<FrameworkElement> attached)
+    {
+        foreach (var (capable, width, smartCollection) in new[] { (true, 780, false), (true, 420, false), (true, 780, true), (false, 780, false) })
+        {
+            var name = $"{(smartCollection ? "collection" : "catalog")}-{width}-{(capable ? "offered" : "older-server")}";
+            var editor = new QueryRulesEditor { Width = width, CollectionPresentation = smartCollection,
+                CapabilitiesLoader = _ => Task.FromResult(new QueryEditorCapabilities(true, new HashSet<string>(), KeywordRules: capable)) };
+            editor.ConfigureCatalogScope("movie");
+            var query = new QueryDefinition { MediaScope = "movie", Groups = [new() { Rules = [new() { Field = "title", Op = "contains", Value = "Pilot" },
+                new() { Field = "keyword", Op = "is", Value = "christmas" }, new() { Field = "keyword", Op = "is_not", Value = "kids" }] }] };
+            editor.Load(query); parent.Children.Add(editor); attached.Add(editor); await Task.Delay(150); editor.UpdateLayout();
+            ComboBox[] Choices(string id) => All<ComboBox>(editor).Where(c => AutomationProperties.GetAutomationId(c) == id).ToArray();
+            string?[] Names(ComboBox choice) => choice.Items.OfType<ComboBoxItem>().Select(i => i.Tag as string).Where(tag => tag != null).ToArray();
+            var fields = Choices("Rule field");
+            Check(fields.Length == 3, "A saved keyword rule was not drawn as an editable rule.");
+            var names = Names(fields[0]);
+            var at = Array.IndexOf(names, "keyword");
+            Check(capable ? at > 0 && names[at - 1] == "content_rating" && names[at + 1] == "original_language" : at < 0,
+                "Keyword's place in the field list does not follow the server's keyword_rules.");
+            foreach (var saved in fields.Skip(1))
+                Check(saved.SelectedItem is ComboBoxItem { Tag: "keyword", Content: "Keyword" }, "A saved keyword rule lost its field.");
+            foreach (var choice in Choices("Rule operator").Skip(1))
+            {
+                var operators = choice.Items.Cast<object>().Select(item => item.GetType().GetProperty("Value")!.GetValue(item) as string).ToArray();
+                Check(operators.SequenceEqual(new[] { "is", "is_not" }), "Keyword operators differ: " + string.Join(",", operators));
+            }
+            var values = All<TextBox>(editor).Where(box => AutomationProperties.GetAutomationId(box) == "Rule value").ToArray();
+            Check(values.Length == 3 && values[1].Text == "christmas" && values[2].Text == "kids", "Saved keyword values are not shown as free text.");
+            await MediaParityNativeFixture.CaptureAsync(editor, $"oct24-query-keyword-{name}.png");
+            if (capable && width == 780 && !smartCollection)
+            {
+                fields[1].IsDropDownOpen = true; await Task.Delay(250);
+                var popup = VisualTreeHelper.GetOpenPopupsForXamlRoot(parent.XamlRoot).Select(p => p.Child).OfType<FrameworkElement>().Last();
+                await MediaParityNativeFixture.CaptureAsync(popup, "oct24-query-keyword-field-list.png");
+                fields[1].IsDropDownOpen = false; await Task.Delay(100);
+            }
+            values[1].Text = "holiday"; await Task.Delay(60);
+            Check(Equals(query.Groups[0].Rules[1].Value, "holiday"), "Editing a keyword value did not reach the query.");
+            Click(All<Button>(editor).Where(button => AutomationProperties.GetName(button) == "Remove rule").ElementAt(2));
+            await Task.Delay(100);
+            Check(query.Groups[0].Rules.Count == 2 && query.Groups[0].Rules.All(rule => rule.Op != "is_not"), "A keyword rule could not be removed.");
             parent.Children.Remove(editor); attached.Remove(editor);
         }
     }
