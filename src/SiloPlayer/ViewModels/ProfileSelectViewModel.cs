@@ -122,6 +122,18 @@ public partial class ProfileSelectViewModel : ObservableObject
     public ObservableCollection<Profile> Profiles { get; } = [];
     public ObservableCollection<ProfilePickerCard> PickerCards { get; } = [];
 
+    /// <summary>
+    /// True once one profile-list read has succeeded. Until then an empty list is not an
+    /// account with no profiles, so the picker offers a retry instead of a first profile.
+    /// </summary>
+    public bool HasLoadedProfiles { get; private set; }
+
+    /// <summary>A read failed before any succeeded. Stays set while Try again runs.</summary>
+    public bool HasLoadFailed { get; private set; }
+
+    /// <summary>The failed read ran out of time rather than being refused.</summary>
+    public bool LoadTimedOut { get; private set; }
+
     [ObservableProperty]
     private Profile? _selectedProfile;
 
@@ -164,6 +176,8 @@ public partial class ProfileSelectViewModel : ObservableObject
             var response = await _authApi.GetProfilesAsync(cts.Token);
             if (!ReferenceEquals(_profilesCts, cts) || cts.IsCancellationRequested || !_authApi.IsCurrentContext(owner)) return;
             _capabilities = response;
+            HasLoadedProfiles = true;
+            HasLoadFailed = false;
             Profiles.Clear();
             foreach (var profile in response.Profiles)
             {
@@ -173,7 +187,12 @@ public partial class ProfileSelectViewModel : ObservableObject
         catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            if (ReferenceEquals(_profilesCts, cts) && _authApi.IsCurrentContext(owner)) ErrorMessage = ShellText(nameof(ErrorMessage), () => $"Failed to load profiles: {ShellProblem(ex, ex.Message)}");
+            if (ReferenceEquals(_profilesCts, cts) && _authApi.IsCurrentContext(owner))
+            {
+                HasLoadFailed = !HasLoadedProfiles;
+                LoadTimedOut = ex is TimeoutException or OperationCanceledException;
+                ErrorMessage = ShellText(nameof(ErrorMessage), () => $"Failed to load profiles: {ShellProblem(ex, ex.Message)}");
+            }
         }
         finally
         {
