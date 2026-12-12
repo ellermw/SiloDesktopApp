@@ -1247,6 +1247,7 @@ _webhookPlexAuthCts?.Cancel();
         ++_overlayLoadGeneration;
         _accountPassword.Deactivate();
         _showingSettingsOverview = true;
+        _homeSectionAddOwner = null;
         ActiveSettingsSection = null;
         SettingsSectionChanged?.Invoke("");
         SettingsHeaderSubtitle.Text = AppStrings.Get("web.settings.layout.subtitle");
@@ -1406,6 +1407,7 @@ _webhookPlexAuthCts?.Cancel();
         HomeScreenPanel.Visibility = tag == "HomeScreen" ? Visibility.Visible : Visibility.Collapsed;
         CardOverlaysPanel.Visibility = tag == "Interface" ? Visibility.Visible : Visibility.Collapsed;
         TitlePagesPanel.Visibility = tag == "TitlePages" ? Visibility.Visible : Visibility.Collapsed;
+        if (tag != ActiveSettingsSection) _homeSectionAddOwner = null;
         ActiveSettingsSection = tag;
         if (tag != "WatchProviders") _watchProviderRead?.Cancel();
         if (tag is "Playback" or "Subtitles")

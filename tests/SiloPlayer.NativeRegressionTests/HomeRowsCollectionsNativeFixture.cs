@@ -16,6 +16,7 @@ using SiloPlayer.Core.Models.Home;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Helpers;
 using SiloPlayer.Services;
+using SiloPlayer.ViewModels;
 using SiloPlayer.Views;
 using SiloPlayer.Views.Dialogs;
 using Windows.Graphics.Imaging;
@@ -49,11 +50,12 @@ internal static class HomeRowsCollectionsNativeFixture
             if (type != typeof(CollectionBrowsePage)) throw new InvalidOperationException("A collection card navigated outside the collection page.");
             opened.Add((CollectionBrowsePage.NavArgs)argument!); return true;
         };
-        field.SetValue(null, new Services(previous, new()
+        var overrides = new Dictionary<Type, object>
         {
             [typeof(SiloApiClient)] = client, [typeof(AuthService)] = auth, [typeof(AuthApi)] = new AuthApi(client), [typeof(HttpClient)] = http,
             [typeof(SettingsApi)] = settingsApi, [typeof(NavigationService)] = navigation, [typeof(UICustomizationService)] = new UICustomizationService(settingsApi),
-        }));
+        };
+        field.SetValue(null, new Services(previous, overrides));
         var loader = RecipeGalleryDialog.CollectionOptionsLoader;
         RecipeGalleryDialog.CollectionOptionsLoader = _ => Task.FromResult(Synthetic());
         try
@@ -70,6 +72,11 @@ internal static class HomeRowsCollectionsNativeFixture
                 await RequestRowsAsync(parent, width);
             }
             await TimedOutLoadAsync(parent);
+            // Route the Home Screen tab's profile reloads through the same wire as the gallery.
+            var settings = new SettingsService(Program.ResultDirectory);
+            var theme = new ThemeService(settings, settingsApi);
+            overrides[typeof(SettingsViewModel)] = new SettingsViewModel(settingsApi, new CatalogApi(client), new AuthApi(client),
+                new HistoryImportApi(client), new WatchProvidersApi(client), auth, theme, settings, new AccessibilityService(settings, theme));
             await DelayedAddRowAsync(parent, settingsApi, wire);
             Program.Log("PASS: row of collections on Home, Settings > Home Screen origin tags, the collections row editor and its library filter.");
         }
@@ -394,12 +401,25 @@ internal static class HomeRowsCollectionsNativeFixture
         var add = typeof(SettingsPage).GetMethod("AddHomeSectionAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
         Task Add() => (Task)add.Invoke(page, null)!;
         ContentDialog? Gallery() => Popups(parent.XamlRoot).SelectMany(popup => All<ContentDialog>(popup)).SingleOrDefault();
+        bool ShowsRequestRows()
+        {
+            if (Gallery() is not { IsLoaded: true } dialog) return false;
+            var labels = All<TextBlock>(dialog).Select(text => text.Text).ToList();
+            return labels.Any(text => text.Contains("Your Requests")) && labels.Any(text => text.Contains("Recently Requested"));
+        }
+        async Task OpenHomeAsync()
+        {
+            page.SelectSettingsSection("HomeScreen");
+            await page.ViewModel.LoadHomeSectionsCommand.ExecutionTask!.WaitAsync(TimeSpan.FromSeconds(5));
+            Check(page.ActiveSettingsSection == "HomeScreen" && page.ViewModel.HomeRowsLoadedForCurrentScope, "Home Screen did not reload editable rows");
+        }
         var retiredDelay = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tabDelay = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         parent.Children.Add(page);
         try
         {
             await Until(() => page.IsLoaded);
-            page.ViewModel.CanEditHomeSections = true;
+            await OpenHomeAsync();
             api.InvalidateRecipeCatalog();
             await api.GetRecipeCatalogAsync();
             var reads = wire.CatalogReads;
@@ -437,9 +457,37 @@ internal static class HomeRowsCollectionsNativeFixture
             Gallery()!.Hide();
             await returning.WaitAsync(TimeSpan.FromSeconds(5));
             await Until(() => Gallery() == null);
+
+            // Stay on the Settings page. The returning tab gets both recipes before the old empty read completes.
+            clock.Minutes = 15;
+            wire.CatalogDelay = tabDelay;
+            var previousTab = Add();
+            await Until(() => wire.CatalogReads == reads + 4);
+            page.SelectSettingsSection("Subtitles");
+            Check(page.ActiveSettingsSection == "Subtitles", "did not leave Home Screen");
+            await OpenHomeAsync();
+            wire.CatalogDelay = null;
+            wire.IncludeRequestRows = true;
+            var currentTab = Add();
+            await Until(ShowsRequestRows);
+            Check(wire.CatalogReads == reads + 5, "the returning tab did not start a fresh Add");
+            Gallery()!.Hide();
+            await currentTab.WaitAsync(TimeSpan.FromSeconds(5));
+            await Until(() => Gallery() == null);
+            tabDelay.SetResult();
+            await previousTab.WaitAsync(TimeSpan.FromSeconds(5));
+            Check(Gallery() == null, "a delayed Add reopened after switching tabs");
+
+            var cached = Add();
+            await Until(ShowsRequestRows);
+            Check(wire.CatalogReads == reads + 5, "the newer request recipes were not served from cache");
+            Gallery()!.Hide();
+            await cached.WaitAsync(TimeSpan.FromSeconds(5));
+            await Until(() => Gallery() == null);
         }
         finally
         {
+            tabDelay.TrySetResult();
             retiredDelay.TrySetResult();
             wire.CatalogDelay?.TrySetResult();
             Gallery()?.Hide();
@@ -622,19 +670,28 @@ internal static class HomeRowsCollectionsNativeFixture
     private sealed class Wire(Dictionary<string, byte[]> posters) : HttpMessageHandler
     {
         internal int CatalogReads;
+        internal bool IncludeRequestRows;
         internal TaskCompletionSource? CatalogDelay;
         private async Task<HttpResponseMessage> CatalogAsync(CancellationToken cancellationToken)
         {
             var delay = CatalogDelay;
+            var body = IncludeRequestRows ? """
+                {"categories":[{"category":"library_staples","recipes":[
+                  {"type":"requested_by_you","category":"library_staples","presets":[{"key":"requested_by_you","display_name":"Your Requests","default_params":{}}]},
+                  {"type":"recently_requested","category":"library_staples","presets":[{"key":"recently_requested","display_name":"Recently Requested","default_params":{}}]}
+                ]}]}
+                """ : """{"categories":[]}""";
             Interlocked.Increment(ref CatalogReads);
             if (delay != null) await delay.Task.WaitAsync(cancellationToken);
-            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"categories":[]}""", System.Text.Encoding.UTF8, "application/json") };
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json") };
         }
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var uri = request.RequestUri!;
             if (uri.AbsolutePath == "/api/v2/sections/recipes") return CatalogAsync(cancellationToken);
+            if (uri.AbsolutePath is "/api/v2/profile/sections" or "/api/v2/profile/sections/settings")
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"items":[]}""", System.Text.Encoding.UTF8, "application/json") });
             if (uri.Host == "posters.fixture")
             {
                 var key = uri.AbsolutePath.Trim('/');
