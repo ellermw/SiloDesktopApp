@@ -35,18 +35,28 @@ public sealed partial class AdminUsersPage
         };
         if (user.Flag("password_change_required"))
             password.Add(TintedBadge(T("web.admin.users.detail.header.temporaryPassword"), AdminMonitorUi.Amber500, AdminMonitorUi.Amber300));
+        var supportsBreakGlass = user.Text("role") == "admin" && AdminUsersRules.Feature(Document("external-capabilities"), "break_glass");
         var passwordActions = new LogsWrapPanel { Spacing = 8, RowSpacing = 8 };
         if (Manage)
         {
-            if (PasswordManage) passwordActions.Children.Add(Wire(ActionButton(user.Text("id") == _review.Viewer.Text("id") ? T("admin.native.users.signin.setMyPassword") : T("admin.native.users.signin.setPassword")), SetPasswordAsync));
-            if (_review.Viewer.Flag("is_owner") && user.Text("role") == "admin" && AdminUsersRules.Feature(Document("external-capabilities"), "break_glass"))
+            if (PasswordManage) passwordActions.Children.Add(Wire(ActionButton(user.Text("id") == _review.Viewer.Text("id") ? T("admin.native.users.signin.setMyPassword") : T("admin.native.users.signin.setPassword")), SetPasswordAsync, PasswordActionEnabled(user)));
+            if (_review.Viewer.Flag("is_owner") && supportsBreakGlass)
                 passwordActions.Children.Add(Wire(ActionButton(T("admin.native.users.signin.breakGlass")), EditBreakGlassAsync));
         }
         if (passwordActions.Children.Count > 0) password.Add(passwordActions);
         password.Add(Text(T("admin.native.users.signin.passwordNote"), 12, true));
         var passwordRows = new List<Border>();
         if (user.Flag("break_glass") || user.Text("role") == "admin")
-            passwordRows.Add(KeyValueRow(T("web.admin.common.adminUserSignIn.breakGlass.title"), null, YesNo(user.Flag("break_glass"))));
+        {
+            TextBlock? warning = null;
+            if (supportsBreakGlass && user.Flag("break_glass") && !user.Flag("password_login"))
+            {
+                warning = Wrapped(T("web.admin.common.adminUserSignIn.breakGlass.noPassword"), 12);
+                warning.Foreground = AdminMonitorUi.Solid(AdminMonitorUi.Amber300);
+                warning.TextAlignment = TextAlignment.Right;
+            }
+            passwordRows.Add(KeyValueRow(T("web.admin.common.adminUserSignIn.breakGlass.title"), null, YesNo(user.Flag("break_glass")), belowContent: warning));
+        }
         var passwordBody = new StackPanel();
         passwordBody.Children.Add(Body(password.ToArray()));
         if (passwordRows.Count > 0)

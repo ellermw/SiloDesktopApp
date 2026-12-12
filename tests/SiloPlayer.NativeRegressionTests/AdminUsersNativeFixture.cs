@@ -683,6 +683,27 @@ internal static class AdminUsersNativeFixture
                 && !profileCreate.Flag("library_restrictions_enabled") && profileCreate["allowed_library_ids"] is JsonArray { Count: 0 }, "Add profile sends the name, the kids and library settings, and what was chosen");
             Check(profileCreate.ContainsKey("avatar") && profileCreate.Text("avatar").StartsWith("preset:", StringComparison.Ordinal), "Add profile sends the preset that was picked");
             await InvokeAsync(FindButton(users, "Sign-in")); await SettledAsync(() => Ready(users) && shell.CurrentRequest.Get("tab") == "sign-in");
+            server.Target["break_glass"] = true; server.Target["password_login"] = false; server.Version++;
+            await InvokeAsync(FindButton(users, "Reload / review current server state")); await SettledAsync(() => Ready(users));
+            Check(HasBreakGlassWarning(users), "the owner sees the break-glass warning without opening the editor");
+            await InvokeAsync(FindButton(users, "Set account password"));
+            await SettledAsync(() => Field(users, "_dialog") is ContentDialog);
+            var setupDialog = (ContentDialog)Field(users, "_dialog")!;
+            Descendants((DependencyObject)setupDialog.Content).OfType<PasswordBox>().Single().Password = "Synthetic-Fixture-Password-1!";
+            await SettledAsync(() => setupDialog.IsPrimaryButtonEnabled);
+            var writesBeforeSetup = server.Writes;
+            server.Target["enabled"] = false; server.Version++;
+            await InvokeAsync(DialogButton(window, "PrimaryButton"));
+            await SettledAsync(() => Texts(setupDialog).Contains(AdminUsersText.T("web.admin.users.detail.header.disabledNotice")));
+            Check(!setupDialog.IsPrimaryButtonEnabled && server.Writes == writesBeforeSetup, "disabling the account during password setup prevents the write");
+            await CloseDialogAsync(users, "Password setup on a newly disabled account");
+            await InvokeAsync(FindButton(users, "Reload / review current server state")); await SettledAsync(() => Ready(users));
+            Check(FindButton(users, "Set account password") is { IsEnabled: false }, "Sign-in disables password setup for a disabled account");
+            server.Target["enabled"] = true; server.Target["password_login"] = true; server.Version++;
+            await InvokeAsync(FindButton(users, "Reload / review current server state")); await SettledAsync(() => Ready(users));
+            Check(!HasBreakGlassWarning(users), "the break-glass warning disappears when password login is enabled");
+            server.Target["break_glass"] = false; server.Version++;
+            await InvokeAsync(FindButton(users, "Reload / review current server state")); await SettledAsync(() => Ready(users));
             foreach (var action in new[] { "Configure break-glass", "Link external identity" })
             { await InvokeAsync(FindButton(users, action)); await CloseDialogAsync(users, action); }
             var unlinkConfirm = await OpenConfirmAsync(window, users, "Unlink Synthetic provider", "confirm-unlink", "Unlink Synthetic provider?", "Unlink", true, "", "Target can no longer sign in with this provider account.");
@@ -1181,6 +1202,9 @@ internal static class AdminUsersNativeFixture
         Program.Log("PASS: " + name + " captured (" + bitmap.PixelWidth + "x" + bitmap.PixelHeight + ")");
     }
 
+    private static bool HasBreakGlassWarning(DependencyObject root) => Descendants(root).OfType<TextBlock>()
+        .Any(line => line.Text == "This account can't sign in with a password, so it can't act as break-glass.");
+
     /// <summary>The Users page family at the widths the owner reviews, drawn from synthetic data and written under the run's result directory.</summary>
     private static async Task ScreenshotsAsync(Window window, AdminUsersPage users, Server server)
     {
@@ -1290,9 +1314,12 @@ internal static class AdminUsersNativeFixture
             var viewerId = review.Viewer["id"]!.DeepClone();
             var viewerOwner = review.Viewer["is_owner"]!.DeepClone();
             var passwordLogin = review.User["password_login"]!.DeepClone();
+            var originalRole = review.User["role"]!.DeepClone();
+            var originalBreakGlass = review.User["break_glass"]!.DeepClone();
             try
             {
                 review.Viewer["id"] = "2"; review.Viewer["is_owner"] = false; review.User["password_login"] = false;
+                review.User["role"] = "admin"; review.User["break_glass"] = true;
                 typeof(AdminUsersPage).GetMethod("RenderAt", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(users, null);
                 foreach (var width in new[] { 1440, 560 })
                 {
@@ -1301,12 +1328,14 @@ internal static class AdminUsersNativeFixture
                     await Task.Delay(500);
                     var card = Descendants(body).OfType<FrameworkElement>().First(element => AutomationProperties.GetAutomationId(element) == "UsersSignInPassword");
                     Check(Descendants(card).OfType<TextBlock>().Any(line => line.Text == "Ask the server owner to set a Silo password for your account."), "password card explains the owner-only restriction");
+                    Check(HasBreakGlassWarning(card) && FindButton(card, "Configure break-glass") == null, "a non-owner admin sees the break-glass warning but cannot edit break-glass");
                     await CaptureAsync(card, $"users-signin-owner-only-{width}.png");
                 }
             }
             finally
             {
                 review.Viewer["id"] = viewerId; review.Viewer["is_owner"] = viewerOwner; review.User["password_login"] = passwordLogin;
+                review.User["role"] = originalRole; review.User["break_glass"] = originalBreakGlass;
             }
             // Who sets the access group (official #5824): every state of the lines under the Access group value, wide and narrow.
             {
