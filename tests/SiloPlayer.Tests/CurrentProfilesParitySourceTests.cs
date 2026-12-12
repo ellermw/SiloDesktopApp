@@ -48,14 +48,15 @@ public sealed class CurrentProfilesParitySourceTests
     }
 
     [Fact]
-    public void ProfileAvatarApiUsesCurrentReturningEndpoints()
+    public void ProfileAvatarApiUsesTheCurrentEndpoints()
     {
         var api = ReadRepoFile("src", "SiloPlayer.Core", "Api", "AuthApi.cs");
         var client = ReadRepoFile("src", "SiloPlayer.Core", "Api", "SiloApiClient.cs");
 
         Assert.Contains("/avatar", api);
         Assert.Contains("PutMultipartAsync<Profile>", api);
-        Assert.Contains("DeleteReturningAsync<Profile>", api);
+        // The avatar delete answers 204, so it reads no profile from the answer (SiloApiClientTests covers the behaviour).
+        Assert.DoesNotContain("DeleteReturningAsync<Profile>", api);
         Assert.Contains("public async Task<T> PutMultipartAsync<T>", client);
     }
 

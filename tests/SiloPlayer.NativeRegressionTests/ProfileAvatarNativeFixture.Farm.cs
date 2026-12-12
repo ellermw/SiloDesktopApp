@@ -225,12 +225,16 @@ internal static partial class ProfileAvatarNativeFixture
             var saved = new JsonObject { ["id"] = "p2", ["name"] = "Avery", ["avatar"] = avatar, ["avatar_source"] = source, ["avatar_url"] = url };
             var form = (IDisposable)type.GetConstructors(Hidden).Single().Invoke([saved, false, Array.Empty<JsonObject>(), new AdminProfileSupport(false, false, false, true), client, null]);
             object Part(string name) => type.GetField(name, Hidden)!.GetValue(form)!;
-            await Task.Delay(900);
             var circle = (Ellipse)Part("_previewImage");
             var initial = (TextBlock)Part("_initial");
-            var shown = circle.Visibility == Visibility.Visible;
-            Check(((TextBlock)Part("_previewLabel")).Text == caption && shown == picture && initial.Visibility == (picture ? Visibility.Collapsed : Visibility.Visible)
-                && (!picture || Loaded(circle)), $"Admin preview of {avatar} ({url ?? "no address"}) is wrong");
+            bool Right() => ((TextBlock)Part("_previewLabel")).Text == caption && (picture ? Loaded(circle) && initial.Visibility == Visibility.Collapsed
+                : circle.Visibility == Visibility.Collapsed && initial.Visibility == Visibility.Visible);
+            // A picture that should fail is given time to fail; one that should open is waited for.
+            await Task.Delay(900);
+            for (var wait = 0; wait < 100 && !Right(); wait++) await Task.Delay(50);
+            var outcome = circle.Fill is ImageBrush { ImageSource: { } source_ } ? SiloPlayer.Converters.UrlToImageSourceConverter.GetLoadOutcome(source_) : null;
+            Check(Right(), $"Admin preview of {avatar} ({url ?? "no address"}) is wrong: caption={((TextBlock)Part("_previewLabel")).Text}, picture={circle.Visibility}, "
+                + $"initials={initial.Visibility}, fill={circle.Fill != null}, outcome={(outcome == null ? "none" : outcome.IsCompletedSuccessfully ? outcome.Result.ToString() : outcome.Status.ToString())}");
             form.Dispose();
         }
         Program.Log("PASS: admin profile preview shows initials until a picture opens and captions an unaddressable upload as initials.");
