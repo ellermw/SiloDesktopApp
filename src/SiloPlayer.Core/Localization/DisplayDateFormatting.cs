@@ -29,7 +29,7 @@ public static class DisplayDateFormatting
         var hourEnd = 0;
         var minuteEnd = 0;
         var separator = ":";
-        foreach (Match field in Regex.Matches(pattern, """\\.|'[^']*'|"[^"]*"|[Hh]+|m+|s+"""))
+        foreach (Match field in Regex.Matches(pattern, """\\.|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|[Hh]+|m+|s+"""))
         {
             switch (field.Value[0])
             {
@@ -40,6 +40,14 @@ public static class DisplayDateFormatting
                     break;
                 case 's': return local.ToString(field.Length == 1 ? pattern.Insert(field.Index, "s") : pattern, culture);
             }
+        }
+        // An hour label cannot separate minutes from seconds. Use a numeric clock
+        // rather than guessing the units, even if the culture's ':' expands to a label.
+        var unitSeparator = culture.DateTimeFormat.TimeSeparator.Any(char.IsLetterOrDigit);
+        if (separator.Any(char.IsLetterOrDigit) || (separator == ":" && unitSeparator))
+        {
+            var numeric = hourEnd > 0 && pattern[hourEnd - 1] == 'h' ? "h:mm:ss tt" : "HH:mm:ss";
+            return local.ToString(unitSeparator ? numeric.Replace(":", "':'") : numeric, culture);
         }
         var withSeconds = minuteEnd > 0 ? pattern.Insert(minuteEnd, separator + "ss")
             : hourEnd > 0 ? pattern.Insert(hourEnd, ":mm:ss") : "HH:mm:ss";
