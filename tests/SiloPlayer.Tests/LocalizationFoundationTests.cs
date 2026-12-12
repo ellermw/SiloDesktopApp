@@ -182,12 +182,39 @@ public sealed class AppLanguageMatchingTests
     public void CanonicalizationIsForComparisonOnly(string value, string? expected)
         => Assert.Equal(expected, AppLanguageMatcher.Canonicalize(value));
 
-    [Fact]
-    public void ResolvingAliasesDoesNotRewriteTheStoredTag()
+    [Theory]
+    [InlineData("POR_Latn_620", "pt-PT")]
+    [InlineData("por-PT-u-ca-gregory", "pt-PT")]
+    [InlineData("heb-IL-x-a", "he")]
+    [InlineData("heb-IL-1996-a-test-u-nu-latn-x-local", "he")]
+    [InlineData("por-PT-t-es-419-h0-hybrid", "pt-PT")]
+    public void ResolvingAliasesDoesNotRewriteTheStoredTag(string stored, string expected)
     {
-        var resolution = AppLocaleResolution.Resolve("POR_Latn_620", ["en"], "en-US");
-        Assert.Equal("pt-PT", resolution.Language);
-        Assert.Equal("POR_Latn_620", resolution.StoredTag);
+        Assert.Equal(expected, AppLanguageMatcher.MatchShipped(stored));
+        var resolution = AppLocaleResolution.Resolve(stored, ["en"], "en-US");
+        Assert.Equal(expected, resolution.Language);
+        Assert.Equal(stored, resolution.StoredTag);
+    }
+
+    [Theory]
+    [InlineData("heb-IL-x")]
+    [InlineData("por-PT-u")]
+    [InlineData("heb-IL-US")]
+    [InlineData("por-PT-Latn")]
+    [InlineData("heb-IL-posix-POSIX")]
+    [InlineData("por-PT-a-x-local")]
+    [InlineData("heb-IL-u-ca-gregory-U-nu-latn")]
+    [InlineData("por-PT-u-12")]
+    [InlineData("heb-IL-t-en-h0")]
+    public void MalformedAliasesAreUnsupportedAndFallBackToTheDevice(string stored)
+    {
+        Assert.Null(AppLanguageMatcher.Canonicalize(stored));
+        Assert.Null(AppLanguageMatcher.MatchShipped(stored));
+        var resolution = AppLocaleResolution.Resolve(stored, ["de-DE"], "de-DE");
+        Assert.Equal("de", resolution.Language);
+        Assert.False(resolution.IsRightToLeft);
+        Assert.True(resolution.StoredTagUnsupported);
+        Assert.Equal(stored, resolution.StoredTag);
     }
 
     [Fact]

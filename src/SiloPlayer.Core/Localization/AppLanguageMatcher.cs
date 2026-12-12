@@ -70,8 +70,8 @@ public static class AppLanguageMatcher
     private static readonly HashSet<string> TraditionalChineseRegions = new(StringComparer.Ordinal) { "TW", "HK", "MO" };
 
     /// <summary>
-    /// The canonical form of a language tag, or null when it is not one (an
-    /// empty value, or a primary subtag that is not 2–3 letters). Only for
+    /// The canonical form of a structurally valid language tag with a
+    /// 2–3 letter primary subtag, or null otherwise. Only for
     /// comparison and display; stored values are never rewritten by reading.
     /// </summary>
     public static string? Canonicalize(string? value)
@@ -87,16 +87,78 @@ public static class AppLanguageMatcher
         if (LanguageAliases.TryGetValue(language, out var replacement)) language = replacement;
         var result = new List<string> { language };
         var index = 1;
-        if (index < parts.Length && parts[index].Length == 4 && parts[index].All(char.IsAsciiLetter))
+        if (index < parts.Length && IsScript(parts[index]))
             result.Add(char.ToUpperInvariant(parts[index][0]) + parts[index++][1..].ToLowerInvariant());
-        if (index < parts.Length && (parts[index].Length == 2 && parts[index].All(char.IsAsciiLetter)
-                                     || parts[index].Length == 3 && parts[index].All(char.IsAsciiDigit)))
+        if (index < parts.Length && IsRegion(parts[index]))
         {
             var region = parts[index++].ToUpperInvariant();
             result.Add(RegionAliases.GetValueOrDefault(region, region));
         }
+        if (index < parts.Length && !IsValidSuffix(parts, index)) return null;
         for (; index < parts.Length; index++) result.Add(parts[index].ToLowerInvariant());
         return string.Join('-', result);
+    }
+
+    private static bool IsScript(string part) => part.Length == 4 && part.All(char.IsAsciiLetter);
+
+    private static bool IsRegion(string part) => part.Length == 2 && part.All(char.IsAsciiLetter)
+                                                 || part.Length == 3 && part.All(char.IsAsciiDigit);
+
+    private static bool ReadVariants(ReadOnlySpan<string> parts, ref int index)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        while (index < parts.Length && (parts[index].Length >= 5 || parts[index].Length == 4 && char.IsAsciiDigit(parts[index][0])))
+            if (!seen.Add(parts[index++])) return false;
+        return true;
+    }
+
+    // All subtags already contain 1–8 ASCII letters or digits. Check their order
+    // and payloads before matching just the language, script and region.
+    private static bool IsValidSuffix(string[] parts, int index)
+    {
+        if (!ReadVariants(parts, ref index)) return false;
+        var singletons = new HashSet<char>();
+        while (index < parts.Length)
+        {
+            var part = parts[index++];
+            if (part.Length != 1 || index == parts.Length) return false;
+            var singleton = char.ToLowerInvariant(part[0]);
+            if (singleton == 'x') return true; // Private use consumes the rest, even one-character subtags.
+            if (!singletons.Add(singleton)) return false;
+            var start = index;
+            while (index < parts.Length && parts[index].Length > 1)
+            {
+                var subtag = parts[index++];
+                // Two-character Unicode locale keys must end in a letter.
+                if (singleton == 'u' && subtag.Length == 2 && !char.IsAsciiLetter(subtag[1])) return false;
+            }
+            if (index == start) return false;
+            if (singleton == 't' && !IsValidTransform(parts.AsSpan(start, index - start))) return false;
+        }
+        return true;
+    }
+
+    // A transformed-content extension has an optional source locale followed
+    // by zero or more letter-digit keys, each with at least one value.
+    private static bool IsValidTransform(ReadOnlySpan<string> parts)
+    {
+        var index = 0;
+        if (parts[0].All(char.IsAsciiLetter))
+        {
+            if (parts[0].Length == 4) return false;
+            index++;
+            if (index < parts.Length && IsScript(parts[index])) index++;
+            if (index < parts.Length && IsRegion(parts[index])) index++;
+            if (!ReadVariants(parts, ref index)) return false;
+        }
+        while (index < parts.Length)
+        {
+            var key = parts[index++];
+            if (key.Length != 2 || !char.IsAsciiLetter(key[0]) || !char.IsAsciiDigit(key[1])) return false;
+            if (index == parts.Length || parts[index].Length < 3) return false;
+            while (index < parts.Length && parts[index].Length >= 3) index++;
+        }
+        return true;
     }
 
     /// <summary>
@@ -129,8 +191,8 @@ public static class AppLanguageMatcher
         var parts = canonical.Split('-');
         var language = parts[0];
         string? script = parts.Length > 1 && parts[1].Length == 4 && char.IsAsciiLetterUpper(parts[1][0]) ? parts[1] : null;
-        var region = parts.Skip(script == null ? 1 : 2).FirstOrDefault(part => part.Length == 2 && part.All(char.IsAsciiLetterUpper)
-                                                                               || part.Length == 3 && part.All(char.IsAsciiDigit));
+        var regionIndex = script == null ? 1 : 2;
+        var region = regionIndex < parts.Length && IsRegion(parts[regionIndex]) ? parts[regionIndex] : null;
         if (script == null)
         {
             if (language == "zh") script = region != null && TraditionalChineseRegions.Contains(region) ? "Hant" : "Hans";
