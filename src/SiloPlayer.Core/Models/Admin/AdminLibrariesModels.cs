@@ -23,6 +23,8 @@ public sealed class AdminLibrary
     public bool IntroDetectionEnabled { get; set; }
     public bool TrickplayEnabled { get; set; }
     public bool TrickplaySupported { get; set; }
+    /// <summary>Whether FFmpeg makes previews no sidecar provides. Null: a server without seek-preview sidecars.</summary>
+    public bool? TrickplayGenerate { get; set; }
     public bool BoxSetsEnabled { get; set; }
     public int BoxSetMinMovies { get; set; }
     public bool BoxSetsInSearch { get; set; }
@@ -58,6 +60,7 @@ public sealed class AdminLibraryCapabilities
     public string State { get; set; } = "";
     public bool Trickplay { get; set; }
     public bool TrickplaySupported { get; set; }
+    public bool TrickplaySidecars { get; set; }
 }
 
 /// <summary>v2 <c>LibraryRealtimeMonitoring</c>.</summary>
@@ -90,6 +93,9 @@ public sealed class AdminTrickplayLibrary
     public long Ready { get; set; }
     public long Unusable { get; set; }
     public long SheetBytes { get; set; }
+    /// <summary>Pending files with no usable sidecar, which this library will not generate.</summary>
+    public long AwaitingSidecar { get; set; }
+    public bool? TrickplayGenerate { get; set; }
 }
 
 public sealed class AdminTrickplayLibraries
