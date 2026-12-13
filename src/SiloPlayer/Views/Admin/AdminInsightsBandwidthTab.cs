@@ -33,7 +33,7 @@ internal sealed class AdminInsightsBandwidthTab(AdminInsightsPage page) : AdminI
         var notice = B.Notice(data);
         return AdminInsightsLayout.Stack(
             notice == null ? null : AdminInsightsUi.Notice(notice),
-            AdminInsightsLayout.KpiGrid(B.Kpis(data)),
+            AdminInsightsLayout.KpiGrid(B.Kpis(data, SiloPlayer.Helpers.DateTimeDisplay.FormatInsightsTimestamp)),
             ChartCard(data),
             data.HasRemoteNodes ? NodesCard(data) : null);
     }

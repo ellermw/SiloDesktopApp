@@ -22,7 +22,7 @@ public static class AdminInsightsBandwidthPresentation
             ? AdminInsightsText.T("web.admin.insights.coverage.metricsStart", ("since", AdminInsightsRules.FormatShortCalendarDate(data.OldestMetricAt)))
             : null;
 
-    public static IReadOnlyList<AdminInsightsKpi> Kpis(AdminInsightsBandwidth data)
+    public static IReadOnlyList<AdminInsightsKpi> Kpis(AdminInsightsBandwidth data, Func<DateTimeOffset, string>? formatTimestamp = null)
     {
         var summary = data.Summary;
         var known = summary.RemoteSessions + summary.LocalSessions;
@@ -35,7 +35,7 @@ public static class AdminInsightsBandwidthPresentation
                         ("downloads", DashboardFormat.DataTotal(summary.DownloadEgressBytes)))),
             new(AdminInsightsText.T("web.admin.insights.bandwidth.kpi.peakEgress"), DashboardFormat.Mbps(summary.PeakEgressKbps / 1000d),
                 string.IsNullOrEmpty(summary.PeakEgressAt) ? Dash
-                    : AdminInsightsText.T("web.admin.insights.bandwidth.kpi.peakEgressAt", ("date", AdminInsightsRules.FormatShortTimestamp(summary.PeakEgressAt))),
+                    : AdminInsightsText.T("web.admin.insights.bandwidth.kpi.peakEgressAt", ("date", AdminInsightsRules.FormatShortTimestamp(summary.PeakEgressAt, format: formatTimestamp))),
                 ActivityTone.Info),
             new(AdminInsightsText.T("web.admin.insights.bandwidth.kpi.dailyAverage"), DashboardFormat.DataTotal(summary.AvgDailyBytes),
                 AdminInsightsText.T("web.admin.insights.bandwidth.kpi.dailyAverageSub", AdminInsightsText.Count(summary.ActiveDays))),

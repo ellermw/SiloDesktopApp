@@ -34,7 +34,7 @@ internal sealed class AdminInsightsPlaybackTab(AdminInsightsPage page) : AdminIn
         var notice = WatchTimeNotice(data);
         return AdminInsightsLayout.Stack(
             notice == null ? null : AdminInsightsUi.Notice(notice),
-            AdminInsightsLayout.KpiGrid(Kpis(data)),
+            AdminInsightsLayout.KpiGrid(Kpis(data, SiloPlayer.Helpers.DateTimeDisplay.FormatInsightsTimestamp)),
             VolumeCard(data),
             AdminInsightsLayout.TwoUp(HeatmapCard(data), PeakCard(data, filters)),
             AdminInsightsLayout.TwoUp(ViewingCard(data, weekday: true), ViewingCard(data, weekday: false)),
