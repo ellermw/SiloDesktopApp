@@ -87,6 +87,33 @@ A review of the stable build for performance, stability, security and maintainab
 
 **Not verified:** nothing was run in a started app or against a live server; the fixes rest on unit tests, source tests and the native fixtures above. `govulncheck` and `go mod verify` were not run (the commands were refused by the session's permission check). No installer was built or run. Admin pages, startup partials and `NavigationService` were not reviewed in depth.
 
+# December 12, later — Follow-up to the parity pass, official Silo Server `160465c75` (#584 to #586)
+
+This continues the December 12 parity entry (record PR #583, official `7fc2ead30`). It sits here, below the December 10 code review, only so that it does not touch the lines #583 adds at the top of this file.
+
+**The checkpoint for the next parity pass is official `Silo-Server/silo-server` main `160465c753de1e19ccd8d1729715244b9b23628c`**, six commits after `7fc2ead30310e6da9d7721e558b0ffe37088cf0c`. Desktop base for all three PRs: Beta `71b7f544f414ed5f27c93e4928e6dc0d773ca997`.
+
+| PR | Branch, head at submission | Change | Official |
+|---|---|---|---|
+| #584 | `t3/playback-recovery-evidence` `0bf6be42b` | `plan_summary` carries `clean_played_ms` and `headroom_kbps`; in-flight summaries are awaited up to 1000 ms before a start and a connection read; the kept connection reading gets the server's probe replacement | #6136 (`c219110a7`), the half the December 12 entry lists as not done |
+| #585 | `t3/metadata-actions-in-selected-library` `fe7b48aff` | Item refresh and reset send `library_id`; Edit Metadata reads in the selected library; no match hints during an apply | #6268 (`80b6c9869`) |
+| #586 | `t3/admin-libraries-create-with-providers` `8b89fb2d7` | A changed provider chain goes in the create-library request as `providers` | #6268 (`80b6c9869`) |
+
+Compared and needing no desktop change (server-side only): #6263 (`0462d07ea`), #6274 (`431c94e5a`), #6276 (`fc9476cd0`), #6278 (`8ab17fb6e`), #6279 (`160465c75`).
+
+Notes for later work:
+
+- **Headroom is measured only where the app sees the server's bytes**: completed HLS media segments in `HlsProxy` and sustained original-file range responses in `DirectStreamRelay`. Signed direct reads pulled by mpv, sequential remux and direct connections through the helper send no `headroom_kbps`. Measuring a direct connection would need the Go helper to report it.
+- **Older servers and closed request schemas**: neither `library_id` on item refresh nor `providers` on library create has a capability flag. The app sends the member and, on a 422 naming it as `unknown_field`, repeats the request once without it and leaves it out for that server and sign-in until restart (`MediaMaintenanceApi.RefreshInLibraryAsync`, `AdminLibrariesApi.CreateWithProvidersAsync`).
+- **Left as is in #584**: the kept-reading replacement is applied just before the summary is sent, which can still be dropped; clean time is accrued from one-second samples.
+- **Fails on unchanged Beta `71b7f544f`**: native `match-split-scope` and `media-tools-dialogs` stop at "The marker version picker uses the saved Extra Large text scale."
+
+Workers and review: #584 by GPT-6.2 Sol (high), one read-only review by Claude Opus 5.5 (high) whose three confirmed findings were fixed before submission and not reviewed again; #585 and #586 by Claude Sonnet 5.5 (high), no review before submission. Efforts are as requested.
+
+Verification (D: verification checkout, targeted): #584 `dec12-recovery-2` on head, unit 206 passed 0 failed, native `buffering-gate` 3/0, `oct24-connection` 2/0, `oct24-connection-transport` 2/0, `playback-startup-failure` 2/0, `playback-startup-timeout` 2/0. #585 `dec12-libscope-1` on head, unit 1,842/0, native `metadata-workspace` 12/0, `conditional-editors` 38/0, `match-split-scope` 33 passed 1 failed (the Beta failure above); `media-tools-dialogs` 62/0 only on a throwaway commit that skips the failing fixture. #586 unit 298/0 on head; native `admin-libraries` 1,103/0 one commit before head (head adds a test import only).
+
+Limits: nothing ran against a real server, an older server or a slow network; no full unit or native suite was run; whether a learned limit actually lifts after clean playback has not been observed.
+
 # December 10 — Parity pass against official Silo Server `6fe738191`
 
 Official `Silo-Server/silo-server` main was fetched at `6fe738191e7195535e09c2778cc61d7331702ef6` (December 10). The previous pass reviewed `82d2a3b42`, and #513 to #521 from it have all merged, so that is the checkpoint this range starts from: 58 commits. Branches were cut from Beta `4823a13969437dd19d5d4764a35a8896ba2f07ae` (1.2.2599-beta.1). No version was changed by these PRs and no release was made by this pass.
