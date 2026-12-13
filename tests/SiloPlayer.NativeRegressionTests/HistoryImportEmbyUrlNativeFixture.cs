@@ -31,7 +31,7 @@ internal static class HistoryImportEmbyUrlNativeFixture
         client.SetBaseUrl("https://emby-url-fixture.invalid");
         var auth = new AuthService(client, new AuthApi(client));
         auth.SetTokens("fixture-token", "fixture-refresh", 86400);
-        auth.SetCurrentUser(new() { Id = "fixture", Role = "user" });
+        auth.SetCurrentUser(new() { Id = "42", Role = "user" });
         auth.SelectProfile("primary-fixture", profile: new() { Id = "primary-fixture", Name = "Primary", IsPrimary = true });
         var settings = new SettingsService(Path.Combine(Program.ResultDirectory, "emby-url-settings"));
         var api = new SettingsApi(client);
@@ -156,6 +156,8 @@ internal static class HistoryImportEmbyUrlNativeFixture
             using (var body = JsonDocument.Parse(handler.RunBody!))
                 Check(body.RootElement.GetProperty("password").GetString() == "", "an account with no password sends an empty one");
 
+            await CheckRunReconciliationAsync(page, vm, client, handler, start);
+
             // The server stops supporting it while Server URL is chosen: the page falls back to Connect.
             handler.Capability = """{"state":"available","allowed":true,"revision":4,"plex_connection_fallback":true,"max_plex_connections":8,"emby_custom_server":false}""";
             await Reload(vm);
@@ -200,6 +202,51 @@ internal static class HistoryImportEmbyUrlNativeFixture
             Check(olderTexts.Contains("Favorites") && olderTexts.Contains("Skipped") && !olderTexts.Contains("Ratings"),
                 "an older-server run without ratings_imported hides the Ratings metric card");
 
+            using var completedEvent = JsonDocument.Parse("""{"id":"run-realtime","user_id":42,"profile_id":"primary-fixture","source_type":"jellyfin","status":"completed","fetched":10,"matched":8,"created_at":"2026-12-09T10:00:00Z"}""");
+            using var lateEvent = JsonDocument.Parse("""{"id":"run-realtime","user_id":42,"profile_id":"primary-fixture","source_type":"jellyfin","status":"running","fetched":10,"matched":3,"created_at":"2026-12-09T10:00:00Z"}""");
+            handler.DetailResponse = lateEvent.RootElement.GetRawText();
+            var failedLookup = handler.DetailGate = new RequestGate { Status = HttpStatusCode.ServiceUnavailable };
+            Invoke(page, "OnImportEventFrame", "history_import", "history_import.completed", completedEvent.RootElement);
+            Invoke(page, "OnImportEventFrame", "history_import", "history_import.updated", lateEvent.RootElement);
+            var eventProcessed = new TaskCompletionSource();
+            page.DispatcherQueue.TryEnqueue(() => eventProcessed.SetResult());
+            await eventProcessed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            await failedLookup.Entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            handler.DetailGate = null;
+            failedLookup.Release.SetResult();
+            Check(vm.ImportRuns.All(run => run.Id != "run-realtime"), "an unknown completion stays private until a personal read succeeds");
+            await Until(() => vm.DisplayRun?.Id == "run-realtime");
+            Check(vm.DisplayRun is { Id: "run-realtime", Status: "completed", Matched: 8 }
+                && vm.ImportRuns.Single(run => run.Id == "run-realtime") is { Status: "completed", Matched: 8 }
+                && Descendants(summary).OfType<TextBlock>().Any(t => t.Text == "Completed"),
+                "a late running event leaves the finished history import and its progress in place");
+
+            auth.SetCurrentUser(new() { Id = "42", Role = "admin" });
+            handler.DetailResponse = """{"id":"own","user_id":"42","profile_id":"primary-fixture","source_type":"plex","status":"running","created_at":"2026-12-10T10:00:00Z"}""";
+            var reads = handler.DetailReads;
+            using var snapshot = JsonDocument.Parse("""[{"id":"own","user_id":42,"profile_id":"primary-fixture","source_type":"plex","status":"running","matched":4,"created_at":"2026-12-10T10:00:00Z"},{"id":"foreign","user_id":77,"profile_id":"primary-fixture","status":"running"}]""");
+            Invoke(page, "OnImportEventSnapshot", "history_import", snapshot.RootElement);
+            await Until(() => vm.DisplayRun?.Id == "own");
+            vm.ApplyImportRunUpdate(new() { Id = "own", UserId = 77, ProfileId = "primary-fixture", Status = "completed" });
+            vm.ApplyImportRunUpdate(new() { Id = "own", UserId = 42, ProfileId = "different", Status = "completed" });
+            Check(vm.DisplayRun is { Id: "own", Status: "running", Matched: 4 } && handler.DetailReads == reads + 1
+                && vm.ImportRuns.All(run => run.Id != "foreign"), "administrator events only update verified personal runs with the same account and profile");
+
+            var staleList = handler.ListGate = new RequestGate();
+            var pendingList = vm.LoadImportRunsCommand.ExecuteAsync(null);
+            await staleList.Entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            handler.RunsResponse = """{"items":[{"id":"own","user_id":"42","profile_id":"primary-fixture","source_type":"plex","status":"completed","matched":8,"created_at":"2026-12-10T10:00:00Z"}],"page":{"has_more":false}}""";
+            using var empty = JsonDocument.Parse("[]");
+            Check(client.TryInvalidateAccessContext(client.CaptureContext(), out _, transportCatchUp: true),
+                "transport catch-up retires the pre-reconnect requests");
+            Invoke(page, "OnImportEventSnapshot", "history_import", empty.RootElement);
+            handler.ListGate = null;
+            page.DispatcherQueue.TryEnqueue(() => staleList.Release.SetResult());
+            await pendingList.WaitAsync(TimeSpan.FromSeconds(3));
+            await Until(() => vm.DisplayRun is { Id: "own", Status: "completed", Matched: 8 });
+            Check(vm.ImportRuns.Single(run => run.Id == "own").IsTerminal,
+                "an empty reconnect snapshot refreshes personal history for a completion missed offline");
+
             Program.Log("History import Server URL: capability, modes, form, request, error scope, cleared password, fallback and ratings count passed.");
         }
         finally
@@ -208,6 +255,162 @@ internal static class HistoryImportEmbyUrlNativeFixture
             await Task.Delay(100);
             field.SetValue(null, previous);
         }
+    }
+
+    private static async Task CheckRunReconciliationAsync(SettingsPage page, SettingsViewModel vm, SiloApiClient client, ImportHandler handler, Button start)
+    {
+        handler.RunsResponse = """{"items":[{"id":"run-fixture","user_id":"42","profile_id":"primary-fixture","source_type":"emby","status":"running","created_at":"2026-12-01T10:00:00Z"}],"page":{"has_more":false}}""";
+        await Reload(vm);
+        handler.RunsResponse = """{"items":[],"page":{"has_more":false}}""";
+        var list = handler.ListGate = new RequestGate();
+        var refresh = vm.LoadImportRunsCommand.ExecuteAsync(null);
+        await list.Entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        handler.StartResponse = """{"id":"second","user_id":"42","profile_id":"primary-fixture","source_type":"emby","status":"queued","created_at":"2026-12-02T10:00:00Z"}""";
+        await vm.StartImportCommand.ExecuteAsync(null);
+        vm.ApplyImportRunUpdate(new() { Id = "run-fixture", UserId = 42, ProfileId = "primary-fixture", SourceType = "emby",
+            Status = "running", Fetched = 5, CreatedAt = "2026-12-01T10:00:00Z" });
+        list.Release.SetResult();
+        await refresh;
+        handler.ListGate = null;
+        Check(vm.ImportRuns.Select(run => run.Id).SequenceEqual(["second", "run-fixture"]) && vm.ImportRuns[1].Fetched == 5
+            && vm.SelectedRunId == "second" && ReferenceEquals(vm.DisplayRun, vm.ImportRuns[0]),
+            "a delayed list keeps the advanced row and the intervening successful start selected and newest first");
+
+        const string started = "2026-12-02T10:01:00Z";
+        vm.ApplyImportRunUpdate(new() { Id = "second", UserId = 42, ProfileId = "primary-fixture", Status = "running", Fetched = 10, StartedAt = started });
+        handler.DetailResponse = """{"id":"second","user_id":"42","profile_id":"primary-fixture","source_type":"emby","status":"queued","fetched":10,"started_at":"2026-12-02T10:01:00Z","created_at":"2026-12-02T10:00:00Z"}""";
+        var reads = handler.DetailReads;
+        for (int i = 0; i < 3; i++)
+            vm.ApplyImportRunUpdate(new() { Id = "second", UserId = 42, ProfileId = "primary-fixture", Status = "queued", Fetched = 10, StartedAt = started });
+        Check(vm.DisplayRun?.Status == "running", "a socket requeue waits for confirmation");
+        await Until(() => vm.DisplayRun?.Status == "queued");
+        var summary = (StackPanel)page.FindName("RunSummaryContainer");
+        Check(handler.DetailReads == reads + 1 && vm.DisplayRun?.StartedAt == started && Descendants(summary).OfType<TextBlock>().Any(t => t.Text == "Queued"),
+            "one personal read confirms a checkpoint requeue without any further events");
+
+        var queuedResponse = handler.DetailResponse;
+        handler.DetailResponse = queuedResponse.Replace("queued", "running");
+        var restart = handler.DetailGate = new RequestGate();
+        vm.ApplyImportRunUpdate(new() { Id = "second", UserId = 42, ProfileId = "primary-fixture", Status = "running", Fetched = 10, StartedAt = started });
+        await restart.Entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        vm.ApplyImportRunUpdate(new() { Id = "second", UserId = 42, ProfileId = "primary-fixture", Status = "queued", Fetched = 10, StartedAt = started });
+        var secondQueue = vm.DisplayRun;
+        handler.DetailResponse = queuedResponse;
+        var recheck = handler.DetailGate = new RequestGate();
+        restart.Release.SetResult();
+        await recheck.Entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Check(ReferenceEquals(vm.DisplayRun, secondQueue) && vm.DisplayRun?.Status == "queued",
+            "a delayed restart read cannot replace a newer checkpoint requeue while it is rechecked");
+        handler.DetailGate = null;
+        recheck.Release.SetResult();
+        await Until(() => !ReferenceEquals(vm.DisplayRun, secondQueue) && vm.DisplayRun?.Status == "queued");
+
+        vm.ApplyImportRunUpdate(new() { Id = "second", UserId = 42, ProfileId = "primary-fixture", Status = "running", Fetched = 11, StartedAt = started });
+        handler.DetailResponse = queuedResponse.Replace("\"fetched\":10", "\"fetched\":11");
+        reads = handler.DetailReads;
+        var failure = handler.DetailGate = new RequestGate { Status = HttpStatusCode.ServiceUnavailable };
+        vm.ApplyImportRunUpdate(new() { Id = "second", UserId = 42, ProfileId = "primary-fixture", Status = "queued", Fetched = 11, StartedAt = started });
+        await failure.Entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        vm.ApplyImportRunUpdate(new() { Id = "second", UserId = 42, ProfileId = "primary-fixture", Status = "queued", Fetched = 11, StartedAt = started });
+        handler.DetailGate = null;
+        failure.Release.SetResult();
+        await Until(() => vm.DisplayRun is { Status: "queued", Fetched: 11 });
+        Check(handler.DetailReads == reads + 2, "a failed confirmation honors the queued event that arrived during the read");
+
+        vm.ApplyImportRunUpdate(new() { Id = "second", UserId = 42, ProfileId = "primary-fixture", Status = "running", Fetched = 12, StartedAt = started });
+        handler.DetailResponse = queuedResponse.Replace("\"fetched\":10", "\"fetched\":12");
+        handler.RateLimitNextDetail(TimeSpan.FromSeconds(2));
+        reads = handler.DetailReads;
+        vm.ApplyImportRunUpdate(new() { Id = "second", UserId = 42, ProfileId = "primary-fixture", Status = "queued", Fetched = 12, StartedAt = started });
+        await Until(() => handler.DetailReads == reads + 1);
+        handler.RunsResponse = """{"items":[{"id":"run-fixture","user_id":"42","profile_id":"primary-fixture","source_type":"emby","status":"running","fetched":5,"created_at":"2026-12-01T10:00:00Z"}],"page":{"has_more":false}}""";
+        var reconnect = handler.ListGate = new RequestGate();
+        using var empty = JsonDocument.Parse("[]");
+        Check(client.TryInvalidateAccessContext(client.CaptureContext(), out _, transportCatchUp: true),
+            "transport catch-up replaces the pending rate-limited confirmation");
+        Invoke(page, "OnImportEventSnapshot", "history_import", empty.RootElement);
+        await reconnect.Entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        handler.ListGate = null;
+        reconnect.Release.SetResult();
+        await Until(() => vm.DisplayRun is { Status: "queued", Fetched: 12 });
+        // The handler returns another 429 for every early read, so exactly one retry must succeed.
+        Check(handler.DetailReads == reads + 2, "a requeue honors Retry-After across reconnect when the list omits the selected run");
+
+        void Requeue(int fetched) => vm.ApplyImportRunUpdate(new() { Id = "second", UserId = 42, ProfileId = "primary-fixture",
+            Status = "queued", Fetched = fetched, StartedAt = started });
+
+        foreach (var snapshotFirst in new[] { false, true })
+        {
+            var fetched = snapshotFirst ? 14 : 13;
+            vm.ApplyImportRunUpdate(new() { Id = "second", UserId = 42, ProfileId = "primary-fixture", Status = "running", Fetched = fetched, StartedAt = started });
+            handler.DetailResponse = queuedResponse.Replace("\"fetched\":10", $"\"fetched\":{fetched}");
+            reads = handler.DetailReads;
+            var limited = handler.DetailGate = new RequestGate();
+            Requeue(fetched);
+            await limited.Entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Check(client.TryInvalidateAccessContext(client.CaptureContext(), out _, transportCatchUp: true),
+                "transport catch-up retires an in-flight confirmation");
+            if (snapshotFirst)
+            {
+                var snapshotList = handler.ListGate = new RequestGate();
+                Invoke(page, "OnImportEventSnapshot", "history_import", empty.RootElement);
+                await snapshotList.Entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                handler.ListGate = null;
+                snapshotList.Release.SetResult();
+            }
+            handler.DetailGate = null;
+            handler.RateLimitNextDetail(TimeSpan.FromSeconds(1));
+            limited.Release.SetResult();
+            await Until(() => vm.DisplayRun is { Status: "queued" } run && run.Fetched == fetched);
+            Check(handler.DetailReads == reads + 2, snapshotFirst
+                ? "a replacement already waiting when the retired GET returns 429 honors the new deadline"
+                : "an in-flight 429 hands off its confirmation and deadline without waiting for a reconnect snapshot");
+        }
+
+        vm.ApplyImportRunUpdate(new() { Id = "second", UserId = 42, ProfileId = "primary-fixture", Status = "running", Fetched = 15, StartedAt = started });
+        handler.DetailResponse = queuedResponse.Replace("\"fetched\":10", "\"fetched\":15");
+        reads = handler.DetailReads;
+        var firstFailure = handler.DetailGate = new RequestGate { Status = HttpStatusCode.ServiceUnavailable };
+        Requeue(15);
+        await firstFailure.Entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        var secondFailure = handler.DetailGate = new RequestGate { Status = HttpStatusCode.ServiceUnavailable };
+        firstFailure.Release.SetResult();
+        await secondFailure.Entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        var finalAttempt = handler.DetailGate = new RequestGate();
+        secondFailure.Release.SetResult();
+        await finalAttempt.Entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        handler.DetailGate = null;
+        handler.RateLimitNextDetail(TimeSpan.FromSeconds(1));
+        finalAttempt.Release.SetResult();
+        // Wait for retirement, so the next event starts a new check rather than setting Pending on the last GET.
+        var checks = (System.Collections.IDictionary)typeof(SettingsViewModel).GetField("_importRunChecks", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(vm)!;
+        await Until(() => !checks.Contains("second"));
+        Check(handler.DetailReads == reads + 3 && vm.DisplayRun?.Status == "running", "a final 429 stops automatic confirmation retries");
+        Requeue(15);
+        await Until(() => vm.DisplayRun is { Status: "queued", Fetched: 15 });
+        Check(handler.DetailReads == reads + 4, "a new event respects the final failed attempt's Retry-After");
+
+        vm.SelectRunForDisplay(vm.ImportRuns.Single(run => run.Id == "run-fixture"));
+        handler.StartResponse = """{"id":"third","user_id":"42","profile_id":"primary-fixture","source_type":"emby","status":"queued","created_at":"2026-12-03T10:00:00Z"}""";
+        handler.DetailResponse = handler.StartResponse;
+        var post = handler.StartGate = new RequestGate();
+        Invoke(page, "StartImport_Click", start, new RoutedEventArgs());
+        await post.Entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        using var early = JsonDocument.Parse("""{"id":"third","user_id":42,"profile_id":"primary-fixture","source_type":"emby","status":"completed","matched":9,"created_at":"2026-12-03T10:00:00Z"}""");
+        Invoke(page, "OnImportEventFrame", "history_import", "history_import.completed", early.RootElement);
+        await Until(() => vm.ImportRuns.Any(run => run.Id == "third" && run.IsTerminal));
+        Check(vm.DisplayRun?.Id == "run-fixture" && Descendants(summary).OfType<TextBlock>().Any(t => t.Text == "Running"),
+            "the historical selection remains visible until the start is acknowledged");
+        post.Release.SetResult();
+        await Until(() => !vm.IsImporting);
+        handler.StartGate = null;
+        var rows = ((Panel)page.FindName("ImportRunsContainer")).Children.OfType<Button>().ToArray();
+        Check(vm.SelectedRunId == "third" && vm.DisplayRun is { Id: "third", Status: "completed", Matched: 9 }
+            && ReferenceEquals(vm.DisplayRun, vm.ImportRuns.Single(run => run.Id == "third")) && vm.ImportRuns[0].Id == "third"
+            && Descendants(summary).OfType<TextBlock>().Any(t => t.Text == "Completed")
+            && rows.Length == 3 && ((Border)rows[0].Content).BorderThickness.Left == 2
+            && rows.Skip(1).All(row => ((Border)row.Content).BorderThickness.Left == 1),
+            "reusing the early completion moves both the rendered summary and active border to the new run");
     }
 
     /// <summary>The colour drawn inside a box, just in from its left border, where no text or placeholder sits.</summary>
@@ -317,10 +520,33 @@ internal static class HistoryImportEmbyUrlNativeFixture
         await encoder.FlushAsync();
     }
 
+    private sealed class RequestGate
+    {
+        public HttpStatusCode Status = HttpStatusCode.OK;
+        public readonly TaskCompletionSource Entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task WaitAsync(CancellationToken ct)
+        {
+            Entered.TrySetResult();
+            return Release.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        }
+    }
+
     private sealed class ImportHandler : HttpMessageHandler
     {
         public string Capability = "{}";
         public string RunsResponse = """{"items":[],"page":{"has_more":false}}""";
+        public string StartResponse = """{"id":"run-fixture","user_id":"42","profile_id":"primary-fixture","source_type":"emby","status":"queued"}""";
+        public string DetailResponse = "{}";
+        public int DetailReads;
+        private TimeSpan _detailRetryAfter;
+        private readonly System.Diagnostics.Stopwatch _detailRateLimit = new();
+        public void RateLimitNextDetail(TimeSpan retryAfter)
+        {
+            _detailRateLimit.Reset();
+            _detailRetryAfter = retryAfter;
+        }
+        public RequestGate? ListGate, StartGate, DetailGate;
         public HttpStatusCode RunStatus = HttpStatusCode.Created;
         public string RunDetail = "";
         public string? RunBody;
@@ -332,12 +558,32 @@ internal static class HistoryImportEmbyUrlNativeFixture
             if (path == "/api/v2/history-imports/sources")
                 return Json("""{"items":[{"id":1,"name":"Home Emby","source_type":"emby","enabled":true}],"page":{"has_more":false}}""");
             if (path == "/api/v2/history-imports/runs" && request.Method == HttpMethod.Get)
-                return Json(RunsResponse);
+            {
+                var body = RunsResponse;
+                if (ListGate != null) await ListGate.WaitAsync(ct);
+                return Json(body);
+            }
+            if (path.StartsWith("/api/v2/history-imports/runs/", StringComparison.Ordinal) && request.Method == HttpMethod.Get)
+            {
+                Interlocked.Increment(ref DetailReads);
+                var body = DetailResponse;
+                var gate = DetailGate;
+                if (gate != null) await gate.WaitAsync(ct);
+                if (_detailRateLimit.Elapsed < _detailRetryAfter)
+                {
+                    _detailRateLimit.Start();
+                    var limited = Json("{}", HttpStatusCode.TooManyRequests);
+                    limited.Headers.RetryAfter = new(_detailRetryAfter);
+                    return limited;
+                }
+                return Json(body, gate?.Status ?? HttpStatusCode.OK);
+            }
             if (path == "/api/v2/history-imports/runs" && request.Method == HttpMethod.Post)
             {
                 RunBody = await request.Content!.ReadAsStringAsync(ct);
+                if (StartGate != null) await StartGate.WaitAsync(ct);
                 return RunStatus == HttpStatusCode.Created
-                    ? Json("""{"id":"run-fixture","source_type":"emby","status":"queued"}""", RunStatus)
+                    ? Json(StartResponse, RunStatus)
                     : Json(JsonSerializer.Serialize(new { title = "Unprocessable", status = (int)RunStatus, detail = RunDetail }), RunStatus);
             }
             if (path.EndsWith("/profiles", StringComparison.Ordinal))

@@ -183,6 +183,10 @@ public sealed partial class SettingsPage : Page
             if (args.PropertyName == nameof(SettingsViewModel.SelectedScope)) _homeSectionAddOwner = null;
             if (args.PropertyName is nameof(SettingsViewModel.IsLoading) or nameof(SettingsViewModel.ErrorMessage) or nameof(SettingsViewModel.StatusMessage))
                 DispatcherQueue.TryEnqueue(SynchronizeSettingsStatusPresentation);
+            if (args.PropertyName is nameof(SettingsViewModel.DisplayRun) or nameof(SettingsViewModel.SelectedRunId))
+                RebuildRunSummaryCard();
+            if (args.PropertyName == nameof(SettingsViewModel.SelectedRunId))
+                RebuildImportRunCards();
             if (args.PropertyName is nameof(SettingsViewModel.CanStartImport) or nameof(SettingsViewModel.ImportCapability) or nameof(SettingsViewModel.EffectiveImportEmbyMode)
                 or nameof(SettingsViewModel.ImportStartErrorShown) or nameof(SettingsViewModel.EmbyServerUrlInvalid) or nameof(SettingsViewModel.CanEmbyConnectLogin))
                 DispatcherQueue.TryEnqueue(() => { if (IsLoaded) UpdateImportPanelVisibility(); });
@@ -3892,12 +3896,7 @@ _webhookPlexAuthCts?.Cancel();
         };
         AutomationProperties.SetName(button,
             $"Open {CapitalizeSource(run.SourceType)} import from {FormatRelativeTime(run.CreatedAt)}, {run.Status}");
-        button.Click += (_, _) =>
-        {
-            ViewModel.SelectRunForDisplay(run);
-            RebuildRunSummaryCard();
-            RebuildImportRunCards(); // re-render to highlight active
-        };
+        button.Click += (_, _) => ViewModel.SelectRunForDisplay(run);
         return button;
     }
 
@@ -4232,8 +4231,8 @@ _webhookPlexAuthCts?.Cancel();
                 var run = DeserializeHistoryImportRun(element);
                 if (run != null) ViewModel.ApplyImportRunUpdate(run);
             }
-            RebuildRunSummaryCard();
-            RebuildImportRunCards();
+            // Snapshots contain active runs only, even if a run completed while disconnected.
+            _ = ViewModel.LoadImportRunsCommand.ExecuteAsync(null);
         });
     }
 
@@ -4244,8 +4243,6 @@ _webhookPlexAuthCts?.Cancel();
         {
             var run = DeserializeHistoryImportRun(data);
             if (run != null) ViewModel.ApplyImportRunUpdate(run);
-            RebuildRunSummaryCard();
-            RebuildImportRunCards();
         });
     }
 

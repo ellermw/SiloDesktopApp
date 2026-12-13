@@ -2158,6 +2158,8 @@
                             <TextBlock Text="Select a past run to view its details above." loc:Localized.Text="web.settings.historyImport.history.description"
                                        FontSize="13" Foreground="{StaticResource SecondaryTextBrush}" />
                         </StackPanel>
+                        <Button Content="Refresh status" loc:Localized.Content="web.settings.historyImport.refreshStatus"
+                                Command="{x:Bind ViewModel.LoadImportRunsCommand}" Style="{StaticResource SecondaryButtonStyle}" />
                         <ProgressRing
                             IsActive="{x:Bind ViewModel.IsLoadingImportRuns, Mode=OneWay}"
                             Visibility="{x:Bind ViewModel.IsLoadingImportRuns, Mode=OneWay, Converter={StaticResource BoolToVis}}"
