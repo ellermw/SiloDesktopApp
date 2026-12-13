@@ -69,7 +69,9 @@ public sealed class BufferingQualityController(string mode, Action? onCleanWindo
     private string? _lastQuality;
     private long? _outageEndedAt;
     private long? _longEnded;
-    private long _cleanAt;
+    private enum RecoveryWait { None, Data, Excluded }
+    private RecoveryWait _cleanWait;
+    private long _cleanAt, _startupGrace;
     private long? _cleanStallAt;
     private bool _cleanPlaying, _cleanPaused, _cleanOutage;
     private bool _summaryEnded;
@@ -83,10 +85,11 @@ public sealed class BufferingQualityController(string mode, Action? onCleanWindo
         Plan = plan; Summary = new() { BufferingMode = Mode };
         _summaryEnded = false;
         _cleanAt = atMs;
+        _cleanWait = RecoveryWait.None;
         _cleanStallAt = null;
         _cleanPlaying = _cleanPaused = _cleanOutage = false;
         RestartCleanWindow();
-        _last = atMs; _grace = atMs + 10000; _stall = null; _stalls.Clear(); _longEnded = null;
+        _last = atMs; _grace = _startupGrace = atMs + 10000; _stall = null; _stalls.Clear(); _longEnded = null;
         _paused = _waiting = _rendererWait = false; Pill = null; _blocked = 0;
         if (pending && !_pendingRestore)
         {
@@ -97,13 +100,13 @@ public sealed class BufferingQualityController(string mode, Action? onCleanWindo
         }
         _pendingAt = null;
     }
-    public BufferingQualityAction? Observe(BufferingObservation sample)
+    public BufferingQualityAction? Observe(BufferingObservation sample, bool cacheTransitionPending = false)
     {
         _lastObservation = sample;
         var now = sample.AtMs; var delta = Math.Max(0, now - _last); _last = now;
         if (_outage && !sample.Paused && !sample.Seeking && !sample.Outage && !sample.WatchParty)
         { _grace = Math.Max(_grace, now + 6000); _outageEndedAt = now; _outage = false; }
-        ObserveRecovery(sample);
+        if (!cacheTransitionPending) ObserveRecovery(sample);
         Summary.BufferingMode = Mode;
         if (!_paused && !_waiting && _played) Summary.PlayedMs += delta;
         if (sample.MeasuredKbps is >= 100 and <= 1000000 && !sample.Paused && !sample.Seeking && !sample.Outage)
@@ -182,17 +185,23 @@ public sealed class BufferingQualityController(string mode, Action? onCleanWindo
         var now = sample.AtMs;
         if (Plan == null || _summaryEnded || now < _cleanAt) return;
         AdvanceCleanTime(now);
+        // A full cache can go silent normally. Seek and ample-buffer waits
+        // stay excluded until playback resumes, even if mpv clears Seeking.
+        if (!sample.Waiting || sample.Ended || sample.Paused) _cleanWait = RecoveryWait.None;
+        else if (sample.Seeking || sample.BufferedSeconds >= 5) _cleanWait = RecoveryWait.Excluded;
+        else if (_cleanWait == RecoveryWait.None && sample.BufferedSeconds <= 1) _cleanWait = RecoveryWait.Data;
         if (!sample.Ended)
         {
             SetRecoveryPaused(sample.Paused, now);
-            SetRecoveryTrouble(sample.Outage || sample.TransportTrouble, now);
+            SetRecoveryTrouble(sample.TransportTrouble || (sample.Outage && _cleanWait == RecoveryWait.Data), now);
         }
         _cleanPlaying = sample.HasOutput && !sample.Waiting && !sample.Paused && !sample.Ended;
         if (sample.Ended || sample.Paused || sample.Seeking || _cleanOutage)
             _cleanStallAt = null;
         else if (!sample.Waiting) FinishRecoveryStall(now, count: true);
-        else if (sample.BufferedSeconds >= 5) _cleanStallAt = null;
-        else if (sample.BufferedSeconds <= 1) _cleanStallAt ??= Math.Max(now, _grace);
+        else if (_cleanWait != RecoveryWait.Data) _cleanStallAt = null;
+        // The post-outage quality cooldown does not extend startup grace.
+        else _cleanStallAt ??= Math.Max(now, _startupGrace);
     }
     public void ReportRecoveryMediaTrouble(long now)
     {
@@ -207,7 +216,7 @@ public sealed class BufferingQualityController(string mode, Action? onCleanWindo
         AdvanceCleanTime(now);
         _cleanPaused = paused;
         _cleanPlaying = false;
-        if (paused) _cleanStallAt = null;
+        if (paused) { _cleanStallAt = null; _cleanWait = RecoveryWait.None; }
         RestartCleanWindow();
     }
     public void SetRecoveryTrouble(bool outage, long now)
@@ -223,6 +232,7 @@ public sealed class BufferingQualityController(string mode, Action? onCleanWindo
     {
         if (Plan == null || _summaryEnded || _cleanPaused || now < _cleanAt) return;
         AdvanceCleanTime(now);
+        _cleanWait = RecoveryWait.None;
         FinishRecoveryStall(now, count: true);
         _cleanPlaying = true;
     }

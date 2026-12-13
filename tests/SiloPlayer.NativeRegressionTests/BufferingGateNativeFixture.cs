@@ -131,8 +131,37 @@ internal static class BufferingGateNativeFixture
         finally { release.Set(); await Task.WhenAll(publish, timer); }
     }
 
+    private static void VerifyCacheTransitionOverlap(PlayerService player)
+    {
+        var controller = new BufferingQualityController("always");
+        var plan = Prompt().Plan!;
+        Set(player, "_bufferingController", controller);
+        Set(player, "_readBufferingNetwork", new Func<MpvPlayer, (long?, double?, double, double?, bool, bool)>(
+            _ => (1024, 1000, 1, 0, false, false)));
+        var tick = Environment.TickCount64;
+        controller.Adopt(plan, tick - 16_000);
+        controller.Observe(new(tick - 16_000, false, false, false, false, false, 0, null));
+        controller.ObserveRecovery(new(tick - 5_100, true, false, false, false, false, 0, null));
+        controller.Observe(new(tick - 5_000, true, false, false, false, false, 0, 3000));
+
+        // The watchdog sees playback resume while the native read is pending.
+        Set(player, "_restorePausedAfterLoad", false);
+        Set(player, "_bufferingCacheSampling", 1);
+        try { Invoke(player, "ObserveBufferingQuality"); }
+        finally
+        {
+            Set(player, "_bufferingCacheSampling", 0);
+            Set(player, "_restorePausedAfterLoad", null);
+        }
+        Check(controller.Summary.StallCount == 1, "Native recovery read swallowed the watchdog resume.");
+        Check(controller.Summary.CleanPlayedMs == 10_900, "Watchdog overtook the pending native resume.");
+        controller.ObserveRecovery(new(tick - 10, false, false, false, false, false, 0, null));
+        Check(controller.Summary.CleanPlayedMs == 0, "Native resume did not finish the recovery stall.");
+    }
+
     private static async Task ObservationAsync(PlayerService player)
     {
+        VerifyCacheTransitionOverlap(player);
         foreach (var replacement in new[] { "plan", "player" })
         {
             using var entered = new ManualResetEventSlim(); using var release = new ManualResetEventSlim();

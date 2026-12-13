@@ -156,8 +156,8 @@ public partial class PlayerService
     private void ObserveBufferingQualityCore(bool? cacheTransition)
     {
         // A libmpv read can outlast the 1s watchdog period; a later tick must
-        // not overtake this sample. Cache transitions from the native event
-        // pump take priority, but only update the recovery clock.
+        // not overtake this sample. Native cache transitions take priority
+        // only on the recovery clock, never over a watchdog quality tick.
         var native = cacheTransition.HasValue;
         if (native) Interlocked.Increment(ref _bufferingCacheSampling);
         else if (Interlocked.Exchange(ref _bufferingSampling, 1) != 0) return;
@@ -182,7 +182,6 @@ public partial class PlayerService
             lock (_bufferingGate)
             {
                 if (plan != _bufferingPlanGeneration || _bufferingController == null || !ReferenceEquals(_mpv, mpv) || _closing || State == PlayerState.Idle || !ReferenceEquals(_bufferingManager, _playbackManager)) return;
-                if (!native && Volatile.Read(ref _bufferingCacheSampling) != 0) return;
                 if (native && !ReferenceEquals(output, _nativeOutputOwner)) return;
                 var jump = _bufferingLastPosition is double previous && Math.Abs(position - previous) > Math.Max(4, (now - _bufferingLastPositionAt) / 1000d * 3);
                 var seeking = sample.Seeking || jump || _qualitySwitchActive || (_switchingContent && _transportHasFirstOutput) || !double.IsFinite(sample.BufferedSeconds);
@@ -208,7 +207,7 @@ public partial class PlayerService
                 }
                 _bufferingLastPosition = position; _bufferingLastPositionAt = now;
                 _bufferingOutage = outage && !paused && !seeking;
-                action = _bufferingController.Observe(observation);
+                action = _bufferingController.Observe(observation, cacheTransitionPending: Volatile.Read(ref _bufferingCacheSampling) != 0);
                 actionOwner = CaptureBufferingActionOwnerCore();
                 if (_bufferingManager != null) _bufferingManager.KeptBufferingEstimateKbps = _bufferingController.KeptEstimateKbps;
                 PublishBufferingPillCore();
