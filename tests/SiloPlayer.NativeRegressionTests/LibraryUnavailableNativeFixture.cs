@@ -140,6 +140,19 @@ internal static class LibraryUnavailableNativeFixture
                 var sheet = (SlideSheet)retained.FindName("FiltersSheet");
                 ((IInvokeProvider)new ButtonAutomationPeer((Button)retained.FindName("OpenFiltersButton")).GetPattern(PatternInterface.Invoke)).Invoke();
                 await Until(() => sheet.IsOpen);
+                var attempted = typeof(LibraryPage).GetField("_libraryFlagsAttemptedVisit", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                var dirty = typeof(LibraryPage).GetField("_libraryFlagsDirty", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                var previousAttempt = (long)attempted.GetValue(retained)!;
+                var active = retained.ViewModel.Library;
+                wire.FailList = true;
+                catalog.InvalidateLibraryCache();
+                await Until(() => (long)attempted.GetValue(retained)! != previousAttempt);
+                if (!Available() || !sheet.IsOpen || !ReferenceEquals(active, retained.ViewModel.Library) || !(bool)dirty.GetValue(retained)!)
+                    failures.Add("A transient visibility refresh retired the active library or its filter editor");
+                wire.FailList = false;
+                catalog.InvalidateLibraryCache();
+                await Until(() => !(bool)dirty.GetValue(retained)!);
+                if (!Available() || !sheet.IsOpen) failures.Add("Visibility retry lost the active library or its filter editor");
                 ((TextBox)retained.FindName("YearMinBox")).Text = "2001";
                 wire.StateGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
                 settings.LibraryPageState.Invalidate();
@@ -163,8 +176,9 @@ internal static class LibraryUnavailableNativeFixture
                 wire.FailPreferences = false;
                 catalog.InvalidateLibraryCache();
                 await Until(Available);
+                routes.Navigate(typeof(Page));
                 wire.FailList = true;
-                catalog.InvalidateLibraryCache();
+                routes.GoBack(); // A new visit still requires a successful visibility read.
                 await Until(Unavailable);
                 wire.FailList = false;
                 catalog.InvalidateLibraryCache();
@@ -178,11 +192,34 @@ internal static class LibraryUnavailableNativeFixture
                 await Until(Unavailable);
                 if (!navigation.RefreshCurrentEntry()) failures.Add("Could not refresh the removed library route");
                 await Until(Unavailable);
+                // Hold A's transport even after cancellation. B must load on the same page before A returns.
+                wire.Removed = false;
+                wire.CollectionsGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                routes.Navigate(typeof(LibraryPage), new LibraryPage.NavigationArgs(new Library { Id = 7, Name = "Movies", Type = "movie" }, "Collections"));
+                var collectionsPage = (LibraryPage)routes.Content;
+                var model = collectionsPage.ViewModel;
+                await Until(() => wire.CollectionsHeld && model.IsCollectionsLoading);
+                var retiredLoad = model.LoadCollectionsCommand.ExecutionTask!;
+                wire.Hidden = true;
+                catalog.InvalidateLibraryCache();
+                await Until(Unavailable);
+                if (model.IsCollectionsLoading || model.CollectionsLoaded) failures.Add("Hiding the library left its collection load active");
+                routes.Navigate(typeof(LibraryPage), new LibraryPage.NavigationArgs(new Library { Id = 8, Name = "Other", Type = "movie" }, "Collections"));
+                var host = (Panel)collectionsPage.FindName("CollectionSectionsHost");
+                await Until(() => ReferenceEquals(routes.Content, collectionsPage) && model.Library?.Id == 8 && model.CollectionsLoaded && host.Children.Count == 1);
+                wire.CollectionsGate.TrySetResult();
+                await Until(() => wire.CollectionsReturned && retiredLoad.IsCompleted);
+                if (!wire.CollectionsCanceled || model.IsCollectionsLoading || !model.CollectionsLoaded ||
+                    model.Collections.Single().Id != "other" || model.CollectionSections.Single().Collections.Single().Id != "other" ||
+                    host.Children.Single() is not StackPanel section || section.Children.Last() is not Panel cards ||
+                    cards.Children.Single() is not Grid { Tag: LibraryTabCollectionDisplay { Id: "other" } })
+                    failures.Add("A retired collection request changed the successor library's cards or loading state");
                 if (wire.IncludedHidden) failures.Add("Library navigation used the visibility-management list");
             }
             finally
             {
                 wire.StateGate?.TrySetResult();
+                wire.CollectionsGate?.TrySetResult();
                 routes.Navigate(typeof(Page)); parent.Children.Remove(routes);
             }
             if (failures.Count > 0) throw new InvalidOperationException(string.Join("; ", failures));
@@ -200,7 +237,8 @@ internal static class LibraryUnavailableNativeFixture
     private sealed class Wire : HttpMessageHandler
     {
         internal bool Hidden, Removed, IncludedHidden, FailPreferences, FailList, StateHeld;
-        internal TaskCompletionSource? StateGate;
+        internal TaskCompletionSource? StateGate, CollectionsGate;
+        internal volatile bool CollectionsHeld, CollectionsReturned, CollectionsCanceled;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var uri = request.RequestUri!;
@@ -210,7 +248,19 @@ internal static class LibraryUnavailableNativeFixture
                 IncludedHidden |= uri.Query.Contains("include_hidden");
                 if (FailList) return new(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("{}") };
                 // An unrestricted profile still gets its hidden libraries, without an enabled field.
-                if (!Removed) json = """{"items":[{"id":"7","name":"Movies","type":"movie"}]}""";
+                if (!Removed) json = """{"items":[{"id":"7","name":"Movies","type":"movie"},{"id":"8","name":"Other","type":"movie"}]}""";
+            }
+            else if (uri.AbsolutePath == "/api/v2/library/7/collections" && CollectionsGate is { } collectionsGate)
+            {
+                CollectionsHeld = true;
+                await collectionsGate.Task;
+                CollectionsCanceled = cancellationToken.IsCancellationRequested;
+                json = """{"library_id":"7","collections":[{"id":"movies","library_id":"7","title":"Movies","group_id":"a"}],"groups":[{"id":"a","name":"Movies","kind":"admin","collections":[{"id":"movies","title":"Movies"}]}]}""";
+                CollectionsReturned = true;
+            }
+            else if (uri.AbsolutePath == "/api/v2/library/8/collections")
+            {
+                json = """{"library_id":"8","collections":[{"id":"other","library_id":"8","title":"Other","group_id":"b"}],"groups":[{"id":"b","name":"Other","kind":"admin","collections":[{"id":"other","title":"Other"}]}]}""";
             }
             else if (uri.AbsolutePath == "/api/v2/settings/values/effective" && uri.Query.Contains("ui.disabled_library_ids"))
             {

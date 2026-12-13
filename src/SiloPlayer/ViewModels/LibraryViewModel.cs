@@ -196,17 +196,28 @@ public partial class LibraryViewModel : ObservableObject
     [ObservableProperty]
     private bool _collectionsLoaded;
 
-    [RelayCommand]
-    private async Task LoadCollectionsAsync()
+    internal void ResetCollections()
     {
-        if (Library == null || IsCollectionsLoading) return;
+        LoadCollectionsCommand.Cancel();
+        IsCollectionsLoading = CollectionsLoaded = false;
+        Collections.Clear();
+        CollectionSections.Clear();
+    }
 
+    [RelayCommand]
+    private async Task LoadCollectionsAsync(CancellationToken ct)
+    {
+        if (Library is not { } library) return;
+
+        // Each command execution cancels its predecessor, even on a same-ID revisit.
         IsCollectionsLoading = true;
+        CollectionsLoaded = false;
         Collections.Clear();
         CollectionSections.Clear();
         try
         {
-            var response = await _catalogApi.GetLibraryCollectionsAsync(Library.Id);
+            var response = await _catalogApi.GetLibraryCollectionsAsync(library.Id, ct);
+            if (ct.IsCancellationRequested || Library?.Id != library.Id) return;
             foreach (var c in response.Collections)
                 Collections.Add(c);
 
@@ -217,12 +228,11 @@ public partial class LibraryViewModel : ObservableObject
         }
         catch
         {
-            // Collections load failure is non-fatal
-            CollectionsLoaded = false;
+            // Collections load failure is non-fatal; leave the tab retryable.
         }
         finally
         {
-            IsCollectionsLoading = false;
+            if (!ct.IsCancellationRequested) IsCollectionsLoading = false;
         }
     }
 

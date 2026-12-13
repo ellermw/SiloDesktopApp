@@ -56,7 +56,7 @@ public sealed partial class LibraryPage
         ViewModel.Library = null;
         ResetRecommendedContent();
         ResetAudiobookGroups();
-        _collectionsLoaded = false;
+        ResetCollections();
         ClearVirtualCards();
         LibraryUnavailableState.Visibility = Visibility.Visible;
         HeaderGrid.Visibility = FilterBar.Visibility = ActiveFiltersBar.Visibility = Visibility.Collapsed;
@@ -128,11 +128,14 @@ public sealed partial class LibraryPage
             {
                 if (!IsCurrent()) return;
                 if (!catalog.IsCurrentContext(context)) continue;
-                // Neither a frame parameter nor a previously visible window proves access.
                 _libraryFlagsDirty = true;
                 _libraryFlagsAttemptedVisit = visit;
                 LocalLog.AppendException("catalog_errors.txt", ex, "library_flags_refresh");
                 App.Services.GetRequiredService<ToastService>().Error(ex, SiloPlayer.Controls.MediaItemCardActions.Problem(ex));
+                // A failed background read is not a removal. Never trust a cached
+                // window on navigation or across a change of profile.
+                if (_pendingLibraryNavigation == null && _libraryStateApplied && _stateIdentity == identity &&
+                    IsLibraryStateVisitCurrent(_stateVisit, identity, libraryId)) return;
             }
             break;
         }

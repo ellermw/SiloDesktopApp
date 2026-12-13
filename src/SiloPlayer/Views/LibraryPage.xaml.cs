@@ -439,7 +439,7 @@ public sealed partial class LibraryPage : Page,
                 _lastRequestedStartIndex = -1;
                 _lastRequestedEndIndex = -1;
                 _recommendedLoaded = false;
-                _collectionsLoaded = false;
+                ResetCollections();
                 _libraryCatalogLoaded = false;
             }
 
@@ -773,6 +773,7 @@ public sealed partial class LibraryPage : Page,
         _cardBindTimer?.Stop();
         _audiobookGroupSearchTimer?.Stop();
         _collectionsResizeTimer.Stop();
+        if (ViewModel.IsCollectionsLoading) ResetCollections();
         CancelIncompleteRecommendedContent();
         if (_isLoadingAudiobookGroups) _audiobookGroupsLoadCompleted = false;
         _isLoadingAudiobookGroups = false;
@@ -3550,7 +3551,7 @@ public sealed partial class LibraryPage : Page,
                 QueueRecommendedRefresh();
         }
 
-        if (tag == "Collections" && !_collectionsLoaded)
+        if (tag == "Collections" && !_collectionsLoaded && !ViewModel.IsCollectionsLoading)
             await LoadCollectionsAsync();
 
         if (tag == "Library")
@@ -3999,7 +4000,7 @@ public sealed partial class LibraryPage : Page,
         else if (_currentTab == "Library")
             await ViewModel.LoadCommand.ExecuteAsync(null);
         else if (_currentTab == "Collections")
-            await ViewModel.LoadCollectionsCommand.ExecuteAsync(null);
+            await LoadCollectionsAsync();
     }
 
     private void ApplyRefreshedRecommendedHero(
@@ -4306,9 +4307,22 @@ public sealed partial class LibraryPage : Page,
         return _collectionAllowance = created;
     }
 
+    private void ResetCollections()
+    {
+        _collectionsLoaded = false;
+        ViewModel.ResetCollections();
+        _collectionAllowance?.Dispose(); _collectionAllowance = null;
+        CollectionSectionsHost.Children.Clear();
+        CollectionsSkeletonHost.Visibility = Visibility.Collapsed;
+    }
+
     private async Task LoadCollectionsAsync()
     {
-        _collectionsLoaded = true; _collectionAllowance?.Dispose(); _collectionAllowance = null;
+        var visit = _stateVisit;
+        if (_activeLibraryId is not { } libraryId || _stateIdentity is not { } owner ||
+            !IsLibraryStateVisitCurrent(visit, owner, libraryId)) return;
+        _collectionsLoaded = false;
+        _collectionAllowance?.Dispose(); _collectionAllowance = null;
         CollectionsHeader.Visibility = Visibility.Collapsed;
         CollectionsEmptyCard.Visibility = Visibility.Collapsed;
         CollectionSectionsHost.Visibility = Visibility.Collapsed;
@@ -4316,7 +4330,10 @@ public sealed partial class LibraryPage : Page,
         BuildCollectionSkeletons();
         CollectionsSkeletonHost.Visibility = Visibility.Visible;
 
-        await ViewModel.LoadCollectionsCommand.ExecuteAsync(null);
+        var load = ViewModel.LoadCollectionsCommand.ExecuteAsync(null);
+        await load;
+        if (!IsLibraryStateVisitCurrent(visit, owner, libraryId) ||
+            !ReferenceEquals(load, ViewModel.LoadCollectionsCommand.ExecutionTask)) return;
         _collectionsLoaded = ViewModel.CollectionsLoaded;
 
         CollectionsSkeletonHost.Visibility = Visibility.Collapsed;

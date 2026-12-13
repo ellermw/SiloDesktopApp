@@ -25,7 +25,7 @@ internal static partial class ArtworkMotionNativeFixture
     }
     private static void Tab(LibraryPage page, string name) =>
         ((IInvokeProvider)new ButtonAutomationPeer((Button)page.FindName(name + "Tab")).GetPattern(PatternInterface.Invoke)).Invoke();
-    private static async Task RecommendedCasesAsync(LibraryPage page, Frame frame, Wire wire, SiloApiClient client)
+    private static async Task RecommendedCasesAsync(LibraryPage page, Frame frame, Wire wire, SiloApiClient client, SettingsApi settings)
     {
         Tab(page, "Recommended");
         var panel = (Panel)page.FindName("RecommendedSectionsPanel");
@@ -61,7 +61,7 @@ internal static partial class ArtworkMotionNativeFixture
             await Move(); Bind(card, "recommended-depart-" + kind);
             frame.Navigate(typeof(Page)); await Task.Delay(400);
             Check(!wire.Requests.ContainsKey("/art/recommended-depart-" + kind), kind + " completed Recommended departure cancels current work");
-            frame.GoBack(); await Until(() => ReferenceEquals(frame.Content, page) && page.IsLoaded);
+            frame.GoBack(); await Until(() => ReferenceEquals(frame.Content, page) && page.IsLoaded && page.IsEnabled && page.ViewModel.Library?.Id == 11);
             Tab(page, "Recommended");
             await Until(() => Descendants<FrameworkElement>(row).Any(c => (c is PosterCard or LandscapeCard) && CardImage(c).Source is BitmapImage { PixelWidth: > 0 }));
             Tab(page, "Library");
@@ -69,12 +69,12 @@ internal static partial class ArtworkMotionNativeFixture
             Check(!wire.Requests.ContainsKey("/art/recommended-fresh-hidden-" + kind), kind + " explicit bind while Recommended hidden stays suspended");
             Tab(page, "Recommended"); await Until(() => image.Source is BitmapImage { PixelWidth: > 0 });
         }
-        await RecommendedReturnWhileSettingsPendingAsync(page, frame, wire, client, changeAccessContext: false);
-        await RecommendedReturnWhileSettingsPendingAsync(page, frame, wire, client, changeAccessContext: true);
+        await RecommendedReturnWhileSettingsPendingAsync(page, frame, wire, client, settings, changeAccessContext: false);
+        await RecommendedReturnWhileSettingsPendingAsync(page, frame, wire, client, settings, changeAccessContext: true);
     }
 
     private static async Task RecommendedReturnWhileSettingsPendingAsync(LibraryPage page, Frame frame, Wire wire,
-        SiloApiClient client, bool changeAccessContext)
+        SiloApiClient client, SettingsApi settings, bool changeAccessContext)
     {
         var panel = (Panel)page.FindName("RecommendedSectionsPanel");
         var cards = panel.Children.OfType<SectionRow>()
@@ -91,6 +91,7 @@ internal static partial class ArtworkMotionNativeFixture
         frame.Navigate(typeof(Page));
         await Until(() => !page.IsLoaded && cards.All(card => CardImage(card).Source == null));
         await Task.Delay(200); // Drain departure state writes before holding the return read.
+        settings.LibraryPageState.Invalidate();
         var heldReads = wire.HeldLibraryStateReads;
         var heldFlagsReads = wire.HeldLibraryFlagsReads;
         var flagsGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -103,17 +104,18 @@ internal static partial class ArtworkMotionNativeFixture
         {
             frame.GoBack();
             await Until(() => ReferenceEquals(frame.Content, page) && page.IsLoaded && wire.HeldLibraryFlagsReads > heldFlagsReads);
-            await Until(() => cards.All(card => CardImage(card).Source is BitmapImage { PixelWidth: > 0 }));
-            Check(!flagsGate.Task.IsCompleted && wire.HeldLibraryStateReads == heldReads &&
+            var root = (Grid)page.FindName("LibraryRoot");
+            Check(!flagsGate.Task.IsCompleted && wire.HeldLibraryStateReads == heldReads && !page.IsEnabled && root.Opacity == 0 &&
                 requests.All(request => wire.Requests.GetValueOrDefault(request.Path) == request.Count),
-                "Cached Recommended poster and landscape artwork resumes without network before the include_hidden library-flags read completes.");
+                "Cached Recommended artwork stays hidden without network until visibility is confirmed.");
             flagsGate.TrySetResult();
             await Until(() => wire.HeldLibraryStateReads > heldReads);
             if (changeAccessContext) client.InvalidateAccessContext();
             // Deliberately do not click a tab: Loaded must recover these retained
             // poster and landscape binds using decoded/disk cache while settings wait.
             await Until(() => cards.All(card => CardImage(card).Source is BitmapImage { PixelWidth: > 0 }));
-            Check(!stateGate.Task.IsCompleted && requests.All(request => wire.Requests.GetValueOrDefault(request.Path) == request.Count),
+            Check(!stateGate.Task.IsCompleted && page.IsEnabled && root.Opacity == 1 &&
+                requests.All(request => wire.Requests.GetValueOrDefault(request.Path) == request.Count),
                 $"Cached Recommended artwork resumes without network before settings complete (access race={changeAccessContext}).");
         }
         finally

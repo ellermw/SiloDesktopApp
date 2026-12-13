@@ -223,6 +223,9 @@ internal static class BrowseCallerGridsNativeFixture
         {
             if(request.RequestUri?.Host!="browse-grids.invalid")throw new InvalidOperationException("Grid fixture attempted external networking.");var path=request.RequestUri.AbsolutePath;object body;
             if(request.Method==HttpMethod.Put&&path.StartsWith("/api/v2/settings/values/")){using var payload=JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));body=new{key="ui.card_presentation",value=payload.RootElement.GetProperty("value").Clone(),source="profile_client"};}
+            else if(path=="/api/v2/user/libraries" && request.RequestUri.Query.Length==0)body=new{items=new[]{new{id="22",name="Movies",type="movie"}}};
+            else if(path.EndsWith("/settings/values/effective") && request.RequestUri.Query.Contains("ui.disabled_library_ids"))
+                body=new{items=new[]{new{key="ui.disabled_library_ids",value=Array.Empty<int>()}}};
             else if(path.EndsWith("/settings/values/effective"))body=new{items=new object[]{new{key="ui.remember_library_page_state",value=(object)true},new{key="ui.library_page_state",value=(object)new{version=1,libraries=new Dictionary<string,object>{["22"]=new{search="?tab=library"}}}}}};
             else if(path.StartsWith("/api/v2/settings/"))body=new{key="search.media_scope",value="video",items=Array.Empty<object>()};
             else if(path=="/api/v2/catalog")body=new{items=Items(),total=30,window_cursor="grid-window",page=new{has_more=false}};

@@ -318,6 +318,7 @@ internal static class BrowseAcceptanceNativeFixture
     private static async Task LibraryRulesAsync(StackPanel parent)
     {
         var page = new LibraryPage(); var vm = page.ViewModel; vm.UseAdvancedRules = true;
+        vm.Library = new() { Id = 11, Name = "Movies", Type = "movie" };
         vm.AdvancedGroups.Clear(); var group = new EditableQueryGroup();
         var year = new QueryRule { Field = "year", Op = "between", Value = JsonSerializer.Deserialize<JsonElement>("[1990,2000]") };
         var unknown = new QueryRule { Field = "future_field", Op = "future_op", Value = JsonSerializer.Deserialize<JsonElement>("{\"typed\":[false,7.5]}") };
@@ -332,7 +333,8 @@ internal static class BrowseAcceptanceNativeFixture
             await Layout(host, 416, 650); var failures = new List<string>();
             Call(page, "UpdateActiveFilterBadges");
             if (((Panel)Named("FilterBadgesPanel")).Children.Count != 0) failures.Add("Library must not flatten opaque/complex Advanced rules into misleading Guided badges.");
-            if (((TextBlock)Named("FilterCountText")).Text != "2") failures.Add("The Library filter count must still include both advanced rules.");
+            if (((TextBlock)Named("FilterCountText")).Text != "2" || Named("FilterCountBadge").Visibility != Visibility.Visible)
+                failures.Add("The Library filter count must still include both advanced rules.");
             if (Descendants<TextBox>(host).Single(box => box.PlaceholderText == "From").Text != "1990") failures.Add("Library's loaded JSON range loses its visible first endpoint.");
             if (!Descendants<TextBlock>(host).Any(text => text.Text.Contains("Not editable here"))) failures.Add("Library's unknown saved rules must be read-only and recognizable.");
             var op = Descendants<ComboBox>(host).First(box => box.SelectedItem is ComboBoxItem { Tag: "between" } || box.SelectedItem?.GetType().GetProperty("Value")?.GetValue(box.SelectedItem)?.ToString() == "between");
@@ -353,6 +355,10 @@ internal static class BrowseAcceptanceNativeFixture
                 var yearFrom = Descendants<NumberBox>(host).Single(box => box.Header?.ToString() == "Year From");
                 if (yearFrom.Value != 2005) failures.Add("Switching Library to Guided restored an obsolete year instead of the edited shared draft.");
             }
+            vm.Library = null;
+            Call(page, "UpdateActiveFilterBadges");
+            if (Named("FilterCountBadge").Visibility != Visibility.Collapsed || Named("ActiveFiltersBar").Visibility != Visibility.Collapsed ||
+                ((Panel)Named("FilterBadgesPanel")).Children.Count != 0) failures.Add("An unavailable Library must suppress filter badges.");
             if (failures.Count > 0) throw new InvalidOperationException(string.Join("\n", failures));
             Program.Log("PASS: LIBRARY_RULES_COMPLETED actual library editor preserves saved JSON/opaque rules and normalizes condition changes.");
         }

@@ -7,10 +7,15 @@ public sealed class UserVisibleStateParitySourceTests
     {
         var xaml = ReadRepoFile("src", "SiloPlayer", "Views", "LibraryPage.xaml");
         var code = ReadRepoFile("src", "SiloPlayer", "Views", "LibraryPage.xaml.cs");
+        var flags = ReadRepoFile("src", "SiloPlayer", "Views", "LibraryPage.LibraryFlags.cs");
 
         Assert.Contains("This library is hidden or unavailable for your account.", xaml);
         Assert.Contains("Manage library visibility in Settings", xaml);
-        Assert.Contains("LibraryUnavailableState.Visibility = library == null", code);
+        Assert.Contains("if (current == null || !_stateSettings.IsCurrentSettingsIdentityContext(identity)) { ShowLibraryUnavailable(); return; }", flags);
+        Assert.Contains("ViewModel.Library = null;", flags);
+        Assert.Contains("LibraryUnavailableState.Visibility = Visibility.Visible;", flags);
+        Assert.Contains("LibraryUnavailableState.Visibility = Visibility.Collapsed;", code);
+        Assert.Contains("Click=\"ManageLibraryVisibility_Click\"", xaml);
         Assert.Contains("Navigate<SettingsPage>(\"Libraries\")", code);
     }
 

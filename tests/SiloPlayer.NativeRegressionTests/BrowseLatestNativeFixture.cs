@@ -198,6 +198,8 @@ internal static class BrowseLatestNativeFixture
                 var limit = int.Parse(query["limit"]);
                 return Reply(new { items = Enumerable.Range(offset, limit).Select(index => new { content_id = "latest-" + index, title = "Latest item " + index, type = "movie" }), total = 1000, total_exact = true, window_cursor = "root-window", page = new { has_more = offset + limit < 1000, next_cursor = "next-" + (offset + limit) } });
             }
+            if (path.EndsWith("/settings/values/effective", StringComparison.Ordinal) && request.RequestUri.Query.Contains("ui.disabled_library_ids"))
+                return Reply(new { items = new[] { new { key = "ui.disabled_library_ids", value = Array.Empty<int>() } } });
             if (path.EndsWith("/settings/values/effective", StringComparison.Ordinal)) return Reply(new { items = new object[]
             { new { key = "ui.remember_library_page_state", value = (object)true }, new { key = "ui.library_page_state", value = (object)new { version = 1, libraries = new Dictionary<string, object> { ["77"] = new { search = "?tab=library" + (SavedSort == null ? "" : "&sort=" + SavedSort) } } } } } });
             if (path.StartsWith("/api/v2/settings/", StringComparison.Ordinal)) return Reply(new { items = Array.Empty<object>(), key = "fixture", value = new { } });
