@@ -6,6 +6,65 @@ namespace SiloPlayer.Tests;
 
 public class BufferingQualityTests
 {
+    [Theory]
+    [InlineData(130_100, 131_500, 3_500)]
+    [InlineData(130_700, 131_500, 134_200)]
+    public void NativeCacheWaitUsesEventTimeAcrossWatchdogTicks(long start, long restart, long expectedClean)
+    {
+        var c = Controller();
+        c.ObserveRecovery(new(start, true, false, false, false, false, 0, null));
+        c.Observe(new(131_000, true, false, false, false, false, 0, null));
+        c.SetRecoveryPlaying(restart);
+        c.Observe(new(132_000, false, false, false, false, false, 0, null));
+        Assert.Equal(expectedClean, c.Stop(135_000).CleanPlayedMs);
+    }
+
+    [Theory]
+    [InlineData(false, 5_000, 7_000, false)]
+    [InlineData(true, 5_000, 7_000, false)]
+    [InlineData(false, 9_000, 10_999, false)]
+    [InlineData(true, 9_000, 10_999, false)]
+    [InlineData(false, 9_000, 11_000, true)]
+    [InlineData(true, 9_000, 11_000, true)]
+    public void OnlyStarvationAfterGraceCanDiscardRecoveryEvidence(bool room, long start, long resume, bool reset)
+    {
+        static long Stamp(long ms) => ms * Stopwatch.Frequency / 1_000;
+        var meter = new MediaRecoveryMeter();
+        long now = 0;
+        var c = new BufferingQualityController("always", () => meter.ResetRecovery(Stamp(now)));
+        c.Adopt(Controller().Plan!, now);
+        c.Observe(new(now, false, false, false, false, room, 0, null));
+        using (var response = meter.BeginResponse(isSegment: false))
+        {
+            response.Read(100_000, Stamp(1_000));
+            response.Read(900_000, Stamp(2_000));
+        }
+        now = start;
+        c.Observe(new(now, true, false, false, false, room, 0, null));
+        now = resume;
+        c.Observe(new(now, false, false, false, false, room, 0, null));
+        var summary = c.Stop(124_000);
+        Assert.Equal(124_000 - resume + (reset ? 0 : start), summary.CleanPlayedMs);
+        Assert.Equal(reset && !room ? 1 : 0, summary.StallCount);
+        Assert.Equal<int?>(reset ? null : 8_000, meter.HeadroomKbps(124_000));
+    }
+
+    [Fact]
+    public void EndingSummaryDoesNotSplitLiveStallOrClearPrompt()
+    {
+        var c = Controller("ask");
+        c.Observe(new(11_000, true, false, false, false, false, 0, 3_000));
+        var snapshot = Assert.IsType<BufferingPlanSummary>(c.EndSummary(13_000));
+        Assert.Equal(2_000, snapshot.StallTotalMs);
+        Assert.Equal("prompt", c.Observe(new(17_000, true, false, false, false, false, 0, 3_000))?.Kind);
+        Assert.Null(c.EndSummary(17_001));
+        Assert.Equal("prompt", c.Pill);
+        Assert.NotNull(c.Accept(17_002));
+        Assert.Equal("none", snapshot.BufferingAction);
+        c.Stop(18_000);
+        Assert.Null(c.Plan);
+    }
+
     [Fact]
     public void CleanWindowSkipsBriefWaitsAndRestartsWhenAStallCounts()
     {

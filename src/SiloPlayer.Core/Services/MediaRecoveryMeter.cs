@@ -11,6 +11,14 @@ public sealed class MediaRecoveryMeter
     private readonly ConcurrentDictionary<Response, byte> _responses = new();
     private long _resetAt = long.MinValue;
 
+    // The player serializes the clock and meter reset with summary publication.
+    public Action<MediaRecoveryMeter>? OnMediaTrouble { get; init; }
+    public void ReportMediaTrouble()
+    {
+        if (OnMediaTrouble is { } notify) notify(this);
+        else ResetRecovery();
+    }
+
     public Response BeginResponse(bool isSegment)
     {
         var response = new Response(this, isSegment);

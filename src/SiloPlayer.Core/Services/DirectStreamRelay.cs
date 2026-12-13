@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Sockets;
 
 namespace SiloPlayer.Core.Services;
 
@@ -97,9 +98,28 @@ public sealed class DirectStreamRelay
         var headersWritten = false;
         var firstStatusCode = HttpStatusCode.OK;
         var recoveryRegistered = false;
+        var meter = headOnly ? null : RecoveryMeter;
+
+        void ReportMediaTrouble()
+        {
+            if (meter == null || !ReferenceEquals(meter, RecoveryMeter) || cancellationToken.IsCancellationRequested) return;
+            // A seek can close the old loopback request while its read unwinds.
+            if (output is NetworkStream downstream)
+            {
+                try
+                {
+                    var socket = downstream.Socket;
+                    if (socket.Poll(0, SelectMode.SelectRead) && socket.Available == 0) return;
+                }
+                catch (SocketException) { return; }
+                catch (ObjectDisposedException) { return; }
+            }
+            meter.ReportMediaTrouble();
+        }
 
         void BeginRecovery()
         {
+            ReportMediaTrouble();
             if (!_supportsRanges || recoveryRegistered)
                 return;
 
@@ -155,6 +175,7 @@ public sealed class DirectStreamRelay
                     // open media response. Retry the same offset instead.
                     if (headersWritten && !response.IsSuccessStatusCode)
                         response.EnsureSuccessStatusCode();
+                    if (!response.IsSuccessStatusCode) ReportMediaTrouble();
 
                     // A strong If-Range validator returning 200 means the source
                     // entity changed. Never splice bytes from the replacement into
@@ -190,6 +211,7 @@ public sealed class DirectStreamRelay
                             {
                                 _log?.Invoke(
                                     $"Direct stream returned no media bytes; retry {attempts}/{Math.Min(_maxRetries, MaxInitialStatusRetries)}.");
+                                ReportMediaTrouble();
                                 await DelayBeforeRetryAsync(attempts, cancellationToken);
                                 continue;
                             }
@@ -236,15 +258,16 @@ public sealed class DirectStreamRelay
 
                     var expectedBytes = response.Content.Headers.ContentLength;
                     if (initialByte >= 0)
-                        await output.WriteAsync(
-                            new byte[] { (byte)initialByte },
-                            cancellationToken);
+                    {
+                        try { await output.WriteAsync(new byte[] { (byte)initialByte }, cancellationToken); }
+                        catch (Exception ex) when (IsTransient(ex)) { throw new DirectStreamWriteException(ex); }
+                    }
                     // Original-file ranges can supply sustained request evidence.
                     // They are not completed media segments, and a sequential
                     // remux or a helper's loopback stream cannot measure this link.
                     using var sample = _supportsRanges && response.IsSuccessStatusCode &&
                         response.RequestMessage?.RequestUri is { IsLoopback: false }
-                        ? RecoveryMeter?.BeginResponse(isSegment: false) : null;
+                        ? meter?.BeginResponse(isSegment: false) : null;
                     var bytesThisAttempt = await CopyToAsync(
                         input,
                         output,
@@ -295,6 +318,11 @@ public sealed class DirectStreamRelay
                     await DelayBeforeRetryAsync(attempts, cancellationToken);
                 }
             }
+        }
+        catch (Exception ex) when (IsTransient(ex) && !cancellationToken.IsCancellationRequested)
+        {
+            ReportMediaTrouble();
+            throw;
         }
         finally
         {

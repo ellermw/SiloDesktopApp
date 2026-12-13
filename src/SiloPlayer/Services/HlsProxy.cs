@@ -197,6 +197,14 @@ public sealed class HlsProxy : IDisposable
         bool headOnly,
         CancellationToken ct)
     {
+        // Keep retries bound to the adoption that opened this local request.
+        var meter = headOnly || kind == ResourceKind.Subtitle ? null : RecoveryMeter;
+        void ReportMediaTrouble()
+        {
+            if (meter != null && ReferenceEquals(meter, RecoveryMeter) && !ct.IsCancellationRequested &&
+                !IsDownstreamDisconnected(client)) meter.ReportMediaTrouble();
+        }
+
         for (var attempt = 0; attempt < 15 && !ct.IsCancellationRequested; attempt++)
         {
             if (attempt > 0 && IsDownstreamDisconnected(client))
@@ -210,6 +218,7 @@ public sealed class HlsProxy : IDisposable
                     destination => CreateUpstreamRequest(destination, range), headerDeadline.Token).ConfigureAwait(false);
                 var effectiveRemoteUri = response.RequestMessage!.RequestUri!;
 
+                if (!response.IsSuccessStatusCode) ReportMediaTrouble();
                 if (ShouldRetryStatus(response.StatusCode) && attempt < 14)
                 {
                     if (attempt == 0)
@@ -225,6 +234,7 @@ public sealed class HlsProxy : IDisposable
                 if (!response.IsSuccessStatusCode)
                 {
                     var errorHeaders = GetForwardHeaders(response);
+                    responseStarted = true;
                     await WriteResponseHeaderAsync(
                         stream,
                         (int)response.StatusCode,
@@ -257,6 +267,7 @@ public sealed class HlsProxy : IDisposable
 
                 var extraHeaders = GetForwardHeaders(response);
 
+                responseStarted = true;
                 await WriteResponseHeaderAsync(
                     stream,
                     (int)response.StatusCode,
@@ -265,20 +276,24 @@ public sealed class HlsProxy : IDisposable
                     response.Content.Headers.ContentLength,
                     extraHeaders,
                     ct).ConfigureAwait(false);
-                responseStarted = true;
                 if (!headOnly)
                 {
                     await using var remoteStream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
                     var wholeSegment = response.StatusCode == HttpStatusCode.OK ||
                         response.Content.Headers.ContentRange is { From: 0, To: long end, Length: long length } && end == length - 1;
                     using var sample = kind == ResourceKind.MediaSegment && !effectiveRemoteUri.IsLoopback
-                        ? RecoveryMeter?.BeginResponse(isSegment: wholeSegment) : null;
+                        ? meter?.BeginResponse(isSegment: wholeSegment) : null;
                     await CopyWithIdleTimeoutAsync(remoteStream, stream, ct, sample).ConfigureAwait(false);
                     sample?.Complete();
                 }
                 return;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+            catch (IOException) when (!responseStarted)
+            {
+                ReportMediaTrouble();
+                throw;
+            }
             catch (InvalidDataException ex)
             {
                 Log(ex.Message);
@@ -288,6 +303,7 @@ public sealed class HlsProxy : IDisposable
             }
             catch (OperationCanceledException ex)
             {
+                ReportMediaTrouble();
                 if (responseStarted)
                     return;
                 if (attempt >= 14)
@@ -303,6 +319,7 @@ public sealed class HlsProxy : IDisposable
             }
             catch (HttpRequestException ex)
             {
+                ReportMediaTrouble();
                 if (responseStarted)
                     return;
                 if (attempt >= 14)
@@ -318,6 +335,7 @@ public sealed class HlsProxy : IDisposable
             }
             catch (TimeoutException ex)
             {
+                ReportMediaTrouble();
                 // Headers may already be visible to mpv, so the current local
                 // response cannot be replaced safely. Close it promptly; mpv
                 // will request the segment again and the stall watchdog remains
@@ -393,6 +411,12 @@ public sealed class HlsProxy : IDisposable
                 {
                     throw new TimeoutException(
                         $"No HLS media data arrived for {UpstreamIdleTimeout.TotalSeconds:0} seconds.");
+                }
+                catch (IOException ex)
+                {
+                    // Only the upstream read failed. A loopback write failure
+                    // below is usually mpv abandoning a segment during a seek.
+                    throw new HttpRequestException("HLS media read failed.", ex);
                 }
 
                 if (read == 0)

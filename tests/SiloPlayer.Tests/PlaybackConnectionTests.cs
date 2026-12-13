@@ -364,6 +364,40 @@ public sealed class PlaybackConnectionTests
         await observer.PlaybackEndedAsync("fixture", true, "wifi", planLimited);
         Assert.Equal(recovery ? 1 : 0, wire.Requests.Count(r => r.Path == "/api/v2/playback/connection"));
     }
+    [Theory]
+    [InlineData("always", "replan")]
+    [InlineData("ask", "prompt")]
+    public async Task RefusedVersionSwitchLeavesOriginalPlanProtectedWithoutDuplicateSummary(string mode, string action)
+    {
+        using var wire = new Wire { Current = true, SupportsRecovery = true };
+        var client = Client(wire); var api = new PlaybackApi(client);
+        using var auth = new AuthService(client, new AuthApi(client));
+        using var manager = new PlaybackManager(api, new CatalogApi(client), auth, client);
+        var original = await manager.StartSessionAsync(42, preferences: new PlaybackQualityPreferences(client.CaptureContext(), "auto", null)
+            { BufferingQualityMode = mode });
+        var c = new BufferingQualityController(mode);
+        c.Adopt(new(original.PlanId!, "first", "auto", "1080p", 8_000,
+            [new() { Label = "720p", BitrateKbps = 4_000 }]), 0);
+        c.Observe(new(0, false, false, false, false, false, 0, null));
+        c.Observe(new(11_000, true, false, false, false, false, 0, 3_000));
+        c.Observe(new(12_500, false, false, false, false, false, 0, 3_000));
+        manager.FlushPlanSummaryBeforeStart = outgoing =>
+        {
+            Assert.Same(original, outgoing);
+            if (c.EndSummary(13_000) is { } summary)
+                _ = api.ReportRouteEventAsync(outgoing, "plan_summary", diagnostics: summary.Diagnostics(8_000, true));
+        };
+        wire.RefuseStart = true;
+        await Assert.ThrowsAsync<PlaybackPlanTerminalException>(() =>
+            manager.StartOwnedReplacementSessionAsync(43, 13, _ => throw new InvalidOperationException(), forceStartPosition: true));
+        Assert.Same(original, manager.CurrentSession);
+        Assert.False(manager.SessionRetirementPending);
+        c.Observe(new(14_000, true, false, false, false, false, 0, 3_000));
+        Assert.Equal(action, c.Observe(new(15_500, false, false, false, false, false, 0, 3_000))?.Kind);
+        Assert.Null(c.EndSummary(16_000));
+        Assert.Single(wire.Requests.Where(r => r.Path.EndsWith("/route-events") && r.Body.GetProperty("event").GetString() == "plan_summary"));
+    }
+
     [Fact] public async Task BufferingActionCannotReplanAfterAnotherQualityPlanWasAccepted()
     {
         using var wire = new Wire { Current = true }; var client = Client(wire); var api = new PlaybackApi(client);
@@ -507,7 +541,7 @@ public sealed class PlaybackConnectionTests
     private sealed class Wire : HttpMessageHandler
     {
         public bool Current, InterruptReplan, MissingBufferingPreference;
-        public bool SupportsRecovery, LimitedStart, ReplaceOnReplan;
+        public bool SupportsRecovery, LimitedStart, ReplaceOnReplan, RefuseStart;
         public string? ConnectionJson { get; init; }
         public int? ProbeTargetKbps { get; init; }
         public Task? SummaryResponse { get; init; }
@@ -529,6 +563,7 @@ public sealed class PlaybackConnectionTests
             var payload = path switch
             {
                 "/api/v2/playback/capabilities" => "{\"allowed\":true,\"state\":\"available\",\"installation_id\":\"11111111-1111-4111-8111-111111111111\",\"protocol_versions\":[3],\"features\":" + (Current ? "[\"buffering_quality_v1\",\"connection_speed_v1\",\"playback_plan_summary_v1\"]" : "[]") + "}",
+                "/api/v2/playback/start" when RefuseStart => """{"outcome":"adaptation_unavailable","terminal":{"reason":"source_unreadable","retryable":false}}""",
                 "/api/v2/playback/start" => File.ReadAllText(Find("PlaybackV2", "playback_start_opaque_ids.json")),
                 _ when path.EndsWith("/replan") && ReplaceOnReplan => """{"outcome":"adaptation_unavailable","terminal":{"reason":"replacement_required","retryable":true}}""",
                 _ when path.EndsWith("/replan") => File.ReadAllText(Find("PlaybackV2", "playback_replan_reanchored.json")),

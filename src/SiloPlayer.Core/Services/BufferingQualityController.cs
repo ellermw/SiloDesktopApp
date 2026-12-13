@@ -20,6 +20,13 @@ public sealed class BufferingPlanSummary
     public string BufferingAction { get; set; } = "none";
     public int? ThroughputKbps { get; set; }
     public long CleanPlayedMs { get; internal set; }
+    internal BufferingPlanSummary Snapshot() => (BufferingPlanSummary)MemberwiseClone();
+    internal void RecordStall(long duration, bool count)
+    {
+        StallTotalMs += duration;
+        StallLongestMs = Math.Max(StallLongestMs, duration);
+        if (count && duration >= 1_000) StallCount++;
+    }
     public IReadOnlyDictionary<string, string> Diagnostics(int deliveredKbps, bool recoveryEnabled = false, int? headroomKbps = null)
     {
         var diagnostics = new Dictionary<string, string>
@@ -65,6 +72,7 @@ public sealed class BufferingQualityController(string mode, Action? onCleanWindo
     private long _cleanAt;
     private long? _cleanStallAt;
     private bool _cleanPlaying, _cleanPaused, _cleanOutage;
+    private bool _summaryEnded;
     private readonly Queue<long> _stalls = new();
     public void Adopt(BufferingQualityPlan plan, long atMs)
     {
@@ -73,6 +81,7 @@ public sealed class BufferingQualityController(string mode, Action? onCleanWindo
         if (!pending && _lastQuality != plan.Quality) { _answered = false; KeptEstimateKbps = null; }
         _lastQuality = plan.Quality;
         Plan = plan; Summary = new() { BufferingMode = Mode };
+        _summaryEnded = false;
         _cleanAt = atMs;
         _cleanStallAt = null;
         _cleanPlaying = _cleanPaused = _cleanOutage = false;
@@ -92,18 +101,9 @@ public sealed class BufferingQualityController(string mode, Action? onCleanWindo
     {
         _lastObservation = sample;
         var now = sample.AtMs; var delta = Math.Max(0, now - _last); _last = now;
-        var recoverySampleCurrent = Plan != null && now >= _cleanAt;
-        if (recoverySampleCurrent)
-        {
-            AdvanceCleanTime(now);
-            if (sample.Ended) _cleanStallAt = null;
-            else
-            {
-                SetRecoveryPaused(sample.Paused, now);
-                SetRecoveryTrouble(sample.Outage || sample.TransportTrouble, now);
-            }
-            _cleanPlaying = sample.HasOutput && !sample.Waiting && !sample.Paused && !sample.Ended;
-        }
+        if (_outage && !sample.Paused && !sample.Seeking && !sample.Outage && !sample.WatchParty)
+        { _grace = Math.Max(_grace, now + 6000); _outageEndedAt = now; _outage = false; }
+        ObserveRecovery(sample);
         Summary.BufferingMode = Mode;
         if (!_paused && !_waiting && _played) Summary.PlayedMs += delta;
         if (sample.MeasuredKbps is >= 100 and <= 1000000 && !sample.Paused && !sample.Seeking && !sample.Outage)
@@ -126,41 +126,24 @@ public sealed class BufferingQualityController(string mode, Action? onCleanWindo
         _paused = sample.Paused;
         if (sample.Paused || sample.Seeking || sample.Outage || sample.WatchParty)
         {
-            // Room waits only affect the clean window. The usual stall
-            // history, summary counters and quality actions stay suspended.
-            if (sample.WatchParty && recoverySampleCurrent && !sample.Paused && !sample.Seeking &&
-                !sample.Ended && !_cleanOutage)
-            {
-                if (!sample.Waiting) FinishRecoveryStall(now, count: true);
-                else if (sample.BufferedSeconds >= 5) FinishRecoveryStall(now, count: false);
-                else if (sample.BufferedSeconds <= 1) _cleanStallAt ??= now;
-            }
-            else FinishRecoveryStall(now, count: false);
             FinishStall(now, false);
             _waiting = false;
             _outage = sample.Outage;
             return null;
         }
-        if (_outage) { _grace = Math.Max(_grace, now + 6000); _outageEndedAt = now; _outage = false; }
         if (sample.Waiting)
         {
             if (sample.BufferedSeconds >= 5 || (!_waiting && sample.BufferedSeconds > 1))
             {
-                FinishRecoveryStall(now, count: false);
                 FinishStall(now, false);
                 _rendererWait = true;
             }
             if (_rendererWait && sample.BufferedSeconds <= 1) _rendererWait = false;
-            if (!_rendererWait)
-            {
-                _stall ??= Math.Max(now, _grace);
-                if (recoverySampleCurrent && !sample.Ended && !_cleanOutage) _cleanStallAt ??= now;
-            }
+            if (!_rendererWait) _stall ??= Math.Max(now, _grace);
             _waiting = true;
         }
         else
         {
-            FinishRecoveryStall(now, count: true);
             FinishStall(now, true); _waiting = _rendererWait = false; _played = true;
         }
         while (_stalls.TryPeek(out var ended) && now - ended >= 120000) _stalls.Dequeue();
@@ -192,9 +175,35 @@ public sealed class BufferingQualityController(string mode, Action? onCleanWindo
         return Lower(now, true);
     }
     public void ReplanFailed(bool unsent) { if (unsent) { _pendingAt = null; KeptEstimateKbps = null; } }
+    // Native cache transitions and the watchdog share one clock and one set of
+    // exclusions. Room playback tracks recovery but never triggers a quality action.
+    public void ObserveRecovery(BufferingObservation sample)
+    {
+        var now = sample.AtMs;
+        if (Plan == null || _summaryEnded || now < _cleanAt) return;
+        AdvanceCleanTime(now);
+        if (!sample.Ended)
+        {
+            SetRecoveryPaused(sample.Paused, now);
+            SetRecoveryTrouble(sample.Outage || sample.TransportTrouble, now);
+        }
+        _cleanPlaying = sample.HasOutput && !sample.Waiting && !sample.Paused && !sample.Ended;
+        if (sample.Ended || sample.Paused || sample.Seeking || _cleanOutage)
+            _cleanStallAt = null;
+        else if (!sample.Waiting) FinishRecoveryStall(now, count: true);
+        else if (sample.BufferedSeconds >= 5) _cleanStallAt = null;
+        else if (sample.BufferedSeconds <= 1) _cleanStallAt ??= Math.Max(now, _grace);
+    }
+    public void ReportRecoveryMediaTrouble(long now)
+    {
+        if (Plan == null || _summaryEnded) return;
+        AdvanceCleanTime(now);
+        _cleanStallAt = null;
+        RestartCleanWindow();
+    }
     public void SetRecoveryPaused(bool paused, long now)
     {
-        if (Plan == null || _cleanPaused == paused) return;
+        if (Plan == null || _summaryEnded || _cleanPaused == paused) return;
         AdvanceCleanTime(now);
         _cleanPaused = paused;
         _cleanPlaying = false;
@@ -203,7 +212,7 @@ public sealed class BufferingQualityController(string mode, Action? onCleanWindo
     }
     public void SetRecoveryTrouble(bool outage, long now)
     {
-        if (Plan == null || _cleanOutage == outage) return;
+        if (Plan == null || _summaryEnded || _cleanOutage == outage) return;
         AdvanceCleanTime(now);
         _cleanOutage = outage;
         if (!outage) return;
@@ -212,19 +221,27 @@ public sealed class BufferingQualityController(string mode, Action? onCleanWindo
     }
     public void SetRecoveryPlaying(long now)
     {
-        if (Plan == null || _cleanPaused) return;
+        if (Plan == null || _summaryEnded || _cleanPaused || now < _cleanAt) return;
         AdvanceCleanTime(now);
         FinishRecoveryStall(now, count: true);
         _cleanPlaying = true;
     }
+    // A replacement START can be refused. Report once, without splitting an
+    // in-progress stall or retiring the outgoing plan's controls and history.
+    public BufferingPlanSummary? EndSummary(long now, bool ended = false)
+    {
+        if (Plan == null || _summaryEnded) return null;
+        _summaryEnded = true;
+        AdvanceCleanTime(now);
+        FinishRecoveryStall(now, count: !ended);
+        var snapshot = Summary.Snapshot();
+        if (_stall is long start) snapshot.RecordStall(Math.Max(0, now - start), count: true);
+        return snapshot;
+    }
     public BufferingPlanSummary Stop(long now, bool ended = false)
     {
-        if (Plan != null)
-        {
-            AdvanceCleanTime(now);
-            FinishRecoveryStall(now, count: !ended);
-            FinishStall(now, true);
-        }
+        Summary = EndSummary(now, ended) ?? Summary;
+        _stall = null;
         _cleanPlaying = false;
         Plan = null;
         Pill = null;
@@ -260,8 +277,8 @@ public sealed class BufferingQualityController(string mode, Action? onCleanWindo
     {
         if (_stall is not long start) return;
         var duration = Math.Max(0, now - start);
-        Summary.StallTotalMs += duration; Summary.StallLongestMs = Math.Max(Summary.StallLongestMs, duration);
-        if (duration >= 1000 && count) { Summary.StallCount++; _stalls.Enqueue(now); }
+        Summary.RecordStall(duration, count);
+        if (duration >= 1000 && count) _stalls.Enqueue(now);
         if (count && duration >= 6000) _longEnded = now;
         _stall = null;
     }
