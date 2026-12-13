@@ -46,6 +46,71 @@ public sealed partial class AdminLibrariesControllerTests
     }
 
     [Fact]
+    public async Task UpgradedServerGetsInlineProvidersAfterTheRefusalExpiresWithoutSigningInAgain()
+    {
+        var run = await CreateLibraries(editChain: true, oldServer: true, libraries: 2, upgradeAfterFirst: true);
+        Assert.Equal(3, run.Creates.Count);
+        Assert.NotNull(run.Creates[0]["providers"]);
+        Assert.Null(run.Creates[1]["providers"]);
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse(Reordered), run.Creates[2]["providers"]));
+        Assert.Single(run.ChainWrites);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RetryAfterRejectedFollowUpPatchOnlyWritesProvidersIfEditedAgain(bool editAgain)
+    {
+        var (kit, authority, controller, server, _, _) = Create();
+        using (kit) using (authority) using (controller)
+        {
+            await controller.OpenAsync();
+            var patches = 0;
+            JsonNode? written = null;
+            server.Override = request =>
+            {
+                var path = request.RequestUri!.AbsolutePath;
+                if (path == "/api/v2/libraries/provider-defaults") return AdminMonitorKit.Json(Defaults);
+                if (path == "/api/v2/libraries" && request.Method == HttpMethod.Post)
+                    return AdminMonitorKit.Json(Library("9", "New"), HttpStatusCode.Created);
+                if (path == "/api/v2/libraries/9" && request.Method == HttpMethod.Patch)
+                    return ++patches == 1 ? Refusal("body.auto_translate_metadata", "invalid")
+                        : AdminMonitorKit.Json(Library("9", "New").Replace("\"auto_translate_metadata\":false", "\"auto_translate_metadata\":true"));
+                if (path != "/api/v2/libraries/9/providers" || request.Method != HttpMethod.Put) return null;
+                written = JsonNode.Parse(request.Content!.ReadAsStringAsync().Result);
+                return new HttpResponseMessage(HttpStatusCode.NoContent);
+            };
+            using var session = AdminLibraryEditorSession.Begin(controller, null);
+            await session.LoadAsync();
+            session.SetName("New"); session.UpdatePath(0, "/media/new"); session.SetAutoTranslate(true);
+            session.MoveProvider("movie", 0, 1);
+            await session.SubmitAsync();
+
+            Assert.Equal("9", session.State.Library?.Id);
+            Assert.NotNull(session.State.Failure);
+            Assert.True(session.State.CanSave);
+            Assert.False(session.State.ChainDirty);
+            Assert.False(session.State.ChainLoading);
+            Assert.Equal(["omdb", "tmdb"], session.State.RemoteChains["movie"].Select(item => item.ProviderSlug));
+            Assert.Null(written);
+            if (editAgain) session.ToggleProvider("movie", 0);
+            Assert.Equal(editAgain, session.State.ChainDirty);
+            await session.SubmitAsync();
+
+            Assert.True(session.State.Saved);
+            Assert.Equal(2, patches);
+            Assert.Equal(1, kit.Http.Requests.Count(request => request == "POST /api/v2/libraries"));
+            Assert.Equal(editAgain ? 1 : 0, kit.Http.Requests.Count(request => request == "PUT /api/v2/libraries/9/providers"));
+            if (editAgain)
+            {
+                var expected = JsonNode.Parse(Reordered)!;
+                expected["levels"]![0]!["entries"]![0]!["enabled"] = false;
+                Assert.True(JsonNode.DeepEquals(expected, written));
+            }
+        }
+    }
+
+    [Fact]
     public async Task ARefusedChainIsNotRepeatedWithoutIt()
     {
         var (kit, authority, controller, server, _, _) = Create();
@@ -75,11 +140,11 @@ public sealed partial class AdminLibrariesControllerTests
         detail = "The request is invalid", errors = new[] { new { location, code, detail = "unexpected property" } },
     }), HttpStatusCode.UnprocessableEntity);
 
-    private async Task<(List<JsonObject> Creates, List<JsonNode> ChainWrites)> CreateLibraries(bool editChain, bool oldServer, int libraries = 1)
+    private async Task<(List<JsonObject> Creates, List<JsonNode> ChainWrites)> CreateLibraries(bool editChain, bool oldServer, int libraries = 1, bool upgradeAfterFirst = false)
     {
         var creates = new List<JsonObject>();
         var chainWrites = new List<JsonNode>();
-        var (kit, authority, controller, server, _, _) = Create();
+        var (kit, authority, controller, server, _, scheduler) = Create();
         using (kit) using (authority) using (controller)
         {
             await controller.OpenAsync();
@@ -100,6 +165,11 @@ public sealed partial class AdminLibrariesControllerTests
             };
             for (var index = 0; index < libraries; index++)
             {
+                if (index == 1 && upgradeAfterFirst)
+                {
+                    oldServer = false;
+                    scheduler.Advance(TimeSpan.FromMinutes(1));
+                }
                 using var session = AdminLibraryEditorSession.Begin(controller, null);
                 await session.LoadAsync();
                 session.SetName("New"); session.UpdatePath(0, "/media/new");
