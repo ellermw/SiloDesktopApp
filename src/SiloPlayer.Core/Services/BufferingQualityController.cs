@@ -71,7 +71,9 @@ public sealed class BufferingQualityController(string mode, Action? onCleanWindo
     private long? _longEnded;
     private enum RecoveryWait { None, Renderer, Data, Excluded }
     private RecoveryWait _cleanWait;
-    private bool _pendingCacheSeek, _rendererSilent;
+    private readonly Queue<BufferingObservation> _pendingWatchdogs = new();
+    private readonly Queue<BufferingObservation> _pendingTransitions = new();
+    private bool _rendererSilent;
     private double? _cleanPosition;
     private long _cleanPositionAt, _rendererDeadline;
     private long _cleanAt, _startupGrace;
@@ -89,7 +91,9 @@ public sealed class BufferingQualityController(string mode, Action? onCleanWindo
         _summaryEnded = false;
         _cleanAt = atMs;
         _cleanWait = RecoveryWait.None;
-        _pendingCacheSeek = _rendererSilent = false;
+        _pendingWatchdogs.Clear();
+        _pendingTransitions.Clear();
+        _rendererSilent = false;
         _cleanPosition = null;
         _cleanStallAt = null;
         _cleanPlaying = _cleanPaused = _cleanOutage = false;
@@ -108,9 +112,7 @@ public sealed class BufferingQualityController(string mode, Action? onCleanWindo
     public BufferingQualityAction? Observe(BufferingObservation sample, bool cacheTransitionPending = false,
         bool qualityPositionJump = false)
     {
-        // Preserve a transient mpv seek flag without overtaking the native event's timestamp.
-        if (!cacheTransitionPending) ObserveRecovery(sample);
-        else if (sample.AtMs >= _cleanAt && sample.Seeking && !sample.Ended) _pendingCacheSeek = true;
+        RecordRecovery(sample, native: false, cacheTransitionPending);
         // Native transitions may already have accounted for this jump on the recovery clock.
         if (qualityPositionJump) sample = sample with { Seeking = true };
         _lastObservation = sample;
@@ -191,13 +193,54 @@ public sealed class BufferingQualityController(string mode, Action? onCleanWindo
     public void ReplanFailed(bool unsent) { if (unsent) { _pendingAt = null; KeptEstimateKbps = null; } }
     // Native cache transitions and the watchdog share one clock and one set of
     // exclusions. Room playback tracks recovery but never triggers a quality action.
-    public void ObserveRecovery(BufferingObservation sample)
+    public void ObserveRecovery(BufferingObservation sample, bool watchdogPending = false)
+        => RecordRecovery(sample, native: true, watchdogPending);
+
+    private void RecordRecovery(BufferingObservation sample, bool native, bool otherReadPending)
+    {
+        if (Plan == null || _summaryEnded || sample.AtMs < _cleanAt) return;
+        if (!otherReadPending && _pendingTransitions.Count == 0 && _pendingWatchdogs.Count == 0)
+        {
+            ApplyRecovery(sample);
+            return;
+        }
+        (native ? _pendingTransitions : _pendingWatchdogs).Enqueue(sample);
+        if (!otherReadPending) FlushPendingRecovery();
+    }
+
+    // Each producer is serial, but either mpv read can finish first. Native events
+    // own wait boundaries; a watchdog can supply a transient seek on either side
+    // of the start, or update a still-waiting renderer before its resume.
+    public void FlushPendingRecovery()
+    {
+        bool? waiting = null;
+        while (_pendingTransitions.TryDequeue(out var transition))
+        {
+            waiting = transition.Waiting;
+            while (_pendingWatchdogs.TryPeek(out var tick) && tick.AtMs <= transition.AtMs)
+            {
+                _pendingWatchdogs.Dequeue();
+                if (tick.AtMs < _cleanAt) continue;
+                if (!transition.Waiting && tick.Waiting) ApplyRecovery(tick);
+                else if (transition.Waiting && tick.Seeking && !tick.Ended)
+                    transition = transition with { Seeking = true };
+            }
+            if (transition.Waiting && _pendingWatchdogs.TryPeek(out var next) && next.Seeking && !next.Ended &&
+                (!_pendingTransitions.TryPeek(out var resume) || next.AtMs < resume.AtMs))
+                transition = transition with { Seeking = true };
+            ApplyRecovery(transition);
+        }
+        // A tick after a resume cannot supply silence for the wait that ended.
+        while (_pendingWatchdogs.TryDequeue(out var remaining))
+            if (waiting == null || (waiting.Value && remaining.Waiting)) ApplyRecovery(remaining);
+    }
+
+    private void ApplyRecovery(BufferingObservation sample)
     {
         var now = sample.AtMs;
         if (Plan == null || _summaryEnded || now < _cleanAt) return;
         AdvanceCleanTime(now);
-        var seeking = sample.Seeking || (sample.Waiting && _pendingCacheSeek);
-        _pendingCacheSeek = false;
+        var seeking = sample.Seeking;
         if (sample.PositionSeconds is double position)
         {
             seeking |= NativeBufferingSignalPolicy.IsPositionJump(_cleanPosition, _cleanPositionAt, position, now);
@@ -269,9 +312,15 @@ public sealed class BufferingQualityController(string mode, Action? onCleanWindo
     public void SetRecoveryPlaying(long now)
     {
         if (Plan == null || _summaryEnded || _cleanPaused || now < _cleanAt) return;
+        if (_pendingTransitions.Count != 0 || _pendingWatchdogs.Count != 0)
+        {
+            ObserveRecovery(new(now, false, false, false, false, false, 0, null),
+                watchdogPending: _pendingTransitions.Count != 0);
+            return;
+        }
         AdvanceCleanTime(now);
         _cleanWait = RecoveryWait.None;
-        _pendingCacheSeek = _rendererSilent = _cleanOutage = false;
+        _rendererSilent = _cleanOutage = false;
         FinishRecoveryStall(now, count: true);
         _cleanPlaying = true;
     }
@@ -280,6 +329,7 @@ public sealed class BufferingQualityController(string mode, Action? onCleanWindo
     public BufferingPlanSummary? EndSummary(long now, bool ended = false)
     {
         if (Plan == null || _summaryEnded) return null;
+        FlushPendingRecovery();
         _summaryEnded = true;
         AdvanceCleanTime(now);
         FinishRecoveryStall(now, count: !ended);

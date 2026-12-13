@@ -168,6 +168,7 @@ public partial class PlayerService
             var mpv = _mpv;
             if (Volatile.Read(ref _bufferingController) == null || mpv == null || _closing || State == PlayerState.Idle) return;
             var plan = Interlocked.Read(ref _bufferingPlanGeneration);
+            var lastDataAt = Interlocked.Read(ref _bufferingLastDataAt);
             var now = Environment.TickCount64;
             var output = _nativeOutputOwner;
             if (native && (_bufferingManager?.SupportsConnectionRecovery != true || output == null || !output.FileLoaded ||
@@ -187,15 +188,25 @@ public partial class PlayerService
                 var seeking = sample.Seeking || _qualitySwitchActive || (_switchingContent && _transportHasFirstOutput);
                 var skipMeasurement = seeking || jump || !double.IsFinite(sample.BufferedSeconds);
                 var rate = native ? null : _nativeMediaMeter.Observe(now, sample.Bytes, paused, skipMeasurement);
-                // Native HLS/remux has no monotonic HTTP byte counter. Use mpv's media-network layer estimate only while the reader is active.
-                if (sample.Bytes == null && !paused && !skipMeasurement && sample.InputBytesPerSecond is > 0)
+                // HLS raw input proves liveness even when the watchdog's position
+                // jumped or the rate is too low to use as a throughput estimate.
+                var input = sample.Bytes == null ? sample.InputBytesPerSecond.GetValueOrDefault() : 0;
+                var receiving = input > 0 && double.IsFinite(input);
+                if (receiving && !paused && !skipMeasurement)
                 {
-                    var kbps = sample.InputBytesPerSecond.Value * 8 / 1000;
+                    var kbps = input * 8 / 1000;
                     rate = kbps >= 100 ? (int)Math.Min(kbps, 1000000) : null;
                 }
-                if (rate != null) _bufferingLastDataAt = Math.Max(_bufferingLastDataAt, now);
+                // A later resume may already have published fresh bytes. They
+                // cannot change the silence observed before the renderer deadline.
+                if (_bufferingLastDataAt <= now) lastDataAt = _bufferingLastDataAt;
+                if (receiving || rate != null)
+                {
+                    lastDataAt = now;
+                    _bufferingLastDataAt = Math.Max(_bufferingLastDataAt, now);
+                }
                 var wait = cacheWait || (!_transportHasFirstOutput && IsLoading);
-                var silence = sample.SinceLastByteMs ?? now - _bufferingLastDataAt;
+                var silence = sample.SinceLastByteMs ?? now - lastDataAt;
                 var segmented = _bufferingSession?.Delivery is "server_transcode_hls" or "server_remux_hls";
                 var outage = NativeBufferingSignalPolicy.IsOutage(wait, sample.TransportFailing, silence, segmented);
                 var observation = new BufferingObservation(now, wait, paused, seeking, outage, IsWatchTogetherPlayback,
@@ -203,7 +214,7 @@ public partial class PlayerService
                     _bufferingRecoveryTrouble || sample.TransportFailing, position);
                 if (native)
                 {
-                    _bufferingController.ObserveRecovery(observation);
+                    _bufferingController.ObserveRecovery(observation, watchdogPending: Volatile.Read(ref _bufferingSampling) != 0);
                     return;
                 }
                 _bufferingLastPosition = position; _bufferingLastPositionAt = now;
@@ -217,8 +228,15 @@ public partial class PlayerService
         }
         finally
         {
-            if (native) Interlocked.Decrement(ref _bufferingCacheSampling);
-            else Volatile.Write(ref _bufferingSampling, 0);
+            // Release under the publication gate so a completed read can't
+            // strand its peer's observations, even on a failed or stale read.
+            lock (_bufferingGate)
+            {
+                if (native) Interlocked.Decrement(ref _bufferingCacheSampling);
+                else Volatile.Write(ref _bufferingSampling, 0);
+                if (Volatile.Read(ref _bufferingCacheSampling) == 0 && Volatile.Read(ref _bufferingSampling) == 0)
+                    _bufferingController?.FlushPendingRecovery();
+            }
         }
         if (action != null && actionOwner != null) DispatchBufferingAction(action, actionOwner);
     }

@@ -58,6 +58,29 @@ public class BufferingQualityTests
     }
 
     [Theory]
+    [InlineData(124_900)]
+    [InlineData(125_100)]
+    public void NativeWaitFinishingFirstStillHonorsOverlappingShortHlsSeek(long watchdogAt)
+    {
+        long now = 0;
+        var meter = new MediaRecoveryMeter();
+        var c = new BufferingQualityController("always", () => meter.ResetRecovery(MeterStamp(now)));
+        c.Adopt(Controller().Plan!, now);
+        c.SetRecoveryPlaying(now);
+        RecordHeadroom(meter, 1_000);
+        c.Observe(new(124_000, false, false, false, false, false, 6, null, PositionSeconds: 100));
+        now = 125_100;
+        var silent = NativeBufferingSignalPolicy.IsOutage(true, false, 16_000, segmented: true);
+        var wait = new BufferingObservation(125_000, true, false, false, silent, false, 0, null, PositionSeconds: 103);
+        c.ObserveRecovery(wait, watchdogPending: true);
+        c.Observe(wait with { AtMs = watchdogAt, Seeking = true });
+        c.Observe(wait with { AtMs = 126_100 });
+        c.SetRecoveryPlaying(126_500);
+        Assert.Equal(125_500, c.Stop(127_000).CleanPlayedMs);
+        Assert.Equal(8_000, meter.HeadroomKbps(120_000));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void WatchdogJumpDoesNotExcludeStarvationAfterNativeSeekResume(bool silent)
@@ -149,6 +172,41 @@ public class BufferingQualityTests
         if (resume) c.SetRecoveryPlaying(now);
         Assert.Equal(stillSilent ? 0 : 125_000, c.Stop(now).CleanPlayedMs);
         Assert.Equal<int?>(stillSilent ? null : 8_000, meter.HeadroomKbps(120_000));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void OverlappingResumeUsesRendererSilenceBeforeDeadline(bool nativeFirst, bool silent)
+    {
+        long now = 0;
+        var meter = new MediaRecoveryMeter();
+        var c = new BufferingQualityController("always", () => meter.ResetRecovery(MeterStamp(now)));
+        c.Adopt(Controller().Plan!, now);
+        c.SetRecoveryPlaying(now);
+        RecordHeadroom(meter, 1_000);
+        var wait = new BufferingObservation(125_000, true, false, false, !silent, false, 1.5, null);
+        c.ObserveRecovery(wait);
+        var resume = wait with { AtMs = 128_100, Waiting = false, Outage = false };
+        now = resume.AtMs;
+        if (nativeFirst) c.ObserveRecovery(resume, watchdogPending: true);
+        c.Observe(wait with { AtMs = 127_900, Outage = silent }, cacheTransitionPending: !nativeFirst);
+        if (!nativeFirst) c.ObserveRecovery(resume);
+        Assert.Equal(silent ? 0 : 125_000, c.Summary.CleanPlayedMs);
+        Assert.Equal<int?>(silent ? null : 8_000, meter.HeadroomKbps(120_000));
+    }
+
+    [Fact]
+    public void LaterSilenceCannotResetAnEarlierRendererWait()
+    {
+        var c = Controller();
+        var wait = new BufferingObservation(125_000, true, false, false, false, false, 1.5, null);
+        c.ObserveRecovery(wait);
+        c.Observe(wait with { AtMs = 128_200, Outage = true, BufferedSeconds = 0 }, cacheTransitionPending: true);
+        c.ObserveRecovery(wait with { AtMs = 128_100, Waiting = false });
+        Assert.Equal(125_100, c.Stop(128_200).CleanPlayedMs);
     }
 
     [Theory]
