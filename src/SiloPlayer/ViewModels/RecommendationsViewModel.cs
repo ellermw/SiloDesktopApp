@@ -60,7 +60,8 @@ public partial class RecommendationsViewModel : ObservableObject
         _lastLoadedAt = DateTime.MinValue;
         ++_loadGeneration;
         if (_loadInProgress) _reloadRequested = _active;
-        else if (_active && _hasLoaded) _ = LoadAsync();
+        // The first attempt captures a context even if discover and its fallback both fail.
+        else if (_active && _loadedContext.HasValue) _ = LoadAsync();
     }
 
     public void BeginVisit()

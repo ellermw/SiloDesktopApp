@@ -175,6 +175,7 @@ internal static class UiStallNativeFixture
                 "the retired picker redirected the frame or dismissed onboarding");
 
             await VerifyTourPickerAsync(submit);
+            await VerifyLostPickerResponseAsync();
 
             auth.SetTokens("synthetic-access", "synthetic-refresh", 86400);
             auth.SetCurrentUser(new UserInfo { Id = "1", Username = "synthetic-admin", Role = "admin" });
@@ -245,6 +246,41 @@ internal static class UiStallNativeFixture
             Check(Showing("Mystery"), "a retired profile invalidated the current recommendations");
             navigation.GoBack();
             Check(frame.Content.GetType() == typeof(Page), "Back after saving reopened the picker or lost its origin");
+        }
+
+        async Task VerifyLostPickerResponseAsync()
+        {
+            auth.SelectProfile("lost-picker-response");
+            var api = new RecommendationsApi(client);
+            var warm = new RecommendationsViewModel(catalog, api);
+            wire.RecommendationGenre = "Drama";
+            await warm.LoadCommand.ExecuteAsync(null);
+            Check(warm.Rows.Single().Label == "Drama", "the pre-save cache did not warm");
+            warm.Suspend();
+
+            var picker = new TasteSeedViewModel(api);
+            await picker.LoadAsync();
+            foreach (var item in picker.Items) picker.Toggle(item);
+            wire.LoseTasteResponse = true;
+            Check(!await picker.SubmitAsync() && !string.IsNullOrEmpty(picker.ErrorMessage),
+                "a lost response did not leave the picker in its error state");
+            warm.BeginVisit();
+            await warm.LoadCommand.ExecuteAsync(null);
+            Check(warm.Rows.Single().Label == "Comedy" && warm.TasteProfile?.TopGenres.FirstOrDefault() == "Comedy",
+                "a committed save with a lost response left the pre-save cache valid");
+            warm.Suspend();
+
+            var firstVisit = new RecommendationsViewModel(catalog, api);
+            wire.FailRecommendationRows = true;
+            await firstVisit.LoadCommand.ExecuteAsync(null);
+            Check(!string.IsNullOrEmpty(firstVisit.ErrorMessage), "the initial recommendation reads did not fail");
+            wire.FailRecommendationRows = false;
+            wire.RecommendationGenre = "Mystery";
+            await Until(() => firstVisit.ErrorMessage == null && firstVisit.Rows.FirstOrDefault()?.Label == "Mystery" &&
+                firstVisit.TasteProfile?.TopGenres.FirstOrDefault() == "Mystery",
+                "the first scheduled refresh did not recover the failed initial load");
+            firstVisit.Suspend();
+            Check(wire.LostTasteResponses == 1, "the picker resubmitted after losing the response");
         }
 
         bool AdminMounted() => frame.Content is AdminShellPage { CurrentRoute: AdminRoute.Activity } shell &&
@@ -729,6 +765,9 @@ internal static class UiStallNativeFixture
         internal volatile bool HomeSeriesDismissed;
         internal readonly HeldResponse TasteSubmit = new();
         internal volatile string RecommendationGenre = "Drama";
+        internal volatile bool FailRecommendationRows;
+        internal volatile bool LoseTasteResponse;
+        internal int LostTasteResponses;
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -785,6 +824,9 @@ internal static class UiStallNativeFixture
                     await HomeUndo.WaitAsync(ct);
                     HomeSeriesDismissed = false;
                     return new(HttpStatusCode.NoContent);
+                case "/api/v2/recommendations/discover" when FailRecommendationRows:
+                case "/api/v2/recommendations/for-you/rows" when FailRecommendationRows:
+                    return new(HttpStatusCode.ServiceUnavailable);
                 case "/api/v2/recommendations/discover":
                     return Json($$"""{"items":[{"type":"cluster","title":"{{RecommendationGenre}}","items":[{{Movie}}]}]}""");
                 case "/api/v2/recommendations/taste-profile":
@@ -794,6 +836,11 @@ internal static class UiStallNativeFixture
                 case "/api/v2/recommendations/taste-seed" when request.Method == HttpMethod.Post:
                     await TasteSubmit.WaitAsync(ct);
                     RecommendationGenre = "Comedy";
+                    if (LoseTasteResponse)
+                    {
+                        Interlocked.Increment(ref LostTasteResponses);
+                        throw new HttpRequestException("Lost response after committing favorites");
+                    }
                     return Json("""{"added":3}""");
                 case "/api/v2/events/ticket":
                     return new(HttpStatusCode.ServiceUnavailable); // Never upgrade a synthetic connection.

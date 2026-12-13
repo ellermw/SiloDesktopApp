@@ -140,14 +140,12 @@ public partial class TasteSeedViewModel(RecommendationsApi recommendationsApi) :
             .Select(item => item.ContentId).ToArray();
         if (newPicks.Length == 0) return true;
 
+        var owner = recommendationsApi.CaptureIdentityContext();
         IsSaving = true;
         SetLocalizedMessage(nameof(ErrorMessage), () => null, value => ErrorMessage = value);
         try
         {
-            var owner = recommendationsApi.CaptureIdentityContext();
             var result = await recommendationsApi.SubmitTasteSeedAsync(newPicks);
-            if (recommendationsApi.CaptureIdentityContext() == owner)
-                _ = RefreshRecommendationsAsync(recommendationsApi, owner);
             SetLocalizedMessage(nameof(StatusMessage), () => SiloPlayer.Core.Localization.AppStrings.Get("web.home.tasteSeed.added", new Dictionary<string, object?> { ["count"] = result.Added }), value => StatusMessage = value ?? "");
             return true;
         }
@@ -158,6 +156,9 @@ public partial class TasteSeedViewModel(RecommendationsApi recommendationsApi) :
         }
         finally
         {
+            // The server may have committed the picks before the response was lost.
+            if (recommendationsApi.CaptureIdentityContext() == owner)
+                _ = RefreshRecommendationsAsync(recommendationsApi, owner);
             IsSaving = false;
         }
     }
