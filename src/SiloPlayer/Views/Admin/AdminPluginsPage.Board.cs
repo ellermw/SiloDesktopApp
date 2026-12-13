@@ -88,15 +88,24 @@ public sealed partial class AdminPluginsPage
         var text = _route.Get(QueryKey) ?? "";
         var search = Input(placeholder, "PluginsSearch", 300); search.MaxWidth = 480; search.Text = text; _search = search;
         AutomationProperties.SetName(search, placeholder);
+        // Official #5983: one clear button, inside the field, for any text; focus stays in the field.
+        Helpers.OwnClearButton.SetReplacesBuiltIn(search, true);
+        search.Padding = new(search.Padding.Left, search.Padding.Top, 36, search.Padding.Bottom);
+        var clear = Ui.Command(T.T("web.admin.plugins.list.clearSearch"), "PluginsClearSearch", () => { search.Focus(FocusState.Programmatic); search.Text = ""; });
+        clear.BorderThickness = new(0);
+        clear.Content = new FontIcon { Glyph = "", FontSize = 12 }; AutomationProperties.SetName(clear, T.T("web.admin.plugins.list.clearSearch"));
+        clear.Width = clear.Height = clear.MinWidth = clear.MinHeight = 28; clear.Padding = new(0);
+        clear.HorizontalAlignment = HorizontalAlignment.Right; clear.VerticalAlignment = VerticalAlignment.Center; clear.Margin = new(0, 0, 4, 0);
+        void ShowClear() => clear.Visibility = search.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ShowClear();
         search.TextChanged += (_, _) =>
         {
+            ShowClear();
             if (_syncing || _closed) return;
             _shown = TilePage; ReplaceQuery(QueryKey, search.Text); RenderList();
         };
-        bar.Children.Add(search);
-        var clear = Ui.Command(T.T("web.admin.plugins.list.clearSearch"), "PluginsClearSearch", () => { search.Text = ""; });
-        clear.Content = "×"; AutomationProperties.SetName(clear, T.T("web.admin.plugins.list.clearSearch")); clear.MinWidth = 32; clear.Padding = new(0);
-        bar.Children.Add(clear);
+        var field = new Grid(); field.Children.Add(search); field.Children.Add(clear);
+        bar.Children.Add(field);
         _chipHost = new LogsWrapPanel { Spacing = 6, RowSpacing = 6 }; bar.Children.Add(_chipHost);
         _count = Text("", 12, true); _count.VerticalAlignment = VerticalAlignment.Center; AutomationProperties.SetLiveSetting(_count, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
         bar.Children.Add(_count);

@@ -371,7 +371,12 @@ public sealed partial class SettingsPage : Page
             group.Children[0].Visibility = isCompact ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    private void ClearSettingsSearch_Click(object sender, RoutedEventArgs e) => SettingsSearchBox.Text = "";
+    private void ClearSettingsSearch_Click(object sender, RoutedEventArgs e)
+    {
+        // Focus first: the button leaves once the field is empty (official #5983).
+        SettingsSearchBox.Focus(FocusState.Programmatic);
+        SettingsSearchBox.Text = "";
+    }
 
     private static void SetSettingsEnabled(DependencyObject parent, bool enabled)
     {
@@ -1298,6 +1303,9 @@ _webhookPlexAuthCts?.Cancel();
         if (SettingsSearchBox is null || SettingsSearchStatus is null)
             return;
 
+        // Any text, spaces included, gets the clear button.
+        if (ClearSettingsSearchButton is not null)
+            ClearSettingsSearchButton.Visibility = SettingsSearchBox.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         var query = SettingsSearchBox.Text.Trim();
         var tokens = query.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (_showingSettingsOverview)

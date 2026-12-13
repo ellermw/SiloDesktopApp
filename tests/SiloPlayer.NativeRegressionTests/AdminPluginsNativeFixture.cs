@@ -286,7 +286,15 @@ internal static class AdminPluginsNativeFixture
             await Click(page, "PluginsShowMore"); await Until(() => Descendants(page).OfType<Button>().Count(b => (AutomationProperties.GetAutomationId(b) ?? "").StartsWith("PluginOpen_")) == 70, "Show more adds the rest");
             await Click(page, "PluginsChip_attention");
             await Until(() => Descendants(page).OfType<Button>().Count(b => (AutomationProperties.GetAutomationId(b) ?? "").StartsWith("PluginOpen_")) >= 3, "Needs attention filters the board");
-            var search = Find<TextBox>(page, "PluginsSearch")!; search.Text = "no such plugin anywhere";
+            var search = Find<TextBox>(page, "PluginsSearch")!;
+            // Official #5983: one clear button in the plugin search, for any text, with focus kept after clearing.
+            var clearSearch = Find<Button>(page, "PluginsClearSearch")!;
+            var toolbar = (FrameworkElement)VisualTreeHelper.GetParent(search);
+            while (!Descendants(toolbar).Contains(clearSearch)) toolbar = (FrameworkElement)VisualTreeHelper.GetParent(toolbar);
+            var clearDifferences = new List<string>();
+            await SearchClearNativeFixture.CheckAsync(toolbar, search, clearSearch, "search-clear-plugins", clearDifferences);
+            Check(clearDifferences.Count == 0, string.Join("\n", clearDifferences));
+            search.Text = "no such plugin anywhere";
             await Until(() => AllText(page).Contains("No installed plugins match"), "No-match state is distinct from empty");
             await Click(page, "PluginsClearFilters"); await Until(() => AllText(page).Contains("70 plugins"), "Clear search and filters restores the board");
             await Capture(outer, "plugins-board.png");
