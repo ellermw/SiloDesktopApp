@@ -81,6 +81,21 @@ public class BufferingQualityTests
     }
 
     [Theory]
+    [InlineData(true, 125_900)]
+    [InlineData(false, 900)]
+    public void WatchdogSeekTiedWithNativeResumeExcludesOnlyAnObservedWait(bool waiting, long expectedClean)
+    {
+        var c = Controller();
+        c.Observe(new(124_000, false, false, false, false, false, 6, null, PositionSeconds: 100));
+        var wait = new BufferingObservation(125_000, true, false, false,
+            NativeBufferingSignalPolicy.IsOutage(true, false, 16_000, segmented: true), false, 0, null, PositionSeconds: 103);
+        c.ObserveRecovery(wait, watchdogPending: true);
+        c.ObserveRecovery(wait with { AtMs = 125_100, Waiting = false, Outage = false }, watchdogPending: true);
+        c.Observe(wait with { AtMs = 125_100, Waiting = waiting, Seeking = true, Outage = waiting });
+        Assert.Equal(expectedClean, c.Stop(126_000).CleanPlayedMs);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void WatchdogJumpDoesNotExcludeStarvationAfterNativeSeekResume(bool silent)

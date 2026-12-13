@@ -226,7 +226,7 @@ public sealed class BufferingQualityController(string mode, Action? onCleanWindo
                     transition = transition with { Seeking = true };
             }
             if (transition.Waiting && _pendingWatchdogs.TryPeek(out var next) && next.Seeking && !next.Ended &&
-                (!_pendingTransitions.TryPeek(out var resume) || next.AtMs < resume.AtMs))
+                (!_pendingTransitions.TryPeek(out var resume) || next.AtMs < resume.AtMs || (next.AtMs == resume.AtMs && next.Waiting)))
                 transition = transition with { Seeking = true };
             ApplyRecovery(transition);
         }
