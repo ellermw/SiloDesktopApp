@@ -21,6 +21,8 @@ public sealed class ProtectedProfileLoginTests
         Assert.False(fixture.Vm.IsPinRequired);
         Assert.Null(fixture.Vm.PinErrorMessage);
         Assert.Equal("locked", fixture.Auth.SelectedProfileId);
+        // Entering a profile reads nothing itself (official #6219); the next read carries the proof.
+        await new CatalogApi(fixture.Client).GetFavoritesAsync();
         Assert.Equal("locked", fixture.Wire.ReadProfile);
         Assert.Equal("fixture-profile-proof", fixture.Wire.ReadProof);
         Assert.Equal(1, fixture.Activations);

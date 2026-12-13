@@ -54,6 +54,7 @@ internal static class UiStallNativeFixture
             [typeof(CollectionsApi)] = () => new CollectionsApi(client),
             [typeof(UICustomizationService)] = () => new UICustomizationService(settingsApi),
             [typeof(TasteSeedViewModel)] = () => new TasteSeedViewModel(new RecommendationsApi(client)),
+            [typeof(RecommendationsViewModel)] = () => new RecommendationsViewModel(catalog, new RecommendationsApi(client)),
             [typeof(AuthService)] = () => auth, [typeof(EventChannelClient)] = () => events,
             [typeof(NavigationService)] = () => navigation,
             [typeof(SettingsService)] = () => settings, [typeof(SettingsApi)] = () => settingsApi,
@@ -155,13 +156,10 @@ internal static class UiStallNativeFixture
             await VerifyHomeUndoWithPendingResetAsync(home);
             await VerifySectionUndoAfterReturnAsync(home);
 
-            var personalize = typeof(HomePage).GetMethod("PersonalizeHome_Click", BindingFlags.Instance | BindingFlags.NonPublic)!;
-            await VerifyNavigationAsync(() => personalize.Invoke(home, [home, new RoutedEventArgs()]),
-                NavigationMode.New, "navigation", "navigate", nameof(HomePage), nameof(TasteSeedPage));
-
             var profileId = "stall-picker-" + Guid.NewGuid();
             auth.SelectProfile(profileId);
-            Check(navigation.Navigate<TasteSeedPage>(true), "the Settings-origin picker was refused");
+            await VerifyNavigationAsync(() => Check(navigation.Navigate<TasteSeedPage>(true), "the Settings-origin picker was refused"),
+                NavigationMode.New, "navigation", "navigate", nameof(HomePage), nameof(TasteSeedPage));
             var picker = (TasteSeedPage)frame.Content;
             await Until(() => picker.ViewModel.Items.Count == 3, "the picker did not receive its three choices");
             foreach (var item in picker.ViewModel.Items) picker.ViewModel.Toggle(item);
@@ -175,6 +173,9 @@ internal static class UiStallNativeFixture
             Check(!string.IsNullOrEmpty(picker.ViewModel.StatusMessage), "the held save did not succeed");
             Check(ReferenceEquals(successor, frame.Content) && !settings.Load().TasteSeedDismissedProfileIds.Contains(profileId),
                 "the retired picker redirected the frame or dismissed onboarding");
+
+            await VerifyTourPickerAsync(submit);
+            await VerifyLostPickerResponseAsync();
 
             auth.SetTokens("synthetic-access", "synthetic-refresh", 86400);
             auth.SetCurrentUser(new UserInfo { Id = "1", Username = "synthetic-admin", Role = "admin" });
@@ -206,6 +207,80 @@ internal static class UiStallNativeFixture
             frame.Navigate(typeof(Page));
             parent.Children.Remove(frame); await Task.Delay(100);
             field.SetValue(null, previous);
+        }
+
+        async Task VerifyTourPickerAsync(MethodInfo submit)
+        {
+            var previousOwner = client.CaptureIdentityContext();
+            auth.SelectProfile("tour-picker");
+            wire.RecommendationGenre = "Drama";
+            Check(navigation.Navigate<RecommendationsPage>(), "could not warm Recommendations");
+            var recommendations = (RecommendationsPage)frame.Content;
+            bool Showing(string genre) => recommendations.IsLoaded &&
+                recommendations.ViewModel.Rows.FirstOrDefault()?.Label == genre &&
+                recommendations.ViewModel.TasteProfile?.TopGenres.FirstOrDefault() == genre;
+            await Until(() => Showing("Drama"), "Recommendations did not warm both reads");
+
+            Check(navigation.Navigate<TasteSeedPage>(), "the tour picker was refused");
+            await Until(() => frame.Content is TasteSeedPage { IsLoaded: true }, "the tour picker did not mount");
+            typeof(TasteSeedPage).GetMethod("Cancel_Click", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(frame.Content, [frame.Content, new RoutedEventArgs()]);
+            await Until(() => frame.Content is HomePage { IsLoaded: true }, "Skip did not open Home");
+            navigation.GoBack();
+            await Until(() => ReferenceEquals(frame.Content, recommendations) && Showing("Drama"),
+                "Back after Skip did not return to the page before the picker");
+
+            Check(navigation.Navigate<Page>("tour-origin") && navigation.Navigate<TasteSeedPage>(), "could not replay the tour picker");
+            var tour = (TasteSeedPage)frame.Content;
+            await Until(() => tour.IsLoaded && tour.ViewModel.Items.Count == 3, "the tour choices did not load");
+            foreach (var item in tour.ViewModel.Items) tour.ViewModel.Toggle(item);
+            await (Task)submit.Invoke(tour, null)!;
+            await Until(() => ReferenceEquals(frame.Content, recommendations) && Showing("Comedy"),
+                "the tour save reused pre-save discover rows or taste profile");
+            wire.RecommendationGenre = "Mystery";
+            await Until(() => Showing("Mystery"), "the delayed server refresh did not reach both recommendation reads");
+
+            wire.RecommendationGenre = "Other";
+            WeakReferenceMessenger.Default.Send(new RecommendationsInvalidated(previousOwner));
+            await recommendations.ViewModel.LoadCommand.ExecuteAsync(null);
+            Check(Showing("Mystery"), "a retired profile invalidated the current recommendations");
+            navigation.GoBack();
+            Check(frame.Content.GetType() == typeof(Page), "Back after saving reopened the picker or lost its origin");
+        }
+
+        async Task VerifyLostPickerResponseAsync()
+        {
+            auth.SelectProfile("lost-picker-response");
+            var api = new RecommendationsApi(client);
+            var warm = new RecommendationsViewModel(catalog, api);
+            wire.RecommendationGenre = "Drama";
+            await warm.LoadCommand.ExecuteAsync(null);
+            Check(warm.Rows.Single().Label == "Drama", "the pre-save cache did not warm");
+            warm.Suspend();
+
+            var picker = new TasteSeedViewModel(api);
+            await picker.LoadAsync();
+            foreach (var item in picker.Items) picker.Toggle(item);
+            wire.LoseTasteResponse = true;
+            Check(!await picker.SubmitAsync() && !string.IsNullOrEmpty(picker.ErrorMessage),
+                "a lost response did not leave the picker in its error state");
+            warm.BeginVisit();
+            await warm.LoadCommand.ExecuteAsync(null);
+            Check(warm.Rows.Single().Label == "Comedy" && warm.TasteProfile?.TopGenres.FirstOrDefault() == "Comedy",
+                "a committed save with a lost response left the pre-save cache valid");
+            warm.Suspend();
+
+            var firstVisit = new RecommendationsViewModel(catalog, api);
+            wire.FailRecommendationRows = true;
+            await firstVisit.LoadCommand.ExecuteAsync(null);
+            Check(!string.IsNullOrEmpty(firstVisit.ErrorMessage), "the initial recommendation reads did not fail");
+            wire.FailRecommendationRows = false;
+            wire.RecommendationGenre = "Mystery";
+            await Until(() => firstVisit.ErrorMessage == null && firstVisit.Rows.FirstOrDefault()?.Label == "Mystery" &&
+                firstVisit.TasteProfile?.TopGenres.FirstOrDefault() == "Mystery",
+                "the first scheduled refresh did not recover the failed initial load");
+            firstVisit.Suspend();
+            Check(wire.LostTasteResponses == 1, "the picker resubmitted after losing the response");
         }
 
         bool AdminMounted() => frame.Content is AdminShellPage { CurrentRoute: AdminRoute.Activity } shell &&
@@ -689,6 +764,10 @@ internal static class UiStallNativeFixture
         internal HeldResponse HomeUndo = new();
         internal volatile bool HomeSeriesDismissed;
         internal readonly HeldResponse TasteSubmit = new();
+        internal volatile string RecommendationGenre = "Drama";
+        internal volatile bool FailRecommendationRows;
+        internal volatile bool LoseTasteResponse;
+        internal int LostTasteResponses;
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -745,10 +824,23 @@ internal static class UiStallNativeFixture
                     await HomeUndo.WaitAsync(ct);
                     HomeSeriesDismissed = false;
                     return new(HttpStatusCode.NoContent);
+                case "/api/v2/recommendations/discover" when FailRecommendationRows:
+                case "/api/v2/recommendations/for-you/rows" when FailRecommendationRows:
+                    return new(HttpStatusCode.ServiceUnavailable);
+                case "/api/v2/recommendations/discover":
+                    return Json($$"""{"items":[{"type":"cluster","title":"{{RecommendationGenre}}","items":[{{Movie}}]}]}""");
+                case "/api/v2/recommendations/taste-profile":
+                    return Json($$"""{"top_genres":["{{RecommendationGenre}}"],"favorite_directors":[],"signal_counts":{} }""");
                 case "/api/v2/recommendations/taste-seed/items":
                     return Json("""{"items":[{"content_id":"a","title":"A","type":"movie"},{"content_id":"b","title":"B","type":"movie"},{"content_id":"c","title":"C","type":"movie"}],"page":{"has_more":false}}""");
                 case "/api/v2/recommendations/taste-seed" when request.Method == HttpMethod.Post:
                     await TasteSubmit.WaitAsync(ct);
+                    RecommendationGenre = "Comedy";
+                    if (LoseTasteResponse)
+                    {
+                        Interlocked.Increment(ref LostTasteResponses);
+                        throw new HttpRequestException("Lost response after committing favorites");
+                    }
                     return Json("""{"added":3}""");
                 case "/api/v2/events/ticket":
                     return new(HttpStatusCode.ServiceUnavailable); // Never upgrade a synthetic connection.

@@ -50,10 +50,7 @@ public sealed partial class TasteSeedPage : Page
     }
 
     private void Cancel_Click(object sender, RoutedEventArgs e)
-    {
-        RememberDismissed(App.Services.GetRequiredService<AuthService>().SelectedProfileId);
-        ReturnFromPicker();
-    }
+        => ReturnFromPicker(completed: false);
 
     private async void Done_Click(object sender, RoutedEventArgs e) => await SubmitAndReturnAsync();
 
@@ -71,10 +68,7 @@ public sealed partial class TasteSeedPage : Page
         ResetDoneLabel();
         if (saved && client.IsCurrentIdentityContext(owner) && auth.SelectedProfileId == profileId &&
             ReferenceEquals(App.Services.GetRequiredService<NavigationService>().Frame, frame))
-        {
-            RememberDismissed(profileId);
-            ReturnFromPicker();
-        }
+            ReturnFromPicker(completed: true);
     }
 
     private void ResetDoneLabel() =>
@@ -86,15 +80,19 @@ public sealed partial class TasteSeedPage : Page
             _ = ViewModel.LoadMoreAsync();
     }
 
-    private void ReturnFromPicker()
+    private void ReturnFromPicker(bool completed)
     {
         if (_returningFromSettings)
         {
             App.Services.GetRequiredService<NavigationService>().NavigateImmediately(typeof(SettingsPage), "Playback");
         }
+        else if (completed)
+        {
+            App.Services.GetRequiredService<NavigationService>().NavigateReplacingCurrentEntry<RecommendationsPage>();
+        }
         else
         {
-            App.Services.GetRequiredService<NavigationService>().Navigate<HomePage>();
+            App.Services.GetRequiredService<NavigationService>().NavigateReplacingCurrentEntry<HomePage>();
         }
     }
 
@@ -156,15 +154,5 @@ public sealed partial class TasteSeedPage : Page
     {
         if (element is Button { Content: FrameworkElement card }) { card.Width = _tasteWidth; card.Height = _tasteWidth * 1.5; }
         else if (element is FrameworkElement skeleton) { skeleton.Width = _tasteWidth; skeleton.Height = _tasteWidth * 1.5; }
-    }
-
-    private static void RememberDismissed(string? profileId)
-    {
-        if (string.IsNullOrWhiteSpace(profileId)) return;
-        var service = App.Services.GetRequiredService<SettingsService>();
-        var settings = service.Load();
-        if (!settings.TasteSeedDismissedProfileIds.Contains(profileId, StringComparer.Ordinal))
-            settings.TasteSeedDismissedProfileIds.Add(profileId);
-        service.Save(settings);
     }
 }

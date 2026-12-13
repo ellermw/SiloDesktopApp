@@ -61,6 +61,8 @@ public class AppSettings
     /// <summary>Phone control on the private local network; a saved opt-out is preserved.</summary>
     public bool SiloCastEnabled { get; set; } = true;
     public string CalendarPreset { get; set; } = "following";
+    // Written by releases that prompted for favorites on their own (before official #6219).
+    // Nothing reads or adds to them now; kept so an existing settings file loads and saves as before.
     public List<string> TasteSeedDismissedProfileIds { get; set; } = [];
     public List<string> TasteSeedBannerDismissedProfileIds { get; set; } = [];
     public string UiDateFormat { get; set; } = "auto";
