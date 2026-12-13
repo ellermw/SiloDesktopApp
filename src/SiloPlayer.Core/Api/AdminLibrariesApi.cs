@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -96,38 +95,27 @@ public sealed partial class AdminLibrariesApi(SiloApiClient client)
     /// Creates a library with the administrator's chain as <c>providers</c>, so its first scan uses it (official #6268).
     /// A server from before that has a closed request schema, refuses the member with 422 before creating anything and
     /// advertises nothing to ask first: the library is then created without it, and <c>ProvidersSaved</c> is false
-    /// so the caller writes the chain afterwards. Remember the refusal briefly in case the server is upgraded.
+    /// so the caller writes the chain afterwards. Try inline on every create because the server can upgrade mid-session.
     /// </summary>
     public async Task<(AdminLibrary Library, bool ProvidersSaved)> CreateWithProvidersAsync(MonitorAuthorityLease lease, AdminLibraryWrite body,
         IReadOnlyDictionary<string, IReadOnlyList<AdminProviderChainItem>> levels, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(levels);
-        var server = (lease.Context.BaseUrl, lease.Context.AuthenticationGeneration);
-        if (!_createProvidersRefusals.TryGetValue(server, out var refusedAt) || _clock.GetElapsedTime(refusedAt) >= TimeSpan.FromMinutes(1))
+        ArgumentNullException.ThrowIfNull(body);
+        Validate(body, creating: true);
+        var withProviders = body.ToCreateBody();
+        withProviders["providers"] = ProviderChainBody(levels);
+        try
         {
-            ArgumentNullException.ThrowIfNull(body);
-            Validate(body, creating: true);
-            var withProviders = body.ToCreateBody();
-            withProviders["providers"] = ProviderChainBody(levels);
-            try
-            {
-                var created = await PostLibraryAsync(lease, withProviders, ct).ConfigureAwait(false);
-                _createProvidersRefusals.TryRemove(server, out _);
-                return (created, true);
-            }
-            catch (ApiException ex) when (ex.StatusCode == 422
-                && ex.FieldErrors.Any(error => error is { Location: "body.providers", Code: "unknown_field" }))
-            {
-                _createProvidersRefusals[server] = _clock.GetTimestamp();
-            }
+            var created = await PostLibraryAsync(lease, withProviders, ct).ConfigureAwait(false);
+            return (created, true);
         }
-        return (await CreateAsync(lease, body, ct).ConfigureAwait(false), false);
+        catch (ApiException ex) when (ex.StatusCode == 422
+            && ex.FieldErrors.Any(error => error is { Location: "body.providers", Code: "unknown_field" }))
+        {
+            return (await CreateAsync(lease, body, ct).ConfigureAwait(false), false);
+        }
     }
-
-    private readonly ConcurrentDictionary<(string Server, long Authentication), long> _createProvidersRefusals = new();
-    private readonly TimeProvider _clock = TimeProvider.System;
-
-    internal AdminLibrariesApi(SiloApiClient client, TimeProvider clock) : this(client) => _clock = clock;
 
     private async Task<AdminLibrary> PostLibraryAsync(MonitorAuthorityLease lease, Dictionary<string, object?> body, CancellationToken ct)
     {

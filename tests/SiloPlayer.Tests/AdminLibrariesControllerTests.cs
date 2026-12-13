@@ -34,12 +34,10 @@ public sealed partial class AdminLibrariesControllerTests
         private sealed class Handle(Action release) : IDisposable { private Action? _release = release; public void Dispose() => Interlocked.Exchange(ref _release, null)?.Invoke(); }
     }
 
-    private sealed class Scheduler : TimeProvider, IAdminScheduler
+    private sealed class Scheduler : IAdminScheduler
     {
         private readonly List<(DateTimeOffset Due, Action Callback, Token Handle)> _timers = [];
         public DateTimeOffset UtcNow { get; private set; } = DateTimeOffset.Parse("2026-11-15T12:00:00Z");
-        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
-        public override long GetTimestamp() => UtcNow.Ticks;
         public IDisposable Schedule(TimeSpan delay, Action callback)
         {
             var token = new Token();
@@ -112,7 +110,7 @@ public sealed partial class AdminLibrariesControllerTests
         var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
         var channel = new Channel();
         var scheduler = new Scheduler();
-        return (kit, authority, new AdminLibrariesController(new AdminLibrariesApi(kit.Client, scheduler), authority, channel, scheduler), server, channel, scheduler);
+        return (kit, authority, new AdminLibrariesController(new AdminLibrariesApi(kit.Client), authority, channel, scheduler), server, channel, scheduler);
     }
 
     [Theory]

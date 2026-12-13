@@ -32,23 +32,28 @@ public sealed partial class AdminLibrariesControllerTests
     }
 
     [Fact]
-    public async Task ServerWithoutProvidersOnCreateGetsTheTwoStepSaveAndIsNotAskedAgain()
+    public async Task ServerWithoutProvidersOnCreateGetsTheTwoStepSaveAfterEachRefusal()
     {
         var run = await CreateLibraries(editChain: true, oldServer: true, libraries: 2);
-        Assert.Equal(3, run.Creates.Count);
-        Assert.NotNull(run.Creates[0]["providers"]);
-        Assert.Null(run.Creates[1]["providers"]);
-        Assert.Null(run.Creates[2]["providers"]);
-        run.Creates[0].Remove("providers");
-        Assert.True(JsonNode.DeepEquals(run.Creates[0], run.Creates[1]));
+        Assert.Equal(4, run.Creates.Count);
+        for (var i = 0; i < run.Creates.Count; i += 2)
+        {
+            Assert.True(JsonNode.DeepEquals(JsonNode.Parse(Reordered), run.Creates[i]["providers"]));
+            Assert.False(run.Creates[i + 1].ContainsKey("providers"));
+            run.Creates[i].Remove("providers");
+            Assert.True(JsonNode.DeepEquals(run.Creates[i], run.Creates[i + 1]));
+        }
         Assert.Equal(2, run.ChainWrites.Count);
         Assert.All(run.ChainWrites, write => Assert.True(JsonNode.DeepEquals(JsonNode.Parse(Reordered), write)));
     }
 
-    [Fact]
-    public async Task UpgradedServerGetsInlineProvidersAfterTheRefusalExpiresWithoutSigningInAgain()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(45)]
+    [InlineData(60)]
+    public async Task UpgradedServerGetsInlineProvidersWithoutSigningInAgain(int upgradeDelaySeconds)
     {
-        var run = await CreateLibraries(editChain: true, oldServer: true, libraries: 2, upgradeAfterFirst: true);
+        var run = await CreateLibraries(editChain: true, oldServer: true, libraries: 2, upgradeDelaySeconds: upgradeDelaySeconds);
         Assert.Equal(3, run.Creates.Count);
         Assert.NotNull(run.Creates[0]["providers"]);
         Assert.Null(run.Creates[1]["providers"]);
@@ -140,7 +145,7 @@ public sealed partial class AdminLibrariesControllerTests
         detail = "The request is invalid", errors = new[] { new { location, code, detail = "unexpected property" } },
     }), HttpStatusCode.UnprocessableEntity);
 
-    private async Task<(List<JsonObject> Creates, List<JsonNode> ChainWrites)> CreateLibraries(bool editChain, bool oldServer, int libraries = 1, bool upgradeAfterFirst = false)
+    private async Task<(List<JsonObject> Creates, List<JsonNode> ChainWrites)> CreateLibraries(bool editChain, bool oldServer, int libraries = 1, int? upgradeDelaySeconds = null)
     {
         var creates = new List<JsonObject>();
         var chainWrites = new List<JsonNode>();
@@ -165,10 +170,10 @@ public sealed partial class AdminLibrariesControllerTests
             };
             for (var index = 0; index < libraries; index++)
             {
-                if (index == 1 && upgradeAfterFirst)
+                if (index == 1 && upgradeDelaySeconds is int seconds)
                 {
+                    scheduler.Advance(TimeSpan.FromSeconds(seconds));
                     oldServer = false;
-                    scheduler.Advance(TimeSpan.FromMinutes(1));
                 }
                 using var session = AdminLibraryEditorSession.Begin(controller, null);
                 await session.LoadAsync();
