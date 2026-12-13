@@ -12,6 +12,9 @@ public partial class PlayerService
     private readonly NativeMediaThroughputMeter _nativeMediaMeter = new();
     private PlaybackManager? _bufferingManager;
     private PlaybackStartResponse? _bufferingSession;
+    private MediaRecoveryMeter? _bufferingRecoveryMeter;
+    private (PlaybackAuthorityScope Authority, ApiIdentityContext Owner, string Network)? _bufferingRecoverySource;
+    private bool _bufferingRecoveryTrouble;
     private (PlaybackAuthorityScope Authority, ApiIdentityContext Owner)? _limitedPlaybackConnection;
     private long _bufferingLastDataAt;
     private int _bufferingActionRunning;
@@ -22,6 +25,7 @@ public partial class PlayerService
     // ordering: one sample at a time, discarded if a plan was adopted or
     // ended while libmpv was being read.
     private int _bufferingSampling;
+    private int _bufferingCacheSampling;
     private long _bufferingPlanGeneration;
     private string? _publishedBufferingPill;
     private bool _bufferingOutage, _publishedBufferingOutage;
@@ -62,7 +66,16 @@ public partial class PlayerService
         NetworkInformation.NetworkStatusChanged += OnPlaybackNetworkChanged;
         _localAuthority.Auth.LoggedOut += RetireConnectionObservation;
     }
-    private void OnPlaybackNetworkChanged(object sender) => RefreshConnectionObservation();
+    private void OnPlaybackNetworkChanged(object sender)
+    {
+        var network = PlaybackConnectionNetwork.CaptureSafely().Key;
+        lock (_bufferingGate)
+        {
+            if (_bufferingRecoverySource is { } source && source.Network != network)
+                _bufferingRecoverySource = null;
+        }
+        RefreshConnectionObservation();
+    }
     private void RetireConnectionObservation() => PlaybackConnectionService.For(_localAuthority.PlaybackApi).Retire();
     internal IDisposable AcquireThemeMusicActivity() => PlaybackConnectionService.For(_localAuthority.PlaybackApi).AcquireMediaActivity();
     private void SetConnectionMediaActive(bool active)
@@ -91,9 +104,25 @@ public partial class PlayerService
             var manager = _playbackManager;
             if (manager?.CurrentSession is not { } session || !manager.SupportsBufferingQuality) { _bufferingController = null; PublishBufferingPillCore(force: true); return; }
             if (!ReferenceEquals(_bufferingManager, manager) || _bufferingSession?.PlaybackAttemptId != session.PlaybackAttemptId)
-                _bufferingController = new(manager.BufferingQualityMode);
-            _bufferingController ??= new(manager.BufferingQualityMode);
+                _bufferingController = null;
+            _bufferingController ??= new(manager.BufferingQualityMode, () => _bufferingRecoveryMeter?.ResetRecovery());
             _bufferingManager = manager; _bufferingSession = session;
+            _bufferingRecoveryTrouble = false;
+            _bufferingRecoverySource = null;
+            _bufferingRecoveryMeter = null;
+            if (manager.SupportsPlanSummary && manager.SupportsConnectionRecovery)
+            {
+                var network = PlaybackConnectionNetwork.CaptureSafely().Key;
+                if (network is not ("offline" or "unavailable"))
+                {
+                    var authority = _activeAuthority;
+                    _bufferingRecoverySource = (authority, authority.PlaybackApi.CaptureConnectionOwner(), network);
+                    if (_hlsProxy != null || _directStreamProxy != null)
+                        _bufferingRecoveryMeter = new() { OnMediaTrouble = OnRecoveryMediaTrouble };
+                }
+            }
+            if (_hlsProxy != null) _hlsProxy.RecoveryMeter = _bufferingRecoveryMeter;
+            if (_directStreamProxy != null) _directStreamProxy.RecoveryMeter = _bufferingRecoveryMeter;
             var plan = manager.ConnectionPlan;
             var delivered = plan?.EffectiveRecipe.BitrateKbps is > 0 && session.Delivery == "server_transcode_hls"
                 ? plan.EffectiveRecipe.BitrateKbps.Value : plan?.Source.BitrateKbps ?? ActiveVersion?.Bitrate ?? 0;
@@ -116,11 +145,22 @@ public partial class PlayerService
         }
     }
 
-    private void ObserveBufferingQuality()
+    private void OnRecoveryMediaTrouble(MediaRecoveryMeter meter)
+    {
+        lock (_bufferingGate)
+            if (ReferenceEquals(meter, _bufferingRecoveryMeter))
+                _bufferingController?.ReportRecoveryMediaTrouble(Environment.TickCount64);
+    }
+
+    private void ObserveBufferingQuality() => ObserveBufferingQualityCore(null);
+    private void ObserveBufferingQualityCore(bool? cacheTransition)
     {
         // A libmpv read can outlast the 1s watchdog period; a later tick must
-        // not overtake this sample and feed the controller older state.
-        if (Interlocked.Exchange(ref _bufferingSampling, 1) != 0) return;
+        // not overtake this sample. Native cache transitions take priority
+        // only on the recovery clock, never over a watchdog quality tick.
+        var native = cacheTransition.HasValue;
+        if (native) Interlocked.Increment(ref _bufferingCacheSampling);
+        else if (Interlocked.Exchange(ref _bufferingSampling, 1) != 0) return;
         BufferingQualityAction? action = null;
         BufferingActionOwner? actionOwner = null;
         try
@@ -128,34 +168,59 @@ public partial class PlayerService
             var mpv = _mpv;
             if (Volatile.Read(ref _bufferingController) == null || mpv == null || _closing || State == PlayerState.Idle) return;
             var plan = Interlocked.Read(ref _bufferingPlanGeneration);
+            var lastDataAt = Interlocked.Read(ref _bufferingLastDataAt);
+            var now = Environment.TickCount64;
+            var output = _nativeOutputOwner;
+            if (native && (_bufferingManager?.SupportsConnectionRecovery != true || output == null || !output.FileLoaded ||
+                !OwnsNativeOutput(output) || !mpv.IsCurrentInput(output.Url))) return;
             // libmpv reads can wait for a busy player core. Take them before the
             // gate that UI-thread pill reads and key handling also take.
+            var cacheWait = cacheTransition ?? mpv.IsBufferingForCache;
             var sample = _readBufferingNetwork(mpv);
             var paused = _restorePausedAfterLoad ?? CaptureUserPausedState();
+            var ended = paused && _bufferingManager?.SupportsConnectionRecovery == true && mpv.GetPropertyFlag("eof-reached");
             var position = CurrentMediaPosition;
-            var cacheWait = mpv.IsBufferingForCache;
-            var now = Environment.TickCount64;
             lock (_bufferingGate)
             {
                 if (plan != _bufferingPlanGeneration || _bufferingController == null || !ReferenceEquals(_mpv, mpv) || _closing || State == PlayerState.Idle || !ReferenceEquals(_bufferingManager, _playbackManager)) return;
-                var jump = _bufferingLastPosition is double previous && Math.Abs(position - previous) > Math.Max(4, (now - _bufferingLastPositionAt) / 1000d * 3);
-                _bufferingLastPosition = position; _bufferingLastPositionAt = now;
-                var seeking = sample.Seeking || jump || _qualitySwitchActive || (_switchingContent && _transportHasFirstOutput) || !double.IsFinite(sample.BufferedSeconds);
-                var rate = _nativeMediaMeter.Observe(now, sample.Bytes, paused, seeking);
-                // Native HLS/remux has no monotonic HTTP byte counter. Use mpv's media-network layer estimate only while the reader is active.
-                if (sample.Bytes == null && !paused && !seeking && sample.InputBytesPerSecond is > 0)
+                if (native && !ReferenceEquals(output, _nativeOutputOwner)) return;
+                var jump = !native && NativeBufferingSignalPolicy.IsPositionJump(_bufferingLastPosition, _bufferingLastPositionAt, position, now);
+                var seeking = sample.Seeking || _qualitySwitchActive || (_switchingContent && _transportHasFirstOutput);
+                var skipMeasurement = seeking || jump || !double.IsFinite(sample.BufferedSeconds);
+                var rate = native ? null : _nativeMediaMeter.Observe(now, sample.Bytes, paused, skipMeasurement);
+                // HLS raw input proves liveness even when the watchdog's position
+                // jumped or the rate is too low to use as a throughput estimate.
+                var input = sample.Bytes == null ? sample.InputBytesPerSecond.GetValueOrDefault() : 0;
+                var receiving = input > 0 && double.IsFinite(input);
+                if (receiving && !paused && !skipMeasurement)
                 {
-                    var kbps = sample.InputBytesPerSecond.Value * 8 / 1000;
+                    var kbps = input * 8 / 1000;
                     rate = kbps >= 100 ? (int)Math.Min(kbps, 1000000) : null;
                 }
-                if (rate != null) _bufferingLastDataAt = now;
+                // A later resume may already have published fresh bytes. They
+                // cannot change the silence observed before the renderer deadline.
+                if (_bufferingLastDataAt <= now) lastDataAt = _bufferingLastDataAt;
+                if (receiving || rate != null)
+                {
+                    lastDataAt = now;
+                    _bufferingLastDataAt = Math.Max(_bufferingLastDataAt, now);
+                }
                 var wait = cacheWait || (!_transportHasFirstOutput && IsLoading);
-                var silence = sample.SinceLastByteMs ?? now - _bufferingLastDataAt;
+                var silence = sample.SinceLastByteMs ?? now - lastDataAt;
                 var segmented = _bufferingSession?.Delivery is "server_transcode_hls" or "server_remux_hls";
                 var outage = NativeBufferingSignalPolicy.IsOutage(wait, sample.TransportFailing, silence, segmented);
-                _bufferingOutage = outage && !paused && !seeking;
-                action = _bufferingController.Observe(new(now, wait, paused, seeking, outage, IsWatchTogetherPlayback,
-                    sample.BufferedSeconds, rate, _bufferingObscured));
+                var observation = new BufferingObservation(now, wait, paused, seeking, outage, IsWatchTogetherPlayback,
+                    sample.BufferedSeconds, rate, _bufferingObscured, _transportHasFirstOutput, ended,
+                    _bufferingRecoveryTrouble || sample.TransportFailing, position);
+                if (native)
+                {
+                    _bufferingController.ObserveRecovery(observation, watchdogPending: Volatile.Read(ref _bufferingSampling) != 0);
+                    return;
+                }
+                _bufferingLastPosition = position; _bufferingLastPositionAt = now;
+                _bufferingOutage = outage && !paused && !skipMeasurement;
+                action = _bufferingController.Observe(observation, cacheTransitionPending: Volatile.Read(ref _bufferingCacheSampling) != 0,
+                    qualityPositionJump: jump);
                 actionOwner = CaptureBufferingActionOwnerCore();
                 if (_bufferingManager != null) _bufferingManager.KeptBufferingEstimateKbps = _bufferingController.KeptEstimateKbps;
                 PublishBufferingPillCore();
@@ -163,7 +228,15 @@ public partial class PlayerService
         }
         finally
         {
-            Volatile.Write(ref _bufferingSampling, 0);
+            // Release under the publication gate so a completed read can't
+            // strand its peer's observations, even on a failed or stale read.
+            lock (_bufferingGate)
+            {
+                if (native) Interlocked.Decrement(ref _bufferingCacheSampling);
+                else Volatile.Write(ref _bufferingSampling, 0);
+                if (Volatile.Read(ref _bufferingCacheSampling) == 0 && Volatile.Read(ref _bufferingSampling) == 0)
+                    _bufferingController?.FlushPendingRecovery();
+            }
         }
         if (action != null && actionOwner != null) DispatchBufferingAction(action, actionOwner);
     }
@@ -275,12 +348,38 @@ public partial class PlayerService
             catch (Exception ex) { LogToFile("state_trace.txt", $"Buffering pill publication failed: {ex.GetType().Name}"); }
         }
     }
-    private void FlushBufferingSummaryCore()
+    private void FlushBufferingSummaryBeforeStart(PlaybackStartResponse outgoing)
+    {
+        lock (_bufferingGate)
+            if (_bufferingSession?.SessionId == outgoing.SessionId && _bufferingSession?.PlaybackAttemptId == outgoing.PlaybackAttemptId)
+                FlushBufferingSummaryCore(beforeStart: true);
+    }
+    private void FlushEndedBufferingSummary()
+    {
+        lock (_bufferingGate)
+            if (_bufferingManager is { SupportsConnectionRecovery: true, SupportsPlanSummary: true })
+                FlushBufferingSummaryCore(ended: true);
+    }
+    private void FlushBufferingSummaryCore(bool ended = false, bool beforeStart = false)
     {
         if (_bufferingController?.Plan is not { } plan || _bufferingManager == null || _bufferingSession == null) return;
-        var summary = _bufferingController.Stop(Environment.TickCount64);
+        var summary = _bufferingController.EndSummary(Environment.TickCount64, ended);
+        if (!beforeStart) _bufferingController.Stop(Environment.TickCount64, ended);
+        if (summary == null) return;
         if (IsWatchTogetherPlayback) summary.BufferingAction = "none";
-        _ = _bufferingManager.ReportRouteEventAsync(_bufferingSession, "plan_summary", summary.Diagnostics(plan.DeliveredKbps));
+        var recoveryEnabled = _bufferingRecoverySource is { } source &&
+            source.Authority.PlaybackApi.IsCurrentConnectionOwner(source.Owner) &&
+            PlaybackConnectionNetwork.CaptureSafely().Key == source.Network;
+        int? headroom = null;
+        if (recoveryEnabled && _bufferingRecoverySource is { } openedOn)
+        {
+            headroom = _bufferingRecoveryMeter?.HeadroomKbps(summary.CleanPlayedMs);
+            if (headroom is int rate)
+                PlaybackConnectionService.For(openedOn.Authority.PlaybackApi)
+                    .NotePlaybackRecovery(openedOn.Owner, openedOn.Network, summary.CleanPlayedMs, rate);
+        }
+        _ = _bufferingManager.ReportRouteEventAsync(_bufferingSession, "plan_summary",
+            summary.Diagnostics(plan.DeliveredKbps, recoveryEnabled, headroom));
     }
     private void EndBufferingQuality()
     {
@@ -292,6 +391,8 @@ public partial class PlayerService
             _bufferingController = null;
             _bufferingManager = null;
             _bufferingSession = null;
+            _bufferingRecoverySource = null;
+            _bufferingRecoveryMeter = null;
             PublishBufferingPillCore(force: true);
         }
         // Closing first flushes the summary, then reaches Idle after stopping mpv.
@@ -323,6 +424,12 @@ public partial class PlayerService
 
     private void SetPlaybackOutage(bool outage)
     {
-        lock (_bufferingGate) { _bufferingOutage = outage; PublishBufferingPillCore(); }
+        lock (_bufferingGate)
+        {
+            _bufferingRecoveryTrouble = outage;
+            if (outage) _bufferingController?.SetRecoveryTrouble(true, Environment.TickCount64);
+            _bufferingOutage = outage;
+            PublishBufferingPillCore();
+        }
     }
 }

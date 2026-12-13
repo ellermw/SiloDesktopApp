@@ -54,6 +54,7 @@ public sealed class DirectStreamProxy : IDisposable
 
     /// <summary>Gets the elapsed time of the active upstream byte-range reconnect.</summary>
     public TimeSpan? RecoveryElapsed => _relay.RecoveryElapsed;
+    public MediaRecoveryMeter? RecoveryMeter { get => _relay.RecoveryMeter; set => _relay.RecoveryMeter = value; }
 
     public string Start()
     {

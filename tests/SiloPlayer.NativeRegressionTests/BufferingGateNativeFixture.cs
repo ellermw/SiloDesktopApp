@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Reflection;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Models.Playback;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Player;
 using SiloPlayer.Services;
@@ -131,8 +132,75 @@ internal static class BufferingGateNativeFixture
         finally { release.Set(); await Task.WhenAll(publish, timer); }
     }
 
+    private static void VerifyCacheTransitionOverlap(PlayerService player)
+    {
+        var controller = new BufferingQualityController("always");
+        var plan = Prompt().Plan!;
+        Set(player, "_bufferingController", controller);
+        Set(player, "_readBufferingNetwork", new Func<MpvPlayer, (long?, double?, double, double?, bool, bool)>(
+            _ => (1024, 1000, 1, 0, false, false)));
+        var tick = Environment.TickCount64;
+        controller.Adopt(plan, tick - 16_000);
+        controller.Observe(new(tick - 16_000, false, false, false, false, false, 0, null));
+        controller.ObserveRecovery(new(tick - 5_100, true, false, false, false, false, 0, null));
+        controller.Observe(new(tick - 5_000, true, false, false, false, false, 0, 3000));
+
+        // The watchdog sees playback resume while the native read is pending.
+        Set(player, "_restorePausedAfterLoad", false);
+        Set(player, "_bufferingCacheSampling", 1);
+        try { Invoke(player, "ObserveBufferingQuality"); }
+        finally
+        {
+            Set(player, "_bufferingCacheSampling", 0);
+            Set(player, "_restorePausedAfterLoad", null);
+        }
+        Check(controller.Summary.StallCount == 1, "Native recovery read swallowed the watchdog resume.");
+        Check(controller.Summary.CleanPlayedMs == 10_900, "Watchdog overtook the pending native resume.");
+        controller.ObserveRecovery(new(tick - 10, false, false, false, false, false, 0, null));
+        Check(controller.Summary.CleanPlayedMs == 0, "Native resume did not finish the recovery stall.");
+    }
+
+    private static void VerifyHlsInputOnWatchdogJump(PlayerService player)
+    {
+        var mpv = (MpvPlayer)Get(player, "_mpv")!;
+        var controller = new BufferingQualityController("always");
+        Set(player, "_bufferingController", controller);
+        Set(player, "_bufferingSession", new PlaybackStartResponse { Delivery = "server_transcode_hls" });
+        Set(player, "_restorePausedAfterLoad", false);
+        Set(mpv, "<IsBufferingForCache>k__BackingField", true);
+        Set(player, "_readBufferingNetwork", new Func<MpvPlayer, (long?, double?, double, double?, bool, bool)>(
+            _ => (null, 375_000, 0, null, false, false)));
+        try
+        {
+            var tick = Environment.TickCount64;
+            controller.Adopt(Prompt().Plan!, tick - 126_000);
+            controller.SetRecoveryPlaying(tick - 126_000);
+            controller.Observe(new(tick - 1_000, false, false, false, false, false, 6, null, PositionSeconds: 60));
+            Set(player, "_bufferingLastPosition", 60d);
+            Set(player, "_bufferingLastPositionAt", tick - 1_000);
+            Set(player, "_bufferingLastDataAt", tick - 15_000);
+            // Native events already accounted for the seek back to position zero.
+            controller.ObserveRecovery(new(tick - 900, true, false, true, false, false, 0, null, PositionSeconds: 0));
+            controller.ObserveRecovery(new(tick - 800, false, false, false, false, false, 2, null, PositionSeconds: 0));
+            controller.ObserveRecovery(new(tick - 600, true, false, false, false, false, 0, null, PositionSeconds: 0));
+            Invoke(player, "ObserveBufferingQuality");
+            Check((long)Get(player, "_bufferingLastDataAt")! >= tick, "Watchdog jump hid fresh HLS input.");
+            Check(controller.Summary.ThroughputKbps == null, "Jump sample entered the quality estimate.");
+            controller.SetRecoveryPlaying(tick + 200);
+            Check(controller.Summary.CleanPlayedMs == 125_300, "Short post-seek wait caused a false HLS outage.");
+        }
+        finally
+        {
+            Set(mpv, "<IsBufferingForCache>k__BackingField", false);
+            Set(player, "_restorePausedAfterLoad", null);
+            Set(player, "_bufferingSession", null);
+        }
+    }
+
     private static async Task ObservationAsync(PlayerService player)
     {
+        VerifyCacheTransitionOverlap(player);
+        VerifyHlsInputOnWatchdogJump(player);
         foreach (var replacement in new[] { "plan", "player" })
         {
             using var entered = new ManualResetEventSlim(); using var release = new ManualResetEventSlim();

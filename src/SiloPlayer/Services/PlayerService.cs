@@ -3092,6 +3092,7 @@ public partial class PlayerService : IDisposable
             _playbackManager = requestManager = new PlaybackManager(_playbackApi, _catalogApi, _authService, _apiClient, passthrough)
             {
                 IsMeteredConnection = () => PlaybackConnectionNetwork.CaptureForQuality().Metered,
+                FlushPlanSummaryBeforeStart = FlushBufferingSummaryBeforeStart,
             };
             _playbackProgressOwner = new(_playbackManager, progressIdentity, authority.SettingsApi.CaptureSettingsIdentityContext());
             _playbackManager.ProgressReportingFailed += OnProgressReportingFailed;
@@ -5665,6 +5666,7 @@ public partial class PlayerService : IDisposable
         var dur = CurrentMediaDuration;
         if (IsAudiobook)
         {
+            FlushEndedBufferingSummary();
             var activeFileId = _playbackManager?.CurrentSession?.MediaFileId;
             var parts = BuildAudiobookParts();
             var activeIndex = -1;
@@ -5746,6 +5748,7 @@ public partial class PlayerService : IDisposable
             }
         }
 
+        FlushEndedBufferingSummary();
         StopPlaybackStallWatchdog();
 
         if (IsWatchTogetherPlayback)
@@ -5910,6 +5913,12 @@ public partial class PlayerService : IDisposable
             if (!_idleRemuxResume.IsReopening && !paused && TryReopenIdleRemux()) return;
             _idleRemuxResume.ObservePause(paused, _switchingContent || IsLoading, DateTimeOffset.UtcNow);
             IsPaused = paused;
+            if (!_switchingContent && !IsLoading && _bufferingManager?.SupportsConnectionRecovery == true &&
+                (!paused || _mpv?.GetPropertyFlag("eof-reached") != true))
+            {
+                lock (_bufferingGate)
+                    _bufferingController?.SetRecoveryPaused(paused, Environment.TickCount64);
+            }
             SynchronizeConnectionMediaActivity(paused);
             UpdateDisplayWakeLock(!paused && !_closing && State != PlayerState.Idle);
             if (IsAudiobook)
@@ -5924,6 +5933,7 @@ public partial class PlayerService : IDisposable
 
         _mpvBufferingHandler = (buffering) =>
         {
+            if (ReferenceEquals(player, _mpv)) ObserveBufferingQualityCore(buffering);
             SynchronizeConnectionMediaActivity(buffering: buffering);
             LogToFile("state_trace.txt", $"BufferingForCache changed: {buffering} pos={_mpv?.Position:F1} paused={_mpv?.IsPaused}");
             _mpv?.SendScriptMessage("osc-set-buffering", buffering ? "true" : "false");
@@ -6042,6 +6052,7 @@ public partial class PlayerService : IDisposable
 
         _mpvPlaybackRestartedHandler = () =>
         {
+            var restartedAt = Environment.TickCount64;
             var output = _nativeOutputOwner;
             // Native events order FILE_LOADED before PLAYBACK_RESTART. An old
             // restart cannot frame a submitted load that has not loaded yet.
@@ -6050,6 +6061,12 @@ public partial class PlayerService : IDisposable
             var loadingOwner = Volatile.Read(ref _mpvLoadingOverlayOwner);
             _transportHasFirstOutput = true;
             SetPlaybackOutage(false);
+            if (!IsPaused && _restorePausedAfterLoad != true)
+            {
+                lock (_bufferingGate)
+                    if (ReferenceEquals(output, _nativeOutputOwner))
+                        _bufferingController?.SetRecoveryPlaying(restartedAt);
+            }
             RetireLoadingCover();
             _framedSession = output.SessionCurrent;
 

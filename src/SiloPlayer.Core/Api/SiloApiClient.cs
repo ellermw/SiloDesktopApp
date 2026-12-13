@@ -50,6 +50,7 @@ public partial class SiloApiClient
     public const string ClientFamily = "desktop";
     public event Action? ContextInvalidated;
     internal event Action? ServerChanged;
+    internal event Action? PlaybackConnectionAuthorityChanged;
     private long _requestStatusRevision;
     internal long RequestStatusRevision => Interlocked.Read(ref _requestStatusRevision);
     internal void InvalidateRequestStatus() => Interlocked.Increment(ref _requestStatusRevision);
@@ -401,6 +402,7 @@ public partial class SiloApiClient
             _profileId = null;
             _profileToken = null;
         }
+        PlaybackConnectionAuthorityChanged?.Invoke();
         ServerChanged?.Invoke();
     }
     public string BaseUrl
@@ -443,6 +445,7 @@ public partial class SiloApiClient
             _profileId = null;
             _profileToken = null;
         }
+        PlaybackConnectionAuthorityChanged?.Invoke();
     }
     public void SetProfile(string profileId, string? profileToken = null)
     {
@@ -497,6 +500,7 @@ public partial class SiloApiClient
             _profileId = null;
             _profileToken = null;
         }
+        PlaybackConnectionAuthorityChanged?.Invoke();
     }
 
     public string? AccessToken

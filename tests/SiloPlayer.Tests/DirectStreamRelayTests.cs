@@ -164,6 +164,8 @@ public sealed class DirectStreamRelayTests
             new Uri("https://example.test/stream/v3/session"),
             () => "access-token",
             maxRetries: 2);
+        var trouble = 0;
+        relay.RecoveryMeter = new() { OnMediaTrouble = _ => trouble++ };
         DirectStreamRelayHeaders? headers = null;
         using var output = new MemoryStream();
 
@@ -180,6 +182,7 @@ public sealed class DirectStreamRelayTests
         Assert.Equal(2, result.UpstreamAttempts);
         Assert.Equal(HttpStatusCode.OK, headers?.StatusCode);
         Assert.Equal(bytes, output.ToArray());
+        Assert.Equal(1, trouble);
     }
 
     [Fact]
@@ -215,10 +218,16 @@ public sealed class DirectStreamRelayTests
             maxRetries: 2,
             serverOrigin: new Uri("https://example.test"));
 
+        var controller = new BufferingQualityController("always");
+        controller.Adopt(new("plan", "adoption", "auto", "1080p", 8_000, []), 0);
+        controller.SetRecoveryPlaying(0);
+        relay.RecoveryMeter = new() { OnMediaTrouble = _ => controller.ReportRecoveryMediaTrouble(125_000) };
         using var output = new MemoryStream();
 
         var result = await relay.RelayAsync(output, rangeHeader: null, writeHeadersAsync: null, CancellationToken.None);
 
+        Assert.False(relay.IsRecovering);
+        Assert.Equal(10_000, controller.Stop(135_000).CleanPlayedMs);
         Assert.Equal(bytes, output.ToArray());
         Assert.Equal(bytes.Length, result.BytesWritten);
         Assert.Equal(2, handler.Requests.Count);

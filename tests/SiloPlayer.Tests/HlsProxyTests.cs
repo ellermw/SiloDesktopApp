@@ -1,12 +1,49 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
+using SiloPlayer.Core.Services;
 using SiloPlayer.Services;
 
 namespace SiloPlayer.Tests;
 
 public sealed class HlsProxyTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BufferedRetryInvalidatesCleanTimeAndSegmentsOnlyForMedia(bool subtitle)
+    {
+        static long Stamp(long ms) => ms * System.Diagnostics.Stopwatch.Frequency / 1_000;
+        var now = 0L;
+        BufferingQualityController? controller = null;
+        var meter = new MediaRecoveryMeter { OnMediaTrouble = _ => controller!.ReportRecoveryMediaTrouble(now) };
+        controller = new("always", () => meter.ResetRecovery(Stamp(now)));
+        controller.Adopt(new("plan", "adoption", "auto", "1080p", 8_000, []), 0);
+        controller.SetRecoveryPlaying(0);
+        for (var i = 0; i < 8; i++)
+        {
+            using var segment = meter.BeginResponse(isSegment: true);
+            segment.Read(100_000, Stamp(i * 100));
+            segment.Read(400_000, Stamp(i * 100 + 20));
+            segment.Complete();
+        }
+        now = 125_000;
+        Assert.NotNull(meter.HeadroomKbps(now));
+        var attempts = 0;
+        var handler = new RecordingHandler(uri => uri.AbsolutePath.EndsWith(".m3u8")
+            ? Playlist("#EXTM3U\n#EXT-X-MEDIA:TYPE=SUBTITLES,URI=\"sub.vtt\"\n#EXTINF:4,\nsegment.m4s\n")
+            : ++attempts == 1 ? new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) : Media());
+        using var proxy = new HlsProxy("https://server.test/master.m3u8", null, () => null, handler) { RecoveryMeter = meter };
+        using var player = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+        var root = new Uri(proxy.Start());
+        var playlist = await player.GetStringAsync(root);
+        var route = subtitle ? playlist.Split('"')[1] : ResourceLine(playlist);
+        Assert.Equal("media", await player.GetStringAsync(new Uri(root, route)));
+        Assert.Equal(2, attempts);
+        Assert.Equal(subtitle ? 135_000 : 10_000, controller.Stop(135_000).CleanPlayedMs);
+        Assert.Equal(subtitle, meter.HeadroomKbps(135_000).HasValue);
+    }
+
     [Fact]
     public async Task IntegratedHlsUsesTheCurrentBearerForPlaylistsAndMedia()
     {
