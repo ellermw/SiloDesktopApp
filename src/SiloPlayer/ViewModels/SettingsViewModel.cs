@@ -1060,7 +1060,10 @@ public partial class SettingsViewModel : ObservableObject
         try
         {
             var orderedDisabled = LibraryCards.Where(card => _disabledLibraryIds.Contains(card.LibraryId)).Select(card => card.LibraryId).ToList();
-            await _settingsApi.PutSettingAsync("disabled_library_ids", System.Text.Json.JsonSerializer.Serialize(orderedDisabled));
+            var owner = _settingsApi.CaptureIdentityContext();
+            await _settingsApi.PutSettingAsync(owner, "disabled_library_ids", System.Text.Json.JsonSerializer.Serialize(orderedDisabled));
+            if (_settingsApi.CaptureIdentityContext() != owner) return;
+            _catalogApi.InvalidateLibraryCache();
 
             // Keep the desktop navigation cache synchronized immediately; the
             // server value remains authoritative on the next settings load.

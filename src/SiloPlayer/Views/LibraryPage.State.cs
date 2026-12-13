@@ -58,7 +58,7 @@ public sealed partial class LibraryPage
         => _pendingStateSaves.ContainsKey((owner, id));
 
     private bool IsLibraryStateVisitCurrent(long visit, SettingsIdentityContext owner, int libraryId)
-        => _isNavigated && visit == _stateVisit && _activeLibraryId == libraryId &&
+        => _isNavigated && visit == _stateVisit && _activeLibraryId == libraryId && ViewModel.Library?.Id == libraryId &&
             _stateSettings.IsCurrentSettingsIdentityContext(owner) && _stateLanguage == _stateSettings.LocalizedReads.Generation;
 
     private async Task<LibraryPageStateSnapshot?> RestoreLibraryStateAsync(int libraryId, long visit, SettingsIdentityContext owner)

@@ -65,14 +65,14 @@ public partial class CatalogApi(SiloApiClient client)
         => (await client.SendCapturedProfileAsync<BrowseCollection<Library>>(authority, HttpMethod.Get,
             "/api/v2/user/libraries", null, ct)).Items;
 
-    public async Task<List<Library>> GetLibrariesAsync(CancellationToken ct = default, bool includeHidden = false)
+    public async Task<List<Library>> GetLibrariesAsync(CancellationToken ct = default, bool includeHidden = false, bool forceRefresh = false)
     {
         ct.ThrowIfCancellationRequested();
         var context = client.CaptureContext();
         int generation;
         lock (_librariesGate)
         {
-            if (_libraryLists.TryGetValue(includeHidden, out var cached) && cached.Context == context &&
+            if (!forceRefresh && _libraryLists.TryGetValue(includeHidden, out var cached) && cached.Context == context &&
                 DateTime.UtcNow - cached.LoadedAt < LibraryCacheDuration && client.IsCurrentContext(context))
                 return cached.Values;
             generation = _libraryCacheGeneration;

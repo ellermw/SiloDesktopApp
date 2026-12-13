@@ -5,7 +5,9 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
+using SiloPlayer.Controls;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Models.Catalog;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Helpers;
 using SiloPlayer.Services;
@@ -36,6 +38,7 @@ internal static class LibraryUnavailableNativeFixture
             [typeof(UICustomizationService)] = new UICustomizationService(settings),
             [typeof(CardOverlayService)] = new CardOverlayService(settings), [typeof(EventChannelClient)] = events,
             [typeof(ImageService)] = images, [typeof(HttpClient)] = http,
+            [typeof(ToastService)] = new ToastService(),
         }, () => new LibraryViewModel(catalog)));
         var failures = new List<string>();
         try
@@ -79,12 +82,108 @@ internal static class LibraryUnavailableNativeFixture
                 Check(Math.Abs(manage.ActualHeight - home.ActualHeight) < .5, "one-line Manage button is as tall as its neighbours");
                 var right = manage.TransformToVisual(page).TransformPoint(new(manage.ActualWidth, 0)).X;
                 Check(right <= width + .5, "Manage button runs off the page");
+                if (width == 480)
+                {
+                    frame.Height = 200;
+                    ((TextBlock)manage.Content).Text = "Sichtbarkeit der Bibliotheken für dieses Profil in den Einstellungen verwalten";
+                    page.UpdateLayout();
+                    var scroll = (ScrollViewer)state;
+                    await Until(() => scroll.ViewportHeight <= 200 && scroll.ScrollableHeight > 0);
+                    Check(manage.ActualHeight > home.ActualHeight, "long translated label did not wrap");
+                    foreach (var button in new[] { back, manage, home })
+                    {
+                        var offset = Math.Clamp(In(button).Top + scroll.VerticalOffset - 8, 0, scroll.ScrollableHeight);
+                        scroll.ChangeView(null, offset, null, true);
+                        await Until(() => Math.Abs(scroll.VerticalOffset - offset) < 1);
+                        var bounds = In(button);
+                        Check(bounds.Top >= -.5 && bounds.Bottom <= page.ActualHeight + .5 &&
+                            bounds.Left >= -.5 && bounds.Right <= width + .5, $"{button.Name} is unreachable in a short window");
+                    }
+                }
                 if (hasHistory)
                 {
                     ((IInvokeProvider)new ButtonAutomationPeer(back).GetPattern(PatternInterface.Invoke)).Invoke();
                     await Until(() => frame.Content is not LibraryPage);
                 }
                 frame.Navigate(typeof(Page)); parent.Children.Remove(surface);
+            }
+            var routes = new Frame { Width = 1000, Height = 700 };
+            navigation.Frame = routes;
+            parent.Children.Add(routes);
+            var link = new LibraryPage.NavigationArgs(new Library { Id = 7, Name = "Old name", Type = "movie" }, "Library", "Crime");
+            bool Unavailable() => routes.Content is LibraryPage { IsLoaded: true, IsEnabled: true } page &&
+                page.ViewModel.Library == null && ((FrameworkElement)page.FindName("LibraryUnavailableState")).Visibility == Visibility.Visible &&
+                ((Grid)page.FindName("HeaderGrid")).Visibility == Visibility.Collapsed;
+            bool Available() => routes.Content is LibraryPage { IsLoaded: true, IsEnabled: true } page &&
+                page.ViewModel.Library is { Id: 7, Name: "Movies" } && page.ViewModel.SelectedGenres.Contains("Crime") &&
+                ((Grid)page.FindName("LibraryContentArea")).Visibility == Visibility.Visible &&
+                ((FrameworkElement)page.FindName("LibraryUnavailableState")).Visibility == Visibility.Collapsed;
+            try
+            {
+                wire.Hidden = true;
+                routes.Navigate(typeof(LibraryPage), link);
+                await Until(Unavailable);
+                wire.Hidden = false;
+                catalog.InvalidateLibraryCache();
+                await Until(Available); // The explicit genre wins over the saved Collections tab.
+                var retained = (LibraryPage)routes.Content;
+                routes.Navigate(typeof(Page));
+                await Until(() => !retained.IsLoaded);
+                wire.Hidden = true;
+                routes.GoBack();
+                await Until(Unavailable);
+                if (!ReferenceEquals(routes.Content, retained)) failures.Add("Back did not exercise the cached library page");
+                wire.Hidden = false;
+                catalog.InvalidateLibraryCache();
+                await Until(Available);
+
+                var sheet = (SlideSheet)retained.FindName("FiltersSheet");
+                ((IInvokeProvider)new ButtonAutomationPeer((Button)retained.FindName("OpenFiltersButton")).GetPattern(PatternInterface.Invoke)).Invoke();
+                await Until(() => sheet.IsOpen);
+                ((TextBox)retained.FindName("YearMinBox")).Text = "2001";
+                wire.StateGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                settings.LibraryPageState.Invalidate();
+                await Until(() => wire.StateHeld);
+                wire.Hidden = true;
+                catalog.InvalidateLibraryCache();
+                await Until(Unavailable);
+                wire.StateGate.TrySetResult();
+                await Task.Delay(600);
+                typeof(LibraryPage).GetMethod("RefreshLibraryLocalization", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(retained, null);
+                if (!Unavailable() || sheet.IsOpen || ((FrameworkElement)retained.FindName("ActiveFiltersBar")).Visibility != Visibility.Collapsed)
+                    failures.Add("Late state, filter or localization work exposed controls after the library was hidden");
+
+                wire.Hidden = false;
+                catalog.InvalidateLibraryCache();
+                await Until(Available);
+                routes.Navigate(typeof(Page));
+                wire.FailPreferences = true;
+                routes.GoBack();
+                await Until(Unavailable);
+                wire.FailPreferences = false;
+                catalog.InvalidateLibraryCache();
+                await Until(Available);
+                wire.FailList = true;
+                catalog.InvalidateLibraryCache();
+                await Until(Unavailable);
+                wire.FailList = false;
+                catalog.InvalidateLibraryCache();
+                await Until(Available);
+                routes.Navigate(typeof(Page));
+                wire.Removed = true;
+                routes.GoBack();
+                await Until(Unavailable);
+                routes.Navigate(typeof(Page));
+                routes.GoBack();
+                await Until(Unavailable);
+                if (!navigation.RefreshCurrentEntry()) failures.Add("Could not refresh the removed library route");
+                await Until(Unavailable);
+                if (wire.IncludedHidden) failures.Add("Library navigation used the visibility-management list");
+            }
+            finally
+            {
+                wire.StateGate?.TrySetResult();
+                routes.Navigate(typeof(Page)); parent.Children.Remove(routes);
             }
             if (failures.Count > 0) throw new InvalidOperationException(string.Join("; ", failures));
             Program.Log("PASS: hidden or missing library shows the unavailable page with Back and Go home.");
@@ -100,8 +199,33 @@ internal static class LibraryUnavailableNativeFixture
 
     private sealed class Wire : HttpMessageHandler
     {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-            => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-            { Content = new StringContent("{\"items\":[]}", Encoding.UTF8, "application/json") });
+        internal bool Hidden, Removed, IncludedHidden, FailPreferences, FailList, StateHeld;
+        internal TaskCompletionSource? StateGate;
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var uri = request.RequestUri!;
+            var json = "{\"items\":[]}";
+            if (uri.AbsolutePath == "/api/v2/user/libraries")
+            {
+                IncludedHidden |= uri.Query.Contains("include_hidden");
+                if (FailList) return new(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("{}") };
+                // An unrestricted profile still gets its hidden libraries, without an enabled field.
+                if (!Removed) json = """{"items":[{"id":"7","name":"Movies","type":"movie"}]}""";
+            }
+            else if (uri.AbsolutePath == "/api/v2/settings/values/effective" && uri.Query.Contains("ui.disabled_library_ids"))
+            {
+                if (FailPreferences) return new(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("{}") };
+                json = Hidden ? """{"items":[{"key":"ui.disabled_library_ids","value":[7]}]}"""
+                    : """{"items":[{"key":"ui.disabled_library_ids","value":[]}]}""";
+            }
+            else if (uri.AbsolutePath == "/api/v2/settings/values/effective" && uri.Query.Contains("ui.library_page_state"))
+            {
+                if (StateGate is { } gate) { StateHeld = true; await gate.Task; }
+                json = StateHeld
+                    ? """{"items":[{"key":"ui.remember_library_page_state","value":true},{"key":"ui.library_page_state","value":{"version":1,"libraries":{"7":{"search":"?tab=library&genre=Drama"}}}}]}"""
+                    : """{"items":[{"key":"ui.remember_library_page_state","value":true},{"key":"ui.library_page_state","value":{"version":1,"libraries":{"7":{"search":"?tab=collections"}}}}]}""";
+            }
+            return new(HttpStatusCode.OK) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+        }
     }
 }

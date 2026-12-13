@@ -150,6 +150,8 @@ internal static class BrowseLibraryStateNativeFixture
             }
             else if(path=="/api/v2/events/ws-ticket")return new(HttpStatusCode.ServiceUnavailable){Content=new StringContent("{\"error\":\"fixture_no_socket\",\"message\":\"Local fixture has no events socket\"}")};
             else if(path=="/api/v2/library/11/layout")body=new{sections=Array.Empty<object>()};
+            else if(path.EndsWith("/settings/values/effective")&&request.RequestUri.Query.Contains("ui.disabled_library_ids"))
+                body=new{items=new[]{new{key="ui.disabled_library_ids",value=Array.Empty<int>()}}};
             else if(path.EndsWith("/settings/values/effective"))body=new{items=new object[]{new{key="ui.remember_library_page_state",value=(object)true},new{key="ui.library_page_state",value=(object)new{version=1,libraries=new Dictionary<string,object>{["11"]=new{search=profile=="alpha"?SavedAlpha:"?tab=library&type=books"}}}},new{key="ui.card_presentation",value=(object)new{poster_size="standard",caption="title_metadata"}}}};
             else if(path.StartsWith("/api/v2/settings/"))body=new{items=Array.Empty<object>()};
             else if(path=="/api/v2/catalog/audiobook-groups")

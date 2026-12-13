@@ -75,7 +75,7 @@
         <!-- Item count panel style (web: surface-panel-subtle rounded-[1.35rem] px-5 py-4) -->
     </Page.Resources>
 
-    <Grid>
+    <Grid x:Name="LibraryRoot">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
@@ -863,13 +863,17 @@
              a stale/deep-linked route cannot expose the previous cached page. -->
         <!-- The web's PageUnavailable: icon, heading and the ways on, centred in
              the top 60% of the page (official #5986). -->
-        <Grid
+        <ScrollViewer
             x:Name="LibraryUnavailableState"
             Grid.RowSpan="4"
             Canvas.ZIndex="100"
-            VerticalAlignment="Top"
-            Padding="16,64"
+            HorizontalScrollMode="Disabled"
+            HorizontalScrollBarVisibility="Disabled"
+            VerticalScrollBarVisibility="Auto"
+            HorizontalContentAlignment="Stretch"
+            VerticalContentAlignment="Top"
             Visibility="Collapsed">
+            <Grid x:Name="LibraryUnavailableContent" Padding="16,64">
             <StackPanel VerticalAlignment="Center" Spacing="24">
                 <Viewbox Width="40" Height="40" HorizontalAlignment="Center" Opacity="0.5">
                     <Canvas Width="24" Height="24">
@@ -904,10 +908,11 @@
                     </Button>
                     <Button x:Name="LibraryUnavailableHomeButton" Style="{StaticResource OutlineButtonStyle}" Click="LibraryUnavailableHome_Click"
                             AutomationProperties.Name="Go home" loc:Localized.Name="web.shell.pageUnavailable.goHome">
-                        <TextBlock Text="Go home" loc:Localized.Text="web.shell.pageUnavailable.goHome" />
+                        <TextBlock Text="Go home" TextWrapping="Wrap" TextAlignment="Center" loc:Localized.Text="web.shell.pageUnavailable.goHome" />
                     </Button>
                 </controls:CenteredWrapPanel>
             </StackPanel>
-        </Grid>
+            </Grid>
+        </ScrollViewer>
     </Grid>
 </Page>

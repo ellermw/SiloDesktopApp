@@ -78,6 +78,10 @@ internal static class LibraryCursorNativeFixture
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var path = request.RequestUri!.AbsolutePath;
+            if (path == "/api/v2/user/libraries") return Reply(new { items = new[] { "movie", "series", "audiobook" }
+                .Select((type, index) => new { id = 11 + index, name = "Fixture library", type }) });
+            if (path == "/api/v2/settings/values/effective" && request.RequestUri.Query.Contains("ui.disabled_library_ids"))
+                return Reply(new { items = new[] { new { key = "ui.disabled_library_ids", value = Array.Empty<int>() } } });
             if (path == "/api/v2/catalog")
             {
                 var query = request.RequestUri.Query.TrimStart('?').Split('&').Select(pair => pair.Split('=', 2))
