@@ -103,8 +103,14 @@ public sealed class EditMetadataOwnershipContractTests
         Assert.Contains("CurrentOwner && !WritePending", dialog);
         Assert.Contains("_api.PendingWrites.WriteStarted += MetadataWriteStarted", dialog);
         Assert.Contains("_api.PendingWrites.WriteStarted -= MetadataWriteStarted", dialog);
-        Assert.Contains("WaitForIdleAsync(_identityOwner, _item.ContentId, _lifetime.Token)", ownership);
-        Assert.Contains("}, _lifetime.Token, authority.Token)", ownership);
+        Assert.Contains("WaitForIdleAsync(owner, itemId, _lifetime.Token, LibraryId)", ownership);
+        Assert.Contains("WaitForIdleAsync(_identityOwner, _item.ContentId, _lifetime.Token, LibraryId)", ownership);
+        Assert.Contains("GetItemDetailAsync(_identityOwner, _item.ContentId, LibraryId, read.Token)", ownership);
+        Assert.Contains("}, _lifetime.Token, authority.Token, LibraryId)", ownership);
+        var artwork = Source("src/SiloPlayer/Views/Dialogs/EditMetadataDialog.SeasonArtwork.cs");
+        Assert.Contains("WaitForIdleAsync(_identityOwner, id, read.Token, LibraryId)", artwork);
+        Assert.Contains("ReadWorkspaceChildAsync(id, type, read.Token, settled)", artwork);
+        Assert.Contains("detail.ContentId != id || detail.Type != type || detail.SeriesId != _item.ContentId", artwork);
         Assert.Contains("RebaseItem(refreshed)", ownership);
         Assert.Contains("revision != _api.PendingWrites.Revision", dialog);
         Assert.Contains("ResetToProviderAndWaitAsync", dialog);

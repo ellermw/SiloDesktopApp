@@ -74,6 +74,7 @@ internal static class MatchSplitScopeNativeFixture
                 if (failures.Count > 0) throw new AggregateException(failures);
                 return;
             }
+            await CardMatchDetailAsync(owner, wire, client);
             await MatchChoicesAsync(owner, wire);
             await MatchInventoryAsync(owner, wire);
             await MatchPreflightFailuresAsync(owner, wire);
@@ -112,6 +113,36 @@ internal static class MatchSplitScopeNativeFixture
                 Check(!wire.Last("apply").Body.TryGetProperty("library_id", out _), "Empty page-scoped Apply sends stale library");
             }
             finally { dialog.Hide(); await showing; }
+        }
+    }
+    private static async Task CardMatchDetailAsync(Grid root, Wire wire, SiloApiClient client)
+    {
+        wire.Files = [("1", 2), ("2", 7)];
+        var item = new MediaItem { ContentId = "shared", Type = "movie", Title = "Card" };
+        foreach (var library in new int?[] { 7, null })
+        {
+            var card = new PosterCard { MediaItem = item, Tag = new SiloPlayer.Helpers.ItemDetailNavigationArgs(item.ContentId, library) };
+            root.Children.Add(card);
+            await Until(() => card.IsLoaded);
+            var action = (Task)typeof(MediaItemMenu).GetMethod("ShowMatchItemDialogAsync", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null,
+                [item, new CatalogApi(client), SiloPlayer.App.Services.GetService(typeof(ToastService)), null, root.XamlRoot, card])!;
+            try
+            {
+                await Until(() => PopupMatch(root) != null);
+                var dialog = PopupMatch(root)!;
+                if (library == null)
+                {
+                    await Until(() => All<ComboBox>(dialog).Any(box => AutomationProperties.GetName(box) == "Identity search library" && box.Items.Count == 2));
+                    Pick(dialog, 7);
+                }
+                await Until(() => SearchReady(dialog));
+                Check(((TextBox)dialog.FindName("TitleBox")).Text == (library == null ? "Global" : "Seven")
+                    && ((TextBox)dialog.FindName("YearBox")).Text == (library == null ? "2002" : "2007"), "Card Match used another scope's search defaults");
+                var media = (StackPanel)dialog.FindName("LocalMediaPanel");
+                Check(media.Children.Count == (library == null ? 2 : 1) && All<TextBlock>(media).Any(t => t.Text == "1080p"),
+                    "Card Match displayed versions outside its opening scope");
+            }
+            finally { PopupMatch(root)?.Hide(); await action; root.Children.Remove(card); }
         }
     }
     private static async Task CardRebindAsync(Grid root, Wire wire, string card, bool apply)
@@ -964,6 +995,19 @@ internal static class MatchSplitScopeNativeFixture
             if (path == "/api/v2/admin/catalog/capabilities") return new(HttpStatusCode.OK) { Content = new StringContent("{}") };
             // Hints are optional: refusing them leaves every draft on the current item's own values.
             if (path.EndsWith("/match/hints")) { HintReads++; return new(HttpStatusCode.NotFound) { Content = new StringContent("{}") }; }
+            if (path == "/api/v2/catalog/items/shared")
+            {
+                var scoped = request.RequestUri.Query.TrimStart('?').Split('&').Contains("library_id=7");
+                json = JsonSerializer.Serialize(new
+                {
+                    content_id = "shared", type = "movie", title = scoped ? "Seven" : "Global", year = scoped ? 2007 : 2002,
+                    versions = Files.Where(f => !scoped || f.Library == 7).Select(f => new
+                    {
+                        file_id = f.Id, file_path = $"/fixture/{f.Id}.mkv", resolution = f.Library == 7 ? "1080p" : "720p",
+                    }),
+                });
+                return new(HttpStatusCode.OK) { Content = new StringContent(json) };
+            }
             if (path == "/api/v2/catalog/items/fixture") { DetailReads++; if (DetailGate != null) await DetailGate.Task; return new(HttpStatusCode.OK) { Content = new StringContent("{\"content_id\":\"fixture\",\"title\":\"Fixture\",\"type\":\"movie\",\"user_state\":{}}") }; }
             if (path.EndsWith("/files") && DenyInventory) { FileReads++; return new(HttpStatusCode.Forbidden) { Content = new StringContent("{\"error\":\"forbidden\"}") }; }
             if (path.EndsWith("/files"))

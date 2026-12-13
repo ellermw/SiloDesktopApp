@@ -20,8 +20,12 @@ public sealed class ItemMetadataWriteRegistry
     {
         public int Count;
         public long CommitSequence;
+        public int? RefreshedLibraryId;
         public MediaItemDetail? Refreshed;
-        public TaskCompletionSource<MediaItemDetail?> Settled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Settled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // Writes affect the whole item, but presentation and versions belong to the read's library.
+        public MediaItemDetail? RefreshedFor(int? libraryId) => libraryId == RefreshedLibraryId ? Refreshed : null;
     }
 
     public bool IsPending(ApiIdentityContext owner, string itemId)
@@ -29,17 +33,19 @@ public sealed class ItemMetadataWriteRegistry
         lock (_gate) return _entries.ContainsKey((owner, itemId));
     }
 
-    public Task<MediaItemDetail?> WaitForIdleAsync(ApiIdentityContext owner, string itemId, CancellationToken ct)
+    public async Task<MediaItemDetail?> WaitForIdleAsync(ApiIdentityContext owner, string itemId, CancellationToken ct, int? libraryId = null)
     {
+        Entry entry;
         lock (_gate)
-            return _entries.TryGetValue((owner, itemId), out var entry)
-                ? entry.Settled.Task.WaitAsync(ct) : Task.FromResult<MediaItemDetail?>(null);
+            if (!_entries.TryGetValue((owner, itemId), out entry!)) return null;
+        await entry.Settled.Task.WaitAsync(ct).ConfigureAwait(false);
+        return entry.RefreshedFor(libraryId);
     }
 
     // A null result means the write succeeded but reconciliation needs Retry.
     public async Task<MediaItemDetail?> RunAsync(ApiIdentityContext owner, string itemId,
         Func<CancellationToken, Task> write, Func<CancellationToken, Task<MediaItemDetail>> refetch,
-        CancellationToken dialogLifetime, CancellationToken authority = default)
+        CancellationToken dialogLifetime, CancellationToken authority = default, int? libraryId = null)
     {
         // The dialog token admits the operation; it does not own an HTTP write
         // that may already be changing server state when the dialog closes.
@@ -70,6 +76,7 @@ public sealed class ItemMetadataWriteRegistry
                 // Even an ambiguous write may have committed. Invalidate reads
                 // started before this write finished, regardless of finish order.
                 refetchSequence = ++entry.CommitSequence;
+                entry.RefreshedLibraryId = libraryId;
                 entry.Refreshed = null;
             }
             // Reconcile even a failed/ambiguous write, with a separate bounded
@@ -85,12 +92,12 @@ public sealed class ItemMetadataWriteRegistry
             {
                 if (refetchSequence == entry.CommitSequence && refreshed != null)
                     entry.Refreshed = refreshed;
-                refreshed = entry.Refreshed;
+                refreshed = entry.RefreshedFor(libraryId);
                 Interlocked.Increment(ref _revision);
                 if (--entry.Count == 0)
                 {
                     _entries.Remove(key);
-                    entry.Settled.TrySetResult(entry.Refreshed);
+                    entry.Settled.TrySetResult();
                 }
             }
         }

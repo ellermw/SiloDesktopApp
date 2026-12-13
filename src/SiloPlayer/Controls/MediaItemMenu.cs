@@ -455,7 +455,7 @@ public static class MediaItemMenu
         try
         {
             if (!Current()) return;
-            var detail = await catalog.GetItemDetailAsync(item.ContentId, lifetime.Token);
+            var detail = await catalog.GetItemDetailAsync(item.ContentId, library, lifetime.Token);
             if (!Current()) return;
             var dialog = new MatchItemDialog(
                 detail.ContentId,
