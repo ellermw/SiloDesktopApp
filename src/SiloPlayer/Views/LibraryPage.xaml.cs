@@ -233,7 +233,7 @@ public sealed partial class LibraryPage : Page,
         {
             _collectionsResizeTimer.Stop();
             if (_isNavigated && HasCollectionCards && CollectionsPanel.Visibility == Visibility.Visible &&
-                Math.Abs(GetCollectionCardWidth() - _collectionCardWidth) >= 1)
+                Math.Abs(GetCollectionCardWidth() - _collectionCardWidth) > 0.01)
                 BuildCollectionCards();
         };
 
