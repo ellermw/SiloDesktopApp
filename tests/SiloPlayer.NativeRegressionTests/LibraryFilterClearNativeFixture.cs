@@ -137,6 +137,7 @@ internal static class LibraryFilterClearNativeFixture
             }
             else if (path.EndsWith("/settings/values/effective")) body = new { items = new object[]
             {
+                new { key = "ui.disabled_library_ids", value = Array.Empty<int>() },
                 new { key = "ui.remember_library_page_state", value = (object)true },
                 new { key = "ui.library_page_state", value = (object)new { version = 1, libraries = new Dictionary<string, object> { ["11"] = new { search = SavedSearch }, ["12"] = new { search = OtherSearch } } } },
                 new { key = "ui.card_presentation", value = (object)new { poster_size = "standard", caption = "title_metadata" } },

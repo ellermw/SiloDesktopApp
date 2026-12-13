@@ -1,7 +1,10 @@
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.UI.Xaml.Navigation;
+using System.Text.Json;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Catalog;
 using SiloPlayer.Core.Services;
+using SiloPlayer.Helpers;
 using SiloPlayer.Services;
 
 namespace SiloPlayer.Views;
@@ -12,6 +15,10 @@ public sealed partial class LibraryPage
     private long _libraryFlagsRead;
     private long _libraryFlagsAttemptedVisit = -1;
     private bool _libraryFlagsDirty;
+    // Keep the frame's intent even when there is no active library to display.
+    private object? _libraryRoute;
+    private int? RequestedLibraryId => ((_libraryRoute as NavigationArgs)?.Library ?? _libraryRoute as Library)?.Id;
+    private NavigationMode? _pendingLibraryNavigation;
 
     private void AttachLibraryFlagsEvents()
     {
@@ -23,7 +30,7 @@ public sealed partial class LibraryPage
 
     private void DetachLibraryFlagsEvents()
     {
-        _libraryFlagsVisit++; _libraryFlagsRead++;
+        _libraryFlagsVisit++; Interlocked.Increment(ref _libraryFlagsRead);
         App.Services.GetRequiredService<CatalogApi>().LibraryCacheInvalidated -= LibraryFlagsChanged;
     }
 
@@ -32,70 +39,113 @@ public sealed partial class LibraryPage
 
     private void ShowLibraryUnavailable()
     {
+        _pendingLibraryNavigation = null;
+        ++_stateVisit;
+        _libraryStateApplied = false;
+        _activeLibraryId = null;
+        _stateIdentity = null;
+        _stateEntryParameter = null;
+        _stateSnapshot = null;
+        _retainedSearch = null;
+        _temporaryGenreView = false;
+        DetachLibraryStateEvents();
+        RetireLibraryFilters();
+        StopCatalogContentRefresh(retainDirty: false);
         _libraryCatalogLoaded = false;
         ViewModel.CancelCatalogLoads();
+        ResetCollections();
         ViewModel.Library = null;
+        ResetRecommendedContent();
+        ResetAudiobookGroups();
         ClearVirtualCards();
         LibraryUnavailableState.Visibility = Visibility.Visible;
         HeaderGrid.Visibility = FilterBar.Visibility = ActiveFiltersBar.Visibility = Visibility.Collapsed;
         LibraryContentArea.Visibility = RecommendedPanel.Visibility = CollectionsPanel.Visibility = AudiobookGroupsPanel.Visibility = Visibility.Collapsed;
+        UpdateLibraryArtworkActivity();
+        IsEnabled = true;
+        LibraryRoot.Opacity = 1;
+        // Back only when there is a page behind this one; without it Go home leads.
+        var canGoBack = App.Services.GetRequiredService<NavigationService>().CanGoBack;
+        LibraryUnavailableBackButton.Visibility = canGoBack ? Visibility.Visible : Visibility.Collapsed;
+        LibraryUnavailableHomeButton.Style = (Style)Application.Current.Resources[canGoBack ? "OutlineButtonStyle" : "AccentButtonStyle"];
     }
+
+    private void LibraryUnavailableBack_Click(object sender, RoutedEventArgs e)
+        => App.Services.GetRequiredService<NavigationService>().GoBack();
+
+    private void LibraryUnavailableHome_Click(object sender, RoutedEventArgs e)
+        => App.Services.GetRequiredService<NavigationService>().Navigate<HomePage>();
 
     private void LibraryFlagsChanged()
     {
+        var visit = _libraryFlagsVisit;
+        var read = Interlocked.Increment(ref _libraryFlagsRead);
         DispatcherQueue.TryEnqueue(async () =>
         {
+            if (!_isNavigated || visit != _libraryFlagsVisit || read != _libraryFlagsRead) return;
             _libraryFlagsDirty = true;
-            await RefreshLibraryFlagsAsync(reloadVisible: true);
+            await RefreshLibraryFlagsAsync();
         });
     }
 
-    private async Task RefreshLibraryFlagsAsync(bool reloadVisible = false)
+    private async Task<Library?> ReadVisibleLibraryAsync(CatalogApi catalog, ApiRequestContext context, int libraryId)
     {
-        if (!_isNavigated || _activeLibraryId is not {} libraryId) return;
+        var ct = _stateRestoreCancellation?.Token ?? default;
+        var libraries = await catalog.GetLibrariesAsync(ct, forceRefresh: true);
+        var library = libraries.FirstOrDefault(x => x.Id == libraryId && x.Enabled);
+        if (library == null || string.IsNullOrEmpty(context.ProfileId)) return library;
+
+        // Without library limits even the ordinary list includes profile-hidden IDs.
+        const string key = "ui.disabled_library_ids";
+        var preferences = await _stateSettings.GetEffectiveSettingsAsync(context, [key], ct);
+        var value = preferences.Settings.Single(entry => entry.Key == key).EffectiveValue;
+        return !string.IsNullOrWhiteSpace(value) && JsonSerializer.Deserialize<int[]>(value)?.Contains(libraryId) == true
+            ? null : library;
+    }
+
+    private async Task RefreshLibraryFlagsAsync()
+    {
+        if (!_isNavigated) return;
+        if (RequestedLibraryId is not { } libraryId) { ShowLibraryUnavailable(); return; }
         var visit = _libraryFlagsVisit;
-        var read = ++_libraryFlagsRead;
+        var read = Interlocked.Increment(ref _libraryFlagsRead);
         var catalog = App.Services.GetRequiredService<CatalogApi>();
-        var context = catalog.CaptureContext();
-        try
+        var identity = _stateSettings.CaptureSettingsIdentityContext();
+        bool IsCurrent() => _isNavigated && visit == _libraryFlagsVisit && read == _libraryFlagsRead;
+        Library? current = null;
+        while (IsCurrent() && _stateSettings.IsCurrentSettingsIdentityContext(identity))
         {
-            // Read policy first. An unrelated invalidation or transient failure
-            // must not retire a working catalog.
-            var libraries = await catalog.GetLibrariesAsync(includeHidden: true);
-            if (!_isNavigated || visit != _libraryFlagsVisit || read != _libraryFlagsRead || !catalog.IsCurrentContext(context)) return;
-            _libraryFlagsDirty = false;
-            var current = libraries.FirstOrDefault(x => x.Id == libraryId && x.Enabled);
-            if (current is null) { ShowLibraryUnavailable(); return; }
-            if (!LibraryScopeChanged(ViewModel.Library, current)) return;
-            _libraryCatalogLoaded = false;
-            ViewModel.Library = current;
-            ClearVirtualCards();
-            LibraryUnavailableState.Visibility = Visibility.Collapsed;
-            ResetRecommendedContent();
-            _collectionsLoaded = false;
-            if (!reloadVisible) return;
-            HeaderGrid.Visibility = Visibility.Visible;
-            ShowTab(_currentTab);
-            if (_currentTab == "Library" && _currentAudiobookAxis == "books")
+            var context = catalog.CaptureContext();
+            try
             {
-                await EnsureLibraryCatalogLoadedAsync(); await FillViewportAsync();
+                var result = await ReadVisibleLibraryAsync(catalog, context, libraryId);
+                if (!IsCurrent()) return;
+                if (!catalog.IsCurrentContext(context)) continue;
+                current = result;
+                _libraryFlagsDirty = false;
+                // Only confirmed unavailability invalidates a shared sidebar read.
+                if (current == null) catalog.RetireLibraryCollectionRead(libraryId);
             }
-            else if (_currentTab == "Recommended") await LoadRecommendationsAsync();
-            else if (_currentTab == "Collections") await LoadCollectionsAsync();
+            catch (Exception ex)
+            {
+                if (!IsCurrent()) return;
+                if (!catalog.IsCurrentContext(context)) continue;
+                _libraryFlagsDirty = true;
+                _libraryFlagsAttemptedVisit = visit;
+                LocalLog.AppendException("catalog_errors.txt", ex, "library_flags_refresh");
+                App.Services.GetRequiredService<ToastService>().Error(ex, SiloPlayer.Controls.MediaItemCardActions.Problem(ex));
+                // A failed background read is not a removal. Never trust a cached
+                // window on navigation or across a change of profile.
+                if (_pendingLibraryNavigation == null && _libraryStateApplied && _stateIdentity == identity &&
+                    IsLibraryStateVisitCurrent(_stateVisit, identity, libraryId)) return;
+            }
+            break;
         }
-        catch (OperationCanceledException) { }
-        catch (Exception ex)
-        {
-            if (!_isNavigated || visit != _libraryFlagsVisit || read != _libraryFlagsRead || !catalog.IsCurrentContext(context)) return;
-            // Only a reported failure counts as this visit's attempt; a canceled or
-            // superseded read leaves the dirty policy for the Library tab to read.
-            _libraryFlagsDirty = true;
-            _libraryFlagsAttemptedVisit = visit;
-            LocalLog.AppendException("catalog_errors.txt", ex, "library_flags_refresh");
-            // Retain the previous window. Opening the Library tab must not repeat
-            // this visit's failed read and toast; the next visit, a policy
-            // invalidation or a deliberate current-tab retry reads again.
-            App.Services.GetRequiredService<ToastService>().Error(ex, SiloPlayer.Controls.MediaItemCardActions.Problem(ex));
-        }
+        if (!IsCurrent()) return;
+        var mode = _pendingLibraryNavigation;
+        _pendingLibraryNavigation = null;
+        if (current == null || !_stateSettings.IsCurrentSettingsIdentityContext(identity)) { ShowLibraryUnavailable(); return; }
+        if (mode == null && _stateIdentity == identity && !LibraryScopeChanged(ViewModel.Library, current)) return;
+        await ActivateLibraryAsync(current, identity, _libraryRoute, mode);
     }
 }

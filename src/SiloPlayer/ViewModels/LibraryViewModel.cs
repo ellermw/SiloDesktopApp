@@ -196,33 +196,48 @@ public partial class LibraryViewModel : ObservableObject
     [ObservableProperty]
     private bool _collectionsLoaded;
 
-    [RelayCommand]
-    private async Task LoadCollectionsAsync()
-    {
-        if (Library == null || IsCollectionsLoading) return;
+    internal Exception? CollectionsLoadError { get; private set; }
 
-        IsCollectionsLoading = true;
+    internal void ResetCollections()
+    {
+        LoadCollectionsCommand.Cancel();
+        IsCollectionsLoading = CollectionsLoaded = false;
+        CollectionsLoadError = null;
         Collections.Clear();
         CollectionSections.Clear();
+    }
+
+    [RelayCommand]
+    private async Task LoadCollectionsAsync(CancellationToken ct)
+    {
+        if (Library is not { } library) return;
+
+        // Each command execution cancels its predecessor, even on a same-ID revisit.
+        IsCollectionsLoading = true;
+        CollectionsLoaded = false;
+        CollectionsLoadError = null;
         try
         {
-            var response = await _catalogApi.GetLibraryCollectionsAsync(Library.Id);
+            var response = await _catalogApi.GetLibraryCollectionsAsync(library.Id, ct);
+            if (ct.IsCancellationRequested || Library?.Id != library.Id) return;
+            var sections = BuildCollectionSections(response).ToList();
+            Collections.Clear();
+            CollectionSections.Clear();
             foreach (var c in response.Collections)
                 Collections.Add(c);
 
-            foreach (var section in BuildCollectionSections(response))
+            foreach (var section in sections)
                 CollectionSections.Add(section);
 
             CollectionsLoaded = true;
         }
-        catch
+        catch (Exception ex)
         {
-            // Collections load failure is non-fatal
-            CollectionsLoaded = false;
+            if (!ct.IsCancellationRequested && Library?.Id == library.Id) CollectionsLoadError = ex;
         }
         finally
         {
-            IsCollectionsLoading = false;
+            if (!ct.IsCancellationRequested) IsCollectionsLoading = false;
         }
     }
 

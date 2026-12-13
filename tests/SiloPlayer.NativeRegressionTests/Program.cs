@@ -247,6 +247,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await ArtworkMotionNativeFixture.RunAsync(parent, _window);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "library-unavailable")
+            {
+                await LibraryUnavailableNativeFixture.RunAsync(parent, _window);
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "library-policy")
             {
                 await LibraryLettersNativeFixture.RunAsync(parent, _window, verifyPolicy: true);

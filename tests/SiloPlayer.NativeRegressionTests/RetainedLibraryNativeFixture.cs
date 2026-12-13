@@ -348,7 +348,9 @@ internal static partial class RetainedLibraryNativeFixture
             if (request.RequestUri!.Host is not ("retained-library.invalid" or "retained-next.invalid")) throw new InvalidOperationException("External fixture request.");
             var path = request.RequestUri.AbsolutePath;
             object body = new { items = Array.Empty<object>() };
-            if (path.EndsWith("/settings/values/effective"))
+            if (path.EndsWith("/settings/values/effective") && request.RequestUri.Query.Contains("ui.disabled_library_ids"))
+                body = new { items = new[] { new { key = "ui.disabled_library_ids", value = Array.Empty<int>() } } };
+            else if (path.EndsWith("/settings/values/effective"))
             {
                 var search = Search; var remember = Remember; var failure = FailHeldRead; var message = ErrorMessage;
                 if (request.RequestUri.Query.Contains("ui.library_page_state"))

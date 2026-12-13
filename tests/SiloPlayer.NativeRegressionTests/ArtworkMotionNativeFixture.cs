@@ -55,10 +55,10 @@ internal static partial class ArtworkMotionNativeFixture
             frame = new Frame { Width = 1100, Height = 800 }; parent.Children.Add(frame); navigation.Frame = frame;
             frame.Navigate(typeof(LibraryPage), new LibraryPage.NavigationArgs(new Library { Id = 11, Name = "Synthetic artwork", Type = "movie" }, "Library"));
             var page = (LibraryPage)frame.Content;
-            await Until(() => page.IsLoaded && page.ViewModel.Library is not null);
+            await Until(() => page.IsLoaded && page.IsEnabled && page.ViewModel.Library?.Id == 11);
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "artwork-review")
             {
-                await RecommendedCasesAsync(page, frame, wire, client);
+                await RecommendedCasesAsync(page, frame, wire, client, settings);
                 frame.Navigate(typeof(Page)); parent.Children.Remove(frame); frame = null; await Task.Delay(200);
                 await BlurStageCasesAsync(parent, client, spoilers);
                 if (Failures.Count > 0) throw new InvalidOperationException(string.Join("; ", Failures));
@@ -137,6 +137,7 @@ internal static partial class ArtworkMotionNativeFixture
             Check(canceledBeforeRelease && deferredReadAhead.IsCanceled && readAheadField.GetValue(page) == null,
                 "Library departure cancels and clears read-ahead before releasing the deferred artwork policy.");
             Check(!wire.Requests.ContainsKey("/art/library-retained"), "Library departure cancels a pending current bind.");
+            settings.LibraryPageState.Invalidate(); // Force a state read even if the previous visit confirmed it.
             var heldReads = wire.HeldLibraryStateReads;
             var heldFlagsReads = wire.HeldLibraryFlagsReads;
             var flagsGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -147,12 +148,14 @@ internal static partial class ArtworkMotionNativeFixture
             {
                 frame.GoBack();
                 await Until(() => ReferenceEquals(frame.Content, page) && page.IsLoaded && wire.HeldLibraryFlagsReads > heldFlagsReads);
-                await Until(() => slots.Any(card => card.MediaItem?.PosterUrl == retainedItem.PosterUrl && CardImage(card).Source is BitmapImage { PixelWidth: > 0 }));
-                Check(!flagsGate.Task.IsCompleted && wire.HeldLibraryStateReads == heldReads,
-                    "Retained library slots resume before the include_hidden library-flags read completes.");
+                var root = (Grid)page.FindName("LibraryRoot");
+                Check(!flagsGate.Task.IsCompleted && wire.HeldLibraryStateReads == heldReads && !page.IsEnabled && root.Opacity == 0,
+                    "Retained library slots stay hidden and disabled until visibility is confirmed.");
                 flagsGate.TrySetResult();
                 await Until(() => wire.HeldLibraryStateReads > heldReads);
-                Check(!stateGate.Task.IsCompleted, "Retained library slots resume before server-backed state restoration completes.");
+                await Until(() => slots.Any(card => card.MediaItem?.PosterUrl == retainedItem.PosterUrl && CardImage(card).Source is BitmapImage { PixelWidth: > 0 }));
+                Check(!stateGate.Task.IsCompleted && page.IsEnabled && root.Opacity == 1,
+                    "Retained library slots resume before server-backed state restoration completes.");
             }
             finally
             {
@@ -161,7 +164,7 @@ internal static partial class ArtworkMotionNativeFixture
             }
             await Task.Delay(300); // Drain restoration before the next tab interaction.
             Program.Log("PASS artwork cached LibraryPage resumes missing current bind.");
-            await RecommendedCasesAsync(page, frame, wire, client);
+            await RecommendedCasesAsync(page, frame, wire, client, settings);
             frame.Navigate(typeof(LibraryPage), new LibraryPage.NavigationArgs(new Library { Id = 12, Name = "Synthetic audiobook library", Type = "audiobook" }, "Library"));
             page = (LibraryPage)frame.Content;
             await Until(() => page.IsLoaded && page.ViewModel.Library?.Id == 12);
@@ -417,9 +420,9 @@ internal static partial class ArtworkMotionNativeFixture
                 response.Content.Headers.ContentType = new("image/png");
                 return Gates.TryGetValue(path, out var gate) ? CompleteImageAsync(response, gate) : Task.FromResult(response);
             }
-            if (path == "/api/v2/user/libraries" && request.RequestUri.Query.Contains("include_hidden=true", StringComparison.Ordinal)
-                && LibraryFlagsReadGate is { } flagsGate)
+            if (path == "/api/v2/user/libraries" && request.RequestUri.Query.Length == 0)
             {
+                if (LibraryFlagsReadGate is not { } flagsGate) return LibrariesReply();
                 Interlocked.Increment(ref HeldLibraryFlagsReads);
                 return CompleteLibraryFlagsReadAsync(flagsGate, ct);
             }
@@ -455,6 +458,8 @@ internal static partial class ArtworkMotionNativeFixture
             if (path == "/api/v2/settings/contract/capabilities") return Reply(new { api_version = 1, manifest_revision = 17, supports_batched_effective = true });
             if (path == "/api/v2/settings/values/effective")
             {
+                if (request.RequestUri.Query.Contains("ui.disabled_library_ids", StringComparison.Ordinal))
+                    return Reply(new { items = new[] { new { key = "ui.disabled_library_ids", value = Array.Empty<int>() } } });
                 if (LibraryStateReadGate is { } stateGate && request.RequestUri.Query.Contains("ui.library_page_state", StringComparison.Ordinal))
                 {
                     Interlocked.Increment(ref HeldLibraryStateReads);
@@ -475,10 +480,14 @@ internal static partial class ArtworkMotionNativeFixture
         }
         private static Task<HttpResponseMessage> EffectiveSettingsReply()
             => Reply(new { items = new[] { new { key = "catalog.hide_unwatched_episode_images", value = true }, new { key = "catalog.hide_unwatched_episode_overviews", value = true } } });
+        private static Task<HttpResponseMessage> LibrariesReply()
+            => Reply(new { items = new[] {
+                new { id = "11", name = "Synthetic artwork", type = "movie" },
+                new { id = "12", name = "Synthetic audiobook library", type = "audiobook" } } });
         private static async Task<HttpResponseMessage> CompleteLibraryFlagsReadAsync(TaskCompletionSource gate, CancellationToken ct)
         {
             await gate.Task.WaitAsync(ct);
-            return await Reply(new { items = new[] { new { id = 11, name = "Synthetic artwork", type = "movie", enabled = true } } });
+            return await LibrariesReply();
         }
         private static async Task<HttpResponseMessage> CompleteLibraryStateReadAsync(TaskCompletionSource gate, CancellationToken ct)
         { await gate.Task.WaitAsync(ct); return await EffectiveSettingsReply(); }

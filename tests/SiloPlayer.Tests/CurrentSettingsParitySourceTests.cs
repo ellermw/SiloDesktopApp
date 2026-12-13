@@ -143,7 +143,9 @@ public sealed class CurrentSettingsParitySourceTests
 
         Assert.Contains("disabled_library_ids", viewModel);
         Assert.Contains("library_order", viewModel);
-        Assert.Contains("PutSettingAsync(\"disabled_library_ids\"", viewModel);
+        Assert.Contains("PutSettingAsync(owner, \"disabled_library_ids\", System.Text.Json.JsonSerializer.Serialize(orderedDisabled))", viewModel);
+        Assert.Contains("if (_settingsApi.CaptureIdentityContext() != owner) return;", viewModel);
+        Assert.Contains("_catalogApi.InvalidateLibraryCache();", viewModel);
         Assert.Contains("PutSettingAsync(\"library_order\"", viewModel);
         Assert.Contains("MoveLibraryAsync", viewModel);
         Assert.Contains("Show all", xaml);

@@ -232,7 +232,8 @@ public sealed partial class LibraryPage : Page,
         _collectionsResizeTimer.Tick += (_, _) =>
         {
             _collectionsResizeTimer.Stop();
-            if (_isNavigated && _collectionsLoaded && CollectionsPanel.Visibility == Visibility.Visible)
+            if (_isNavigated && HasCollectionCards && CollectionsPanel.Visibility == Visibility.Visible &&
+                Math.Abs(GetCollectionCardWidth() - _collectionCardWidth) > 0.01)
                 BuildCollectionCards();
         };
 
@@ -298,6 +299,8 @@ public sealed partial class LibraryPage : Page,
         // WebUI: px-4, sm:px-6, lg:px-10, xl:px-12.
         var width = WebUiViewport.Width(this, e.NewSize.Width);
         var horizontalGutter = width >= 1280 ? 48d : width >= 1024 ? 40d : width >= 640 ? 24d : 16d;
+        LibraryUnavailableContent.MinHeight = e.NewSize.Height * 0.6;
+        LibraryUnavailableTitle.FontSize = width >= 640 ? 24 : 20;
 
         HeaderGrid.Margin = new Thickness(horizontalGutter, 0, horizontalGutter, 0);
         HeaderGrid.Height = width >= 1024 ? 81 : width >= 640 ? 77 : 74;
@@ -374,11 +377,9 @@ public sealed partial class LibraryPage : Page,
         base.OnNavigatedTo(e);
         _libraryVisit++;
         _isNavigated = true;
-        var visit = ++_stateVisit;
-        var identity = _stateSettings.CaptureSettingsIdentityContext();
-        var isRefresh = App.Services.GetRequiredService<NavigationService>().IsRefreshingCurrentEntry;
-        var language = _stateSettings.LocalizedReads.Generation;
-        AttachLibraryStateEvents();
+        _libraryRoute = e.Parameter;
+        _pendingLibraryNavigation = App.Services.GetRequiredService<NavigationService>().IsRefreshingCurrentEntry
+            ? NavigationMode.Refresh : e.NavigationMode;
         _artworkMotion.Reset(0, LibraryScroller.VerticalOffset);
         AttachLibraryFlagsEvents();
         _uiCustomizationService.Changed += UICustomization_Changed;
@@ -388,61 +389,47 @@ public sealed partial class LibraryPage : Page,
         if (ViewModel.RequiresCatalogConfirmation) HideUnconfirmedCatalogRows();
         else if (RecommendedRowsRequireConfirmation) HideUnconfirmedRecommendedRows();
 
-        var navigationArgs = e.Parameter as NavigationArgs;
-        var library = navigationArgs?.Library ?? e.Parameter as Library;
-        var newRequest = e.NavigationMode == NavigationMode.New && !isRefresh;
-        var historyReturn = e.NavigationMode is NavigationMode.Back or NavigationMode.Forward;
-        var differentExplicitEntry = historyReturn && !ReferenceEquals(_stateEntryParameter, e.Parameter) &&
-            (navigationArgs?.InitialTab != null || !string.IsNullOrWhiteSpace(navigationArgs?.InitialGenre) || navigationArgs?.InitialFilter != null);
-
-        // Back-stack parameters are snapshots. Revalidate current flags before
-        // trusting a cached grouped window, and refresh counts once on return.
-        var returningLibrary = library is not null && _activeLibraryId == library.Id;
-        if (returningLibrary)
+        // Keep retained layout and artwork binds alive, but don't expose a cached
+        // window until the requested ID has been validated for this visit.
+        LibraryRoot.Opacity = 0;
+        IsEnabled = false;
+        if (RequestedLibraryId is { } id && _activeLibraryId == id && _stateIdentity == _stateSettings.CaptureSettingsIdentityContext())
         {
-            // Resume retained current binds before even the library-flags read;
-            // slow policy revalidation must not block cached artwork on return.
             ArtworkViewport.SetActive(RecommendedPanel, _currentTab == "Recommended");
             UpdateLibraryArtworkActivity();
-            var flagsVisit = _libraryFlagsVisit;
-            _libraryFlagsDirty = true;
-            await RefreshLibraryFlagsAsync();
-            if (!_isNavigated || flagsVisit != _libraryFlagsVisit) return;
-            library = ViewModel.Library;
-            RefreshPinnedCollectionTitles();
         }
+        _libraryFlagsDirty = true;
+        await RefreshLibraryFlagsAsync();
+    }
 
-        LibraryUnavailableState.Visibility = library == null
-            ? Visibility.Visible
-            : Visibility.Collapsed;
-        if (library == null)
-        {
-            _activeLibraryId = null;
-            _libraryStateApplied = false;
-            IsEnabled = true;
-            _stateIdentity = null;
-            _stateEntryParameter = null;
-            _stateSnapshot = null;
-            _retainedSearch = null;
-            _temporaryGenreView = false;
-            ShowLibraryUnavailable();
-            return;
-        }
+    private async Task ActivateLibraryAsync(Library library, SettingsIdentityContext identity, object? parameter, NavigationMode? mode)
+    {
+        var visit = ++_stateVisit;
+        var language = _stateSettings.LocalizedReads.Generation;
+        AttachLibraryStateEvents();
+        var navigationArgs = parameter as NavigationArgs;
+        var newRequest = mode == NavigationMode.New;
+        var isRefresh = mode == NavigationMode.Refresh;
+        var historyReturn = mode is NavigationMode.Back or NavigationMode.Forward;
+        var differentExplicitEntry = historyReturn && !ReferenceEquals(_stateEntryParameter, parameter) &&
+            (navigationArgs?.InitialTab != null || !string.IsNullOrWhiteSpace(navigationArgs?.InitialGenre) || navigationArgs?.InitialFilter != null);
 
-        if (library != null)
+        LibraryUnavailableState.Visibility = Visibility.Collapsed;
+        if (_isNavigated)
         {
-            var sameLibrary = _activeLibraryId == library.Id && _libraryStateApplied && ViewModel.Library?.Id == library.Id && ViewModel.Library.Type == library.Type && _stateIdentity == identity && _stateLanguage == language;
+            var sameLibrary = _activeLibraryId == library.Id && _libraryStateApplied && !LibraryScopeChanged(ViewModel.Library, library) && _stateIdentity == identity && _stateLanguage == language;
             // Controls still contain the previous library until its successor is applied.
             // Do not accept input or persist that provisional view during restoration.
             _libraryStateApplied = sameLibrary;
             IsEnabled = sameLibrary;
+            LibraryRoot.Opacity = sameLibrary ? 1 : 0;
             if (_stateLanguage != language) _stateSettings.LibraryPageState.Invalidate();
             if (_stateIdentity != identity) _stateSnapshot = null;
             _stateIdentity = identity;
             _stateLanguage = language;
             if (!sameLibrary)
             {
-                if (!returningLibrary) _libraryFlagsDirty = false;
+                RetireLibraryFilters();
                 ResetRecommendedContent();
                 ResetAudiobookGroups();
                 ViewModel.CancelCatalogLoads();
@@ -453,7 +440,7 @@ public sealed partial class LibraryPage : Page,
                 _lastRequestedStartIndex = -1;
                 _lastRequestedEndIndex = -1;
                 _recommendedLoaded = false;
-                _collectionsLoaded = false;
+                ResetCollections();
                 _libraryCatalogLoaded = false;
             }
 
@@ -473,6 +460,7 @@ public sealed partial class LibraryPage : Page,
                 ? Visibility.Visible
                 : Visibility.Collapsed;
             ViewModel.Library = library;
+            if (sameLibrary) RefreshPinnedCollectionTitles();
             UpdateShuffleHeader();
 
             // F7: set window title to the library name
@@ -517,7 +505,7 @@ public sealed partial class LibraryPage : Page,
             var edited = sameLibrary && (edit != _stateEdit || HasLibraryFilterDraft);
             var pendingSearch = snapshot is not { Remember: false } && _pendingStateSaves.TryGetValue((identity, library.Id), out var pending)
                 ? pending.Search : null;
-            var sameTemporaryEntry = _temporaryGenreView && !newRequest && ReferenceEquals(_stateEntryParameter, e.Parameter);
+            var sameTemporaryEntry = _temporaryGenreView && !newRequest && ReferenceEquals(_stateEntryParameter, parameter);
             var retain = sameLibrary && (!_temporaryGenreView || sameTemporaryEntry) && !differentExplicitEntry && (edited || snapshot == null || historyReturn && !snapshot.Value.Remember || snapshot.Value.Remember &&
                 (snapshot == _stateSnapshot || snapshot.Value.Search == _retainedSearch || HasUnsavedLibraryState(library.Id, identity)));
             var savedSearch = pendingSearch ?? snapshot?.Search;
@@ -526,7 +514,9 @@ public sealed partial class LibraryPage : Page,
             // A temporary genre view never replaces its saved outer OR query,
             // so a shell refresh must replay that genre instead of restoring the OR.
             // Otherwise replay only new/different entries or when no view supplies state.
-            var replayRoute = newRequest || differentExplicitEntry ||
+            // An in-place recovery (no navigation mode) must honor the original link,
+            // even if the profile already has a different remembered view.
+            var replayRoute = mode == null || newRequest || differentExplicitEntry ||
                 isRefresh && !string.IsNullOrWhiteSpace(navigationArgs?.InitialGenre) &&
                     restoredState is { Match: "any" } && restoredState.QueryGroups.Count > 0 ||
                 !sameLibrary && (restoredState == null || string.IsNullOrWhiteSpace(savedSearch));
@@ -580,10 +570,11 @@ public sealed partial class LibraryPage : Page,
             if (!edited || requestedTab != null || requestedGenre != null || requestedFilter != null)
                 ApplyLibraryViewState(state);
             _stateSnapshot = snapshot;
-            _stateEntryParameter = e.Parameter;
+            _stateEntryParameter = parameter;
             _libraryStateApplied = true;
             _stateAppliedVisit = visit;
             IsEnabled = true;
+            LibraryRoot.Opacity = 1;
             // Only newly restored input establishes a baseline; retaining visible
             // input must not mark an unsaved edit as already persisted.
             if (!retain) _retainedSearch = pendingSearch ?? snapshot?.Search;
@@ -739,6 +730,7 @@ public sealed partial class LibraryPage : Page,
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
         ++_stateVisit;
+        DetachLibraryFlagsEvents();
         DetachLibraryStateEvents();
         _shuffleLaunch?.Cancel();
         base.OnNavigatedFrom(e);
@@ -752,14 +744,12 @@ public sealed partial class LibraryPage : Page,
         }
         if (_advancedFilterDebounceTimer != null && !ViewModel.UseAdvancedRules)
             CopyAdvancedFilterInputs();
-        _yearDebounceTimer?.Stop(); _yearDebounceTimer = null;
-        _advancedFilterDebounceTimer?.Stop(); _advancedFilterDebounceTimer = null;
+        CancelPendingFilterEdits();
         if (!ViewModel.UseAdvancedRules || _sharedFilterEditor?.IsValid != false)
             SaveViewState(_currentTab);
         FlushLibraryStateSave();
         if (pendingFilters || ViewModel.IsLoading && ViewModel.WindowStartIndex < 0)
             _libraryCatalogLoaded = false;
-        foreach (var owner in _facetOwners.Values) owner.Cancel(); _facetOwners.Clear();
         _isNavigated = false;
         StopCatalogContentRefresh();
         if (_pendingLibraryScroll is { } pendingScroll) ClearPendingLibraryOffset(pendingScroll);
@@ -775,7 +765,6 @@ public sealed partial class LibraryPage : Page,
         ArtworkViewport.SetActive(RecommendedPanel, false);
         foreach (var card in _libraryCardSlots) card.SuspendArtwork();
         _artworkMotion.Reset(0, LibraryScroller.VerticalOffset);
-        DetachLibraryFlagsEvents();
         _uiCustomizationService.Changed -= UICustomization_Changed;
         UnregisterMediaMessages();
         DetachRecommendedRealtimeEvents();
@@ -785,6 +774,7 @@ public sealed partial class LibraryPage : Page,
         _cardBindTimer?.Stop();
         _audiobookGroupSearchTimer?.Stop();
         _collectionsResizeTimer.Stop();
+        if (ViewModel.IsCollectionsLoading) ResetCollections();
         CancelIncompleteRecommendedContent();
         if (_isLoadingAudiobookGroups) _audiobookGroupsLoadCompleted = false;
         _isLoadingAudiobookGroups = false;
@@ -804,7 +794,7 @@ public sealed partial class LibraryPage : Page,
             if (!_isNavigated) return;
             ClearVirtualCards();
             QueueRenderVirtualGrid(force: true);
-            if (_collectionsLoaded) BuildCollectionCards();
+            if (HasCollectionCards) BuildCollectionCards();
             ResizeAudiobookSeriesCards();
         });
     }
@@ -1324,6 +1314,7 @@ public sealed partial class LibraryPage : Page,
             ? Visibility.Visible : Visibility.Collapsed;
         ArtworkViewport.SetActive(RecommendedPanel, _isNavigated && tag == "Recommended");
         CollectionsPanel.Visibility = tag == "Collections" ? Visibility.Visible : Visibility.Collapsed;
+        if (tag == "Collections") QueueCollectionResize();
 
         _currentTab = tag;
         if (_isNavigated && !_applyingLibraryState && tag == "Library" && _currentAudiobookAxis == "series")
@@ -1344,7 +1335,7 @@ public sealed partial class LibraryPage : Page,
     /// </summary>
     private async Task FillViewportAsync()
     {
-        if (!_isNavigated || LibraryContentArea == null)
+        if (!_isNavigated || ViewModel.Library == null || LibraryContentArea == null)
             return;
 
         UpdateVirtualGridMetrics();
@@ -1642,6 +1633,7 @@ public sealed partial class LibraryPage : Page,
 
     private async void OpenFilters_Click(object sender, RoutedEventArgs e)
     {
+        if (ViewModel.Library == null) return;
         if (!ViewModel.UseAdvancedRules)
         {
             ViewModel.SeedAdvancedRulesFromGuided();
@@ -1664,6 +1656,24 @@ public sealed partial class LibraryPage : Page,
     private void CloseFilters_Click(object sender, RoutedEventArgs e)
     {
         FiltersSheet.IsOpen = false;
+    }
+
+    private void CancelPendingFilterEdits()
+    {
+        _yearDebounceTimer?.Stop(); _yearDebounceTimer = null;
+        _advancedFilterDebounceTimer?.Stop(); _advancedFilterDebounceTimer = null;
+        foreach (var owner in _facetOwners.Values) owner.Cancel();
+        _facetOwners.Clear();
+    }
+
+    private void RetireLibraryFilters()
+    {
+        _sharedFilterEditor = null;
+        FiltersSheet.IsOpen = false;
+        CancelPendingFilterEdits();
+        AdvancedRulesHost.Children.Clear();
+        FilterBadgesPanel.Children.Clear();
+        ActiveFiltersBar.Visibility = FilterCountBadge.Visibility = Visibility.Collapsed;
     }
 
     private void GuidedFilterMode_Click(object sender, RoutedEventArgs e)
@@ -1702,13 +1712,14 @@ public sealed partial class LibraryPage : Page,
     {
         AdvancedRulesHost.Children.Clear();
         var query = BuildLibraryRuleDraft();
-        _sharedFilterEditor = new QueryFilterEditor();
+        var editor = _sharedFilterEditor = new QueryFilterEditor();
         _sharedFilterEditor.ConfigureSort();
         _sharedFilterEditor.Load(query, query.MediaScope, ViewModel.Library?.Id, LibraryFilterOptions());
         FiltersSheet.ConfigureFilterHeader(_sharedFilterEditor.DetachModeSelector(), "Refine your catalog results", "web.catalog.filters.subtitle");
         SizeLibraryFilterSheet();
         _sharedFilterEditor.SortChanged += () =>
         {
+            if (!ReferenceEquals(editor, _sharedFilterEditor)) return;
             MarkLibraryStateEdited();
             if (query.Sort is not {} sort) return;
             ViewModel.SelectedSort = sort.Field; ViewModel.SelectedOrder = sort.Order;
@@ -1722,6 +1733,7 @@ public sealed partial class LibraryPage : Page,
         };
         _sharedFilterEditor.Changed += () =>
         {
+            if (!ReferenceEquals(editor, _sharedFilterEditor)) return;
             StoreLibraryRuleDraft(query);
             var populated = QueryEditing.Clone(query); populated.Groups = QueryEditing.PopulatedGroups(query);
             GuidedFilterModeButton.IsEnabled = GuidedQuerySupport.CanEdit(populated, query.MediaScope);
@@ -1777,8 +1789,9 @@ public sealed partial class LibraryPage : Page,
         if (!ViewModel.UseAdvancedRules) return;
         _advancedFilterDebounceTimer?.Stop();
         _advancedFilterDebounceTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
-        _advancedFilterDebounceTimer.Tick += async (_, _) =>
+        _advancedFilterDebounceTimer.Tick += async (sender, _) =>
         {
+            if (!ReferenceEquals(sender, _advancedFilterDebounceTimer)) return;
             _advancedFilterDebounceTimer?.Stop();
             _advancedFilterDebounceTimer = null;
             await ApplyAdvancedRulesAsync();
@@ -1788,9 +1801,17 @@ public sealed partial class LibraryPage : Page,
 
     private async Task ApplyAdvancedRulesAsync()
     {
-        if (_sharedFilterEditor?.IsValid == false) return;
+        if (ViewModel.Library == null || _sharedFilterEditor?.IsValid == false) return;
+        await ApplyPendingFiltersAsync();
+    }
+
+    private async Task ApplyPendingFiltersAsync()
+    {
+        var visit = _stateVisit;
         await ViewModel.ApplyFilterCommand.ExecuteAsync(null);
+        if (visit != _stateVisit) return;
         await FillViewportAsync();
+        if (visit != _stateVisit) return;
         UpdateActiveFilterBadges();
         SaveViewState(_currentTab);
     }
@@ -1853,7 +1874,7 @@ public sealed partial class LibraryPage : Page,
     private void YearFilter_TextChanged(object sender, TextChangedEventArgs e)
     {
         MarkLibraryStateEdited();
-        if (_suppressFilterEvents) return;
+        if (_suppressFilterEvents || ViewModel.Library == null) return;
 
         _suppressFilterEvents = true;
         DecadeComboBox.SelectedIndex = 0;
@@ -1864,15 +1885,13 @@ public sealed partial class LibraryPage : Page,
         _yearDebounceTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
         _yearDebounceTimer.Tick += async (s, args) =>
         {
+            if (!ReferenceEquals(s, _yearDebounceTimer)) return;
             _yearDebounceTimer?.Stop();
             _yearDebounceTimer = null;
 
             ViewModel.SelectedYearMin = string.IsNullOrWhiteSpace(YearMinBox.Text) ? null : YearMinBox.Text;
             ViewModel.SelectedYearMax = string.IsNullOrWhiteSpace(YearMaxBox.Text) ? null : YearMaxBox.Text;
-            await ViewModel.ApplyFilterCommand.ExecuteAsync(null);
-            await FillViewportAsync();
-            UpdateActiveFilterBadges();
-            SaveViewState(_currentTab); // B42
+            await ApplyPendingFiltersAsync();
         };
         _yearDebounceTimer.Start();
     }
@@ -3120,7 +3139,8 @@ public sealed partial class LibraryPage : Page,
 
     private async Task EnsureVisibleRangeLoadedAsync(bool force = false)
     {
-        if (!_isNavigated || LibraryContentArea == null || LibraryContentArea.Visibility != Visibility.Visible)
+        if (!_isNavigated || _pendingLibraryNavigation != null || ViewModel.Library == null ||
+            LibraryContentArea == null || LibraryContentArea.Visibility != Visibility.Visible)
             return;
 
         // A failed scope-reset load holds an empty, retired viewport.
@@ -3515,6 +3535,8 @@ public sealed partial class LibraryPage : Page,
                 await EnsureLibraryCatalogLoadedAsync();
                 await FillViewportAsync();
             }
+            else if (tag == "Collections" && !_collectionsLoaded && !ViewModel.IsCollectionsLoading)
+                await LoadCollectionsAsync();
             else if (tag == "Recommended" && (_recommendedCardsAwaitingConfirmation || _recommendedRefreshGate.Activate()))
             {
                 QueueRecommendedRefresh();
@@ -3533,7 +3555,7 @@ public sealed partial class LibraryPage : Page,
                 QueueRecommendedRefresh();
         }
 
-        if (tag == "Collections" && !_collectionsLoaded)
+        if (tag == "Collections" && !_collectionsLoaded && !ViewModel.IsCollectionsLoading)
             await LoadCollectionsAsync();
 
         if (tag == "Library")
@@ -3971,7 +3993,7 @@ public sealed partial class LibraryPage : Page,
         _recommendationsLoadCts = null;
         _recommendationsLoading = false;
         ++_recommendationsVersion;
-        if (!_isNavigated) return;
+        if (!_isNavigated || ViewModel.Library == null) return;
         if (_currentTab == "Recommended")
         {
             if (_recommendedLoaded)
@@ -3982,7 +4004,7 @@ public sealed partial class LibraryPage : Page,
         else if (_currentTab == "Library")
             await ViewModel.LoadCommand.ExecuteAsync(null);
         else if (_currentTab == "Collections")
-            await ViewModel.LoadCollectionsCommand.ExecuteAsync(null);
+            await LoadCollectionsAsync();
     }
 
     private void ApplyRefreshedRecommendedHero(
@@ -4279,6 +4301,7 @@ public sealed partial class LibraryPage : Page,
 
     // ===== Collections Tab =====
 
+    private bool HasCollectionCards => CollectionSectionsHost.Children.Count > 0;
     private CollectionAllowance? _collectionAllowance;
     /// <summary>Official #5951: what this load of the Collections tab may offer the acting profile to allow for limited profiles.</summary>
     private CollectionAllowance CollectionAllowanceForTab()
@@ -4289,21 +4312,48 @@ public sealed partial class LibraryPage : Page,
         return _collectionAllowance = created;
     }
 
+    private void ResetCollections()
+    {
+        _collectionsLoaded = false;
+        ViewModel.ResetCollections();
+        _collectionAllowance?.Dispose(); _collectionAllowance = null;
+        CollectionSectionsHost.Children.Clear();
+        CollectionsHeader.Visibility = CollectionSectionsHost.Visibility = Visibility.Collapsed;
+        CollectionsErrorPanel.Visibility = CollectionsEmptyCard.Visibility = CollectionsSkeletonHost.Visibility = Visibility.Collapsed;
+    }
+
     private async Task LoadCollectionsAsync()
     {
-        _collectionsLoaded = true; _collectionAllowance?.Dispose(); _collectionAllowance = null;
-        CollectionsHeader.Visibility = Visibility.Collapsed;
-        CollectionsEmptyCard.Visibility = Visibility.Collapsed;
-        CollectionSectionsHost.Visibility = Visibility.Collapsed;
-        CollectionSectionsHost.Children.Clear();
-        BuildCollectionSkeletons();
-        CollectionsSkeletonHost.Visibility = Visibility.Visible;
+        var visit = _stateVisit;
+        if (_activeLibraryId is not { } libraryId || _stateIdentity is not { } owner ||
+            !IsLibraryStateVisitCurrent(visit, owner, libraryId)) return;
+        _collectionsLoaded = false;
+        CollectionsErrorPanel.Visibility = CollectionsEmptyCard.Visibility = Visibility.Collapsed;
+        // ResetCollections clears retired owners. Keep this owner's cards until a replacement succeeds.
+        if (!HasCollectionCards)
+        {
+            BuildCollectionSkeletons();
+            CollectionsSkeletonHost.Visibility = Visibility.Visible;
+        }
 
-        await ViewModel.LoadCollectionsCommand.ExecuteAsync(null);
+        var load = ViewModel.LoadCollectionsCommand.ExecuteAsync(null);
+        await load;
+        if (!IsLibraryStateVisitCurrent(visit, owner, libraryId) ||
+            !ReferenceEquals(load, ViewModel.LoadCollectionsCommand.ExecutionTask)) return;
         _collectionsLoaded = ViewModel.CollectionsLoaded;
 
         CollectionsSkeletonHost.Visibility = Visibility.Collapsed;
+        if (!_collectionsLoaded)
+        {
+            if (ViewModel.CollectionsLoadError is { } error)
+            {
+                CollectionsError.Text = SiloPlayer.Controls.MediaItemCardActions.Problem(error);
+                CollectionsErrorPanel.Visibility = Visibility.Visible;
+            }
+            return;
+        }
 
+        _collectionAllowance?.Dispose(); _collectionAllowance = null;
         BuildCollectionCards();
     }
 
@@ -4546,15 +4596,14 @@ public sealed partial class LibraryPage : Page,
     }
 
     private void CollectionsPanel_SizeChanged(object sender, SizeChangedEventArgs e)
+        => QueueCollectionResize();
+
+    private void QueueCollectionResize()
     {
-        if (!_collectionsLoaded || CollectionsPanel.Visibility != Visibility.Visible)
+        if (!HasCollectionCards || CollectionsPanel.Visibility != Visibility.Visible)
             return;
 
-        var nextWidth = GetCollectionCardWidth();
-        if (Math.Abs(nextWidth - _collectionCardWidth) < 1)
-            return;
-
-        _collectionCardWidth = nextWidth;
+        // Compare against the rendered width after layout, even if a tab switch skipped the last tick.
         _collectionsResizeTimer.Stop();
         _collectionsResizeTimer.Start();
     }
@@ -4678,12 +4727,13 @@ public sealed partial class LibraryPage : Page,
     private void AdvancedTextFilter_TextChanged(object sender, TextChangedEventArgs e)
     {
         MarkLibraryStateEdited();
-        if (_suppressFilterEvents) return;
+        if (_suppressFilterEvents || ViewModel.Library == null) return;
 
         _advancedFilterDebounceTimer?.Stop();
         _advancedFilterDebounceTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
-        _advancedFilterDebounceTimer.Tick += async (_, _) =>
+        _advancedFilterDebounceTimer.Tick += async (timer, _) =>
         {
+            if (!ReferenceEquals(timer, _advancedFilterDebounceTimer)) return;
             _advancedFilterDebounceTimer?.Stop();
             _advancedFilterDebounceTimer = null;
             await ApplyAdvancedFiltersAsync();
@@ -4729,11 +4779,9 @@ public sealed partial class LibraryPage : Page,
 
     private async Task ApplyAdvancedFiltersAsync()
     {
+        if (ViewModel.Library == null) return;
         CopyAdvancedFilterInputs();
-        await ViewModel.ApplyFilterCommand.ExecuteAsync(null);
-        await FillViewportAsync();
-        UpdateActiveFilterBadges();
-        SaveViewState(_currentTab);
+        await ApplyPendingFiltersAsync();
     }
 
     private static string? NullIfWhiteSpace(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
@@ -4796,6 +4844,11 @@ public sealed partial class LibraryPage : Page,
     private void UpdateActiveFilterBadges()
     {
         FilterBadgesPanel.Children.Clear();
+        if (ViewModel.Library == null)
+        {
+            ActiveFiltersBar.Visibility = FilterCountBadge.Visibility = Visibility.Collapsed;
+            return;
+        }
 
         var filters = new List<(string Label, string Value, Action ClearAction)>();
 

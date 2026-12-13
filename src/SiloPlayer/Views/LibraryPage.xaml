@@ -75,7 +75,7 @@
         <!-- Item count panel style (web: surface-panel-subtle rounded-[1.35rem] px-5 py-4) -->
     </Page.Resources>
 
-    <Grid>
+    <Grid x:Name="LibraryRoot">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
@@ -534,9 +534,17 @@
                         Foreground="{StaticResource SecondaryTextBrush}"  loc:Localized.Text="web.library.collections.subtitle"/>
                 </StackPanel>
 
+                <StackPanel x:Name="CollectionsErrorPanel" Visibility="Collapsed" Spacing="12" HorizontalAlignment="Center">
+                    <TextBlock x:Name="CollectionsError" Foreground="{StaticResource ErrorBrush}"
+                               TextAlignment="Center" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+                    <Button Content="Retry" loc:Localized.Content="common.retry" Tag="Collections" Click="Tab_Click"
+                            Style="{StaticResource OutlineButtonStyle}" HorizontalAlignment="Center" />
+                </StackPanel>
+
                 <!-- Empty state card (web: surface-panel rounded-[2rem] border-0) -->
                 <Border
                     x:Name="CollectionsEmptyCard"
+                    Visibility="Collapsed"
                     Background="{StaticResource SurfaceBrush}"
                     CornerRadius="32"
                     Padding="40,40"
@@ -861,27 +869,58 @@
         <!-- LibraryPage.tsx returns this state when the route no longer maps to
              a library visible to the active profile. Keep it above every tab so
              a stale/deep-linked route cannot expose the previous cached page. -->
-        <StackPanel
+        <!-- The web's PageUnavailable: icon, heading and the ways on, centred in
+             the top 60% of the page (official #5986). -->
+        <ScrollViewer
             x:Name="LibraryUnavailableState"
             Grid.RowSpan="4"
             Canvas.ZIndex="100"
-            HorizontalAlignment="Center"
-            VerticalAlignment="Center"
-            Spacing="12"
-            Padding="24"
+            HorizontalScrollMode="Disabled"
+            HorizontalScrollBarVisibility="Disabled"
+            VerticalScrollBarVisibility="Auto"
+            HorizontalContentAlignment="Stretch"
+            VerticalContentAlignment="Top"
             Visibility="Collapsed">
-            <TextBlock
-                Text="This library is hidden or unavailable for your account."
-                Foreground="{StaticResource SecondaryTextBrush}"
-                FontSize="14"
-                TextAlignment="Center"
-                TextWrapping="Wrap"  loc:Localized.Text="web.library.page.unavailable"/>
-            <Button
-                Content="Manage library visibility in Settings"
-                Style="{StaticResource GhostButtonStyle}"
-                Foreground="{StaticResource AccentBrush}"
-                HorizontalAlignment="Center"
-                Click="ManageLibraryVisibility_Click"  loc:Localized.Content="web.library.page.manageVisibility"/>
-        </StackPanel>
+            <Grid x:Name="LibraryUnavailableContent" Padding="16,64">
+            <StackPanel VerticalAlignment="Center" Spacing="24">
+                <Viewbox Width="40" Height="40" HorizontalAlignment="Center" Opacity="0.5">
+                    <Canvas Width="24" Height="24">
+                        <Path Data="M13.5,8.5 L8.5,13.5 M8.5,8.5 L13.5,13.5 M3,11 A8,8 0 1 0 19,11 A8,8 0 1 0 3,11 M21,21 L16.7,16.7"
+                              Stroke="{StaticResource SecondaryTextBrush}" StrokeThickness="2"
+                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                    </Canvas>
+                </Viewbox>
+                <TextBlock
+                    x:Name="LibraryUnavailableTitle"
+                    Text="This library is hidden or unavailable for your account."
+                    FontSize="24"
+                    FontWeight="SemiBold"
+                    TextAlignment="Center"
+                    TextWrapping="Wrap"
+                    AutomationProperties.HeadingLevel="Level1"  loc:Localized.Text="web.library.page.unavailable"/>
+                <controls:CenteredWrapPanel HorizontalSpacing="12" VerticalSpacing="12">
+                    <Button x:Name="LibraryUnavailableBackButton" Style="{StaticResource AccentButtonStyle}" Click="LibraryUnavailableBack_Click"
+                            AutomationProperties.Name="Back" loc:Localized.Name="common.back">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <FontIcon Glyph="&#xE76B;" FontSize="12" />
+                            <TextBlock Text="Back" loc:Localized.Text="common.back" />
+                        </StackPanel>
+                    </Button>
+                    <Button
+                        x:Name="LibraryUnavailableManageButton"
+                        Style="{StaticResource OutlineButtonStyle}"
+                        Padding="16,6"
+                        Click="ManageLibraryVisibility_Click"
+                        AutomationProperties.Name="Manage library visibility in Settings" loc:Localized.Name="web.library.page.manageVisibility">
+                        <TextBlock Text="Manage library visibility in Settings" TextAlignment="Center" TextWrapping="Wrap"  loc:Localized.Text="web.library.page.manageVisibility"/>
+                    </Button>
+                    <Button x:Name="LibraryUnavailableHomeButton" Style="{StaticResource OutlineButtonStyle}" Click="LibraryUnavailableHome_Click"
+                            AutomationProperties.Name="Go home" loc:Localized.Name="web.shell.pageUnavailable.goHome">
+                        <TextBlock Text="Go home" TextWrapping="Wrap" TextAlignment="Center" loc:Localized.Text="web.shell.pageUnavailable.goHome" />
+                    </Button>
+                </controls:CenteredWrapPanel>
+            </StackPanel>
+            </Grid>
+        </ScrollViewer>
     </Grid>
 </Page>

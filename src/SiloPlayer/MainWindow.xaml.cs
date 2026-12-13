@@ -2226,6 +2226,11 @@ public sealed partial class MainWindow : Window
             App.Services.GetService<DetailMetadataChangeHub>()?.Receive(channel, eventName, data);
             _apiClient.LocalizedReads.NotifyRealtime(channel, eventName, data, _authService.SelectedProfileId);
             App.Services.GetRequiredService<SettingsApi>().LibraryPageState.NotifyRealtime(channel, eventName, data);
+            if (channel == "user_settings" && eventName == "user_settings.changed" &&
+                data.ValueKind == System.Text.Json.JsonValueKind.Object && data.TryGetProperty("key", out var key) &&
+                key.ValueKind == System.Text.Json.JsonValueKind.String && key.GetString() == "ui.disabled_library_ids" &&
+                NotificationBelongsToSelectedProfile(data, _authService.SelectedProfileId))
+                _catalogApi.InvalidateLibraryCache();
             App.Services.GetService<NotInterestedService>()?.ReceiveRealtime(channel, eventName, data);
             NotifyEpisodeSpoilerSettingFromRealtime(channel, eventName, data);
             NotifyInheritedPreferenceFromRealtime(channel, eventName, data);
