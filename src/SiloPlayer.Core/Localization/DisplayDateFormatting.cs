@@ -53,36 +53,40 @@ public static class DisplayDateFormatting
         return local.ToString(withSeconds, culture);
     }
 
+    // Longest first so a shorter unit never leaves part of a longer one behind.
+    private static readonly string[] MinuteUnits =
+        ["minutes", "minute", "mins", "perc", "phút", "min", "мин", "хв", "dk", "分钟", "分鐘", "m", "分", "′", "’", "'"];
+    private const RegexOptions UnitOptions = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+    private static readonly Regex QuotedMinuteUnit = new(
+        @"^(?:" + string.Join("|", MinuteUnits.Select(Regex.Escape)) + @")(?>\.?)(?![\p{L}\p{M}'’\\])", UnitOptions);
+
+    // Bare units can escape each character separately and run straight into a format field.
+    private static readonly Regex BareMinuteUnit = new(
+        @"^\s*(?:" + string.Join("|", MinuteUnits.Select(unit =>
+            string.Concat(unit.Select(c => @"\\?" + Regex.Escape(c.ToString()))))) +
+        @")(?=$|[^\p{L}\p{M}]|(?-i:[tzK]))\.?", UnitOptions);
+
     private static string WithoutMinuteLabel(string pattern, int minuteEnd)
     {
         if (minuteEnd == pattern.Length) return pattern;
 
-        // Stop before an adjacent day period or offset, but keep the final t in labels like phút.
-        var suffix = Regex.Match(pattern[minuteEnd..],
-            """^\s*(?:'(?<quoted>(?:\\.|[^'\\])*)'|"(?<quoted>(?:\\.|[^"\\])*)"|(?<bare>(?:\\.|(?!(?<![A-Za-zÀ-ɏḀ-ỿ\p{M}])(?:t{1,2}|z{1,3}|K)(?![\p{L}\p{M}]))[\p{L}\p{M}\p{S}′’])+)\.?)""");
-        if (!suffix.Success || suffix.Groups["bare"].Value is "t" or "z" or "zz" or "zzz" or "K")
-            return pattern;
-
-        var quoted = suffix.Groups["quoted"];
-        if (quoted.Success)
+        var suffix = pattern[minuteEnd..];
+        var literal = Regex.Match(suffix, """^\s*(?:'(?<text>(?:\\.|[^'\\])*)'|"(?<text>(?:\\.|[^"\\])*)")""");
+        if (!literal.Success)
         {
-            // Keep whole-time annotations and quoted prose. A parenthetical note can also
-            // share the unit's quotes; retain it without moving the unit onto the seconds.
-            var text = quoted.Value.Trim();
-            if (text.ToLowerInvariant() is "hours" or "local" or "utc" or "gmt" or "uhr" or "uur" or "h" or "hrs"
-                || (text is not ("MIN" or "MINS") && Regex.IsMatch(text, @"^[A-Z]{2,5}$")))
-                return pattern;
-            var label = Regex.Match(text, @"^(?:[\p{L}\p{M}\p{S}′’']+\.?|(?:\\.)+)\s*(?<note>[\p{Ps}\p{Pi}].*)?$");
-            if (!label.Success)
-                return quoted.Index == 1 && quoted.Length > 0 && char.IsLetter(quoted.Value, 0)
-                    ? pattern.Remove(minuteEnd, suffix.Length) : pattern;
-            if (label.Groups["note"] is { Success: true } note)
-            {
-                var quote = pattern[minuteEnd + quoted.Index - 1];
-                return pattern.Remove(minuteEnd, suffix.Length).Insert(minuteEnd, $" {quote}{note.Value}{quote}");
-            }
+            var bare = BareMinuteUnit.Match(suffix);
+            return bare.Success ? pattern.Remove(minuteEnd, bare.Length) : pattern;
         }
-        return pattern.Remove(minuteEnd, suffix.Length);
+
+        var text = literal.Groups["text"].Value.Trim();
+        var unit = QuotedMinuteUnit.Match(text);
+        if (!unit.Success) return pattern;
+
+        // Keep any annotation that shared the unit's quotes, including its escapes.
+        var note = Regex.Replace(text[unit.Length..], @"^[\s,;:-]+", "");
+        var quote = literal.Value[^1];
+        var result = pattern.Remove(minuteEnd, literal.Length);
+        return note.Length == 0 ? result : result.Insert(minuteEnd, $" {quote}{note}{quote}");
     }
 
     public static string MonthNameDate(DateTime value, string? preference, CultureInfo culture, bool localized, bool year = true)
