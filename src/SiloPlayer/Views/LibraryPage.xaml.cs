@@ -232,7 +232,8 @@ public sealed partial class LibraryPage : Page,
         _collectionsResizeTimer.Tick += (_, _) =>
         {
             _collectionsResizeTimer.Stop();
-            if (_isNavigated && HasCollectionCards && CollectionsPanel.Visibility == Visibility.Visible)
+            if (_isNavigated && HasCollectionCards && CollectionsPanel.Visibility == Visibility.Visible &&
+                Math.Abs(GetCollectionCardWidth() - _collectionCardWidth) >= 1)
                 BuildCollectionCards();
         };
 
@@ -1313,6 +1314,7 @@ public sealed partial class LibraryPage : Page,
             ? Visibility.Visible : Visibility.Collapsed;
         ArtworkViewport.SetActive(RecommendedPanel, _isNavigated && tag == "Recommended");
         CollectionsPanel.Visibility = tag == "Collections" ? Visibility.Visible : Visibility.Collapsed;
+        if (tag == "Collections") QueueCollectionResize();
 
         _currentTab = tag;
         if (_isNavigated && !_applyingLibraryState && tag == "Library" && _currentAudiobookAxis == "series")
@@ -4594,15 +4596,14 @@ public sealed partial class LibraryPage : Page,
     }
 
     private void CollectionsPanel_SizeChanged(object sender, SizeChangedEventArgs e)
+        => QueueCollectionResize();
+
+    private void QueueCollectionResize()
     {
         if (!HasCollectionCards || CollectionsPanel.Visibility != Visibility.Visible)
             return;
 
-        var nextWidth = GetCollectionCardWidth();
-        if (Math.Abs(nextWidth - _collectionCardWidth) < 1)
-            return;
-
-        _collectionCardWidth = nextWidth;
+        // Compare against the rendered width after layout, even if a tab switch skipped the last tick.
         _collectionsResizeTimer.Stop();
         _collectionsResizeTimer.Start();
     }

@@ -53,8 +53,6 @@ public sealed partial class LibraryPage
         StopCatalogContentRefresh(retainDirty: false);
         _libraryCatalogLoaded = false;
         ViewModel.CancelCatalogLoads();
-        // A sidebar read can predate the route's first successful activation.
-        if (RequestedLibraryId is { } id) App.Services.GetRequiredService<CatalogApi>().RetireLibraryCollectionRead(id);
         ResetCollections();
         ViewModel.Library = null;
         ResetRecommendedContent();
@@ -125,6 +123,8 @@ public sealed partial class LibraryPage
                 if (!catalog.IsCurrentContext(context)) continue;
                 current = result;
                 _libraryFlagsDirty = false;
+                // Only confirmed unavailability invalidates a shared sidebar read.
+                if (current == null) catalog.RetireLibraryCollectionRead(libraryId);
             }
             catch (Exception ex)
             {

@@ -269,9 +269,26 @@ internal static class LibraryUnavailableNativeFixture
                 await Until(() => ShowsCollection("Fresh") && CardWidth() > 1 && Math.Abs(CardWidth() - originalWidth) >= 1);
                 if (model.CollectionsLoaded || model.IsCollectionsLoading || error.Visibility != Visibility.Visible || empty.Visibility != Visibility.Collapsed)
                     failures.Add("Resizing retained cards cleared the failed refresh state");
+                // Leave before the resize tick, then return with the retry still failing.
+                void SelectTab(string name) =>
+                    ((IInvokeProvider)new ButtonAutomationPeer((Button)collectionsPage.FindName(name + "Tab")).GetPattern(PatternInterface.Invoke)).Invoke();
+                var resize = (DispatcherTimer)typeof(LibraryPage).GetField("_collectionsResizeTimer", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(collectionsPage)!;
+                var panel = (ScrollViewer)collectionsPage.FindName("CollectionsPanel");
+                var narrowWidth = CardWidth();
+                routes.Width = 1000;
+                routes.UpdateLayout();
+                await Until(() => resize.IsEnabled);
+                SelectTab("Library");
+                await Until(() => panel.Visibility == Visibility.Collapsed && !resize.IsEnabled);
+                if (CardWidth() != narrowWidth) failures.Add("The resize completed before the tab switch");
+                SelectTab("Collections");
+                await Until(() => panel.Visibility == Visibility.Visible && error.Visibility == Visibility.Visible &&
+                    ShowsCollection("Fresh") && Math.Abs(CardWidth() - originalWidth) < 1);
+                if (model.CollectionsLoaded || model.IsCollectionsLoading || empty.Visibility != Visibility.Collapsed)
+                    failures.Add("Returning during a failed refresh lost the retained collection state");
                 wire.FailCollections = false;
                 wire.CollectionTitle = "Translated";
-                ((IInvokeProvider)new ButtonAutomationPeer((Button)collectionsPage.FindName("CollectionsTab")).GetPattern(PatternInterface.Invoke)).Invoke();
+                SelectTab("Collections");
                 await Until(() => model.CollectionsLoaded && ShowsCollection("Translated"));
                 if (error.Visibility != Visibility.Collapsed || empty.Visibility != Visibility.Collapsed)
                     failures.Add("Retrying Collections left the error or empty state visible");
@@ -290,7 +307,24 @@ internal static class LibraryUnavailableNativeFixture
                 if (catalog.ResolvePinLabel(7, "collection", "movies", "") != "Movies")
                     failures.Add("Ordinary navigation discarded the sidebar-only collection refresh");
 
-                // Library 8 is still mounted when the first visibility check for 7 fails.
+                // An inconclusive first check must not discard the only title read for the new language.
+                client.LocalizedReads.NotifySettingChanged("catalog.metadata_language");
+                sidebar = StartSidebarRead();
+                await Until(() => wire.CollectionsHeld);
+                wire.FailList = true;
+                routes.Navigate(typeof(LibraryPage), link);
+                await Until(Unavailable);
+                wire.FailList = false;
+                catalog.InvalidateLibraryCache();
+                await Until(Available);
+                wire.CollectionsGate.TrySetResult();
+                await sidebar;
+                if (catalog.ResolvePinLabel(7, "collection", "movies", "") != "Movies")
+                    failures.Add("A transient visibility failure discarded the sidebar refresh after recovery into Library");
+
+                // Library 8 is still mounted when the first visibility check for 7 confirms it is hidden.
+                routes.Navigate(typeof(LibraryPage), otherLink);
+                await Until(() => model.Library?.Id == 8 && model.CollectionsLoaded);
                 client.LocalizedReads.NotifySettingChanged("catalog.metadata_language");
                 sidebar = StartSidebarRead();
                 await Until(() => wire.CollectionsHeld);
