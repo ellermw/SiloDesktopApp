@@ -183,11 +183,12 @@ public partial class PlayerService
             {
                 if (plan != _bufferingPlanGeneration || _bufferingController == null || !ReferenceEquals(_mpv, mpv) || _closing || State == PlayerState.Idle || !ReferenceEquals(_bufferingManager, _playbackManager)) return;
                 if (native && !ReferenceEquals(output, _nativeOutputOwner)) return;
-                var jump = _bufferingLastPosition is double previous && Math.Abs(position - previous) > Math.Max(4, (now - _bufferingLastPositionAt) / 1000d * 3);
-                var seeking = sample.Seeking || jump || _qualitySwitchActive || (_switchingContent && _transportHasFirstOutput) || !double.IsFinite(sample.BufferedSeconds);
-                var rate = native ? null : _nativeMediaMeter.Observe(now, sample.Bytes, paused, seeking);
+                var jump = !native && NativeBufferingSignalPolicy.IsPositionJump(_bufferingLastPosition, _bufferingLastPositionAt, position, now);
+                var seeking = sample.Seeking || jump || _qualitySwitchActive || (_switchingContent && _transportHasFirstOutput);
+                var skipMeasurement = seeking || !double.IsFinite(sample.BufferedSeconds);
+                var rate = native ? null : _nativeMediaMeter.Observe(now, sample.Bytes, paused, skipMeasurement);
                 // Native HLS/remux has no monotonic HTTP byte counter. Use mpv's media-network layer estimate only while the reader is active.
-                if (sample.Bytes == null && !paused && !seeking && sample.InputBytesPerSecond is > 0)
+                if (sample.Bytes == null && !paused && !skipMeasurement && sample.InputBytesPerSecond is > 0)
                 {
                     var kbps = sample.InputBytesPerSecond.Value * 8 / 1000;
                     rate = kbps >= 100 ? (int)Math.Min(kbps, 1000000) : null;
@@ -199,14 +200,14 @@ public partial class PlayerService
                 var outage = NativeBufferingSignalPolicy.IsOutage(wait, sample.TransportFailing, silence, segmented);
                 var observation = new BufferingObservation(now, wait, paused, seeking, outage, IsWatchTogetherPlayback,
                     sample.BufferedSeconds, rate, _bufferingObscured, _transportHasFirstOutput, ended,
-                    _bufferingRecoveryTrouble || sample.TransportFailing);
+                    _bufferingRecoveryTrouble || sample.TransportFailing, position);
                 if (native)
                 {
                     _bufferingController.ObserveRecovery(observation);
                     return;
                 }
                 _bufferingLastPosition = position; _bufferingLastPositionAt = now;
-                _bufferingOutage = outage && !paused && !seeking;
+                _bufferingOutage = outage && !paused && !skipMeasurement;
                 action = _bufferingController.Observe(observation, cacheTransitionPending: Volatile.Read(ref _bufferingCacheSampling) != 0);
                 actionOwner = CaptureBufferingActionOwnerCore();
                 if (_bufferingManager != null) _bufferingManager.KeptBufferingEstimateKbps = _bufferingController.KeptEstimateKbps;
