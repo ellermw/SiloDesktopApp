@@ -631,6 +631,36 @@ internal static class AdminHomeSectionsNativeFixture
             Check(server.Requests.Count(item => item.Method == "DELETE") == deletes, "the delete confirmation counts the selected rows and cancelling sends nothing");
             await Click(page, "HomeSectionsSelectDone"); await Until(() => Find<CheckBox>(page, "HomeSectionsSelectAll") == null && IsFocused(page, "HomeSectionsMore"), "select mode left, focus back on More");
 
+            // Change the field while already descending so it cannot rely on a direction change to update the header.
+            foreach (var expectedSortField in new[] { "title", "year" })
+            {
+                var sortId = "sort-" + expectedSortField;
+                server.Add(sortId, sortId, "custom_filter", true, "home", null, """{"sort":{"field":"sort_title"}}""");
+                server.Orders["home"].Add(sortId);
+                Check(AdminShellPage.Open(new(AdminRoute.HomeSections, new Dictionary<string, string> { ["page"] = "home", ["edit"] = sortId })), "open " + sortId);
+                await Until(() => inner.Content is AdminHomeSectionsPage next && !ReferenceEquals(next, page) && Find<Expander>(next, "HomeSectionMoreOptions") is { IsLoaded: true }, sortId);
+                page = (AdminHomeSectionsPage)inner.Content;
+                var sortOptions = Find<Expander>(page, "HomeSectionMoreOptions")!;
+                Check(((string)sortOptions.Header).Contains(AdminHomeSectionsText.T("web.home.addRow.params.orderTitleAsc")), "sort_title initially shows ascending title order");
+                sortOptions.IsExpanded = true;
+                await Until(() => Find<ComboBox>(sortOptions, "HomeSectionRuleDirection") is { IsLoaded: true, SelectedItem: ComboBoxItem { Tag: "asc" } }, "ascending direction");
+                var sortDirection = Find<ComboBox>(sortOptions, "HomeSectionRuleDirection")!;
+                sortDirection.SelectedItem = sortDirection.Items.OfType<ComboBoxItem>().Single(item => item.Tag is "desc");
+                if (expectedSortField == "year")
+                {
+                    var sortChoice = Find<ComboBox>(sortOptions, "HomeSectionRuleSort")!;
+                    sortChoice.SelectedItem = sortChoice.Items.OfType<ComboBoxItem>().Single(item => item.Tag is "year");
+                }
+                sortOptions.IsExpanded = false;
+                await Settled(window);
+                Check(!sortOptions.IsExpanded && ShownUpTo(sortOptions, page), sortId + " keeps the original expander visible");
+                var collapsedHeader = (string)sortOptions.Header;
+                await Click(page, "HomeSectionSave"); await Until(() => Find<FrameworkElement>(page, "HomeSectionEditor") == null && page.Controller!.CanWrite);
+                var sentConfig = server.Rows[sortId]["config"]!.AsObject();
+                Check(sentConfig["sort"]!["field"]!.GetValue<string>() == expectedSortField && sentConfig["sort"]!["order"]!.GetValue<string>() == "desc" &&
+                    collapsedHeader.Contains(" — " + AdminHomeSectionsDescription.RuleSortSummary(sentConfig) + " · "), sortId + " collapsed summary matches the saved sort");
+            }
+
             // Focus asks for common values, not the saved genre, even before a legacy row has been edited.
             var commonDiscovery = server.GateRuleCapabilities = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var commonRequest = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);

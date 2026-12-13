@@ -522,7 +522,15 @@ public sealed partial class AdminHomeSectionsPage
     private void BuildMore(AdminHomeSectionDraft draft, bool rules)
     {
         var more = new StackPanel { Spacing = 14 };
-        if (rules) RuleSortField(more);
+        var webOnly = _controller?.State.Capabilities?.WebOnly == true;
+        var expander = new Expander { Content = more, IsExpanded = _moreExpanded, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        void RefreshHeader()
+        {
+            var summary = (rules ? AdminHomeSectionsDescription.RuleSortSummary(draft.Config) + " · " : "") + AdminHomeSectionsDescription.TitleCount(draft.ItemLimit)
+                + " · " + T(draft.Featured ? (draft.WebOnly && webOnly ? "web.home.addRow.more.heroWebOnly" : "web.home.addRow.more.hero") : "web.home.addRow.more.notHero");
+            expander.Header = T("web.home.addRow.more.title") + " — " + summary;
+        }
+        if (rules) RuleSortField(more, () => { Dirty(); RefreshHeader(); });
         BuildMoreParams(more, draft);
         var limit = new NumberBox { Minimum = Math.Min(1, draft.ItemLimit), Maximum = Math.Max(AdminHomeSectionsDraftFactory.MaxFormItemLimit, draft.ItemLimit), SmallChange = 1, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact, Value = draft.ItemLimit, MinWidth = 120 };
         AutomationProperties.SetAutomationId(limit, "HomeSectionItemLimit");
@@ -531,7 +539,6 @@ public sealed partial class AdminHomeSectionsPage
         limit.ValueChanged += (_, args) => { if (double.IsFinite(args.NewValue) && args.NewValue == Math.Truncate(args.NewValue) && args.NewValue is >= 1 and <= 500) { draft.ItemLimit = (int)args.NewValue; Dirty(); } };
         var limitBox = new StackPanel { Spacing = 6 }; limitBox.Children.Add(limit); limitBox.Children.Add(limitHint);
         Field(more, T("web.home.addRow.more.itemLimit"), limitBox);
-        var webOnly = _controller?.State.Capabilities?.WebOnly == true;
         var hero = Toggle("HomeSectionHero", draft.Featured, value => { draft.Featured = value; if (!value) draft.WebOnly = false; if (value) _extraCopies.Clear(); Dirty(); RenderForm("HomeSectionHero"); });
         Refocus(hero, "HomeSectionHero");
         var heroBox = new StackPanel { Spacing = 6 }; heroBox.Children.Add(hero);
@@ -545,9 +552,7 @@ public sealed partial class AdminHomeSectionsPage
             appsBox.Children.Add(U.Text(T(draft.WebOnly ? "web.home.addRow.more.webOnlyHint" : "web.home.addRow.more.appsHint"), 12, true));
             Field(more, T("web.home.addRow.more.showInApps"), appsBox);
         }
-        var summary = (rules ? AdminHomeSectionsDescription.RuleSortSummary(draft.Config) + " · " : "") + AdminHomeSectionsDescription.TitleCount(draft.ItemLimit)
-            + " · " + T(draft.Featured ? (draft.WebOnly && webOnly ? "web.home.addRow.more.heroWebOnly" : "web.home.addRow.more.hero") : "web.home.addRow.more.notHero");
-        var expander = new Expander { Header = T("web.home.addRow.more.title") + " — " + summary, Content = more, IsExpanded = _moreExpanded, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        RefreshHeader();
         expander.Expanding += (_, _) => _moreExpanded = true; expander.Collapsed += (_, _) => _moreExpanded = false;
         AutomationProperties.SetAutomationId(expander, "HomeSectionMoreOptions");
         _editorFields.Children.Add(expander);
